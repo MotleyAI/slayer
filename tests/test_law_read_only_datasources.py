@@ -22,6 +22,7 @@ from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import ServerProfile
 from slayer.storage.sqlite_conn import transaction
 from tests._pg_helpers import pg_database
+from tests._tier2_connect import FIELDS
 
 postgresql_ro = factories.postgresql_proc(port=None, postgres_options="-c unix_socket_directories=")
 
@@ -151,6 +152,7 @@ def _ds_id(ds: DatasourceConfig) -> str | None:
         DatasourceConfig(name="s", type="sqlite", database="/nonexistent/f.db"),
         DatasourceConfig(name="p", type="postgres", connection_string="postgresql+psycopg://u@db.invalid/d"),
         DatasourceConfig(name="q", type="sqlserver", connection_string="mssql+pyodbc://u@db.invalid/d"),
+        DatasourceConfig(name="m", **FIELDS["motherduck"]),
     ],
     ids=_ds_id,
 )

@@ -167,6 +167,17 @@ mechanism SHALL run the statement with no timeout and no warning. Where a
 timeout cannot be applied and the database is not best-effort, the statement
 SHALL fail with the database's error rather than run unbounded.
 
+A `motherduck` datasource's server accepts a timeout statement and does not
+enforce it. There the client SHALL send no timeout statement and SHALL itself
+cancel the statement at the server when the timeout elapses. The call SHALL then
+fail with a SLayer client error that names the datasource and the timeout, SHALL
+NOT be retried, and SHALL leave its connection usable for the next statement. A
+cancel the server does not acknowledge within the datasource's connect limit
+SHALL fail the call with the same error and discard the connection. A statement
+that ends before its timeout SHALL NOT be cancelled, and no later statement on
+that connection SHALL be cancelled on its account. A statement whose caller
+stopped waiting SHALL still be cancelled when its timeout elapses.
+
 #### Scenario: MySQL
 - **WHEN** a query runs with a 120-second timeout on a `mysql` datasource
 - **THEN** the session's `max_execution_time` is 120000 milliseconds before
@@ -269,6 +280,40 @@ SHALL fail with the database's error rather than run unbounded.
 - **THEN** the rejected statement is not sent again on that connection, and
   each query's response carries the `statement_timeout_skipped` warning with
   reason `timeout_rejected`
+
+#### Scenario: MotherDuck sends no timeout statement
+- **WHEN** a query runs with a 120-second timeout on a `motherduck` datasource
+- **THEN** the server receives no timeout statement and the response carries no timeout warning
+
+#### Scenario: MotherDuck timeout is enforced by the client
+- **WHEN** a statement that runs longer than 1 second runs with a 1-second timeout on a `motherduck`
+  datasource
+- **THEN** the statement is cancelled at the server after about 1 second, the call fails with a SLayer
+  client error naming the datasource and the 1-second timeout, and the next query on that datasource
+  returns its rows
+
+#### Scenario: A timed-out MotherDuck statement is not retried
+- **WHEN** a statement on a `motherduck` datasource is cancelled by its timeout
+- **THEN** the statement was sent once
+
+#### Scenario: A finished statement's timer cancels nothing
+- **WHEN** a statement with a 1-second timeout returns at once and a second statement, with a longer
+  timeout, runs on the same pooled connection for more than 1 second
+- **THEN** the second statement is not cancelled
+
+#### Scenario: An unacknowledged cancel discards the connection
+- **WHEN** a `motherduck` statement's timeout elapses and the server does not acknowledge the cancel
+  within the connect limit
+- **THEN** the call fails with the timeout error and that connection serves no further statement
+
+#### Scenario: An abandoned MotherDuck statement still times out
+- **WHEN** the task awaiting a `motherduck` statement is cancelled while the statement runs
+- **THEN** the task raises the cancellation at once, and the statement is cancelled at the server when
+  its timeout elapses
+
+#### Scenario: The MotherDuck type probe is timed and guarded
+- **WHEN** the column-type probe runs on a `motherduck` datasource
+- **THEN** it runs inside a read-only transaction under a 60-second client-side timeout
 
 ### Requirement: A skipped timeout is reported
 Whenever a query runs without the statement timeout its caller asked for, the
@@ -901,6 +946,8 @@ datasource's backend is live-tested and has a read-only mode, as follows.
   read-only mode (23ai and later). On an earlier server every transaction SHALL instead begin
   read-only; there a DDL statement, which Oracle commits implicitly, ends that transaction and is
   not refused by the database, nor is a later write in the same transaction.
+- On a `motherduck` datasource, whose server has no session read-only mode, every statement SHALL
+  run in a transaction that begins read-only.
 
 These guarantees SHALL hold:
 - on the synchronous and asynchronous paths;
@@ -909,7 +956,7 @@ These guarantees SHALL hold:
 - for statements and metadata reads alike.
 
 None of these mechanisms SHALL add a request per statement, save the read-only start of a
-transaction on an Oracle server without a session read-only mode; a Postgres transaction's
+transaction on an Oracle server without a session read-only mode and on a `motherduck` datasource; a Postgres transaction's
 read-only start SHALL replace its ordinary start.
 
 A write sent through an engine SLayer built SHALL fail with the database's own error, save the
@@ -926,6 +973,8 @@ Some cases are refused or exempt:
 - A Postgres connection URL naming a driver other than psycopg, psycopg2, asyncpg or pg8000 SHALL
   be refused when the engine is built, with an unsupported-driver error whose hint names
   `postgresql+psycopg`.
+- A `motherduck` connection URL naming a driver other than psycopg SHALL be refused when the
+  datasource is saved and when it connects, with a typed error naming the datasource.
 - In-memory SQLite and DuckDB databases SHALL stay writable.
 - An engine a caller supplies SHALL NOT be modified.
 - Datasources of the other types SHALL get no read-only setting. These are SQL Server, Snowflake,
@@ -1029,6 +1078,17 @@ Some cases are refused or exempt:
 #### Scenario: Oracle refuses writes on an earlier server
 - **WHEN** an `INSERT` runs through the engine SLayer builds for an Oracle 21c datasource
 - **THEN** it fails with Oracle's read-only-transaction error, and queries on that engine succeed
+
+#### Scenario: MotherDuck refuses writes
+- **WHEN** a query, a metadata read and a `CREATE TABLE` run on a `motherduck` datasource
+- **THEN** each runs in a transaction that begins read-only, the query and the metadata read return
+  their rows, and the `CREATE TABLE` fails with the database's read-only-transaction error and
+  creates nothing
+
+#### Scenario: Another MotherDuck driver is refused
+- **WHEN** a `motherduck` datasource's `connection_string` names `postgresql+asyncpg`,
+  `postgresql+psycopg2` or `postgresql+pg8000`
+- **THEN** it is refused with a typed error naming the datasource
 
 ### Requirement: A missing local database file is refused
 A file-backed SQLite or DuckDB datasource whose database file does not exist SHALL be refused, before
@@ -1546,3 +1606,132 @@ in-memory DuckDB datasources with different names SHALL never share a database.
 - **WHEN** two in-memory duckdb datasources with different names are used on the same thread, and a
   table is created through the first
 - **THEN** the table is not visible through the second
+
+### Requirement: MotherDuck connects through its Postgres endpoint from typed fields
+A datasource of type `motherduck` with no `connection_string` SHALL connect from its fields alone, to
+MotherDuck's Postgres endpoint, and SHALL run no DuckDB in the SLayer process. It SHALL read these
+fields and no other connection field:
+
+- `region` (required): the MotherDuck region; the host SHALL be `pg.<region>-aws.motherduck.com` and
+  the port 5432.
+- `password` (required): the access token.
+- `database` (required): the MotherDuck database each connection opens in.
+- `schema_name`: each connection's current schema, set once when the connection opens.
+- `ca_certificate`, `connect_timeout`.
+
+The user SHALL be `postgres`. The connection URL SHALL percent-encode reserved characters in the token
+and SHALL name the driver `postgresql+psycopg`. A missing driver SHALL give the install hint of the
+`postgres` extra.
+
+The connection fields SHALL be checked by the rule set of "Connection fields are checked when a
+datasource is saved and when it connects": a missing required field and a connection field the type
+does not read (`tls`, `host`, `port` and `username` among them) SHALL be refused, when the datasource
+is saved and when it connects. With a `connection_string`, the URL SHALL replace `region`, `password`
+and `database`, and `schema_name`, `ca_certificate` and `connect_timeout` SHALL still apply.
+
+The SQL generated for a `motherduck` datasource SHALL be the SQL generated for a `duckdb` datasource.
+Ingestion SHALL read tables, columns with their types and comments, primary keys, foreign keys and
+unique constraints as it does on `duckdb`. Result column types SHALL be those the statement's result
+has.
+
+A token the server refuses SHALL fail with SLayer's authentication error naming the datasource, and
+SHALL leave no connection checked out.
+
+A `duckdb` datasource whose `database` names a MotherDuck database (`md:` or `motherduck:`) SHALL
+connect as it did before this type existed.
+
+#### Scenario: The URL is built from fields
+- **WHEN** a motherduck datasource has `region: eu-central-1`, `password: a/b@c` and `database: sales`
+- **THEN** its connection URL has scheme `postgresql+psycopg`, user `postgres`, the password
+  percent-encoded, host `pg.eu-central-1-aws.motherduck.com`, port 5432 and database `sales`
+
+#### Scenario: A required field is missing
+- **WHEN** a motherduck datasource with no `connection_string` lacks `region`, `password` or
+  `database`
+- **THEN** it is refused when saved and when it connects, by the same typed error naming the missing
+  field and not containing the token
+
+#### Scenario: An unread field is refused
+- **WHEN** a motherduck datasource sets `tls`, `host`, `port`, `username` or `warehouse`
+- **THEN** it is refused naming that field
+
+#### Scenario: The schema is each connection's current schema
+- **WHEN** a motherduck datasource sets `schema_name: shop` and two statements run on one pooled
+  connection
+- **THEN** an unqualified table name resolves in `shop` for both, and the schema is set once, when the
+  connection opens
+
+#### Scenario: MotherDuck generates DuckDB's SQL
+- **WHEN** the same query is rendered for a motherduck and for a duckdb datasource
+- **THEN** the two statements are identical
+
+#### Scenario: Result types come from the statement's result
+- **WHEN** a statement returning integer, decimal, text, boolean, date, timestamp, zoned timestamp and
+  list columns is typed on a motherduck datasource
+- **THEN** each column has the type it has on a duckdb datasource
+
+#### Scenario: A missing driver names the postgres extra
+- **WHEN** a motherduck datasource connects and psycopg is not installed
+- **THEN** the missing-driver error's hint is `pip install 'motley-slayer[postgres]'`
+
+#### Scenario: MotherDuck runs end to end
+- **WHEN** a motherduck datasource built from typed fields connects to a live MotherDuck database,
+  ingests the tables of one schema and runs one aggregate query
+- **THEN** it ingests those tables with their column types and the foreign key between them, and
+  returns the aggregate's value
+
+#### Scenario: A wrong token fails cleanly
+- **WHEN** a motherduck datasource has a `password` that is not a token, and another has a
+  well-formed token the server does not accept
+- **THEN** each fails with SLayer's authentication error naming the datasource, and no connection
+  stays checked out
+
+#### Scenario: A duckdb datasource naming a MotherDuck database is unchanged
+- **WHEN** a duckdb datasource has `database: md:sales`
+- **THEN** its connection URL is `duckdb:///md:sales` and its engine is built as before
+
+### Requirement: A MotherDuck connection verifies its server and is bounded in time
+A `motherduck` connection SHALL use TLS and SHALL verify the server's certificate and that it matches
+the host name, against the datasource's `ca_certificate` (PEM text) when set and against the host's
+trust store otherwise. No datasource setting SHALL turn verification off. `ca_certificate` SHALL need
+no other field. Where the host has no trust store to read and no `ca_certificate` is set, the
+datasource SHALL be refused with a typed error naming `ca_certificate`. A `connection_string` that
+does not require full verification SHALL be refused with a typed error naming `tls` and
+`ca_certificate`. A `ca_certificate` SHALL live as "TLS connections verify the server" requires.
+
+A connection, built from fields or from a `connection_string`, SHALL fail within its connect limit
+when the server does not answer: 30 seconds unless the datasource sets `connect_timeout`, a positive
+number of seconds, which SHALL be rounded up to a whole second and SHALL be at least 2 seconds. The
+failure SHALL be a SLayer client error naming the datasource, the limit and `connect_timeout`.
+
+#### Scenario: The driver verifies against the trust store
+- **WHEN** an engine is built for a motherduck datasource with no `ca_certificate`
+- **THEN** the driver is told to verify the certificate and the host name against the host's trust
+  store
+
+#### Scenario: A private CA replaces the trust store
+- **WHEN** an engine is built for a motherduck datasource that sets `ca_certificate` and no `tls`
+- **THEN** the driver verifies against that certificate alone, and the datasource is not refused
+
+#### Scenario: A host without a trust store is refused
+- **WHEN** the host has no trust-store file and a motherduck datasource sets no `ca_certificate`
+- **THEN** it is refused naming `ca_certificate`
+
+#### Scenario: A URL that does not verify is refused
+- **WHEN** a motherduck datasource's `connection_string` sets `sslmode=require`, or sets no `sslmode`
+- **THEN** it is refused naming `tls` and `ca_certificate`; and with `sslmode=verify-full` it is
+  accepted
+
+#### Scenario: A certificate for another host is rejected
+- **WHEN** a motherduck datasource's `connection_string` names the endpoint by its IP address with
+  full verification
+- **THEN** the connection fails with a certificate verification error
+
+#### Scenario: The driver receives the connect limit
+- **WHEN** engines are built for a motherduck datasource with no `connect_timeout`, with
+  `connect_timeout: 5`, with `connect_timeout: 2.5` and with `connect_timeout: 0.5`
+- **THEN** the driver's connect limit is 30, 5, 3 and 2 seconds
+
+#### Scenario: A non-positive limit is refused
+- **WHEN** a motherduck datasource sets `connect_timeout: 0`
+- **THEN** it is refused, naming `connect_timeout`
