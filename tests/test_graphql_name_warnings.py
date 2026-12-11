@@ -1,4 +1,5 @@
-"""Saving a dataset warns about each name the GraphQL API cannot expose, on every save channel."""
+"""In a process that serves GraphQL, saving a dataset warns about each name the GraphQL API cannot expose, over REST
+and the mounted MCP server; elsewhere no save warns, unless an application registers the warning."""
 
 from __future__ import annotations
 
@@ -7,11 +8,15 @@ import warnings
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
+import slayer.api.server as api_server
+import slayer.graphql.names as names_module
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
-from slayer.core.graphql_names import name_problem
+from slayer.graphql import register_name_warnings
+from slayer.graphql.names import name_problem
 from slayer.core.models import (
     Aggregation,
     AggregationParam,
@@ -23,6 +28,7 @@ from slayer.core.models import (
 )
 from slayer.core.warnings import SlayerGraphQLNameWarning
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.mcp.server import create_mcp_server
 from tests._graphql_fixtures import build_shop, customers_dataset, orders_dataset
 
 
@@ -79,16 +85,58 @@ def test_exact_case_does_not_warn(tmp_path: Path) -> None:
     assert _graphql_warnings(client.put("/datasets/orders", json=body)) == []
 
 
-def test_python_api_emits_the_warning(tmp_path: Path) -> None:
-    engine = SlayerQueryEngine(storage=build_shop(tmp_path))
-    dataset = orders_dataset().model_copy(update={"fields": [
+def _aggregate_field() -> SlayerDataset:
+    return orders_dataset().model_copy(update={"fields": [
         *orders_dataset().fields, DatasetField(name="aggregate", datatype=DataType.STRING, expression="status")]})
+
+
+def _python_warnings(engine: SlayerQueryEngine) -> list[SlayerGraphQLNameWarning]:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        asyncio.run(engine.save_dataset(dataset))
-    found = [w.message for w in caught if isinstance(w.message, SlayerGraphQLNameWarning)]
-    assert len(found) == 1
-    assert "left out of the GraphQL API" in str(found[0])
+        asyncio.run(engine.save_dataset(_aggregate_field()))
+    return [w.message for w in caught if isinstance(w.message, SlayerGraphQLNameWarning)]
+
+
+def test_a_bare_engine_does_not_warn(tmp_path: Path) -> None:
+    assert _python_warnings(SlayerQueryEngine(storage=build_shop(tmp_path))) == []
+
+
+def test_an_application_registers_the_warning(tmp_path: Path) -> None:
+    engine = SlayerQueryEngine(storage=build_shop(tmp_path))
+    register_name_warnings(engine)
+    [found] = _python_warnings(engine)
+    assert "left out of the GraphQL API" in str(found)
+
+
+_NOT_FIELD = {"name": "not", "datatype": "String", "expression": "status"}
+
+
+def _mcp_save(server: Any) -> str:
+    fields = [f.model_dump(mode="json", exclude_none=True) for f in orders_dataset().fields]
+    result = asyncio.run(server.call_tool(name="create_dataset", arguments={
+        "name": "orders", "data_source": "shop", "sql_table": "orders", "fields": [*fields, _NOT_FIELD]}))
+    text = str(result)
+    assert "Dataset 'orders' replaced." in text
+    return text
+
+
+def test_saved_over_the_mounted_mcp_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    servers: list[Any] = []
+
+    def capturing(*args: Any, **kwargs: Any) -> Any:
+        servers.append(create_mcp_server(*args, **kwargs))
+        return servers[-1]
+
+    monkeypatch.setattr(api_server, "create_mcp_server", capturing)
+    create_app(storage=build_shop(tmp_path))
+    text = _mcp_save(servers[0])
+    assert "'not'" in text
+    assert "out of the GraphQL API (reserved name: " in text
+    assert "only the GraphQL API leaves it out" in text
+
+
+def test_standalone_mcp_does_not_warn(tmp_path: Path) -> None:
+    assert "GraphQL" not in _mcp_save(create_mcp_server(storage=build_shop(tmp_path)))
 
 
 def test_the_rule() -> None:
@@ -187,3 +235,28 @@ def test_a_relationship_to_its_own_dataset_at_save(tmp_path: Path) -> None:
     assert [(w["member"], w["member_kind"], w["reason"]) for w in found] == [
         ("referrer", "relationship", "not a simple path")]
     assert "leads back to its own dataset" in found[0]["detail"]
+
+
+def test_two_metrics_that_need_a_variable(tmp_path: Path) -> None:
+    client = TestClient(create_app(storage=build_shop(tmp_path)))
+    above = DatasetMetric(name="above", expression="sum(case when amount > {high} then 1 else 0 end)")
+    below = DatasetMetric(name="below", expression="sum(case when amount < {low} then 1 else 0 end)")
+    found = _put(client, orders_dataset().model_copy(update={"metrics": [*orders_dataset().metrics, above, below]}))
+    [warning] = [w for w in found if w["reason"] == "needs a variable"]
+    text = f"{warning.get('member')} {warning.get('detail')}"
+    assert 0 <= text.index("above") < text.index("below")
+
+
+def test_an_unrelated_dataset_is_not_decided_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = TestClient(create_app(storage=build_shop(tmp_path)))
+    assert _put(client, customers_dataset().model_copy(update={"name": "products"})) == []
+    decided: list[str] = []
+    rule = names_module.unexposed_members
+
+    def counted(dataset: SlayerDataset, **kwargs: Any) -> Any:
+        decided.append(dataset.name)
+        return rule(dataset, **kwargs)
+
+    monkeypatch.setattr(names_module, "unexposed_members", counted)
+    assert _put(client, orders_dataset().model_copy(update={"description": "changed"})) == []
+    assert set(decided) == {"orders", "customers"}

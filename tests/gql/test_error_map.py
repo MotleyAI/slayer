@@ -15,14 +15,15 @@ import slayer.api.query_runner as query_runner
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
 from slayer.core.errors import MissingDriverError
-from slayer.core.models import DatasetField, DatasetMetric
+from slayer.core.models import DatasetField, DatasetMetric, DatasourceConfig, SlayerDataset
+from slayer.database.errors import StatementTimedOut
 from slayer.graphql.catalog import SchemaMeta
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._graphql_fixtures import GRAPHQL_RESPONSE, build_shop, gql, orders_dataset, serving
 from tests._otel_helpers import OtelCapture
 
-_INTERNAL_NAMES = ("_m0", "_d0", "_t0", "__slayer_w")
+_INTERNAL_NAMES = ("__slayer_",)
 
 
 def _save_orders(
@@ -126,21 +127,85 @@ def test_validation_errors_are_capped(client: TestClient) -> None:
     assert len(unknown.json()["errors"]) == 10
 
 
-@pytest.mark.parametrize("error", [ValueError("SELECT secret"), RuntimeError("SELECT secret")])
 def test_engine_text_stays_in_the_log(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: Exception,
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    _raising(monkeypatch, error)
+    _raising(monkeypatch, RuntimeError("SELECT secret"))
     with caplog.at_level(logging.WARNING, logger="slayer.graphql.errors"):
         response = gql(client, "{ shop { orders { id } } }")
     found = _field_error(response)
-    assert found["extensions"]["code"] == ("BAD_QUERY" if isinstance(error, ValueError) else "INTERNAL")
+    assert found["extensions"]["code"] == "INTERNAL"
     assert "SELECT secret" not in response.text
     assert any("SELECT secret" in r.getMessage() or (r.exc_info and "SELECT secret" in str(r.exc_info[1]))
                for r in caplog.records)
-    if isinstance(error, ValueError):
-        assert found["message"].startswith("shop.orders: ValueError: ")
-        assert client.post("/query", json={"population": "orders", "dimensions": ["orders.id"]}).status_code == 400
+
+
+def test_a_plain_value_error(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _raising(monkeypatch, ValueError("no such thing as x"))
+    rest = client.post("/query", json={"population": "orders", "dimensions": ["orders.id"]})
+    assert rest.status_code == 400
+    assert "no such thing as x" in rest.json()["detail"]
+    found = _field_error(gql(client, "{ shop { orders { id } } }"))
+    assert found["extensions"]["code"] == "BAD_QUERY"
+    assert found["message"].startswith("shop.orders: ValueError: ")
+    assert "no such thing as x" in found["message"]
+
+
+def _nested_where(depth: int) -> str:
+    """A ``where`` alternating ``and`` and ``or`` ``depth`` times, two entries at each level, so nothing folds."""
+    where = "{id: {gt: 0}}"
+    for level in range(depth):
+        where = f"{{{'and' if level % 2 else 'or'}: [{{id: {{gt: {level}}}}}, {where}]}}"
+    return where
+
+
+def test_a_where_nested_too_deeply_explains_itself(client: TestClient) -> None:
+    rest = client.post("/query", json={"population": "orders", "dimensions": ["orders.id"],
+                                       "filter": ["(" * 40 + "orders.id > 0" + ")" * 40]})
+    assert rest.status_code == 400, rest.text
+    assert "nest more than" in rest.json()["detail"]
+    error = _field_error(gql(client, "{ shop { orders(where: %s) { id } } }" % _nested_where(80)))
+    assert error["extensions"]["code"] == "BAD_QUERY"
+    assert "nest more than" in error["message"]
+    assert "server log" not in error["message"]
+    assert "__slayer_" not in error["message"]
+
+
+def test_a_statement_that_times_out(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _raising(monkeypatch, StatementTimedOut("statement timeout after 30s: SELECT secret"))
+    error = _field_error(gql(client, "{ shop { orders { id } } }"))
+    assert error["extensions"] == {"code": "DATABASE_ERROR", "kind": "timeout"}
+    assert "SELECT secret" not in error["message"]
+
+
+def test_a_text_or_boolean_value_the_type_cannot_represent(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    db = tmp_path / "leak.db"
+    with transaction(str(db)) as con:
+        con.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, secret TEXT, flag TEXT)")
+        con.execute("INSERT INTO t VALUES (1, X'53454352455431', 'SSN-123-45-6789')")
+    storage = YAMLStorage(base_dir=str(tmp_path / "store"))
+
+    async def save() -> None:
+        await storage.save_datasource(DatasourceConfig(name="ds", type="sqlite", database=str(db)))
+        await storage.save_dataset(SlayerDataset(name="t", sql_table="t", data_source="ds", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="secret", datatype=DataType.STRING),
+            DatasetField(name="flag", datatype=DataType.BOOLEAN)]))
+
+    asyncio.run(save())
+    with caplog.at_level(logging.DEBUG):
+        response = gql(serving(create_app(storage=storage)), "{ ds { t { id secret flag } } }")
+    body = response.json()
+    assert body["data"] == {"ds": {"t": [{"id": 1, "secret": None, "flag": None}]}}
+    assert sorted((e["extensions"]["code"], e["path"][-1]) for e in body["errors"]) == [
+        ("INTERNAL", "flag"), ("INTERNAL", "secret")]
+    logged = [r.getMessage() for r in caplog.records]
+    assert any("secret" in m for m in logged)
+    for leaked in ("SECRET1", "SSN-123-45-6789"):
+        assert leaked not in response.text
+        assert not [m for m in logged if leaked in m]
 
 
 def test_a_server_configuration_error_is_internal(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

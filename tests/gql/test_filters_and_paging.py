@@ -1,4 +1,5 @@
-"""Filters fold as logic does, operands keep their types, objects are groups, and pages are stable."""
+"""Filters fold as logic does, operands keep their types, null tests and lists behave as POST /query's, objects are
+groups, and pages are stable."""
 
 from __future__ import annotations
 
@@ -12,10 +13,11 @@ from fastapi.testclient import TestClient
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField
-from slayer.storage.yaml_storage import YAMLStorage
-from slayer.core.graphql_names import graphql_names
-from slayer.graphql.types import build_schema
+from slayer.graphql.names import graphql_names
 from slayer.graphql.translate import Selected, translate
+from slayer.graphql.types import build_schema
+from slayer.storage.sqlite_conn import transaction
+from slayer.storage.yaml_storage import YAMLStorage
 from tests._graphql_fixtures import build_shop, customers_dataset, gql, orders_dataset, serving
 
 
@@ -96,3 +98,82 @@ def test_an_empty_in_fails_only_its_field(client: TestClient) -> None:
     assert body["data"]["shop"]["orders"] is None
     assert len(body["data"]["shop"]["customers"]) == 3
     assert [e["extensions"]["code"] for e in body["errors"]] == ["BAD_QUERY"]
+
+
+def _ids(response: Any) -> list[int]:
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert "errors" not in body, body
+    return sorted(r["id"] for r in body["data"]["shop"]["orders"])
+
+
+def _refused(response: Any) -> None:
+    assert response.status_code == 400, response.text
+    body = response.json()
+    assert "data" not in body
+    assert [e["extensions"]["code"] for e in body["errors"]] == ["INVALID_QUERY"]
+
+
+@pytest.fixture
+def no_status(tmp_path: Path) -> TestClient:
+    """The shop with order 3 holding no status."""
+    storage = build_shop(tmp_path)
+    with transaction(str(tmp_path / "shop.db")) as con:
+        con.execute("UPDATE orders SET status = NULL WHERE id = 3")
+    return serving(create_app(storage=storage))
+
+
+def _same_as_rest(client: TestClient, *, where: str, rest_filter: str, variables: dict[str, Any]) -> None:
+    """The root field answers as POST /query answers the filter with ``variables`` bound."""
+    rest = client.post("/query", json={"population": "orders", "dimensions": ["orders.id"],
+                                       "filter": [rest_filter], "variables": variables})
+    response = gql(client, f"{{ shop {{ orders(where: {where}) {{ id }} }} }}")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    if rest.status_code == 200:
+        assert _ids(response) == sorted(r["orders.id"] for r in rest.json()["data"])
+        return
+    assert rest.status_code == 400, rest.text
+    assert body["data"] == {"shop": {"orders": None}}
+    [error] = body["errors"]
+    assert (error["extensions"]["code"], error["path"]) == ("BAD_QUERY", ["shop", "orders"])
+
+
+@pytest.mark.parametrize(("op", "rest_op"), [("in", "in"), ("notIn", "not in")])
+def test_an_empty_list(client: TestClient, op: str, rest_op: str) -> None:
+    _same_as_rest(client, where=f"{{status: {{{op}: []}}}}", rest_filter=f"orders.status {rest_op} {{_w0}}",
+                  variables={"_w0": []})
+
+
+@pytest.mark.parametrize(("op", "rest_op"), [("in", "in"), ("notIn", "not in")])
+def test_a_null_element_of_a_list(client: TestClient, op: str, rest_op: str) -> None:
+    _same_as_rest(client, where=f'{{status: {{{op}: ["paid", null]}}}}',
+                  rest_filter=f"orders.status {rest_op} {{_w0}}", variables={"_w0": ["paid", None]})
+
+
+def test_null_tests(no_status: TestClient) -> None:
+    def ids(test: str) -> list[int]:
+        return _ids(gql(no_status, f"{{ shop {{ orders(where: {{status: {test}}}) {{ id }} }} }}"))
+
+    assert ids("{eq: null}") == ids("{isNull: true}") == [3]
+    assert ids("{ne: null}") == ids("{isNull: false}") == [1, 2, 4, 5]
+    assert ids("{isNull: null}") == [1, 2, 3, 4, 5]
+
+
+def test_an_eq_variable_set_to_null(no_status: TestClient) -> None:
+    query = "query($s: String) { shop { orders(where: {status: {eq: $s}}) { id } } }"
+    assert _ids(gql(no_status, query, {"s": None})) == [3]
+    assert _ids(gql(no_status, query)) == [1, 2, 3, 4, 5]
+
+
+@pytest.mark.parametrize("paging", ["limit: -1", "offset: -1"])
+def test_negative_paging(client: TestClient, no_engine: list[object], paging: str) -> None:
+    _refused(gql(client, f"{{ shop {{ orders({paging}) {{ id }} }} }}"))
+    assert no_engine == []
+
+
+def test_offset_defaults_to_zero(client: TestClient) -> None:
+    rows = [gql(client, f"{{ shop {{ orders(limit: 2, orderBy: [{{id: ASC}}]{paging}) {{ id status }} }} }}")
+            for paging in ("", ", offset: 0")]
+    assert rows[0].json() == rows[1].json()
+    assert len(rows[0].json()["data"]["shop"]["orders"]) == 2

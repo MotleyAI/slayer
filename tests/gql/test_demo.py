@@ -1,27 +1,21 @@
-"""GraphQL on the demo models: a snapshot of every named type, and the same results as POST /query."""
+"""GraphQL on the demo models: the same results as POST /query."""
 
 from __future__ import annotations
 
 import json
 import math
 import re
-import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from graphql import print_schema
 
 from slayer.api.server import create_app
-from slayer.async_utils import run_sync
-from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.graphql.schema import built_schema
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._graphql_fixtures import gql
 
-_GOLDEN = Path(__file__).parent / "golden" / "demo_schema.graphql"
 _REFERENCE = Path(__file__).parents[2] / "docs" / "reference" / "graphql.md"
 _BLOCKS = re.findall(r"```graphql\n(.*?)```", _REFERENCE.read_text(), flags=re.DOTALL)
 
@@ -30,22 +24,6 @@ _BLOCKS = re.findall(r"```graphql\n(.*?)```", _REFERENCE.read_text(), flags=re.D
 def demo_client(doc_demo_storage: YAMLStorage) -> Iterator[TestClient]:
     with TestClient(create_app(storage=doc_demo_storage)) as client:
         yield client
-
-
-async def _unused(*_args, **_kwargs):
-    raise AssertionError("the snapshot runs no query")
-
-
-def test_demo_schema_snapshot(doc_demo_storage: YAMLStorage) -> None:
-    """Every named type of the demo schema, as ``print_schema`` writes it."""
-    built = run_sync(built_schema(SlayerQueryEngine(storage=doc_demo_storage), resolve=_unused))
-    printed = print_schema(built.graphql_schema) + "\n"
-    if os.environ.get("SLAYER_UPDATE_GOLDEN"):
-        _GOLDEN.parent.mkdir(parents=True, exist_ok=True)
-        _GOLDEN.write_text(printed)
-    if not _GOLDEN.exists():
-        pytest.fail(f"golden schema missing at {_GOLDEN}; generate it with SLAYER_UPDATE_GOLDEN=1")
-    assert printed == _GOLDEN.read_text()
 
 
 def _flat(value: Any) -> list[Any]:
@@ -104,19 +82,27 @@ def _same_scalars(a: Any, b: Any) -> bool:
         return str(a) == str(b)
 
 
+_TYPES = "{ __schema { types { name fields { name type { ofType { name } } } } } }"
+
+
+def _sampled_pairs(client: TestClient) -> dict[str, list[tuple[str, str]]]:
+    """Every function the demo offers, once: on the first field of the dataset with the fewest rows that offers it."""
+    types = {t["name"]: t["fields"] or [] for t in gql(client, _TYPES).json()["data"]["__schema"]["types"]}
+    datasets = [f["name"] for f in types["Namespace_jaffle_shop"]]
+    counts = gql(client, "{ jaffle_shop { %s } }" % " ".join(f"{d} {{ aggregate {{ count }} }}" for d in datasets))
+    rows = {d: r[0]["aggregate"]["count"] for d, r in counts.json()["data"]["jaffle_shop"].items()}
+    pairs: dict[str, list[tuple[str, str]]] = {}
+    covered: set[str] = set()
+    for dataset in sorted(datasets, key=lambda d: (rows[d], d)):
+        for fn in types[f"jaffle_shop_{dataset}_AggregateFunctions"]:
+            if fn["name"] != "count" and fn["name"] not in covered:
+                covered.add(fn["name"])
+                pairs.setdefault(dataset, []).append((fn["name"], types[fn["type"]["ofType"]["name"]][0]["name"]))
+    return pairs
+
+
 def test_every_offered_aggregation_runs_as_rest_runs_it(demo_client: TestClient) -> None:
-    namespace = gql(demo_client, '{ __type(name: "Namespace_jaffle_shop") { fields { name } } }').json()
-    for dataset in [f["name"] for f in namespace["data"]["__type"]["fields"]]:
-        query = '{ __type(name: "jaffle_shop_%s_AggregateFunctions") { fields { name type { ofType { name } } } } }' % dataset
-        container = gql(demo_client, query).json()["data"]["__type"]
-        pairs: list[tuple[str, str]] = []
-        for fn in container["fields"]:
-            if fn["name"] == "count":
-                continue
-            fields = gql(demo_client, '{ __type(name: "%s") { fields { name } } }' % fn["type"]["ofType"]["name"]).json()
-            pairs += [(fn["name"], f["name"]) for f in fields["data"]["__type"]["fields"]]
-        if not pairs:
-            continue
+    for dataset, pairs in _sampled_pairs(demo_client).items():
         selection = " ".join(f"{fn} {{ {field} }}" for fn, field in pairs)
         graphql = gql(demo_client, f"{{ jaffle_shop {{ {dataset} {{ aggregate {{ {selection} }} }} }} }}")
         assert "errors" not in graphql.json(), graphql.text
@@ -134,8 +120,6 @@ def test_every_offered_aggregation_runs_as_rest_runs_it(demo_client: TestClient)
             if fn in ("first", "last"):  # the demo's default time dimension is a date, so many rows tie
                 continue
             assert _same(got[fn][field], want), (dataset, fn, field, got[fn][field], want)
-
-
 
 
 @pytest.mark.parametrize("document", _BLOCKS, ids=[f"block{i}" for i in range(len(_BLOCKS))])

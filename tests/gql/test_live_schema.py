@@ -4,6 +4,7 @@ last schema meanwhile, and retried after a failed build."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 import time
@@ -15,11 +16,12 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from graphql import get_named_type
+from graphql import GraphQLError, get_named_type
 
 import slayer.graphql.catalog as catalog
 import slayer.graphql.route as route
 import slayer.graphql.schema as schema_module
+import slayer.graphql.types as types_module
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField
@@ -242,10 +244,14 @@ class _RaisingFingerprint(YAMLStorage):
 
 def test_a_storage_with_no_fingerprint(tmp_path: Path, builds: _Builds, clock: list[float]) -> None:
     storage = _NoFingerprint(base_dir=str(build_shop(tmp_path).base_dir))
-    client = TestClient(create_app(storage=storage))
-    for _ in range(100):
+    with TestClient(create_app(storage=storage)) as client:
+        for _ in range(100):
+            assert gql(client, "{ shop { orders(limit: 1) { id } } }").status_code == 200
+        assert builds.count == 1
+        clock[0] += 10
         assert gql(client, "{ shop { orders(limit: 1) { id } } }").status_code == 200
-    assert builds.count == 1
+        on_loop(client, live_schema(client).wait_built)
+        assert builds.count == 2
 
 
 def test_a_fingerprint_read_that_raises(tmp_path: Path, builds: _Builds, clock: list[float]) -> None:
@@ -364,7 +370,7 @@ def test_at_most_32_answers_per_schema(served: TestClient) -> None:
     for i in range(ANSWERS_PER_SCHEMA + 1):
         gql(served, "{ a%d: __typename }" % i)
     assert built.answers.get(("{ a0: __typename }", None)) is None
-    assert built.answers.get(("{ a1: __typename }", None)) == {"data": {"a1": "Query"}}
+    assert json.loads(built.answers.get(("{ a1: __typename }", None)) or b"null") == {"data": {"a1": "Query"}}
     assert built.answers.get(("{ a%d: __typename }" % ANSWERS_PER_SCHEMA, None)) is not None
 
 
@@ -424,3 +430,82 @@ def test_a_300_field_dataset_builds_fast(tmp_path: Path, monkeypatch: pytest.Mon
     for function in ("max", "count_distinct"):
         typed = _function_fields(schema, function=function)
         assert {typed[name] for name in extra} == {typed["status"]}
+
+
+_ASKED = ['{ __type(name: "shop_orders") { name } }', '{  __type(name: "shop_orders") { name } }',
+          '{   __type(name: "shop_orders") { name } }']
+
+
+def _cached(built: Any, query: str) -> bool:
+    return built.answers.get((query, None)) is not None
+
+
+def test_answers_past_the_byte_maximum(stored: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
+    size = len(gql(TestClient(create_app(storage=stored)), _ASKED[0]).content)
+    monkeypatch.setenv("SLAYER_GRAPHQL_INTROSPECTION_CACHE_BYTES", str(2 * size + 1))
+    with TestClient(create_app(storage=stored)) as client:
+        for query in _ASKED:
+            assert gql(client, query).json() == {"data": {"__type": {"name": "shop_orders"}}}
+        built = on_loop(client, live_schema(client).get)
+        assert [_cached(built, q) for q in _ASKED] == [False, True, True]
+        assert gql(client, _ASKED[0]).json() == {"data": {"__type": {"name": "shop_orders"}}}
+        assert _cached(built, _ASKED[0])
+
+
+def test_the_least_recently_used_answer_is_dropped(stored: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
+    size = len(gql(TestClient(create_app(storage=stored)), _ASKED[0]).content)
+    monkeypatch.setenv("SLAYER_GRAPHQL_INTROSPECTION_CACHE_BYTES", str(2 * size + 1))
+    with TestClient(create_app(storage=stored)) as client:
+        for query in (_ASKED[0], _ASKED[1], _ASKED[0], _ASKED[2]):
+            assert gql(client, query).status_code == 200
+        built = on_loop(client, live_schema(client).get)
+        assert [_cached(built, q) for q in (_ASKED[1], _ASKED[0], _ASKED[2])] == [False, True, True]
+
+
+def test_an_answer_larger_than_the_maximum(stored: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SLAYER_GRAPHQL_INTROSPECTION_CACHE_BYTES", "10")
+    with TestClient(create_app(storage=stored)) as client:
+        assert gql(client, _ASKED[0]).json() == {"data": {"__type": {"name": "shop_orders"}}}
+        assert not _cached(on_loop(client, live_schema(client).get), _ASKED[0])
+
+
+def test_a_cached_answer_is_sent_as_first_encoded(served: TestClient) -> None:
+    first = gql(served, _ASKED[0]).content
+    assert on_loop(served, live_schema(served).get).answers.get((_ASKED[0], None)) == first
+    assert gql(served, _ASKED[0]).content == first
+
+
+def test_a_cache_size_that_is_not_a_positive_integer(stored: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SLAYER_GRAPHQL_INTROSPECTION_CACHE_BYTES", "-1")
+    with pytest.raises(ValueError, match="SLAYER_GRAPHQL_INTROSPECTION_CACHE_BYTES"):
+        create_app(storage=stored)
+
+
+def test_one_datasets_type_fails_validation(
+    stored: YAMLStorage, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    validate = types_module.validate_schema
+
+    def failing(schema: Any) -> Any:
+        if schema.get_type("shop_orders") is not None:
+            return [GraphQLError("The type of shop_orders.broken must be Output Type but got: shop_orders_Where.")]
+        return validate(schema)
+
+    monkeypatch.setattr(types_module, "validate_schema", failing)
+    client = TestClient(create_app(storage=stored))
+    with caplog.at_level(logging.WARNING):
+        assert _shop_fields(client) == {"customers"}
+    assert {"datasource": "shop", "dataset": "orders", "member": None, "kind": "dataset",
+            "reason": "failed to build"} in _skipped(client)
+    assert any("'orders'" in r.getMessage() and "failed to build" in r.getMessage() for r in caplog.records)
+
+
+def test_an_error_that_names_no_dataset(
+    served: TestClient, stored: YAMLStorage, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(types_module, "validate_schema",
+                        lambda _schema: [GraphQLError("Query root type must be provided.")])
+    _add_note(stored)
+    rebuilt(served)
+    assert _shop_fields(served) == {"orders", "customers"}
+    assert "note" not in _orders_fields(served)

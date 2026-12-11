@@ -7,13 +7,13 @@ from pathlib import Path
 import pytest
 
 from slayer.async_utils import run_sync
-from slayer.core.aggregation_eligibility import AggregationEligibility, offered_aggregations
+from slayer.core.aggregation_eligibility import AggregationEligibility, custom_aggregations, offered_aggregations
 from slayer.core.enums import DataType
-from slayer.core.models import Aggregation, AggregationParam, DatasetField
+from slayer.core.models import Aggregation, AggregationParam, DatasetField, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._graphql_fixtures import build_shop_duckdb, orders_dataset
+from tests._graphql_fixtures import build_shop, build_shop_duckdb, orders_dataset
 
 
 def _with_custom_aggregations(tmp_path: Path) -> YAMLStorage:
@@ -63,8 +63,31 @@ def test_custom_aggregations_follow_the_gates(tmp_path: Path) -> None:
     assert not {"percentile", "corr", "covar_samp", "covar_pop"} & set(offered["amount"])
 
 
-def test_the_lookup_reads_the_fields_once() -> None:
+def test_the_lookup_is_built_once_per_bind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[str] = []
+    of = AggregationEligibility.of
+
+    def counted(dataset: SlayerDataset) -> AggregationEligibility:
+        built.append(dataset.name)
+        return of(dataset)
+
+    monkeypatch.setattr(AggregationEligibility, "of", staticmethod(counted))
+    engine = SlayerQueryEngine(storage=build_shop(tmp_path))
+    query = {"population": "orders", "metrics": ["sum(orders.amount)", "max(orders.amount)", "min(orders.id)",
+                                                 "count_distinct(orders.status)"]}
+    assert run_sync(engine.execute(query, dry_run=True)).sql
+    assert built == ["orders"]
+
+
+def test_the_gates_read_each_field() -> None:
     eligibility = AggregationEligibility.of(orders_dataset())
     assert eligibility.refusal(field="amount", agg="sum") is None
     assert "restricted to" in (eligibility.refusal(field="id", agg="sum") or "")
     assert "not applicable" in (eligibility.refusal(field="status", agg="sum") or "")
+
+
+def test_a_builtin_name_in_another_case_is_not_custom() -> None:
+    dataset = orders_dataset().model_copy(update={"aggregations": [
+        Aggregation(name="Sum", expression="SUM({value}) * 2"), Aggregation(name="geomean", expression="EXP(AVG(LN({value})))")]})
+    assert AggregationEligibility.of(dataset).custom == frozenset({"geomean"})
+    assert custom_aggregations(dataset) == ["geomean"]

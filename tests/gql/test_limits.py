@@ -74,7 +74,8 @@ def test_an_invalid_setting_fails_startup(shop: YAMLStorage, monkeypatch: pytest
 _DEFAULTS = {
     "max_request_bytes": 1_048_576, "max_document_bytes": 65_536, "max_fields": 1_000, "max_root_fields": 10,
     "max_aliases": 50, "max_depth": 5, "default_limit": 10_000, "max_limit": 100_000, "max_rows": 100_000,
-    "max_concurrent_fields": 4, "rebuild_backoff_seconds": 10,
+    "max_concurrent_fields": 4, "rebuild_backoff_seconds": 10, "max_list_values": 1_000, "max_where_conditions": 100,
+    "introspection_cache_bytes": 67_108_864,
 }
 
 

@@ -96,7 +96,7 @@ def test_no_member_selected_runs_count_star(spied: TestClient, runs: list[dict[s
     assert response.json()["data"]["shop"]["orders"] == [{"__typename": "shop_orders"}]
     [run] = runs
     body = run["body"]
-    assert [(m.metric, m.alias) for m in body.metrics] == [("count(orders.*)", "_m0")]
+    assert [(m.metric, m.alias) for m in body.metrics] == [("count(orders.*)", "__slayer_m0")]
     assert body.dimensions is None
     assert body.time_dimensions is None
     assert run["data_source"] == "shop"
@@ -315,3 +315,29 @@ def test_first_and_last_match_rest(tmp_path: Path, function: str) -> None:
                                        "metrics": [{"metric": f"{function}(orders.status)", "alias": "v"}]}).json()
     assert graphql == {r["orders.customer_id"]: r["v"] for r in rest["data"]}
     assert graphql == ({1: "paid", 2: "paid", 3: "paid"} if function == "first" else {1: "open", 2: "refund", 3: "paid"})
+
+
+def _refused(response: Any) -> None:
+    assert response.status_code == 400, response.text
+    body = response.json()
+    assert "data" not in body
+    assert [e["extensions"]["code"] for e in body["errors"]] == ["INVALID_QUERY"]
+
+
+def test_a_document_nested_too_deeply_to_parse(client: TestClient) -> None:
+    _refused(gql(client, "{ a " * 10_000 + "}" * 10_000))
+    assert [o["id"] for o in _rows(gql(client, "{ shop { orders(limit: 1, orderBy: [{id: ASC}]) { id } } }"),
+                                   "shop", "orders")] == [1]
+
+
+def test_a_document_with_no_operation(client: TestClient) -> None:
+    response = gql(client, "fragment F on Query { __typename }")
+    _refused(response)
+    assert "no operation" in response.json()["errors"][0]["message"]
+
+
+def test_extensions_and_a_null_operation_name(client: TestClient) -> None:
+    response = client.post("/graphql", json={"query": "{ __typename }", "operationName": None,
+                                             "extensions": {"trace": True}})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"data": {"__typename": "Query"}}

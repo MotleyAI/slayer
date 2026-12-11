@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import logging
 from pathlib import Path
 
@@ -10,20 +11,25 @@ import pytest
 from fastapi.testclient import TestClient
 
 import slayer.api.query_runner as query_runner
-from slayer.api.query_runner import run_query
+from slayer import usage_reporting
+from slayer.api.query_runner import QueryInputError, run_query
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
+from slayer.core.errors import SlayerError
 from slayer.core.models import Aggregation, AggregationParam, DatasetField
 from slayer.database.errors import (
     AuthenticationRefused,
     ObjectNotFound,
     SessionStatementRefused,
     SqlClientError,
+    StatementTimedOut,
     WriteStatementRefused,
+    database_failure_kind,
 )
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._graphql_fixtures import build_shop, build_unreachable, orders_dataset
+from tests._usage_reporting_helpers import end_process, quiet_config, show, usage
 
 _REVENUE = {"population": "orders", "metrics": ["orders.revenue"]}
 
@@ -66,6 +72,7 @@ def test_a_statement_the_database_rejects_is_query_failed(tmp_path: Path) -> Non
     (WriteStatementRefused("DROP TABLE orders"), "refused"),
     (SessionStatementRefused("SET search_path"), "refused"),
     (ObjectNotFound("no table orders"), "not_found"),
+    (StatementTimedOut("statement timeout after 30s: SELECT 1"), "timeout"),
 ])
 def test_a_database_failure_names_its_kind(
     shop: YAMLStorage, monkeypatch: pytest.MonkeyPatch, failure: SqlClientError, kind: str,
@@ -107,3 +114,39 @@ def test_rest_without_a_datasource_still_refuses_the_ambiguous_name(tmp_path: Pa
     response = client.post("/query", json={"population": "orders", "metrics": ["count(orders.*)"]})
     assert response.status_code == 400
     assert "multiple datasources" in response.json()["detail"]
+
+
+def test_a_statement_that_times_out_is_its_own_kind() -> None:
+    assert database_failure_kind(StatementTimedOut("cancelled")) == "timeout"
+
+
+def test_strict_conformance_keeps_the_502_body(tmp_path: Path) -> None:
+    with TestClient(create_app(storage=build_unreachable(tmp_path))) as client:
+        response = client.post("/query?conformance=ossie-l3", json={"metrics": ["orders.revenue"]})
+    assert response.status_code == 502
+    assert response.json() == {"detail": {"error": "database_error", "kind": "unavailable"}}
+
+
+def test_the_openapi_description_lists_502(shop: YAMLStorage) -> None:
+    responses = TestClient(create_app(storage=shop)).get("/openapi.json").json()["paths"]["/query"]["post"]["responses"]
+    assert "502" in responses
+
+
+def test_a_refused_request_body_is_a_typed_error_with_its_status(shop: YAMLStorage) -> None:
+    assert issubclass(QueryInputError, SlayerError)
+    response = TestClient(create_app(storage=shop)).post("/query", json={**_REVENUE, "refine": {"limit": 1}})
+    assert response.status_code == 400
+    assert response.json()["detail"] == "'refine' requires 'name' (a saved query-backed dataset)."
+
+
+_T0 = datetime.datetime(2026, 5, 4, 12, 0, tzinfo=datetime.timezone.utc)
+
+
+def test_a_rest_database_failure_is_counted_by_its_class(tmp_path: Path, usage_reporting_env) -> None:
+    quiet_config(last_sent=_T0)
+    usage_reporting_env.set_now(_T0)
+    usage_reporting.start()
+    with TestClient(create_app(storage=build_unreachable(tmp_path))) as client:
+        assert client.post("/query", json=_REVENUE).status_code == 502
+    end_process()
+    assert usage(show(), "rest:/query") == {"ok": 0, "errors": {"db_error": 1}}

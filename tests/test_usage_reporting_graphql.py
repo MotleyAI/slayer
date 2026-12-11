@@ -223,3 +223,22 @@ def test_an_execution_result_without_data_counts_under_internal(
     end_process()
     assert usage(show(), "rest:/graphql") == {"ok": 0, "errors": {"internal": 1}}
     assert raw_config().get("first_query_ok") is None
+
+
+def test_a_skip_on_a_variables_default_is_classified_as_it_runs(tmp_path: Path, started) -> None:
+    client = serving(create_app(storage=build_shop(tmp_path)))
+    query = "query($s: Boolean = true) { __typename shop @skip(if: $s) { orders { id } } }"
+    assert gql(client, query).json() == {"data": {"__typename": "Query"}}
+    end_process()
+    report = show()
+    assert usage(report, "rest:/graphql:introspection") == {"ok": 1, "errors": {}}
+    assert usage(report, "rest:/graphql") == {"ok": 0, "errors": {}}
+
+
+def test_a_document_refused_before_coercion_counts_as_a_query(tmp_path: Path, started) -> None:
+    client = serving(create_app(storage=build_shop(tmp_path)))
+    assert gql(client, "query($n: Int) { shop { orders(limit: $n) { nope } } }").status_code == 400
+    end_process()
+    report = show()
+    assert usage(report, "rest:/graphql") == {"ok": 0, "errors": {"invalid_query": 1}}
+    assert usage(report, "rest:/graphql:introspection") == {"ok": 0, "errors": {}}

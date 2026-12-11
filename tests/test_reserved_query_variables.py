@@ -5,9 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from slayer.api.server import create_app
 from slayer.async_utils import run_sync
-from slayer.core.models import SlayerDataset, reserved_query_variable
+from slayer.core.errors import SlayerError
+from slayer.core.models import SlayerDataset
+from slayer.core.query import reserved_query_variable
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._graphql_fixtures import build_shop, orders_dataset
 
@@ -21,9 +25,16 @@ def _templated(variable: str) -> SlayerDataset:
 def test_a_reserved_variable_name_is_refused_at_save(tmp_path: Path) -> None:
     engine = SlayerQueryEngine(storage=build_shop(tmp_path))
     refused = engine.save_dataset(_templated("__slayer_w0"))
-    with pytest.raises(ValueError, match="__slayer_w0"):
+    with pytest.raises(SlayerError, match="__slayer_w0"):
         run_sync(refused)
     run_sync(engine.save_dataset(_templated("x")))
+
+
+def test_the_refusal_keeps_its_status_on_rest(tmp_path: Path) -> None:
+    client = TestClient(create_app(storage=build_shop(tmp_path)))
+    response = client.put("/datasets/recent", json=_templated("__slayer_w0").model_dump(mode="json", exclude_none=True))
+    assert response.status_code == 400, response.text
+    assert "__slayer_w0" in response.text
 
 
 @pytest.mark.parametrize(("dataset", "found"), [

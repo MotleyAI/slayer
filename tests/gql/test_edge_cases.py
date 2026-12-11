@@ -13,7 +13,7 @@ from slayer.api.server import create_app
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField
 from slayer.graphql.scalars import SCALARS
-from slayer.core.graphql_names import graphql_names
+from slayer.graphql.names import graphql_names
 from slayer.graphql.types import build_schema
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage

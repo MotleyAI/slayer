@@ -10,9 +10,10 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+import slayer.graphql.catalog as catalog
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
-from slayer.core.graphql_names import graphql_names
+from slayer.graphql.names import graphql_names
 from slayer.core.models import Aggregation, DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._graphql_fixtures import build_shop, customers_dataset, gql, orders_dataset, serving
@@ -148,3 +149,90 @@ def test_a_dataset_name_holding_a_newline_is_adjusted_and_logged_on_one_line(tmp
     assert lines
     assert all("\n" not in line for line in lines)
 
+
+
+def _order_items(*, relationship: DatasetRelationship) -> SlayerDataset:
+    """``order-items``, one per order over the orders table, related to ``orders`` by ``relationship``."""
+    return SlayerDataset(name="order-items", sql_table="orders", data_source="shop", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="order_id", datatype=DataType.INTEGER, expression="id")], relationships=[relationship])
+
+
+_TO_ORDERS = DatasetRelationship(to="orders", from_columns=["order_id"], to_columns=["id"])
+
+
+def _type_fields(client: TestClient, name: str) -> set[str]:
+    response = gql(client, "query($n: String!) { __type(name: $n) { fields { name } } }", {"n": name})
+    return {f["name"] for f in response.json()["data"]["__type"]["fields"]}
+
+
+def test_a_relationship_to_a_dataset_with_an_adjusted_name(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    asyncio.run(storage.save_dataset(_order_items(relationship=_TO_ORDERS)))
+    client = serving(create_app(storage=storage))
+    assert "orders" in _type_fields(client, "shop_order_items")
+    assert "order_items" in _type_fields(client, "shop_orders")
+    body = gql(client, "{ shop { orders(orderBy: [{id: ASC}]) { id order_items { aggregate { count } } } } }").json()
+    assert "errors" not in body, body
+    rest = client.post("/query", json={"population": "orders", "dimensions": ["orders.id"],
+                                       "metrics": ['count(orders."order-items".*)'],
+                                       "order": [{"column": "orders.id", "direction": "asc"}]})
+    assert rest.status_code == 200, rest.text
+    got = [(o["id"], o["order_items"]["aggregate"]["count"]) for o in body["data"]["shop"]["orders"]]
+    assert got == [(r["orders.id"], next(v for k, v in r.items() if k != "orders.id")) for r in rest.json()["data"]]
+    through = gql(client, "{ shop { orders(where: {order_items: {aggregate: {count: {gte: 1}}}}, "
+                          "orderBy: [{order_items: {aggregate: {count: DESC}}}, {id: ASC}]) "
+                          "{ id order_items { aggregate { count } } } } }").json()
+    assert "errors" not in through, through
+    assert [(o["id"], o["order_items"]["aggregate"]["count"]) for o in through["data"]["shop"]["orders"]] == got
+    assert not [s for s in _meta(client) if s["member"] in ("order-items", "order_items", "orders")]
+
+
+def test_a_named_relationship_with_an_invalid_name(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    asyncio.run(storage.save_dataset(_order_items(relationship=_TO_ORDERS)))
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={"relationships": [
+        *orders_dataset().relationships,
+        DatasetRelationship(name="line-items", to="order-items", from_columns=["id"], to_columns=["order_id"])]})))
+    client = serving(create_app(storage=storage))
+    assert "line-items" not in _type_fields(client, "shop_orders")
+    assert {"datasource": "shop", "dataset": "orders", "member": "line-items", "reason": "invalid name"} in _meta(client)
+
+
+def test_a_stored_dataset_with_a_reserved_variable(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    asyncio.run(storage.save_dataset(SlayerDataset(
+        name="recent", data_source="shop", fields=orders_dataset().fields,
+        sql="SELECT * FROM orders WHERE status <> '{__slayer_w0}'", query_variables={"__slayer_w0": "open"})))
+    client = serving(create_app(storage=storage))
+    assert "recent" not in _type_fields(client, "Namespace_shop")
+    assert {"datasource": "shop", "dataset": "recent", "member": None, "reason": "reserved name"} in _meta(client)
+    rest = client.post("/query", json={"population": "recent", "dimensions": ["recent.id"]})
+    assert rest.status_code == 200, rest.text
+    assert len(rest.json()["data"]) == 4
+
+
+def test_a_reserved_variable_is_named_before_a_missing_one(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    asyncio.run(storage.save_dataset(SlayerDataset(
+        name="recent", data_source="shop", fields=orders_dataset().fields,
+        sql="SELECT * FROM orders WHERE status <> '{__slayer_w0}'")))
+    client = serving(create_app(storage=storage))
+    assert [s["reason"] for s in _meta(client) if s["dataset"] == "recent"] == ["reserved name"]
+
+
+def test_a_dataset_that_failed_to_build_has_no_adjusted_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = build_shop(tmp_path)
+    asyncio.run(storage.save_dataset(_order_items(relationship=_TO_ORDERS)))
+    spec = catalog._spec
+
+    def failing(dataset: SlayerDataset, **kwargs: Any) -> Any:
+        if dataset.name == "order-items":
+            raise RuntimeError("cannot build the types of order-items")
+        return spec(dataset, **kwargs)
+
+    monkeypatch.setattr(catalog, "_spec", failing)
+    client = serving(create_app(storage=storage))
+    body = gql(client, "{ _meta { adjusted { dataset original name } } }").json()
+    assert not [a for a in body["data"]["_meta"]["adjusted"] if a["dataset"] == "order-items"]
+    assert {"datasource": "shop", "dataset": "order-items", "member": None, "reason": "failed to build"} in _meta(client)

@@ -96,7 +96,7 @@ def test_tie_breakers_follow_an_order_by_in_document_order(spied: TestClient, ru
     body = _body(runs)
     columns = {d.alias: d.field for d in [*body.dimensions, *body.time_dimensions]}
     assert [(o.field, o.direction) for o in body.order] == [
-        ("orders.revenue", "desc"), ("_d0", "asc"), ("_t0", "asc"), ("_d1", "asc")]
+        ("orders.revenue", "desc"), ("__slayer_d0", "asc"), ("__slayer_t0", "asc"), ("__slayer_d1", "asc")]
     assert [columns[o.field] for o in body.order[1:]] == ["orders.status", "orders.ordered_at",
                                                          "orders.customers.region"]
 
