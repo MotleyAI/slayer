@@ -14,7 +14,7 @@ from decimal import Decimal
 from functools import partial
 from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Tuple, TypeGuard, cast
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.errors import (
     AmbiguousReferenceError,
@@ -66,7 +66,7 @@ from slayer.core.enums import RANK_FAMILY_TRANSFORMS, TRANSFORM_POSITIONAL_KWARG
 from slayer.core.granularity import CustomGranularity, Granularity, resolve_granularity, unknown_granularity_message
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS, key_display
 from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
-from slayer.core.keys import FieldTypeFn, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type
+from slayer.core.keys import FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type
 from slayer.core.relationship_walker import (
     canonical_token,
     observe_read,
@@ -117,6 +117,7 @@ from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.core.syntax import (
     AggCall,
+    Filtered,
     ArrayLit,
     Arith,
     BoolOp,
@@ -548,6 +549,9 @@ def _bind(
         return _bind_array_literal(parsed, sub=sub)
     if isinstance(parsed, WindowCall):
         return _bind_window(parsed, sub=sub, scope=scope, bundle=bundle)
+    if isinstance(parsed, Filtered):
+        return _bind_filtered_term(parsed, scope=scope, bundle=bundle, in_filter=in_filter, alias_map=alias_map,
+                                   metric_ctx=metric_ctx, dim_alias_map=dim_alias_map)
     raise ValueError(
         f"Unsupported ParsedExpr node: {type(parsed).__name__}"
     )
@@ -1922,10 +1926,10 @@ def _source_anchors(
     found: List[SlayerDataset] = []
     # Attached constituents (nested aggregations, transforms, and references bound to them) are opaque: only
     # row-level leaves anchor the source.
-    attached = {id(n) for t in walk_parsed(parsed.source) if isinstance(t, (AggCall, TransformCall))
+    attached = {id(n) for t in walk_parsed(parsed.source) if isinstance(t, (AggCall, TransformCall, Filtered))
                 for n in walk_parsed(t)}
     for node in walk_parsed_refs(parsed.source):
-        if isinstance(node, AggCall) or id(node) in attached or (
+        if isinstance(node, (AggCall, Filtered)) or id(node) in attached or (
                 isinstance(node, (Ref, DottedRef))
                 and _binds_to_aggregate(node, scope=scope, bundle=bundle, metric_ctx=metric_ctx)):
             continue
@@ -2082,6 +2086,18 @@ def _filter_error(reason: str) -> AggregationFilterError:
     )
 
 
+def _row_condition(
+    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx,
+    dim_alias_map: Optional[Dict[str, "ValueKey"]],
+) -> ValueKey:
+    """A ``FILTER`` condition bound; one reading an aggregate is refused."""
+    condition = _bind(parsed, scope=scope, bundle=bundle, in_filter=False, dim_alias_map=dim_alias_map,
+                      metric_ctx=metric_ctx)
+    if _carries_aggregate(condition):
+        raise _filter_error("needs a row-level condition; it cannot read an aggregate, a transform or a metric.")
+    return condition
+
+
 def _bind_filtered_agg(
     parsed: AggCall, *,
     scope: DatasetScope,
@@ -2090,29 +2106,114 @@ def _bind_filtered_agg(
     metric_ctx: MetricResolutionCtx,
     dim_alias_map: Optional[Dict[str, "ValueKey"]] = None,
 ) -> AggregateKey:
-    """``agg(…) FILTER (WHERE c)``: the aggregation over the rows (an operand's cells) where ``c`` holds. A
-    built-in over rows masks every row-level input by ``c``; an operand's cells, a star source, a ranked pick and a
-    non-built-in carry ``c`` on the key."""
-    condition = _bind(parsed.filter, scope=scope, bundle=bundle, in_filter=False, dim_alias_map=dim_alias_map,
-                      metric_ctx=metric_ctx)
-    if _carries_aggregate(condition):
-        raise _filter_error("needs a row-level condition; it cannot read an aggregate, a transform or a metric.")
+    """``agg(…) FILTER (WHERE c)``: the aggregation over the rows (an operand's cells) where ``c`` holds."""
+    condition = _row_condition(parsed.filter, scope=scope, bundle=bundle, metric_ctx=metric_ctx,
+                               dim_alias_map=dim_alias_map)
     key = _bind_agg_call_in(
         parsed.model_copy(update={"filter": None}), scope=scope, bundle=bundle, alias_map=alias_map,
         metric_ctx=metric_ctx, dim_alias_map=dim_alias_map,
     )
     if not isinstance(key, AggregateKey):
         raise _filter_error("applies only to an aggregation over rows.")
+    return _conditioned(key, condition=condition)
+
+
+def _conditioned(key: AggregateKey, *, condition: ValueKey) -> AggregateKey:
+    """``key`` over the rows where its own condition and ``condition`` hold. A built-in over rows masks every
+    row-level input; an operand's cells, a star source, a ranked pick and a non-built-in carry it on the key."""
+    home = source_anchor_path(key.source)
+    key, own = without_condition(key)
+    if own is not None:
+        condition = ArithmeticKey(op="and", operands=(*split_top_level_and(own), *split_top_level_and(condition)))
     carried = key.model_copy(update={"filter": condition})
     if is_attached_source(key.source) or is_ranked(key):
         return carried
     masked = input_masked(key, condition=condition)
-    if source_anchor_path(masked.source) == source_anchor_path(key.source):
+    if source_anchor_path(masked.source) == home:
         return masked if key.builtin else carried
-    if isinstance(key.source, StarKey) and not source_anchor_path(key.source):
+    if isinstance(key.source, StarKey) and not home:
         # The condition reads a joined dataset: the star keeps the count's home.
         return carried
     raise _filter_error("must read the aggregated rows' own dataset or datasets joined to it one-to-one.")
+
+
+def _bind_filtered_term(
+    parsed: Filtered, *,
+    scope: DatasetScope,
+    bundle: ResolvedSourceBundle,
+    in_filter: bool,
+    alias_map: Optional[Dict[str, "ValueKey"]],
+    metric_ctx: MetricResolutionCtx,
+    dim_alias_map: Optional[Dict[str, "ValueKey"]],
+) -> ValueKey:
+    """``E FILTER (WHERE c)``: ``E`` with ``c``, bound where the clause is written, on every aggregation inside it
+    that reads rows; an aggregation over cells takes none, its operand in turn."""
+    condition = _row_condition(parsed.condition, scope=scope, bundle=bundle, metric_ctx=metric_ctx,
+                               dim_alias_map=dim_alias_map)
+    operand = _bind(parsed.operand, scope=scope, bundle=bundle, in_filter=in_filter, alias_map=alias_map,
+                    metric_ctx=metric_ctx, dim_alias_map=dim_alias_map)
+    filtered = _FilterDistribution(condition=condition, writer=scope.population, bundle=bundle)
+    key = filtered.visit(operand)
+    if not filtered.applied:
+        raise _filter_error(f"applies only to a term holding an aggregation over rows; "
+                            f"`{canonical_metric_text(parsed.operand)}` holds none.")
+    return key
+
+
+class _FilterDistribution(BaseModel):
+    """One ``FILTER`` condition, bound on ``writer``, put on every aggregation of a bound term that reads rows."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    condition: ValueKey
+    writer: Optional[InstanceOf[SlayerDataset]] = None
+    bundle: InstanceOf[ResolvedSourceBundle]
+    applied: int = 0
+
+    def visit(self, key: ValueKey) -> ValueKey:
+        if isinstance(key, AggregateKey):
+            if is_attached_source(key.source):
+                return key.model_copy(update={"source": self.visit(key.source)})
+            # Its aggregate-valued parameters are aggregates the term reads too.
+            update = {"source": self.visit(key.source), "args": tuple(self._parameter(a) for a in key.args),
+                      "kwargs": tuple((k, self._parameter(v)) for k, v in key.kwargs)}
+            self.applied += 1
+            return self._conditioned(key.model_copy(update=update))
+        if isinstance(key, TransformKey):
+            return key.model_copy(update={"input": self.visit(key.input)})
+        if isinstance(key, (AttachedKey, WindowKey)) or not isinstance(key, VALUE_KEY_TYPES):
+            return key
+        return key.map_children(self.visit)
+
+    def _parameter(self, value: Any) -> Any:
+        return self.visit(value) if isinstance(value, VALUE_KEY_TYPES) else value
+
+    def _conditioned(self, key: AggregateKey) -> AggregateKey:
+        """``key`` conditioned in its own frame, as its written-out ``FILTER`` is (semantics Axiom 2.6)."""
+        frame = aggregate_frame(key)
+        if frame is None:
+            return _conditioned(key, condition=unanchored_leaves(self.condition))
+        local = _conditioned(unframed_aggregate(key, frame=frame), condition=unanchored_leaves(self._in_frame(frame)))
+        return framed_aggregate(local, frame=frame)
+
+    def _in_frame(self, frame: str) -> ValueKey:
+        """The condition read from dataset ``frame``: each reference by ``frame``'s route to its anchor."""
+        writer = self.writer
+        if writer is None:
+            return self.condition
+        datasets = {**self.bundle.datasets_by_name, writer.name: writer}
+        reader = datasets[frame]
+
+        def leaf(k: ValueKey) -> ValueKey:
+            if isinstance(k, (FieldKey, FieldSqlKey)):
+                anchor, hops = (k.anchor[0], k.anchor[1:]) if k.anchor else (writer.name, k.path)
+                if anchor not in datasets or is_spine(datasets[anchor]):
+                    return k
+                route = anchor_route(reader=reader, anchor=datasets[anchor], datasets_by_name=datasets).route
+                return k.model_copy(update={"path": (*route, *hops), "anchor": None})
+            return k if isinstance(k, (AggregateKey, TransformKey, AttachedKey)) else k.map_children(leaf)
+
+        return leaf(self.condition)
 
 
 def _bind_date_trunc(
@@ -2527,7 +2628,7 @@ def _bind_quoted_arg(
     nodes = list(walk_parsed(parsed))
     if any(isinstance(node, WindowCall) for node in nodes):
         raise QuotedArgumentRefused("it contains a window function")
-    if any(isinstance(node, (AggCall, TransformCall)) for node in nodes):
+    if any(isinstance(node, (AggCall, TransformCall, Filtered)) for node in nodes):
         raise QuotedArgumentRefused("it contains an aggregate")
     bound = _bind_agg_arg(parsed, scope=scope, bundle=bundle, dim_alias_map=dim_alias_map, metric_ctx=metric_ctx)
     if not isinstance(parsed, Literal) and _carries_aggregate(cast(ValueKey, bound)):

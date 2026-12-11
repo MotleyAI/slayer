@@ -868,7 +868,8 @@ class NoRowSourceError(SlayerError, ValueError):
 
 
 class ConceptQueryReason(str, Enum):
-    """Why a concept query cannot be read, or why an ontology member is not evaluated or not readable."""
+    """Why a concept query cannot be read, why an ontology member is not evaluated or not readable, or why a rule is not
+    checked."""
 
     UNKNOWN_ONTOLOGY = "unknown_ontology"
     AMBIGUOUS_ONTOLOGY = "ambiguous_ontology"
@@ -887,6 +888,8 @@ class ConceptQueryReason(str, Enum):
     NOT_MAPPED = "not_mapped"
     SEVERAL_DATASETS = "several_datasets"
     IDENTIFIER_MISMATCH = "identifier_mismatch"
+    QUERY_FAILED = "query_failed"
+    UNRESOLVED_MAPPING = "unresolved_mapping"
 
 
 class ConceptQueryError(SlayerError):
@@ -1353,18 +1356,6 @@ class AggArgumentError(SlayerError, ValueError):
             cls_name=type(self).__name__,
             summary=f"{expression}: AGG takes a dataset metric{f' — {reason}' if reason else ''}.",
             suggestion="Write AGG(<dataset>.<metric>), e.g. AGG(orders.total_revenue).",
-        ))
-
-
-class AggFilterError(SlayerError, ValueError):
-    """``AGG(…)`` with a ``FILTER (WHERE …)`` clause."""
-
-    def __init__(self, *, expression: str) -> None:
-        self.expression = expression
-        super().__init__(_format_error_message(
-            cls_name=type(self).__name__,
-            summary=f"{expression}: AGG takes no FILTER clause.",
-            suggestion="Define a dataset metric with the filter and evaluate that.",
         ))
 
 
