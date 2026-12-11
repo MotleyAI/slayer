@@ -31,4 +31,4 @@
 ## 5. Docs and gates
 
 - [x] 5.1 `docs/concepts/ontologies.md` › Checks against the data: the checked forms per level, the two-valued reading, what stays not checked and the typed reasons; update every `validate_datasets` reference (REST, MCP, CLI, Python) naming `rule` and the typed reasons, and `slayer/memories/help_content` if it describes the checks; verify `zensical.toml` nav unchanged or updated
-- [ ] 5.2 Run the local test scope (`la-affected-tests --base main` plus the DEV-2474/2475/2476 ontology suites), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check` and `openspec validate dev-2594-ossie-layer-4-data-checks-check-every-requires --strict`; all green
+- [x] 5.2 Run the local test scope (`la-affected-tests --base main` plus the DEV-2474/2475/2476 ontology suites), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check` and `openspec validate dev-2594-ossie-layer-4-data-checks-check-every-requires --strict`; all green
