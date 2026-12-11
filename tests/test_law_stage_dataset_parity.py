@@ -68,12 +68,33 @@ CASES: dict[str, _Case] = {
     "stage_over_a_stage": _Case(target="b", stages=[
         _stage("a", dimensions=["orders.customer_id"]),
         q(name="b", population="a", dimensions=["a.customer_id"], metrics=[m("sum(a.revenue)", "rev_b")])]),
+    "root_field_spelled_in_another_case": _Case(target="s", stages=[_stage(dimensions=["orders.CUSTOMER_ID"])]),
+    "stage_over_a_stage_spelled_in_another_case": _Case(target="b", stages=[
+        _stage("a", dimensions=["orders.customer_id"]),
+        q(name="b", population="a", dimensions=["a.CUSTOMER_ID"], metrics=[m("sum(a.revenue)", "rev_b")])]),
+    "stage_over_an_alias_spelled_in_another_case": _Case(target="b", key="cid", stages=[
+        _stage("a", dimensions=[{"field": "orders.customer_id", "alias": "cid"}]),
+        q(name="b", population="a", dimensions=["a.CID"], metrics=[m("sum(a.revenue)", "rev_b")])]),
     "set_query": _Case(target="u", stages=[
         _stage("s1", dimensions=["orders.customer_id"], metrics=[]),
         _stage("s2", dimensions=["orders.customer_id"], metrics=[], filter=["orders.amount > 10"]),
         SetQuery.model_validate({"name": "u", "operation": "union", "inputs": ["s1", "s2"]})]),
     "renamed_pass_through_key": _Case(target="s", key="cid", datasets=with_datasets(_renamed_orders()),
                                       stages=[_stage(dimensions=["orders.cid"])]),
+    "stored_query_backed_stage_extending_its_root": _Case(target="pc", key="region_id", stored=[_stored("pc", _stage(
+        None, dimensions=["orders.region_id"], extensions=[ext("orders", relationship_to(
+            "regions", [("region_id", "id")], cardinality="many_to_one"))]))]),
+    "stage_extending_its_root": _Case(target="s", key="region_id", stages=[_stage(
+        dimensions=["orders.region_id"], extensions=[ext("orders", relationship_to(
+            "regions", [("region_id", "id")], cardinality="many_to_one"))])]),
+    "stage_over_an_inferred_pin": _Case(target="b", stages=[
+        _stage("a", dimensions=["orders.customer_id"]),
+        q(name="b", population="a", population_inferred=True, dimensions=["a.customer_id"],
+          metrics=[m("sum(a.revenue)", "rev_b")])]),
+    "stored_query_backed_inferred_pin": _Case(target="pc", stored=[_stored(
+        "pc", _stage("a", dimensions=["orders.customer_id"]),
+        q(population="a", population_inferred=True, dimensions=["a.customer_id"],
+          metrics=[m("sum(a.revenue)", "rev_pc")]))]),
     "stored_query_backed_one_stage": _Case(target="pc", stored=[
         _stored("pc", _stage(None, dimensions=["orders.customer_id"]))]),
     "stored_query_backed_multi_stage": _Case(target="pc", stored=[_stored(

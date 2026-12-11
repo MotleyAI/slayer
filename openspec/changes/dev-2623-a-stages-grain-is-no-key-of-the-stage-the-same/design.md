@@ -64,8 +64,9 @@ consulted once — no pipeline reorder); system P10 (stand-in fields stay `OPAQU
    `_sibling_stage` follows producers — and builds its stand-in by the builder with `saved=` the stored dataset, the
    stored fields and their types kept (saved relationships then validate against the same fields the save did). Sibling
    stages pass `saved=None`: spliced stages do not exist when inference runs. (user; codex)
-8. **The lender's behaviour is unchanged**: population lending, its failure fallback and cycle termination stay as
-   they are; only what a lent or plain sibling is built into changes. (codex)
+8. **The lender's behaviour is unchanged**, except that an inferred pin lends like an explicit population, as binding
+   reads it: population lending, its failure fallback and cycle termination stay as they are; only what a lent or
+   plain sibling is built into changes. (codex; CodeRabbit, user)
 9. **Parity test scope** (`tests/test_law_stage_dataset_parity.py`): for a single-column grain, a composite grain, a
    grain with a time dimension, two time dimensions on one source (granularity suffix), an aliased dimension, a raw-row
    stage, a stage over a stage, a set query, a renamed pass-through key, and stored query-backed models (one stage and

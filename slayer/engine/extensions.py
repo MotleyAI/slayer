@@ -23,8 +23,8 @@ from slayer.core.relationship_walker import OrientedRelationship, resolve_hop, w
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.query import (
-    DatasetExtension, JoinedRelation, SlayerQuery, TimeDimension, computed_dimension_name, declared_aliases, extension_dataset_names,
-    field_ref_of,
+    DatasetExtension, FieldRef, JoinedRelation, SlayerQuery, TimeDimension, computed_dimension_name, declared_aliases,
+    extension_dataset_names, field_ref_of,
 )
 from slayer.core.refs import auto_name_from_expression
 from slayer.core.syntax import (
@@ -49,7 +49,7 @@ __all__ = [
     "QueryScope",
     "apply_query_extensions",
     "extend_over_inherited",
-    "extension_columns",
+    "extension_fields",
     "extension_of",
     "query_field_texts",
     "query_reference_parts",
@@ -441,7 +441,7 @@ def _scope(
     )
 
 
-def extension_columns(name: str, *, query: SlayerQuery) -> List[str]:
+def extension_fields(name: str, *, query: SlayerQuery) -> List[str]:
     """The output fields of sibling stage ``name`` that ``query``'s extension relationships name, on either side."""
     return list(dict.fromkeys(
         pair[0 if e.dataset == name else 1]
@@ -453,36 +453,43 @@ def extension_columns(name: str, *, query: SlayerQuery) -> List[str]:
 def sibling_host(name: str, *, query: SlayerQuery, data_source: str) -> SlayerDataset:
     """Sibling stage ``name`` as ``query``'s names read it: the output fields its extension relationships name."""
     return SlayerDataset.model_construct(
-        name=name, data_source=data_source, fields=[DatasetField(name=k) for k in extension_columns(name, query=query)])
+        name=name, data_source=data_source, fields=[DatasetField(name=k) for k in extension_fields(name, query=query)])
 
 
-def stage_grain_names(query: SlayerQuery) -> List[str]:
+#: A reference's parts in the spelling its targets declare (``None``: as written).
+Respell = Optional[Callable[[FieldRef], Tuple[str, ...]]]
+
+
+def stage_grain_names(query: SlayerQuery, *, respell: Respell = None) -> List[str]:
     """The output column names of stage ``query``'s dimensions and time dimensions, read statically."""
     root = query.population_name
-    return list(dict.fromkeys([*_dimension_names(query, root=root),
-                               *_time_dimension_field_names(query.time_dimensions or [], root=root)]))
+    return list(dict.fromkeys([*_dimension_names(query, root=root, respell=respell),
+                               *_time_dimension_field_names(query.time_dimensions or [], root=root, respell=respell)]))
 
 
-def _dimension_names(query: SlayerQuery, *, root: Optional[str]) -> List[str]:
-    return [d.alias or _reference_field_name(d.field, root=root) or computed_dimension_name(d.template)
+def _dimension_names(query: SlayerQuery, *, root: Optional[str], respell: Respell) -> List[str]:
+    return [d.alias or _reference_field_name(d.field, root=root, respell=respell) or computed_dimension_name(d.template)
             for d in query.dimensions or []]
 
 
-def stage_output_names(query: SlayerQuery) -> List[str]:
-    """The output column names of stage ``query`` as its compiled schema names them, read statically."""
+def stage_output_names(query: SlayerQuery, *, respell: Respell = None) -> List[str]:
+    """The output column names of stage ``query`` as its compiled schema names them, read statically; ``respell``
+    gives references their declared spelling, as compilation does."""
     root = query.population_name
     aliases = declared_aliases(query)
-    names: List[str] = _dimension_names(query, root=root)
-    names.extend(_time_dimension_field_names(query.time_dimensions or [], root=root))
+    names: List[str] = _dimension_names(query, root=root, respell=respell)
+    names.extend(_time_dimension_field_names(query.time_dimensions or [], root=root, respell=respell))
     for m in query.metrics or []:
-        names.append(m.alias or _reference_field_name(m.metric, root=root) or _expression_field_name(
+        names.append(m.alias or _reference_field_name(m.metric, root=root, respell=respell) or _expression_field_name(
             m.metric, root=root, aliases=aliases))
     return list(dict.fromkeys(names))
 
 
-def _time_dimension_field_names(tds: Sequence[TimeDimension], *, root: Optional[str]) -> List[str]:
+def _time_dimension_field_names(
+    tds: Sequence[TimeDimension], *, root: Optional[str], respell: Respell = None,
+) -> List[str]:
     """Time-dimension field names; an unaliased one whose source another one shares takes its granularity suffix."""
-    sources = [("ref", f) if (f := _reference_field_name(td.field, root=root)) else ("expr", td.template)
+    sources = [("ref", f) if (f := _reference_field_name(td.field, root=root, respell=respell)) else ("expr", td.template)
                for td in tds]
     shared = Counter(sources)
     out: List[str] = []
@@ -497,9 +504,12 @@ def _flat_name(key: Sequence[str], *, root: Optional[str], head_quoted: bool = F
     return "__".join(drop_root_hop(key, root, head_quoted=head_quoted))
 
 
-def _reference_field_name(text: str, *, root: Optional[str]) -> Optional[str]:
+def _reference_field_name(text: str, *, root: Optional[str], respell: Respell = None) -> Optional[str]:
     ref = field_ref_of(text)
-    return None if ref is None else _flat_name(ref.parts, root=root, head_quoted=bool(ref.quoted and ref.quoted[0]))
+    if ref is None:
+        return None
+    return _flat_name(respell(ref) if respell is not None else ref.parts, root=root,
+                      head_quoted=bool(ref.quoted and ref.quoted[0]))
 
 
 def _expression_field_name(text: str, *, root: Optional[str], aliases: Sequence[str]) -> str:
