@@ -11,26 +11,26 @@
 
 ## 2. Path identity in the route search
 
-- [ ] 2.1 In `slayer/core/relationship_search.py`, build each route's row term from `OrientedRelationship.column_pairs` (key fields bound to pinned values; opaque hops per design 15) and group routes into classes in `routes` / `count_routes`, each class reporting its shortest member and whether that length is tied; bounded search per design 16. Verify: tasks 1.5–1.6 unit tests pass.
-- [ ] 2.2 Make every path-counting caller consume classes: `dimension_routing.resolve_route` (Ossie, to-one, any-route tiers, classes formed within each tier), `anchors._determines`, `to_one_route`, `source_frame`, `explicit_spellings` (one spelling per class), and the linkage and candidate rules in `slayer/engine/population/inference.py`. Written routes stay untouched. Verify: task 1.5 tests pass.
+- [x] 2.1 In `slayer/core/relationship_search.py`, build each route's row term from `OrientedRelationship.column_pairs` (key fields bound to pinned values; opaque hops per design 15) and group routes into classes in `routes` / `count_routes`, each class reporting its shortest member and whether that length is tied; bounded search per design 16. Verify: tasks 1.5–1.6 unit tests pass.
+- [x] 2.2 Make every path-counting caller consume classes: `dimension_routing.resolve_route` (Ossie, to-one, any-route tiers, classes formed within each tier), `anchors._determines`, `to_one_route`, `source_frame`, `explicit_spellings` (one spelling per class), and the linkage and candidate rules in `slayer/engine/population/inference.py`. Written routes stay untouched. Verify: task 1.5 tests pass.
 
 ## 3. The source anchor reads grain and filters
 
-- [ ] 3.1 In `slayer/engine/population/home_reading.py`, read every non-spine query reference in a home's grain and filters through its frame (`home_frame`): the frame's `anchor_route`, composed with the reverse of the home's path, cancelling the longest common prefix of oriented relationships (design 12); a reference anchored at the home reads the home row; no frame → the home is its own frame. `_read_from_frame` becomes the general case; `_product_anchor` reads through the frame. Verify: tasks 1.2–1.3 and 1.7 pass.
-- [ ] 3.2 Audit the other places a home routes a query reference on its own (`slayer/engine/compile/stages.py` callers of `anchor_route(reader=home, …)` and `home_reach`, `row_supply.py`) and route them through the same reader. Verify: grep shows no remaining independent home routing of a query reference outside the spine.
-- [ ] 3.3 A non-population source anchor's ambiguity names the aggregation's source spelled from the population over each of its path classes to that anchor, each candidate checked to bind from the population (design 8). Verify: the 1.2 scenario passes.
+- [x] 3.1 In `slayer/engine/population/home_reading.py`, read every non-spine query reference in a home's grain and filters through its frame (`home_frame`): the frame's `anchor_route`, composed with the reverse of the home's path, cancelling the longest common prefix of oriented relationships (design 12); a reference anchored at the home reads the home row; no frame → the home is its own frame. `_read_from_frame` becomes the general case; `_product_anchor` reads through the frame. Verify: tasks 1.2–1.3 and 1.7 pass.
+- [x] 3.2 Audit the other places a home routes a query reference on its own (`slayer/engine/compile/stages.py` callers of `anchor_route(reader=home, …)` and `home_reach`, `row_supply.py`) and route them through the same reader. Verify: grep shows no remaining independent home routing of a query reference outside the spine.
+- [x] 3.3 A non-population source anchor's ambiguity names the aggregation's source spelled from the population over each of its path classes to that anchor, each candidate checked to bind from the population (design 8). Verify: the 1.2 scenario passes.
 
 ## 4. The meaning-change notice
 
-- [ ] 4.1 Compute each home's former readings (its own route; the full back-read for a reference anchored at the source anchor) beside the new one, and when they are not one path emit one informational structured warning per (aggregation, reference) for fresh queries naming a population, collected at the response boundary; mark it for removal in 3.0 under `compatibility/removal-tripwire`. Verify: task 1.4 passes and the removal-tripwire test lists the notice.
+- [x] 4.1 Compute each home's former readings (its own route; the full back-read for a reference anchored at the source anchor) beside the new one, and when they are not one path emit one informational structured warning per (aggregation, reference) for fresh queries naming a population, collected at the response boundary; mark it for removal in 3.0 under `compatibility/removal-tripwire`. Verify: task 1.4 passes and the removal-tripwire test lists the notice.
 
 ## 5. Harnesses and docs
 
-- [ ] 5.1 Apply the approved `architecture/semantics.arc42.md` edits verbatim (design 3: Axiom 3.4, Principle 1 and its tag). Verify: `poetry run la-arch-check` passes.
-- [ ] 5.2 Update `docs/concepts/references.md` and `docs/concepts/queries.md` where they state routing: the source anchor reads grain and filters, path identity, written routes as written. Verify: `grep -rn "more than one path\|only to-one path" docs/` shows no stale statement.
+- [x] 5.1 Apply the approved `architecture/semantics.arc42.md` edits verbatim (design 3: Axiom 3.4, Principle 1 and its tag). Verify: `poetry run la-arch-check` passes.
+- [x] 5.2 Update `docs/concepts/references.md` and `docs/concepts/queries.md` where they state routing: the source anchor reads grain and filters, path identity, written routes as written. Verify: `grep -rn "more than one path\|only to-one path" docs/` shows no stale statement.
 
 ## 6. Gates
 
-- [ ] 6.1 Run the local test scope (`la-affected-tests --base main`, plus `tests/test_ossie_gate_*`, `tests/test_dev2217_ossie_precedence.py`, `tests/test_dev2212_home_routing.py`, the references suites `tests/test_dev2277_*.py`, `tests/test_dev1743_resolution.py`, `tests/test_dev1954_canonical_paths.py`, the population-inference suites, `tests/test_law_removal_tripwire.py`). Verify: all pass.
-- [ ] 6.2 Any existing test whose value changes beyond task 1.7 is a plan contradiction (a closest-dataset choice flipped by path identity, a home's reading changed): STOP and ask for approval naming the file and the change. Verify: none, or approval recorded in design.md.
-- [ ] 6.3 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`. Verify: all green.
+- [x] 6.1 Run the local test scope (`la-affected-tests --base main`, plus `tests/test_ossie_gate_*`, `tests/test_dev2217_ossie_precedence.py`, `tests/test_dev2212_home_routing.py`, the references suites `tests/test_dev2277_*.py`, `tests/test_dev1743_resolution.py`, `tests/test_dev1954_canonical_paths.py`, the population-inference suites, `tests/test_law_removal_tripwire.py`). Verify: all pass.
+- [x] 6.2 Any existing test whose value changes beyond task 1.7 is a plan contradiction (a closest-dataset choice flipped by path identity, a home's reading changed): STOP and ask for approval naming the file and the change. Verify: none, or approval recorded in design.md.
+- [x] 6.3 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`. Verify: all green.

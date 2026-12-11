@@ -16,7 +16,6 @@ from typing import AsyncIterator
 import pytest
 
 from slayer.core.enums import DataType, TimeGranularity
-from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -139,9 +138,9 @@ class TestTimeTruncGrainReroots:
 
 class TestSiblingFilterBindsTheHostInstance:
     async def test_via_host_instance_wins_over_the_roots_own_join(self, engine) -> None:
-        """From the home ``policy_amount``, ``party`` has two to-one paths (its own ``party_b``, ``policy → party_a``):
-        ``party.code`` is refused as ambiguous. Spelled from the aggregation's own anchor, ``policy.party.code`` reads
-        back along the written path, so the producer inherits the host's ``party_a`` instance."""
+        """Both ``party.code`` and ``policy.party.code`` read ``party`` through the aggregation's source anchor
+        ``policy``, back along the written path from the home ``policy_amount``, so the producer inherits the host's
+        ``party_a`` instance, never the home's own ``party_b``."""
         def query(condition: str) -> SlayerQuery:
             return SlayerQuery(
                 population="policy",
@@ -150,15 +149,11 @@ class TestSiblingFilterBindsTheHostInstance:
                 filter=[condition],
             )
 
-        unspelled = query("party.code = 'X'")
-        with pytest.raises(UnresolvableDimensionRelationshipError) as err:
-            await engine.execute(unspelled)
-        assert "policy_amount.party" in str(err.value)
-        assert "policy_amount.policy.party" in str(err.value)
-        resp = await engine.execute(query("policy.party.code = 'X'"))
-        rows = {r["policy.policy_number"]: r for r in resp.data}
-        assert set(rows) == {"POL-1"}, rows
-        assert rows["POL-1"]["cm"] == pytest.approx(300.0), (
-            "the producer bound the root's own party relationship (party_b) instead of "
-            "the host's instance"
-        )
+        for condition in ("party.code = 'X'", "policy.party.code = 'X'"):
+            resp = await engine.execute(query(condition))
+            rows = {r["policy.policy_number"]: r for r in resp.data}
+            assert set(rows) == {"POL-1"}, rows
+            assert rows["POL-1"]["cm"] == pytest.approx(300.0), (
+                "the producer bound the root's own party relationship (party_b) instead of "
+                "the host's instance"
+            )

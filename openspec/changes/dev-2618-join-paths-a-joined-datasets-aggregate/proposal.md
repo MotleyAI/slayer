@@ -11,7 +11,7 @@ spellings, not the rows they reach.
 
 - An aggregation's **source anchor** (its frame: the population when the source is spelled from it, else the
   source's own anchor) reads the query references in its grain and in the filters restricting it; the home reaches
-  each back along the source's path, the shared prefix cancelling. A home no longer routes a query reference on
+  each back along the source's path, the shared prefix cancelling where walking it back is provably to-one. A home no longer routes a query reference on
   its own (the time spine apart: a home still reaches it by its nearest axis).
 - **Path identity**: join paths whose key equalities, substituted hop by hop, select the same rows are one path.
   Every rule that counts paths — anchor routing, determination, source frames, population inference, linkage and

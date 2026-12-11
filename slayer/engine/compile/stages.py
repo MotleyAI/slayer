@@ -2501,7 +2501,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     # A filter on a dataset the home meets only as a product restricts it as that product (Axiom 3.1).
     met = product_anchors(
         [bf.value_key for bf in context.masks.filters],
-        home=root_dataset, host=host_dataset, datasets_by_name=datasets_with_host)
+        home=root_dataset, host=host_dataset, datasets_by_name=datasets_with_host, path=target_path)
     if met:
         root_dataset = root_dataset.with_unrelated(root_dataset.unrelated_datasets | met)
     home = root_dataset
@@ -2511,7 +2511,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     def read(key: _KeyT) -> Optional[_KeyT]:
         """``key`` as the home reaches it, never across a filter's product hop."""
         return home_reach(key, home=reaching, host=host_dataset, datasets_by_name=home_datasets, path=target_path,
-                          fanning=policy.associates)
+                          fanning=policy.associates, source=agg.source)
 
     # A restricted stage's carried metric counts only the home rows associated with the stage's rows (Axiom 14).
     presence = host_dataset.presence
@@ -2520,7 +2520,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     present = [(bound_filter_from_key(present_rows(presence)), "")] if marked and presence is not None else []
     base_filters_with_text = _home_filters([*context.masks.with_text, *present], read=lambda key: home_reach(
         key, home=home, host=host_dataset, datasets_by_name=home_datasets, path=target_path,
-        fanning=policy.associates))
+        fanning=policy.associates, source=agg.source))
 
     def attributable_at_home(key: ValueKey) -> bool:
         return grain_member_attributable(

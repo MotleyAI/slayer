@@ -81,7 +81,7 @@ Principles 2 (model truth: no new import edges expected), 11 (untouched) and 14.
     semantic expression equivalence is rejected; a derived-key test is folded in. rejected (codex), test folded
 12. **Cancellation is over oriented relationships**: the home's path from the source anchor and the source anchor's
     route to the reference cancel their longest common prefix of relationships, each compared with its traversal
-    orientation (never token strings): source `A → B → C`, route `A → B → D` reads `C → B → D`. (codex)
+    orientation (never token strings): source `A → B → C`, route `A → B → D` reads `C → B → D`. A shared relationship cancels only while its reverse is provably to-one, so no source-anchor row is dropped: a `regions` home reading the filter `orders.billing_customer.tier` keeps `regions ← customers ← orders → customers`; a reference whose path passes through the home reads the home row. (codex; amended in pr-implement: tests/test_dev1853_pushdown.py)
 13. **The frame read inherits Axiom 3.3 from the normal joins**; a differential test pins the short spelling against
     the root-anchored one with a dataset filter on the frame-side intermediate. (codex)
 14. **No restriction of path identity to to-one chains.** Classes form within each tier of the cascade (Ossie, to-one,
@@ -103,6 +103,14 @@ Principles 2 (model truth: no new import edges expected), 11 (untouched) and 14.
 20. **No new Ossie corpus test**: the vendored-corpus gate (`tests/test_ossie_gate_*`,
     `tests/test_dev2217_ossie_precedence.py`) runs in the local scope as the Principle 4 check.
     rejected (codex)
+21. **Existing tests aligned in pr-implement** (each approved per test):
+    `tests/test_dev2277_routing.py::TestInheritedRelationships._detour` joins the detour's `qb → customers` on `qb.id`
+    so it reaches another customer and stays a second path; `tests/test_dev2388_own_anchor.py::
+    test_two_spellings_in_one_expression_are_each_read_through_the_source_anchor` executes with (`maxmax`, 300),
+    (`miamia`, 150); `tests/test_dev1836_reverse_hop_reroot.py::TestSiblingFilterBindsTheHostInstance` reads both
+    `party.code` and `policy.party.code` as POL-1 → 300; `tests/test_sql_generator.py::TestCrossModelRerootedSubquery::
+    test_rerooted_cte_includes_reachable_and_sibling_filters` asserts the producer CTE for both spellings of
+    `agreement_party_role`. (user)
 
 ## Approach
 

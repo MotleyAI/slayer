@@ -638,6 +638,21 @@ class ChangedReferenceWarning(SlayerWarning):
         return self.message
 
 
+class ReadPathChangedWarning(SlayerWarning):
+    """An aggregation's home reads ``reference`` along ``path`` through its source's dataset, where it once read it
+    along ``former_path``."""
+
+    kind: Literal["read_path_changed"] = "read_path_changed"
+    reference: str
+    path: str
+    former_path: str
+    message: str
+    removal: str = "3.0"
+
+    def human_message(self) -> str:
+        return self.message
+
+
 class TimeZoneUndeclaredWarning(SlayerWarning):
     """Under a query zone, ``dataset.field`` (reached by ``path``) has no source zone, so it is read as stored."""
 
@@ -702,6 +717,7 @@ AnySlayerWarning = Annotated[
         UnknownStoredKeyWarning,
         DateOnlyMidnightWarning,
         ChangedReferenceWarning,
+        ReadPathChangedWarning,
         StoredUpgradeNeededWarning,
         TimeZoneUndeclaredWarning,
         OntologyMismatchWarning,

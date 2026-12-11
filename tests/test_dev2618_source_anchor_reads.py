@@ -81,11 +81,13 @@ async def test_a_home_on_a_sibling_branch_cancels_the_shared_prefix(engine) -> N
 
 async def test_a_source_anchored_away_from_the_population_names_its_source_spelled_from_the_population(
         engine) -> None:
+    query = _query("lineitem", SEGMENT, "count_distinct(part.brand)")
     with pytest.raises(UnresolvableDimensionRelationshipError) as raised:
-        await engine.execute(_query("lineitem", SEGMENT, "count_distinct(part.brand)"))
+        await engine.execute(query)
     message = str(raised.value)
     assert "lineitem.part.brand" in message
-    assert "part.lineitem" not in message and "part.partsupp" not in message
+    assert "part.lineitem" not in message
+    assert "part.partsupp" not in message
     resp = await engine.execute(_query("lineitem", SEGMENT, "count_distinct(lineitem.part.brand)"))
     assert table(resp, "d", "n") == rows(("AUTOMOBILE", 2), ("BUILDING", 4))
 
