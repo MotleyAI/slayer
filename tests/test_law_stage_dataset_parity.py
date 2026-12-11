@@ -87,6 +87,14 @@ CASES: dict[str, _Case] = {
     "stage_extending_its_root": _Case(target="s", key="region_id", stages=[_stage(
         dimensions=["orders.region_id"], extensions=[ext("orders", relationship_to(
             "regions", [("region_id", "id")], cardinality="many_to_one"))])]),
+    "stage_over_a_stage_extending_its_root": _Case(target="b", key="region_id", stages=[
+        _stage("a", dimensions=["orders.region_id"]),
+        q(name="b", population="a", dimensions=["a.region_id"], metrics=[m("sum(a.revenue)", "rev_b")],
+          extensions=[ext("orders", relationship_to("regions", [("region_id", "id")], cardinality="many_to_one"))])]),
+    "stage_over_a_stage_extending_it": _Case(target="b", key="region_id", stages=[
+        _stage("a", dimensions=["orders.region_id"]),
+        q(name="b", population="a", dimensions=["a.region_id"], metrics=[m("sum(a.revenue)", "rev_b")],
+          extensions=[ext("a", relationship_to("regions", [("region_id", "id")], cardinality="many_to_one"))])]),
     "stage_over_an_inferred_pin": _Case(target="b", stages=[
         _stage("a", dimensions=["orders.customer_id"]),
         q(name="b", population="a", population_inferred=True, dimensions=["a.customer_id"],
