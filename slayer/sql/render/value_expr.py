@@ -54,6 +54,7 @@ from slayer.sql.render.parse import (  # noqa: F401 — re-exported render surfa
 # The pure operator / scalar / literal composers live in the scope-free leaf
 # module ``row_expr`` so ``ScopeFrame`` can reuse them; re-imported
 # here so this module keeps its full render surface.
+from slayer.core.refs import key_display
 from slayer.sql.render.window import render_window
 from slayer.sql.render.row_expr import (  # noqa: F401 — re-exported render surface
     DATE_FUNCTIONS,
@@ -348,6 +349,15 @@ def _render_builtin_aggregate(  # NOSONAR(S3776) — sequential fail-closed guar
     )
 
 
+def _window_labels(key: WindowKey, *, ctx: RenderContext) -> Optional[List[str]]:
+    """A row-level window's order items as written: one of its scope's dataset qualified by that dataset's name."""
+    if not key.row_level or ctx.scope is None:
+        return None
+    root = ctx.scope.root_dataset.name
+    return [key_display(o) if isinstance(o, (FieldKey, FieldSqlKey)) and o.path else f"{root}.{key_display(o)}"
+            for o in key.order]
+
+
 def render_value_key(  # NOSONAR(S3776) — sequential dispatch over the closed ValueKey union; each branch IS that type's render contract, and splitting them is exactly the fragmentation this module removes.
     *, key: ValueKey, ctx: RenderContext,
 ) -> Expression:
@@ -433,7 +443,7 @@ def render_value_key(  # NOSONAR(S3776) — sequential dispatch over the closed 
 
     if isinstance(key, WindowKey):
         return render_window(key, part=lambda a: render_value_key(key=cast(ValueKey, a), ctx=ctx), dialect=ctx.dialect,
-                             field_type=_known_field_types(ctx))
+                             labels=_window_labels(key, ctx=ctx), field_type=_known_field_types(ctx))
 
     if isinstance(key, ScalarCallKey):
         if key.name == "iif":

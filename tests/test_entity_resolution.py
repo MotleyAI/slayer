@@ -540,6 +540,15 @@ class TestResolveEntityWithSourceModel:
 
 
 class TestExtractEntitiesFromQuery:
+    async def test_an_unnamed_computed_dimension_s_derived_name_is_no_entity(
+        self, storage: StorageBackend
+    ) -> None:
+        q = SlayerQuery.model_validate({
+            "population": "orders", "dimensions": ["upper(orders.status)"], "metrics": ["count(orders.*)"],
+            "order": [{"field": "upper_status", "direction": "asc"}]})
+        result = await extract_entities_from_query(q, storage=storage)
+        assert "mydb.orders.status" in result.canonical_forms
+
     async def test_source_model_always_tagged(
         self, storage: StorageBackend
     ) -> None:

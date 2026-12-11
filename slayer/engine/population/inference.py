@@ -35,9 +35,7 @@ from slayer.core.relationship_walker import (
     OrientedRelationship, canonical_path, provably_to_one, reverse_token, terminal_dataset, walk, with_list_children,
 )
 from slayer.core.models import DatasetMetric, SlayerDataset
-from slayer.core.query import (
-    JoinedRelation, SlayerQuery, extension_dataset_names, population_operands,
-)
+from slayer.core.query import JoinedRelation, SlayerQuery, extension_dataset_names, population_operands
 from slayer.core.scope import StageField, peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, reads_spine, names_spine
 from slayer.engine.population.anchors import (

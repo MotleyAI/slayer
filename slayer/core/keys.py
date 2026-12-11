@@ -937,6 +937,15 @@ def is_transform(key: object) -> TypeIs["TransformKey | WindowKey"]:
     return isinstance(key, TransformKey) or (isinstance(key, WindowKey) and not key.row_level)
 
 
+def is_query_window(key: object) -> TypeIs["WindowKey"]:
+    """Whether ``key`` is a row-level window: a window with no aggregate-valued operand."""
+    return isinstance(key, WindowKey) and key.row_level
+
+
+def reads_query_window(key: "ValueKey") -> bool:
+    return any(is_query_window(k) for k in walk_value_keys(key))
+
+
 def transform_operands(key: "TransformKey | WindowKey") -> Tuple["ValueKey", ...]:
     """The values a transform reads in its cells: a transform's input, a window's arguments, filter and keys."""
     return (key.input,) if isinstance(key, TransformKey) else key.children()

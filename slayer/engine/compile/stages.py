@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key
+from slayer.core.keys import present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, ScalarCallKey, is_query_window, is_transform, reroot_value_key, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -93,6 +93,7 @@ from slayer.core.time_bounds import is_frame_bound, strip_frame_bounds
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.scope import DatasetScope, PassThrough, StageField, StageSchema, host_dataset_name
 from slayer.engine.elaborate_env import (
+    check_keyless_window_anchor,
     check_reaggregation_in_one_group,
     consumer_roots,
     uniform_coercions,
@@ -119,11 +120,11 @@ from slayer.engine.elaborate_env import (
     check_windowed_time_dimension,
 )
 from slayer.engine.elaborate import elaborate_synthesized
-from slayer.ir.bound import BoundExpr, BoundFilter, DeclaredMetric, bound_filter_from_key, row_restriction_from_key
+from slayer.ir.bound import BoundExpr, BoundFilter, DeclaredMetric, OrderSpec, bound_filter_from_key, row_restriction_from_key
 from slayer.engine.zone_state import output_time_zone
 from slayer.engine.compile.discovery import RootDisposition, TransformRouting, discover_roots, row_attach_inputs
 from slayer.ir.elaborated import ConjunctTyping, ElaboratedProducer, ElaboratedQuery, ElaboratedStage
-from slayer.ir.terms import Aggregate, AggregateHomes
+from slayer.ir.terms import Aggregate, AggregateHome, AggregateHomes
 from slayer.engine.population.anchors import anchor_route
 from slayer.engine.cardinality.unrelated import crosses_product_hop
 from slayer.engine.population.home_reading import (
@@ -146,6 +147,8 @@ from slayer.ir.planned import (
     PlannedQuery,
     PlannedRowBranch,
     PlannedRowSupply,
+    PopulationWindow,
+    PopulationWindows,
     ProducerKernel,
     ProjectionColumn,
     RankedProducerKernel,
@@ -2143,7 +2146,12 @@ def _semi_join_attach_edges(
 def _with_semi_joins(
     plan: PlannedQuery, semi_joins: List[SemiJoinFilter], *, producer_registry: ProducerRegistry,
 ) -> PlannedQuery:
-    """``plan`` restricted by ``semi_joins``, with an edge for each attached value they read."""
+    """``plan`` restricted by ``semi_joins``, with an edge for each attached value they read; its query windows over
+    its population read the rows they keep."""
+    layer = plan.population_windows
+    if layer is not None:
+        plan = plan.model_copy(update={"population_windows": layer.model_copy(update={
+            "semi_joins": (*layer.semi_joins, *semi_joins)})})
     return plan.model_copy(update={"semi_join_filters": semi_joins, "regroup_attach_plans": [
         *plan.regroup_attach_plans,
         *_semi_join_attach_edges(semi_joins, attaches=plan.regroup_attach_plans, table=producer_registry.attaches),
@@ -5611,6 +5619,235 @@ def compile_stage(
     return _emit_planned(_route_top_level(env, producer_registry=registry))
 
 
+def _host_level_windows(prebound: PreboundQuery, *, homes: AggregateHomes) -> Dict[WindowKey, bool]:
+    """Each outermost query window the plan reads at its own rows, outside any aggregation homed elsewhere: whether
+    only a dimension or an order key of a raw-row plan reads it."""
+    out: Dict[WindowKey, bool] = {}
+
+    def walk(k: ValueKey, *, plain: bool) -> None:
+        if is_query_window(k):
+            out[k] = out.get(k, True) and plain
+        elif not (isinstance(k, AggregateKey) and homes.target_rooted(k)):
+            for c in k.children():
+                walk(c, plain=plain and not isinstance(k, AggregateKey))
+
+    raw = prebound.distinct_dimension_values is False
+    for dm in prebound.declared_metrics:
+        walk(dm.bound.value_key, plain=raw and dm.is_dimension)
+    for sp in prebound.order_specs:
+        walk(sp.bound.value_key, plain=raw)
+    for bf in prebound.bound_filters:
+        walk(bf.value_key, plain=False)
+    return out
+
+
+class _WindowRows(BaseModel):
+    """A query window anchor's rows: its dataset, the bundle rooted there, and the population's base-row masks as
+    they restrict it (inline, and by association)."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    home: InstanceOf[SlayerDataset]
+    bundle: ResolvedSourceBundle
+    inherited: List[BoundFilter]
+    semi_joins: List[SemiJoinFilter]
+
+    @property
+    def keyless(self) -> bool:
+        return self.home.list_of is None and not _primary_key_fields(self.home)
+
+
+def _window_rows(
+    *, anchor: Tuple[str, ...], env: ElaboratedStage | ElaboratedProducer, masks: _PopulationMasks,
+) -> _WindowRows:
+    """The rows a query window anchored at ``anchor`` reads: those the population's base-row ``masks`` keep, each
+    restricting the anchor as it restricts an aggregation homed there."""
+    prebound, scope, bundle = env.prebound, env.scope, env.bundle
+    host = scope.population
+    assert host is not None
+    anchored = walk_key_path(dataset=host, path=anchor, bundle=bundle)
+    assert anchored is not None  # the binder resolved every anchor
+    home = bundle.factor_free(anchored)
+    datasets = {**bundle.datasets_by_name, host.name: host}
+    met = product_anchors([bf.value_key for bf in masks.filters], home=home, host=host, datasets_by_name=datasets)
+    if met:
+        home = home.with_unrelated(home.unrelated_datasets | met)
+    home_datasets = {**datasets, home.name: home}
+    home_bundle = bundle.rerooted(home, replacing=[home] if met else [])
+    base = _home_filters(masks.with_text, read=lambda key: home_reach(
+        key, home=home, host=host, datasets_by_name=home_datasets, path=anchor,
+        fanning=prebound.mode_policy.associates))
+    inherited, semi_joins = _cross_dataset_inherited_filters(
+        base_filters=base, target_path=(), root_dataset=home, datasets_by_name=home_datasets,
+        host_name=home.name, host_dataset=home, bundle=home_bundle,
+    )
+    return _WindowRows(home=home, bundle=home_bundle, inherited=inherited, semi_joins=semi_joins)
+
+
+class _WindowRouting(BaseModel):
+    """A plan with its query windows routed: the rewritten prebound and homes, and the layer computing those over
+    its keyless population."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    prebound: PreboundQuery
+    homes: AggregateHomes
+    layer: Optional[PopulationWindows] = None
+
+
+def _with_window_producers(
+    env: ElaboratedStage | ElaboratedProducer, *, producer_registry: ProducerRegistry,
+) -> _WindowRouting:
+    """The plan reading each query window that cannot run in place over its anchor's rows the plan's base-row filters
+    keep: through a producer attached on the anchor's identity, or a layer beneath a keyless population
+    (queries/window-functions)."""
+    prebound, homes, scope = env.prebound, env.homes, env.scope
+    plain = _host_level_windows(prebound, homes=homes)
+    windows = list(plain)
+    if not windows or scope.population is None:
+        return _WindowRouting(prebound=prebound, homes=homes)
+    masks = _population_masks(prebound, list(env.filter_typings), phase="row")
+    mapping: Dict[ValueKey, ValueKey] = {}
+    layer: Optional[PopulationWindows] = None
+    for anchor in dict.fromkeys(w.anchor for w in windows):
+        routed, anchor_layer = _route_anchor_windows(
+            [w for w in windows if w.anchor == anchor], anchor=anchor, plain=plain, masks=masks, env=env,
+            producer_registry=producer_registry)
+        mapping.update(routed)
+        layer = anchor_layer or layer
+    return _substituted_windows(prebound, homes=homes, mapping=mapping, layer=layer)
+
+
+def _route_anchor_windows(
+    windows: Sequence[WindowKey], *, anchor: Tuple[str, ...], plain: Dict[WindowKey, bool], masks: _PopulationMasks,
+    env: ElaboratedStage | ElaboratedProducer, producer_registry: ProducerRegistry,
+) -> Tuple[Dict[ValueKey, ValueKey], Optional[PopulationWindows]]:
+    """The answers of ``windows`` anchored at ``anchor``, and the layer computing those it places over the
+    population."""
+    rows = _window_rows(anchor=anchor, env=env, masks=masks)
+    # Over the population, in a layer beneath the plan where only its rows read them, or it has no key.
+    layered = [w for w in windows if not anchor and (rows.keyless or plain[w])]
+    produced = [w for w in windows if w not in layered]
+    mapping: Dict[ValueKey, ValueKey] = {}
+    if produced:
+        check_keyless_window_anchor(window=produced[0], dataset=rows.home.name, keyless=rows.keyless)
+        attach = _window_producer(produced, anchor=anchor, rows=rows, env=env, producer_registry=producer_registry)
+        mapping.update({sub.original_key: sub.placeholder for sub in attach.substitutions})
+    if not layered:
+        return mapping, None
+    typing = _typing(scope=env.scope, bundle=env.bundle, producer_registry=producer_registry)
+    layer = PopulationWindows(
+        windows=tuple(PopulationWindow(key=w, column=f"__slayer_w_{i}", datatype=typing.value_type(w))
+                      for i, w in enumerate(layered)),
+        conjuncts=tuple(rows.inherited), semi_joins=tuple(rows.semi_joins),
+    )
+    mapping.update({w.key: FieldKey(leaf=w.column) for w in layer.windows})
+    return mapping, layer
+
+
+def _substituted_windows(
+    prebound: PreboundQuery, *, homes: AggregateHomes, mapping: Dict[ValueKey, ValueKey],
+    layer: Optional[PopulationWindows],
+) -> _WindowRouting:
+    """``prebound`` reading each routed query window through its answer in ``mapping``."""
+    rebuilt: Dict[ValueKey, ValueKey] = {}
+
+    def substitute(key: ValueKey) -> ValueKey:
+        if key in mapping:
+            return mapping[key]
+        if isinstance(key, AggregateKey) and homes.target_rooted(key):
+            return key
+        new = key.map_children(substitute)
+        if new is not key:
+            rebuilt[key] = new
+        return new
+
+    substituted = _substitute_prebound(prebound, mapping, law=lambda _p: lambda *, key, mapping: substitute(key))
+    homes = homes.carried(rebuilt) if rebuilt else homes
+    order_specs, wraps = _wrapped_window_orders(substituted, answers=frozenset(mapping.values()))
+    return _WindowRouting(prebound=substituted.model_copy(update={
+        "ranking_candidates": tuple(substitute(k) for k in substituted.ranking_candidates),
+        "order_specs": order_specs,
+    }), homes=homes.model_copy(update={"by_key": {**homes.by_key, **wraps}}) if wraps else homes, layer=layer)
+
+
+def _with_window_routing(
+    env: ElaboratedStage | ElaboratedProducer, *, producer_registry: ProducerRegistry,
+) -> Tuple[Any, Optional[PopulationWindows]]:
+    """``env`` reading its query windows as routed; a layered keyless population carries its window columns."""
+    routing = _with_window_producers(env, producer_registry=producer_registry)
+    update: Dict[str, Any] = {"prebound": routing.prebound, "homes": routing.homes}
+    if routing.layer is not None:
+        assert env.scope.population is not None
+        population = routing.layer.extended(env.scope.population, zone=env.bundle.time_zone)
+        update["scope"] = env.scope.model_copy(update={"population": population})
+        update["bundle"] = env.bundle.rerooted(population, replacing=[population])
+    return env.model_copy(update=update), routing.layer
+
+
+def _wrapped_window_orders(
+    prebound: PreboundQuery, *, answers: FrozenSet[ValueKey],
+) -> Tuple[List[OrderSpec], Dict[AggregateKey, AggregateHome]]:
+    """A grouped plan's order keys reading a query window off its grain, each ordering its groups by the value's MIN
+    (ascending) or MAX (descending), as a column's does; and the homes of those wraps."""
+    grain = {dm.bound.value_key for dm in prebound.grain_declared_metrics}
+    if prebound.distinct_dimension_values is False or not grain:
+        return list(prebound.order_specs), {}
+    specs: List[OrderSpec] = []
+    wraps: Dict[AggregateKey, AggregateHome] = {}
+    for sp in prebound.order_specs:
+        key = sp.bound.value_key
+        nodes = list(walk_value_keys(key))
+        wrappable = isinstance(key, (FieldKey, AttachedKey, ArithmeticKey, ScalarCallKey, CastKey, InKey))
+        if wrappable and key not in grain and any(k in answers for k in nodes) and not any(
+                isinstance(k, AggregateKey) for k in nodes):
+            wrap = AggregateKey(source=key, agg="min" if sp.direction == "asc" else "max", locus="host")
+            wraps[wrap] = AggregateHome(kind="host")
+            sp = sp.model_copy(update={"bound": BoundExpr(value_key=wrap)})
+        specs.append(sp)
+    return specs, wraps
+
+
+def _window_producer(
+    windows: Sequence[WindowKey], *, anchor: Tuple[str, ...], rows: _WindowRows,
+    env: ElaboratedStage | ElaboratedProducer, producer_registry: ProducerRegistry,
+) -> RegroupAttachPlan:
+    """One raw-row producer over the keyed dataset at ``anchor``: its identity and ``windows``, over ``rows``."""
+    prebound, scope, bundle = env.prebound, env.scope, env.bundle
+    home, home_bundle, inherited, semi_joins = rows.home, rows.bundle, rows.inherited, rows.semi_joins
+    identity = _identity_keys(home, bundle=home_bundle)
+    local = [reroot_value_key(w.model_copy(update={"anchor": ()}), target_path=anchor) for w in windows]
+    typing = _typing(scope=DatasetScope(population=home), bundle=home_bundle, producer_registry=producer_registry)
+    names = [f"__slayer_id_{i}" for i in range(len(identity))] + [f"__slayer_w_{i}" for i in range(len(local))]
+    producer_prebound = PreboundQuery(
+        declared_metrics=[
+            DeclaredMetric(bound=BoundExpr(value_key=k), declared_name=n, public_name=n, datatype=typing.value_type(k),
+                           is_dimension=True)
+            for k, n in zip([*identity, *local], names, strict=True)
+        ],
+        bound_filters=list(inherited), bound_filter_texts=[None] * len(inherited),
+        n_dims=len(names), distinct_dimension_values=False, mode_policy=prebound.mode_policy,
+    )
+    producer_plan = compile_synthesized(
+        prebound=producer_prebound, source_dataset=home.name, bundle=home_bundle,
+        scope=DatasetScope(population=home), stage_schemas=dict(env.stage_schemas),
+        producer_registry=producer_registry,
+        population=NoInheritedPopulation(reason="a query window's rows: disposes the inherited filters itself"),
+    )
+    if semi_joins:
+        producer_plan = _with_semi_joins(producer_plan, semi_joins, producer_registry=producer_registry)
+    slots = list(producer_plan.projection)
+    return _minted(RegroupAttachPlan(
+        producer_plan=producer_plan,
+        alias_hint=f"{home.name}_windows",
+        attach_phase="row",
+        join_pairs=[(_host_coordinates(k, target_path=anchor, root=home), slots[i]) for i, k in enumerate(identity)],
+        partition_display=[_regroup_grain_name(k) for k in identity],
+    ), answers=[(w, slots[len(identity) + i], None) for i, w in enumerate(windows)],
+        producer_registry=producer_registry,
+        typing=_typing(scope=scope, bundle=bundle, producer_registry=producer_registry))
+
+
 def _statement_registry(producer_registry: Optional[Dict[Hashable, PlannedQuery]]) -> ProducerRegistry:
     """The statement's registry; a standalone producer compiles in its own."""
     if isinstance(producer_registry, ProducerRegistry):
@@ -5643,6 +5880,8 @@ class _Routed(BaseModel):
     row_supply: Optional[PlannedRowSupply] = None
     #: An inferred stage's row plan.
     row_plan: Optional[RowPlan] = None
+    #: Query windows over its keyless population, computed beneath it.
+    population_windows: Optional[PopulationWindows] = None
 
 
 def _shift_candidates(dispositions: Sequence[RootDisposition]) -> FrozenSet[ValueKey]:
@@ -5654,6 +5893,8 @@ def _shift_candidates(dispositions: Sequence[RootDisposition]) -> FrozenSet[Valu
 def _route_top_level(
     env: ElaboratedStage, *, producer_registry: ProducerRegistry,
 ) -> _Routed:
+    typed = env.prebound
+    env, layer = _with_window_routing(env, producer_registry=producer_registry)
     prebound, scope, bundle = env.prebound, env.scope, env.bundle
     filter_typings = list(env.filter_typings)
     population = _population_of(dispose_population_filters(
@@ -5684,7 +5925,7 @@ def _route_top_level(
         population=population,
         evaluation=_EvaluationRows(stage=bundle.stage_anchor is not None),
     )
-    check_metrics_at_query_grain(prebound)
+    check_metrics_at_query_grain(typed)
     _assert_total_routing(regrouped.prebound, homes=regrouped.homes)
     # The host's own aggregations are in measure position and its cells are supplied rows: every field mask, read
     # through its attached values.
@@ -5701,7 +5942,7 @@ def _route_top_level(
         query=env.query, env=env, typed_prebound=prebound, prebound=regrouped.prebound,
         attaches=regrouped.attaches, population=population, producer_registry=producer_registry,
         shift_candidates=_shift_candidates(dispositions), homes=regrouped.homes, row_supply=supply,
-        row_plan=row_plan,
+        row_plan=row_plan, population_windows=layer,
     )
 
 
@@ -5709,6 +5950,7 @@ def _route_producer(
     env: ElaboratedProducer, *, context: ProducerContext,
     producer_registry: ProducerRegistry,
 ) -> _Routed:
+    env, layer = _with_window_routing(env, producer_registry=producer_registry)
     prebound, scope, bundle = env.prebound, env.scope, env.bundle
     _assert_in_place_transform_grains(prebound, in_place=context.in_place)
     dispositions = discover_roots(
@@ -5739,6 +5981,7 @@ def _route_producer(
         homes=regrouped.homes,
         domain_of=context.domain_of,
         row_supply=context.row_supply,
+        population_windows=layer,
     )
 
 
@@ -6185,6 +6428,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         attaches=regroup_attach_plans,
     )
     planned = PlannedQuery(
+        population_windows=routed.population_windows,
         source_relation=source_relation,
         field_relation=field_relation,
         row_slots=row_slots,

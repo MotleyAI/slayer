@@ -183,9 +183,10 @@ The [list functions](references.md#lists) test a whole list, and [Database suppo
 
 ## Window functions in filters
 
-A filter may hold a window function. A row-level one (no aggregate among its operands) is a column of its dataset,
-computed before the query's filters, so `ROW_NUMBER() OVER (PARTITION BY orders.region ORDER BY orders.ordered_at) = 1`
-keeps each region's first order whatever else the query filters. A measure-level one (`RANK() OVER (ORDER BY
+A filter may hold a window function. A row-level one (no aggregate among its operands) is computed over the rows the
+query's other field filters keep, and the filter on it applies after the windows, as SQL's `QUALIFY` does: with
+`orders.id > 1`, `ROW_NUMBER() OVER (PARTITION BY orders.region ORDER BY orders.ordered_at) = 1` keeps each region's
+first order among those with an id above 1. A measure-level one (`RANK() OVER (ORDER BY
 SUM(orders.amount) DESC) = 1`) filters cells, like a transform. See
 [SQL window functions](expressions.md#sql-window-functions-over). Under `conformance="ossie-l3"` a window in the
 filter is Ossie's `E_WINDOW_IN_WHERE`.
