@@ -1069,6 +1069,7 @@ def _trailing_window_kernel(
 
 def _ranked_kernel(
     *,
+    producer_plan: PlannedQuery,
     agg_key: AggregateKey,
     root_dataset: SlayerDataset,
     bundle: ResolvedSourceBundle,
@@ -1080,10 +1081,10 @@ def _ranked_kernel(
     assert agg in ("first", "last")
     return RankedProducerKernel(
         agg=agg,
-        ranking_time_key=_checked_ranking_time_key(
+        ranking_time_key=substitute_value_keys(key=_checked_ranking_time_key(
             row_keys=ranking_candidates, agg_key=agg_key, root_dataset=root_dataset,
             bundle=bundle, alias=alias, target_rooted=target_rooted,
-        ),
+        ), mapping=_row_attach_fields(producer_plan)),
     )
 
 
@@ -1132,13 +1133,10 @@ def _decided_kernel(
             producer_plan=producer_plan, agg_key=decision.answer, root_dataset=root_dataset, bundle=bundle,
             alias=alias, target_rooted=target_rooted, ranking_candidates=ranking_candidates,
         )}
-    kernel = _ranked_kernel(
-        agg_key=decision.answer, root_dataset=root_dataset, bundle=bundle,
+    return {"kernel": _ranked_kernel(
+        producer_plan=producer_plan, agg_key=decision.answer, root_dataset=root_dataset, bundle=bundle,
         alias=alias, target_rooted=target_rooted, ranking_candidates=ranking_candidates,
-    )
-    return {"kernel": kernel.model_copy(update={
-        "ranking_time_key": substitute_value_keys(kernel.ranking_time_key, _row_attach_fields(producer_plan)),
-    })}
+    )}
 
 
 def _row_attach_fields(producer_plan: PlannedQuery) -> Dict[ValueKey, ValueKey]:

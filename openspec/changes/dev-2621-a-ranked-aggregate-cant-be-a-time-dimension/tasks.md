@@ -17,14 +17,14 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `slayer/engine/ranked_planner.py`: `resolve_ranking_time_key` drops default candidates containing the ranked
+- [x] 2.1 `slayer/engine/ranked_planner.py`: `resolve_ranking_time_key` drops default candidates containing the ranked
   aggregation (any depth, interned identity — design D5) before its tiers. Gotcha: compare in the producer's
   coordinates, before attached substitution; target-rooted callers pass re-rooted candidates and the re-rooted
   aggregation. Verify: 1.1 passes except what 2.2–2.3 cover.
-- [ ] 2.2 `slayer/ir/planned.py`: the two kernel types validate their ranking key (D6); `slayer/engine/compile/stages.py`
+- [x] 2.2 `slayer/ir/planned.py`: the two kernel types validate their ranking key (D6); `slayer/engine/compile/stages.py`
   `_decided_kernel` constructs the ranked kernel with the substituted key instead of `model_copy(update=…)`. Verify:
   1.3 passes.
-- [ ] 2.3 `slayer/sql/generator.py` `_ranked_scope_expr`: the terminal raise becomes an internal `RuntimeError`
+- [x] 2.3 `slayer/sql/generator.py` `_ranked_scope_expr`: the terminal raise becomes an internal `RuntimeError`
   invariant (D7). Verify: 1.4 passes.
-- [ ] 2.4 Local test scope per the flow, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new
+- [x] 2.4 Local test scope per the flow, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new
   errors), `poetry run la-arch-check`. Verify: all green.

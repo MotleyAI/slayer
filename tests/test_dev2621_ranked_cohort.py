@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from typing import Any, Optional
 
 import pytest
@@ -283,10 +284,9 @@ class TestRankedCohort:
     async def test_ranked_aggregate_operand_as_its_own_time_axis(self, orders_engine) -> None:
         field = ("last(max(orders.ordered_at, partition_by=[orders.customer_id, orders.ordered_at]), "
                  "partition_by=orders.customer_id)")
+        query = _q(time_dimensions=[_td(field)], metrics=[_m("sum(orders.amount)")])
         with pytest.raises(TimeAxisError):
-            await orders_engine.execute(
-                _q(time_dimensions=[_td(field)], metrics=[_m("sum(orders.amount)")]), dry_run=True,
-            )
+            await orders_engine.execute(query, dry_run=True)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -312,7 +312,7 @@ _NON_ROW_KEYS = {
     "aggregate": AggregateKey(source=_ORDERED_AT, agg="first"),
     "nested-aggregate": TimeTruncKey(source=AggregateKey(source=_ORDERED_AT, agg="min"),
                                      granularity=TimeGranularity.MONTH),
-    "transform": TransformKey(op="time_shift", input=_ORDERED_AT, args=(1,)),
+    "transform": TransformKey(op="time_shift", input=_ORDERED_AT, args=(Decimal(1),)),
 }
 
 

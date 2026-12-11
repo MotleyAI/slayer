@@ -3150,9 +3150,8 @@ class SQLGenerator:
             )
         if is_slot_composite(key) or isinstance(key, LiteralKey):
             return render_value_key(key=key, ctx=RenderContext(scope=scope, dialect=self._dialect))
-        raise NotImplementedError(
-            f"Ranked CTE cannot anchor a {type(key).__name__} — the grain and "
-            f"the ranking key are row-level values.",
+        raise RuntimeError(
+            f"Ranked CTE anchors a {type(key).__name__}; its grain and ranking key are row values by planning.",
         )
 
     def _ranked_derived_field_expr(
