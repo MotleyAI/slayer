@@ -315,10 +315,10 @@ async def test_the_flights_rules_not_checked(tmp_path: Path) -> None:
     async with flights_engine("duckdb", tmp_path) as engine:
         found = ontology_findings(await validate(engine))
     unchecked = {f.constraint for f in found if f.check == "not_checked" and f.constraint}
-    assert unchecked >= {
+    assert unchecked.isdisjoint({
         "COUNT[Airport] > 0", "COUNT[Carrier] > 0", "Flight.scheduled_departure < Flight.scheduled_arrival",
         "Flight.departs_at < Flight.arrives_at", "Flight.operated_by(Aircraft.carrier)",
-        "NOT Route.departure(Airport)", "NOT Route.destination(Airport)"}
+        "NOT Route.departure(Airport)", "NOT Route.destination(Airport)"})
     assert not any("AVG[" in c for c in unchecked)
     assert [f for f in found if f.check == "not_evaluated"] == []
 

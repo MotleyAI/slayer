@@ -325,6 +325,16 @@ def one_upgrade_pass() -> Generator[None]:
             _UPGRADE_PASS.reset(token)
 
 
+@contextlib.contextmanager
+def every_dataset_listed() -> Generator[None]:
+    """Within the block, dataset listings include document datasets, even inside a standalone-only listing."""
+    token = _STANDALONE_ONLY.set(False)
+    try:
+        yield
+    finally:
+        _STANDALONE_ONLY.reset(token)
+
+
 def _memory_in_datasource(data: dict, *, data_source: str, identities: Sequence[tuple[str, str]]) -> bool:
     """Whether a raw stored memory's query reads ``data_source`` (the granularity rename's scope)."""
     inline_data_source, source = memory_source_dataset(data)
