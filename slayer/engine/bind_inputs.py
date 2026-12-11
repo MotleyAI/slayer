@@ -2051,12 +2051,9 @@ def _legacy_key(scope: DatasetScope, name: str) -> str:
 def _time_dimension_names(
     query: SlayerQuery, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
 ) -> List[Optional[str]]:
-    """Each time dimension's name: its alias, an expression's derived name, else ``None``."""
-    return [
-        td.alias or (None if td.field_ref is not None else _relative_name(
-            _entry_key(td.template, scope=scope, bundle=bundle, aliases={}), scope=scope))
-        for td in query.time_dimensions or []
-    ]
+    """Each time dimension's name: its alias, an expression's derived name, else ``None``, as its entry is named."""
+    return [e.explicit for e in query_names(query, root=root_spelling(scope), datasets=bundle.datasets_by_name)
+            if e.kind == "time_dimension"]
 
 
 def _resolve_shift_units(key: ValueKey, *, bundle: ResolvedSourceBundle) -> ValueKey:

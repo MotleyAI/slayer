@@ -23,7 +23,7 @@ from slayer.core.relationship_walker import OrientedRelationship, resolve_hop, w
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.names import match_name, qualified_reference
 from slayer.core.query import (
-    DatasetExtension, JoinedRelation, SlayerQuery, TimeDimension, declared_aliases,
+    DatasetExtension, JoinedRelation, QueryDimension, QueryMetric, SlayerQuery, TimeDimension, declared_aliases,
     extension_dataset_names, field_ref_of,
 )
 from slayer.core.syntax import DateTrunc, drop_root_hop, parse_template, text_paths, text_references
@@ -466,31 +466,42 @@ def query_names(query: Any, *, root: Optional[str] = None,
                 datasets: Optional[Mapping[str, SlayerDataset]] = None) -> List[EntryNames]:
     """The names each entry of ``query`` (a query or refinement read under ``root``, else its population) declares, in
     declaration order: dimensions, time dimensions, metrics; a derived one named as the binder names it."""
-    root = root or getattr(query, "population_name", None)
-    dims = list(getattr(query, "dimensions", None) or [])
-    tds = list(getattr(query, "time_dimensions", None) or [])
-    metrics = list(getattr(query, "metrics", None) or [])
+    namer = _EntryNamer(query, root=root, datasets=datasets)
+    dims = [_dimension_entry_names(i, d, derived=namer.dimension(d)) for i, d in enumerate(namer.dims)]
+    tds = _time_dimension_entry_names(namer.tds, derived=namer.time_dimensions())
+    metrics = [_metric_entry_names(i, m, derived=namer.metric(m)) for i, m in enumerate(namer.metrics)]
+    return [*dims, *tds, *metrics]
+
+
+Derived = Optional[Tuple[str, str]]
+
+
+def _dimension_entry_names(i: int, d: QueryDimension, *, derived: Derived) -> EntryNames:
+    key, name = derived if derived is not None else (None, None)
+    return EntryNames(kind="dimension", index=i, text=d.field, explicit=d.alias or name,
+                      keys=(key,) if key is not None and key != name else ())
+
+
+def _time_dimension_entry_names(tds: Sequence[TimeDimension], *, derived: Sequence[Derived]) -> List[EntryNames]:
+    """Each time dimension's names; an unaliased one whose source another shares also its granularity-suffixed key."""
     sources = [("ref", ".".join(ref.parts)) if (ref := td.field_ref) is not None else ("expr", td.template)
                for td in tds]
     shared = Counter(sources)
     out: List[EntryNames] = []
-    for (kind, i), _aliases, derived in _entry_naming(query, root=root, datasets=datasets):
-        key, name = derived if derived is not None else (None, None)
-        own_key = (key,) if key is not None and key != name else ()
-        if kind == "dimension":
-            out.append(EntryNames(kind=kind, index=i, text=dims[i].field, explicit=dims[i].alias or name,
-                                  keys=own_key))
-        elif kind == "time_dimension":
-            td = tds[i]
-            base = key if key is not None else sources[i][1]
-            suffixed = (f"{base}.{td.granularity}",) if td.alias is None and shared[sources[i]] > 1 else ()
-            out.append(EntryNames(kind=kind, index=i, text=td.field, explicit=td.alias or name,
-                                  keys=(*own_key, *suffixed)))
-        else:
-            m = metrics[i]
-            out.append(EntryNames(kind=kind, index=i, text=m.metric, explicit=m.alias, keys=own_key or (
-                (key,) if key is not None else ()), short_forms=_short_forms(key, name)))
+    for i, (td, source, named) in enumerate(zip(tds, sources, derived)):
+        key, name = named if named is not None else (None, None)
+        own = (key,) if key is not None and key != name else ()
+        base = key if key is not None else source[1]
+        suffixed = (f"{base}.{td.granularity}",) if td.alias is None and shared[source] > 1 else ()
+        out.append(EntryNames(kind="time_dimension", index=i, text=td.field, explicit=td.alias or name,
+                              keys=(*own, *suffixed)))
     return out
+
+
+def _metric_entry_names(i: int, m: QueryMetric, *, derived: Derived) -> EntryNames:
+    key, name = derived if derived is not None else (None, None)
+    return EntryNames(kind="metric", index=i, text=m.metric, explicit=m.alias,
+                      keys=(key,) if key is not None else (), short_forms=_short_forms(key, name))
 
 
 def _short_forms(key: Optional[str], name: Optional[str]) -> Tuple[Tuple[str, str], ...]:
@@ -505,49 +516,63 @@ def entry_naming_aliases(
     query: Any, *, root: Optional[str] = None, datasets: Optional[Mapping[str, SlayerDataset]] = None,
 ) -> Dict[Tuple[str, int], Dict[str, object]]:
     """Per entry ``(kind, index)``, the named formulas an unnamed entry's derived name reads them by."""
-    return {at: aliases for at, aliases, _derived in _entry_naming(query, root=root, datasets=datasets)}
+    namer = _EntryNamer(query, root=root, datasets=datasets)
+    for d in namer.dims:
+        namer.dimension(d)
+    namer.time_dimensions()
+    for m in namer.metrics:
+        namer.metric(m)
+    return namer.seen
 
 
-def _entry_naming(
-    query: Any, *, root: Optional[str], datasets: Optional[Mapping[str, SlayerDataset]],
-) -> List[Tuple[Tuple[str, int], Dict[str, object], Optional[Tuple[str, str]]]]:
-    """Per entry in declaration order: its position, the named formulas its derived name reads (a dimension the
-    computed dimensions before it, a time dimension every computed dimension, a metric those and every uniquely
-    named time dimension), and an unnamed one's derived ``(key, name)``, its name the key read from the root."""
-    root = root or getattr(query, "population_name", None)
-    by_name: Mapping[str, SlayerDataset] = datasets or {}
-    reader = by_name.get(root) if root is not None else None
-    aliases: Dict[str, object] = {}
+class _EntryNamer:
+    """Names a query's unnamed entries in declaration order, as the binder names them: a dimension reads the computed
+    dimensions before it, a time dimension every computed dimension, a metric those and every uniquely named time
+    dimension; ``seen`` records each entry's view."""
 
-    def derive(template: str) -> Tuple[str, str]:
+    def __init__(self, query: Any, *, root: Optional[str], datasets: Optional[Mapping[str, SlayerDataset]]) -> None:
+        self.root = root or getattr(query, "population_name", None)
+        self.datasets: Mapping[str, SlayerDataset] = datasets or {}
+        self.reader = self.datasets.get(self.root) if self.root is not None else None
+        self.dims = list(getattr(query, "dimensions", None) or [])
+        self.tds = list(getattr(query, "time_dimensions", None) or [])
+        self.metrics = list(getattr(query, "metrics", None) or [])
+        self.aliases: Dict[str, object] = {}
+        self.seen: Dict[Tuple[str, int], Dict[str, object]] = {}
+
+    def derive(self, template: str) -> Tuple[str, str]:
+        """``(key, name)``: an unnamed entry's derived key, and that key read from the root."""
         try:
-            prefix, name = derived_template_parts(template, reader=reader, datasets_by_name=by_name, aliases=aliases)
+            prefix, name = derived_template_parts(template, reader=self.reader, datasets_by_name=self.datasets,
+                                                  aliases=self.aliases)
         except ValueError:  # an unparseable text is reported where it binds
             prefix, name = (), name_of_text(template)
         key = derived_key(prefix=prefix, name=name)
-        return key, _root_relative(key, root=root)
+        return key, _root_relative(key, root=self.root)
 
-    out: List[Tuple[Tuple[str, int], Dict[str, object], Optional[Tuple[str, str]]]] = []
-    for i, d in enumerate(getattr(query, "dimensions", None) or []):
-        derived = derive(d.template) if d.alias is None and d.ref is None else None
-        out.append((("dimension", i), dict(aliases), derived))
+    def dimension(self, d: QueryDimension) -> Derived:
+        self.seen[("dimension", len([k for k in self.seen if k[0] == "dimension"]))] = dict(self.aliases)
+        derived = self.derive(d.template) if d.alias is None and d.ref is None else None
         name = d.alias or (derived[1] if derived is not None else None)
         if name is not None and d.is_computed:
-            _named_alias(aliases, name=name, text=_alias_text(d.template))
-    tds = getattr(query, "time_dimensions", None) or []
-    td_names: List[Optional[str]] = []
-    for i, td in enumerate(tds):
-        derived = derive(td.template) if td.alias is None and td.field_ref is None else None
-        out.append((("time_dimension", i), dict(aliases), derived))
-        td_names.append(td.alias or (derived[1] if derived is not None else None))
-    counts = Counter(n for n in td_names if n)
-    for td, name in zip(tds, td_names):
-        if name and counts[name] == 1 and (text := _alias_text(td.template, str(td.granularity))) is not None:
-            aliases[name] = text
-    for i, m in enumerate(getattr(query, "metrics", None) or []):
-        derived = derive(m.template) if m.alias is None and field_ref_of(m.metric) is None else None
-        out.append((("metric", i), dict(aliases), derived))
-    return out
+            _named_alias(self.aliases, name=name, text=_alias_text(d.template))
+        return derived
+
+    def time_dimensions(self) -> List[Derived]:
+        out: List[Derived] = []
+        for i, td in enumerate(self.tds):
+            self.seen[("time_dimension", i)] = dict(self.aliases)
+            out.append(self.derive(td.template) if td.alias is None and td.field_ref is None else None)
+        names = [td.alias or (d[1] if d is not None else None) for td, d in zip(self.tds, out)]
+        counts = Counter(n for n in names if n)
+        for td, name in zip(self.tds, names):
+            if name and counts[name] == 1 and (text := _alias_text(td.template, str(td.granularity))) is not None:
+                self.aliases[name] = text
+        return out
+
+    def metric(self, m: QueryMetric) -> Derived:
+        self.seen[("metric", len([k for k in self.seen if k[0] == "metric"]))] = dict(self.aliases)
+        return self.derive(m.template) if m.alias is None and field_ref_of(m.metric) is None else None
 
 
 def _root_relative(key: str, *, root: Optional[str]) -> str:
