@@ -77,6 +77,13 @@ async def test_a_sum_over_a_joined_dataset_reads_through_its_source_anchor(engin
     assert got == rows(("AUTOMOBILE", 60), ("BUILDING", 100))
 
 
+async def test_a_partitioned_aggregate_dimension_reads_its_grain_through_the_source_anchor(engine) -> None:
+    metric = "count_distinct(lineitem.part.brand)"
+    got = await _pair(engine, _query("lineitem", f"sum(lineitem.quantity, partition_by=[{SEGMENT}])", metric),
+                      _query("lineitem", f"sum(lineitem.quantity, partition_by=[{ROOTED_SEGMENT}])", metric))
+    assert got == rows((4, 2), (11, 4))
+
+
 async def test_a_home_on_a_sibling_branch_cancels_the_shared_prefix(engine) -> None:
     resp = await engine.execute(_query("orders", "orders.lineitem.supplier.name",
                                        "count_distinct(orders.lineitem.part.brand)"))
