@@ -1817,7 +1817,8 @@ class SqlDialect(BaseModel):
         ``range_frame``: the item orders a ``RANGE`` frame, ``range_offset``: one with an offset."""
         if self.nulls_clause:
             stated = exp.Ordered(this=value, desc=descending, nulls_first=nulls_first)
-            stated.meta[EXPLICIT_NULLS] = True
+            if self.session_null_order or nulls_first is descending:
+                stated.meta[EXPLICIT_NULLS] = True
             return [stated]
         return self.null_keyed_order_item(value, descending=descending, nulls_first=nulls_first,
                                           range_offset=range_offset, label=label)

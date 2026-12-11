@@ -28,7 +28,6 @@ from slayer.core.syntax import DottedRef, canonical_metric_text, text_paths
 from slayer.core.time_spine import is_spine_query, query_host
 from slayer.core.time_zones import wall_clock
 from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings, stale_spelling_stage
-from slayer.engine.window_columns import with_window_fields
 from slayer.engine.compile import compile_query, row_supply
 from slayer.engine.definitions import resolved_dataset
 from slayer.engine.elaborate import elaborate_query, typing_bind
@@ -491,7 +490,8 @@ class _StagePlanner:
 
     def _row_plan(self, query: SlayerQuery, *, bundle: ResolvedSourceBundle, anchor: StageAnchor) -> RowPlan:
         """An inferred stage's row plan, from its dimensions and metrics bound under its provisional host."""
-        prebound, homes, typed_bundle = typing_bind(query=query, bundle=self._with_placeholders(bundle))
+        typed_bundle = self._with_placeholders(bundle)
+        prebound, homes = typing_bind(query=query, bundle=typed_bundle)
         assert typed_bundle.population is not None
         return row_supply.stage_row_plan(prebound, homes=homes, host=typed_bundle.population, bundle=typed_bundle,
                                          anchor=anchor)
@@ -598,8 +598,6 @@ class _StagePlanner:
             stamped = stamped.model_copy(update={"referenced_datasets": [
                 *stamped.referenced_datasets, *(self.bundle.query_backed[n] for n in raw),
             ]})
-        if planned.stage_bundle is not None:
-            stamped = with_window_fields(stamped, planned=planned.stage_bundle)
         update: Dict[str, Any] = {
             "stage_reads": sorted(reads, key=position.__getitem__),
             "stage_bundle": stamped.model_copy(update={

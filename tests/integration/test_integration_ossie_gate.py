@@ -161,6 +161,20 @@ async def test_each_join_type_of_a_native_self_join(provider: ServerProvider, sc
     assert problem is None, f"{problem}\n{response.sql}"
 
 
+#: Spec: lang/query-results › A window over the rows WHERE keeps, on every server database.
+WINDOW_UNDER_WHERE = "SELECT deptno, SUM(sal) OVER (PARTITION BY deptno) AS t FROM scott_model.emp WHERE job = 'CLERK'"
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", QUERY_CONFORMANCES)
+async def test_a_window_over_the_rows_where_keeps(provider: ServerProvider, scott: SlayerQueryEngine,
+                                                  conformance: str) -> None:
+    response = await scott.execute_slayer_sql(WINDOW_UNDER_WHERE, conformance=conformance)
+    got = [tuple(row[c] for c in response.columns) for row in response.data]
+    problem = multiset_problem(got, [(10, 1300), (20, 1900), (20, 1900), (30, 950)], engine=provider.engine)
+    assert problem is None, f"{problem}\n{response.sql}"
+
+
 @MODULE_LOOP
 @pytest.mark.parametrize("conformance", QUERY_CONFORMANCES)
 @pytest.mark.parametrize("query", generated_queries(), ids=lambda q: q.id)
