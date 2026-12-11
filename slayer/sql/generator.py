@@ -209,7 +209,24 @@ from slayer.sql.stage_wrapper import (
 )
 from slayer.core.models import SlayerDataset
 
+#: A combined join-back member: ``(host alias, producer column, producer type, host key)``.
+_JoinbackPair = Tuple[str, str, Optional[DataType], Any]
 
+
+def _joins_in_dependency_order(
+    joinbacks: Sequence[Tuple[str, List[_JoinbackPair]]], *,
+    reads: Callable[[List[_JoinbackPair]], Set[str]],
+) -> List[Tuple[str, List[_JoinbackPair]]]:
+    """``joinbacks`` stably ordered so each CTE joins after the CTEs its join members ``reads``."""
+    pending, out, joined = list(joinbacks), [], set()
+    while pending:
+        ready = [j for j in pending if reads(j[1]) - {j[0]} <= joined]
+        if not ready:
+            raise RuntimeError(f"Combined join-backs read each other: {[j[0] for j in pending]!r}.")
+        out.extend(ready)
+        joined.update(j[0] for j in ready)
+        pending = [j for j in pending if j not in ready]
+    return out
 
 
 class ResolvedAggKwarg(BaseModel):
@@ -4352,23 +4369,34 @@ class SQLGenerator:
         combined_select = combined_select.from_("_base")
 
         joined_cte_names: set = set()
-        joinback_specs = list(regroup_joinbacks)  # Combined regroup producers
-        for cte_name, joinback_pairs in joinback_specs:
+
+        def read_cm(host_key: Any) -> Optional[AttachedValue]:
+            """A dual-role placeholder's ``_cm_`` value: never projected by ``_base``."""
+            ph_slot = slot_by_key.get(host_key)
+            isolated = ph_slot is not None and ph_slot.id in isolated_slot_ids
+            return regroup_placeholder_to_cm.get(host_key) if isolated else None
+
+        def host_value(host: str, host_key: Any) -> Expression:
+            attached = read_cm(host_key)
+            return grain_alias_field(alias=host, table="_base") if attached is None else attached.value()
+
+        def cm_reads(pairs: Any) -> set:
+            attached = (read_cm(host_key) for *_, host_key in pairs)
+            return {a.cte_name for a in attached if a is not None}
+
+        for cte_name, joinback_pairs in _joins_in_dependency_order(  # Combined regroup producers
+            regroup_joinbacks, reads=cm_reads,
+        ):
             if cte_name in joined_cte_names:
                 continue
-            joined_cte_names.add(cte_name)
-            key_by_alias = {a: slots_by_id[sid].key for sid, als in aliases_by_slot_id.items() for a in als}
             on_condition = build_grain_joinback_condition(
                 pairs=self._keyed_pairs([
-                    (
-                        grain_alias_field(alias=host, table="_base"),
-                        grain_alias_field(alias=cte_col, table=cte_name),
-                        key_by_alias.get(host),
-                    )
-                    for host, cte_col, _ in joinback_pairs
-                ], right_types=[producer_type for _, _, producer_type in joinback_pairs]),
+                    (host_value(host, host_key), grain_alias_field(alias=cte_col, table=cte_name), host_key)
+                    for host, cte_col, _, host_key in joinback_pairs
+                ], right_types=[producer_type for _, _, producer_type, _ in joinback_pairs]),
                 dialect=self._dialect,
             )
+            joined_cte_names.add(cte_name)
             if on_condition is None:
                 combined_select = combined_select.join(
                     cte_name, join_type="CROSS",
@@ -4718,7 +4746,7 @@ class SQLGenerator:
     def _domain_base(
         self, *, planned_query, base_select: exp.Select, aliases_by_slot_id: Dict[str, List[str]],
         slots_by_id: Dict[str, ValueSlot], bundle: ResolvedSourceBundle, base_deps: List[str],
-        joinbacks: Dict[str, List[Tuple[str, str, Optional[DataType]]]], cte_of: Dict[Any, str],
+        joinbacks: Dict[str, List[_JoinbackPair]], cte_of: Dict[Any, str],
     ) -> Tuple[exp.Select, List[CteEntry], List[str]]:
         """``_base`` over a transform producer's domain: the union of its supplying constituents' cells (each cast to
         its dimension's type), left-joined to the host's own base (semantics Axiom 11.6). Returns ``(base, ctes, deps)``."""
@@ -5026,7 +5054,7 @@ class SQLGenerator:
         ctes: List[Node] = []
         placeholder_to_cm: Dict[Any, AttachedValue] = {}
         placeholder_slot_ids: Set[str] = set()
-        joinbacks: List[Tuple[str, List[Tuple[str, str, Optional[DataType]]]]] = []
+        joinbacks: List[Tuple[str, List[_JoinbackPair]]] = []
         shift_specs: List[Tuple[str, List[Tuple[Any, str, Optional[DataType]]]]] = []
         reused_cte_names: List[str] = []
         allocator = self._gen_allocator or self._new_allocator()
@@ -5085,7 +5113,7 @@ class SQLGenerator:
                 ph_slot = slot_by_key.get(sub.placeholder)
                 if ph_slot is not None:
                     placeholder_slot_ids.add(ph_slot.id)
-            pairs: List[Tuple[str, str, Optional[DataType]]] = []
+            pairs: List[_JoinbackPair] = []
             shift_pairs: List[Tuple[Any, str, Optional[DataType]]] = []
             producer_types = self._producer_slot_types(attach)
             for host_key, producer_slot_id in attach.join_pairs:
@@ -5104,7 +5132,7 @@ class SQLGenerator:
                     slot=host_slot, source_relation=source_relation, alias_index={},
                 )
                 producer_type = producer_types.get(producer_slot_id)
-                pairs.append((host_alias, grain_alias, producer_type))
+                pairs.append((host_alias, grain_alias, producer_type, host_slot.key))
                 shift_pairs.append((host_slot.key, grain_alias, producer_type))
             joinbacks.append((cte_name, pairs))
             shift_specs.append((cte_name, shift_pairs))
