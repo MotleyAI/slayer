@@ -7,7 +7,6 @@ closed. Engine P5.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -117,7 +116,7 @@ class _Readings:
 
 
 @pytest.fixture
-def readings(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Readings]:
+def readings(monkeypatch: pytest.MonkeyPatch) -> _Readings:
     out = _Readings()
     view, apply = inference_module._extended_view, plan_module.apply_query_extensions
 
@@ -134,7 +133,7 @@ def readings(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Readings]:
 
     monkeypatch.setattr(inference_module, "_extended_view", spy_view)
     monkeypatch.setattr(plan_module, "apply_query_extensions", spy_apply)
-    yield out
+    return out
 
 
 @pytest.mark.parametrize("extended", [False, True], ids=["inherited_only", "with_an_extension"])
