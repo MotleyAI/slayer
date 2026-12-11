@@ -13,7 +13,7 @@ from slayer.core.query import DatasetExtension, SetQuery, SlayerQuery
 from slayer.core.syntax import (
     DottedRef, bind_positionals, canonical_metric_text, parse_statement, positional_uses, unbound_positionals,
 )
-from slayer.engine.extensions import stage_output_names
+from slayer.engine.extensions import naming_datasets, stage_output_names
 from slayer.engine.stage_ordering import topologically_order_stages
 from slayer.ir.source_bundle import apply_extension_overlay
 from slayer.lang import (
@@ -41,6 +41,10 @@ class StorageCatalog:
     def __init__(self, storage: "StorageBackend", *, engine: Optional["SlayerQueryEngine"] = None) -> None:
         self.storage = storage
         self.engine = engine
+        #: The datasets of the datasources read so far, by name: a stage's output columns are read from their anchors
+        #: over them.
+        self.datasets: Dict[str, SlayerDataset] = {}
+        self._read_sources: set[str] = set()
 
     async def models(self) -> List[CatalogModel]:
         """Each document with its datasets, plus per datasource an implicit model named like it holding the datasets no
@@ -76,13 +80,17 @@ class StorageCatalog:
     async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
         dataset = await self.storage.get_dataset(name, data_source=model.data_source)
         assert dataset is not None, f"{model.name}.{name} lists a dataset storage does not hold"
+        if model.data_source not in self._read_sources:
+            self._read_sources.add(model.data_source)
+            for peer_name, peer in (await naming_datasets(self.storage, data_sources=[model.data_source])).items():
+                self.datasets.setdefault(peer_name, peer)
         declared = await self.storage.semantic_model_owner(name, model.data_source) is not None
         model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
                          if declared and m.semantic_model == model.name]
         targets = {r.to: await self.storage.semantic_model_owner(r.to, model.data_source) or model.data_source
                    for r in dataset.relationships or []}
         found = catalog_dataset(dataset, model=model.name, data_source=model.data_source, model_metrics=model_metrics,
-                                targets=targets)
+                                targets=targets, datasets=self.datasets)
         if not dataset.source_queries:
             return found
         return found.model_copy(update=await self._final_stage(dataset, names=found.fields, stored=found.listed))
@@ -108,12 +116,13 @@ class StorageCatalog:
         assert stored is not None, f"{dataset.model}.{dataset.name} names a dataset storage does not hold"
         native = DatasetExtension.model_validate(extension)
         overlaid = catalog_dataset(apply_extension_overlay(stored, native), model=dataset.model,
-                                   data_source=dataset.data_source, model_metrics=dataset.model_metrics)
+                                   data_source=dataset.data_source, model_metrics=dataset.model_metrics,
+                                   datasets=self.datasets)
         heads = [r.name or r.to for r in native.relationships or []]
         return overlaid.model_copy(update={"paths": [*overlaid.paths, *heads]})
 
     def stage_columns(self, query: Dict[str, Any]) -> List[str]:
-        return stage_output_names(SlayerQuery.model_validate(query))
+        return stage_output_names(SlayerQuery.model_validate(query), datasets=self.datasets)
 
     async def bare_data_source(self, name: str) -> Optional[str]:
         try:
@@ -158,9 +167,9 @@ class StorageCatalog:
         return {m: t.value for m, t in zip(measures, types) if t is not None}
 
 
-def _fields(dataset: SlayerDataset) -> List[str]:
-    """The dataset's field names; a query-backed dataset's are its final stage's columns, a set query's its first
-    input's."""
+def _fields(dataset: SlayerDataset, *, datasets: Mapping[str, SlayerDataset]) -> List[str]:
+    """The dataset's field names; a query-backed dataset's are its final stage's columns (read over ``datasets``), a
+    set query's its first input's."""
     if not dataset.source_queries:
         return [f.name for f in dataset.fields]
     stages = topologically_order_stages(list(dataset.source_queries), expressions=False)
@@ -168,7 +177,7 @@ def _fields(dataset: SlayerDataset) -> List[str]:
     final = stages[-1]
     while isinstance(final, SetQuery):
         final = by_name[final.inputs[0]]
-    return stage_output_names(final)
+    return stage_output_names(final, datasets=datasets)
 
 
 def _listed(field: DatasetField) -> CatalogField:
@@ -177,12 +186,13 @@ def _listed(field: DatasetField) -> CatalogField:
 
 
 def catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, model_metrics: Sequence[str] = (),
-                    targets: Optional[Mapping[str, str]] = None) -> CatalogDataset:
+                    targets: Optional[Mapping[str, str]] = None,
+                    datasets: Optional[Mapping[str, SlayerDataset]] = None) -> CatalogDataset:
     """``dataset`` of semantic model ``model`` as a relation; ``targets`` names the model of each dataset one of its
     relationships reaches (``model`` itself where it names none)."""
     relationships = dataset.relationships or []
     return CatalogDataset(
-        model=model, name=dataset.name, data_source=data_source, fields=_fields(dataset),
+        model=model, name=dataset.name, data_source=data_source, fields=_fields(dataset, datasets=datasets or {}),
         listed=[_listed(f) for f in dataset.fields], description=dataset.description,
         hidden=dataset.hidden, view=dataset.sql is not None,
         relationships=[CatalogRelationship(

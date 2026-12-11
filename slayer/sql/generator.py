@@ -50,7 +50,7 @@ from slayer.core.granularity import bucket_type as granularity_bucket_type
 from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_zones import CIVIL
-from slayer.core.keys import boolean_valued, split_top_level_and, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, temporal_type, list_element_type, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
+from slayer.core.keys import boolean_valued, split_top_level_and, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, is_query_window, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, temporal_type, list_element_type, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
 from slayer.core.relationship_walker import (
     OrientedRelationship,
     aggregation_owner,
@@ -95,6 +95,8 @@ from slayer.ir.planned import (
     PlannedQuery,
     PlannedRowBranch,
     PlannedSetRelation,
+    PopulationWindows,
+    window_field,
     RankedGrainMember,
     RankedProducerKernel,
     RegroupAttachPlan,
@@ -264,6 +266,8 @@ def _is_spine_bucket(key: Any, *, spine: SpineFactor) -> bool:
 
 #: Window transforms stepping along the time axis one value per cell.
 _ROW_STEP_TRANSFORMS = frozenset({"cumsum", "lag", "lead"})
+#: What an aggregation reads per row besides a field: an expression, or an attached value (a query window).
+_AGGREGATED_EXPRESSIONS = (*_EXPRESSION_SOURCE_KINDS, AttachedKey)
 
 
 def _key_equality(left: Expression, right: Expression) -> exp.EQ:
@@ -1197,6 +1201,8 @@ class SQLGenerator:
         #: statement's declared reads and its in-flight splice chain.
         # Spine factors of the plans being rendered; the innermost reads its spine relation.
         self._gen_spines: List[SpineFactor] = []
+        # Per planned query: its population relation and the windows computed beneath it, if any.
+        self._gen_population_windows: List[Optional[Tuple[str, PopulationWindows]]] = []
         # CTEs a rendered spine series reads (a recursive integer sequence), awaiting ``_base``.
         self._gen_spine_ctes: List[CteEntry] = []
         # Handed to the next kernel producer body only: a windowed attach's cells read from its stage's rows.
@@ -1634,6 +1640,11 @@ class SQLGenerator:
             raise ValueError(
                 "generate_from_planned requires bundle.source_model to be set",
             )
+        layer = planned_query.population_windows
+        if layer is not None:
+            source_dataset = layer.extended(source_dataset, zone=bundle.time_zone)
+            bundle = bundle.rerooted(source_dataset, replacing=[source_dataset])
+        self._gen_population_windows.append(None if layer is None else (planned_query.source_relation, layer))
         dataset_types = dataset_field_type(dataset=source_dataset, datasets_by_name=bundle.datasets_by_name)
         placeholders = {
             sub.placeholder: dt
@@ -1673,6 +1684,7 @@ class SQLGenerator:
             self._gen_attached_ctes = outer_attached
             self._gen_field_types.pop()
             self._gen_placeholder_types.pop()
+            self._gen_population_windows.pop()
             if planned_query.spine is not None:
                 self._gen_spines.pop()
             if owns_spine:
@@ -2290,7 +2302,7 @@ class SQLGenerator:
             # Expression sources resolve too: a FieldSqlKey operand
             # whose derived SQL crosses relationships must register them (Law 1).
             if isinstance(
-                key.source, (FieldSqlKey, *_EXPRESSION_SOURCE_KINDS),
+                key.source, (FieldSqlKey, *_AGGREGATED_EXPRESSIONS),
             ) or source_anchor_path(key.source):
                 assert not isinstance(key.source, TimePointCmpKey)  # lowered by the checker before planning
                 scope.resolve(key.source)
@@ -5391,6 +5403,10 @@ class SQLGenerator:
             emitted_aliases.add(parent_alias)
         else:
             base_from = self._emit_relation(dataset=source_dataset, alias=source_relation, bundle=bundle)
+            windows = self._gen_population_windows[-1] if self._gen_population_windows else None
+            if windows is not None and windows[0] == source_relation:
+                base_from = self._population_window_layers(
+                    base_from, layer=windows[1], dataset=source_dataset, alias=source_relation, bundle=bundle)
         if not joined_paths:
             return base_from, joins
         for path in joined_paths:
@@ -6359,6 +6375,51 @@ class SQLGenerator:
         )
 
 
+    def _population_window_layers(
+        self, relation: Expression, *, layer: PopulationWindows, dataset: SlayerDataset, alias: str, bundle,
+    ) -> Expression:
+        """``relation`` (the population's rows, aliased ``alias``) kept by ``layer``'s conjuncts, under one layer per
+        dependency depth of its windows, each window a column (queries/window-functions)."""
+        allocator = self._gen_allocator or self._new_allocator()
+        columns = {w.key: w.column for w in layer.windows}
+        nested = [k for w in layer.windows for k in walk_value_keys(w.key) if is_query_window(k) and k not in columns]
+        for i, k in enumerate(dict.fromkeys(reversed(nested))):
+            columns[k] = f"__slayer_wn_{i}"
+        depth: Dict[ValueKey, int] = {}
+        for k in sorted(columns, key=lambda w: len(list(walk_value_keys(w)))):
+            depth[k] = 1 + max((depth[c] for c in walk_value_keys(k) if c is not k and c in columns), default=0)
+        extended = dataset.model_copy(update={"fields": [*dataset.fields, *(
+            window_field(c, datatype=self._key_type(k), zone=bundle.time_zone)
+            for k, c in columns.items() if dataset.get_field(c) is None)]})
+        rows = bundle.rerooted(extended, replacing=[extended])
+        held = self._gen_population_windows
+        self._gen_population_windows = []
+        try:
+            for level in range(1, max(depth.values()) + 1):
+                frame = self._scope_frame(dataset=extended, relation=alias, bundle=rows, allocator=allocator)
+                ctx = RenderContext(scope=frame, dialect=self._dialect)
+                read: Dict[ValueKey, ValueKey] = {k: FieldKey(leaf=c) for k, c in columns.items() if depth[k] < level}
+                select = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(alias)), *(
+                    render_value_key(key=k.map_children(lambda child, read=read: substitute_value_keys(child, read)),
+                                     ctx=ctx).as_(c, quoted=True)
+                    for k, c in columns.items() if depth[k] == level))
+                conditions: List[Expression] = []
+                if level == 1:
+                    conditions = [render_value_key(key=bf.value_key, ctx=ctx) for bf in layer.conjuncts]
+                    conditions += [self._build_semi_join_exists(
+                        group=g, source_dataset=extended, source_relation=alias, bundle=rows, allocator=allocator,
+                    ) for g in layer.semi_joins]
+                _, joins = self._build_from_and_joins(
+                    source_dataset=extended, source_relation=alias, joined_paths=frame.relationship_paths.as_list(),
+                    bundle=rows)
+                select = _apply_joins(select=select.from_(relation), joins=joins)
+                if conditions:
+                    select = select.where(exp.and_(*conditions))
+                relation = exp.Subquery(this=select, alias=exp.TableAlias(this=exp.to_identifier(alias)))
+        finally:
+            self._gen_population_windows = held
+        return relation
+
     def _emit_relation(
         self, *, dataset: SlayerDataset, alias: str, bundle, windows: Optional[AbstractSet[str]] = None,
     ) -> Expression:
@@ -7164,7 +7225,7 @@ class SQLGenerator:
                 expression=expression,
                 time_field=None,
             )
-        if isinstance(source, _EXPRESSION_SOURCE_KINDS):
+        if isinstance(source, _AGGREGATED_EXPRESSIONS):
             # Same-dataset expression source — render the row-level
             # expression to SQL text; every dispatch kind downstream
             # (simple / distinct / percentile / dialect hook / expression
