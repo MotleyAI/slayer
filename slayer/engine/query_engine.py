@@ -173,6 +173,7 @@ from slayer.engine.ossie_l3 import execute_strict
 from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
 from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
+from slayer.engine.population.home_reading import collect_read_notices
 from slayer.core.names import qualified_reference
 from slayer.core.keys import AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, TimeTruncKey, ValueKey
 from slayer.ir.planned import (
@@ -1880,15 +1881,19 @@ class SlayerQueryEngine:
 
     async def _plan_and_render(self, **kwargs: Any) -> _Rendered:
         """Plan and render one statement (see ``_plan_and_render_statement``), with the elements it reads."""
-        with collect_bind_records() as records, relationship_graph_memo():
+        with collect_bind_records() as records, collect_read_notices() as read_notices, relationship_graph_memo():
             rendered = await self._plan_and_render_statement(**kwargs)
         reads = statement_reads(plans=rendered.emitted_list, bundle=rendered.bundle, metrics=records.metrics)
         # A pruned stage's shadowing call is not made by the statement.
         shadows = [w for w in records.shadows.values() if (w.dataset, w.aggregation) in reads.aggregations]
         collisions = _read_dataset_collisions(reads=reads, bundle=rendered.bundle)
+        # Only a fresh query naming its population announces a home's changed reading (never a run by name).
+        fresh = not kwargs.get("splice_chain")
+        changed = [] if not fresh or rendered.population_inferred or rendered.population is None else [
+            n.warning for n in read_notices.values() if n.host == rendered.population]
         return rendered.model_copy(update={
             "element_reads": reads,
-            "warnings": [*rendered.warnings, *shadows, *collisions, *records.notices.values()],
+            "warnings": [*rendered.warnings, *shadows, *collisions, *records.notices.values(), *changed],
         })
 
     async def _plan_and_render_statement(  # NOSONAR S3776 — linear pipeline (localize→infer→bundle→normalize→variables→plan→render); splitting hides the order of operations

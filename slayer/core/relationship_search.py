@@ -4,6 +4,10 @@ Every emitting search walks *addressable* hops only — an edge whose canonical 
 resolves back to exactly that edge — and spells each hop canonically. No search
 crosses the time spine: a route may begin or end there, never pass through it. Ties
 among equal-length routes break by fewer fanning hops, then the smallest token sequence.
+
+Route enumeration counts paths up to path identity (semantics Axiom 3.4): routes whose key equalities, substituted
+hop by hop, select the same target rows are one path, taken by its shortest member; equally short members stay
+apart. A keyless, lateral or product hop is identified by the row term it leaves from and its own relationship.
 """
 
 from __future__ import annotations
@@ -11,7 +15,7 @@ from __future__ import annotations
 import heapq
 import itertools
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Hashable, Iterator
 from enum import Enum
 
 from pydantic import BaseModel, ConfigDict
@@ -21,7 +25,7 @@ from slayer.core.relationship_walker import (
     provably_to_one,
 )
 from slayer.core.models import SlayerDataset
-from slayer.core.time_spine import is_spine
+from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 
 __all__ = [
     "HopFilter",
@@ -31,6 +35,7 @@ __all__ = [
     "blocking_pairs",
     "count_routes",
     "distances",
+    "one_path",
     "paths_from",
     "reachable",
     "routes",
@@ -139,6 +144,46 @@ class _Graph:
                     seen.add(h.edge.to)
                     frontier.append(h.edge.to)
         return seen
+
+
+_ROOT: tuple[str] = ("root",)
+
+#: A row term: which rows of a route's last dataset its key equalities select, relative to the root row.
+_Term = Hashable
+
+
+def _edge_id(edge: OrientedRelationship) -> tuple[object, ...]:
+    return edge.source_dataset, edge.to, edge.name, edge.product, edge.lateral, tuple(edge.column_pairs)
+
+
+def _value(term: _Term, key_field: str) -> _Term:
+    """``key_field`` of the row ``term`` selects: its pinned value, else that field of the row."""
+    if isinstance(term, tuple) and term[0] == "keyed":
+        for name, val in sorted(term[2], key=repr):
+            if name == key_field:
+                return val
+    return "f", term, key_field
+
+
+def _step(term: _Term, edge: OrientedRelationship) -> _Term:
+    """The row term after ``edge``: a function of ``term`` and ``edge`` alone, so pruning by term is sound."""
+    if (edge.product is not None or edge.lateral is not None or not edge.column_pairs
+            or TIME_SPINE_DATASET in (edge.source_dataset, edge.to)):
+        return "opaque", term, _edge_id(edge)
+    return "keyed", edge.to, frozenset((target, _value(term, source)) for source, target in edge.column_pairs)
+
+
+def _term(edges: tuple[OrientedRelationship, ...]) -> _Term:
+    term: _Term = _ROOT
+    for edge in edges:
+        term = _step(term, edge)
+    return term
+
+
+def one_path(first: Route, second: Route) -> bool:
+    """Whether two routes from one root select the same rows of the same dataset (path identity)."""
+    end = (first.edges[-1].to if first.edges else None), (second.edges[-1].to if second.edges else None)
+    return end[0] == end[1] and _term(first.edges) == _term(second.edges)
 
 
 def _admits(hop_filter: HopFilter, hop: _Hop) -> bool:
@@ -260,60 +305,109 @@ def routes(
     hop_filter: HopFilter = HopFilter.ALL, cap: int = 2, shortest_only: bool = False,
     admit_edge: Callable[[OrientedRelationship], bool] | None = None,
 ) -> list[Route]:
-    """Up to ``cap`` simple routes ``root → target`` in tie-break order (best-first), over edges ``admit_edge`` admits."""
+    """Up to ``cap`` simple routes ``root → target`` in tie-break order (best-first), over edges ``admit_edge`` admits:
+    one per path, by its shortest member, each equally short member of a path listed."""
     graph = _Graph({**datasets_by_name, root.name: root})
     if target not in graph.datasets:
         return []
     if root.name == target:
         return [Route()]
-    relevant = graph.relevant(root=root.name, target=target)
-    out: list[Route] = []
-    heap: list[tuple[tuple[int, int, tuple[str, ...]], int, Route, str]] = [((0, 0, ()), 0, Route(), root.name)]
-    tie = itertools.count(1)
-    while heap and len(out) < cap:
-        _rank, _n, route, node = heapq.heappop(heap)
-        if node == target:
-            if shortest_only and out and len(route.edges) > len(out[0].edges):
-                break
-            out.append(route)
-            continue
-        visited = {root.name, *(e.to for e in route.edges)}
-        for nxt, ext in _successors(graph, node=node, route=route, root=root.name, hop_filter=hop_filter,
-                                    admit=lambda n: n not in visited and n in relevant, admit_edge=admit_edge):
-            heapq.heappush(heap, (ext.rank(), next(tie), ext, nxt))
-    return out
+    return _class_search(graph, root=root.name, target=target, cap=cap, shortest_only=shortest_only,
+                         hops=lambda node: [h for h in graph.hops(node, hop_filter)
+                                            if admit_edge is None or admit_edge(h.edge)])
 
 
 def count_routes(
     *, root: SlayerDataset, target: str, datasets_by_name: dict[str, SlayerDataset], cap: int = 2,
 ) -> int:
-    """Simple routes ``root → target`` over every edge (parallel edges are distinct), capped at ``cap``."""
+    """Paths ``root → target`` over every edge (``routes``' counting; parallel edges are distinct), capped at ``cap``."""
     graph = _Graph({**datasets_by_name, root.name: root})
     if target not in graph.datasets:
         return 0
     if root.name == target:
         return 1
-    relevant = graph.relevant(root=root.name, target=target)
-    if root.name not in relevant:
-        return 0
-    count = 0
-    visited = {root.name}
+    return len(_class_search(graph, root=root.name, target=target, cap=cap, shortest_only=False,
+                             hops=graph.incident))
 
-    def dfs(node: str) -> None:
-        nonlocal count
-        for hop in graph.incident(node):
-            if count >= cap:
-                return
-            nxt = hop.edge.to
-            if nxt == target:
-                count += 1
-            elif nxt not in visited and nxt in relevant and graph.passes(nxt, root=root.name):
-                visited.add(nxt)
-                dfs(nxt)
-                visited.discard(nxt)
 
-    dfs(root.name)
-    return min(count, cap)
+class _Seen(BaseModel):
+    visited: frozenset[str]
+    length: int
+
+
+class _State(BaseModel):
+    """A search state: the route so far, its last dataset and row term, the datasets it visited."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    route: Route
+    node: str
+    term: Hashable
+    visited: frozenset[str]
+
+
+def _dominated(earlier: list[_Seen], state: _State, *, cap: int) -> bool:
+    """Expanded states with the same dataset and term and a visited subset make ``state`` redundant: one shorter, or
+    ``cap`` equally long."""
+    length = len(state.route.edges)
+    covering = [e.length for e in earlier if e.visited <= state.visited]
+    return any(n < length for n in covering) or covering.count(length) >= cap
+
+
+def _successors_of(state: _State, *, hops: list[_Hop], relevant: set[str]) -> Iterator[_State]:
+    for hop in hops:
+        nxt = hop.edge.to
+        if nxt in state.visited or nxt not in relevant:
+            continue
+        yield _State.model_construct(route=_extend(state.route, hop), node=nxt, term=_step(state.term, hop.edge),
+                                     visited=state.visited | {nxt})
+
+
+class _Found(BaseModel):
+    """Routes reaching the target, one shortest member per row term (equally short members each)."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    routes: list[Route] = []
+    classes: dict[Hashable, int] = {}
+
+    def take(self, state: _State, *, shortest_only: bool) -> bool:
+        """Record ``state``'s route; ``False`` once ``shortest_only`` passes the shortest length."""
+        length = len(state.route.edges)
+        if shortest_only and self.routes and length > len(self.routes[0].edges):
+            return False
+        if self.classes.setdefault(state.term, length) == length:
+            self.routes.append(state.route)
+        return True
+
+
+def _class_search(
+    graph: _Graph, *, root: str, target: str, cap: int, shortest_only: bool, hops: Callable[[str], list[_Hop]],
+) -> list[Route]:
+    """Best-first route search keeping one shortest member per row term at ``target`` (equal-length members too),
+    pruning dominated states."""
+    relevant = graph.relevant(root=root, target=target)
+    if root not in relevant:
+        return []
+    found = _Found()
+    seen: dict[tuple[str, _Term], list[_Seen]] = {}
+    heap: list[tuple[tuple[int, int, tuple[str, ...]], int, _State]] = [
+        ((0, 0, ()), 0, _State.model_construct(route=Route(), node=root, term=_ROOT, visited=frozenset((root,))))]
+    tie = itertools.count(1)
+    while heap and len(found.routes) < cap:
+        state = heapq.heappop(heap)[2]
+        length = len(state.route.edges)
+        earlier = seen.setdefault((state.node, state.term), [])
+        if _dominated(earlier, state, cap=cap):
+            continue
+        earlier.append(_Seen.model_construct(visited=state.visited, length=length))
+        if state.node == target:
+            if not found.take(state, shortest_only=shortest_only):
+                break
+        elif graph.passes(state.node, root=root):
+            for ext in _successors_of(state, hops=hops(state.node), relevant=relevant):
+                heapq.heappush(heap, (ext.route.rank(), next(tie), ext))
+    return found.routes
 
 
 def paths_from(
