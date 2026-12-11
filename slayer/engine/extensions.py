@@ -500,16 +500,15 @@ def _time_dimension_entry_names(tds: Sequence[TimeDimension], *, derived: Sequen
 
 def _metric_entry_names(i: int, m: QueryMetric, *, derived: Derived) -> EntryNames:
     key, name = derived if derived is not None else (None, None)
-    return EntryNames(kind="metric", index=i, text=m.metric, explicit=m.alias,
-                      keys=(key,) if key is not None else (), short_forms=_short_forms(key, name))
+    return EntryNames(kind="metric", index=i, text=m.metric, explicit=m.alias or name,
+                      keys=(key,) if key is not None and key != name else (), short_forms=_short_forms(key, name))
 
 
 def _short_forms(key: Optional[str], name: Optional[str]) -> Tuple[Tuple[str, str], ...]:
-    """A root-qualified derived key's root-relative short forms (``count`` too for ``_count``), each with the key."""
-    if key is None or name is None or name == key or "." in name:
+    """``count``, the pre-2.0 spelling of a root-qualified row count's key ``P._count``, with that key."""
+    if key is None or name != "_count" or name == key:
         return ()
-    spelled = qualified_reference(key[:len(key) - len(name) - 1], name)
-    return ((name, spelled), *((("count", spelled),) if name == "_count" else ()))
+    return (("count", qualified_reference(key[:len(key) - len(name) - 1], name)),)
 
 
 def entry_naming_aliases(

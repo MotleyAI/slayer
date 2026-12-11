@@ -225,8 +225,7 @@ async def test_a_result_key_short_form_converts(seed: SlayerQueryEngine) -> None
     twin = await execute(seed, orders(**frame, filter=["orders.amount_sum > 10"], order=[{"field": "orders._count"}]))
     assert resp.columns == twin.columns
     assert resp.data == twin.data
-    assert sorted((w.old, w.new) for w in deprecated_in(resp.warnings)) == [
-        ("amount_sum", "orders.amount_sum"), ("count", "orders._count")]
+    assert sorted((w.old, w.new) for w in deprecated_in(resp.warnings)) == [("count", "orders._count")]
     assert not deprecated_in(twin.warnings)
 
 
@@ -282,19 +281,18 @@ async def test_a_quoted_argument_reads_a_later_name(seed: SlayerQueryEngine, wei
 
 
 def test_a_short_form_converts_to_a_quoted_key() -> None:
-    query = SlayerQuery.model_validate({"population": "Order Items", "metrics": ['sum("Order Items".amount)']})
+    query = SlayerQuery.model_validate({"population": "Order Items", "metrics": ['count("Order Items".*)']})
     shorts = dict(next(e for e in query_names(query) if e.kind == "metric").short_forms)
-    assert shorts == {"amount_sum": '"Order Items".amount_sum'}
-    converted = convert_text("amount_sum > 100", population="Order Items", aliases=[],
+    assert shorts == {"count": '"Order Items"._count'}
+    converted = convert_text("count > 100", population="Order Items", aliases=[],
                              anchors=AnchorNames(names=frozenset()), conversions=Conversions(report=False),
                              short_forms=shorts)
-    assert converted == '"Order Items".amount_sum > 100'
+    assert converted == '"Order Items"._count > 100'
 
 
 @MODULE_LOOP
 @pytest.mark.parametrize(("metric", "short", "key"), [
-    ("sum(orders.amount)", "amount_sum", "orders.amount_sum"), ("count(orders.*)", "count", "orders._count"),
-    ("count(orders.*)", "orders.count", "orders._count")])
+    ("count(orders.*)", "count", "orders._count"), ("count(orders.*)", "orders.count", "orders._count")])
 async def test_a_short_form_spelling_a_population_metric_is_refused(
         with_short_form_metrics: SlayerQueryEngine, metric: str, short: str, key: str) -> None:
     query = orders(dimensions=["orders.status"], metrics=[metric], filter=[f"{short} > 100"])
@@ -302,6 +300,14 @@ async def test_a_short_form_spelling_a_population_metric_is_refused(
         await execute(with_short_form_metrics, query)
     assert f"'{metric}'" in str(raised.value)
     assert f"'{key}'" in str(raised.value)
+
+
+@MODULE_LOOP
+async def test_a_filter_reads_a_derived_name_before_a_population_metric(
+        with_short_form_metrics: SlayerQueryEngine) -> None:
+    named = await outcome(with_short_form_metrics, orders(dimensions=["orders.status"], metrics=["sum(orders.amount)"],
+                                                          filter=["amount_sum > 100"]))
+    assert by_key(named, "orders.status") == {("ok",): (170.0,)}
 
 
 @MODULE_LOOP

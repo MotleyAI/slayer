@@ -52,11 +52,12 @@ Principle 1 (edited, below), Axioms 5, 8, 9, 13 and Law 4.
    monthly `orders.ordered_at` time dimension would silently compare the bucket. An order key is the exception: it
    sorts the result, so a key spelled as a reference, or its flattened column name, reads the entry's column (a time
    dimension's bucket), as before; reading the field there sorts by an implicit aggregate of it.
-6. **Root-relative short forms go through the legacy conversion (user).** `amount_sum` and order's `count` are pre-2.0
-   root-relative spellings: the one legacy converter rewrites them to the derived key with `deprecated_input`. Rejected:
-   keeping them silent in every position — the only root-relative spelling 2.0 would accept outside the deprecation
-   path, and a population-dependent name in the namespace. A short form whose key also names a metric of P is refused
-   (`NameCollisionError`): converted, it would read that metric, not the entry.
+6. **An unaliased entry's derived name is a current name; `count` converts (user).** With `queries/measure-naming`
+   (DEV-2598), an unaliased entry's derived result key read from the root (`amount_sum` for `sum(P.amount)`) is its
+   name, read silently in every position. Only `count` (and `P.count`) for `_count` is a pre-2.0 spelling: the one
+   legacy converter rewrites it to `P._count` with `deprecated_input`, and refuses it (`NameCollisionError`) when P has
+   a metric `_count`, which it would read instead. Superseded: converting every root-relative short form with a warning
+   — it contradicted the merged namer's current names.
 7. **A name reads its entry's projected value (default).** Including a declared `datatype` coercion, as filters read
    metric aliases today (`_column_read`); a field-filter position reads a dimension name at its home, as today.
 8. **Legacy-conversion precedence unchanged (default).** Pinned by `queries/references` (DEV-2434 ruling): inside

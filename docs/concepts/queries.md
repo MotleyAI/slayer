@@ -270,8 +270,8 @@ Windowed metrics work in declared composites and transforms too — see [express
 
 ## Names in a query
 
-An entry's alias, a computed dimension's name and a time dimension's name — and, for an unaliased entry, its derived
-result key such as `orders.amount_sum` — are names every position of the same query reads alike: metrics (inside
+An entry's alias — and, for an unaliased entry, its derived name and result key such as `amount_sum` and
+`orders.amount_sum` — are names every position of the same query reads alike: metrics (inside
 aggregations and transforms too), dimensions, time dimensions, `main_time_dimension`, filters, order keys and
 `partition_by=`. A name reads its entry's value, its declared `datatype` included; a time dimension's name reads its
 bucket. Entries may read names declared after them:
@@ -292,8 +292,9 @@ values share (two unaliased time dimensions over one expression at different gra
 
 When the query names a population, pre-2.0 root-relative spellings convert first
 (see [Upgrading to 2.0](../upgrading/2.0.md)): a bare name that reads a field or metric of the population, by its
-position's precedence, becomes that qualified reference before the names above are read. A short form such as
-`amount_sum` whose key also names a metric of the population fails with `NameCollisionError`; alias the entry instead.
+position's precedence, becomes that qualified reference before the names above are read; `count` for
+`count(orders.*)` becomes `orders._count`. When the population also has a metric `_count`, `count` fails with
+`NameCollisionError`; alias the entry instead.
 
 ## Response
 

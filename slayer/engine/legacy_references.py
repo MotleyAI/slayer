@@ -211,6 +211,13 @@ def _reference_replacement(node: Any, *, written: str, population: str, anchors:
     return None
 
 
+def _names_member(node: Ref, *, population: str, anchors: AnchorNames) -> bool:
+    """Whether bare ``node`` names a field or metric of ``population``."""
+    pop = population.casefold()
+    members = [*anchors.fields.get(pop, ()), *anchors.metrics.get(pop, ())]
+    return _is_alias(node.name, declared=members, quoted=node.quoted) if members else False
+
+
 def _is_qualified_count(node: DottedRef, *, population: str, anchors: AnchorNames) -> bool:
     """Whether ``node`` is ``P.count`` for a population ``P`` known to have no member ``count``."""
     pop = population.casefold()
@@ -233,7 +240,7 @@ def _short_form_key(node: Ref, *, population: str, anchors: AnchorNames, declare
         found = match_name(name=node.name, declared=list(shorts), quoted=node.quoted)
     except AmbiguousReferenceError:
         return None
-    if found is None:
+    if found is None or _names_member(node, population=population, anchors=anchors):
         return None
     reading = anchors.reading(node.name, population=population, quoted=node.quoted, position=position,
                               aliases=[*declared, found])
@@ -396,6 +403,11 @@ class _Converter(BaseModel):
         return m if new == m.metric else m.model_copy(update={"metric": new})
 
 
+def _with_entry_names(aliases: List[str], names: List[EntryNames]) -> List[str]:
+    """``aliases`` and every entry's derived name, each a name of the query (queries/measure-naming)."""
+    return list(dict.fromkeys([*aliases, *(e.explicit for e in names if e.explicit)]))
+
+
 def _by_position(names: List[EntryNames]) -> Dict[Tuple[str, int], EntryNames]:
     return {(e.kind, e.index): e for e in names}
 
@@ -432,7 +444,8 @@ def convert_query(query: SlayerQuery, *, anchors: AnchorNames, conversions: Conv
     if population is None:
         return query
     names = query_names(query)
-    converter = _Converter(population=population, aliases=_live_aliases(query), anchors=anchors.extended_by(query),
+    converter = _Converter(population=population, aliases=_with_entry_names(_live_aliases(query), names),
+                           anchors=anchors.extended_by(query),
                            conversions=conversions, edges=_extension_edges(query, population=population),
                            names=names, own=_by_position(names))
     data: Dict[str, Any] = {name: getattr(query, name) for name in query.model_fields_set | {"version"}}
@@ -451,10 +464,12 @@ def convert_refinement(
     if population is None:
         return refinement
     own = query_names(refinement, root=population)
-    converter = _Converter(population=population, aliases=_live_aliases(saved, refinement),
+    saved_names = query_names(saved)
+    converter = _Converter(population=population,
+                           aliases=_with_entry_names(_live_aliases(saved, refinement), [*saved_names, *own]),
                            anchors=anchors.extended_by(saved, refinement), conversions=conversions,
                            edges=_extension_edges(saved, population=population),
-                           names=[*query_names(saved), *own], own=_by_position(own))
+                           names=[*saved_names, *own], own=_by_position(own))
     data: Dict[str, Any] = {name: getattr(refinement, name) for name in refinement.model_fields_set}
     converter.entries(data, refinement)
     data = {k: v for k, v in data.items() if k in refinement.model_fields_set}
