@@ -557,7 +557,7 @@ Values below are on the DEV-2119 `orders` fixture (Paris EU 10, Berlin EU 20, NY
 
 #### Scenario: An aggregate key the query grain does not determine keeps its error in every position
 - **WHEN** a query over `[orders.region]` consumes
-  `sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.status))` as a measure, in a measure-typed
-  filter, as an order key or as a transform input, or selects
+  `sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.status))` as a measure, as an order key or
+  as a transform input, or selects
   `max(sum(orders.amount, partition_by=orders.city), partition_by=sum(orders.amount, partition_by=orders.status))`
 - **THEN** each fails at plan time with the typed partition-key error naming the key, never an internal error

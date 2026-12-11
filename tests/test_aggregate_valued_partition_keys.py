@@ -1,0 +1,302 @@
+"""Aggregate- and transform-valued partition keys of nested aggregations compute.
+
+Specs: queries/partitioned-aggregates › Attached parameters on row-level sources, › A re-aggregation's outer grain is
+judged against its operand dataset, › Determined partition keys execute as their by-name spelling;
+queries/measure-naming › Derived names spell every key from the expression.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator
+from typing import Any
+
+import pytest
+import pytest_asyncio
+
+from slayer.core.errors import PartitionKeyError, QueryTypeError, SlayerError
+from slayer.core.query import SlayerQuery
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.ir.source_bundle import ResolvedSourceBundle
+from tests._dev2015_fixtures import bucket_key, cg_engine
+from tests._dev2101_fixtures import engine_for
+from tests._dev2420_fixtures import BACKENDS, Outcome, orders_dataset, orders_engine, outcome
+from tests._engine_helpers import plan_as_producer
+from tests._module_engines import MODULE_LOOP, checked, entered
+
+SHARED = pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
+
+
+@SHARED
+async def local(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
+    """``_dev2420_fixtures`` orders: (region, status, amount) North ok 45/20/20, North new 20, South new 25, ok 25/60."""
+    async with checked(orders_engine(request.param)) as engine:
+        yield engine
+
+
+@SHARED
+async def monthly(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
+    """One order per month: 2024-03 10, 2024-04 20, 2025-03 30, 2025-04 40; fiscal years start in April."""
+    async with checked(cg_engine(request.param)) as engine:
+        yield engine
+
+
+@SHARED
+async def grammar(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
+    """``_dev2101_fixtures`` orders: Paris EU 10, Berlin EU 20, NYC US 30, LA US 40, Rome NULL NULL."""
+    async with checked(entered(engine_for(request.param))) as engine:
+        yield engine
+
+
+def _q(*, metric: str | None = None, **kw: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {"population": "orders", **kw}
+    if metric is not None:
+        out["metrics"] = [*out.get("metrics", []), {"metric": metric, "alias": "v"}]
+    return out
+
+
+def _values(o: Outcome, key: str, column: str = "v") -> dict[Any, Any]:
+    assert o.error is None, o
+    i, j = o.columns.index(key), o.columns.index(column)
+    out = {r[i]: r[j] for r in o.rows}
+    assert len(out) == len(o.rows), o
+    return out
+
+
+def _months(o: Outcome) -> dict[str, Any]:
+    return {bucket_key(k): v for k, v in _values(o, "orders.order_date").items()}
+
+
+def _approx(d: dict[Any, Any]) -> dict[Any, Any]:
+    return {k: (None if v is None else pytest.approx(v, abs=1e-9)) for k, v in d.items()}
+
+
+async def _refused(engine: SlayerQueryEngine, query: dict[str, Any]) -> BaseException:
+    with pytest.raises(QueryTypeError) as err:
+        await engine.execute(SlayerQuery.model_validate(query))
+    return err.value
+
+
+# --------------------------------------------------------------------------- #
+# Attached parameters on row-level sources › A weight partitioned by an aggregate / a transform
+# --------------------------------------------------------------------------- #
+BY_STATUS_TOTAL = "sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.status))"
+WEIGHT_BY_STATUS_TOTAL = f"weighted_avg(orders.amount, weight={BY_STATUS_TOTAL})"
+WEIGHT_BY_REGION_TOTAL = ("weighted_avg(orders.amount, "
+                          "weight=sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.region)))")
+#: City totals A 45, B 60, C 50, D 60 rank B 1, D 1, C 3, A 4: weights 120 (B, D rows), 50 (C), 45 (A).
+WEIGHT_BY_CITY_RANK = ("weighted_avg(orders.amount, weight=sum(orders.amount, "
+                       "partition_by=rank(sum(orders.amount, partition_by=orders.city), direction='desc')))")
+FY_SHIFT = "time_shift(sum(orders.amount), -1, 'fiscal_year')"
+MONTH = [{"field": "orders.order_date", "granularity": "month"}]
+
+
+@MODULE_LOOP
+class TestWeightPartitionedByAnAggregate:
+    async def test_by_region(self, local: SlayerQueryEngine) -> None:
+        o = await outcome(local, _q(dimensions=["orders.region"], metric=WEIGHT_BY_STATUS_TOTAL))
+        assert _values(o, "orders.region") == _approx({"North": 15350 / 555, "South": 15575 / 385})
+
+    async def test_by_status(self, local: SlayerQueryEngine) -> None:
+        o = await outcome(local, _q(dimensions=["orders.status"], metric=WEIGHT_BY_REGION_TOTAL))
+        assert _values(o, "orders.status") == _approx({"new": 4850 / 215, "ok": 18275 / 535})
+
+
+@MODULE_LOOP
+class TestWeightPartitionedByATransform:
+    async def test_one_order_per_cell(self, monthly: SlayerQueryEngine) -> None:
+        o = await outcome(monthly, _q(time_dimensions=MONTH, metric=(
+            f"weighted_avg(orders.amount, weight=sum(orders.amount, partition_by={FY_SHIFT}))")))
+        assert _months(o) == _approx({"2024-03": 10, "2024-04": 20, "2025-03": 30, "2025-04": 40})
+
+    async def test_weight_differs_within_a_yearly_cell(self, monthly: SlayerQueryEngine) -> None:
+        """Weights 30 / 30 in 2024 (both keys NULL), 30 / 40 in 2025 (keys 10 and 20)."""
+        o = await outcome(monthly, _q(time_dimensions=MONTH, metric=(
+            f"weighted_avg(orders.amount, weight=sum(orders.amount, partition_by={FY_SHIFT}), "
+            "partition_by=date_trunc('year', orders.order_date))")))
+        in_2025 = (30 * 30 + 40 * 40) / (30 + 40)
+        assert _months(o) == _approx({"2024-03": 15, "2024-04": 15, "2025-03": in_2025, "2025-04": in_2025})
+
+    async def test_weight_differs_within_a_cell(self, local: SlayerQueryEngine) -> None:
+        o = await outcome(local, _q(dimensions=["orders.region"], metric=WEIGHT_BY_CITY_RANK))
+        assert _values(o, "orders.region") == _approx({
+            "North": (45 * 45 + 3 * 20 * 120) / (45 + 3 * 120),
+            "South": (2 * 25 * 50 + 60 * 120) / (2 * 50 + 120),
+        })
+
+
+@MODULE_LOOP
+async def test_result_key_of_an_aggregate_inside_a_parameter_grain(local: SlayerQueryEngine) -> None:
+    """queries/measure-naming › Aggregate partition key inside an aggregate-valued parameter."""
+    o = await outcome(local, {"population": "orders", "dimensions": ["orders.region"],
+                              "metrics": [WEIGHT_BY_STATUS_TOTAL]})
+    assert o.columns == ["orders.region", "orders.amount_weighted_avg_weight_sum_amount_by_sum_amount_by_status"]
+
+
+# --------------------------------------------------------------------------- #
+# Determined partition keys › A re-aggregation partitioned by its own operand / by a transform
+# --------------------------------------------------------------------------- #
+FIRST_BY_REGION = "min(orders.created_at, partition_by=orders.region)"
+SELF_KEYED = f"max({FIRST_BY_REGION}, partition_by={FIRST_BY_REGION})"
+BY_NAME_DIMS = ["orders.region", {"field": FIRST_BY_REGION, "alias": "k"}]
+BY_NAME = f"max({FIRST_BY_REGION}, partition_by=k)"
+FIRSTS = {"EU": "2024-01-05 10:00:00", "US": "2024-02-10 12:00:00", None: "2024-03-15 08:00:00"}
+AFTER_FEB = "TIMESTAMP '2024-02-01 00:00:00'"
+
+
+@MODULE_LOOP
+class TestReaggregationPartitionedByItsOperand:
+    async def test_measure(self, grammar: SlayerQueryEngine) -> None:
+        o = await outcome(grammar, _q(dimensions=["orders.region"], metric=SELF_KEYED))
+        assert o.columns == ["orders.region", "v"]
+        assert _values(o, "orders.region") == FIRSTS
+
+    async def test_equals_the_by_name_spelling(self, grammar: SlayerQueryEngine) -> None:
+        inline = await outcome(grammar, _q(dimensions=["orders.region"], metric=SELF_KEYED))
+        named = await outcome(grammar, _q(dimensions=BY_NAME_DIMS, metric=BY_NAME))
+        assert _values(inline, "orders.region") == _values(named, "orders.region")
+
+    async def test_measure_typed_filter(self, grammar: SlayerQueryEngine) -> None:
+        o = await outcome(grammar, _q(dimensions=["orders.region"], metric="count(orders.*)",
+                                      filter=[f"{SELF_KEYED} > {AFTER_FEB}"]))
+        named = await outcome(grammar, _q(dimensions=BY_NAME_DIMS, metric="count(orders.*)",
+                                          filter=[f"{BY_NAME} > {AFTER_FEB}"]))
+        assert _values(o, "orders.region") == {"US": 2, None: 1}
+        assert _values(o, "orders.region") == _values(named, "orders.region")
+
+    async def test_order_key(self, grammar: SlayerQueryEngine) -> None:
+        o = await outcome(grammar, _q(dimensions=["orders.region"], metric="count(orders.*)",
+                                      order=[{"field": SELF_KEYED, "direction": "desc"}]))
+        named = await outcome(grammar, _q(dimensions=BY_NAME_DIMS, metric="count(orders.*)",
+                                          order=[{"field": BY_NAME, "direction": "desc"}]))
+        assert o.error is None, o
+        assert [r[0] for r in o.rows] == [None, "US", "EU"]
+        assert [r[0] for r in o.rows] == [r[0] for r in named.rows]
+
+    async def test_computed_dimension_value(self, grammar: SlayerQueryEngine) -> None:
+        o = await outcome(grammar, _q(dimensions=["orders.region", {"field": SELF_KEYED, "alias": "d"}],
+                                      metric="count(orders.*)"))
+        assert _values(o, "orders.region", "d") == FIRSTS
+
+
+@MODULE_LOOP
+async def test_reaggregation_partitioned_by_a_transform(monthly: SlayerQueryEngine) -> None:
+    o = await outcome(monthly, _q(time_dimensions=MONTH, metric=f"max(sum(orders.amount), partition_by={FY_SHIFT})"))
+    assert _months(o) == _approx({"2024-03": 20, "2024-04": 20, "2025-03": 30, "2025-04": 40})
+
+
+# --------------------------------------------------------------------------- #
+# A re-aggregation's outer grain › An aggregate outer key the operand grain does not determine
+# --------------------------------------------------------------------------- #
+CITY_MAX_BY_REGION_TOTAL = ("max(sum(orders.amount, partition_by=orders.city), "
+                            "partition_by=sum(orders.amount, partition_by=orders.region))")
+CITY_MAX_BY_REGION = "max(sum(orders.amount, partition_by=orders.city), partition_by=orders.region)"
+
+
+@MODULE_LOOP
+class TestUndeterminedAggregateOuterKey:
+    @pytest.mark.parametrize("mode", [None, "associate"])
+    async def test_associates(self, grammar: SlayerQueryEngine, mode: str | None) -> None:
+        extra = {} if mode is None else {"to_many_handling": mode}
+        o = await outcome(grammar, _q(dimensions=["orders.region"], metric=CITY_MAX_BY_REGION_TOTAL, **extra))
+        twin = await outcome(grammar, _q(dimensions=["orders.region"], metric=CITY_MAX_BY_REGION, **extra))
+        assert _values(o, "orders.region") == {"EU": 20.0, "US": 40.0, None: None}
+        assert _values(o, "orders.region") == _values(twin, "orders.region")
+
+    @pytest.mark.parametrize("mode", ["broadcast", "error"])
+    async def test_refused(self, grammar: SlayerQueryEngine, mode: str) -> None:
+        err = await _refused(grammar, _q(dimensions=["orders.region"], metric=CITY_MAX_BY_REGION_TOTAL,
+                                         to_many_handling=mode))
+        assert isinstance(err, PartitionKeyError)
+        assert "sum(amount" in str(err) and "region" in str(err)
+
+
+# --------------------------------------------------------------------------- #
+# A re-aggregation's outer grain › A cross-dataset aggregate outer key
+# --------------------------------------------------------------------------- #
+TIER_SIZE = "count(orders.customers.id, partition_by=orders.customers.tier)"
+TIER = "orders.customers.tier"
+
+
+def _by_tier(operand_key: str, outer_key: str) -> str:
+    return f"max(sum(orders.amount, partition_by={operand_key}), partition_by={outer_key})"
+
+
+@MODULE_LOOP
+class TestCrossDatasetAggregateOuterKey:
+    async def test_determined_by_the_operand_grain(self, grammar: SlayerQueryEngine) -> None:
+        o = await outcome(grammar, _q(dimensions=[TIER], metric=_by_tier("orders.customer_id", TIER_SIZE)))
+        twin = await outcome(grammar, _q(dimensions=[TIER], metric=_by_tier("orders.customer_id", TIER)))
+        assert _values(o, TIER) == {"gold": 30.0, "silver": 70.0}
+        assert _values(o, TIER) == _values(twin, TIER)
+
+    async def test_undetermined_associates(self, grammar: SlayerQueryEngine) -> None:
+        o = await outcome(grammar, _q(dimensions=[TIER], metric=_by_tier("orders.city", TIER_SIZE)))
+        twin = await outcome(grammar, _q(dimensions=[TIER], metric=_by_tier("orders.city", TIER)))
+        # Paris 10, Berlin 20, Rome NULL (gold); NYC 30, LA 40 (silver).
+        assert _values(o, TIER) == {"gold": 20.0, "silver": 40.0}
+        assert _values(o, TIER) == _values(twin, TIER)
+
+    async def test_undetermined_refused_under_broadcast(self, grammar: SlayerQueryEngine) -> None:
+        err = await _refused(grammar, _q(dimensions=[TIER], metric=_by_tier("orders.city", TIER_SIZE),
+                                         to_many_handling="broadcast"))
+        assert isinstance(err, PartitionKeyError)
+        assert "count(customers.id" in str(err)
+
+    async def test_undetermined_refused_under_error_as_the_twin(self, grammar: SlayerQueryEngine) -> None:
+        # The outer-key rule decides, as for the field twin — not the key's own untrusted-input refusal.
+        err = await _refused(grammar, _q(dimensions=[TIER], metric=_by_tier("orders.city", TIER_SIZE),
+                                         to_many_handling="error"))
+        twin = await _refused(grammar, _q(dimensions=[TIER], metric=_by_tier("orders.city", TIER),
+                                          to_many_handling="error"))
+        assert isinstance(twin, PartitionKeyError)
+        assert isinstance(err, PartitionKeyError)
+        assert "count(customers.id" in str(err)
+
+
+# --------------------------------------------------------------------------- #
+# Determined partition keys › An aggregate key the query grain does not determine keeps its error in every position
+# --------------------------------------------------------------------------- #
+A0_POSITIONS: dict[str, dict[str, Any]] = {
+    "measure": _q(dimensions=["orders.region"], metric=BY_STATUS_TOTAL),
+    "order_key": _q(dimensions=["orders.region"], metric="count(orders.*)",
+                    order=[{"field": BY_STATUS_TOTAL, "direction": "desc"}]),
+    "transform_input": _q(dimensions=["orders.region"], metric=f"rank({BY_STATUS_TOTAL}, direction='desc')"),
+    "reaggregation_outer_key": _q(dimensions=["orders.region"], metric=(
+        "max(sum(orders.amount, partition_by=orders.city), "
+        "partition_by=sum(orders.amount, partition_by=orders.status))")),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("position", list(A0_POSITIONS))
+async def test_undetermined_aggregate_key_keeps_its_error(local: SlayerQueryEngine, position: str) -> None:
+    err = await _refused(local, A0_POSITIONS[position])
+    assert isinstance(err, PartitionKeyError)
+    assert "sum(amount, partition_by=[status])" in str(err)
+
+
+# --------------------------------------------------------------------------- #
+# Producer routing invariant
+# --------------------------------------------------------------------------- #
+def _producer(*dimensions: str, metric: str) -> SlayerQuery:
+    return SlayerQuery.model_validate({"population": "orders", "dimensions": list(dimensions), "metrics": [metric]})
+
+
+_BUNDLE = ResolvedSourceBundle(dialect="duckdb", population=orders_dataset(), referenced_datasets=[])
+
+
+def test_producer_leaving_an_off_grain_aggregate_inline_raises() -> None:
+    """A producer at ``city`` answering a ``region``-partitioned aggregate inline would compute it per city."""
+    with pytest.raises(ValueError, match="routing") as err:
+        plan_as_producer(query=_producer("orders.city", metric="sum(orders.amount, partition_by=orders.region)"),
+                         bundle=_BUNDLE)
+    assert not isinstance(err.value, SlayerError)
+    assert "amount_sum_partition_by_region" in str(err.value)
+
+
+@pytest.mark.parametrize(("dimensions", "metric"), [
+    (("orders.city",), "sum(orders.amount, partition_by=orders.city)"),
+    (("orders.city", "orders.region"), "sum(orders.amount, partition_by=orders.region)"),
+])
+def test_producer_with_determined_aggregates_compiles(dimensions: tuple[str, ...], metric: str) -> None:
+    plan_as_producer(query=_producer(*dimensions, metric=metric), bundle=_BUNDLE)

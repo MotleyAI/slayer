@@ -70,7 +70,7 @@ the checker); system P4 (AST-built SQL), P10 (one typing). No arc42 or LikeC4 ch
    by-name spelling"), and fixing only the repros turns C1 from a crash into silent wrong values. (default)
 8. **Scenarios added to the existing requirements** (MODIFIED, requirement text verbatim) rather than a new
    requirement restating them. (codex)
-9. **A0 refusals guarded in every position** — measure, measure-typed filter, order key, transform input, and a
+9. **A0 refusals guarded in every position** — measure, order key, transform input, and a
    re-aggregation's outer key the query grain does not determine. (codex)
 10. **The DEV-2522 follow-up naming scenario** lands here under `queries/measure-naming` › Derived names spell every key
     from the expression, as the issue asks once A compiles. (default)
