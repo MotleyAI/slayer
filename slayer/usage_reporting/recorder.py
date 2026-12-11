@@ -72,6 +72,11 @@ _ERROR_TOKENS = {
     "slayer.database.errors.SqlClientError": "db_error",
     "slayer.facade.errors.TranslationError": "translation",
     "mcp.server.mcpserver.exceptions.ToolError": "tool_error",
+    "slayer.graphql.errors.InvalidQueryFailure": "invalid_query",
+    "slayer.graphql.errors.InternalFailure": "internal",
+    "slayer.graphql.errors.BadQueryFailure": "bad_query",
+    "slayer.graphql.errors.SchemaDriftFailure": "schema_drift",
+    "slayer.graphql.errors.DatabaseErrorFailure": "database_error",
 }
 _STORAGE_TOKENS = {
     "slayer.storage.yaml_storage.YAMLStorage": "yaml",
@@ -100,7 +105,7 @@ _DATASOURCE_BUCKETS = ((0, "0"), (1, "1"), (5, "2-5"))
 _DATASET_BUCKETS = ((0, "0"), (10, "1-10"), (50, "11-50"), (200, "51-200"))
 _QUERY_BUCKETS = ((0, "0"), (1, "1"), (5, "2-5"), (20, "6-20"))
 _SESSION_QUERY_KEY = "mcp:query"
-_FIRST_QUERY_KEYS = frozenset({"mcp:query", "cli:query", "rest:/query", "flight:query", "pg:query"})
+_FIRST_QUERY_KEYS = frozenset({"mcp:query", "cli:query", "rest:/query", "rest:/graphql", "flight:query", "pg:query"})
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -145,12 +150,14 @@ def _bucket(n: int, buckets: tuple[tuple[int, str], ...], top: str) -> str:
 
 
 class Action:
-    """One counted action; its surface marks it a dry run."""
+    """One counted action; the code performing it marks it a dry run, an introspection, or failed."""
 
-    __slots__ = ("dry_run",)
+    __slots__ = ("dry_run", "failure", "introspection")
 
     def __init__(self) -> None:
         self.dry_run = False
+        self.introspection = False
+        self.failure: BaseException | None = None
 
 
 _action: ContextVar[Action | None] = ContextVar("slayer_usage_reporting_action", default=None)
@@ -443,6 +450,20 @@ def mark_dry_run() -> None:
         current.dry_run = True
 
 
+def mark_introspection() -> None:
+    """Mark the enclosing counted action a request that reads only the schema."""
+    current = _action.get()
+    if current is not None:
+        current.introspection = True
+
+
+def mark_failed(error: BaseException) -> None:
+    """Count the enclosing action as failed with ``error``, unless an earlier failure is already marked."""
+    current = _action.get()
+    if current is not None and current.failure is None:
+        current.failure = error
+
+
 @contextmanager
 def counting(*, surface: str, token: str | None) -> Generator[None]:
     """Count the enclosed action as ok, or as failed with the exception it raises."""
@@ -454,7 +475,9 @@ def counting(*, surface: str, token: str | None) -> Generator[None]:
             error = exc
             raise
         finally:
-            record(surface=surface, token=token, error=error, dry_run=current.dry_run)
+            record(
+                surface=surface, token=token, error=error or current.failure, dry_run=current.dry_run,
+            )
 
 
 @_silent

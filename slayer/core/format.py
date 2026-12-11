@@ -7,7 +7,7 @@ import math
 import numbers
 import uuid
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -296,3 +296,70 @@ def encode_text(value: object) -> str:
         return value.isoformat(sep=" ")
     text = _scalar_string(value)
     return str(value) if text is None else text
+
+
+# --------------------------------------------------------------------------- #
+# The GraphQL forms: the values GraphQL writes differently from the JSON form.
+# --------------------------------------------------------------------------- #
+TemporalKind = Literal["date", "time", "datetime"]
+
+
+def json_value(value: object) -> Any:
+    """A result value as the JSON form writes it, as a Python value; a non-finite number is ``None``."""
+    if value is None or isinstance(value, (str, bool, int)) or (isinstance(value, float) and math.isfinite(value)):
+        return value
+    return json.loads(encode_json(value))
+
+
+def finite_or_null(value: object) -> object:
+    """``value`` with each non-finite number, in a list too, as ``None``, as the JSON writer writes it."""
+    if isinstance(value, list):
+        return [finite_or_null(v) for v in value]
+    if isinstance(value, decimal.Decimal):
+        return value if value.is_finite() else None
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    return value
+
+
+def finite_float(value: object) -> float | None:
+    """A number as a float; ``None`` when it is not finite. Raises ``ValueError`` for anything else."""
+    if isinstance(value, bool) or not isinstance(value, (numbers.Real, decimal.Decimal)):
+        raise ValueError("not a number")
+    as_float = float(value)
+    return as_float if math.isfinite(as_float) else None
+
+
+def positional_decimal(value: object) -> str | None:
+    """A decimal, integer, float or numeric text as positional digits, a float with the digits of its shortest repr;
+    ``None`` when it is not finite. Raises ``ValueError`` for anything else."""
+    if isinstance(value, bool):
+        raise ValueError("not a number")
+    if isinstance(value, float):
+        value = decimal.Decimal(repr(value))
+    elif isinstance(value, (int, str)):
+        try:
+            value = decimal.Decimal(value)
+        except decimal.InvalidOperation:
+            raise ValueError("not a number") from None
+    if not isinstance(value, decimal.Decimal):
+        raise ValueError("not a number")
+    return format(value, "f") if value.is_finite() else None
+
+
+def iso_temporal(value: object, *, kind: TemporalKind) -> str:
+    """A date, time or timestamp, or ISO 8601 text the driver returned, as ISO 8601 with a ``T`` between date and
+    time; a date from a midnight timestamp. Raises ``ValueError`` for anything else."""
+    if isinstance(value, str):
+        parsed = dt.time.fromisoformat(value) if kind == "time" else dt.datetime.fromisoformat(value)
+        if kind != "datetime" or len(value) <= 10:
+            return iso_temporal(parsed, kind=kind)
+        return value[:10] + "T" + value[11:]
+    if kind == "date" and isinstance(value, dt.datetime):
+        if value.tzinfo is not None or value.time() != dt.time(0):
+            raise ValueError("not a date")
+        return value.date().isoformat()
+    expected: dict[TemporalKind, type[dt.date | dt.time]] = {"date": dt.date, "time": dt.time, "datetime": dt.datetime}
+    if not isinstance(value, (dt.date, dt.time)) or not isinstance(value, expected[kind]):
+        raise ValueError(f"not a {kind}")
+    return value.isoformat()

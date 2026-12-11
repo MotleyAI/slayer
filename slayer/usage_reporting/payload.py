@@ -43,7 +43,8 @@ UsageKey = Literal[
     # REST route templates
     "rest:/datasources", "rest:/datasources/priority", "rest:/datasources/{name}", "rest:/health",
     "rest:/ingest", "rest:/inspect", "rest:/memories", "rest:/memories/{memory_id}", "rest:/datasets",
-    "rest:/datasets/{name}", "rest:/query", "rest:/recommend-population", "rest:/search",
+    "rest:/datasets/{name}", "rest:/graphql", "rest:/graphql:introspection", "rest:/query",
+    "rest:/recommend-population", "rest:/search",
     "rest:/validate-datasets", "rest:/semantic-models", "rest:/semantic-models/{data_source}/{name}",
     "rest:/ontologies", "rest:/ontologies/{name}", "rest:/ontology-mappings",
     "rest:/ontology-mappings/{data_source}/{name}", "rest:other",
@@ -58,6 +59,7 @@ ErrorToken = Literal[
     "db_error", "slayer_error", "query_type", "ambiguous_dataset", "entity_resolution",
     "memory_not_found", "schema_drift", "unknown_reference", "population_inference",
     "missing_driver", "translation", "tool_error", "http_4xx", "http_5xx",
+    "invalid_query", "internal", "bad_query", "database_error",
 ]
 
 FlagToken = Literal[

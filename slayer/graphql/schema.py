@@ -1,0 +1,166 @@
+"""The live GraphQL schema of the stored models: built at startup, rebuilt in the background when they change."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import time
+
+from slayer.core.granularity import CustomGranularity
+from slayer.core.graphql_names import SkippedName, graphql_names
+from slayer.core.models import SlayerDataset
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.graphql.catalog import BuiltSchema, Resolver, SchemaMeta
+from slayer.graphql.members import returned_types
+from slayer.graphql.types import build_schema
+from slayer.storage.base import StorageBackend
+from slayer.storage.document_loading import DocumentLoadFailures
+
+logger = logging.getLogger(__name__)
+
+
+class StoredDatasets:
+    """The stored datasets and custom granularities by datasource, and the documents that failed to load."""
+
+    def __init__(self) -> None:
+        self.datasets: dict[str, list[SlayerDataset]] = {}
+        self.granularities: dict[str, list[CustomGranularity]] = {}
+        self.failed: list[SkippedName] = []
+
+
+async def load_stored(storage: StorageBackend) -> StoredDatasets:
+    """Every stored datasource and dataset; a document that does not load is left out and listed."""
+    stored = StoredDatasets()
+    failures = DocumentLoadFailures(report=False)
+    for datasource in await storage.list_datasources():
+        try:
+            config = await storage.get_datasource(datasource)
+        except ValueError:
+            logger.warning("GraphQL schema: datasource %r failed to load", datasource, exc_info=True)
+            stored.failed.append(SkippedName(datasource=datasource, kind="datasource", reason="failed to load"))
+            continue
+        stored.datasets[datasource] = failures.skip(await storage.load_datasets(data_source=datasource))
+        stored.granularities[datasource] = [] if config is None else list(config.granularities)
+    stored.failed.extend(SkippedName(datasource=error.data_source, dataset=error.name, kind="dataset",
+                                     reason="failed to load")
+                         for error in failures.errors if error.data_source is not None)
+    return stored
+
+
+async def built_schema(engine: SlayerQueryEngine, *, resolve: Resolver) -> BuiltSchema:
+    """The schema of ``engine``'s stored models, each metric typed from the value its query returns."""
+    stored = await load_stored(engine.storage)
+    names = graphql_names(stored.datasets)
+    returned = await returned_types(engine, datasets_by_datasource=stored.datasets, names=names)
+    return await asyncio.to_thread(build_schema, datasets_by_datasource=stored.datasets, names=names,
+                                   returned=returned, granularities=stored.granularities, failed=stored.failed,
+                                   resolve=resolve)
+
+
+class SchemaUnavailable(RuntimeError):
+    """No schema has been built, and none can be built now; ``retry_after`` is the seconds to the next attempt."""
+
+    def __init__(self, *, retry_after: int) -> None:
+        super().__init__("The GraphQL schema could not be built; the server log has the cause.")
+        self.retry_after = retry_after
+
+
+async def _fingerprint(storage: StorageBackend) -> str | None:
+    """The storage's change signal; one that cannot be read is unknown."""
+    try:
+        return await storage.graph_fingerprint()
+    except Exception:  # an unreadable fingerprint is unknown, never a failed request
+        logger.debug("GraphQL schema: the storage fingerprint could not be read", exc_info=True)
+        return None
+
+
+class LiveSchema:
+    """The schema of the stored models. A build that a changed fingerprint starts runs in the background while the
+    last schema serves; a failed or unconfirmed build is tried again when the fingerprint changes or the back-off
+    passes."""
+
+    def __init__(self, *, engine: SlayerQueryEngine, resolve: Resolver, backoff: float) -> None:
+        self._engine = engine
+        self._resolve = resolve
+        self._backoff = backoff
+        self._built: BuiltSchema | None = None
+        self._built_for: str | None = None  # the fingerprint the schema was confirmed for
+        self._tried: str | None = None  # the fingerprint the last finished build started from
+        self._next_try = 0.0  # when an unknown or unchanged fingerprint may be built again
+        self._failing = False
+        self._task: asyncio.Task[None] | None = None
+        self._logged: set[SkippedName] = set()
+
+    def start(self) -> None:
+        """Start the first build, on the running event loop."""
+        self._task = asyncio.get_running_loop().create_task(self._build())
+
+    async def stop(self) -> None:
+        """Cancel the build that is running, if any."""
+        task = self._running()
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def wait_built(self) -> None:
+        """Wait for the build that is running, if any."""
+        task = self._running()
+        if task is not None:
+            await asyncio.shield(task)
+
+    async def get(self) -> BuiltSchema:
+        """The current schema; raises ``SchemaUnavailable`` when none was ever built and none is built now."""
+        fingerprint = await _fingerprint(self._engine.storage)
+        if self._built is not None and fingerprint is not None and fingerprint == self._built_for:
+            return self._built
+        task = self._running()
+        if task is None and (fingerprint is not None and fingerprint != self._tried
+                             or time.monotonic() >= self._next_try):
+            task = self._task = asyncio.get_running_loop().create_task(self._build())
+        if self._built is None and task is not None:
+            await asyncio.shield(task)
+        if self._built is None:
+            raise SchemaUnavailable(retry_after=max(1, math.ceil(self._next_try - time.monotonic())))
+        return self._built
+
+    def _running(self) -> asyncio.Task[None] | None:
+        """The build running on this event loop, if any."""
+        task = self._task
+        if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+            return None
+        return task
+
+    async def _build(self) -> None:
+        storage = self._engine.storage
+        before = await _fingerprint(storage)
+        try:
+            built = await built_schema(self._engine, resolve=self._resolve)
+        except Exception:
+            if not self._failing:
+                kept = "the last schema is kept" if self._built is not None else "no schema is available"
+                logger.warning("GraphQL schema: build failed; %s", kept, exc_info=True)
+            self._failing = True
+            self._tried = before
+            self._next_try = time.monotonic() + self._backoff
+            return
+        after = await _fingerprint(storage)
+        self._log_new_skips(built.meta)
+        self._failing = False
+        self._built = built
+        self._built_for = before if before is not None and before == after else None
+        self._tried = self._built_for  # readings that differ leave the next request to start a new build
+        self._next_try = time.monotonic() + self._backoff
+
+    def _log_new_skips(self, meta: SchemaMeta) -> None:
+        """Log each skipped name that the previous build did not skip."""
+        skipped = set(meta.skipped)
+        for skip in sorted(skipped - self._logged, key=_log_order):
+            logger.warning("GraphQL schema: %s %r skipped; datasource %r, dataset %r; %s: %s", skip.kind,
+                           skip.member or skip.dataset or skip.datasource, skip.datasource, skip.dataset, skip.reason,
+                           skip.detail)
+        self._logged = skipped
+
+
+def _log_order(skip: SkippedName) -> tuple[str, str, str, str]:
+    return skip.datasource, skip.dataset or "", skip.kind, skip.member or ""

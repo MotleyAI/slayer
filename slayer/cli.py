@@ -603,6 +603,10 @@ examples:
         help=_INGEST_ON_STARTUP_HELP,
     )
     serve_parser.add_argument("--always-load-query", action="store_true", help=_ALWAYS_LOAD_QUERY_HELP)
+    serve_parser.add_argument(
+        "--graphiql", action="store_true",
+        help="Also serve the GraphiQL page at GET /graphql.",
+    )
     _add_storage_arg(serve_parser)
 
     # ── flight-serve ──────────────────────────────────────────────────
@@ -2095,10 +2099,11 @@ def _prepare_demo(args, storage, *, stream=None):
 def _run_serve(args):
     from slayer.api.server import create_app  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps FastAPI off non-serve commands
 
+    graphiql = getattr(args, "graphiql", False)
     storage = _resolve_storage(args)
     if getattr(args, "demo", False):
         _prepare_demo(args, storage)
-    app = create_app(storage=storage, host=args.host, **_server_flags(args))
+    app = create_app(storage=storage, host=args.host, graphiql=graphiql, **_server_flags(args))
 
     import uvicorn  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps uvicorn off non-serve commands
 

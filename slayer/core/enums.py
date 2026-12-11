@@ -294,6 +294,8 @@ WEEKDAY_CALLS: frozenset[str] = AMBIGUOUS_WEEKDAY_NAMES | {"dayofweek"}
 RESERVED_DATE_SYNTAX_NAMES: frozenset[str] = frozenset({*DATE_PART_ALIASES, "extract"})
 # Function names reserved for evaluation (Ossie's ``AGG``); a field may still take one.
 RESERVED_NAMES: frozenset[str] = frozenset({"agg"})
+# Member names the GraphQL API cannot expose (exact case).
+GRAPHQL_RESERVED_MEMBER_NAMES: frozenset[str] = frozenset({"aggregate", "and", "or", "not", "null", "true", "false"})
 
 
 def ambiguous_weekday_message(name: str) -> str:
@@ -419,6 +421,34 @@ BUILTIN_AGGREGATIONS: frozenset[str] = frozenset({
     "corr", "covar_samp", "covar_pop",
     "collect",
 })
+
+# One sentence per built-in aggregation, for surfaces that describe them.
+BUILTIN_AGGREGATION_DESCRIPTIONS: dict[str, str] = {
+    "sum": "The sum of the values.",
+    "avg": "The average of the values.",
+    "min": "The smallest value.",
+    "max": "The largest value.",
+    "count": "The number of non-null values; count(<dataset>.*) counts rows.",
+    "count_distinct": "The number of distinct non-null values.",
+    "count_distinct_approx": "The approximate number of distinct non-null values.",
+    "sum_distinct": "The sum of the distinct values.",
+    "avg_distinct": "The average of the distinct values.",
+    "first": "The value in the earliest row, by the time dimension.",
+    "last": "The value in the latest row, by the time dimension.",
+    "weighted_avg": "The average of the values, weighted by the parameter weight.",
+    "median": "The median of the values.",
+    "percentile": "The continuous percentile of the values at the fraction p.",
+    "percentile_disc": "The observed value at the percentile p.",
+    "percentile_approx": "The approximate percentile of the values at the fraction p.",
+    "stddev_samp": "The sample standard deviation of the values.",
+    "stddev_pop": "The population standard deviation of the values.",
+    "var_samp": "The sample variance of the values.",
+    "var_pop": "The population variance of the values.",
+    "corr": "The correlation of the values with the field other.",
+    "covar_samp": "The sample covariance of the values with the field other.",
+    "covar_pop": "The population covariance of the values with the field other.",
+    "collect": "The distinct values in each group, sorted, as a list; needs a database with native lists.",
+}
 
 # Aggregations whose result is a list of their input's type.
 LIST_AGGREGATIONS: frozenset[str] = frozenset({"collect"})

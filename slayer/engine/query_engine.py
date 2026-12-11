@@ -68,6 +68,7 @@ from slayer.engine.cardinality.inference import (
 from slayer.core.policy import SessionPolicy
 from slayer.core.format import encode_text, format_number
 from slayer.core.relationship_edges import RelationshipEdgeRef, resolve_relationship_refs, without_relationships
+from slayer.core.graphql_names import graphql_name_warnings
 from slayer.core.models import (
     DatasetMetric,
     DatasourceConfig,
@@ -76,6 +77,8 @@ from slayer.core.models import (
     is_identifier,
     _check_relationship_keys,
     relationship_key_error,
+    builtin_case_warnings,
+    reserved_query_variable,
 )
 from slayer.core.query import (
     OrderItem,
@@ -128,11 +131,15 @@ from slayer.core.warnings import (
     DeprecatedInputWarning,
     LibraryNameShadowWarning,
     NameCollisionWarning,
+    BuiltinAggregationCaseWarning,
+    GraphQLNameWarning,
     NarrowedAccessWarning,
     NormalizationWarning,
     SemiJoinPushedWarningPayload,
     SlayerLibraryNameShadowWarning,
     SlayerNameCollisionWarning,
+    SlayerBuiltinAggregationCaseWarning,
+    SlayerGraphQLNameWarning,
     SlayerNarrowedAccessWarning,
     SlayerUnrelatedDatasetWarning,
     SlayerWarning,
@@ -192,6 +199,7 @@ from slayer.engine.response_meta import (
     ResponseAttributes,
     build_response_metadata,
     result_column_types,
+    returned_column_types,
     time_of_day_cells,
     time_of_day_columns,
     projection_result_keys,
@@ -3026,15 +3034,30 @@ class SlayerQueryEngine:
         self, query: "SlayerQuery | dict | list[SlayerQuery | dict]", *, data_source: Optional[str] = None,
     ) -> List[Optional[DataType]]:
         """The planned datatype of each result column of ``query``, in result order; reads no database."""
+        rendered = await self._rendered_unrun(query, data_source=data_source)
+        types = result_column_types(root_planned=rendered.planned_list[-1])
+        return [types.get(name) for name in rendered.statement.named_selects]
+
+    async def returned_column_types(
+        self, query: "SlayerQuery | dict", *, data_source: Optional[str] = None,
+    ) -> List[Optional[Tuple[DataType, Optional[DataType]]]]:
+        """The type of the value each result column of ``query`` returns (its projection cast's), with a list's
+        element type, in result order; reads no database."""
+        rendered = await self._rendered_unrun(query, data_source=data_source)
+        types = returned_column_types(root_planned=rendered.planned_list[-1], dialect=get_dialect(rendered.dialect))
+        return [types.get(name) for name in rendered.statement.named_selects]
+
+    async def _rendered_unrun(
+        self, query: "SlayerQuery | dict | list[SlayerQuery | dict]", *, data_source: Optional[str],
+    ) -> _Rendered:
+        """``query`` planned and rendered in result order, without running it."""
         with collect_legacy_spellings(), announced_by_caller(), one_upgrade_pass():
             run_input = _validated_run_input(resolve_run_input(query, None))
             main_query, named_queries, prefer_data_source, splice_chain = await self._normalize_input(
                 run_input, runtime_kwarg={}, prefer_data_source=data_source)
-            rendered = await self._plan_and_render(
+            return await self._plan_and_render(
                 query=main_query, named_queries=named_queries, runtime_kwarg={},
                 prefer_data_source=prefer_data_source, splice_chain=splice_chain, result_order=True)
-        types = result_column_types(root_planned=rendered.planned_list[-1])
-        return [types.get(name) for name in rendered.statement.named_selects]
 
     async def query_backed_column_types(self, dataset: SlayerDataset) -> Dict[str, DataType]:
         """Each column of query-backed ``dataset`` with the datatype of its final stage's field; reads no database."""
@@ -4089,6 +4112,10 @@ class SlayerQueryEngine:
         # Save preserves the author's expression spelling — no slack
         # rewriting; both aggregation spellings are first-class parser input.
         prior_data_source = await self._prior_data_source(dataset)
+        reserved = reserved_query_variable(dataset)
+        if reserved is not None:
+            raise ValueError(f"Dataset {dataset.name!r}: query variable {reserved!r} must not start with '__slayer_'; "
+                             f"that prefix is reserved for SLayer-internal identifiers.")
         # Fail fast before any trial run / expansion; storage re-checks in the saved dialect.
         _reject_expressions_unparseable_everywhere(dataset)
         if dataset.source_queries:
@@ -4123,12 +4150,17 @@ class SlayerQueryEngine:
         # Clean up the stale entry if the dataset moved datasource.
         if moved_from is not None:
             await self.storage.delete_dataset(dataset.name, data_source=moved_from)
-        payloads = await self._narrowed_access(dataset=dataset, prior=prior)
+        loaded, _ = await self.storage.load_datasets()
+        payloads = _narrowed_access(dataset=dataset, prior=prior, loaded=loaded)
         unique = list({n.message: n for n in notices}.values())
         mismatches = await self.storage.ontology_mismatches(data_source=dataset.data_source, datasets=[dataset.name]) \
             if dataset.data_source else []
+        others = [d for d in loaded if (d.data_source, d.name) != (dataset.data_source, dataset.name)]
+        names = graphql_name_warnings(before=_by_datasource([*others, *([prior] if prior else [])]),
+                                      after=_by_datasource(loaded), saved=dataset)
         _report_saved_dataset_warnings(
-            notices=unique, payloads=payloads, mismatches=mismatches, warnings_out=warnings_out,
+            notices=unique, payloads=payloads, mismatches=mismatches,
+            names=[*builtin_case_warnings(dataset), *names], warnings_out=warnings_out,
         )
         return dataset
 
@@ -4142,26 +4174,6 @@ class SlayerQueryEngine:
         except AmbiguousDatasetError:
             return None
         return identity[0] if identity is not None else None
-
-    async def _narrowed_access(
-        self, *, dataset: SlayerDataset, prior: Optional[SlayerDataset],
-    ) -> List[NarrowedAccessWarning]:
-        """The saved dataset, if narrowed, and — when its tags changed — each reader it newly narrows, in any datasource."""
-        loaded, _ = await self.storage.load_datasets()
-        retagged = prior if prior is not None and prior.access_tags != dataset.access_tags else None
-        if retagged is None and not any(m.access_tags for m in loaded):
-            return []
-        key = (dataset.data_source, dataset.name)
-        after = narrowing_datasets(loaded)
-        flagged = {key} & set(after)
-        if retagged is not None:
-            replaced = {key, (retagged.data_source, retagged.name)}
-            before = narrowing_datasets([*(m for m in loaded if (m.data_source, m.name) not in replaced), retagged])
-            flagged |= set(after) - set(before)
-        return [
-            NarrowedAccessWarning(data_source=ds, dataset=name, narrowed_by=[f"{d}.{n}" for d, n in after[(ds, name)]])
-            for ds, name in sorted(flagged)
-        ]
 
     async def validate_sql_dataset_source(self, dataset: SlayerDataset) -> None:
         """Statically classify a raw-``sql`` source, then trial-execute it: a placeholder outside a literal
@@ -4451,19 +4463,54 @@ def _key_reads(*, dataset: SlayerDataset, keys: List[str], dialect: str) -> List
     ]
 
 
+def _narrowed_access(
+    *, dataset: SlayerDataset, prior: Optional[SlayerDataset], loaded: List[SlayerDataset],
+) -> List[NarrowedAccessWarning]:
+    """The saved dataset, if narrowed, and — when its tags changed — each reader it newly narrows, in any datasource;
+    ``loaded`` is every stored dataset after the save."""
+    retagged = prior if prior is not None and prior.access_tags != dataset.access_tags else None
+    if retagged is None and not any(m.access_tags for m in loaded):
+        return []
+    key = (dataset.data_source, dataset.name)
+    after = narrowing_datasets(loaded)
+    flagged = {key} & set(after)
+    if retagged is not None:
+        replaced = {key, (retagged.data_source, retagged.name)}
+        before = narrowing_datasets([*(m for m in loaded if (m.data_source, m.name) not in replaced), retagged])
+        flagged |= set(after) - set(before)
+    return [
+        NarrowedAccessWarning(data_source=ds, dataset=name, narrowed_by=[f"{d}.{n}" for d, n in after[(ds, name)]])
+        for ds, name in sorted(flagged)
+    ]
+
+
+def _by_datasource(datasets: List[SlayerDataset]) -> Dict[str, List[SlayerDataset]]:
+    """``datasets`` grouped by their datasource; one without a datasource is in none."""
+    grouped: Dict[str, List[SlayerDataset]] = {}
+    for d in datasets:
+        if d.data_source:
+            grouped.setdefault(d.data_source, []).append(d)
+    return grouped
+
+
 def _report_saved_dataset_warnings(
     *, notices: Sequence[DateOnlyMidnightWarning], payloads: Sequence[NarrowedAccessWarning],
-    mismatches: Sequence[SlayerWarning], warnings_out: Optional[List[SlayerWarning]],
+    mismatches: Sequence[SlayerWarning], names: Sequence[BuiltinAggregationCaseWarning | GraphQLNameWarning],
+    warnings_out: Optional[List[SlayerWarning]],
 ) -> None:
     """A dataset save's warnings into ``warnings_out``, else emitted — last, so under ``-W error`` they raise after the save."""
     if warnings_out is not None:
-        warnings_out.extend([*notices, *payloads, *mismatches])
+        warnings_out.extend([*notices, *payloads, *mismatches, *names])
         return
     report_save_warnings(None, mismatches)
     for notice in notices:
         _warnings_module.warn(SlayerDateOnlyMidnightWarning(notice), stacklevel=3)
     for payload in payloads:
         _warnings_module.warn(SlayerNarrowedAccessWarning(payload), stacklevel=3)
+    for name in names:
+        carrier = SlayerGraphQLNameWarning(name) if isinstance(name, GraphQLNameWarning) else \
+            SlayerBuiltinAggregationCaseWarning(name)
+        _warnings_module.warn(carrier, stacklevel=3)
 
 
 def _validate_relationship_keys(
