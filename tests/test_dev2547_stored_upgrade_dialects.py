@@ -15,6 +15,7 @@ import yaml
 
 from slayer.core import slayer_extension as ext
 from slayer.core.semantic_model import OSSIE_VERSION
+from slayer.storage import migrations
 from slayer.storage.migrations import CURRENT_VERSIONS
 from tests import _dev2547_stored_upgrade as fx
 from tests._deprecated_input_helpers import recorded
@@ -28,7 +29,19 @@ _BOTH_KEYS = _OLD_KEY + _OLD_KEY.replace("dialects:", "nonportable_dialects:")
 
 
 def test_the_versions_this_change_introduces() -> None:
-    assert (ext.PAYLOAD_VERSION, CURRENT_VERSIONS["SlayerModel"]) == (4, 33)
+    # SlayerModel 33 renames derived names; 34 is this change's.
+    assert (ext.PAYLOAD_VERSION, CURRENT_VERSIONS["SlayerModel"]) == (4, 34)
+
+
+def test_a_dataset_stored_after_the_derived_names_step_is_respelled() -> None:
+    """A v33 dataset (derived names renamed, ``dialects`` still written) still has its dialects key respelled."""
+    stored = {"version": 33, "name": "ledger", "data_source": "shop", "sql_table": "ledger",
+              "fields": [{"name": "doubled", "expression": {"dialects": [{"dialect": "DUCKDB",
+                                                                           "expression": "amount * 2"}]}}]}
+    upgraded = migrations.migrate("SlayerModel", migrations.stamp_stored(stored))
+    assert upgraded["version"] == CURRENT_VERSIONS["SlayerModel"]
+    assert upgraded["fields"][0]["expression"] == {
+        "nonportable_dialects": [{"dialect": "DUCKDB", "expression": "amount * 2"}]}
 
 
 def _keys(value: Any) -> set[str]:

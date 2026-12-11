@@ -43,6 +43,16 @@ def same_live_name(found: str, wanted: str, *, dialect: SqlDialect) -> bool:
     return found.casefold() == wanted.casefold()
 
 
+def listing_has(listed: Sequence[SchemaLocation], location: SchemaLocation, *, dialect: SqlDialect) -> bool:
+    """Whether ``location`` is among ``listed`` (no catalog: in any)."""
+    catalog = location.catalog
+    return any(
+        same_live_name(found.name, location.name, dialect=dialect)
+        and (not catalog or same_live_name(found.catalog or "", catalog, dialect=dialect))
+        for found in listed
+    )
+
+
 def needs_quotes(part: str, *, dialect: SqlDialect) -> bool:
     """Whether a live name part needs quotes to read back as itself (reserved words: the generator quotes them)."""
     if not _PLAIN_PART_RE.fullmatch(part):

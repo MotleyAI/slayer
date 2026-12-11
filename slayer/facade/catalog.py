@@ -206,5 +206,6 @@ def build_catalog(*, datasets_by_datasource: dict[str, list[SlayerDataset]]) -> 
     for source, held in datasets_by_datasource.items():
         models.append(CatalogModel(name=source, data_source=source, datasets=[d.name for d in held]))
         for dataset in held:
-            datasets[(source, dataset.name)] = catalog_dataset(dataset, model=source, data_source=source)
+            datasets[(source, dataset.name)] = catalog_dataset(dataset, model=source, data_source=source,
+                                                               datasets={d.name: d for d in held})
     return render_catalog(Relations(models=models, datasets=datasets))

@@ -12,11 +12,11 @@ dataset:
     data:
       version: 4
       entity: open_tickets
-      fingerprint: 0f32c9a2aaa13644e8753a72e383c11ef66a4dd7b4aaf555b0f3ce3aadb878f8
+      fingerprint: 09adc2f70f889be162952403af236dcc4ab1599cf142353ed4e9e072bbac5ff8
       kind: dataset
       source:
         source_queries:
-        - version: 21
+        - version: 22
           population: tickets
           dimensions:
           - tickets.status

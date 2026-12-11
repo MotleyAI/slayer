@@ -39,12 +39,13 @@ Exceptions, all accepted:
 | `integration-snowflake.yml` | PR and push to `main` (Snowflake paths); nightly; by hand | `snowflake-gate`, `snowflake-integration` | `expensive-job-gate.yml`; its push and nightly runs are deliberate, no key |
 | `integration-athena.yml` | by hand | `athena-gate`, `athena-integration` | `expensive-job-gate.yml` |
 | `integration-databricks.yml` | by hand | `databricks-gate`, `databricks-integration` | `expensive-job-gate.yml` |
+| `integration-motherduck.yml` | nightly; by hand (also on the branch of a PR that touches the MotherDuck route) | `motherduck-gate`, `motherduck-integration` | `expensive-job-gate.yml`; skips without the `SLAYER_MOTHERDUCK_TOKEN` secret |
 | `integration-oracle.yml` | nightly; by hand | `pytest` | none |
 | `integration-presto.yml` | nightly; by hand | `pytest` | none |
 | `integration-spark.yml` | nightly; by hand | `pytest` | none |
 | `examples.yml` | PR (path-gated); nightly; by hand | `verify-example` | none: its nightly run also catches upstream-image drift, which a tree key cannot see |
 | `latest-deps.yml` | PR (dependency paths); nightly; by hand | `deps-changed`, `unit-test-latest-deps` | the gate script's dependency rule (`deps`) |
-| `slayer-sql-harvest.yml` | PR (path-gated to the printer, converter and query model); nightly; by hand | `harvest` (4 shards) | none: report-only, every unit test's queries round-tripped through SLayer SQL, failures in each shard's JUnit artifact |
+| `slayer-sql-harvest.yml` | nightly; by hand | `harvest` (4 shards) | none: report-only, every unit test's queries round-tripped through SLayer SQL, failures in each shard's JUnit artifact |
 | `ossie-compliance.yml` | nightly; weekly; by hand | `in-process`, `server`, `all-engines` | none |
 | `ossie-schema-drift.yml` | weekly; by hand | `drift` | none |
 | `usage-reporting-retention.yml` | weekly; by hand | `retention` | none |

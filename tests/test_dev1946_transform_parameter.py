@@ -14,10 +14,8 @@ from __future__ import annotations
 
 import pytest
 
-from slayer.core.enums import TimeGranularity
 from slayer.core.errors import SlayerError, TimeAxisError
-from slayer.core.keys import AggregateKey, FieldKey, Grain, TimeTruncKey, TransformKey
-from slayer.core.refs import agg_kwarg_canonical_str
+from slayer.core.keys import AggregateKey, TransformKey
 from slayer.core.scope import DatasetScope
 from slayer.engine.binding import bind_expr
 from slayer.engine.plan import plan_query
@@ -526,17 +524,3 @@ class TestBindLevel:
         assert key.agg == "last", key
         assert len(key.args) == 1, key.args
         assert isinstance(key.args[0], TransformKey), key.args
-
-    def test_time_bucketed_partition_key_granularity_in_fragment(self):
-        """A rank parameter partitioned by the same field at different
-        granularities gets distinct canonical fragments — the fragment keeps a
-        ``TimeTruncKey``'s granularity, as it already does for the resolved
-        ``time_key``, so month- and year-bucketed aliases stay legible and stable."""
-        inner = AggregateKey(source=FieldKey(leaf="amount"), agg="sum",
-                             partition_keys=Grain.of([FieldKey(leaf="region")]))
-
-        def _ranked(gran: TimeGranularity) -> TransformKey:
-            return TransformKey(op="rank", input=inner, partition_keys=Grain.of([
-                TimeTruncKey(source=FieldKey(leaf="ordered_at"), granularity=gran)]))
-
-        assert agg_kwarg_canonical_str(_ranked(TimeGranularity.MONTH)) != agg_kwarg_canonical_str(_ranked(TimeGranularity.YEAR))

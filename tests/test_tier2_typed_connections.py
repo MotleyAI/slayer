@@ -56,6 +56,8 @@ def _limits(ds_type: str, kwargs: dict[str, Any]) -> list[float]:
         return [kwargs["config"].connect_timeout, kwargs["config"].read_timeout]
     if ds_type == "presto":
         return [kwargs["requests_kwargs"]["timeout"]]
+    if ds_type == "motherduck":
+        return [kwargs["connect_timeout"]]
     return [kwargs["timeout"]]
 
 
