@@ -480,7 +480,7 @@ The rank family's `partition_by=` may name a computed dimension, as an aggregati
 
 Every Mode B position reads Ossie's window syntax: `function(args) OVER ([PARTITION BY …] [ORDER BY … [ASC|DESC] [NULLS FIRST|LAST]] [ROWS|RANGE frame])`. The function is a ranking function (`ROW_NUMBER`, `RANK`, `DENSE_RANK`, `PERCENT_RANK`, `CUME_DIST`, `NTILE(n)`), an offset function (`LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`) or an Ossie aggregation (`SUM`, `COUNT`, `AVG`, `MIN`, `MAX`, `STDDEV`, `VARIANCE`, …, with or without `FILTER (WHERE …)`); `first`, `last`, `collect` and custom aggregations are refused under `OVER`.
 
-A window whose arguments and keys hold no aggregate is **row-level**: a column of the dataset its references are anchored at, computed over that dataset's filtered rows before any join, query filter or aggregation, exactly as a field declared with the same text. So a query's filters do not change it:
+A window whose arguments and keys hold no aggregate is **row-level**: read as a column of the dataset its references are anchored at, computed over that dataset's rows the query's field filters keep, as SQL's `WHERE` applies before its windows:
 
 ```json
 {
@@ -491,7 +491,7 @@ A window whose arguments and keys hold no aggregate is **row-level**: a column o
 }
 ```
 
-returns each order's number among all orders of its region, the filtered-out order 1 included. Filter on the window (`ROW_NUMBER() OVER (…) = 1`) to keep the first rows.
+numbers each order among its region's orders the filter keeps, order 1 left out. A filter on the window (`ROW_NUMBER() OVER (…) = 1`) applies after the windows, and measure filters, order and limit never change one. A field declared with the same text is computed before any query filter, over all its dataset's rows; to window over every row, declare such a field or compute the window in an inner stage. A row-level window over a dataset with no primary key runs only over the query's own population.
 
 A window with an aggregate among its arguments or keys is **measure-level**: a transform over its operand's cells, with SQL's meaning. Its keys are aggregates or determined by its operand grain (a query dimension, or a row-level expression of them); dimensions it does not name do not partition it, and measure filters apply afterwards:
 

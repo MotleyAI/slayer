@@ -1317,8 +1317,10 @@ measure-position aggregation's home, and of the dimension anchor where its cells
 before any tuple is taken: inlined where the dataset determines every reference of the conjunct,
 otherwise by association, exactly as a conjunct restricts a named population (each restricted row
 counted once, the restriction reported through the semi-join informational entry naming the
-aggregate). An aggregate inside a dimension or a field-typed conjunct SHALL read only the rows the
-conjuncts reading no aggregate keep (`queries/positions` › Filter conjuncts stratify by position).
+aggregate). A query window, and an aggregate inside a dimension or a field-typed conjunct, SHALL
+read only the rows the conjuncts reading no aggregate and no query window keep, each restricting a
+query window's dataset as it restricts a home (`queries/positions` › Filter conjuncts stratify by
+position).
 Each conjunct's references SHALL be routed from the dataset it restricts (`queries/references`).
 A query-declared INNER join SHALL restrict each dataset as the field filter "some row is reached
 along the route from that dataset to the join's declaring dataset". A conjunct reading several

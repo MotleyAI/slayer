@@ -432,8 +432,10 @@ carve_outs:
   - {name: population_semi_join_metrics, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
   - {name: semi_join_filters, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
   - {name: semi_join_metric, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
+  - {name: semi_joins, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
   - {name: ProjectionColumn, file: slayer/ir/planned.py, reason: "physical database or result-set column"}
   - {name: _columns_match_projection, file: slayer/ir/planned.py, reason: "physical database or result-set column"}
+  - {name: column, file: slayer/ir/planned.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/ir/planned.py, reason: "physical database or result-set column"}
   - {name: _bare_measure, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: column, file: slayer/lang/bind.py, reason: "Ossie Layer 2's relation column"}

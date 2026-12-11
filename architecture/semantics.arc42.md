@@ -30,13 +30,14 @@ principles every layer obeys.
    judged alone; composing a definition onto a path is never a revisit (from root
    `a`, `b.d` with `d ≔ a.x` reads a second `a`).
    A **windowed column** — one whose definition is a window function — is a function of its declaring dataset's rows (Axiom 3.3), evaluated over them before any join, query filter or aggregation reads it, and is then read as a column in every position; a dataset filter reading one reads that dataset (3.3).
-   A window with no aggregate-valued argument or key written anywhere else is the windowed column of one dataset — in a definition its declaring dataset, in a query the one its references are anchored at (Principle 1; anchors apart meet as in 2.6) — and is illegal with none.
+   A window with no aggregate-valued argument or key written anywhere else is homed on one dataset: in a definition its declaring dataset, whose windowed column it is; in a query — a **query window** — the one its references are anchored at (Principle 1; anchors apart meet as in 2.6), over its rows the query's field filters keep (Axiom 14). It is illegal with none.
    [enforced: test:tests/test_dev1836_producer_execution.py]
    [enforced: test:tests/test_dev1930_save_time_arity.py]
    [enforced: test:tests/test_dev1952_derived_revisit.py]
    [enforced: test:tests/test_dev2074_frame_local_revisit.py]
    [enforced: test:tests/test_dev2457_window_functions.py]
    [enforced: test:tests/test_dev2432_windowed_columns.py]
+   [enforced: test:tests/test_dev2579_query_windows.py]
 2. **Home dataset**: every row-level expression, and every aggregation, has at most
    one home dataset — the dataset over whose rows it is evaluated with exactly one
    value per row (an aggregation is counted over it, Axiom 4). Datasets are the
@@ -295,9 +296,10 @@ principles every layer obeys.
     field when aggregate-free, a dimension's value counting as such; else as a
     measure when valid as one; else as a field over its attached constituents
     (2.3); else it is a type error [enforced: test:tests/test_dev1997_filter_typing.py]. Evaluation is stratified by
-    position: an aggregate inside a dimension or a field filter reads the rows kept
-    by the field filters reading no aggregate, even through a dimension
-    [enforced: test:tests/test_dev1997_filter_over_attached.py]; every aggregation in measure position reads the rows all
+    position: a query window (Axiom 1), and an aggregate inside a dimension or a
+    field filter, read the rows kept by the field filters reading neither, even
+    through a dimension [enforced: test:tests/test_dev1997_filter_over_attached.py]
+    [enforced: test:tests/test_dev2579_query_windows.py]; every aggregation in measure position reads the rows all
     field filters keep [enforced: test:tests/test_dev1839_measure_execution.py]
     [enforced: test:tests/test_dev1997_producers.py]; a filter
     reaching a home dataset across a non-determining path restricts by
@@ -360,8 +362,8 @@ enforced test ids as its instances land.
    cardinality (Ossie S1).
    [enforced: test:tests/test_law_home_row_preservation.py]
 9. **Filter non-expansion**: adding a field filter never adds a row or changes a
-   result key, except the value of a computed dimension read from an aggregate over
-   the filtered rows (Ossie S6).
+   result key, except the value of a computed dimension read from an aggregate or a
+   query window over the filtered rows (Ossie S6).
    [enforced: test:tests/test_law_filter_non_expansion.py]
 10. **Unit**: a query with measures and no dimensions returns exactly one row
     (Ossie §3.6). [enforced: test:tests/test_law_unit.py]
