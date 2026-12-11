@@ -19,6 +19,9 @@ CASES = {
     "raw rows keep duplicates": ("SELECT deptno FROM scott_model.emp", [(10,)] * 3 + [(20,)] * 5 + [(30,)] * 6, False),
     "a computed column per row": ("SELECT deptno, sal * 2 AS dbl FROM scott_model.emp WHERE job = 'CLERK'",
                                   [(20, 1600), (20, 2200), (30, 1900), (10, 2600)], False),
+    "a window over the rows where keeps": (
+        "SELECT deptno, SUM(sal) OVER (PARTITION BY deptno) AS t FROM scott_model.emp WHERE job = 'CLERK'",
+        [(10, 1300), (20, 1900), (20, 1900), (30, 950)], False),
     "distinct": ("SELECT DISTINCT deptno FROM scott_model.emp ORDER BY deptno", [(10,), (20,), (30,)], True),
     "distinct over two columns": ("SELECT DISTINCT deptno, job FROM scott_model.emp WHERE deptno = 10",
                                   [(10, "CLERK"), (10, "MANAGER"), (10, "PRESIDENT")], False),
