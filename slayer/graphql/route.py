@@ -351,17 +351,21 @@ def _wants_page(request: Request) -> bool:
     return _qualities(request.headers.get("accept", "")).get("text/html", 0.0) > 0
 
 
-def add_graphql_route(
-    app: FastAPI, *, engine: SlayerQueryEngine, settings: GraphQLSettings, graphiql: bool, run: QueryRunner,
-) -> LiveSchema:
-    """Serve GraphQL at ``POST /graphql``, running queries with ``run``; ``graphiql`` adds the page at ``GET``. The
-    live schema is returned, for the app to start its first build."""
-    live_schema = LiveSchema(engine=engine, resolve=resolve_field, backoff=settings.rebuild_backoff_seconds)
-    app.state.graphql_schema = live_schema
-    allow = "GET, POST" if graphiql else "POST"
+class _Route:
+    """The handlers of ``/graphql``: what one request needs of the app, held for all of them."""
 
-    @app.post(GRAPHQL_PATH)
-    async def graphql_endpoint(request: Request) -> Response:
+    def __init__(
+        self, *, engine: SlayerQueryEngine, settings: GraphQLSettings, graphiql: bool, run: QueryRunner,
+        live_schema: LiveSchema,
+    ) -> None:
+        self.engine = engine
+        self.settings = settings
+        self.graphiql = graphiql
+        self.run = run
+        self.live_schema = live_schema
+
+    async def graphql_endpoint(self, request: Request) -> Response:
+        settings = self.settings
         media = _Media.of(request)
         if not _is_json(request):
             return await media.refuse([invalid("The body must be application/json.")], status=415)
@@ -376,14 +380,15 @@ def add_graphql_route(
         except (ValueError, RecursionError):
             return await media.refuse([invalid("The body must be JSON with a 'query' string.")], status=400)
         try:
-            built = await live_schema.get()
+            built = await self.live_schema.get()
         except SchemaUnavailable as error:
             usage_reporting.mark_failed(InternalFailure())
             return await media.answer({"errors": [internal(str(error))]}, status=503,
                                       headers={"Retry-After": str(error.retry_after)})
-        return await _run(built, body=body, media=media)
+        return await self._run(built, body=body, media=media)
 
-    async def _run(built: BuiltSchema, *, body: _Body, media: _Media) -> Response:
+    async def _run(self, built: BuiltSchema, *, body: _Body, media: _Media) -> Response:
+        settings = self.settings
         if len(body.query.encode()) > settings.max_document_bytes:
             return await media.refuse([invalid(f"The document exceeds {settings.max_document_bytes} bytes.")])
         request_probe = probes.current()
@@ -416,13 +421,16 @@ def add_graphql_route(
         key = (body.query, body.operation_name)
         answer = built.answers.get(key) if cached else None
         if answer is None:
-            answer = await _execute(built, document=document, body=body, checked=checked)
+            answer = await self._execute(built, document=document, body=body, checked=checked)
             if cached and "errors" not in answer:
                 built.answers.put(key, answer)
         return await media.answer(answer, status=200)
 
-    async def _execute(built: BuiltSchema, *, document: DocumentNode, body: _Body, checked: _Checked) -> dict[str, Any]:
-        context = RequestContext(engine=engine, settings=settings, run=run, share=checked.share,
+    async def _execute(
+        self, built: BuiltSchema, *, document: DocumentNode, body: _Body, checked: _Checked,
+    ) -> dict[str, Any]:
+        settings = self.settings
+        context = RequestContext(engine=self.engine, settings=settings, run=self.run, share=checked.share,
                                  running=asyncio.Semaphore(settings.max_concurrent_fields))
         result = execute(built.graphql_schema, document, variable_values=body.variables,
                          operation_name=body.operation_name, context_value=context,
@@ -446,13 +454,23 @@ def add_graphql_route(
             answer["extensions"] = {"warnings": context.warnings}
         return answer
 
-    @app.api_route(GRAPHQL_PATH, methods=_OTHER_METHODS, include_in_schema=False)
-    async def other_methods(request: Request) -> Response:
-        if graphiql and request.method == "GET" and _wants_page(request):
+    async def other_methods(self, request: Request) -> Response:
+        if self.graphiql and request.method == "GET" and _wants_page(request):
             return Response(_GRAPHIQL, media_type="text/html", headers={"Content-Security-Policy": _GRAPHIQL_POLICY})
         return await _Media.of(request).answer(
             {"errors": [{"message": f"{request.method} is not allowed; send the request with POST.",
                          "extensions": {"code": "METHOD_NOT_ALLOWED"}}]},
-            status=405, headers={"Allow": allow})
+            status=405, headers={"Allow": "GET, POST" if self.graphiql else "POST"})
 
+
+def add_graphql_route(
+    app: FastAPI, *, engine: SlayerQueryEngine, settings: GraphQLSettings, graphiql: bool, run: QueryRunner,
+) -> LiveSchema:
+    """Serve GraphQL at ``POST /graphql``, running queries with ``run``; ``graphiql`` adds the page at ``GET``. The
+    live schema is returned, for the app to start its first build."""
+    live_schema = LiveSchema(engine=engine, resolve=resolve_field, backoff=settings.rebuild_backoff_seconds)
+    app.state.graphql_schema = live_schema
+    route = _Route(engine=engine, settings=settings, graphiql=graphiql, run=run, live_schema=live_schema)
+    app.post(GRAPHQL_PATH)(route.graphql_endpoint)
+    app.api_route(GRAPHQL_PATH, methods=_OTHER_METHODS, include_in_schema=False)(route.other_methods)
     return live_schema

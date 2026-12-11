@@ -532,7 +532,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                 },
             )
         except DATABASE_FAILURES as failure:
-            logger.error("Database failure while running a query: %s", failure)
+            logger.exception("Database failure while running a query: %s", failure)
             raise HTTPException(
                 status_code=502, detail={"error": "database_error", "kind": database_failure_kind(failure)},
             ) from failure
