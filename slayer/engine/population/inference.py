@@ -16,8 +16,7 @@ from typing import Any, Optional, Sequence
 
 from pydantic import BaseModel, InstanceOf, ConfigDict
 
-from slayer.core.enums import DataType, JoinType
-from slayer.core.keys import FieldKey
+from slayer.core.enums import JoinType
 from slayer.core.errors import (
     AmbiguousReferenceError,
     AmbiguousRelationshipPathError,
@@ -38,7 +37,7 @@ from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.query import (
     JoinedRelation, SlayerQuery, declared_aliases, extension_dataset_names, population_operands,
 )
-from slayer.core.scope import StageField, peek_dataset_member
+from slayer.core.scope import peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, reads_spine, names_spine
 from slayer.engine.population.anchors import (
     anchor_route,
@@ -52,8 +51,8 @@ from slayer.engine.population.anchors import (
 )
 from slayer.engine.cardinality.relationship_safety import provably_fans
 from slayer.engine.extensions import respelled, stage_view
-from slayer.engine.stage_edges import inherited_edges, pass_through
 from slayer.engine.population.dimension_routing import safe_route_reachable
+from slayer.engine.population.stage_reading import SiblingStage, sibling_stand_in, with_query_backed
 from slayer.core.syntax import (
     AggCall,
     DottedRef,
@@ -67,7 +66,7 @@ from slayer.core.syntax import (
     walk_parsed_refs,
     walk_references,
 )
-from slayer.ir.source_bundle import LinkageAnchor, absorb_inherited, anchor_display
+from slayer.ir.source_bundle import LinkageAnchor, anchor_display
 from slayer.storage.document_loading import all_or_raise
 from slayer.storage.base import StorageBackend
 
@@ -77,20 +76,6 @@ _UNREACHABLE = "unreachable"
 _AMBIGUOUS = "ambiguous"
 # Internal to probe_item: the anchor hop has no literal edge (short-form fallback).
 _NO_EDGE = "no_edge"
-
-
-class SiblingStage(BaseModel):
-    """A sibling stage as inference reads it: its minted identity, its output columns, and the stored dataset it reads
-    with the outputs passing a field of it through (``(column, route, field)``) and its grain, for the edges it
-    inherits."""
-
-    model_config = ConfigDict(frozen=True)
-
-    identity: str
-    columns: tuple[str, ...] = ()
-    population: str | None = None
-    passes: tuple[tuple[str, tuple[str, ...], str], ...] = ()
-    grain: tuple[str, ...] | None = None
 
 
 def _siblings(
@@ -1370,41 +1355,18 @@ def _shadowed(siblings: set[str], *, stored: Mapping[str, SlayerDataset]) -> fro
 def _extended_view(
     query: SlayerQuery, *, stored: dict[str, SlayerDataset], siblings: Mapping[str, SiblingStage], data_source: str,
 ) -> dict[str, SlayerDataset]:
-    """``stored`` as the binder extends it for ``query``: its own extensions, sibling stages standing in under their
-    identities, spelled by their names."""
-    stages = {s.identity: s.columns for s in siblings.values()}
-    if not (query.extensions or stages):
+    """``stored`` as the binder reads it for ``query``: each stage-backed dataset — a stored query-backed one, a sibling
+    stage under its identity, spelled by its name — as its schema defines it, then the query's extensions."""
+    if not (query.extensions or siblings or any(d.source_queries for d in stored.values())):
         return stored
+    backed = with_query_backed(stored)
     try:
-        query = respelled(query, tiers=[sorted(stages), list(stored)])
+        query = respelled(query, tiers=[sorted(s.identity for s in siblings.values()), list(stored)])
     except AmbiguousReferenceError:
         pass  # the binder refuses it
-    view = stage_view(query, stored=stored, siblings=sorted(stages), data_source=data_source, columns=stages)[0]
-    view.update({s.identity: _with_inherited(view[s.identity], stage=s, stored=stored).with_spelling(n)
-                 for n, s in siblings.items()})
-    return view
-
-
-def _with_inherited(host: SlayerDataset, *, stage: SiblingStage, stored: dict[str, SlayerDataset]) -> SlayerDataset:
-    """Sibling ``host`` with the edges its stage inherits on the fields it passes through (``stage_edges``); declared
-    edges win, as when it binds."""
-    try:
-        name = match_name(name=stage.population, declared=list(stored), quoted=False) \
-            if stage.population is not None else None
-    except AmbiguousReferenceError:
-        name = None  # the binder refuses it
-    root = stored.get(name) if name is not None else None
-    if root is None or not stage.passes:
-        return host
-    fields = [StageField(name=column, sql_alias=column, datatype=DataType.OPAQUE, pass_through=through)
-              for column, route, leaf in stage.passes
-              if (through := pass_through(key=FieldKey(path=route, leaf=leaf), root=root,
-                                          datasets_by_name=stored)) is not None]
-    edges = inherited_edges(fields=fields, grain=stage.grain, root=root, datasets_by_name=stored)
-    if not edges:
-        return host
-    extended = host.model_copy(update={"relationships": [*host.relationships, *(e.as_relationship() for e in edges)]})
-    return absorb_inherited({**stored, host.name: extended})[host.name]
+    hosts = {s.identity: sibling_stand_in(s, name=n, query=query, datasets=backed, data_source=data_source)
+             for n, s in siblings.items()}
+    return stage_view(query, stored=backed, hosts=hosts)[0]
 
 
 async def infer_population(

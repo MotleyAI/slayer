@@ -48,6 +48,8 @@ __all__ = [
     "FieldKind",
     "QueryScope",
     "apply_query_extensions",
+    "extend_over_inherited",
+    "extension_columns",
     "extension_of",
     "query_field_texts",
     "query_reference_parts",
@@ -57,6 +59,7 @@ __all__ = [
     "respelled",
     "respelled_stages",
     "sibling_host",
+    "stage_grain_names",
     "stage_output_names",
     "stage_view",
     "with_own_extension",
@@ -193,6 +196,25 @@ def extend_datasets(
     # Tokens come from the final graph: a later declaration may name an edge an earlier one created.
     final = EdgeMerge(datasets=merge.datasets)
     return merge.datasets, [_restriction(declaring=d, relationship=j, merge=final, where=where) for d, j in inner]
+
+
+def extend_over_inherited(
+    query: SlayerQuery, datasets: Mapping[str, SlayerDataset], *, lookup: _Lookup,
+    on_conflict: Callable[[ValueError], None], where: Optional[str] = None,
+    reserved_names: Sequence[str] = (), stored_edge_names: Optional[Sequence[str]] = None,
+) -> Tuple[Dict[str, SlayerDataset], List[InnerRestriction]]:
+    """``extend_datasets`` with inherited edges sitting out the merge, then yielding to what the extensions declared."""
+    stripped = {n: without_inherited(m) for n, m in datasets.items()}
+    out, restrictions = extend_datasets(
+        query, {n: m for n, (m, _) in stripped.items()}, lookup=lookup, on_conflict=on_conflict, where=where,
+        reserved_names=reserved_names, stored_edge_names=stored_edge_names)
+    if not any(inherited for _, inherited in stripped.values()):
+        return out, restrictions
+    return absorb_inherited({
+        n: m.model_copy(update={"relationships": [*m.relationships, *stripped[n][1]]})
+        if n in stripped and stripped[n][1] else m
+        for n, m in out.items()
+    }), restrictions
 
 
 def _merged(
@@ -394,16 +416,12 @@ def _data_sources(
 
 
 def stage_view(
-    query: SlayerQuery, *, stored: Mapping[str, SlayerDataset], siblings: Iterable[str], data_source: str,
-    columns: Optional[Mapping[str, Sequence[str]]] = None,
+    query: SlayerQuery, *, stored: Mapping[str, SlayerDataset], hosts: Mapping[str, SlayerDataset],
 ) -> Tuple[Dict[str, SlayerDataset], List[InnerRestriction]]:
-    """``stored`` with the sibling stages standing in (holding ``columns`` too) and ``query``'s extensions applied
-    (lenient: conflicts skip)."""
-    datasets: Dict[str, SlayerDataset] = {
-        **stored, **{n: sibling_host(n, query=query, data_source=data_source, columns=(columns or {}).get(n, ()))
-                     for n in siblings}}
-    return extend_datasets(
-        query, datasets, lookup=lambda name, universe: universe.get(name), on_conflict=lambda _exc: None)
+    """``stored`` with the sibling stages' ``hosts`` standing in and ``query``'s extensions applied as binding applies
+    them (lenient: conflicts skip)."""
+    return extend_over_inherited(
+        query, {**stored, **hosts}, lookup=lambda name, universe: universe.get(name), on_conflict=lambda _exc: None)
 
 
 def _scope(
@@ -412,7 +430,8 @@ def _scope(
     siblings = [n for n in named if n != query.name]
     spec = query.population if isinstance(query.population, str) else None
     host_name = spec if _chain_base(spec, named=named)[0] else None
-    datasets, restrictions = stage_view(query, stored=stored, siblings=siblings, data_source=data_source)
+    datasets, restrictions = stage_view(
+        query, stored=stored, hosts={n: sibling_host(n, query=query, data_source=data_source) for n in siblings})
     host = datasets.get(host_name) if host_name is not None else None
     bases = {"": _stored_base(spec, named=named), **{n: _stored_base(n, named=named) for n in siblings}}
     return QueryScope.model_construct(
@@ -422,25 +441,38 @@ def _scope(
     )
 
 
-def sibling_host(name: str, *, query: SlayerQuery, data_source: str, columns: Sequence[str] = ()) -> SlayerDataset:
-    """Sibling stage ``name`` as ``query`` reads it: ``columns`` and the output fields its extension relationships name,
-    on either side."""
-    keys = [*columns, *(
+def extension_columns(name: str, *, query: SlayerQuery) -> List[str]:
+    """The output fields of sibling stage ``name`` that ``query``'s extension relationships name, on either side."""
+    return list(dict.fromkeys(
         pair[0 if e.dataset == name else 1]
         for e in query.extensions or [] for j in e.relationships or [] if name in (e.dataset, j.to)
         for pair in j.column_pairs
-    )]
+    ))
+
+
+def sibling_host(name: str, *, query: SlayerQuery, data_source: str) -> SlayerDataset:
+    """Sibling stage ``name`` as ``query``'s names read it: the output fields its extension relationships name."""
     return SlayerDataset.model_construct(
-        name=name, data_source=data_source, fields=[DatasetField(name=k) for k in dict.fromkeys(keys)])
+        name=name, data_source=data_source, fields=[DatasetField(name=k) for k in extension_columns(name, query=query)])
+
+
+def stage_grain_names(query: SlayerQuery) -> List[str]:
+    """The output column names of stage ``query``'s dimensions and time dimensions, read statically."""
+    root = query.population_name
+    return list(dict.fromkeys([*_dimension_names(query, root=root),
+                               *_time_dimension_field_names(query.time_dimensions or [], root=root)]))
+
+
+def _dimension_names(query: SlayerQuery, *, root: Optional[str]) -> List[str]:
+    return [d.alias or _reference_field_name(d.field, root=root) or computed_dimension_name(d.template)
+            for d in query.dimensions or []]
 
 
 def stage_output_names(query: SlayerQuery) -> List[str]:
     """The output column names of stage ``query`` as its compiled schema names them, read statically."""
     root = query.population_name
     aliases = declared_aliases(query)
-    names: List[str] = []
-    for d in query.dimensions or []:
-        names.append(d.alias or _reference_field_name(d.field, root=root) or computed_dimension_name(d.template))
+    names: List[str] = _dimension_names(query, root=root)
     names.extend(_time_dimension_field_names(query.time_dimensions or [], root=root))
     for m in query.metrics or []:
         names.append(m.alias or _reference_field_name(m.metric, root=root) or _expression_field_name(
@@ -548,29 +580,23 @@ def apply_query_extensions(
         return bundle
     display = bundle.stage_displays.get(query.name) if query.name else None
     where = display.label if display is not None else None
-    # Inherited edges sit out the merge, then yield to what the extensions declared.
-    stripped = {n: without_inherited(m) for n, m in _universe(bundle).items()}
-    universe = {n: m for n, (m, _) in stripped.items()}
+    universe = _universe(bundle)
 
     def conflict(exc: ValueError) -> None:
         if isinstance(exc, QueryExtensionError):
             raise QueryExtensionError(f"{where}: {exc}" if where else str(exc)) from exc
         raise exc
 
-    datasets, restrictions = extend_datasets(
+    datasets, restrictions = extend_over_inherited(
         query, universe, where=where, on_conflict=conflict,
         lookup=lambda name, datasets_in: _extended(name, datasets=datasets_in, bundle=bundle, where=where),
         reserved_names=_reserved_names(universe, bundle),
         stored_edge_names=[
             *bundle.datasource_edge_names,
-            *(j.name for m in universe.values() for j in m.relationships if j.name and not j.query_local),
+            *(j.name for m in universe.values() for j in m.relationships
+              if j.name and not j.query_local and j.inherited_from is None),
         ],
     )
-    datasets = absorb_inherited({
-        n: m.model_copy(update={"relationships": [*m.relationships, *stripped[n][1]]}) if n in stripped and stripped[n][1]
-        else m
-        for n, m in datasets.items()
-    })
     source = datasets[bundle.population.name] if bundle.population is not None else None
     return bundle.model_copy(update={
         "population": source,

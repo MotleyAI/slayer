@@ -96,12 +96,12 @@ from slayer.core.relationship_search import blocking_pairs, shortest_routes, unr
 from slayer.core.relationship_walker import relationship_graph_memo
 from slayer.engine.definitions import needs_live_types, resolved_dataset
 from slayer.engine.field_dependency import check_definition_ambiguity, check_definition_reach, check_dataset_filters
+from slayer.engine.population.stage_reading import SiblingStage, read_stage
 from slayer.engine.population.inference import (
     DimensionAnchor,
     PopulationChoice,
     ambiguity_resolved_path,
     determined_path,
-    SiblingStage,
     infer_rows,
     infer_spine_population,
     item_blockers,
@@ -113,7 +113,7 @@ from slayer.engine.population.inference import (
     stage_datasets,
 )
 from slayer.core.time_points import host_clock
-from slayer.core.names import match_name, name_taken
+from slayer.core.names import name_taken
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine_query, respell_spine, spine_variant_warnings
 from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings, peek_dataset_member
 from slayer.core.legacy_spellings import collect_legacy_spellings, emit_deprecations
@@ -213,7 +213,7 @@ from slayer.engine.statement_reads import StatementReads, statement_reads, time_
 from slayer.engine.binding import collect_bind_records
 from slayer.engine.elaborate_env import check_result_names_case, check_stage_flatten_collision, saved_date_only_notices
 from slayer.engine.concept_queries import read_dataset, rewritten
-from slayer.engine.extensions import stage_output_names, with_own_extension
+from slayer.engine.extensions import with_own_extension
 from slayer.engine.plan import bind_dataset, bind_read_datasets, plan_stages
 from slayer.ir.variables import (
     apply_variables_to_query,
@@ -607,72 +607,6 @@ def _displayed(anchor: DimensionAnchor, *, names: Mapping[str, str]) -> Optional
                           for link in anchor.linkages)}).display
 
 
-def _sibling_stage(
-    identity: str, *, stage: Optional[SlayerQuery], named: Mapping[str, SlayerQuery], displays: Mapping[str, str],
-    seen: FrozenSet[str] = frozenset(),
-) -> SiblingStage:
-    """Sibling stage ``stage`` as inference reads it, read statically: its columns, and the plain fields of its stored
-    population it passes through, through the sibling stages it is written over. ``displays``: identities → names."""
-    columns = _stage_columns(stage, named=named, displays=displays)
-    population = stage.population if stage is not None and isinstance(stage.population, str) else None
-    plain = SiblingStage(identity=identity, columns=tuple(columns))
-    if stage is None or population is None or not stage.dimensions:
-        return plain
-    through: Optional[Dict[str, Tuple[Tuple[str, ...], str]]] = None
-    root, head = population, population
-    if population in named:
-        if stage.population_inferred or population in seen:
-            return plain
-        producer = _sibling_stage(population, stage=named[population], named=named, displays=displays,
-                                  seen=seen | {identity})
-        if producer.population is None:
-            return plain
-        through = {column: (route, leaf) for column, route, leaf in producer.passes}
-        root, head = producer.population, displays.get(population, population)
-    return SiblingStage(identity=identity, columns=tuple(columns), population=root,
-                        passes=_passes(stage, columns=columns, head=head, through=through),
-                        grain=tuple(columns[:len(stage.dimensions)])
-                        if stage.distinct_dimension_values and not stage.time_dimensions else None)
-
-
-def _passes(
-    stage: SlayerQuery, *, columns: Sequence[str], head: str, through: Optional[Mapping[str, Tuple[Tuple[str, ...], str]]],
-) -> Tuple[Tuple[str, Tuple[str, ...], str], ...]:
-    """``stage``'s dimensions passing a stored field through, as ``(column, route, field)``: read under ``head``, or
-    (``through``) a producer stage's column passing one through."""
-    passes: List[Tuple[str, Tuple[str, ...], str]] = []
-    for column, dimension in zip(columns, stage.dimensions or []):
-        ref = dimension.ref
-        if ref is None or dimension.is_computed or len(ref.parts) < 2 or match_name(
-                name=ref.parts[0], declared=[head], quoted=bool(ref.quoted and ref.quoted[0])) is None:
-            continue
-        if through is None:
-            passes.append((column, tuple(ref.parts[1:-1]), ref.parts[-1]))
-        elif len(ref.parts) == 2 and ref.parts[1] in through:
-            passes.append((column, *through[ref.parts[1]]))
-    return tuple(passes)
-
-
-def _stage_columns(
-    stage: Optional[SlayerQuery], *, named: Mapping[str, SlayerQuery], displays: Mapping[str, str],
-) -> List[str]:
-    """Stage ``stage``'s output columns, read statically (a sibling population spelled by its name, as the stage's
-    items read it); a set query's stand-in (no items) has its first input's."""
-    seen: Set[int] = set()
-    while stage is not None and id(stage) not in seen:
-        seen.add(id(stage))
-        population = stage.population
-        if stage.dimensions or stage.time_dimensions or stage.metrics or not isinstance(population, str):
-            if isinstance(population, str) and population in displays:
-                stage = stage.model_copy(update={"population": displays[population]})
-            try:
-                return stage_output_names(stage)
-            except ValueError:  # an unparseable entry is refused where it binds
-                return []
-        stage = named.get(population)
-    return []
-
-
 def _reported_population(reported: Optional[str], *, query: SlayerQuery,
                          displays: "Mapping[str, StageDisplay]") -> Optional[str]:
     """The population a statement reports: a stage by its name, a spine query's as the spine × it."""
@@ -688,8 +622,8 @@ class _SiblingLender:
 
     def __init__(self, engine: "SlayerQueryEngine", *, named: Mapping[str, SlayerQuery],
                  displays: "Mapping[str, StageDisplay]", data_source: Optional[str],
-                 reads: Dict[str, Set[str]]) -> None:
-        self.engine, self.named, self.data_source, self.reads = engine, named, data_source, reads
+                 reads: Dict[str, Set[str]], sets: FrozenSet[str] = frozenset()) -> None:
+        self.engine, self.named, self.data_source, self.reads, self.sets = engine, named, data_source, reads, sets
         self.displays = {ident: d.name for ident, d in displays.items()}
         self.lent: Dict[str, Optional[SlayerQuery]] = {}
 
@@ -699,7 +633,7 @@ class _SiblingLender:
         for ident, _ in others:
             if (stage := await self._stage(ident, visiting=visiting)) is not None:
                 stages[ident] = stage
-        return {name: _sibling_stage(ident, stage=stages.get(ident), named=stages, displays=self.displays)
+        return {name: read_stage(ident, stage=stages.get(ident), named=stages, displays=self.displays, sets=self.sets)
                 for ident, name in others}
 
     async def _stage(self, ident: str, *, visiting: FrozenSet[str]) -> Optional[SlayerQuery]:
@@ -2095,7 +2029,7 @@ class SlayerQueryEngine:
         )
 
         lender = _SiblingLender(self, named=named_queries, displays=stage_displays, data_source=prefer_data_source,
-                                reads=reads)
+                                reads=reads, sets=frozenset(name for name in sets if name))
         main = await self._infer_population_of(
             query=query, data_source=prefer_data_source, siblings=await lender.siblings(query.name), reads=reads,
         )

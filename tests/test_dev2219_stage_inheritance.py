@@ -414,7 +414,8 @@ class TestRootLessConsumer:
         async with shop(dialect) as engine:
             assert await tie(engine, [A, B, q(dimensions=dimensions, **RAW)]) == ["b", "customers"]
             named = await outcome(engine, [A, B, q(population="b", dimensions=dimensions, **RAW)])
-        assert named[0] == "ok" and named[1]
+        assert named[0] == "ok"
+        assert named[1]
 
     async def test_a_stored_query_backed_dataset_ties_over_its_inherited_edge(self, dialect: str) -> None:
         """Spec scenario: A stored query-backed model's inherited edges are read by inference."""
@@ -425,4 +426,5 @@ class TestRootLessConsumer:
             await engine.save_dataset(stored)
             assert await tie(engine, q(dimensions=dimensions, **RAW)) == ["customers", "pc"]
             named = await outcome(engine, q(population="pc", dimensions=dimensions, **RAW))
-        assert named[0] == "ok" and named[1]
+        assert named[0] == "ok"
+        assert named[1]
