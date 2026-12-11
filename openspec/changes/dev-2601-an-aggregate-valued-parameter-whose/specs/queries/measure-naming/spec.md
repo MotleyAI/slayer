@@ -5,17 +5,15 @@
 Every name SLayer derives for an unnamed measure — its result key and every SQL alias emitted for it —
 SHALL spell each `partition_by=` key, each parameter and each transform input from the expression, and
 SHALL NOT carry an internal key spelling (a key class or field name such as `ColumnKey`, `FieldKey`,
-`path`, `leaf`, `anchor` or `frozenset`). A field key SHALL be spelled by its path and leaf; an aggregate
-`partition_by=` key of the measure by the name the aggregate derives as a measure of its own, and one
-inside an aggregate-valued parameter by that parameter's form (`sum_amount_by_status`); any other key by its
-sanitised expression text under the product-wide expression-name convention. A partition key written as
-a query alias SHALL be spelled by the expression the alias names. Every derived name that carries no
-internal key spelling today SHALL be unchanged.
+`path`, `leaf`, `anchor` or `frozenset`). Each such key SHALL be named by the one naming rule (› One namer derives
+every name, at every depth): a field key by its path and leaf, an aggregate — a partition key or a parameter value —
+by the name it derives as a measure of its own, a time bucket by its source and granularity, and any other key by
+its operands' names. A partition key written as a query alias SHALL be spelled by the expression the alias names.
 
 #### Scenario: Aggregate partition key
 
 - **WHEN** an unaliased metric `sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.status))` is queried beside the dimension `sum(orders.amount, partition_by=orders.status)`
-- **THEN** its result key is `orders.amount_sum_partition_by_amount_sum_partition_by_status`, and the dimension's stays `orders.amount_sum_partition_by_status`
+- **THEN** its result key is `orders.` followed by the fold of `amount_sum_partition_by_amount_sum_partition_by_status`, and the dimension's stays `orders.amount_sum_partition_by_status`
 
 #### Scenario: Computed scalar partition key
 
@@ -30,7 +28,7 @@ internal key spelling today SHALL be unchanged.
 #### Scenario: Aggregate-valued parameter with a computed partition key
 
 - **WHEN** an unaliased metric `weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=orders.status || orders.city))` is queried
-- **THEN** its result key is `orders.amount_weighted_avg_weight_sum_amount_by_concat_status_city`
+- **THEN** its result key is `orders.` followed by the fold of `amount_weighted_avg_weight_amount_sum_partition_by_concat_status_city`
 
 #### Scenario: Emitted SQL aliases
 
@@ -50,4 +48,4 @@ internal key spelling today SHALL be unchanged.
 #### Scenario: Aggregate partition key inside an aggregate-valued parameter
 
 - **WHEN** an unaliased metric `weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.status)))` is queried over `[orders.region]`
-- **THEN** its result key is `orders.amount_weighted_avg_weight_sum_amount_by_sum_amount_by_status`
+- **THEN** its result key is `orders.` followed by the fold of `amount_weighted_avg_weight_amount_sum_partition_by_amount_sum_partition_by_status`

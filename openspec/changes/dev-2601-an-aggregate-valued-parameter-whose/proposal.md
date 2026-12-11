@@ -30,7 +30,7 @@ Axiom 5), so each must compute.
   re-aggregation's outer grain is judged against its operand dataset" and "Determined partition keys execute as their
   by-name spelling".
 - `queries/measure-naming`: a scenario added to "Derived names spell every key from the expression" — an aggregate
-  inside an aggregate-valued parameter's grain spelled in parameter form.
+  inside an aggregate-valued parameter's grain named as a measure of its own, folded once.
 
 ## Impact
 

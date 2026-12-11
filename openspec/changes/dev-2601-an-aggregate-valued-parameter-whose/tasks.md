@@ -30,7 +30,8 @@ module `tests/test_aggregate_valued_partition_keys.py` unless a scenario's natur
   `max(sum(orders.amount, partition_by=orders.city), partition_by=sum(orders.amount, partition_by=orders.status))`;
   each the typed `PartitionKeyError` naming the key — these pass on main and guard the carry (design Decision 2)
 - [x] 1.8 Result key (`queries/measure-naming` › Aggregate partition key inside an aggregate-valued parameter): A's
-  result key is `orders.amount_weighted_avg_weight_sum_amount_by_sum_amount_by_status`; verify it fails on main
+  result key is `orders.` followed by the fold of
+  `amount_weighted_avg_weight_amount_sum_partition_by_amount_sum_partition_by_status`; verify it fails on main
 - [x] 1.9 Producer routing invariant (design Decision 6): a compile-level test that a synthesized producer leaving an
   aggregate inline at a grain its own grain does not determine raises the internal routing error. Once fixed, no
   public query reaches that state, so drive the producer-route step directly with a hand-built prebound; verify it

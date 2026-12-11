@@ -20,6 +20,7 @@ from slayer.ir.source_bundle import ResolvedSourceBundle
 from tests._dev2015_fixtures import bucket_key, cg_engine
 from tests._dev2101_fixtures import engine_for
 from tests._dev2420_fixtures import BACKENDS, Outcome, orders_dataset, orders_engine, outcome
+from tests._dev2598_fixtures import folded
 from tests._engine_helpers import plan_as_producer
 from tests._module_engines import MODULE_LOOP, checked, entered
 
@@ -131,7 +132,8 @@ async def test_result_key_of_an_aggregate_inside_a_parameter_grain(local: Slayer
     """queries/measure-naming › Aggregate partition key inside an aggregate-valued parameter."""
     o = await outcome(local, {"population": "orders", "dimensions": ["orders.region"],
                               "metrics": [WEIGHT_BY_STATUS_TOTAL]})
-    assert o.columns == ["orders.region", "orders.amount_weighted_avg_weight_sum_amount_by_sum_amount_by_status"]
+    assert o.columns == ["orders.region", "orders." + folded(
+        "amount_weighted_avg_weight_amount_sum_partition_by_amount_sum_partition_by_status")]
 
 
 # --------------------------------------------------------------------------- #
