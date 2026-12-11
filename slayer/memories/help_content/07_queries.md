@@ -15,7 +15,7 @@ The `query` tool takes one of:
 
 Every alias, computed dimension name and time dimension name (and an unaliased entry's
 result key, such as `orders.amount_sum`) reads in every position of its query: other
-metrics (`{"metric": "qty / n", "alias": "qty_per_order"}`, `change_pct(rev)`), dimensions,
+metrics (`{"metric": "qty / n", "alias": "qty_per_order"}`, transforms included), dimensions,
 filters, order keys and `partition_by=`, in any declaration order. A time dimension's name
 reads its bucket. An entry never reads its own name, and names reading each other in a
 cycle are refused.

@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date, datetime
 from functools import partial
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple, cast
 
 from slayer.core.enums import BUILTIN_AGGREGATIONS, DataType, TimeGranularity, normalize_aggregation_name, TIME_TRANSFORMS
 from pydantic import BaseModel
@@ -24,7 +24,7 @@ from slayer.core.errors import (
     UnknownReferenceError,
 )
 from slayer.core.format import NumberFormat
-from slayer.core.names import match_path
+from slayer.core.names import match_name, match_path
 from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, is_spine, is_spine_query
 from slayer.core.relationship_walker import follow, reaches_spine, resolve_hop, resolved_terminal, walk_terminal
 from slayer.core.keys import (
@@ -486,6 +486,8 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     order_specs = []
     _td_buckets = [(td, dm.bound) for td, dm in zip(query.time_dimensions or [], _td_alias_dms)]
     written_population = _written_population(query, scope=scope)
+    host = scope.population
+    members = [] if host is None else [*(f.name for f in host.fields), *(m.name for m in host.metrics or [] if m.name)]
     for i, o in enumerate(query.order or []):
         # An implied (default) order item was never written: it records no spelling.
         with stale_spelling_position(None if o.implied else f"order[{i}]"):
@@ -522,7 +524,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                 order_specs.append(OrderSpec(bound=matching_td, direction=o.direction, nulls=o.nulls or "default"))
                 continue
             entry_read = _result_key_read(order_ref, declared_metrics=declared_metrics, column_reads=column_reads,
-                                          roots=(query.population_name, written_population))
+                                          roots=(query.population_name, written_population), members=members)
             if entry_read is not None:
                 order_specs.append(OrderSpec(bound=entry_read, direction=o.direction, nulls=o.nulls or "default"))
                 continue
@@ -1227,16 +1229,17 @@ def _result_key_read(
     declared_metrics: List[DeclaredMetric],
     column_reads: Dict[ValueKey, ValueKey],
     roots: Tuple[Optional[str], ...],
+    members: Sequence[str],
 ) -> Optional[BoundExpr]:
     """The column an order key spelling an entry's result key, or its flattened column name, sorts by; ``None`` when
-    it spells none, or several entries' (queries/references › A bare name is a metric)."""
+    it spells none, or several entries' (queries/references › A bare name is a metric). A column name qualified by
+    the population is a member of the population first."""
     if ref is None:
         return None
     spellings: Dict[str, List[DeclaredMetric]] = {}
     for dm in declared_metrics:
-        # An alias is its own column name; only one flattened from a key also reads qualified by the population.
-        flat = [dm.declared_name, *(f"{root}.{dm.declared_name}" for root in roots
-                                    if root and dm.public_name not in (None, dm.declared_name))]
+        qualified = not _is_member(dm.declared_name, members=members)
+        flat = [dm.declared_name, *(f"{root}.{dm.declared_name}" for root in roots if root and qualified)]
         for spelling in dict.fromkeys(s for s in (dm.public_name, *flat) if s):
             spellings.setdefault(spelling, []).append(dm)
     try:
@@ -1246,6 +1249,13 @@ def _result_key_read(
     entries = spellings.get(hit, []) if hit is not None else []
     reads = {_column_read(dm, column_reads).value_key: dm for dm in entries}
     return _column_read(entries[0], column_reads) if len(reads) == 1 else None
+
+
+def _is_member(name: str, *, members: Sequence[str]) -> bool:
+    try:
+        return match_name(name=name, declared=members, quoted=False) is not None
+    except AmbiguousReferenceError:
+        return True
 
 
 def _walk_dotted(
