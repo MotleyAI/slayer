@@ -36,12 +36,19 @@ restrict it further. Expressions are not gated: `sum(orders.price * orders.quant
 `sum(orders.amount > 15)` counts the rows above 15. A conditional aggregate uses `iif`:
 `sum(iif(orders.status = 'paid', orders.amount, 0))`; always give it an `alias`.
 `agg(x) FILTER (WHERE c)` aggregates only the rows where the row-level condition `c`
-holds: `sum(orders.amount) FILTER (WHERE orders.status = 'paid')`.
+holds: `sum(orders.amount) FILTER (WHERE orders.status = 'paid')`. `FILTER` follows any
+aggregate-valued term too, putting `c` on every aggregation inside it that reads rows:
+`orders.revenue FILTER (WHERE year(orders.order_date) = 1997)`, `AGG(orders.revenue) FILTER (…)`,
+`(sum(orders.amount) / count(orders.*)) FILTER (…)`, `cumsum(orders.revenue) FILTER (…)`. An
+aggregation over an aggregate takes none itself (`rank(sum(x)) FILTER (WHERE c)` ranks the
+filtered sums); filter ranks with a query filter.
 
 ## Empty input
 
 An aggregate over no rows (a parent without joined rows, an empty window) is 0 for the
 `count` family, `[]` for `collect`, and NULL for everything else, `sum(iif(...))` included.
+On a group with rows but none matching `c`, `sum(x) FILTER (WHERE c)` is NULL while
+`sum(iif(c, x, 0))` is 0.
 
 ## Result names
 
@@ -56,7 +63,8 @@ free name.
 `partition_by=` computes the aggregate at a coarser grain and repeats it on every row:
 one key, a list, a dotted path for a joined field, or `[]` for the grand total. Keys
 are spelled exactly like the query's dimensions, an expression key (`upper(city)`) being
-the computed dimension with that expression. In a metric, filter, order or
+the computed dimension with that expression. A dataset's rows (`part.*`, `lineitem.part.*`) are its
+primary-key fields; a dataset without a primary key is refused. In a metric, filter, order or
 transform input every key must be one of the query's dimensions (a time dimension
 partitions by its bucket). The coarser total is computed over the rows that pass the
 row-level conditions; aggregate conditions and `limit` never change it.

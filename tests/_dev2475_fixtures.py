@@ -8,9 +8,10 @@ a NULL ``cancel_code``.
 Contract the tests read (names new to this change, reached at call time):
 
 - ``OntologyFinding`` (``slayer.ontology.findings``): a ``validate_datasets`` entry with ``finding == "ontology"``,
-  ``check`` (``identifier``, ``multiplicity``, ``constraint``, ``required_link``, ``not_checked``), ``data_source``,
-  ``mapping``, ``ontology``, ``concept``, ``dataset_name``, ``fields``, ``relationship``, ``constraint``,
-  ``position``, ``violations``, ``samples``, ``suggestion``, ``reason`` and a computed ``summary``.
+  ``check`` (``identifier``, ``multiplicity``, ``constraint``, ``required_link``, ``rule``, ``not_checked``),
+  ``data_source``, ``mapping``, ``ontology``, ``concept``, ``dataset_name``, ``fields``, ``relationship``,
+  ``constraint``, ``position``, ``violations``, ``samples``, ``suggestion``, ``reason``, ``detail`` and a computed
+  ``summary``.
 - inspect json: a field (leaf, or an entry of a dataset's ``fields``) carries ``concepts``, a list of annotations
   ``{ontology, mapping, concept, chain, role, entity, relationship, expression, description, verbalization, domains,
   not_checked}``; a dataset carries ``own_concepts`` and ``also_populated`` (each ``{ontology, mapping, concept}``);

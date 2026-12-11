@@ -50,7 +50,7 @@ from slayer.core.granularity import bucket_type as granularity_bucket_type
 from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_zones import CIVIL
-from slayer.core.keys import boolean_valued, split_top_level_and, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, is_query_window, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, temporal_type, list_element_type, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
+from slayer.core.keys import split_top_level_and, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, is_query_window, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
 from slayer.core.relationship_walker import (
     OrientedRelationship,
     aggregation_owner,
@@ -58,7 +58,6 @@ from slayer.core.relationship_walker import (
     is_lateral_edge,
     is_unrelated_edge,
     relationship_key_fields,
-    dataset_field_element,
     dataset_field_type,
     provably_to_one,
     resolved_terminal,
@@ -87,6 +86,7 @@ from slayer.ir.planned import (
     PlannedAliasRelation,
     PlannedJoinedRelation,
     AssociationProducerKernel,
+    AttachedType,
     DerivedKey,
     WindowedKey,
     derived_key,
@@ -199,7 +199,7 @@ from slayer.sql.render.value_expr import (
     render_value_key,
     rewrite_log_alias,
 )
-from slayer.sql.scope import ScopeFrame
+from slayer.sql.scope import ScopeFrame, with_attached_types
 from slayer.sql.scope_check import maybe_validate_scopes
 from slayer.ir.bound import BoundExpr
 from slayer.sql.type_probe import TypeProbe, mint_type_probe
@@ -1195,8 +1195,8 @@ class SQLGenerator:
         self._gen_dep_stack: List[Dict[str, List[str]]] = []
         #: Field-type resolvers of the planned queries being rendered (innermost last).
         self._gen_field_types: List[FieldTypeFn] = []
-        #: Per planned query: its placeholders' types and their list element types.
-        self._gen_placeholder_types: List[Tuple[Dict[Any, DataType], Dict[Any, DataType]]] = []
+        #: The rendered statement's attached values' types, by attach id.
+        self._gen_attached_types: Dict[str, AttachedType] = {}
         #: Multi-stage statement state: every stage relation, the current
         #: statement's declared reads and its in-flight splice chain.
         # Spine factors of the plans being rendered; the innermost reads its spine relation.
@@ -1310,8 +1310,7 @@ class SQLGenerator:
             dialect=self._dialect,
             allocator=allocator,
             attached_fields=dict(attached_fields or {}),
-            placeholder_types=self._placeholder_types(),
-            placeholder_elements=self._placeholder_elements(),
+            attached_types=self._gen_attached_types,
         )
 
     def _current_field_types(self) -> Optional[FieldTypeFn]:
@@ -1571,6 +1570,7 @@ class SQLGenerator:
 
     def generate_from_planned(self, planned_query, *, bundle) -> str:
         """Render a typed ``PlannedQuery`` to finished SQL (public entry)."""
+        self._gen_attached_types = planned_query.attached_types
         return _finish_statement(
             self._build_from_planned(planned_query, bundle=bundle),
             dialect=self._dialect,
@@ -1646,24 +1646,7 @@ class SQLGenerator:
             bundle = bundle.rerooted(source_dataset, replacing=[source_dataset])
         self._gen_population_windows.append(None if layer is None else (planned_query.source_relation, layer))
         dataset_types = dataset_field_type(dataset=source_dataset, datasets_by_name=bundle.datasets_by_name)
-        placeholders = {
-            sub.placeholder: dt
-            for attach in planned_query.regroup_attach_plans
-            for sub in attach.substitutions
-            if (dt := temporal_type(sub.original_key, field_type=dataset_types) or (
-                DataType.ARRAY if list_valued(sub.original_key, field_type=dataset_types) else None
-            ) or (DataType.BOOLEAN if boolean_valued(sub.original_key, field_type=dataset_types) else None)) is not None
-        }
-        dataset_elements = dataset_field_element(dataset=source_dataset, datasets_by_name=bundle.datasets_by_name)
-        elements = {
-            sub.placeholder: element
-            for attach in planned_query.regroup_attach_plans
-            for sub in attach.substitutions
-            if (element := list_element_type(sub.original_key, field_type=dataset_types,
-                                             field_element=dataset_elements)) is not None
-        }
-        self._gen_placeholder_types.append((placeholders, elements))
-        self._gen_field_types.append(lambda key: placeholders.get(key) or dataset_types(key))
+        self._gen_field_types.append(with_attached_types(dataset_types, table=self._gen_attached_types))
         outer_attached, self._gen_attached_ctes = self._gen_attached_ctes, {}
         # The outermost spine render declares every sequence CTE rendered within it (nested producers included).
         owns_spine = planned_query.spine is not None and not self._gen_spines
@@ -1683,18 +1666,11 @@ class SQLGenerator:
         finally:
             self._gen_attached_ctes = outer_attached
             self._gen_field_types.pop()
-            self._gen_placeholder_types.pop()
             self._gen_population_windows.pop()
             if planned_query.spine is not None:
                 self._gen_spines.pop()
             if owns_spine:
                 self._gen_spine_ctes = outer_spine_ctes
-
-    def _placeholder_types(self) -> Dict[Any, DataType]:
-        return dict(self._gen_placeholder_types[-1][0]) if self._gen_placeholder_types else {}
-
-    def _placeholder_elements(self) -> Dict[Any, DataType]:
-        return dict(self._gen_placeholder_types[-1][1]) if self._gen_placeholder_types else {}
 
     def _generate_from_planned_body(  # NOSONAR(S3776) — top-level dispatch over cross-dataset / transform-chain / plain branches plus the conditional outer-trim wrap. Each branch is a coherent compilation strategy; extracting would scatter the shared planned_query / slots_by_id / aliases_by_slot_id state across helpers without simplifying anything.
         self,
@@ -2346,8 +2322,7 @@ class SQLGenerator:
             dialect=self._dialect,
             allocator=allocator,
             attached_fields=dict(attached_fields or {}),
-            placeholder_types=self._placeholder_types(),
-            placeholder_elements=self._placeholder_elements(),
+            attached_types=self._gen_attached_types,
         )
 
     @staticmethod
@@ -3162,9 +3137,8 @@ class SQLGenerator:
             )
         if is_slot_composite(key) or isinstance(key, LiteralKey):
             return render_value_key(key=key, ctx=RenderContext(scope=scope, dialect=self._dialect))
-        raise NotImplementedError(
-            f"Ranked CTE cannot anchor a {type(key).__name__} — the grain and "
-            f"the ranking key are row-level values.",
+        raise RuntimeError(
+            f"Ranked CTE anchors a {type(key).__name__}; its grain and ranking key are row values by planning.",
         )
 
     def _ranked_derived_field_expr(
@@ -8349,6 +8323,7 @@ def _build_planned_stages_ast(
     set_relations = [p.set_relation for p in planned_queries if p.set_relation is not None]
     generator = SQLGenerator(dialect=dialect)
     generator.install_generation(reserve=[*schema_by_name, *(r.name for r in set_relations)])
+    generator._gen_attached_types = _statement_attached_types(planned_queries)
 
     # Hoist each stage's internal CTEs and de-WITH its body into one flat WITH
     # assembled by declared edges (sql P6) — a nested WITH inside a stage CTE is
@@ -8430,10 +8405,19 @@ def _build_planned_stages_ast(
     return combined
 
 
+def _statement_attached_types(planned_queries: Sequence[PlannedQuery]) -> Dict[str, AttachedType]:
+    """The one attached-type table every stage of the statement carries."""
+    table = planned_queries[0].attached_types
+    if any(p.attached_types != table for p in planned_queries[1:]):
+        raise RuntimeError("the stages of one statement carry different attached-type tables")
+    return table
+
+
 def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | SqlDialect") -> exp.Select:
     """One-stage plan as one statement AST."""
     single = SQLGenerator(dialect=dialect)
     single.install_generation()
+    single._gen_attached_types = planned.attached_types
     single._gen_splice_chain = getattr(bundle, "splice_chain", ())
     single._gen_splice_failures = getattr(bundle, "splice_failures", {})
     # The stage's own universe: its query extensions overlaid.

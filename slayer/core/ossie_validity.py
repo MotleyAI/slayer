@@ -20,6 +20,7 @@ from sqlglot.errors import ParseError, TokenError
 from sqlglot.tokenizer_core import TokenType
 
 from slayer.core.errors import agg_in_field_text
+from slayer.core.syntax import filtered_spans
 
 __all__ = ["PORTABLE_DIALECT", "SOURCE_MEASURE_REASON", "SQLGLOT_DIALECTS", "agg_arguments", "agg_calls", "columns",
            "is_agg_call", "parse_ossie_sql", "portable_construct_problem", "portable_problem", "reads_source_measure",
@@ -235,6 +236,40 @@ def columns(tree: exp.Expr, dialect: str) -> Iterator[exp.Column]:
 
 #: sqlglot's dedicated ``AGG`` node (from 30.19; ``AGG`` is a generic ``exp.Anonymous`` call before).
 _AGG_NODE: type[exp.Expr] | None = getattr(exp, "Agg", None)
+
+
+#: The call each ``FILTER``-ed term of a Mode B reading stands in as while the rest of its text parses.
+_FILTERED_STAND_IN = "__slayer_filtered_{}"
+
+
+def parse_slayer_reading(text: str, dialect: str) -> tuple[exp.Expr | None, str | None]:
+    """``text`` parsed as :func:`parse_ossie_sql` does, each ``FILTER`` Mode B reads held where it is written
+    (``exp.Filter`` over its term, the metric name ``m`` of ``m FILTER`` included)."""
+    try:
+        spans = filtered_spans(text) if dialect in SQLGLOT_DIALECTS else ()
+    except ValueError:
+        spans = ()
+    if not spans:
+        return parse_ossie_sql(text, dialect)
+    skeleton, last, terms = [], 0, {}
+    for i, span in enumerate(spans):
+        name = _FILTERED_STAND_IN.format(i)
+        skeleton += [text[last:span.whole[0]], f"{name}()"]
+        last = span.whole[1]
+        terms[name] = span
+    tree, problem = parse_ossie_sql("".join([*skeleton, text[last:]]), dialect)
+    if tree is None:
+        return None, problem
+    for stand_in in [n for n in tree.find_all(exp.Anonymous) if n.name in terms and not n.expressions]:
+        span = terms[stand_in.name]
+        operand, problem = parse_slayer_reading(text[span.operand[0]:span.operand[1]], dialect)
+        condition, problem_c = parse_slayer_reading(text[span.condition[0]:span.condition[1]], dialect)
+        if operand is None or condition is None:
+            return None, problem or problem_c
+        written = exp.Filter(this=operand, expression=exp.Where(this=condition))
+        tree = written if stand_in is tree else tree
+        stand_in.replace(written)
+    return tree, None
 
 
 def is_agg_call(node: exp.Expr) -> bool:

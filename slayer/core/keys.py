@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, time
 from decimal import Decimal
-from enum import IntEnum
+from enum import Enum, IntEnum
 from types import MappingProxyType
 from typing import (
     Any,
@@ -1572,6 +1572,37 @@ def _framed_leaves(key: _RerootableT, *, token: str) -> _RerootableT:
     return cast(_RerootableT, mapped)
 
 
+def _unframed_leaves(key: _RerootableT, *, token: str) -> _RerootableT:
+    """Inverse of :func:`_framed_leaves`."""
+    if not isinstance(key, _FrozenKey) or isinstance(key, (AggregateKey, TransformKey, AttachedKey)) or is_transform(key):
+        return key
+    if isinstance(key, (FieldKey, FieldSqlKey, StarKey)):
+        return cast(_RerootableT, key.model_copy(update={"path": key.path[1:]})) if key.path[:1] == (token,) else key
+    mapped = key.map_children(lambda c: _unframed_leaves(c, token=token))
+    if isinstance(mapped, WindowKey) and mapped.anchor is not None and mapped.anchor[:1] == (token,):
+        mapped = mapped.model_copy(update={"anchor": mapped.anchor[1:]})
+    return cast(_RerootableT, mapped)
+
+
+def aggregate_frame(key: AggregateKey) -> Optional[str]:
+    """The dataset a framed aggregate's interior is read from; ``None`` when it is read from its reader."""
+    for leaf in source_row_leaves(key.source):
+        if isinstance(leaf, (FieldKey, FieldSqlKey, StarKey)) and is_framed_path(leaf.path):
+            return token_anchor(leaf.path[0])
+    return None
+
+
+def unframed_aggregate(key: AggregateKey, *, frame: str) -> AggregateKey:
+    """Inverse of :func:`framed_aggregate`."""
+    token = anchor_token(frame)
+    return key.model_copy(update={
+        "source": _unframed_leaves(key.source, token=token),
+        "args": key.args if is_ranked_over_cells(key) else tuple(_unframed_leaves(a, token=token) for a in key.args),
+        "kwargs": tuple((k, _unframed_leaves(v, token=token)) for k, v in key.kwargs),
+        "filter": None if key.filter is None else _unframed_leaves(key.filter, token=token),
+    })
+
+
 def unanchored_leaves(key: _RerootableT) -> _RerootableT:
     """``key``'s row leaves without their anchored spelling (read from one frame, their path is their identity);
     attached values are opaque."""
@@ -2547,6 +2578,29 @@ def unmasked(value: ValueKey) -> ValueKey:
     return value
 
 
+def _mask_condition(value: object) -> Optional[ValueKey]:
+    if isinstance(value, ScalarCallKey) and value.name == "iif" and value.args[2:] == (LiteralKey(value=None),):
+        return cast(ValueKey, value.args[0])
+    return None
+
+
+def without_condition(key: AggregateKey) -> Tuple[AggregateKey, Optional[ValueKey]]:
+    """``key`` without its ``FILTER`` condition, and that condition: carried on the key, or a built-in's input mask (a
+    ranked pick always carries it, so an ``iif`` in its source is the author's)."""
+    if key.filter is not None:
+        return key.model_copy(update={"filter": None}), key.filter
+    condition = _mask_condition(key.source) if key.builtin and not is_ranked(key) else None
+    if condition is None:
+        return key, None
+
+    def bare(value: Any) -> Any:
+        return unmasked(value) if _mask_condition(value) == condition else value
+
+    return key.model_copy(update={
+        "source": unmasked(key.source), "kwargs": tuple((k, bare(v)) for k, v in key.kwargs),
+    }), condition
+
+
 def is_local_partitioned_agg(k: ValueKey) -> bool:
     """A LOCAL aggregate with an explicit ``partition_by=`` grain."""
     return (
@@ -2954,6 +3008,59 @@ def attached_operand_keys(vks: Sequence[ValueKey]) -> FrozenSet[ValueKey]:
     return frozenset(out)
 
 
+class EdgeRole(Enum):
+    """How a key reads one of its children."""
+
+    #: A grain key, time key or join coordinate: read at row phase as a dimension value is (semantics Axiom 13).
+    COORDINATE = "coordinate"
+    #: An aggregation's source, parameter or ``FILTER``: read at row phase, per row it aggregates.
+    INPUT = "input"
+    #: A transform's or row-level combination's operand: read at its own phase.
+    OPERAND = "operand"
+
+    @property
+    def row_phase(self) -> bool:
+        return self is not EdgeRole.OPERAND
+
+
+def map_child_edges(key: ValueKey, fn: Callable[["ValueKey", EdgeRole], "ValueKey"]) -> "ValueKey":
+    """``key`` with ``fn(child, role)`` over each child, its role by position: the one phase policy of a key's edges
+    (a source equal to a partition key is still an input)."""
+    if isinstance(key, AggregateKey):
+        inputs, coordinates = _ChildMapper(lambda c: fn(c, EdgeRole.INPUT)), _ChildMapper(
+            lambda c: fn(c, EdgeRole.COORDINATE))
+        update = {
+            "source": inputs(key.source), "args": tuple(inputs(a) for a in key.args),
+            "kwargs": tuple((k, inputs(v)) for k, v in key.kwargs),
+            "partition_keys": None if key.partition_keys is None else Grain.of(
+                coordinates(c) for c in key.partition_keys),
+            "filter": None if key.filter is None else inputs(key.filter),
+        }
+        return key.model_copy(update=update) if inputs.changed or coordinates.changed else key
+    if isinstance(key, TransformKey):
+        operand, coordinates = _ChildMapper(lambda c: fn(c, EdgeRole.OPERAND)), _ChildMapper(
+            lambda c: fn(c, EdgeRole.COORDINATE))
+        update = {
+            "input": operand(key.input), "partition_keys": Grain.of(coordinates(c) for c in key.partition_keys),
+            "time_key": None if key.time_key is None else coordinates(key.time_key),
+        }
+        return key.model_copy(update=update) if operand.changed or coordinates.changed else key
+    role = EdgeRole.COORDINATE if isinstance(key, AttachedKey) else EdgeRole.OPERAND
+    return key.map_children(lambda c: fn(c, role))
+
+
+def child_edges(key: ValueKey) -> Tuple[Tuple["ValueKey", EdgeRole], ...]:
+    """Each child of ``key`` with the role it is read in (:func:`map_child_edges`), in ``children`` order."""
+    edges: List[Tuple["ValueKey", EdgeRole]] = []
+
+    def note(c: "ValueKey", role: EdgeRole) -> "ValueKey":
+        edges.append((c, role))
+        return c
+
+    map_child_edges(key, note)
+    return tuple(edges)
+
+
 class ConsumerNode(NamedTuple):
     """One node of a consumer walk with its position context."""
 
@@ -2983,10 +3090,9 @@ def walk_consumer_positions(
                 opaque=opaque,
             )
         return
-    pks = frozenset(getattr(key, "partition_keys", None) or ())
-    for c in key.children():
+    for c, role in child_edges(key):
         yield from walk_consumer_positions(
-            c, dim_keys=dim_keys, own_pk=own_pk or c in pks, attach_pk=attach_pk,
+            c, dim_keys=dim_keys, own_pk=own_pk or role is EdgeRole.COORDINATE, attach_pk=attach_pk,
             dim_key=dim_key, opaque=opaque,
         )
 
@@ -3000,6 +3106,7 @@ def substitute_consumer_keys(
     key: _RerootableT, mapping: Mapping["ValueKey", "ValueKey"],
     *, opaque: Optional[Callable[["ValueKey"], bool]] = None,
     rebuilt: Optional[Dict["ValueKey", "ValueKey"]] = None,
+    coordinates: Optional[Mapping["ValueKey", "ValueKey"]] = None,
 ) -> _RerootableT:
     """Replace sub-keys named in ``mapping`` where root discovery looks — the
     substitution law mirroring :func:`walk_consumer_keys`.
@@ -3008,7 +3115,8 @@ def substitute_consumer_keys(
     attach-owning aggregate the source/args/kwargs are opaque (they belong to its
     own attach) and only ``partition_keys`` are traversed; an unmatched ``opaque``
     key is kept whole. Scalars ride through; identity is preserved when nothing matches.
-    ``rebuilt`` records each aggregate rebuilt or replaced by an aggregate, old → new.
+    ``rebuilt`` records each aggregate rebuilt or replaced by an aggregate, old → new. Below a coordinate edge
+    (:func:`child_edges`) ``coordinates`` is read instead, when given.
     """
     if key is None or isinstance(key, (Decimal, str, bool, int, float)):
         return key
@@ -3024,17 +3132,20 @@ def substitute_consumer_keys(
     if opaque is not None and opaque(cast("ValueKey", key)):
         return key
 
-    def _sub(c: "ValueKey") -> "ValueKey":
-        return substitute_consumer_keys(c, mapping, opaque=opaque, rebuilt=rebuilt)
+    def _sub(c: "ValueKey", role: EdgeRole) -> "ValueKey":
+        read = coordinates if coordinates is not None and role is EdgeRole.COORDINATE else mapping
+        return substitute_consumer_keys(c, read, opaque=opaque, rebuilt=rebuilt, coordinates=coordinates)
 
+    out = _consumer_children_mapped(cast("ValueKey", key), _sub)
+    _record_rebuilt(key, out, rebuilt)
+    return cast(_RerootableT, out)
+
+
+def _consumer_children_mapped(key: "ValueKey", sub: Callable[["ValueKey", EdgeRole], "ValueKey"]) -> "ValueKey":
+    """``key`` with ``sub(child, role)`` over the children a consumer walk reads; ``key`` itself when none changed."""
     if isinstance(key, AggregateKey) and attached_inputs(key):
         if key.partition_keys is None:
             return key
-        new_pks = Grain.of(_sub(p) for p in key.partition_keys)
-        if new_pks == key.partition_keys:
-            return key
-        out: object = key.model_copy(update={"partition_keys": new_pks})
-    else:
-        out = key.map_children(_sub)
-    _record_rebuilt(key, out, rebuilt)
-    return cast(_RerootableT, out)
+        new_pks = Grain.of(sub(p, EdgeRole.COORDINATE) for p in key.partition_keys)
+        return key if new_pks == key.partition_keys else key.model_copy(update={"partition_keys": new_pks})
+    return map_child_edges(key, sub)

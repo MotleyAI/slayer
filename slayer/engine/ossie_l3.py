@@ -16,7 +16,7 @@ from slayer.core.ossie_conformance import FilterReading, LiteralComparison, is_i
 from slayer.core.ossie_steps import ossie_step_directions
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, deprecated_inputs_of, query_stages
 from slayer.core.relationship_walker import unique_key_sets
-from slayer.core.semantic_model import ModelScopedMetric
+from slayer.core.semantic_model import MetricProblem, ModelScopedMetric
 from slayer.core.syntax import DottedRef, Ref, bind_variables, parse_expr
 from slayer.engine.population.inference import query_datasource
 from slayer.engine.response_meta import ResponseAttributes
@@ -469,7 +469,24 @@ def _metric_problems(metric: ModelScopedMetric, model: _Model, *, chain: Tuple[s
         named = model.metric(name, quoted=False)
         if named is not None and named.name not in chain:
             out += _metric_problems(named, model, chain=(*chain, metric.name))
+    for filtered in metric.analysis.filtered:
+        named = model.metric(filtered.name, quoted=False)
+        if named is not None and named.name not in chain:
+            out += _filter_problems(named, filtered.datasets, model, chain=(*chain, metric.name))
     return out
+
+
+def _filter_problems(named: ModelScopedMetric, datasets: List[str], model: _Model, *,
+                     chain: Tuple[str, ...]) -> List[MetricProblem]:
+    """A ``FILTER`` on ``named`` reading ``datasets``: Ossie refuses it when it reads another dataset than a component's
+    home."""
+    homes = _homes(_Target(kind="model_metric", name=named.name, model_metric=named), model, chain=chain)
+    for home in homes:
+        others = sorted({d for d in datasets if d.casefold() != home.casefold()})
+        if others:
+            return [MetricProblem(code=OssieErrorCode.E_AMBIGUOUS_MEASURE_GRAIN, evaluable=True, reason=(
+                f"filters {named.name} on {', '.join(others)}, not its component's own dataset {home}"))]
+    return []
 
 
 def _homes(target: _Target, model: _Model, *, chain: Tuple[str, ...] = ()) -> List[str]:

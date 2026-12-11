@@ -21,10 +21,10 @@ from slayer.core.errors import (
 from slayer.core.relationship_edges import EdgeMerge
 from slayer.core.relationship_walker import OrientedRelationship, resolve_hop, walk
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
-from slayer.core.names import match_name
+from slayer.core.names import match_name, qualified_reference
 from slayer.core.query import (
-    DatasetExtension, FieldRef, JoinedRelation, SlayerQuery, TimeDimension, declared_aliases, extension_dataset_names,
-    field_ref_of,
+    DatasetExtension, FieldRef, JoinedRelation, QueryDimension, QueryMetric, SlayerQuery, TimeDimension,
+    declared_aliases, extension_dataset_names, field_ref_of,
 )
 from slayer.core.syntax import DateTrunc, drop_root_hop, parse_template, text_paths, text_references
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -44,13 +44,17 @@ if TYPE_CHECKING:  # pragma: no cover — typing only
     from slayer.storage.base import StorageBackend
 
 __all__ = [
+    "EntryKind",
+    "EntryNames",
     "FieldKind",
     "QueryScope",
     "apply_query_extensions",
+    "declared_names",
     "extend_over_inherited",
     "extension_fields",
     "extension_of",
     "query_field_texts",
+    "query_names",
     "query_reference_parts",
     "query_references",
     "query_scopes",
@@ -456,6 +460,148 @@ def sibling_host(name: str, *, query: SlayerQuery, data_source: str) -> SlayerDa
         name=name, data_source=data_source, fields=[DatasetField(name=k) for k in extension_fields(name, query=query)])
 
 
+EntryKind = Literal["dimension", "time_dimension", "metric"]
+
+
+class EntryNames(BaseModel):
+    """The names one entry of a query declares, read statically (queries/references › A bare name is a metric)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: EntryKind
+    index: int
+    #: The text the entry binds.
+    text: str
+    #: Its alias, else an unnamed computed entry's derived name.
+    explicit: Optional[str] = None
+    #: Its result keys when derived rather than spelled as the reference it reads.
+    keys: Tuple[str, ...] = ()
+    #: Each root-relative short form of a derived key, with that key spelled as a reference.
+    short_forms: Tuple[Tuple[str, str], ...] = ()
+
+    @property
+    def names(self) -> Tuple[str, ...]:
+        return (*((self.explicit,) if self.explicit is not None else ()), *self.keys)
+
+
+def query_names(query: Any, *, root: Optional[str] = None,
+                datasets: Optional[Mapping[str, SlayerDataset]] = None) -> List[EntryNames]:
+    """The names each entry of ``query`` (a query or refinement read under ``root``, else its population) declares, in
+    declaration order: dimensions, time dimensions, metrics; a derived one named as the binder names it."""
+    namer = _EntryNamer(query, root=root, datasets=datasets)
+    dims = [_dimension_entry_names(i, d, derived=namer.dimension(d)) for i, d in enumerate(namer.dims)]
+    tds = _time_dimension_entry_names(namer.tds, derived=namer.time_dimensions())
+    metrics = [_metric_entry_names(i, m, derived=namer.metric(m)) for i, m in enumerate(namer.metrics)]
+    return [*dims, *tds, *metrics]
+
+
+Derived = Optional[Tuple[str, str]]
+
+
+def _dimension_entry_names(i: int, d: QueryDimension, *, derived: Derived) -> EntryNames:
+    key, name = derived if derived is not None else (None, None)
+    return EntryNames(kind="dimension", index=i, text=d.field, explicit=d.alias or name,
+                      keys=(key,) if key is not None and key != name else ())
+
+
+def _time_dimension_entry_names(tds: Sequence[TimeDimension], *, derived: Sequence[Derived]) -> List[EntryNames]:
+    """Each time dimension's names; an unaliased one whose source another shares also its granularity-suffixed key."""
+    sources = [("ref", ".".join(ref.parts)) if (ref := td.field_ref) is not None else ("expr", td.template)
+               for td in tds]
+    shared = Counter(sources)
+    out: List[EntryNames] = []
+    for i, (td, source, named) in enumerate(zip(tds, sources, derived)):
+        key, name = named if named is not None else (None, None)
+        own = (key,) if key is not None and key != name else ()
+        base = key if key is not None else source[1]
+        suffixed = (f"{base}.{td.granularity}",) if td.alias is None and shared[source] > 1 else ()
+        out.append(EntryNames(kind="time_dimension", index=i, text=td.field, explicit=td.alias or name,
+                              keys=(*own, *suffixed)))
+    return out
+
+
+def _metric_entry_names(i: int, m: QueryMetric, *, derived: Derived) -> EntryNames:
+    key, name = derived if derived is not None else (None, None)
+    return EntryNames(kind="metric", index=i, text=m.metric, explicit=m.alias or name,
+                      keys=(key,) if key is not None and key != name else (), short_forms=_short_forms(key, name))
+
+
+def _short_forms(key: Optional[str], name: Optional[str]) -> Tuple[Tuple[str, str], ...]:
+    """``count``, the pre-2.0 spelling of a root-qualified row count's key ``P._count``, with that key."""
+    forms: List[Tuple[str, str]] = []
+    if key is not None and name == "_count" and name != key:
+        forms.append(("count", qualified_reference(key[:len(key) - len(name) - 1], name)))
+    return tuple(forms)
+
+
+def entry_naming_aliases(
+    query: Any, *, root: Optional[str] = None, datasets: Optional[Mapping[str, SlayerDataset]] = None,
+) -> Dict[Tuple[str, int], Dict[str, object]]:
+    """Per entry ``(kind, index)``, the named formulas an unnamed entry's derived name reads them by."""
+    namer = _EntryNamer(query, root=root, datasets=datasets)
+    for d in namer.dims:
+        namer.dimension(d)
+    namer.time_dimensions()
+    for m in namer.metrics:
+        namer.metric(m)
+    return namer.seen
+
+
+class _EntryNamer:
+    """Names a query's unnamed entries in declaration order, as the binder names them: a dimension reads the computed
+    dimensions before it, a time dimension every computed dimension, a metric those and every uniquely named time
+    dimension; ``seen`` records each entry's view."""
+
+    def __init__(self, query: Any, *, root: Optional[str], datasets: Optional[Mapping[str, SlayerDataset]]) -> None:
+        self.root = root or getattr(query, "population_name", None)
+        self.datasets: Mapping[str, SlayerDataset] = datasets or {}
+        self.reader = self.datasets.get(self.root) if self.root is not None else None
+        self.dims = list(getattr(query, "dimensions", None) or [])
+        self.tds = list(getattr(query, "time_dimensions", None) or [])
+        self.metrics = list(getattr(query, "metrics", None) or [])
+        self.aliases: Dict[str, object] = {}
+        self.seen: Dict[Tuple[str, int], Dict[str, object]] = {}
+
+    def derive(self, template: str) -> Tuple[str, str]:
+        """``(key, name)``: an unnamed entry's derived key, and that key read from the root."""
+        try:
+            prefix, name = derived_template_parts(template, reader=self.reader, datasets_by_name=self.datasets,
+                                                  aliases=self.aliases)
+        except ValueError:  # an unparseable text is reported where it binds
+            prefix, name = (), name_of_text(template)
+        key = derived_key(prefix=prefix, name=name)
+        return key, _root_relative(key, root=self.root)
+
+    def dimension(self, d: QueryDimension) -> Derived:
+        self.seen[("dimension", len([k for k in self.seen if k[0] == "dimension"]))] = dict(self.aliases)
+        derived = self.derive(d.template) if d.alias is None and d.ref is None else None
+        name = d.alias or (derived[1] if derived is not None else None)
+        if name is not None and d.is_computed:
+            _named_alias(self.aliases, name=name, text=_alias_text(d.template))
+        return derived
+
+    def time_dimensions(self) -> List[Derived]:
+        out: List[Derived] = []
+        for i, td in enumerate(self.tds):
+            self.seen[("time_dimension", i)] = dict(self.aliases)
+            out.append(self.derive(td.template) if td.alias is None and td.field_ref is None else None)
+        names = [td.alias or (d[1] if d is not None else None) for td, d in zip(self.tds, out)]
+        counts = Counter(n for n in names if n)
+        for td, name in zip(self.tds, names):
+            if name and counts[name] == 1 and (text := _alias_text(td.template, str(td.granularity))) is not None:
+                self.aliases[name] = text
+        return out
+
+    def metric(self, m: QueryMetric) -> Derived:
+        self.seen[("metric", len([k for k in self.seen if k[0] == "metric"]))] = dict(self.aliases)
+        return self.derive(m.template) if m.alias is None and field_ref_of(m.metric) is None else None
+
+
+def _root_relative(key: str, *, root: Optional[str]) -> str:
+    """``key`` with its ``root`` qualifier dropped."""
+    return key[len(root) + 1:] if root and key.startswith(f"{root}.") else key
+
+
 async def naming_datasets(storage: StorageBackend, *, data_sources: Iterable[str]) -> Dict[str, SlayerDataset]:
     """The datasets of ``data_sources`` by name (the first datasource's on a clash), for reading stage output names
     from their anchors; unloadable ones skipped."""
@@ -500,6 +646,7 @@ def stage_entry_names(
 
     def derived(template: str) -> str:
         return _derived_field_name(template, root=root, reader=reader, datasets_by_name=by_name, aliases=aliases)
+
 
     names: List[str] = []
     for d in query.dimensions or []:

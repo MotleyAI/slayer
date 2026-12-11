@@ -73,6 +73,8 @@ def resolve_ranking_time_key(
     arg = explicit_ranking_key(key)
     if arg is not None:
         return arg
+    # A candidate holding the aggregation itself would rank it by its own value.
+    row_keys = [c for c in row_keys if not any(k == key for k in walk_value_keys(c))]
     temporal = temporal_row_dimension_key(
         row_keys=row_keys, source_dataset=root_dataset, bundle=bundle,
     )
