@@ -354,6 +354,7 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     decimal_text_exponent: ClassVar[bool] = False
     native_lists: ClassVar[bool] = False
     database_name: ClassVar[str] = "SQL Server"
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema", "sys"})
     nulls_clause: bool = False
     ds_type_aliases: frozenset[str] = frozenset({"mssql", "sqlserver", "tsql"})
     transaction_mode: ClassVar[TransactionMode] = "driver_autocommit"

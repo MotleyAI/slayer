@@ -63,6 +63,7 @@ class SparkDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = False
     sqlglot_name: str = "spark"
     database_name: ClassVar[str] = "Spark"
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema"})
     library_functions: ClassVar[frozenset[str]] = TIER2_LIBRARY
     native_functions: ClassVar[frozenset[NativeFn]] = TIER2_NATIVE_FUNCTIONS
     ilike_native: ClassVar[bool] = True

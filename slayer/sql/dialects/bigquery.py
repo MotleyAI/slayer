@@ -206,6 +206,7 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     session_null_order: ClassVar[bool] = False
 
     database_name: ClassVar[str] = "BigQuery"
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema"})
     native_lists: ClassVar[bool] = True
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     time_of_day_parts: ClassVar[bool] = True

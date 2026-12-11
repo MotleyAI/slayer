@@ -345,6 +345,7 @@ class SnowflakeDialect(SqlDialect):
     regex_flavour: ClassVar[Optional[RegexFlavour]] = POSIX
     json_db_types: ClassVar[frozenset[str]] = frozenset({"VARIANT", "OBJECT", "ARRAY"})
     database_name: ClassVar[str] = "Snowflake"
+    system_schemas: ClassVar[frozenset[str]] = frozenset({"INFORMATION_SCHEMA"})
     native_lists: ClassVar[bool] = True
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     time_of_day_parts: ClassVar[bool] = True

@@ -150,6 +150,8 @@ class MysqlDialect(SqlDialect):
         exp.DataType.Type.UBIGINT, exp.DataType.Type.UDECIMAL,
     })
     database_name: ClassVar[str] = "MySQL"
+    system_schemas: ClassVar[frozenset[str]] = frozenset({"mysql", "sys"})
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema", "performance_schema"})
     nulls_clause: bool = False
     # ``AVG`` over integers keeps only ``div_precision_increment`` decimals.
     integer_avg: bool = True
