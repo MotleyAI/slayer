@@ -4,11 +4,12 @@ its only to-one path, else its only route (``queries/references``). Pure over a 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Optional, Tuple, TypeVar
+from typing import Any, List, Optional, Tuple, TypeVar
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.errors import (
+    AmbiguousReferenceError,
     SlayerError,
     UnknownMetricError,
     UnknownReferenceError,
@@ -19,14 +20,27 @@ from slayer.core.keys import anchor_token
 from slayer.core.models import SlayerDataset
 from slayer.core.names import match_name, spelled_name
 from slayer.core.relationship_search import HopFilter, blocking_pairs, routes
+from slayer.core.scope import peek_dataset_member
 from slayer.core.relationship_walker import canonical_token, neighbors, product_token, spine_token, walk_terminal
+from slayer.core.syntax import (
+    DottedRef, Placeholder, Ref, StarSource, dotted_quoting, map_partition_keys, map_refs, parse_template,
+    variable_names, walk_parsed, walk_references,
+)
+from slayer.sql.naming import dataset_agg_params, derived_key, name_of_parsed, name_of_text, with_partition_aliases
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.engine.population.dimension_routing import resolve_route
 
 __all__ = [
     "Anchor",
     "AnchoredSpelling",
+    "anchored_relative",
+    "common_prefix",
+    "derived_entry_key",
+    "derived_entry_parts",
+    "derived_template_parts",
     "anchored_spelling",
+    "reference_spellings",
+    "relative_to",
     "anchor_route",
     "closest_classes",
     "edge_first_refusal",
@@ -206,7 +220,7 @@ def unknown_metric(name: str, *, datasets: Iterable[SlayerDataset]) -> UnknownMe
     hits = list(dict.fromkeys(hits))
     return UnknownMetricError(
         name=name, scope_kind="query",
-        scope_summary="a bare name is a metric: an alias of the query",
+        scope_summary="a bare name is a metric: a name another entry of the query declares, else a model-scoped metric",
         suggestion=(f"Qualify it by its dataset: {', '.join(repr(h) for h in hits)}." if hits
                     else "Qualify a field or metric by its dataset, as '<dataset>.<name>'."),
     )
@@ -294,6 +308,8 @@ class AnchoredSpelling(BaseModel):
 
     parts: Tuple[str, ...]
     reach: Tuple[str, ...]
+    #: The leaf as its dataset declares it (``None``: not a declared field or metric).
+    leaf: Optional[str] = None
 
 
 def anchored_spelling(
@@ -319,4 +335,177 @@ def anchored_spelling(
         return None
     if walked is None:
         return None
-    return AnchoredSpelling(parts=(anchor.spelling, *walked[1]), reach=(*route, *walked[1]))
+    return AnchoredSpelling(parts=(anchor.spelling, *walked[1]), reach=(*route, *walked[1]),
+                            leaf=_declared_leaf(walked[0], name=parts[-1], quoted=bool(quoted) and quoted[-1]))
+
+
+def _declared_leaf(dataset: SlayerDataset, *, name: str, quoted: bool) -> Optional[str]:
+    """``name`` as ``dataset`` declares the field or saved metric it reaches (a stage column's respelling included)."""
+    member = peek_dataset_member(dataset=dataset, name=name, quoted=quoted)
+    return None if member is None else member.name
+
+
+def reference_spellings(
+    parsed: Any, *, reader: SlayerDataset, datasets_by_name: Mapping[str, SlayerDataset],
+) -> Optional[List[Tuple[DottedRef, AnchoredSpelling]]]:
+    """Each dotted reference of ``parsed`` with its anchored identity (bare names skipped); ``None`` when one does not
+    resolve."""
+    out: List[Tuple[DottedRef, AnchoredSpelling]] = []
+    for node, _agg in walk_references(parsed):
+        if isinstance(node, Ref):
+            continue
+        if not isinstance(node, DottedRef):
+            return None
+        spelling = anchored_spelling(node.parts, quoted=dotted_quoting(node), reader=reader,
+                                     datasets_by_name=datasets_by_name)
+        if spelling is None:
+            return None
+        out.append((node, spelling))
+    return out
+
+
+def common_prefix(spellings: Sequence[Tuple[DottedRef, AnchoredSpelling]]) -> Tuple[str, ...]:
+    """The longest anchored prefix every spelling shares."""
+    prefix: Tuple[str, ...] = spellings[0][1].parts if spellings else ()
+    for _node, spelling in spellings[1:]:
+        n = 0
+        while n < min(len(prefix), len(spelling.parts)) and prefix[n] == spelling.parts[n]:
+            n += 1
+        prefix = prefix[:n]
+    return prefix
+
+
+def relative_to(parsed: Any, *, spellings: Sequence[Tuple[DottedRef, AnchoredSpelling]],
+                prefix: Tuple[str, ...]) -> Any:
+    """``parsed`` with each reference spelled from ``prefix`` (its canonical route after it, then its leaf)."""
+    by_id = {id(node): spelling for node, spelling in spellings}
+
+    def rebased(ref: Ref | DottedRef) -> Any:
+        spelling = by_id.get(id(ref))
+        if spelling is None or not isinstance(ref, DottedRef):
+            return ref
+        rest = (*spelling.parts[len(prefix):], spelling.leaf or ref.parts[-1])
+        if rest == ("*",):
+            return StarSource()
+        return Ref(name=rest[0], evaluated=ref.evaluated) if len(rest) == 1 else DottedRef(
+            parts=rest, evaluated=ref.evaluated)
+
+    return map_refs(parsed, rebased)
+
+
+def anchored_relative(
+    parsed: Any, *, reader: SlayerDataset, datasets_by_name: Mapping[str, SlayerDataset],
+) -> Optional[Tuple[Tuple[str, ...], Any]]:
+    """``parsed``'s common anchored prefix and ``parsed`` spelled from it; ``None`` when a reference does not
+    resolve."""
+    found = reference_spellings(parsed, reader=reader, datasets_by_name=datasets_by_name)
+    if found is None:
+        return None
+    prefix = common_prefix(found)
+    return prefix, relative_to(parsed, spellings=found, prefix=prefix)
+
+
+def _written_relative(parsed: Any) -> Tuple[Tuple[str, ...], Any]:
+    """``parsed``'s written common head and ``parsed`` spelled from it, bare names skipped."""
+    refs = [n for n, _agg in walk_references(parsed) if isinstance(n, DottedRef)]
+    head: Tuple[str, ...] = refs[0].parts[:-1] if refs else ()
+    for ref in refs[1:]:
+        n = 0
+        while n < min(len(head), len(ref.parts) - 1) and head[n] == ref.parts[n]:
+            n += 1
+        head = head[:n]
+
+    def rebased(ref: Ref | DottedRef) -> Any:
+        if not isinstance(ref, DottedRef):
+            return ref
+        rest = ref.parts[len(head):]
+        if rest == ("*",):
+            return StarSource()
+        return Ref(name=rest[0], evaluated=ref.evaluated) if len(rest) == 1 else DottedRef(
+            parts=rest, evaluated=ref.evaluated)
+
+    return head, map_refs(parsed, rebased) if head else parsed
+
+
+def dataset_partition_stars(
+    parsed: Any, *, reader: Optional[SlayerDataset], datasets_by_name: Mapping[str, SlayerDataset],
+) -> Any:
+    """``parsed`` with each ``partition_by=`` key that names a dataset, or a path reaching one, and no member of its
+    reader spelled as that dataset's star form, as it binds (queries/partitioned-aggregates)."""
+    if not datasets_by_name:
+        return parsed
+    return map_partition_keys(parsed, spell=lambda key: _dataset_key_star(key, reader=reader,
+                                                                         datasets_by_name=datasets_by_name))
+
+
+def _dataset_key_star(key: Any, *, reader: Optional[SlayerDataset], datasets_by_name: Mapping[str, SlayerDataset]) -> Any:
+    if isinstance(key, tuple):
+        return tuple(_dataset_key_star(k, reader=reader, datasets_by_name=datasets_by_name) for k in key)
+    if isinstance(key, Ref):
+        member = None if reader is None else peek_dataset_member(dataset=reader, name=key.name, quoted=key.quoted)
+        named = member is None and _named_dataset(key.name, quoted=key.quoted, datasets_by_name=datasets_by_name)
+        return DottedRef(parts=(key.name, "*"), quoted_parts=(key.quoted, False), quoted=key.quoted) if named else key
+    if isinstance(key, DottedRef) and key.parts[-1] != "*" and _reaches_dataset(key, datasets_by_name=datasets_by_name):
+        quoted = dotted_quoting(key)
+        return DottedRef(parts=(*key.parts, "*"), quoted_parts=(*quoted, False), quoted=any(quoted))
+    return key
+
+
+def _named_dataset(name: str, *, quoted: bool, datasets_by_name: Mapping[str, SlayerDataset]) -> Optional[SlayerDataset]:
+    try:
+        found = match_name(name=name, declared=list(datasets_by_name), quoted=quoted)
+    except AmbiguousReferenceError:
+        return None
+    return datasets_by_name.get(found) if found is not None else None
+
+
+def _reaches_dataset(key: DottedRef, *, datasets_by_name: Mapping[str, SlayerDataset]) -> bool:
+    """Whether the path ``key`` is a dataset followed by relationship hops (no field at its end)."""
+    quoted = dotted_quoting(key)
+    head = _named_dataset(key.parts[0], quoted=quoted[0], datasets_by_name=datasets_by_name)
+    if head is None:
+        return False
+    try:
+        return walk_terminal(root=head, path=list(key.parts[1:]), datasets_by_name=dict(datasets_by_name),
+                             quoted=quoted[1:]) is not None
+    except SlayerError:
+        return False
+
+
+def derived_entry_parts(
+    parsed: Any, *, reader: Optional[SlayerDataset], datasets_by_name: Mapping[str, SlayerDataset],
+    aliases: Optional[Mapping[str, Any]] = None,
+) -> Tuple[Tuple[str, ...], str]:
+    """An unnamed entry's key prefix and composed (unfolded) name: the one namer over ``parsed`` read from its
+    references' common anchored prefix (``partition_by=`` aliases spelled by what they name); with no ``reader`` or an
+    unresolved reference, from their written common head."""
+    aliased = dataset_partition_stars(with_partition_aliases(parsed, aliases or {}), reader=reader,
+                                      datasets_by_name=datasets_by_name)
+    anchored = None if reader is None else anchored_relative(aliased, reader=reader, datasets_by_name=datasets_by_name)
+    prefix, relative = anchored if anchored is not None else _written_relative(aliased)
+    owners = [*([reader] if reader is not None else []), *datasets_by_name.values()]
+    return prefix, name_of_parsed(relative, agg_params=dataset_agg_params(owners, prefix=prefix))
+
+
+def derived_entry_key(
+    parsed: Any, *, reader: Optional[SlayerDataset], datasets_by_name: Mapping[str, SlayerDataset],
+    aliases: Optional[Mapping[str, Any]] = None,
+) -> str:
+    """An unnamed entry's result key (``derived_entry_parts``, its name folded)."""
+    prefix, name = derived_entry_parts(parsed, reader=reader, datasets_by_name=datasets_by_name, aliases=aliases)
+    return derived_key(prefix=prefix, name=name)
+
+
+def derived_template_parts(
+    text: str, *, reader: Optional[SlayerDataset], datasets_by_name: Mapping[str, SlayerDataset],
+    aliases: Optional[Mapping[str, Any]] = None,
+) -> Tuple[Tuple[str, ...], str]:
+    """``derived_entry_parts`` of the formula ``text`` as written; a template whose variables do not all survive
+    parsing (inside an interval's quantity) is named from its text."""
+    parsed = parse_template(text)
+    kept = {n.name for n in walk_parsed(parsed) if isinstance(n, Placeholder)}
+    if set(variable_names(text)) <= kept:
+        return derived_entry_parts(parsed, reader=reader, datasets_by_name=datasets_by_name, aliases=aliases)
+    prefix, _relative = _written_relative(parsed)
+    head = ".".join(prefix) + "." if prefix else ""
+    return prefix, name_of_text(text.replace(head, "") if head else text)

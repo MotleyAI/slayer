@@ -81,7 +81,7 @@ A mapping SHALL be refused, with every problem listed and each naming its path i
 - **THEN** the mapping is refused naming `Runway` and the missing `airport`
 
 ### Requirement: Mapping expressions are row-level Layer 1 over the referenced semantic model
-Every mapping `expression` SHALL be read as `<value>` or `<value> WHERE ( <predicate> )`, where the optional predicate keeps only the rows for which it holds. Value and predicate SHALL each be a Layer 1 expression over the fields of the resolved semantic model's datasets, every field qualified by its dataset, with no aggregate and no window; the predicate SHALL be boolean. An expression that does not parse, names an unknown dataset or field, aggregates, uses a window, or has a non-boolean predicate SHALL refuse the mapping, naming its path.
+Every mapping `expression` SHALL be read as `<value>` or `<value> WHERE ( <predicate> )`, where the optional predicate keeps only the rows for which it holds. Value and predicate SHALL each be a Layer 1 expression over the fields of the resolved semantic model's datasets, every field qualified by its dataset, with no aggregate and no window; the predicate SHALL be boolean. An expression that does not parse, names an unknown dataset or field, aggregates, uses a window, or has a non-boolean predicate SHALL refuse the mapping, naming its path. Mapping expressions and `requires` and `derived_by` entries are Ossie text, not SLayer input: reading one, when a mapping or ontology is saved, a concept query is rewritten or a check runs, SHALL emit no deprecated-spelling warning (`queries/expression-grammar` › Legacy spellings keep their meaning).
 
 #### Scenario: Filtered expressions
 - **WHEN** the flights mapping's `FLIGHT.id WHERE ( FLIGHT.diverted == TRUE )` and the SAP mapping's `CUSTOMER_SALES_AREA.SALES_ORG WHERE ( CUSTOMER_SALES_AREA.DELIVERY_BLOCK <> '' )` are resolved
@@ -94,6 +94,10 @@ Every mapping `expression` SHALL be read as `<value>` or `<value> WHERE ( <predi
 #### Scenario: Aggregate
 - **WHEN** a mapping expression reads `AVG(FLIGHT.dep_delay)`
 - **THEN** the mapping is refused naming the path
+
+#### Scenario: Ossie's == warns nowhere
+- **WHEN** the flights mapping, holding `FLIGHT.diverted == TRUE`, is saved, a concept query with filter `Flight.diverted` runs, and `validate_datasets` runs for `flights`
+- **THEN** none of them emits a deprecated-spelling warning
 
 ### Requirement: Mapping expression types fit the concept
 An expression's type SHALL be compatible with the built-in its expected concept reaches through `extends` (for an entity mapped by `expression`, the built-in of its simple identifier's value type): `Integer`, `Decimal` and `Float` accept any numeric type; `Boolean` a boolean; `String` a string; `Date` a date; `DateTime` a timestamp or a date; `Any` every type. An incompatible known type SHALL refuse the mapping, naming the path, the type and the concept. An expression whose type is unknown SHALL be accepted, and the save SHALL report one informational entry per mapping listing those expressions' paths.

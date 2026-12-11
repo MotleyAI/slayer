@@ -46,6 +46,7 @@ from slayer.core.errors import (
     AssociatedGrainWarning,
     BroadcastGrainWarning,
     CircularRelationshipPathError,
+    ConceptQueryReason,
     DerivedFieldCircularError,
     ForcedFilterError,
     NoRowSourceError,
@@ -160,6 +161,7 @@ from slayer.core.recommend import (
     ItemPath,
     PopulationRecommendation,
 )
+from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.syntax import AggCall, Ref, StarSource, metric_dependency_problems, parse_expr, split_entity_agg_ref
 from slayer.engine.cache import (
     CacheConfig,
@@ -171,12 +173,15 @@ from slayer.engine.cache import (
     _CacheEntry,
 )
 from slayer.engine.normalization import normalize_query, stale_spelling_warnings
-from slayer.engine.legacy_references import Conversions, anchor_names, convert_refinement, qualified_input
+from slayer.engine.legacy_references import (
+    Conversions, anchor_names, convert_refinement, qualified_input, stage_naming_datasets,
+)
 from slayer.engine.model_scoped import expand_model_scoped, model_scope
 from slayer.engine.ossie_l3 import execute_strict
 from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
 from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
+from slayer.engine.population.home_reading import collect_read_notices
 from slayer.core.names import qualified_reference
 from slayer.core.keys import AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, TimeTruncKey, ValueKey
 from slayer.ir.planned import (
@@ -267,8 +272,8 @@ from slayer.sql.physical_tables import physical_tables
 from slayer.sql.session_policy import HasColumn, ScopedTable, apply_session_policy, policy_column_checks
 from slayer.sql.stage_wrapper import build_flat_rename_wrapper
 from slayer.ontology.findings import OntologyFinding
+from slayer.ontology.checks import ontology_checks
 from slayer.ontology.readings import rule_findings
-from slayer.ontology.use import ontology_checks
 from slayer.storage.base import StorageBackend, one_upgrade_pass, report_save_warnings, with_canonical_spellings
 from slayer.storage.engine_view import EngineStorage
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -320,7 +325,7 @@ def _check_fresh_result_names(run_input: Any) -> None:
         if isinstance(query, SlayerQuery):
             check_result_names_case(names=[
                 *(m.alias for m in query.metrics or [] if m.alias),
-                *(d.name for d in query.dimensions or [] if d.is_computed),
+                *(d.name for d in query.dimensions or [] if d.is_computed and d.name),
                 *(td.alias for td in query.time_dimensions or [] if td.alias),
             ])
 
@@ -381,6 +386,19 @@ def _emit_recommend_path(
         return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
     core = ".".join((root.spelling, *hops, item.leaf))
     return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
+
+
+def _bare_metrics_recommendation(scoped: Dict[str, ModelScopedMetric]) -> PopulationRecommendation:
+    """Every item a model-scoped metric: each reads its own datasets, so no population is needed."""
+    sources = sorted({m.data_source for m in scoped.values()})
+    if len(sources) > 1:
+        raise ValueError(f"items span multiple datasources {sources}; pass items from a single datasource "
+                         f"(optionally set data_source=...).")
+    return PopulationRecommendation(
+        data_source=sources[0], population=None, reachable=True,
+        item_paths=[ItemPath(input_item=raw, path=m.name, attachment=True) for raw, m in scoped.items()],
+        message="Every item is a model-scoped metric, which reads its own datasets: no population is needed.",
+    )
 
 
 def _resolve_root_hint(
@@ -617,11 +635,12 @@ def _displayed(anchor: DimensionAnchor, *, names: Mapping[str, str]) -> Optional
 
 def _sibling_stage(
     identity: str, *, stage: Optional[SlayerQuery], named: Mapping[str, SlayerQuery], displays: Mapping[str, str],
-    seen: FrozenSet[str] = frozenset(),
+    datasets: Mapping[str, SlayerDataset], seen: FrozenSet[str] = frozenset(),
 ) -> SiblingStage:
-    """Sibling stage ``stage`` as inference reads it, read statically: its columns, and the plain fields of its stored
-    population it passes through, through the sibling stages it is written over. ``displays``: identities → names."""
-    columns = _stage_columns(stage, named=named, displays=displays)
+    """Sibling stage ``stage`` as inference reads it, read statically: its columns (read over ``datasets``), and the
+    plain fields of its stored population it passes through, through the sibling stages it is written over.
+    ``displays``: identities → names."""
+    columns = _stage_columns(stage, named=named, displays=displays, datasets=datasets)
     population = stage.population if stage is not None and isinstance(stage.population, str) else None
     plain = SiblingStage(identity=identity, columns=tuple(columns))
     if stage is None or population is None or not stage.dimensions:
@@ -632,7 +651,7 @@ def _sibling_stage(
         if stage.population_inferred or population in seen:
             return plain
         producer = _sibling_stage(population, stage=named[population], named=named, displays=displays,
-                                  seen=seen | {identity})
+                                  datasets=datasets, seen=seen | {identity})
         if producer.population is None:
             return plain
         through = {column: (route, leaf) for column, route, leaf in producer.passes}
@@ -663,6 +682,7 @@ def _passes(
 
 def _stage_columns(
     stage: Optional[SlayerQuery], *, named: Mapping[str, SlayerQuery], displays: Mapping[str, str],
+    datasets: Mapping[str, SlayerDataset],
 ) -> List[str]:
     """Stage ``stage``'s output columns, read statically (a sibling population spelled by its name, as the stage's
     items read it); a set query's stand-in (no items) has its first input's."""
@@ -674,7 +694,7 @@ def _stage_columns(
             if isinstance(population, str) and population in displays:
                 stage = stage.model_copy(update={"population": displays[population]})
             try:
-                return stage_output_names(stage)
+                return stage_output_names(stage, datasets=datasets)
             except ValueError:  # an unparseable entry is refused where it binds
                 return []
         stage = named.get(population)
@@ -700,6 +720,7 @@ class _SiblingLender:
         self.engine, self.named, self.data_source, self.reads = engine, named, data_source, reads
         self.displays = {ident: d.name for ident, d in displays.items()}
         self.lent: Dict[str, Optional[SlayerQuery]] = {}
+        self._naming: Dict[FrozenSet[str], Dict[str, SlayerDataset]] = {}
 
     async def siblings(self, own: Optional[str], *, visiting: FrozenSet[str] = frozenset()) -> Dict[str, SiblingStage]:
         others = [(ident, name) for ident, name in self.displays.items() if own not in (ident, name)]
@@ -707,8 +728,19 @@ class _SiblingLender:
         for ident, _ in others:
             if (stage := await self._stage(ident, visiting=visiting)) is not None:
                 stages[ident] = stage
-        return {name: _sibling_stage(ident, stage=stages.get(ident), named=stages, displays=self.displays)
+        datasets = await self._datasets(list(stages.values())) if others else {}
+        return {name: _sibling_stage(ident, stage=stages.get(ident), named=stages, displays=self.displays,
+                                     datasets=datasets)
                 for ident, name in others}
+
+    async def _datasets(self, stages: List[SlayerQuery]) -> Dict[str, SlayerDataset]:
+        """The datasets ``stages``' output names are read over (lent populations included), loaded once per set of
+        populations."""
+        populations = frozenset(p for s in stages if (p := s.population_name))
+        if populations not in self._naming:
+            self._naming[populations] = await stage_naming_datasets(self.engine.storage, stages,
+                                                                    data_source=self.data_source)
+        return self._naming[populations]
 
     async def _stage(self, ident: str, *, visiting: FrozenSet[str]) -> Optional[SlayerQuery]:
         stage = self.named.get(ident)
@@ -747,7 +779,8 @@ def _with_default_order(query: SlayerQuery) -> SlayerQuery:
     if query.order or query.distinct_dimension_values is False:
         return query
     dimensions = [
-        ref.spelling if (ref := d.ref) is not None and not d.is_computed else d.name for d in query.dimensions or []
+        ref.spelling if (ref := d.ref) is not None and not d.is_computed else d.name or d.field
+        for d in query.dimensions or []
     ]
     time_dimensions = [
         f"date_trunc('{td.granularity.value if isinstance(td.granularity, TimeGranularity) else td.granularity}', "
@@ -1857,15 +1890,19 @@ class SlayerQueryEngine:
 
     async def _plan_and_render(self, **kwargs: Any) -> _Rendered:
         """Plan and render one statement (see ``_plan_and_render_statement``), with the elements it reads."""
-        with collect_bind_records() as records, relationship_graph_memo():
+        with collect_bind_records() as records, collect_read_notices() as read_notices, relationship_graph_memo():
             rendered = await self._plan_and_render_statement(**kwargs)
         reads = statement_reads(plans=rendered.emitted_list, bundle=rendered.bundle, metrics=records.metrics)
         # A pruned stage's shadowing call is not made by the statement.
         shadows = [w for w in records.shadows.values() if (w.dataset, w.aggregation) in reads.aggregations]
         collisions = _read_dataset_collisions(reads=reads, bundle=rendered.bundle)
+        # Only a fresh query naming its population announces a home's changed reading (never a run by name).
+        fresh = not kwargs.get("splice_chain")
+        changed = [] if not fresh or rendered.population_inferred or rendered.population is None else [
+            n.warning for n in read_notices.values() if n.host == rendered.population]
         return rendered.model_copy(update={
             "element_reads": reads,
-            "warnings": [*rendered.warnings, *shadows, *collisions, *records.notices.values()],
+            "warnings": [*rendered.warnings, *shadows, *collisions, *records.notices.values(), *changed],
         })
 
     async def _plan_and_render_statement(  # NOSONAR S3776 — linear pipeline (localize→infer→bundle→normalize→variables→plan→render); splitting hides the order of operations
@@ -3251,6 +3288,14 @@ class SlayerQueryEngine:
         scope = await model_scope(self.storage, [], data_source=data_source)
         scoped = {raw: m for raw in dict.fromkeys(i.strip() for i in items)
                   if raw and (m := scope.bare(raw, aliases=())) is not None}
+        if scoped and all(not i.strip() or i.strip() in scoped for i in items):
+            rec = _bare_metrics_recommendation(scoped)
+            if root_hint is None:
+                return rec
+            names = sorted(d.name for d in await _all_datasets_in_datasource(self.storage, rec.data_source))
+            hint = _resolve_root_hint(root_hint, data_source=rec.data_source, all_names=names)
+            return rec if hint is None else rec.model_copy(update={
+                "population": hint[0], "message": f"Every item is a model-scoped metric; '{hint[0]}' as requested."})
         resolved, base_warnings = await self._recommend_resolve_items(
             items=[i for i in items if i.strip() not in scoped], data_source=data_source
         )
@@ -3866,11 +3911,12 @@ class SlayerQueryEngine:
         for plan in plans:
             try:
                 count = await self.execute(query=plan.count, data_source=data_source)
-                sample = await self.execute(query=plan.sample, data_source=data_source)
+                sample = await self.execute(query=plan.sample, data_source=data_source) if plan.sample else None
             except Exception as exc:  # noqa: BLE001  # a check the engine or the database refuses is listed, not fatal
-                findings.append(plan.finding.model_copy(update={"check": "not_checked", "reason": str(exc)}))
+                findings.append(plan.finding.model_copy(update={
+                    "check": "not_checked", "reason": ConceptQueryReason.QUERY_FAILED.value, "detail": str(exc)}))
                 continue
-            rows = [[row.get(f"s{i}") for i in range(plan.width)] for row in sample.data]
+            rows = [[row.get(f"s{i}") for i in range(plan.width)] for row in (sample.data if sample else [])]
             findings.append(plan.finding.model_copy(update={
                 "violations": int(count.data[0]["n"]) if count.data else 0,
                 "samples": [r[0] if plan.width == 1 else r for r in rows]}))

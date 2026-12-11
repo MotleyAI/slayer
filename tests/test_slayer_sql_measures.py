@@ -15,9 +15,10 @@ from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship,
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._ossie_gate_fixtures import QUERY_DS, Placement, Table
 from tests._slayer_sql_fixtures import Backend
+from tests._slayer_sql_roundtrip import round_trip_problem
 from tests._slayer_sql_fixtures import (
-    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, assert_rows, refused, result_rows, run, scott_engine,
-    scott_fixtures,
+    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, assert_rows, refused,
+    result_rows, run, scott_engine, scott_fixtures,
 )
 
 backend, scott = scott_fixtures()
@@ -223,8 +224,6 @@ REFUSALS = {
     "SELECT AGG(sum_sal + sum_comm) FROM scott_model.emp": ("sum_sal + sum_comm", "SELECT"),
     "SELECT AGG(AGG(sum_sal)) FROM scott_model.emp": ("AGG(sum_sal)", "SELECT"),
     "SELECT deptno FROM scott_model.emp GROUP BY deptno HAVING AGG(deptno) > 1": ("deptno", "HAVING"),
-    "SELECT deptno, AGG(sum_sal) FILTER (WHERE job = 'CLERK') FROM scott_model.emp GROUP BY deptno": (
-        "FILTER", "SELECT"),
     "WITH v AS (SELECT deptno, METRIC(sal) AS m FROM scott_model.emp) SELECT AGG(m) FROM v": ("sal", "SELECT"),
     "WITH v AS (SELECT deptno, METRIC(SUM(sal) + comm) AS m FROM scott_model.emp) SELECT AGG(m) FROM v": (
         "comm", "SELECT"),
@@ -255,6 +254,52 @@ async def test_a_use_of_a_measure_with_no_meaning_is_refused(scott: SlayerQueryE
     refusal = await refused(scott, text, MEASURE_ERROR, conformance=conformance)
     assert construct.lower() in refusal.construct.lower()
     assert refusal.clause == clause
+
+
+# --------------------------------------------------------------------------- #
+# FILTER on a measure: its definition filtered under slayer, refused under ossie-l2
+# Spec: lang/conformance › The default conformance accepts every native expression; ossie-l2 accepts Layer 2 only.
+# --------------------------------------------------------------------------- #
+CLERK_AVG_PAY = [(10, 1300), (20, 950), (30, 950)]
+AVG_PAY = "WITH v AS (SELECT deptno, job, METRIC(AGG(sum_sal) / AGG(emp_count)) AS avg_pay FROM scott_model.emp) "
+FILTERED_MEASURES = {
+    "agg of a dataset measure": ("SELECT deptno, AGG(sum_sal) FILTER (WHERE job = 'CLERK') AS s FROM scott_model.emp "
+                                 "GROUP BY deptno ORDER BY deptno", CLERK_PAYROLL),
+    "agg of a dataset measure unaliased": ("SELECT deptno, AGG(sum_sal) FILTER (WHERE job = 'CLERK') "
+                                           "FROM scott_model.emp GROUP BY deptno ORDER BY deptno", CLERK_PAYROLL),
+    "a bare dataset measure": ("SELECT deptno, sum_sal FILTER (WHERE job = 'CLERK') AS s FROM scott_model.emp "
+                               "GROUP BY deptno ORDER BY deptno", CLERK_PAYROLL),
+    "an expression over measures": ("SELECT deptno, (AGG(sum_sal) / AGG(emp_count)) FILTER (WHERE job = 'CLERK') AS p "
+                                    "FROM scott_model.emp GROUP BY deptno ORDER BY deptno", CLERK_AVG_PAY),
+    "a measure a subquery defines": (AVG_PAY + "SELECT deptno, AGG(avg_pay) FILTER (WHERE job = 'CLERK') AS p FROM v "
+                                               "GROUP BY deptno ORDER BY deptno", CLERK_AVG_PAY),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(FILTERED_MEASURES))
+async def test_filter_on_a_measure_filters_its_definition(scott: SlayerQueryEngine, backend: str, name: str) -> None:
+    text, rows = FILTERED_MEASURES[name]
+    response = await run(scott, text)
+    assert [(r[0], round(float(r[1]), 2)) for r in result_rows(response)] == [(d, float(v)) for d, v in rows], (
+        backend, response.sql)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(FILTERED_MEASURES))
+async def test_filter_on_a_measure_is_refused_under_ossie_l2(scott: SlayerQueryEngine, name: str) -> None:
+    refusal = await refused(scott, FILTERED_MEASURES[name][0], OSSIE_L2_ERROR, conformance=OSSIE_L2)
+    named = ("filter", "sum_sal") if name == "a bare dataset measure" else ("filter",)  # R1 may name the bare measure
+    assert any(n in refusal.construct.lower() for n in named), refusal.construct
+    assert refusal.clause == "SELECT"
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("term", ["emp.sum_sal FILTER (WHERE emp.job = 'CLERK')",
+                                  "AGG(emp.sum_sal) FILTER (WHERE emp.job = 'CLERK')"], ids=["bare", "agg"])
+async def test_a_filtered_measure_round_trips_through_the_printer(scott: SlayerQueryEngine, term: str) -> None:
+    query = {"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric": term, "alias": "s"}]}
+    assert await round_trip_problem(scott, query) is None
 
 
 @MODULE_LOOP

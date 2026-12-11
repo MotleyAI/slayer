@@ -10,7 +10,7 @@ from typing import (
     AbstractSet, Dict, Hashable, Iterable, Iterator, List, Literal, Optional, Sequence, Tuple, TypeAlias, TypedDict, Union, cast,
 )
 
-from pydantic import BaseModel, InstanceOf, ConfigDict, Field, model_validator
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field, field_validator, model_validator
 
 from slayer.core.enums import DataType, TypeKind
 from slayer.core.errors import MaterialisationStageError
@@ -27,13 +27,15 @@ from slayer.core.keys import (
     TimeTruncKey,
     TransformKey,
     ValueKey,
+    WindowKey,
     _FrozenKey,
     walk_value_keys,
 )
 from slayer.core.models import DatasetField, EmptyValue, JoinedColumns, SlayerDataset
 from slayer.core.scope import StageSchema, StaleSpelling
+from slayer.core.time_zones import CIVIL
 from slayer.core.warnings import DateOnlyMidnightWarning
-from slayer.ir.bound import BoundExpr, GranularityConflict, WholeListRead
+from slayer.ir.bound import BoundExpr, BoundFilter, GranularityConflict, WholeListRead
 from slayer.ir.prebound import ModePolicy
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
@@ -42,6 +44,7 @@ BoundFilterId = str
 
 
 __all__ = [
+    "AnswerSlot",
     "BoundFilterId",
     "CellWindowTime",
     "EmptyBaseGrainPlan",
@@ -58,6 +61,8 @@ __all__ = [
     "PlannedAliasRelation",
     "PlannedJoinedRelation",
     "PlannedQuery",
+    "PopulationWindow",
+    "PopulationWindows",
     "ProjectionColumn",
     "PlannedRowBranch",
     "PlannedDomain",
@@ -254,6 +259,16 @@ class MaskEntry(BaseModel):
     row_restriction: bool = False
 
 
+class AnswerSlot(BaseModel):
+    """The slot a synthesized producer's reader reads for one declared root at one phase."""
+
+    model_config = ConfigDict(frozen=True)
+
+    root: ValueKey
+    phase: Phase
+    slot_id: SlotId
+
+
 class OrderEntry(BaseModel):
     """One ORDER BY entry; the producing scope is classified at emission-side lowering."""
 
@@ -404,6 +419,13 @@ class EntityDedup(BaseModel):
     entity_keys: List[ValueKey] = Field(default_factory=list)
 
 
+def _row_ranking_key(key: Optional[ValueKey]) -> Optional[ValueKey]:
+    """A kernel's ranking key is a row value of the rows it ranks: no unsubstituted aggregate or transform."""
+    if key is not None and any(isinstance(k, (AggregateKey, TransformKey)) for k in walk_value_keys(key)):
+        raise ValueError(f"a ranking key is a row value, never an aggregate or transform: {key!r}")
+    return key
+
+
 class RankedProducerKernel(BaseModel):
     """A ``first``/``last`` producer: one row per grain group, picked by ranking."""
 
@@ -414,6 +436,8 @@ class RankedProducerKernel(BaseModel):
     ranking_time_key: ValueKey
     #: Set when associating: the ranking runs over the deduplicated entity rows.
     association: Optional[EntityDedup] = None
+
+    _ranking_key_is_row_value = field_validator("ranking_time_key")(_row_ranking_key)
 
 
 class PickedParam(BaseModel):
@@ -465,6 +489,8 @@ class TrailingWindowProducerKernel(BaseModel):
     association: Optional[EntityDedup] = None
     #: Set over an operand's cells: an interval row's time is its cell's bucket start.
     cell_time: Optional[CellWindowTime] = None
+
+    _ranking_key_is_row_value = field_validator("ranking_time_key")(_row_ranking_key)
 
 
 class AssociationProducerKernel(BaseModel):
@@ -656,6 +682,44 @@ class PlannedSetRelation(BaseModel):
     types: List[DataType]
 
 
+class PopulationWindow(BaseModel):
+    """One query window over the population's rows, computed as ``column``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    key: WindowKey
+    column: str
+    datatype: Optional[DataType] = None
+
+
+class PopulationWindows(BaseModel):
+    """Query windows over a keyless population (queries/window-functions): computed in a layer beneath the plan, over
+    the population rows ``conjuncts`` and ``semi_joins`` keep, each read by the plan as a column of its population."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    windows: Tuple[PopulationWindow, ...]
+    conjuncts: Tuple[BoundFilter, ...] = ()
+    semi_joins: Tuple["SemiJoinFilter", ...] = ()
+
+    def extended(self, dataset: SlayerDataset, *, zone: Optional[str]) -> SlayerDataset:
+        """``dataset`` with each window a column of its rows."""
+        taken = {f.name for f in dataset.fields}
+        columns = [window_field(w.column, datatype=w.datatype, zone=zone)
+                   for w in self.windows if w.column not in taken]
+        return dataset.model_copy(update={"fields": [*dataset.fields, *columns]}) if columns else dataset
+
+
+def window_field(name: str, *, datatype: Optional[DataType], zone: Optional[str]) -> DatasetField:
+    """A query window's column beneath its plan: a value already read, so reading it converts nothing again (under
+    ``zone`` a timestamp is that zone's wall clock, as a stage output's)."""
+    if zone is not None and datatype is DataType.DATETIME_TZ:
+        datatype = DataType.DATETIME
+    return DatasetField.model_construct(
+        name=name, hidden=True, datatype=datatype, time_zone=CIVIL if datatype is DataType.DATETIME else None,
+    ).with_native(None)
+
+
 class PlannedQuery(BaseModel):
     """The fully typed plan for one query stage, consumed by the SQL generator."""
 
@@ -672,6 +736,8 @@ class PlannedQuery(BaseModel):
     field_relation: Optional[str] = None
     row_slots: List[ValueSlot] = Field(default_factory=list)
     aggregate_slots: List[ValueSlot] = Field(default_factory=list)
+    #: A synthesized producer's declared roots, each by (root, phase): the slot its reader reads.
+    answer_slots: List[AnswerSlot] = Field(default_factory=list)
     regroup_attach_plans: List["RegroupAttachPlan"] = Field(default_factory=list)
     combined_expression_slots: List[ValueSlot] = Field(default_factory=list)
     transform_layers: List[TransformLayer] = Field(default_factory=list)
@@ -711,6 +777,8 @@ class PlannedQuery(BaseModel):
     empty_base_plan: Optional[EmptyBaseGrainPlan] = None
     # Filters pushed into this (producer) plan as correlated EXISTS semi-joins.
     semi_join_filters: List[SemiJoinFilter] = Field(default_factory=list)
+    # Query windows over its keyless population, computed beneath it.
+    population_windows: Optional[PopulationWindows] = None
     # The host of a spine population renders its spine as this bucket series.
     spine: Optional[SpineFactor] = None
     # This stage's own resolved ``to_many_handling``.
@@ -1002,6 +1070,7 @@ class PlannedDomain(BaseModel):
 JoinedStep.model_rebuild()
 RegroupAttachPlan.model_rebuild()
 TrailingWindowProducerKernel.model_rebuild()
+PopulationWindows.model_rebuild()
 PlannedQuery.model_rebuild()
 PlannedRowBranch.model_rebuild()
 

@@ -51,7 +51,6 @@ from slayer.core.models import (
     check_metric_name,
 )
 from slayer.core.names import NAME_PATTERN, match_name, name_taken, quoted_name
-from slayer.core.refs import auto_name_from_expression
 from slayer.core.strict_flag import strict_flag, without_strict
 from slayer.core.time_points import TIME_POINT_FORMS, is_time_point_shape
 from slayer.core.time_zones import check_zone
@@ -73,6 +72,7 @@ from slayer.core.warnings import DeprecatedInputWarning
 from slayer.core.written import Written
 from slayer.core.syntax import (
     AggCall,
+    Filtered,
     DateTrunc,
     DottedRef,
     Placeholder,
@@ -83,7 +83,6 @@ from slayer.core.syntax import (
     dotted_quoting,
     drop_root_qualifier,
     has_bindings,
-    legacy_result_name_seed,
     metric_text_at_path,
     parse_expr,
     parse_template,
@@ -775,7 +774,7 @@ class QueryDimension(QueryInput):
     alias: str | None = Field(default=None, description="The result key; defaults to the field's.")
     label: str | None = None
     # Pre-substitution text; an unaliased expression is named from it.
-    _template: str | None = PrivateAttr(default=None)
+    _template: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
     # Written in a concept query: named from that text (``slayer.core.written``).
     _written: Written | None = PrivateAttr(default=None)
 
@@ -808,55 +807,26 @@ class QueryDimension(QueryInput):
     @property
     def is_computed(self) -> bool:
         """Whether the entry projects as a computed dimension: an expression, or a reference under another name."""
-        return self.ref is None or (self.alias is not None and self.alias != computed_dimension_name(self.template))
+        ref = self.ref
+        return ref is None or (self.alias is not None and self.alias != "_".join(ref.parts))
 
     @property
-    def name(self) -> str:
-        """The alias, else the reference's leaf, else the expression's automatic name; an entry written as a reference
-        in a concept query is named as that reference."""
+    def name(self) -> str | None:
+        """The alias, else the reference's leaf, else ``None`` (an unnamed expression's name is derived at binding); an
+        entry written as a reference in a concept query is named as that reference."""
         if self.alias is not None:
             return self.alias
         ref = self.ref
         if ref is None and self._written is not None and (written := field_ref_of(self._written.text)) is not None:
             return written.name
-        return ref.name if ref is not None else computed_dimension_name(self.template)
-
-
-def computed_dimension_name(expression: str) -> str:
-    """An unnamed computed dimension's name: its expression's legacy naming seed read from its references' common
-    leading segments, sanitised, so every spelling of one expression names it alike."""
-    try:
-        parsed = parse_expr(expression)
-        for head in () if isinstance(parsed, (Ref, DottedRef)) else _common_head(parsed):
-            parsed = root_relative(parsed, head)
-        seed = legacy_result_name_seed(parsed)
-    except Exception:  # noqa: BLE001 — an unparseable expression is reported at binding
-        seed = expression
-    return auto_name_from_expression(seed)
-
-
-def _common_head(parsed: Any) -> tuple[str, ...]:
-    """The leading segments every reference in ``parsed`` shares before its leaf; empty with any bare reference."""
-    paths = [n.parts[:-1] if isinstance(n, DottedRef) else () for n in walk_parsed(parsed) if isinstance(n, (Ref, DottedRef))]
-    if not paths:
-        return ()
-    head = paths[0]
-    for path in paths[1:]:
-        k = 0
-        while k < min(len(head), len(path)) and head[k] == path[k]:
-            k += 1
-        head = head[:k]
-    return tuple(head)
+        return ref.name if ref is not None else None
 
 
 def _time_dimension_name_identity(td: "TimeDimension") -> tuple[str, tuple] | None:
-    """A named or expression time dimension's name and what it may repeat for; ``None`` for an unnamed field."""
-    if td.alias is None and td.field_ref is not None:
+    """A named time dimension's name and what it may repeat for; ``None`` for an unnamed one."""
+    if td.alias is None:
         return None
-    text = _canonical_expression_text(td.template)
-    if td.alias is not None:
-        return td.alias, ("named", text, str(td.granularity))
-    return computed_dimension_name(td.template), ("auto", text)
+    return td.alias, (_canonical_expression_text(td.template), str(td.granularity))
 
 
 def _canonical_expression_text(expression: str) -> str:
@@ -973,7 +943,7 @@ class TimeDimension(QueryInput):
     )
     label: str | None = None
     # Pre-substitution dimension; an unaliased expression is named from it.
-    _template: str | None = PrivateAttr(default=None)
+    _template: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
     _written: Written | None = PrivateAttr(default=None)
 
     @property
@@ -1000,10 +970,8 @@ class TimeDimension(QueryInput):
 
     @property
     def effective_name(self) -> str | None:
-        """``alias``, else an expression's sanitised template; ``None`` for an unaliased field."""
-        if self.alias is not None or self.field_ref is not None:
-            return self.alias
-        return computed_dimension_name(self.template)
+        """``alias``; an unnamed time dimension's name is derived at binding."""
+        return self.alias
 
     @model_validator(mode="after")
     def _check_date_range(self) -> "TimeDimension":
@@ -1338,7 +1306,7 @@ def _row_expression(text: Any, *, what: str) -> Any:
         parsed = parse_expr(text)
     except ValueError as exc:
         raise ValueError(f"{what} {text!r}, which is not valid Mode B ({exc})") from exc
-    if any(isinstance(node, (AggCall, TransformCall)) for node in walk_parsed(parsed)):
+    if any(isinstance(node, (AggCall, TransformCall, Filtered)) for node in walk_parsed(parsed)):
         raise ValueError(f"{what} {text!r}, which is not a Mode-B row expression")
     return parsed
 
@@ -1687,7 +1655,7 @@ def _check_on(text: str, *, visible: list[str], name: str) -> None:
     except ValueError as exc:
         raise JoinedRelationError(name=name, detail=f"`on` is not an expression: {exc}") from None
     for node in walk_parsed(parsed):
-        if isinstance(node, (AggCall, TransformCall)):
+        if isinstance(node, (AggCall, TransformCall, Filtered)):
             raise JoinedRelationError(name=name, detail="`on` reads an aggregate; a join condition reads fields")
         if isinstance(node, DottedRef) and not match_name(name=node.parts[0], declared=visible,
                                                         quoted=node.quoted_at(0)):
@@ -1832,8 +1800,9 @@ class SlayerQuery(QueryInput):
         description=(
             'Values to return: expression strings or {"metric": ..., "alias": ...} (alias sets the '
             "result key). Every field, metric and row count names its dataset first: orders.amount, "
-            "orders.revenue (a saved metric), count(orders.*); a bare name is an alias of this query, else a "
-            "model-scoped metric of a semantic model. AGG(orders.revenue) evaluates the dataset metric. "
+            "orders.revenue (a saved metric), count(orders.*); a bare name is another entry's alias or name in "
+            "this query, in any order and inside transforms too (qty / n), else a model-scoped metric of a semantic model. "
+            "AGG(orders.revenue) evaluates the dataset metric. "
             "The engine joins the datasets. Expressions combine aggregations with arithmetic, also "
             "across datasets: rooted at customers, sum(orders.amount) / count(customers.*) divides "
             "the orders' total by the number of customers.\n"
@@ -1841,9 +1810,11 @@ class SlayerQuery(QueryInput):
             "avg(orders.amount - orders.cost), percentile(orders.amount, p=0.9), sum_distinct(orders.amount), "
             "percentile_disc(orders.status, p=0.5) (an observed value, any ordered type).\n"
             "- agg(x) FILTER (WHERE c) aggregates only the rows where c holds: "
-            "count(orders.*) FILTER (WHERE orders.status = 'paid').\n"
+            "count(orders.*) FILTER (WHERE orders.status = 'paid'). A metric or any expression over "
+            "aggregates takes it too, on every aggregation inside: orders.revenue FILTER (WHERE c).\n"
             "- partition_by= computes an aggregate at a coarser grain, repeated on every row; "
-            "spell its keys exactly like the query's dimensions. Share of group: "
+            "spell its keys exactly like the query's dimensions; a dataset's rows (customers.*) are its primary "
+            "key. Share of group: "
             "sum(orders.amount) / sum(orders.amount, partition_by=customers.regions.name); share of "
             "the grand total: sum(orders.amount) / sum(orders.amount, partition_by=[]).\n"
             "- window= turns any aggregation into a trailing time window ending at each time "
@@ -1994,7 +1965,8 @@ class SlayerQuery(QueryInput):
             "CAST(x AS DATE), regex x ~ '^A[0-9]{3}', "
             "JSON payload ->> 'key'; strings are single-quoted ('paid'); build them from the "
             "field's sampled values.\n"
-            "- Aggregates and transforms filter too, by expression or by a metric's name: "
+            "- Aggregates and transforms filter too, by expression or by an entry's alias or name (a time "
+            "dimension's reads its bucket): "
             "sum(orders.amount) > 100; top N per group: "
             "rank(sum(orders.amount), partition_by=customers.regions.name, direction='desc') <= 1.\n"
             "- Anti-join: rooted at customers, orders.id is null keeps the customers without "
@@ -2152,7 +2124,9 @@ class SlayerQuery(QueryInput):
         taken: set[str] = set()
         for dim in self.dimensions or ():
             ref = dim.ref
-            taken.add(dim.name if dim.is_computed or ref is None else ref.full_name)
+            name = dim.name if dim.is_computed or ref is None else ref.full_name
+            if name is not None:
+                taken.add(name)
         identities: dict[str, tuple] = {}
         for td in self.time_dimensions or ():
             if (named := _time_dimension_name_identity(td)) is None:
@@ -2402,13 +2376,11 @@ class QueryRefinement(QueryInput):
 
 
 def declared_aliases(*sources: "SlayerQuery | QueryRefinement") -> list[str]:
-    """The names the entries of ``sources`` declare: aliases and unaliased computed dimensions' names."""
+    """The names the entries of ``sources`` declare: their aliases (derived names are the namer's)."""
     names: list[str] = []
     for source in sources:
         names.extend(m.alias for m in source.metrics or [] if m.alias)
-        for d in source.dimensions or []:
-            if d.alias or d.ref is None:
-                names.append(d.name)
+        names.extend(d.alias for d in source.dimensions or [] if d.alias)
         names.extend(td.alias for td in source.time_dimensions or [] if td.alias)
     return names
 
@@ -2584,7 +2556,9 @@ def refine_query(*, saved: SlayerQuery, refinement: QueryRefinement) -> SlayerQu
 
     def dimension_identity(dim: QueryDimension) -> tuple[str, str]:
         ref = reference(dim)
-        return ("computed", dim.name) if ref is None else ("column", ref.full_name)
+        if ref is not None:
+            return ("column", ref.full_name)
+        return ("computed", dim.name or _parsed_identity(dim.template, root))
 
     def canonical_metric(m: QueryMetric) -> QueryMetric:
         return m.model_copy(update={"metric": _parsed_identity(m.metric, root)})

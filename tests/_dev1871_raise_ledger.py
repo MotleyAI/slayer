@@ -393,6 +393,11 @@ ROWS: Tuple[LedgerRow, ...] = (
          + AT + "dimension …"
          + SUGGEST + 'Define a derived field that extracts a comparable value instead, e.g. sql="payload->>\'status\'" with type TEXT.',
          category="checker", family="regroup-roots", user=True, owner="checker"),
+    _row(module=_EE, function="check_partition_rows_keyed", exc="PartitionKeyWithoutPrimaryKeyError",
+         message="The partition_by key names the rows of …, which declares no primary key."
+         + AT + "…"
+         + SUGGEST + "Declare `primary_key` on the fields that identify a row of …, or partition by those fields.",
+         category="checker", family="local-partitioned", user=True, owner="checker"),
     _row(module=_EE, function="check_computed_dim_name_collision", exc="NameCollisionError",
          message="The computed dimension name collides with a query metric of the same name."
          + AT + "dimension …"
@@ -427,6 +432,10 @@ ROWS: Tuple[LedgerRow, ...] = (
          message="Metrics … and … merge into one result column … but declare different label/type."
          + SUGGEST + "Rename one (set 'alias') to disambiguate.",
          category="checker", family="names", user=True, owner="checker"),
+    _row(module=_EE, function="check_derived_name_collision", exc="NameCollisionError",
+         message="… and … both take the name …."
+         + SUGGEST + "Give one an 'alias' to disambiguate.",
+         category="checker", family="names", user=True, owner="checker"),
     _row(module=_EE, function="check_coerced_expression_reference", exc="NameCollisionError",
          message="… is listed by … with different datatypes, so its text names none of those columns."
          + SUGGEST + "Refer to the column by its alias.",
@@ -438,10 +447,13 @@ ROWS: Tuple[LedgerRow, ...] = (
          + SUGGEST + "Use query-level filters for metric conditions.",
          category="checker", family="model-filters", user=True, owner="checker"),
     # Two sites: leaf-collision disambiguation and same-field multi-granularity.
-    _row(module=_BI, function="_resolve_main_time_dimension", exc="AmbiguousReferenceError", message="",
+    _row(module=_BI, function="_main_time_dimension", exc="AmbiguousReferenceError", message="",
          category="bind", family="time-axis", user=True, owner="bind", sites=2),
-    _row(module=_BI, function="_resolve_main_time_dimension", exc="UnknownReferenceError", message="",
+    _row(module=_BI, function="_main_time_dimension", exc="UnknownReferenceError", message="",
          category="bind", family="time-axis", user=True, owner="bind"),
+    # Entries whose names read one another in a cycle.
+    _row(module=_BI, function="visit", exc="MetricCycleError", message="",
+         category="bind", family="names", user=True, owner="bind"),
     _row(module=_BI, function="bind_query_inputs", exc="GranularityCallError",
          message="Order key date_trunc('…', …) has no matching projected time dimension. Project date_trunc('…', …) in dimensions to order by its bucket.",
          category="bind", family="time-axis", user=True, owner="bind"),
@@ -593,6 +605,11 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_EE, function="_check_window_operands", exc="WindowFunctionError",
          message="The window `…` reads `…` per cell, but it is neither aggregate-valued nor determined by the "
          "window's operand grain." + SUGGEST + "Add `…` as a dimension, or aggregate it.",
+         category="checker", family="windows", user=True, owner="checker"),
+    _row(module=_EE, function="check_keyless_window_anchor", exc="WindowFunctionError",
+         message="The window `…` runs over the rows of …, which has no primary key, read from another dataset's "
+         "rows: its values cannot be matched back to those rows." + SUGGEST + "Declare a primary key on …, or "
+         "compute the window in an inner raw-row stage over … and read it from there.",
          category="checker", family="windows", user=True, owner="checker"),
     _row(module=_EE, function="_require_temporal", exc="DateOperandTypeError",
          message="…() does not take `…`: it is a time of day (Time), which only hour, minute and second read."

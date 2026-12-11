@@ -57,7 +57,7 @@ In every position of a query (dimensions, time dimensions, metrics and their agg
 
 ### Requirement: The anchor is reached by its only to-one path
 
-A query SHALL reach a reference's anchor from its **reading dataset** as follows: an aggregation's home for that aggregation's grain dimensions and for the filter conjuncts restricting its rows, the dimension anchor for the dimensions and filters it supplies or is restricted by, and the population for every other reference. When the anchor is the reading dataset, the path SHALL be empty. When the reading dataset is an aggregation's home and the reference is anchored where that aggregation's source is anchored, the path SHALL be the source's own written path from that anchor to the home, traversed back. When exactly one path from the reading dataset to the anchor consists of Ossie steps (`queries/ossie-l3-binding` › The strict binding reads the model as an Ossie model), that path SHALL be taken, whatever other routes exist (**Ossie precedence**). Otherwise, when exactly one path from the reading dataset to the anchor has every hop provably to-one on its traversal orientation, that path SHALL be taken, whatever other routes exist. When no such path exists and exactly one simple route exists, that route SHALL be taken. When no path of Ossie steps is sole and two or more to-one paths exist, or none exists and two or more routes exist, the reference SHALL fail with a typed ambiguity error naming each executable explicit spelling; a direct relationship SHALL have no precedence over a longer path. This rule SHALL run over the **declared** relationships: the datasets' own, the query's extension relationships, and any relationship a stage inherits that lies beside a declared one between the same two datasets. Only when they give no route SHALL inherited relationships be added: a single inherited relationship joining the reading dataset directly to the anchor SHALL then be taken, else the rule SHALL run over all relationships. When no route exists, the anchor SHALL be an unrelated dataset (`queries/unrelated-datasets`). Routes never cross the time spine. Binding, the planning of every aggregation rooted at its home, population inference, population recommendation, schema-drift attribution and the stored-query migration SHALL use this one rule, so they never disagree about which path a reference takes.
+A query SHALL reach a reference's anchor from its **reading dataset** as follows: an aggregation's **source anchor** — the population when the aggregation's source is spelled from it, else the dataset the source is anchored at — for that aggregation's grain dimensions and for the filter conjuncts restricting its rows, the dimension anchor for the dimensions and filters it supplies or is restricted by, and the population for every other reference. When the anchor is the reading dataset, the path SHALL be empty. The aggregation's home SHALL reach each reference its source anchor reads by the source's own written path from the source anchor to the home, traversed back, followed by the source anchor's path to the reference. A reference whose path from the source anchor passes through the home SHALL read the home row; otherwise the longest common prefix of the two paths' relationships, each in its traversal orientation, SHALL cancel up to its first relationship whose reverse traversal is not provably to-one; a reference anchored at the home SHALL read the home row, and a home met across a product hop SHALL be its own source anchor. A home SHALL never route a query reference on its own, except that each home reaches the time spine over its own nearest axis (`queries/time-spine`). When exactly one path from the reading dataset to the anchor consists of Ossie steps (`queries/ossie-l3-binding` › The strict binding reads the model as an Ossie model), that path SHALL be taken, whatever other routes exist (**Ossie precedence**). Otherwise, when exactly one path from the reading dataset to the anchor has every hop provably to-one on its traversal orientation, that path SHALL be taken, whatever other routes exist. When no such path exists and exactly one simple route exists, that route SHALL be taken. When no path of Ossie steps is sole and two or more to-one paths exist, or none exists and two or more routes exist, the reference SHALL fail with a typed ambiguity error naming each executable explicit spelling; a direct relationship SHALL have no precedence over a longer path. Paths SHALL be counted up to path identity ("Paths that select the same rows are one path"), each taken by its shortest member. When the reading dataset is a source anchor other than the population, the error SHALL instead name the aggregation's source spelled from the population over each of its paths to that source anchor. Every spelling an ambiguity names SHALL bind from the query's population and execute. This rule SHALL run over the **declared** relationships: the datasets' own, the query's extension relationships, and any relationship a stage inherits that lies beside a declared one between the same two datasets. Only when they give no route SHALL inherited relationships be added: a single inherited relationship joining the reading dataset directly to the anchor SHALL then be taken, else the rule SHALL run over all relationships. When no route exists, the anchor SHALL be an unrelated dataset (`queries/unrelated-datasets`). Routes never cross the time spine. Binding, the planning of every aggregation rooted at its home, population inference, population recommendation, schema-drift attribution and the stored-query migration SHALL use this one rule, so they never disagree about which path a reference takes.
 
 #### Scenario: One to-one path wins over fanning routes
 - **WHEN** `orders → customers` and `orders → managers` are many-to-one, `managers → customers` is one-to-many, and a query with `population: "orders"` selects `customers.region`
@@ -117,7 +117,7 @@ A query SHALL reach a reference's anchor from its **reading dataset** as follows
 
 #### Scenario: Two spellings of one column are each routed from the home
 - **WHEN** `orders → customers → regions → managers` and `orders → managers` are many-to-one, and a query with `population: "customers"` measures `sum(customers.orders.amount)` grouped by `customers.regions.managers.name` and `managers.name`, once in each order
-- **THEN** both fail with the same ambiguity error naming the two spellings of `managers` from `orders`, the home: `managers.name` is anchored at `managers`, which `orders` reaches by two to-one paths, whichever dimension is written first
+- **THEN** both execute with the same rows, whichever dimension is written first: the source anchor `customers` reads `managers.name` over its only to-one path `customers → regions → managers`, and the home `orders` reaches both dimensions back over `orders → customers`, so each order counts under the manager of its customer's region
 
 #### Scenario: A reversed to-one hop never makes Ossie's path ambiguous
 - **WHEN** `a → b`, `c → a` and `c → b` are many-to-one, `c`'s primary key is `a_id` so `a` also reaches `c` to-one, and a query without `population` has dimensions `b.name` and `a.id`
@@ -135,9 +135,29 @@ A query SHALL reach a reference's anchor from its **reading dataset** as follows
 - **WHEN** stage `pc` (population `orders`, dimension `orders.customer_id`, metric `sum(orders.amount)` aliased `revenue`) inherits a relationship to `customers`, and a query with `population: "customers"` grouped by `customers.region` measures `sum(case when customers.segment = 'retail' then customers.pc.revenue else 0 end)`
 - **THEN** it returns the same rows as the same metric written with `pc.revenue`
 
+#### Scenario: A joined dataset's aggregate reads the query's dimension through its source anchor
+- **WHEN** the TPC-H-shaped schema (`lineitem → orders → customer`, `lineitem → part`, `lineitem → partsupp` on `(part_key, supp_key)`, `partsupp → part`, `partsupp → supplier`, `lineitem → supplier`, `supplier → nation`, `customer → nation`, every relationship many-to-one) is queried with `population: "lineitem"`, the dimension `customer.market_segment` and the metric `count_distinct(lineitem.part.brand)`
+- **THEN** it returns the rows of the same query with the dimension `lineitem.orders.customer.market_segment`: the home `part` reaches `customer` back over `part ← lineitem` and then over `lineitem → orders → customer`
+
+#### Scenario: A joined dataset's aggregate reads the query's filters through its source anchor
+- **WHEN** the same query also filters `orders.order_date >= DATE '1997-01-01'` and `orders.order_date <= DATE '1997-12-31'`
+- **THEN** it returns the rows of the same query with the dimension `lineitem.orders.customer.market_segment` and the filters on `lineitem.orders.order_date`
+
+#### Scenario: A sum over a joined dataset reads through its source anchor
+- **WHEN** the same schema is queried with `population: "lineitem"`, the dimension `customer.market_segment` and the metric `sum(lineitem.part.retail_price)`
+- **THEN** it returns the rows of the same query with the dimension `lineitem.orders.customer.market_segment`
+
+#### Scenario: A home on a sibling branch cancels the shared prefix
+- **WHEN** the same schema is queried with `population: "orders"`, the dimension `orders.lineitem.supplier.name` and the metric `count_distinct(orders.lineitem.part.brand)`
+- **THEN** the home `part` reaches `supplier` over `part ← lineitem → supplier`, the shared `orders → lineitem` cancelling, so each supplier counts the brands of the parts on its own order lines, never those on another line of the same order
+
+#### Scenario: A source anchored away from the population names its source spelled from the population
+- **WHEN** the same schema is queried with `population: "lineitem"`, the dimension `customer.market_segment` and the metric `count_distinct(part.brand)`
+- **THEN** it fails with the ambiguity error, because the source anchor `part` reaches `customer` by more than one path; the error names the source spelled `lineitem.part.brand`, and the metric `count_distinct(lineitem.part.brand)` written in its place executes
+
 ### Requirement: A bare name is a metric
 
-A bare name in a query SHALL resolve, in order, to an alias declared by a metric or dimension entry of the same query, where such a name is referenceable today (filters, order, and a later stage's columns), and otherwise to the legacy conversion when the query names a population (see "Pre-2.0 root-relative spellings convert when a population is named"). Any other bare name SHALL fail with a typed "unknown metric" error that names it and suggests each qualified field and metric of that name in the reading dataset's datasource.
+A bare name in a query SHALL resolve, in order, to a name an entry of the same query declares, then to a model-scoped metric of the query's datasource (`queries/model-scoped-metrics`), and otherwise to the legacy conversion when the query names a population (see "Pre-2.0 root-relative spellings convert when a population is named"). Every entry SHALL declare its explicit name — a metric's or a dimension's alias, a time dimension's alias, or an unaliased computed entry's derived name (its derived result key read from the root, `queries/measure-naming`) — and, when its result key (see "Result keys never depend on the population") is derived rather than spelled as the reference it reads, that result key; a result key spelled as a reference (a plain dimension, a saved-metric reference, an unaliased time dimension over a field) SHALL read that reference, except as an order key: an order key spelling an entry's result key, or that key's flattened column name, SHALL read the entry's column, a time dimension's bucket included. A declared name SHALL be readable alike in every position of the query that declares it — metric, dimension and time-dimension entries (inside aggregations, transforms and their arguments included), `main_time_dimension`, filters, order keys and `partition_by=` — except inside the entry that declares it, and SHALL read that entry's projected value, its declared `datatype` included; a time dimension's name SHALL read its bucket. An entry SHALL be able to read a name a later entry declares; entries whose names read one another in a cycle SHALL fail before execution with `MetricCycleError` naming the chain. A dotted name SHALL read a field or dataset-metric reference before a derived result key of the same spelling. An alias that two entries declare SHALL fail before execution with `NameCollisionError` (`DuplicateMetricNameError` for two metrics), whether or not anything reads it; any other spelling that two entries with different values declare SHALL fail where it is read with `NameCollisionError` naming both entries, and entries that merge as identical declare one name. Each stage of a multi-stage query SHALL have its own declared names. Any other bare name SHALL fail with a typed "unknown metric" error that names it and suggests each qualified field and metric of that name in the reading dataset's datasource.
 
 #### Scenario: An alias is referenced bare
 - **WHEN** a query measures `{"metric": "orders.total_revenue", "alias": "revenue"}`, filters `revenue > 100` and orders by `revenue`
@@ -146,6 +166,66 @@ A bare name in a query SHALL resolve, in order, to an alias declared by a metric
 #### Scenario: An unknown bare name suggests qualified names
 - **WHEN** a query without a population measures `max(amount)`
 - **THEN** it fails with the unknown-metric error naming `amount` and suggesting `orders.amount` and `returns.amount`
+
+#### Scenario: A metric reads sibling metric aliases
+- **WHEN** a query measures `sum(orders.quantity)` aliased `qty`, `count(orders.*)` aliased `n` and `qty / n` aliased `qty_per_order`
+- **THEN** `qty_per_order` equals `sum(orders.quantity) / count(orders.*)` written out, in every row
+
+#### Scenario: A transform reads a metric alias
+- **WHEN** a query with the time dimension `orders.ordered_at` at month measures `orders.total_revenue` aliased `rev` and `change_pct(rev)` aliased `growth`
+- **THEN** `growth` equals `change_pct(orders.total_revenue)` written out, in every row
+
+#### Scenario: A forward reference resolves
+- **WHEN** a query measures `qty / n` aliased `qty_per_order` before `sum(orders.quantity)` aliased `qty` and `count(orders.*)` aliased `n`
+- **THEN** it returns the same values as the query declaring `qty` and `n` first, with the columns in declaration order
+
+#### Scenario: Names reading each other in a cycle are refused
+- **WHEN** a query measures `b + 1` aliased `a` and `a * 2` aliased `b`
+- **THEN** it fails with `MetricCycleError` naming the chain `a → b → a`
+
+#### Scenario: An entry never reads its own name
+- **WHEN** `orders` has the metric `total_revenue` and a query with `population: "orders"` measures `{"metric": "total_revenue", "alias": "total_revenue"}`
+- **THEN** it runs as `orders.total_revenue` aliased `total_revenue`, exactly as before this change
+
+#### Scenario: A filter and an order key read a time dimension's name
+- **WHEN** a query measuring `count(orders.*)` has the time dimension `orders.ordered_at` at year aliased `order_year`, filters `order_year >= DATE '2024-01-01'` and orders by `order_year`
+- **THEN** it returns the rows of the same query with the dimension `date_trunc('year', orders.ordered_at)` aliased `order_year` in place of the time dimension
+
+#### Scenario: An unaliased time dimension's key reads its field
+- **WHEN** a query measuring `count(orders.*)` has the time dimension `orders.ordered_at` at month and filters `orders.ordered_at >= DATE '2024-01-15'`
+- **THEN** the filter compares each order's own `ordered_at`, so the January 2024 row counts only the orders from the 15th on
+
+#### Scenario: A metric reads a dimension's and a time dimension's name
+- **WHEN** a query has the dimension `orders.status` aliased `st` and the time dimension `orders.ordered_at` at month aliased `m`, and measures `count_distinct(st)` and `max(m)`
+- **THEN** they equal `count_distinct(orders.status)` and `max(date_trunc('month', orders.ordered_at))` written out
+
+#### Scenario: A computed dimension reads another dimension's name
+- **WHEN** a query has the dimensions `upper(orders.status)` aliased `us` and `us || '-x'` aliased `us_x`
+- **THEN** `us_x` equals `upper(orders.status) || '-x'` written out
+
+#### Scenario: A computed dimension reading a metric name keeps the grain rule
+- **WHEN** a query measures `sum(orders.amount)` aliased `tot` and has the dimension `tot * 2` aliased `d`
+- **THEN** it fails with the same typed error as the dimension `sum(orders.amount) * 2`, which must declare `partition_by=`
+
+#### Scenario: A derived result key is a name
+- **WHEN** a query measures `sum(orders.amount)` unaliased and `orders.amount_sum * 2` aliased `twice`
+- **THEN** `twice` is twice `orders.amount_sum` in every row
+
+#### Scenario: A field reads before a derived key of the same spelling
+- **WHEN** `orders` has a field `amount_sum`, and a query measuring `sum(orders.amount)` unaliased filters `orders.amount_sum > 0`
+- **THEN** the filter reads the field `orders.amount_sum`
+
+#### Scenario: A name two entries share is refused where read
+- **WHEN** a query has two time dimensions over the expression `coalesce(orders.shipped_at, orders.ordered_at)`, at month and at year, and filters on their shared automatic name
+- **THEN** it fails with `NameCollisionError` naming both time dimensions
+
+#### Scenario: An alias two entries declare is refused though unread
+- **WHEN** a query measures `sum(orders.amount)` aliased `x` and `count(orders.*)` aliased `x`, and nothing reads `x`
+- **THEN** it fails with `DuplicateMetricNameError`
+
+#### Scenario: An order key on a time dimension's key sorts by its bucket
+- **WHEN** a query measuring `count(orders.*)` has the time dimension `orders.ordered_at` at month and orders by `orders.ordered_at` descending
+- **THEN** its rows are the months in descending order, sorted by the month bucket
 
 ### Requirement: A row count names its dataset
 
@@ -202,7 +282,8 @@ A later stage SHALL reference an earlier stage's columns through the stage's nam
 ### Requirement: Pre-2.0 root-relative spellings convert when a population is named
 
 In fresh input to a query or stage that names its population P, the following SHALL convert to the qualified spelling before anything else reads them, in every position:
-- a bare name SHALL read what it read before 2.0, in this order: inside a metric, dimension or time-dimension entry, or the main time dimension, P's field, then P's metric, then an alias of the same query other than the entry's own; in a filter or order, P's field, then an alias of the same query, then P's metric; a name read from P becomes `P.<name>`, and an alias, or a name that is none of these, stays bare; when P is a stage or a query-backed dataset, its output columns are its fields; a double-quoted name SHALL match only its exact spelling;
+- a bare name SHALL read what it read before 2.0, in this order: inside a metric, dimension or time-dimension entry, or the main time dimension, P's field, then P's metric, then a name of the same query other than the entry's own; in a filter or order, P's field, then a name of the same query, then P's metric; a name read from P becomes `P.<name>`, and a declared name, or a name that is none of these, stays bare; when P is a stage or a query-backed dataset, its output columns are its fields; a double-quoted name SHALL match only its exact spelling;
+- `count`, or `P.count`, for an entry `count(P.*)` when P has no field or metric `count`, SHALL be read as that entry and become its key `P._count`; when P has a metric `_count`, it SHALL instead fail with `NameCollisionError` naming the entry and that metric and suggesting an alias for the entry;
 - `count(*)` becomes `count(P.*)`;
 - a dotted reference whose first segment is not a dataset, a stage or the time spine (an edge of P, a list field of P) gets P prepended.
 
@@ -240,9 +321,23 @@ A dotted reference whose first segment names a dataset or a stage SHALL be read 
 - **WHEN** a query with `population: "orders"` has the dimension `status`, measures `count(*)` aliased `n` and filters `n > 1`
 - **THEN** the filter stays `n > 1`, reading the metric, and the response has each `status` with more than one order
 
+#### Scenario: A result-key short form converts
+- **WHEN** a query with `population: "orders"` grouped by `orders.status` measures `sum(orders.amount)` and `count(orders.*)`, filters `amount_sum > 10` and orders by `count`
+- **THEN** the filter reads the entry `sum(orders.amount)` by its derived name with no warning, and the order key runs as `orders._count` with one `deprecated_input` warning
+
+#### Scenario: A qualified count short form converts
+- **WHEN** a query with `population: "orders"` grouped by `orders.status` measures `count(orders.*)` and orders by `orders.count`
+- **THEN** it runs as the order key `orders._count`, with one `deprecated_input` warning
+
+#### Scenario: A short form spelling a population metric is refused
+- **WHEN** `orders` has the metric `_count` and a query with `population: "orders"` measuring `count(orders.*)` orders by `count`
+- **THEN** it fails with `NameCollisionError` naming `count(orders.*)` and `orders._count`
+
 ### Requirement: A reference whose meaning changed announces it
 
 When a fresh query that names its population reads a dataset-first reference whose anchor is the target of a relationship incident to the population and spelled with that dataset's name, and the path taken is not that relationship, the response SHALL carry one informational structured warning per reference naming the reference, the path taken and the explicit spelling of the relationship's path. It SHALL NOT be a `FutureWarning`, and it is marked for removal in SLayer 3.0 as `compatibility/removal-tripwire` marks a notice.
+
+When a fresh query that names its population has an aggregation whose home reads a query reference in its grain or its filters over a path that is not one path ("Paths that select the same rows are one path") with the path that home read it over before its source anchor read it — the home's own route to the reference's anchor, or, for a reference anchored at the source anchor, the source's path traversed back in full before the reference's route — the response SHALL carry one informational structured warning per aggregation and reference naming the reference, the path taken and the path taken before. It SHALL NOT be a `FutureWarning`, it is marked for removal in SLayer 3.0 as `compatibility/removal-tripwire` marks a notice, and a reference read several times while the query is planned is announced once.
 
 #### Scenario: The directed cycle is announced
 - **WHEN** `x → y`, `y → z` and `z → x` are many-to-one and a query with `population: "x"` filters `z.amount > 0`
@@ -251,3 +346,47 @@ When a fresh query that names its population reads a dataset-first reference who
 #### Scenario: An unchanged reference is silent
 - **WHEN** a query with `population: "orders"` selects `customers.region` over the seed schema
 - **THEN** no notice is emitted
+
+#### Scenario: A home's former own route is announced
+- **WHEN** the TPC-H-shaped schema is queried with `population: "orders"`, the dimension `nation.name` and the metric `count_distinct(orders.lineitem.supplier.supp_key)`
+- **THEN** the home `supplier` reaches `nation` back over `supplier ← lineitem ← orders → customer → nation`, counting the suppliers on each nation's customers' orders, and the response carries the notice naming `nation.name`, that path and the path `supplier → nation` taken before
+
+#### Scenario: A home's former full back-read is announced
+- **WHEN** the same schema is queried with `population: "orders"`, the dimension `orders.lineitem.supplier.name` and the metric `count_distinct(orders.lineitem.part.brand)`
+- **THEN** the response carries the notice naming `orders.lineitem.supplier.name`, the path `part ← lineitem → supplier` and the path `part ← lineitem ← orders → lineitem → supplier` taken before
+
+#### Scenario: A home reading the same path is silent
+- **WHEN** a query groups by `regions.name` and measures `orders.total_revenue` over `orders → customers → regions`
+- **THEN** no notice is emitted
+
+### Requirement: Paths that select the same rows are one path
+
+Two join paths from one dataset to another SHALL be one path when their key equalities, substituted hop by hop from the starting dataset, select the same rows of the target: each hop's target is identified by its key fields, each bound to the value that pins it, a value being a field of the starting row or of an earlier hop's row that no key equality bound. A hop with no key equality — into a list child, across a product, to the time spine — SHALL be identified by itself and the rows it leaves from, so two paths through it are one path only when they reach the same rows before it and take the same hop. Every rule that counts paths — reaching an anchor, determination, an aggregation's source anchor, population inference and linkage, and the spellings an ambiguity names — SHALL count them up to path identity and take each path by its shortest member; when two members are equally short and no member is shorter, the path SHALL be ambiguous. Path identity SHALL NOT change a route a reference spells: a written route is taken as written, so a row its intermediate rows do not reach is not reached. The strict `ossie-l3` binding (`queries/ossie-l3-binding`) SHALL keep raising `E_AMBIGUOUS_PATH` for two paths of Ossie steps, whether or not they are one path.
+
+#### Scenario: Two paths to the same row are one path
+- **WHEN** in the TPC-H-shaped schema `lineitem → part` joins on `part_key`, `lineitem → partsupp` on `(part_key, supp_key)` and `partsupp → part` on `part_key`, and a query with `population: "lineitem"` has the dimension `part.brand` and the metric `count(lineitem.*)`
+- **THEN** it returns the rows of the same query with the dimension `lineitem.part.brand`
+
+#### Scenario: The shortest member is taken
+- **WHEN** one `lineitem` row has no `partsupp` row and the same query runs
+- **THEN** that line counts under its part's brand, read over `lineitem → part`
+
+#### Scenario: A written route keeps its intermediate
+- **WHEN** the same query has the dimension `lineitem.partsupp.part.brand` instead
+- **THEN** the line with no `partsupp` row counts under a NULL brand
+
+#### Scenario: Paths relating rows differently stay ambiguous
+- **WHEN** `store_sales → date_dim` joins on the sale date, `store_sales → store` and `store → date_dim` on the store's closing date, and a query with `population: "store_sales"` has the dimension `date_dim.year`
+- **THEN** it fails with the ambiguity error naming `store_sales.date_dim.year` and `store_sales.store.date_dim.year`
+
+#### Scenario: Two equally short identical paths stay ambiguous
+- **WHEN** `orders` declares two named many-to-one relationships to `customers` on the same keys, and a query with `population: "orders"` selects `customers.region`
+- **THEN** it fails with the ambiguity error naming both spellings
+
+#### Scenario: Determination counts paths up to path identity
+- **WHEN** the TPC-H-shaped schema is queried with `population: "lineitem"` and the metric `sum(lineitem.quantity * part.retail_price)`
+- **THEN** the source is read from `lineitem`, the closest dataset determining both its anchors, and the query returns the hand-computed total
+
+#### Scenario: The strict Ossie binding still refuses two paths
+- **WHEN** a query with the dimension `part.brand` and a `lineitem` dataset metric counting its rows runs with `conformance: "ossie-l3"`
+- **THEN** it fails with `E_AMBIGUOUS_PATH`

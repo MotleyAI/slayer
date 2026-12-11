@@ -35,9 +35,7 @@ from slayer.core.relationship_walker import (
     OrientedRelationship, canonical_path, provably_to_one, reverse_token, terminal_dataset, walk, with_list_children,
 )
 from slayer.core.models import DatasetMetric, SlayerDataset
-from slayer.core.query import (
-    JoinedRelation, SlayerQuery, declared_aliases, extension_dataset_names, population_operands,
-)
+from slayer.core.query import JoinedRelation, SlayerQuery, extension_dataset_names, population_operands
 from slayer.core.scope import StageField, peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, reads_spine, names_spine
 from slayer.engine.population.anchors import (
@@ -51,7 +49,7 @@ from slayer.engine.population.anchors import (
     unqualified_count,
 )
 from slayer.engine.cardinality.relationship_safety import provably_fans
-from slayer.engine.extensions import respelled, stage_view
+from slayer.engine.extensions import declared_names, respelled, stage_view
 from slayer.engine.stage_edges import inherited_edges, pass_through
 from slayer.engine.population.dimension_routing import safe_route_reachable
 from slayer.core.syntax import (
@@ -194,13 +192,14 @@ def _partition_refs(agg: AggCall) -> list[Ref | DottedRef]:
 
 
 def _computed_dimension_refs(expression: str, *, root: str | None) -> list[str]:
-    """Row-valued + partition_by refs of a computed dimension; refs inside an aggregation are excluded."""
+    """Row-valued + partition_by refs of a computed dimension; refs inside an aggregation or a FILTER condition are
+    excluded."""
     try:
         parsed = _parse(expression, root=root)
     except Exception:
         return []
     refs: list[str] = []
-    for node in walk_parsed_refs(parsed):
+    for node in walk_parsed_refs(parsed, conditions=False):
         if isinstance(node, (Ref, DottedRef)):
             refs.append(_ref_str(node))
         elif isinstance(node, AggCall):
@@ -817,7 +816,7 @@ async def _anchor_spellings(
 ) -> SlayerQuery:
     """``query`` with each first segment spelled as the dataset or sibling stage it anchors at; a bare name, ``count(*)``
     or a first segment naming no dataset is refused as binding refuses it."""
-    aliases = declared_aliases(query)
+    aliases = declared_names(query)
     anchors = await _anchor_table(storage=storage, data_source=data_source, siblings=siblings)
     respell: dict[str, str] = {}
     respell_quoted: dict[str, str] = {}

@@ -43,7 +43,6 @@ from slayer.core.enums import (
 )
 from slayer.core.errors import (
     AggArgumentError,
-    AggFilterError,
     CallArgumentError,
     ColonSpellingError,
     GranularityCallError,
@@ -279,10 +278,16 @@ class WindowFrame(_BaseNode):
 
 
 class AggOf(_BaseNode):
-    """A statement's ``AGG`` call the native language refuses: over anything but one reference, or ``filtered``."""
+    """A statement's ``AGG`` call the native language refuses: over anything but one reference."""
 
     argument: Any
-    filtered: bool = False
+
+
+class Filtered(_BaseNode):
+    """``operand FILTER (WHERE condition)`` on a term other than an aggregation call."""
+
+    operand: Any
+    condition: Any
 
 
 class WindowCall(_BaseNode):
@@ -297,7 +302,7 @@ class WindowCall(_BaseNode):
 ParsedExpr = Union[
     Ref, DottedRef, StarSource, Literal, TemporalLiteral, Placeholder, Positional, TupleLit, ArrayLit, BoundVariable,
     AggCall, TransformCall, ScalarCall, DateTrunc, NamedArg, Cast,
-    Arith, UnaryOp, Cmp, BoolOp, WindowCall, AggOf,
+    Arith, UnaryOp, Cmp, BoolOp, WindowCall, AggOf, Filtered,
 ]
 
 #: Ossie's ranking and offset window functions with their argument counts; under ``OVER`` they stay undispatched.
@@ -523,6 +528,8 @@ class _State:
         #: While ``literal_comparisons`` reads: each string literal by id with its offsets, and each written comparison.
         self.literals: Optional[Dict[int, Tuple[Any, int, int]]] = None
         self.compared: Optional[Dict[int, Any]] = None
+        #: While ``filtered_spans`` reads: each ``Filtered`` node by id, with its offsets.
+        self.filtered: Optional[Dict[int, Tuple[Any, "FilteredSpan"]]] = None
         #: While a statement's expression reads: an ill-formed ``AGG`` call becomes ``AggOf`` for the analysis to refuse.
         self.statement = False
         #: While a statement's expression reads or is judged: the spellings only a statement reads are read.
@@ -1093,7 +1100,7 @@ _CLOCK = _on((_kw(*_CLOCK_KEYWORDS) + ~pp.FollowedBy(LPAR)), lambda toks: Scalar
 
 # -- primary, postfix ----------------------------------------------------------
 
-_PAREN = LPAR + expr + RPAR
+_PAREN = _on(LPAR + expr + RPAR, lambda toks: _Parenthesised(toks[0]))
 _PLACEHOLDER_ATOM = _PLACEHOLDER.copy().set_parse_action(_placeholder_node)
 # ``$N``: read only in a statement's expression, where the statement reader writes each ``?`` as its ``$N``.
 _POSITIONAL_ATOM = _on(_t(pp.Regex(r"\$\d+").set_name("placeholder")).add_condition(lambda: _STATE.statement_spellings),
@@ -1109,10 +1116,21 @@ _ARRAY = _on((LBRACK + _SEQ_ITEMS + RBRACK), lambda toks: ArrayLit(elements=tupl
 _ATOM = (_KEYWORD_LED | _CONSTANT | _PLACEHOLDER_ATOM | _POSITIONAL_ATOM | _NUMBER | _STRING | _PAREN | _ARRAY
          | _CALL_ATOM | _COLON_AGG | _REF)
 
-_FILTER_CLAUSE = (pp.Suppress(_kw("filter")) + LPAR
-                  + _need(pp.Suppress(_kw("where")), "FILTER needs (WHERE <condition>).")
-                  + _need(expr, "FILTER (WHERE …) needs a condition.")
-                  + _need(RPAR, "FILTER (WHERE <condition>) is missing its ')'."))
+class _FilterClause:
+    """A ``FILTER (WHERE condition)`` clause while its primary reads, with its offsets."""
+
+    __slots__ = ("condition", "condition_span", "end", "start")
+
+    def __init__(self, toks: List[Any]) -> None:
+        self.start, (condition_start, (self.condition,), condition_end), self.end = toks
+        self.condition_span = (condition_start, condition_end)
+
+
+_FILTER_CLAUSE = _on(pp.Located(
+    pp.Suppress(_kw("filter")) + LPAR
+    + _need(pp.Suppress(_kw("where")), "FILTER needs (WHERE <condition>).")
+    + _need(pp.Located(expr), "FILTER (WHERE …) needs a condition.")
+    + _need(RPAR, "FILTER (WHERE <condition>) is missing its ')'.")), _FilterClause)
 
 
 _OVER = pp.Suppress(_kw("over") + pp.FollowedBy(LPAR))
@@ -1205,7 +1223,8 @@ _WITHIN_GROUP = _on(
     + _need(RPAR, f"{_ORDERED_SET_ONLY}."),
     lambda toks: _WithinGroup(value=toks[0]),
 )
-_PRIMARY = _ATOM + pp.Optional(_WITHIN_GROUP) + pp.Group(pp.ZeroOrMore(pp.Group(_FILTER_CLAUSE))) + pp.Optional(_WINDOW)
+_PRIMARY = pp.Located(
+    _ATOM + pp.Optional(_WITHIN_GROUP) + pp.Group(pp.ZeroOrMore(pp.Group(_FILTER_CLAUSE))) + pp.Optional(_WINDOW))
 
 
 def _ordered_set(call: Any, within: _WithinGroup) -> AggCall:
@@ -1283,16 +1302,27 @@ def _check_frame(frame: WindowFrame, *, order: Tuple[OrderItem, ...]) -> None:
         raise _Problem(f"a RANGE frame with an offset orders by exactly one key, got {len(order)}.")
 
 
-def _primary_node(toks: List[Any]) -> Any:
+class _Parenthesised:
+    """A parenthesised expression while its primary reads: a ``FILTER`` after it filters the whole term."""
+
+    def __init__(self, node: Any) -> None:
+        self.node = node
+
+
+def _primary_node(located: List[Any]) -> Any:
+    start, toks, _end = located
     window = toks[-1] if isinstance(toks[-1], _Window) else None
     items = toks[:-1] if window is not None else toks
+    parenthesised = isinstance(items[0], _Parenthesised)
+    if parenthesised:
+        items = [items[0].node, *items[1:]]
     if window is not None and not isinstance(items[0], _PendingCall):
         raise _Problem("OVER (…) applies only to a function call, e.g. ROW_NUMBER() OVER (ORDER BY x).")
     if window is not None and len(items) == 2 and _is_window_function(items[0]):
         node = _window_function(items[0])
     else:
         node = _ordered_set(items[0], items[1]) if len(items) == 3 else _resolve(items[0])
-    node = _with_filters(node, items[-1])
+    node = _with_filters(node, items[-1], parenthesised=parenthesised, start=start)
     if window is None:
         return node
     if isinstance(node, AggCall) and node.agg.lower() == "percentile" and not node.args and not node.kwargs:
@@ -1302,31 +1332,26 @@ def _primary_node(toks: List[Any]) -> Any:
     return WindowCall(function=node, partition=window.partition, order=window.order, frame=window.frame)
 
 
-def _filtered_agg(node: Any) -> Optional[AggOf]:
-    """In a statement, ``AGG(…) FILTER (…)`` as an ``AggOf`` for the analysis to refuse; ``None`` elsewhere."""
-    if not _STATE.statement:
-        return None
-    if isinstance(node, AggOf):
-        return AggOf(argument=node.argument, filtered=True)
-    if isinstance(node, (Ref, DottedRef)) and node.evaluated:
-        return AggOf(argument=node.model_copy(update={"evaluated": False}), filtered=True)
-    return None
-
-
-def _with_filters(node: Any, clauses: List[Any]) -> Any:
-    for clause in clauses:
-        filtered = _filtered_agg(node)
-        if filtered is not None:
-            node = filtered
-            continue
-        if isinstance(node, (Ref, DottedRef)) and node.evaluated:
-            raise AggFilterError(expression=_STATE.text)
-        if not isinstance(node, AggCall):
-            raise _Problem("FILTER (WHERE …) applies only to an aggregation, e.g. sum(x) FILTER (WHERE c).")
-        if node.filter is not None:
-            raise _Problem("an aggregation takes one FILTER (WHERE …) clause.")
-        node = node.model_copy(update={"filter": clause[0]})
+def _with_filters(node: Any, clauses: List[Any], *, parenthesised: bool, start: int) -> Any:
+    """An aggregation call takes its own clause; any other term, a parenthesised call included, is ``Filtered``."""
+    for (clause,) in clauses:
+        if isinstance(node, AggCall) and not parenthesised:
+            if node.filter is not None:
+                raise _Problem("an aggregation takes one FILTER (WHERE …) clause.")
+            node = node.model_copy(update={"filter": clause.condition})
+        else:
+            node = Filtered(operand=node, condition=clause.condition)
+            if _STATE.filtered is not None:
+                _STATE.filtered[id(node)] = (node, FilteredSpan(
+                    operand=_trimmed(start, clause.start), condition=_trimmed(*clause.condition_span),
+                    whole=(start, clause.end)))
+        parenthesised = False
     return node
+
+
+def _trimmed(start: int, end: int) -> Tuple[int, int]:
+    """``(start, end)`` without the trailing whitespace of the text being parsed."""
+    return start, start + len(_STATE.text[start:end].rstrip())
 
 
 _on(_PRIMARY, _primary_node)
@@ -1674,6 +1699,37 @@ def reference_spans(text: str) -> Tuple[ParsedExpr, Mapping[int, Tuple[int, int]
             _STATE.refs = None
     return parsed, MappingProxyType(
         {key: (start, start + len(text[start:end].rstrip())) for key, (_node, start, end) in found.items()})
+
+
+class FilteredSpan(BaseModel):
+    """A ``Filtered`` term's offsets in its text: its operand, its condition and the whole term."""
+
+    model_config = ConfigDict(frozen=True)
+
+    operand: Tuple[int, int]
+    condition: Tuple[int, int]
+    whole: Tuple[int, int]
+
+
+@lru_cache(maxsize=8192)
+def filtered_spans(text: str) -> Tuple[FilteredSpan, ...]:
+    """The outermost ``Filtered`` terms of ``text``, in source order.
+
+    Raises ``ValueError`` when ``text`` does not parse.
+    """
+    with _PARSE_LOCK:
+        _STATE.reset(text)
+        _STATE.filtered = {}
+        try:
+            parsed = _parse_tree(text)
+            found = _STATE.filtered
+        finally:
+            _STATE.filtered = None
+    spans = [found[id(n)][1] for n in walk_parsed(parsed)
+             if isinstance(n, Filtered) and id(n) in found and found[id(n)][0] is n]
+    outermost = [s for s in spans if not any(
+        o is not s and o.whole[0] <= s.whole[0] and s.whole[1] <= o.whole[1] for o in spans)]
+    return tuple(sorted(outermost, key=lambda s: s.whole[0]))
 
 
 class LiteralComparison(BaseModel):
@@ -2303,44 +2359,28 @@ def _aggregation_input_problem(node: AggCall, *, scope: _MetricScope) -> Optiona
 
 
 def walk_parsed_refs(
-    parsed: ParsedExpr,
+    parsed: ParsedExpr, *, conditions: bool = True,
 ) -> Iterator[Ref | DottedRef | AggCall]:
     """Yield the reference-bearing leaves (``Ref`` / ``DottedRef`` / ``AggCall``)
     of a tree — scope-free name extraction for schema-drift / memory tagging.
 
     ``AggCall`` is yielded whole (args/kwargs/filter opaque); ``TransformCall``
-    descends ``input`` only; every other composite descends its operands.
+    descends ``input`` only; a ``Filtered`` term's condition only under ``conditions``;
+    every other composite descends its operands.
     """
     if isinstance(parsed, (Ref, DottedRef, AggCall)):
         yield parsed
         return
     if isinstance(parsed, TransformCall):
-        yield from walk_parsed_refs(parsed.input)
-        return
-    if isinstance(parsed, ScalarCall):
-        for a in parsed.args:
-            yield from walk_parsed_refs(a)
-        return
-    if isinstance(parsed, Cast):
-        yield from walk_parsed_refs(parsed.source)
-        return
-    if isinstance(parsed, (DateTrunc, NamedArg)):
-        yield from walk_parsed_refs(parsed.value)
-        return
-    if isinstance(parsed, (Arith, Cmp)):
-        yield from walk_parsed_refs(parsed.left)
-        yield from walk_parsed_refs(parsed.right)
-        return
-    if isinstance(parsed, UnaryOp):
-        yield from walk_parsed_refs(parsed.operand)
-        return
-    if isinstance(parsed, BoolOp):
-        for op in parsed.operands:
-            yield from walk_parsed_refs(op)
-        return
-    if isinstance(parsed, WindowCall):
-        for node in (parsed.function, *parsed.partition, *(item.value for item in parsed.order)):
-            yield from walk_parsed_refs(node)
+        children: List[Any] = [parsed.input]
+    elif isinstance(parsed, Filtered):
+        children = [parsed.operand, parsed.condition] if conditions else [parsed.operand]
+    elif isinstance(parsed, WindowCall):
+        children = [parsed.function, *parsed.partition, *(item.value for item in parsed.order)]
+    else:
+        children = _operands(parsed)
+    for child in children:
+        yield from walk_parsed_refs(child, conditions=conditions)
 
 
 # ---------------------------------------------------------------------------
@@ -2358,7 +2398,7 @@ _AGG_SOURCE_KINDS = (
 
 def _contains_agg_or_transform(node: Any) -> bool:
     """Whether a parsed subtree contains any AggCall / TransformCall."""
-    if isinstance(node, (AggCall, TransformCall)):
+    if isinstance(node, (AggCall, TransformCall, Filtered)):
         return True
     return any(_contains_agg_or_transform(c) for c in _operands(node))
 
@@ -2395,7 +2435,7 @@ def _validated_agg_source(source: Any, *, func_name: str, original: str) -> Any:
     """Validate a functional aggregation's first argument as its source; an attached
     (re-aggregation) or mixed source is accepted."""
     leaves = list(_source_leaves(source))
-    if any(isinstance(leaf, (AggCall, TransformCall)) for leaf in leaves):
+    if any(isinstance(leaf, (AggCall, TransformCall, Filtered)) for leaf in leaves):
         return source
     if not isinstance(source, _AGG_SOURCE_KINDS):
         raise ValueError(
@@ -2460,6 +2500,9 @@ def _onto_path_node(node: Any, *, path: Tuple[str, ...], memo: Dict[int, Any]) -
         return node.model_copy(update={"operand": _onto_path(node.operand, path=path, memo=memo)})
     if isinstance(node, BoolOp):
         return node.model_copy(update={"operands": tuple(_onto_path(o, path=path, memo=memo) for o in node.operands)})
+    if isinstance(node, Filtered):
+        return node.model_copy(update={"operand": _onto_path(node.operand, path=path, memo=memo),
+                                       "condition": _onto_path(node.condition, path=path, memo=memo)})
     return node
 
 
@@ -2496,6 +2539,20 @@ def _aggregation_children(node: AggCall) -> Iterator[Tuple[Any, Optional[str]]]:
     yield node.args, None
     yield from ((value, None) for name, value in node.kwargs if name not in _WORD_ARGUMENTS)
     yield node.filter, None
+
+
+def map_partition_keys(node: Any, *, spell: Callable[[Any], Any]) -> Any:
+    """``node`` with every ``partition_by=`` value replaced by ``spell(value)``."""
+    if isinstance(node, tuple):
+        return tuple(map_partition_keys(n, spell=spell) for n in node)
+    if not isinstance(node, BaseModel):
+        return node
+    if isinstance(node, NamedArg) and node.name.lower() == "partition_by":
+        return node.model_copy(update={"value": spell(map_partition_keys(node.value, spell=spell))})
+    update = {f: map_partition_keys(getattr(node, f), spell=spell) for f in type(node).model_fields}
+    if isinstance(node, (AggCall, TransformCall)):
+        update["kwargs"] = tuple((k, spell(v) if k.lower() == "partition_by" else v) for k, v in update["kwargs"])
+    return node.model_copy(update=update)
 
 
 def walk_references(node: Any, aggregation: Optional[str] = None) -> Iterator[Tuple[Any, Optional[str]]]:
@@ -3286,12 +3343,10 @@ _STATEMENT_OPS = {"==": "=", "!=": "<>"}
 
 
 class _Style(Enum):
-    """How the renderer spells: canonical with written quoting kept, canonical quote-blind (identity), or the pre-2.0
-    result-name seed (quote-blind)."""
+    """How the renderer spells: canonical with written quoting kept, or canonical quote-blind (identity)."""
 
     CANONICAL = "canonical"
     IDENTITY = "identity"
-    LEGACY = "legacy"
     #: Canonical, as a SLayer SQL statement spells it.
     STATEMENT = "statement"
 
@@ -3303,7 +3358,7 @@ def _is_null(node: Any) -> bool:
 def _argument_text(node: Any, *, style: _Style) -> str:
     """A non-scalar call's argument: a ``name = value`` comparison parenthesised, so it never reads as a keyword."""
     text = _render(node, style=style)
-    if (style is not _Style.LEGACY and isinstance(node, Cmp) and node.op == "==" and isinstance(node.left, Ref)
+    if (isinstance(node, Cmp) and node.op == "==" and isinstance(node.left, Ref)
             and not _reference_text(node.left, style=style).startswith('"')):
         return f"({text})"
     return text
@@ -3322,11 +3377,11 @@ def _canonical_call_params(
 
 
 def _canonical_kwarg(name: str, value: Any, *, bare_direction: bool, style: _Style) -> str:
-    """``name=value``; a transform's recognised ``direction`` renders normalised (bare in the legacy seed)."""
+    """``name=value``; a transform's recognised ``direction`` renders normalised."""
     if bare_direction and name == "direction" and isinstance(value, Literal):
         direction = normalize_direction(value.value)
         if direction is not None:
-            return direction if style is _Style.LEGACY else f"direction='{direction}'"
+            return f"direction='{direction}'"
     return f"{name}={_canonical_kwarg_text(value, style=style)}"
 
 
@@ -3393,8 +3448,9 @@ _ARITH_PREC = {"+": _P_ADD, "-": _P_ADD, "*": _P_MUL, "/": _P_MUL, "%": _P_MUL}
 
 
 def _written_in(node: Any, *, style: _Style) -> bool:
-    """Whether ``node`` renders as ``x in y``: a list membership, outside the legacy seed."""
-    return style is not _Style.LEGACY and isinstance(node, ScalarCall) and node.list_membership is not None
+    """Whether ``node`` renders as ``x in y``: a list membership."""
+    del style
+    return isinstance(node, ScalarCall) and node.list_membership is not None
 
 
 def _precedence(node: Any, *, style: _Style) -> int:
@@ -3446,12 +3502,6 @@ def quote_blind_metric_text(parsed: Any) -> str:
     return _render(parsed, style=_Style.IDENTITY)
 
 
-def legacy_result_name_seed(parsed: Any) -> str:
-    """The text result keys are named from: the canonical text in the pre-2.0 aggregation spelling, so keys stay
-    stable. Never parsed or shown."""
-    return _render(parsed, style=_Style.LEGACY)
-
-
 def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat per-node-kind rendering table; each branch is one spelling rule.
     if isinstance(parsed, SUBQUERY_NODES):
         return _subquery_text(parsed, style=style)
@@ -3494,11 +3544,11 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
     if isinstance(parsed, (Arith, Cmp)):
         prec = _precedence(parsed, style=style)
         left = _operand_text(parsed.left, minimum=prec + 1 if isinstance(parsed, Cmp) else prec, style=style)
-        if style is not _Style.LEGACY and isinstance(parsed, Cmp) and parsed.op in ("is", _IS_NOT) and _is_null(parsed.right):
+        if isinstance(parsed, Cmp) and parsed.op in ("is", _IS_NOT) and _is_null(parsed.right):
             return f"{left} {parsed.op.upper()} NULL"
         right = _operand_text(parsed.right, minimum=prec + 1, style=style)
         ops = _STATEMENT_OPS if style is _Style.STATEMENT else _CANONICAL_OPS
-        return f"{left} {parsed.op if style is _Style.LEGACY else ops.get(parsed.op, parsed.op)} {right}"
+        return f"{left} {ops.get(parsed.op, parsed.op)} {right}"
     if isinstance(parsed, UnaryOp):
         operand = _operand_text(parsed.operand, minimum=_precedence(parsed, style=style) + 1, style=style)
         return f"not {operand}" if parsed.op == "not" else f"{parsed.op}{operand}"
@@ -3507,6 +3557,11 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
         return f" {parsed.op} ".join(_operand_text(o, minimum=prec + 1, style=style) for o in parsed.operands)
     if isinstance(parsed, WindowCall):
         return _window_text(parsed, style=style)
+    if isinstance(parsed, Filtered):
+        operand = _render(parsed.operand, style=style)
+        if isinstance(parsed.operand, (AggCall, WindowCall)) or _precedence(parsed.operand, style=style) < _P_ATOM:
+            operand = f"({operand})"
+        return f"{operand} FILTER (WHERE {_render(parsed.condition, style=style)})"
     return str(parsed)
 
 
@@ -3549,7 +3604,7 @@ def _window_head_text(call: ParsedExpr, *, style: _Style) -> str:
     elif call.agg == "count_distinct":
         head = f"COUNT(DISTINCT {_render(call.source, style=style)})"
     else:
-        return _canonical_agg_text(call, style=_Style.CANONICAL if style is _Style.LEGACY else style)
+        return _canonical_agg_text(call, style=style)
     return head if call.filter is None else f"{head} FILTER (WHERE {_render(call.filter, style=style)})"
 
 
@@ -3564,14 +3619,10 @@ def _frame_text(frame: WindowFrame) -> str:
 
 
 def _canonical_agg_text(parsed: AggCall, *, style: _Style) -> str:
-    source = _render(parsed.source, style=style)
-    if style is _Style.LEGACY and isinstance(parsed.source, (Ref, DottedRef, StarSource)):
-        text = f"{source}:{parsed.agg}{_canonical_call_params(parsed.args, parsed.kwargs, style=style)}"
-    else:
-        parts = [_argument_text(parsed.source, style=style)]
-        parts += [_argument_text(a, style=style) for a in parsed.args]
-        parts += [f"{k}={_canonical_kwarg_text(v, style=style)}" for k, v in parsed.kwargs]
-        text = f"{parsed.agg}({', '.join(parts)})"
+    parts = [_argument_text(parsed.source, style=style)]
+    parts += [_argument_text(a, style=style) for a in parsed.args]
+    parts += [f"{k}={_canonical_kwarg_text(v, style=style)}" for k, v in parsed.kwargs]
+    text = f"{parsed.agg}({', '.join(parts)})"
     if parsed.filter is not None:
         text += f" FILTER (WHERE {_render(parsed.filter, style=style)})"
     return text
@@ -3680,7 +3731,7 @@ class MappingExpression(BaseModel):
 
 
 _WHERE_RE = re.compile(r"(?<![\w.$])where(?![\w$])", re.IGNORECASE)
-_ROW_LEVEL_REFUSED = (AggCall, TransformCall, WindowCall, StarSource)
+_ROW_LEVEL_REFUSED = (AggCall, TransformCall, WindowCall, StarSource, Filtered)
 
 
 def _top_level_where(text: str) -> Optional[re.Match[str]]:
@@ -3715,7 +3766,7 @@ def _closing_paren(text: str, open_at: int) -> int:
 
 
 def _row_level(text: str, *, part: str) -> ParsedExpr:
-    parsed = parse_expr(text)
+    parsed = _read(text).parsed  # Ossie text: its legacy spellings are not deprecations
     for node in walk_parsed(parsed):
         if isinstance(node, _ROW_LEVEL_REFUSED):
             kind = "a window" if isinstance(node, WindowCall) else "an aggregate or a transform"
@@ -3803,14 +3854,6 @@ def read_requires(text: str) -> RequiresReading:
             isinstance(n, Ref) and n.quoted for n in nodes):
         return RequiresReading(kind="plain", variable=next(iter(names)), tree=tree)
     return RequiresReading(kind="other")
-
-
-def requires_violation(constraint: str, *, variable: str, expression: str) -> List[str]:
-    """The Mode-B filter conditions keeping the rows where mapping ``expression`` maps a value violating plain
-    ``constraint`` over ``variable``: a non-NULL value under the mapping's predicate, the constraint false."""
-    value = parse_mapping_expression(expression).value
-    violated = map_refs(read_formula(constraint), lambda ref: value if ref == Ref(name=variable) else ref)
-    return [*mapped_value(expression).conditions(), canonical_metric_text(UnaryOp(op="not", operand=violated))]
 
 
 def _rewritten(text: str, *, spans: List[_ColonSpan], start: int, end: int, units: frozenset[str]) -> str:
@@ -5757,7 +5800,7 @@ __all__ = [
     "positional_uses", "statement_expression_reading", "unbound_positionals",
     "FORMULA_AGGREGATES", "FormulaAggregate", "FormulaCall", "FormulaExists", "FormulaFact", "FormulaStep",
     "FormulaWhere", "read_formula",
-    "AggOf", "Cte", "DerivedTable", "Exists", "GroupBy", "GroupingElement", "InSubquery", "JoinedTable", "Quantified",
+    "AggOf", "Filtered", "Cte", "DerivedTable", "Exists", "GroupBy", "GroupingElement", "InSubquery", "JoinedTable", "Quantified",
     "ScalarSubquery", "SUBQUERY_NODES", "SelectItem", "SetOperation", "SqlExpr", "SqlName",
     "SqlOrderItem", "SqlQuery", "SqlSelect", "TableName", "parse_statement",
     "Extend", "ExtendMetric", "ExtendRelationship", "ITEM_OPTION_KEYS", "SETTING_KEYS", "SqlOption", "SqlOptions",
@@ -5766,11 +5809,11 @@ __all__ = [
     "AggCall", "ArrayLit", "Arith", "BoolOp", "CallSource", "Cast", "Cmp", "DottedRef", "Literal", "ParsedExpr",
     "BoundVariable", "Placeholder", "Ref", "ScalarCall", "StarSource", "TemporalLiteral", "TransformCall", "TupleLit", "UnaryOp",
     "CallSpan", "DateTrunc", "MappingExpression", "NamedArg", "DATE_TRUNC_FORM", "call_spans", "legacy_spans",
-    "parse_mapping_expression", "MappedValue", "mapped_value", "RequiresReading", "read_requires", "requires_violation",
+    "parse_mapping_expression", "MappedValue", "mapped_value", "RequiresReading", "read_requires",
     "aggregation_reading", "bind_variables", "call_keywords", "call_source", "canonical_metric_text",
     "classify_arguments", "colon_twin", "comparison_hint",
     "bare_literal_text", "dotted_quoting", "drop_root_hop", "drop_root_qualifier", "has_bindings", "keyword_spelling",
-    "legacy_result_name_seed", "map_refs", "metric_dependency_problems", "metric_text_at_path", "onto_path",
+    "map_refs", "metric_dependency_problems", "metric_text_at_path", "onto_path",
     "quote_blind_metric_text", "statement_text",
     "parse_bound_expr", "parse_expr", "parse_template", "placeholder_names", "positional_hint", "referenced_paths",
     "respell_references", "rewrite_colon_spans", "root_relative", "split_entity_agg_ref", "StringLiteralSpan",

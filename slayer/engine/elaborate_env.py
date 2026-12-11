@@ -46,6 +46,7 @@ from slayer.core.errors import (
     NameCollisionError,
     ParameterGrainError,
     PartitionKeyError,
+    PartitionKeyWithoutPrimaryKeyError,
     PositionTypingError,
     ReaggregationError,
     ScalarOperandTypeError,
@@ -68,6 +69,7 @@ from slayer.core.keys import (
     WindowKey,
     window_operand_grain,
     is_transform,
+    reads_query_window,
     transform_operands,
     display_token,
     DATE_ADD_COUNT_ARG,
@@ -291,7 +293,7 @@ def type_filter_conjunct(
     else field over its attached constituents; else :class:`PositionTypingError` naming each failure."""
     constituents, through_dimension = filter_constituents(cj, dim_keys=classes.dim_keys)
     if not constituents:
-        return ConjunctTyping(MaskTyping.FIELD, 1 if through_dimension else 0)
+        return ConjunctTyping(MaskTyping.FIELD, 1 if through_dimension or reads_query_window(cj) else 0)
     metric = _metric_failure(cj, classes=classes, witness=witness)
     if metric is None:
         return ConjunctTyping(MaskTyping.METRIC, 1)
@@ -368,7 +370,7 @@ def type_position_conjunct(
     :class:`PositionTypingError` naming both failures. Field wins a tie."""
     field_blockers, attached = _field_blockers(cj, row_agg_set)
     if not field_blockers:
-        return ConjunctTyping(MaskTyping.FIELD, 1 if attached else 0)
+        return ConjunctTyping(MaskTyping.FIELD, 1 if attached or reads_query_window(cj) else 0)
     if has_metric_position:
         metric_blockers = row_refs_off_grain(cj, dim_keys)
         if not metric_blockers:
@@ -400,6 +402,17 @@ def check_row_window(key: WindowKey) -> None:
             summary=f"The window `{key_display(key)}` names no dataset, so no rows to run over: it reads no field, "
             f"or only the time spine's.",
             suggestion="Read a field of the dataset whose rows it numbers or aggregates, e.g. ORDER BY orders.id.",
+        )
+
+
+def check_keyless_window_anchor(*, window: WindowKey, dataset: str, keyless: bool) -> None:
+    """A query window over a dataset with no primary key runs only over the population's rows (queries/window-functions)."""
+    if keyless:
+        raise WindowFunctionError(
+            summary=f"The window `{key_display(window)}` runs over the rows of {dataset!r}, which has no primary key, "
+            f"read from another dataset's rows: its values cannot be matched back to those rows.",
+            suggestion=f"Declare a primary key on {dataset!r}, or compute the window in an inner raw-row stage over "
+            f"{dataset!r} and read it from there.",
         )
 
 
@@ -787,6 +800,15 @@ def check_metric_dedupe_collision(
             summary=f"Metrics {prior_expression!r} and {expression!r} merge into "
             f"one result column {public_name!r} but declare different label/type.",
             suggestion="Rename one (set 'alias') to disambiguate.",
+        )
+
+
+def check_derived_name_collision(*, name: str, first: str, second: str, collides: bool) -> None:
+    """Two distinct entries may not take one name, one of them derived."""
+    if collides:
+        raise NameCollisionError(
+            summary=f"{first!r} and {second!r} both take the name {name!r}.",
+            suggestion="Give one an 'alias' to disambiguate.",
         )
 
 
@@ -2532,6 +2554,17 @@ def check_transform_inputs(*, roots, projected_grain_keys: frozenset) -> None:
                 f"or compute it in an earlier stage of a multi-stage "
                 f"`source_queries` dataset.",
             )
+
+
+def check_partition_rows_keyed(*, label: str, pk: ValueKey, dataset: Optional[str]) -> None:
+    """A dataset named as a partition key stands for its primary key: a keyless one's rows are refused."""
+    if isinstance(pk, StarKey):
+        raise PartitionKeyWithoutPrimaryKeyError(
+            summary=f"The partition_by key names the rows of {dataset!r}, which declares no primary key.",
+            location=label,
+            suggestion=f"Declare `primary_key` on the fields that identify a row of {dataset!r}, or partition by "
+            f"those fields.",
+        )
 
 
 def check_partition_key_resolves(

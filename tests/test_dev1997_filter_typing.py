@@ -58,14 +58,14 @@ def _outermost_terms(key: Any) -> List[Any]:
 
 
 class TestTypingOrder:
-    @pytest.mark.parametrize("text", [
-        "orders.status = 'ok'",
-        f"{ROW_NUMBER} = 1",
-    ], ids=["plain-field", "row-window"])
-    def test_aggregate_free_is_a_stratum0_field(self, text) -> None:
-        _, typing = _only(text)
+    def test_aggregate_free_is_a_stratum0_field(self) -> None:
+        _, typing = _only("orders.status = 'ok'")
         assert (typing.typing, typing.stratum) == (MaskTyping.FIELD, 0)
         assert tuple(typing.constituents) == ()
+
+    def test_a_conjunct_reading_a_query_window_is_a_stratum1_field(self) -> None:
+        _, typing = _only(f"{ROW_NUMBER} = 1")
+        assert (typing.typing, typing.stratum) == (MaskTyping.FIELD, 1)
 
     def test_dimension_value_reading_an_aggregate_is_a_stratum1_field_without_constituents(self) -> None:
         _, typing = _only(f"{BAND35} = 1", dimensions=["orders.region", {"field": BAND35, "alias": "band"}])

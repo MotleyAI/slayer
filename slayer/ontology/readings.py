@@ -6,7 +6,7 @@ from __future__ import annotations
 from slayer.core.warnings import RuleNotEvaluatedWarning
 from slayer.ontology.findings import OntologyFinding, not_evaluated_text
 from slayer.ontology.ontology import Ontology
-from slayer.ontology.readable import readable
+from slayer.ontology.readable import readable, targeted
 from slayer.ontology.rewrite import unreadable
 from slayer.ontology.rules import read_rules
 from slayer.ontology.use import StoredUse
@@ -21,16 +21,11 @@ def entry_warnings(ontology: Ontology) -> list[RuleNotEvaluatedWarning]:
         for r in read_rules(ontology) if r.reason is not None]
 
 
-def _targeted(use: StoredUse) -> list[str]:
-    """The ontologies ``use``'s resolving mappings target, each once."""
-    return list(dict.fromkeys(str((m.data.get("ontology_ref") or {}).get("name")) for m in use.mappings))
-
-
 def mapping_findings(use: StoredUse, *, mapping: str | None = None) -> list[OntologyFinding]:
     """The members ``use``'s mappings leave unreadable (of the ontology ``mapping`` targets, when given), as
     ``not_evaluated`` findings."""
     out: list[OntologyFinding] = []
-    for name in _targeted(use):
+    for name in targeted(use):
         view = readable(use, name)
         if view is None or (mapping is not None and mapping not in view.mappings):
             continue
@@ -46,7 +41,7 @@ def mapping_findings(use: StoredUse, *, mapping: str | None = None) -> list[Onto
 def rule_findings(use: StoredUse) -> list[OntologyFinding]:
     """Every ``not_evaluated`` finding of ``use``: each entry not evaluated, then each member left unreadable."""
     out: list[OntologyFinding] = []
-    for name in _targeted(use):
+    for name in targeted(use):
         view = readable(use, name)
         if view is None:
             continue

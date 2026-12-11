@@ -479,7 +479,7 @@ Every rule stated for a time dimension's column SHALL apply to an expression tim
 
 ### Requirement: Time dimension names
 
-A time dimension SHALL accept an optional `name`. An unnamed column time dimension SHALL keep its existing result key. An unnamed expression time dimension SHALL be named by the same sanitising rule as an unnamed computed dimension, and its result key SHALL be that name prefixed by its references' common anchor (`queries/references`), extended with the granularity exactly when another projected time dimension shares its bound source. A named time dimension's result key SHALL be its bare name, never extended with the granularity. Names SHALL be unique across a query's dimensions and time dimensions; a collision SHALL fail at construction naming it. A time dimension MAY be referred to by its name from `main_time_dimension` and from `partition_by=`, exactly as a computed dimension is by its name.
+A time dimension SHALL accept an optional `name`. An unnamed column time dimension SHALL keep its existing result key. An unnamed expression time dimension SHALL be named by the one naming rule that names an unnamed computed dimension (`queries/measure-naming` › One namer derives every name, at every depth), its own granularity never entering the name, and its result key SHALL be that name prefixed by its references' common anchor (`queries/references`), extended with the granularity exactly when another projected time dimension shares its bound source. A named time dimension's result key SHALL be its bare name, never extended with the granularity. Names SHALL be unique across a query's dimensions and time dimensions; a collision between given names SHALL fail at construction naming it, and one involving a derived name at binding, naming it. A time dimension MAY be referred to by its name from `main_time_dimension` and from `partition_by=`, exactly as a computed dimension is by its name.
 
 #### Scenario: Unnamed expression time dimension's key
 - **WHEN** a query on `orders` buckets `coalesce(shipped_at, created_at)` at `month`
@@ -500,6 +500,10 @@ A time dimension SHALL accept an optional `name`. An unnamed column time dimensi
 #### Scenario: Name collision rejected
 - **WHEN** a query declares a computed dimension and a time dimension both named `m`
 - **THEN** construction fails with an error naming `m`
+
+#### Scenario: Derived-name collision rejected at binding
+- **WHEN** a query declares an unnamed computed dimension `coalesce(orders.shipped_at, orders.created_at)` and an unnamed time dimension bucketing `coalesce(orders.shipped_at, orders.created_at)` at `month`, and another declares two distinct unnamed computed dimensions whose derived names coincide
+- **THEN** binding fails with an error naming the shared name and suggesting an `alias`
 
 ### Requirement: Re-bucketing is judged per bucketed leaf
 
@@ -535,7 +539,7 @@ A time dimension carrying Cube's `dateRange` SHALL behave exactly as the same ti
 
 ### Requirement: A time bucket of an attached value behaves as a column's in every time position
 
-A time dimension whose field reads attached values (› Time dimensions accept row-level expressions) SHALL behave in every time position exactly as a time dimension on a column holding the field's per-row values: it is a grain member and a time axis like any other; its `date_range` and frame bounds restrict the home rows whose value falls in the range and `whole_periods_only` snaps them; time-ordered transforms (`cumsum`, `lag`, `lead`, `time_shift`, `change`, `change_pct`, `consecutive_periods`) and `window=` aggregations use it as their axis; a ranked aggregation's default ranking key reads its per-row value, judged by `queries/semantics` › Home dataset (Axiom 2.4) like any ranking key; the same bucket text in a filter, an order key or a measure is the projected bucket; and a downstream stage sees it as a temporal column carrying the bucket granularity, re-bucketable under the existing nesting rule. A bucket's recorded granularity and time zone SHALL be part of its operand's type: a value-picking aggregation (`min`, `max`, `first`, `last`) keeps its input's, any other aggregate is unbucketed, and the re-bucketing and zone checks SHALL read that type, never the aggregate's interior. A time-ordered transform inside the time dimension whose axis would be that time dimension itself SHALL fail with the time-axis typed error of `queries/semantics` › Transforms are typed (11.3).
+A time dimension whose field reads attached values (› Time dimensions accept row-level expressions) SHALL behave in every time position exactly as a time dimension on a column holding the field's per-row values: it is a grain member and a time axis like any other; its `date_range` and frame bounds restrict the home rows whose value falls in the range and `whole_periods_only` snaps them; time-ordered transforms (`cumsum`, `lag`, `lead`, `time_shift`, `change`, `change_pct`, `consecutive_periods`) and `window=` aggregations use it as their axis; a ranked aggregation's default ranking key reads its per-row value, judged by `queries/semantics` › Home dataset (Axiom 2.4) like any ranking key — except a ranked aggregation the value contains, for which it is no candidate (`aggregations/functional-form` › Default ranking key); the same bucket text in a filter, an order key or a measure is the projected bucket; and a downstream stage sees it as a temporal column carrying the bucket granularity, re-bucketable under the existing nesting rule. A bucket's recorded granularity and time zone SHALL be part of its operand's type: a value-picking aggregation (`min`, `max`, `first`, `last`) keeps its input's, any other aggregate is unbucketed, and the re-bucketing and zone checks SHALL read that type, never the aggregate's interior. A time-ordered transform inside the time dimension whose axis would be that time dimension itself SHALL fail with the time-axis typed error of `queries/semantics` › Transforms are typed (11.3).
 
 #### Scenario: Cohort month
 - **WHEN** a query on `orders` has `time_dimensions=[{"field": "min(orders.ordered_at, partition_by=orders.customer_id)", "granularity": "month", "alias": "cohort"}]` and the measure `sum(orders.amount)`
@@ -596,3 +600,26 @@ A time dimension whose field reads attached values (› Time dimensions accept r
 #### Scenario: Time-ordered transform as its own axis
 - **WHEN** the only time dimension is `time_shift(min(orders.ordered_at, partition_by=orders.customer_id), 1)` at `month`
 - **THEN** planning fails with the time-axis typed error, and no SQL is generated
+
+#### Scenario: A ranked cohort is no default ranking key of itself
+- **WHEN** a query on `orders` has `time_dimensions=[{"field": "first(orders.ordered_at, partition_by=orders.customer_id)", "granularity": "month", "alias": "cohort"}]` and the measure `sum(orders.amount)`
+- **THEN** it returns the rows of the cohort-month query (› Cohort month), by executed values on SQLite and DuckDB
+
+### Requirement: A time bucket of an aggregate is attributed by the aggregate's grain
+A dimension or time dimension that buckets an aggregate — a time dimension with a granularity over it, `date_trunc` of it, or a bucket of a row-level expression over it — SHALL be attributable to an aggregation exactly when the same aggregate unbucketed is: when the aggregation's home determines every member of the bucketed aggregate's grain (semantics Axioms 2.3, 5 and 7). Such a dimension SHALL then carry no `associated` warning, SHALL answer under `to_many_handling='error'`, and SHALL never be associated; its rows SHALL be the rows it returns when associated, whatever the population.
+
+#### Scenario: A cohort year is attributed from a determining home
+- **WHEN** on data where each lineitem has one order and each order one customer, a query with the time dimensions `min(orders.order_date, partition_by=orders.customer_key)` (granularity `year`) and `orders.order_date` (granularity `year`) and the metric `lineitem.revenue` runs with the population `orders`, with `lineitem`, and with none
+- **THEN** none of the three carries an `associated` warning, all three return the same rows, and the earliest cohort's revenue in its own year equals all revenue of that year
+
+#### Scenario: The error mode answers
+- **WHEN** the same query runs with `to_many_handling='error'`
+- **THEN** it returns the same rows instead of refusing the cohort dimension
+
+#### Scenario: Every bucketing spelling
+- **WHEN** the cohort year is written as the dimension `date_trunc('year', min(orders.order_date, partition_by=orders.customer_key))` and as `date_trunc('year', coalesce(min(orders.order_date, partition_by=orders.customer_key), DATE '1900-01-01'))`
+- **THEN** each carries no `associated` warning and returns the rows of the time-dimension spelling
+
+#### Scenario: An undetermined grain still associates
+- **WHEN** the cohort year is `min(lineitem.ship_date, partition_by=lineitem.part_key)` bucketed by year, and the metric is `orders.total_price`
+- **THEN** the dimension is associated with the `associated` warning, as the same aggregate unbucketed is

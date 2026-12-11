@@ -117,7 +117,7 @@ class ValueRegistry:
             expression=declared_name,
             canonical=canonical_alias if (
                 canonical_alias is not None
-                and canonical_alias in self._source_fields
+                and canonical_alias.casefold() in {f.casefold() for f in self._source_fields}
             ) else None,
             dataset=self._host_dataset_name,
         )
