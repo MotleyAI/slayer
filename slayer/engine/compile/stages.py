@@ -5609,7 +5609,10 @@ def compile_stage(
     steps (population disposal, redundant-partition strip, total routing) run here only."""
     registry = ProducerRegistry(attaches)
     registry.update(producer_registry or {})
-    return _emit_planned(_route_top_level(env, producer_registry=registry))
+    planned = _emit_planned(_route_top_level(env, producer_registry=registry))
+    if attaches is None:  # standalone: its own registry is the statement's
+        planned = planned.model_copy(update={"attached_types": registry.attaches.resolved()})
+    return planned
 
 
 def _host_level_windows(prebound: PreboundQuery, *, homes: AggregateHomes) -> Dict[WindowKey, bool]:

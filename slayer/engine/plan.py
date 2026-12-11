@@ -948,7 +948,8 @@ def plan_stages(
             anchor=bundle.stage_anchors.get(q.name or ROOT_STAGE),
             variables=bundle.stage_variable_layers.get(q.name) if named and q.name else None,
         )
-    return planner.state.planned
+    table = planner.attaches.resolved()
+    return [p.model_copy(update={"attached_types": table}) for p in planner.state.planned]
 
 
 _NUMERIC_ORDER = (DataType.INTEGER, DataType.DECIMAL, DataType.FLOAT)
