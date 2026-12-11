@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import AbstractSet, Dict, FrozenSet, List, Optional, Set, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, InstanceOf
 
 from slayer.core.enums import DataType
 from slayer.core.errors import AmbiguousReferenceError
@@ -34,11 +34,11 @@ class SiblingStage(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     identity: str
-    stage: Optional[SlayerQuery] = None
-    named: Dict[str, SlayerQuery] = Field(default_factory=dict)
+    stage: Optional[InstanceOf[SlayerQuery]] = None
+    named: Dict[str, InstanceOf[SlayerQuery]] = Field(default_factory=dict)
     displays: Dict[str, str] = Field(default_factory=dict)
     sets: FrozenSet[str] = frozenset()
-    naming: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    naming: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
 
 
 class _Reading(BaseModel):
@@ -48,8 +48,8 @@ class _Reading(BaseModel):
 
     outputs: Tuple[str, ...] = ()
     grain: Optional[Tuple[str, ...]] = None
-    root: Optional[SlayerDataset] = None
-    datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    root: Optional[InstanceOf[SlayerDataset]] = None
+    datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     passes: Tuple[_Pass, ...] = ()
 
 
@@ -153,8 +153,8 @@ class _Respeller(BaseModel):
     reaches none of them."""
 
     head: str
-    root: SlayerDataset
-    datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    root: InstanceOf[SlayerDataset]
+    datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
 
     def heads(self, ref: FieldRef) -> bool:
         """Whether ``ref`` reads a field under ``head``."""
