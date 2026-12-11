@@ -67,12 +67,14 @@ def _months(o: Outcome) -> dict[str, Any]:
 
 
 def _approx(d: dict[Any, Any]) -> dict[Any, Any]:
-    return {k: (None if v is None else pytest.approx(v, abs=1e-9)) for k, v in d.items()}
+    """``outcome`` rounds floats to 6 places."""
+    return {k: (None if v is None else pytest.approx(v, abs=1e-6)) for k, v in d.items()}
 
 
 async def _refused(engine: SlayerQueryEngine, query: dict[str, Any]) -> BaseException:
+    parsed = SlayerQuery.model_validate(query)
     with pytest.raises(QueryTypeError) as err:
-        await engine.execute(SlayerQuery.model_validate(query))
+        await engine.execute(parsed)
     return err.value
 
 
@@ -150,6 +152,11 @@ class TestReaggregationPartitionedByItsOperand:
         assert o.columns == ["orders.region", "v"]
         assert _values(o, "orders.region") == FIRSTS
 
+    async def test_population_omitted(self, grammar: SlayerQueryEngine) -> None:
+        """The operand agrees on no query key: it adds no restriction to the inferred rows."""
+        o = await outcome(grammar, {"dimensions": ["orders.region"], "metrics": [{"metric": SELF_KEYED, "alias": "v"}]})
+        assert _values(o, "orders.region") == FIRSTS
+
     async def test_equals_the_by_name_spelling(self, grammar: SlayerQueryEngine) -> None:
         inline = await outcome(grammar, _q(dimensions=["orders.region"], metric=SELF_KEYED))
         named = await outcome(grammar, _q(dimensions=BY_NAME_DIMS, metric=BY_NAME))
@@ -179,8 +186,20 @@ class TestReaggregationPartitionedByItsOperand:
 
 
 @MODULE_LOOP
-async def test_reaggregation_partitioned_by_a_transform(monthly: SlayerQueryEngine) -> None:
-    o = await outcome(monthly, _q(time_dimensions=MONTH, metric=f"max(sum(orders.amount), partition_by={FY_SHIFT})"))
+async def test_temporal_aggregate_key_in_a_measure_typed_filter(grammar: SlayerQueryEngine) -> None:
+    """The key's producer answers both the join and the filter; its value is read from that producer."""
+    o = await outcome(grammar, _q(dimensions=["orders.region"], metric="count(orders.*)",
+                                  filter=[f"max(orders.created_at, partition_by={FIRST_BY_REGION}) > {AFTER_FEB}"]))
+    assert _values(o, "orders.region") == {"US": 2, None: 1}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("population", ["orders", None], ids=["named", "omitted"])
+async def test_reaggregation_partitioned_by_a_transform(monthly: SlayerQueryEngine, population: str | None) -> None:
+    query = _q(time_dimensions=MONTH, metric=f"max(sum(orders.amount), partition_by={FY_SHIFT})")
+    if population is None:
+        del query["population"]
+    o = await outcome(monthly, query)
     assert _months(o) == _approx({"2024-03": 20, "2024-04": 20, "2025-03": 30, "2025-04": 40})
 
 
@@ -207,7 +226,8 @@ class TestUndeterminedAggregateOuterKey:
         err = await _refused(grammar, _q(dimensions=["orders.region"], metric=CITY_MAX_BY_REGION_TOTAL,
                                          to_many_handling=mode))
         assert isinstance(err, PartitionKeyError)
-        assert "sum(amount" in str(err) and "region" in str(err)
+        assert "sum(amount" in str(err)
+        assert "region" in str(err)
 
 
 # --------------------------------------------------------------------------- #
@@ -227,6 +247,15 @@ class TestCrossDatasetAggregateOuterKey:
         o = await outcome(grammar, _q(dimensions=[TIER], metric=_by_tier("orders.customer_id", TIER_SIZE)))
         twin = await outcome(grammar, _q(dimensions=[TIER], metric=_by_tier("orders.customer_id", TIER)))
         assert _values(o, TIER) == {"gold": 30.0, "silver": 70.0}
+        assert _values(o, TIER) == _values(twin, TIER)
+
+    async def test_local_key_pinned_over_a_to_one_hop(self, grammar: SlayerQueryEngine) -> None:
+        """Tier totals gold 30 (customers 1, 3), silver 70: each customer's order count lands in its tier's group."""
+        operand = "count(orders.id, partition_by=orders.customer_id)"
+        o = await outcome(grammar, _q(dimensions=[TIER], metric=(
+            f"sum({operand}, partition_by=sum(orders.amount, partition_by={TIER}))")))
+        twin = await outcome(grammar, _q(dimensions=[TIER], metric=f"sum({operand}, partition_by={TIER})"))
+        assert _values(o, TIER) == {"gold": 3, "silver": 2}
         assert _values(o, TIER) == _values(twin, TIER)
 
     async def test_undetermined_associates(self, grammar: SlayerQueryEngine) -> None:
@@ -287,9 +316,9 @@ _BUNDLE = ResolvedSourceBundle(dialect="duckdb", population=orders_dataset(), re
 
 def test_producer_leaving_an_off_grain_aggregate_inline_raises() -> None:
     """A producer at ``city`` answering a ``region``-partitioned aggregate inline would compute it per city."""
+    query = _producer("orders.city", metric="sum(orders.amount, partition_by=orders.region)")
     with pytest.raises(ValueError, match="routing") as err:
-        plan_as_producer(query=_producer("orders.city", metric="sum(orders.amount, partition_by=orders.region)"),
-                         bundle=_BUNDLE)
+        plan_as_producer(query=query, bundle=_BUNDLE)
     assert not isinstance(err.value, SlayerError)
     assert "amount_sum_partition_by_region" in str(err.value)
 

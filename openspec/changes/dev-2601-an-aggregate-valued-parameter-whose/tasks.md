@@ -41,15 +41,15 @@ module `tests/test_aggregate_valued_partition_keys.py` unless a scenario's natur
 
 - [ ] 2.1 Carry at emission (design Decision 2): route every non-inline producer root's undimensioned grain keys where
   a root is emitted in `discovery._Walker`; remove the two per-site `carried_keys` calls; verify 1.1, 1.2 and 1.7 pass
-- [ ] 2.2 One join-key rule (Decision 3): combined re-aggregation synthesis reads the row-phase producer answers for its
+- [x] 2.2 One join-key rule (Decision 3): combined re-aggregation synthesis reads the row-phase producer answers for its
   join keys; verify 1.3 and 1.4 progress past routing
-- [ ] 2.3 One "agrees with every cell" rule (Decision 4) in `row_supply._Rule`; verify 1.3 and 1.4 pass
-- [ ] 2.4 Re-aggregation operand reads an aggregate-valued outer key at its own grain (Decision 5); verify 1.5 and 1.6
+- [x] 2.3 One "agrees with every cell" rule (Decision 4) in `row_supply._Rule`; verify 1.3 and 1.4 pass
+- [x] 2.4 Re-aggregation operand reads an aggregate-valued outer key at its own grain (Decision 5); verify 1.5 and 1.6
   pass
-- [ ] 2.5 Producer-level routing invariant (Decision 6); verify 1.9 passes and the local test scope (`la-affected-tests
+- [x] 2.5 Producer-level routing invariant (Decision 6); verify 1.9 passes and the local test scope (`la-affected-tests
   --base main` plus the partitioned-aggregate, re-aggregation, transform-parameter and golden suites) stays green — if
   the invariant fires on a legitimate shape, STOP and ask
-- [ ] 2.6 Docs: none expected (no user-facing syntax or requirement-text change); confirm `docs/concepts/` examples
+- [x] 2.6 Docs: none expected (no user-facing syntax or requirement-text change); confirm `docs/concepts/` examples
   of `partition_by=` with aggregate keys still hold
-- [ ] 2.7 Enforcement bundle: `la-arch-check`, LikeC4 validation, `la-typecheck` baseline, `ruff check slayer/ tests/`;
+- [x] 2.7 Enforcement bundle: `la-arch-check`, LikeC4 validation, `la-typecheck` baseline, `ruff check slayer/ tests/`;
   all green

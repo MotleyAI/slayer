@@ -37,6 +37,7 @@ from slayer.core.keys import (
     unanchored_leaves,
     is_framed_path,
     is_ranked,
+    is_reaggregation_key,
     SLOT_COMPOSITE_KINDS,
     AggregateKey,
     FieldKey,
@@ -176,15 +177,23 @@ def refuse_untrusted_inputs(
     if host is None:
         return
     for root in roots:
-        for k in walk_value_keys(root):
+        for k in _host_judged_keys(root):
             if isinstance(k, AggregateKey) and k in homes.by_key:
                 check_inputs_trusted(alias=key_display(k), hop=untrusted_input_hop(
                     agg=k, host=host, bundle=bundle, homes=homes))
-                check_inputs_trusted(alias=key_display(k), hop=_carried_key_hop(
-                    k.partition_keys or (), host=host, grain=grain, bundle=bundle))
+                if not is_reaggregation_key(k):
+                    check_inputs_trusted(alias=key_display(k), hop=_carried_key_hop(
+                        k.partition_keys or (), host=host, grain=grain, bundle=bundle))
             elif cell_keys := cell_read_keys(k):
                 check_inputs_trusted(alias=key_display(k), hop=_carried_key_hop(
                     cell_keys, host=host, grain=grain, bundle=bundle))
+
+
+def _host_judged_keys(key: ValueKey) -> Iterator[ValueKey]:
+    """``key``'s nodes, but a re-aggregation's own outer keys: its operand dataset judges those."""
+    yield key
+    for c in (key.ungrained() if is_reaggregation_key(key) else key).children():
+        yield from _host_judged_keys(c)
 
 
 def _carried_key_hop(

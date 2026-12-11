@@ -238,12 +238,14 @@ class _Rule(BaseModel):
         """``c``'s cells on ``keys``: an aggregate's are its home's, by its own route, whatever its ``FILTER``; a
         transform's or re-aggregation's are its own operand's, read on ``keys``. ``full``: ``None`` unless its home
         reads every key; else ``[]`` when it reads none (it agrees with every cell)."""
+        buckets = self.typing.buckets
+        if not keys and not buckets:
+            return []
         if is_nested_operand(c):
             return self._operand(c, keys=keys, shifts=shifts, full=full)
         home = self.typing.home(c)
         if home is None:
             return None if full else []
-        buckets = self.typing.buckets
         path = self.typing.home_path(c) if isinstance(c, AggregateKey) else None
         tuple_keys = [k for k in keys if k not in buckets]
         read = tuple(k for k in self.typing.reads(tuple_keys, home=home, path=path) if k not in self.linked)
