@@ -4467,7 +4467,7 @@ def _assert_inline_aggregates_determined(
     keys = [*(dm.bound.value_key for dm in prebound.declared_metrics),
             *(bf.value_key for bf in prebound.bound_filters), *(sp.bound.value_key for sp in prebound.order_specs)]
     for vk in keys:
-        for k in walk_value_keys(vk):
+        for k in _computed_here(vk):
             if isinstance(k, AggregateKey) and any(grain_witness(
                     key=pk, grain=grain, host_dataset=scope.population,
                     datasets_by_name=bundle.datasets_by_name, bundle=bundle) is not None
@@ -4476,6 +4476,14 @@ def _assert_inline_aggregates_determined(
                     f"Aggregate {_canonical_name(k)!r} is computed inline by a producer at a grain its own does not "
                     f"determine — a routing gap the planner cannot compile."
                 )
+
+
+def _computed_here(key: ValueKey) -> Iterator[ValueKey]:
+    """``key``'s nodes, but an attached value's members: another producer computes those."""
+    yield key
+    if not isinstance(key, AttachedKey):
+        for c in key.children():
+            yield from _computed_here(c)
 
 
 def _aggregate_terms_under_root(
