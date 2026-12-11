@@ -111,19 +111,19 @@ class SupplyTyping(BaseModel):
         return None if home is None else self.bundle.factor_free(home)
 
     def read(self, key: ValueKey, *, home: SlayerDataset, path: Optional[Tuple[str, ...]] = None,
-             ) -> Optional[ValueKey]:
-        """``key`` read from ``home`` by its own route (from the frame ``path`` names)."""
+             source: Optional[ValueKey] = None) -> Optional[ValueKey]:
+        """``key`` read from ``home`` through the frame ``path`` names (``source``: the aggregation's)."""
         return home_reach(key, home=home, host=self.host, datasets_by_name=self.datasets, path=path,
-                          fanning=self.associates)
+                          fanning=self.associates, source=source)
 
     def reads(self, keys: Sequence[ValueKey], *, home: SlayerDataset, path: Optional[Tuple[str, ...]] = None,
-              ) -> Tuple[ValueKey, ...]:
+              source: Optional[ValueKey] = None) -> Tuple[ValueKey, ...]:
         """The ``keys`` ``home`` determines, or associates when the stage associates."""
         bundle = self.bundle if home.name == self.host.name else self.bundle.rerooted(home)
         datasets = {**self.datasets, home.name: home}
         out: List[ValueKey] = []
         for k in keys:
-            found = self.read(k, home=home, path=path)
+            found = self.read(k, home=home, path=path, source=source)
             if found is not None and (self.associates or grain_member_attributable(
                     key=found, target_path=(), root_dataset=home, datasets_by_name=datasets, bundle=bundle,
                     host_dataset=home, host_name=home.name)):
@@ -244,9 +244,10 @@ class _Rule(BaseModel):
         if home is None:
             return None if full else []
         buckets = self.typing.buckets
-        path = self.typing.home_path(c) if isinstance(c, AggregateKey) else None
+        path, source = (self.typing.home_path(c), c.source) if isinstance(c, AggregateKey) else (None, None)
         tuple_keys = [k for k in keys if k not in buckets]
-        read = tuple(k for k in self.typing.reads(tuple_keys, home=home, path=path) if k not in self.linked)
+        read = tuple(k for k in self.typing.reads(tuple_keys, home=home, path=path, source=source)
+                     if k not in self.linked)
         if full and len(read) != len(tuple_keys):
             return None
         if not read and not buckets:
@@ -426,7 +427,7 @@ def _reaches(c: ValueKey, key: ValueKey, *, typing: SupplyTyping) -> bool:
     home = typing.home(c)
     if home is None or not isinstance(c, AggregateKey):
         return True
-    return typing.read(key, home=home, path=typing.home_path(c)) is not None
+    return typing.read(key, home=home, path=typing.home_path(c), source=c.source) is not None
 
 
 def unreached_keys(constituents: Sequence[ValueKey], *, keys: Sequence[ValueKey], typing: SupplyTyping,
