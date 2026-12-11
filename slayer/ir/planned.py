@@ -10,7 +10,7 @@ from typing import (
     AbstractSet, Dict, Hashable, Iterable, Iterator, List, Literal, Optional, Sequence, Tuple, TypeAlias, TypedDict, Union, cast,
 )
 
-from pydantic import BaseModel, InstanceOf, ConfigDict, Field, model_validator
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field, field_validator, model_validator
 
 from slayer.core.enums import DataType, TypeKind
 from slayer.core.errors import MaterialisationStageError
@@ -419,6 +419,13 @@ class EntityDedup(BaseModel):
     entity_keys: List[ValueKey] = Field(default_factory=list)
 
 
+def _row_ranking_key(key: Optional[ValueKey]) -> Optional[ValueKey]:
+    """A kernel's ranking key is a row value of the rows it ranks: no unsubstituted aggregate or transform."""
+    if key is not None and any(isinstance(k, (AggregateKey, TransformKey)) for k in walk_value_keys(key)):
+        raise ValueError(f"a ranking key is a row value, never an aggregate or transform: {key!r}")
+    return key
+
+
 class RankedProducerKernel(BaseModel):
     """A ``first``/``last`` producer: one row per grain group, picked by ranking."""
 
@@ -429,6 +436,8 @@ class RankedProducerKernel(BaseModel):
     ranking_time_key: ValueKey
     #: Set when associating: the ranking runs over the deduplicated entity rows.
     association: Optional[EntityDedup] = None
+
+    _ranking_key_is_row_value = field_validator("ranking_time_key")(_row_ranking_key)
 
 
 class PickedParam(BaseModel):
@@ -480,6 +489,8 @@ class TrailingWindowProducerKernel(BaseModel):
     association: Optional[EntityDedup] = None
     #: Set over an operand's cells: an interval row's time is its cell's bucket start.
     cell_time: Optional[CellWindowTime] = None
+
+    _ranking_key_is_row_value = field_validator("ranking_time_key")(_row_ranking_key)
 
 
 class AssociationProducerKernel(BaseModel):

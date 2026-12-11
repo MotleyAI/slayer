@@ -512,6 +512,10 @@ class PartitionKeyError(QueryTypeError):
     """A ``partition_by=`` key that does not resolve or is not attributable."""
 
 
+class PartitionKeyWithoutPrimaryKeyError(QueryTypeError):
+    """A dataset named as a ``partition_by=`` key whose rows have no declared primary key."""
+
+
 class UnsafeRelationshipInputError(QueryTypeError):
     """An aggregate input read across an unproven or fanning relationship hop."""
 
