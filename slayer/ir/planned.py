@@ -44,6 +44,7 @@ BoundFilterId = str
 
 
 __all__ = [
+    "AnswerSlot",
     "BoundFilterId",
     "CellWindowTime",
     "EmptyBaseGrainPlan",
@@ -256,6 +257,16 @@ class MaskEntry(BaseModel):
     stratum: int
     # Mirrors ``BoundFilter.row_restriction``.
     row_restriction: bool = False
+
+
+class AnswerSlot(BaseModel):
+    """The slot a synthesized producer's reader reads for one declared root at one phase."""
+
+    model_config = ConfigDict(frozen=True)
+
+    root: ValueKey
+    phase: Phase
+    slot_id: SlotId
 
 
 class OrderEntry(BaseModel):
@@ -724,6 +735,8 @@ class PlannedQuery(BaseModel):
     field_relation: Optional[str] = None
     row_slots: List[ValueSlot] = Field(default_factory=list)
     aggregate_slots: List[ValueSlot] = Field(default_factory=list)
+    #: A synthesized producer's declared roots, each by (root, phase): the slot its reader reads.
+    answer_slots: List[AnswerSlot] = Field(default_factory=list)
     regroup_attach_plans: List["RegroupAttachPlan"] = Field(default_factory=list)
     combined_expression_slots: List[ValueSlot] = Field(default_factory=list)
     transform_layers: List[TransformLayer] = Field(default_factory=list)
