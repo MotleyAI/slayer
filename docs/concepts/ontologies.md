@@ -55,12 +55,18 @@ These run on every save and edit of a mapping, an ontology, a semantic model or 
 
 ## Checks against the data
 
-`validate_datasets` runs these as SLayer queries under the caller's policies and reports the violating rows' count and up to five samples:
+`validate_datasets` runs these as SLayer queries under the caller's policies and reports the violations' count and up to five samples:
 
-- **Value constraints.** Each value-type `requires` in the plain Layer 1 subset — the value type as the only variable, literals, comparisons, `AND`, `OR`, `NOT`, `IN` — supertypes' included, at every position mapping that value type or a subtype from one dataset: rows where the mapped value is not NULL, the mapping's predicate holds and the rule does not.
-- **Required links.** Each entity-level `requires` that is a single path `E.r` (`requires: [ Airport.latitude ]`), per position producing `E` objects: the objects (identifiers with no NULL part) that no mapped position links through `E.r` with a non-NULL value, across datasets.
+- **Value constraints** (`constraint`). Each value-type `requires` that is a condition on the value type alone — literals, comparisons, `IN`, arithmetic, Layer 1 functions (`LENGTH(BusinessPartnerNumber) <= 10`), `AND`, `OR`, `NOT` — supertypes' included, at every position mapping that value type or a subtype from one dataset: rows where the mapped value is not NULL, the mapping's predicate holds and the rule does not.
+- **Required links** (`required_link`). Each entity-level `requires` that is a single path `E.r` (`requires: [ Airport.latitude ]`), per position producing `E` objects: the objects (identifiers with no NULL part) that no mapped position links through `E.r` with a non-NULL value, across datasets.
+- **Rules** (`rule`), once per ontology over every mapping that targets it, read as a concept query reads the data:
+  - document level: a closed formula of comparisons over literals, arithmetic, functions, aggregates `AGG[ e WHERE F ]` without `GROUP BY` over one concept each, and `EXISTS ( F )` (`COUNT[Airport] > 0`); one violation when it does not hold;
+  - entity level: a condition on one variable named after the concept or a supertype (`Payment.id > 0`), for every object of the concept, a subtype's included;
+  - relationship level: a condition on the relationship's roles by effective name, for every first-role object with a link, counted once (`Flight.scheduled_departure < Flight.scheduled_arrival`, `Employee <> manager`); a further role reads the link's role, which needs the relationship binary and `ManyToOne` or `OneToOne`.
 
-Everything SLayer cannot check is listed as `not_checked` with its reason: every other `requires` (document, concept or relationship level), every position whose expression reads several datasets, every check the database rejects, and every mapping that does not resolve (its `ontology` is null when the stored mapping names none readably). Every ontology finding is report-only: `slayer validate-datasets --force-clean` never acts on one.
+Conditions are two-valued, as Ossie reads them: a comparison over a missing link or a value that is absent is false, so `NOT (Person.monthly_income > 500)` holds for a person with no income, and a flight with a departure and no arrival violates `Flight.scheduled_departure < Flight.scheduled_arrival`. Entities compare by their identifying values (`Flight.operated_by(Aircraft.carrier)`).
+
+Everything SLayer does not check is listed as `not_checked`, with a typed `reason` and a `detail` naming what it concerns: a rule that is not read (`unparseable`, `unknown_name`, `type_mismatch`, `dataset_field`, `not_functional`, `outside_subset`, `unevaluated_dependency`), one reading a member the caller's mappings leave unreadable (`not_mapped`, `several_datasets`, `identifier_mismatch`), a position whose expression reads several datasets (`several_datasets`), a check the database rejects (`query_failed`, with its message) and a mapping that does not resolve (`unresolved_mapping`, with its problems; its `ontology` is null when the stored mapping names none readably). `inspect` of an ontology shows each `requires` entry as checked or with the reason the ontology alone gives. Every ontology finding is report-only: `slayer validate-datasets --force-clean` never acts on one.
 
 ## Queries by concept
 

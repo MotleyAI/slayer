@@ -44,6 +44,11 @@ def relationship_entry(entry: dict[str, Any], name: str) -> dict[str, Any]:
     return hit
 
 
+def _reading(entry: str, reason: str | None = None) -> dict[str, Any]:
+    """A ``requires`` entry as the concept graph shows it: checked, or with its reason."""
+    return {"entry": entry, "evaluated": reason is None, "reason": reason}
+
+
 def assert_graph_markdown(text: str) -> None:
     assert all(s in text for s in ("NrMinutes", "departure_delay", "FLIGHT.dep_delay")), text
 
@@ -163,11 +168,12 @@ async def test_the_concept_graph_carries_identifiers_requires_and_descriptions(t
     payload = await inspect_json(storage, FLIGHTS, "ontology")
     airport = concept_entry(payload, "Airport")
     assert airport["identify_by"] == ["code"]
-    assert airport["requires"] == ["Airport.latitude", "Airport.longitude"]
+    assert airport["requires"] == [_reading("Airport.latitude"), _reading("Airport.longitude")]
     assert concept_entry(payload, "NrMinutes")["description"] == "Unit of measure for time in minutes"
-    assert concept_entry(payload, "DistanceGroup")["requires"] == ["1 <= DistanceGroup", "DistanceGroup <= 10"]
+    assert concept_entry(payload, "DistanceGroup")["requires"] == [_reading("1 <= DistanceGroup"),
+                                                                   _reading("DistanceGroup <= 10")]
     route = concept_entry(payload, "Route")
-    assert relationship_entry(route, "destination")["requires"] == ["NOT Route.departure(Airport)"]
+    assert relationship_entry(route, "destination")["requires"] == [_reading("NOT Route.departure(Airport)")]
     assert concept_entry(payload, "Polygon")["fields"] == []
 
 
@@ -254,3 +260,28 @@ async def test_the_remote_python_client_inspect_shows_annotations(tmp_path: Path
     assert_graph_markdown(await client.inspect(reference=FLIGHTS, entity_type="ontology"))
     graph = json.loads(await client.inspect(reference=FLIGHTS, entity_type="ontology", format="json"))
     assert concept_entry(graph, "Delay")["extends"] == ["NrMinutes"]
+
+
+
+async def test_requires_readings_in_the_concept_graph(tmp_path: Path) -> None:
+    """Spec scenario: Requires readings in the concept graph."""
+    grouped = "COUNT[Flight WHERE Flight.route(Route) GROUP BY Route] > 0"
+
+    def added(document: dict[str, Any]) -> None:
+        [route] = [c for c in document["ontology"] if c["concept"] == "Route"]
+        route["requires"] = [grouped]
+
+    storage = await flights_store("yaml", tmp_path)
+    await storage.save_ontology_text(name=FLIGHTS, text=edited(example("flights.ontology.yaml"), added),
+                                     warnings_out=[])
+    payload = await inspect_json(storage, FLIGHTS, "ontology")
+    assert payload["requires"] == [_reading("COUNT[Airport] > 0"), _reading("COUNT[Carrier] > 0")]
+    route = concept_entry(payload, "Route")
+    assert route["requires"] == [_reading(grouped, "outside_subset")]
+    assert relationship_entry(route, "destination")["requires"] == [_reading("NOT Route.departure(Airport)")]
+    assert concept_entry(payload, "Airport")["requires"] == [_reading("Airport.latitude"),
+                                                             _reading("Airport.longitude")]
+    assert concept_entry(payload, "DistanceGroup")["requires"] == [_reading("1 <= DistanceGroup"),
+                                                                   _reading("DistanceGroup <= 10")]
+    text = await markdown(storage, FLIGHTS, "ontology")
+    assert all(s in text for s in ("COUNT[Airport] > 0", grouped, "outside_subset")), text
