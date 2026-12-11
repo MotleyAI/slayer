@@ -66,8 +66,13 @@ from slayer.sql.dialects._ordered_set_split import (
 )
 from slayer.sql.dialects.patterns import RE2, RegexFlavour
 from slayer.sql.dialects.reflection import (
+    CatalogConnection,
+    LevelEquality,
+    NameEquality,
     ResultColumnType,
     SchemaLocation,
+    call,
+    fetch,
     info_schema_type,
     result_column_type_of_name,
 )
@@ -80,6 +85,23 @@ _SQL_SERVER_2022 = (16, 0, 0)
 _SQL_SERVER_2025 = (17, 0, 0)
 _GATED_FUNCTIONS = REGEX_LIBRARY | {"greatest", "least", "json_value"}
 _HIGH_SURROGATES = (55296, 56319)
+#: ``COLLATIONPROPERTY(…, 'ComparisonStyle')`` bits; kana type and width are compared exactly.
+_IGNORE_CASE, _IGNORE_ACCENTS = 1, 2
+
+
+def _comparison_style(collation: Expression) -> Expression:
+    """``CAST(COLLATIONPROPERTY(CAST(<collation> AS NVARCHAR(128)), 'ComparisonStyle') AS INT)`` (drivers cannot
+    fetch its ``sql_variant``)."""
+    style = call("COLLATIONPROPERTY", exp.cast(collation, exp.DataType.build("NVARCHAR(128)", dialect="tsql")),
+                 exp.Literal.string("ComparisonStyle"))
+    return exp.cast(style, exp.DataType.build("INT", dialect="tsql"))
+
+
+def _level_of_style(style: Any) -> LevelEquality:
+    if style is None:
+        return LevelEquality()
+    bits = int(style)
+    return LevelEquality(rule="fold" if bits & _IGNORE_CASE else "exact", ignore_accents=bool(bits & _IGNORE_ACCENTS))
 _NVARCHAR_MAX = exp.DataType.build("NVARCHAR(MAX)", dialect="tsql")
 #: Matching compares binary; counting needs a supplementary-character (``_SC``) collation, which no binary one is.
 _BINARY = "Latin1_General_100_BIN2"
@@ -357,6 +379,21 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema", "sys"})
     nulls_clause: bool = False
     ds_type_aliases: frozenset[str] = frozenset({"mssql", "sqlserver", "tsql"})
+
+    def reflect_name_equality(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+    ) -> NameEquality:
+        """Database names by the server's collation, schema and table names by the current database's."""
+        styles = exp.select(
+            _comparison_style(call("SERVERPROPERTY", exp.Literal.string("Collation"))),
+            _comparison_style(call("DATABASEPROPERTYEX", call("DB_NAME"), exp.Literal.string("Collation"))),
+        )
+        rows = fetch(connection, styles, dialect=self.sqlglot_name)
+        if not rows:
+            return NameEquality()
+        server, database = rows[0][0], rows[0][1]
+        return NameEquality(catalogs=_level_of_style(server), schemas=_level_of_style(database),
+                            tables=_level_of_style(database))
     transaction_mode: ClassVar[TransactionMode] = "driver_autocommit"
     vendor_cast_types: ClassVar[frozenset[DType]] = frozenset({
         exp.DataType.Type.MONEY, exp.DataType.Type.SMALLMONEY,

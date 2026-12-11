@@ -12,7 +12,7 @@ from sqlalchemy.sql.elements import quoted_name
 from sqlglot import exp
 
 from slayer.core.deprecation import warn_deprecated
-from slayer.sql.dialects.reflection import LiveName, SchemaLocation
+from slayer.sql.dialects.reflection import LiveName, NameEquality, SchemaLocation
 from slayer.sql.schema_spelling import SpelledPart, read_schema_spelling
 
 if TYPE_CHECKING:
@@ -35,20 +35,26 @@ def denoted_live(name: str, *, dialect: Optional[SqlDialect]) -> str:
     return denoted_identifier(exp.Identifier(this=str(name), quoted=exact), dialect=dialect)
 
 
-def same_live_name(found: str, wanted: str, *, dialect: SqlDialect) -> bool:
-    """Whether two live names name one object: exactly by their denoted names where either is a ``quoted_name``,
-    else case-insensitively (a database that never flags a name folds or compares without case)."""
-    if getattr(found, "quote", None) is True or getattr(wanted, "quote", None) is True:
-        return denoted_live(found, dialect=dialect) == denoted_live(wanted, dialect=dialect)
-    return found.casefold() == wanted.casefold()
+def catalog_name_key(name: str, *, dialect: Optional[SqlDialect], equality: NameEquality) -> str:
+    """A live catalog name's key under ``equality``: two names are one catalog exactly when their keys are equal."""
+    return equality.catalog_key(denoted_live(name, dialect=dialect))
 
 
-def listing_has(listed: Sequence[SchemaLocation], location: SchemaLocation, *, dialect: SqlDialect) -> bool:
-    """Whether ``location`` is among ``listed`` (no catalog: in any)."""
-    catalog = location.catalog
+def schema_name_key(name: str, *, dialect: Optional[SqlDialect], equality: NameEquality) -> str:
+    """A live schema name's key under ``equality``."""
+    return equality.schema_key(denoted_live(name, dialect=dialect))
+
+
+def listing_has(
+    listed: Sequence[SchemaLocation], location: SchemaLocation, *, dialect: SqlDialect, equality: NameEquality,
+) -> bool:
+    """Whether ``location`` is among ``listed`` (no catalog: in any), compared by ``equality``."""
+    name = schema_name_key(location.name, dialect=dialect, equality=equality)
+    catalog = None if not location.catalog else catalog_name_key(location.catalog, dialect=dialect,
+                                                                 equality=equality)
     return any(
-        same_live_name(found.name, location.name, dialect=dialect)
-        and (not catalog or same_live_name(found.catalog or "", catalog, dialect=dialect))
+        schema_name_key(found.name, dialect=dialect, equality=equality) == name
+        and (catalog is None or catalog_name_key(found.catalog or "", dialect=dialect, equality=equality) == catalog)
         for found in listed
     )
 
@@ -88,13 +94,20 @@ class SpelledSchema(BaseModel, frozen=True):
     typed_catalog: Optional[LiveName] = None
 
 
-def _is_current(catalog: Optional[str], *, dialect: SqlDialect, current_catalog: Optional[str]) -> bool:
-    return catalog is None or denoted_live(catalog, dialect=dialect) == current_catalog
+def _is_current(
+    catalog: Optional[str], *, dialect: SqlDialect, current_catalog: Optional[str], equality: NameEquality,
+) -> bool:
+    return catalog is None or (
+        current_catalog is not None
+        and catalog_name_key(catalog, dialect=dialect, equality=equality) == equality.catalog_key(current_catalog)
+    )
 
 
-def _legacy_reading(text: str, *, dialect: SqlDialect, current_catalog: Optional[str]) -> SpelledSchema:
+def _legacy_reading(
+    text: str, *, dialect: SqlDialect, current_catalog: Optional[str], equality: NameEquality,
+) -> SpelledSchema:
     legacy = location_of_legacy_token(text.strip(), dialect=dialect)
-    own = _is_current(legacy.catalog, dialect=dialect, current_catalog=current_catalog)
+    own = _is_current(legacy.catalog, dialect=dialect, current_catalog=current_catalog, equality=equality)
     read_as = schema_spelling([legacy.name] if own else [str(legacy.catalog), legacy.name], dialect=dialect)
     warn_deprecated(
         f"Schema {text!r} is read as {read_as}: quote a schema name holding a dot "
@@ -104,10 +117,14 @@ def _legacy_reading(text: str, *, dialect: SqlDialect, current_catalog: Optional
     return SpelledSchema(location=legacy, typed_catalog=legacy.catalog)
 
 
-def read_schema_location(text: str, *, dialect: SqlDialect, current_catalog: Optional[str]) -> SpelledSchema:
+def read_schema_location(
+    text: str, *, dialect: SqlDialect, current_catalog: Optional[str], equality: Optional[NameEquality] = None,
+) -> SpelledSchema:
     """A typed or persisted schema spelling by SLayer's identifier rule, ``current_catalog`` the connection's (a
-    denoted name, ``None`` when unknown); an unquoted dotted spelling that does not read as a reachable
-    ``[catalog.]schema`` keeps its old reading, with a ``FutureWarning``."""
+    denoted name, ``None`` when unknown) and ``equality`` its name equality (default: the dialect's static one);
+    an unquoted dotted spelling that does not read as a reachable ``[catalog.]schema`` keeps its old reading, with
+    a ``FutureWarning``."""
+    equality = equality if equality is not None else dialect.name_equality
     if not text.strip():
         raise ValueError("an empty schema name")
     parts = read_schema_spelling(text)
@@ -117,11 +134,11 @@ def read_schema_location(text: str, *, dialect: SqlDialect, current_catalog: Opt
         return SpelledSchema(location=SchemaLocation(name=name, catalog=typed), typed_catalog=typed)
     if parts is not None and len(parts) == 2 and (
         dialect.catalog_qualified_schema_tokens
-        or (current_catalog is not None and _is_current(parts[0].text, dialect=dialect, current_catalog=current_catalog))
+        or _is_current(parts[0].text, dialect=dialect, current_catalog=current_catalog, equality=equality)
     ):
         return SpelledSchema(location=SchemaLocation(name=parts[1].text, catalog=parts[0].text),
                              typed_catalog=parts[0].text)
-    return _legacy_reading(text, dialect=dialect, current_catalog=current_catalog)
+    return _legacy_reading(text, dialect=dialect, current_catalog=current_catalog, equality=equality)
 
 
 def persisted_schema_location(

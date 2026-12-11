@@ -63,6 +63,7 @@ from slayer.sql._identifier_fit import (
 from slayer.sql.dialects.schema_names import listing_has
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
+    NameEquality,
     ObjectListing,
     ReflectedColumn,
     ResultColumnType,
@@ -1097,6 +1098,9 @@ class SqlDialect(BaseModel):
 
     # Whether quoting an identifier changes which object it names, and how an unquoted one is folded.
     identifier_folding: ClassVar[IdentifierFolding] = "none"
+
+    # How the database compares names, where no server or session setting decides it.
+    name_equality: ClassVar[NameEquality] = NameEquality()
 
     transaction_mode: ClassVar[TransactionMode] = "driver"
 
@@ -3145,12 +3149,19 @@ class SqlDialect(BaseModel):
         """Every visible schema; the Inspector's names, each one schema."""
         return [SchemaLocation(name=name) for name in inspector.get_schema_names() or []]
 
+    def reflect_name_equality(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+    ) -> NameEquality:
+        """Hook: how the database compares names; a dialect whose equality follows a setting reads it."""
+        return self.name_equality
+
     def reflect_schema_exists(
         self, *, connection: CatalogConnection | None, inspector: Any, location: SchemaLocation,
+        equality: NameEquality,
     ) -> bool:
-        """Whether ``location`` exists: by default, whether it is listed."""
+        """Whether ``location`` exists: by default, whether it is listed, compared by ``equality``."""
         return listing_has(self.reflect_schema_locations(connection=connection, inspector=inspector), location,
-                           dialect=self)
+                           dialect=self, equality=equality)
 
     def reflect_schema_objects(
         self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
@@ -3181,10 +3192,6 @@ class SqlDialect(BaseModel):
     ) -> bool:
         """Whether ``location`` names an existing table or view."""
         return bool(inspector.has_table(location.name, schema=self.inspector_schema(location.schema_location)))
-
-    def normalize_reflected_name(self, name: str) -> str:
-        """Hook: a schema name as reflection reports it (case-folding dialects lower an all-upper name)."""
-        return name
 
 
 _MixinBase = SqlDialect if TYPE_CHECKING else object

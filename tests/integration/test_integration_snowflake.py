@@ -1577,13 +1577,20 @@ async def test_quoted_identifiers_ignoring_case_compare_folded(sf_ignoring_case:
     assert await _sf_validate(sf_ignoring_case, [_mixed_orders(sf_transient_schema, sf_ignoring_case)]) == []
 
 
-async def test_the_name_equality_follows_the_session_parameter(sf_ignoring_case: DatasourceConfig,
-                                                               sf_datasource: DatasourceConfig) -> None:
-    for ds, folded in ((sf_ignoring_case, True), (sf_datasource, False)):
-        sql_client = client.SlayerSQLClient(datasource=ds)
-        try:
-            equality = await sql_client.name_equality()
-        finally:
-            await sql_client.aclose()
-            sql_client.close()
-        assert (equality.schema_key("Mixed") == equality.schema_key("MIXED")) is folded
+async def _sf_name_equality(ds: DatasourceConfig) -> Any:
+    sql_client = client.SlayerSQLClient(datasource=ds)
+    try:
+        return await sql_client.name_equality()
+    finally:
+        await sql_client.aclose()
+        sql_client.close()
+
+
+async def test_the_name_equality_follows_the_session_parameter(sf_ignoring_case: DatasourceConfig) -> None:
+    equality = await _sf_name_equality(sf_ignoring_case)
+    assert equality.schema_key("Mixed") == equality.schema_key("MIXED")
+
+
+async def test_the_name_equality_is_exact_by_default(sf_datasource: DatasourceConfig) -> None:
+    equality = await _sf_name_equality(sf_datasource)
+    assert equality.schema_key("Mixed") != equality.schema_key("MIXED")

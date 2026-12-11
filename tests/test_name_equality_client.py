@@ -26,7 +26,7 @@ from slayer.live_schema.schema_scope import SchemaContext, resolve_ingest_scope
 from slayer.sql.dialects.postgres import PostgresDialect
 from slayer.sql.dialects.reflection import LevelEquality, NameEquality
 from tests._dotted_schema_local import run_duck
-from tests._gateway_harness import RecordingClient
+from tests._gateway_harness import PredatingClient
 from tests._pg_helpers import pg_database
 
 name_equality_pg = factories.postgresql_proc(port=None, postgres_options="-c unix_socket_directories=")
@@ -118,23 +118,27 @@ class TestFailures:
 
 class TestPredatingClient:
     @pytest.fixture
-    async def recording(self, shop_duck: DatasourceConfig) -> AsyncIterator[RecordingClient]:
+    async def recording(self, shop_duck: DatasourceConfig) -> AsyncIterator[PredatingClient]:
         inner = SlayerSQLClient(datasource=shop_duck)
-        yield RecordingClient(inner=inner, datasource=shop_duck)
+        yield PredatingClient(inner=inner, datasource=shop_duck)
         await _closed(inner)
         engine_factory.invalidate_engine(shop_duck)
 
-    async def test_it_compares_exactly(self, recording: RecordingClient) -> None:
+    async def test_it_compares_exactly(self, recording: PredatingClient) -> None:
         assert await name_equality_of(recording) == EXACT
-        assert (await SchemaContext.read(recording)).name_equality == EXACT
+        assert (await SchemaContext.read(
+            recording)).name_equality == EXACT  # pyright: ignore[reportArgumentType]  # predates name_equality()
 
-    async def test_its_datasource_ingests(self, recording: RecordingClient) -> None:
+    async def test_its_datasource_ingests(self, recording: PredatingClient) -> None:
         """Spec: database/client-contract › A client predating the method."""
-        scope = await resolve_ingest_scope(client=recording, requested=["Shop", "shop"], all_schemas=False,
-                                           datasource_schema=None)
+        scope = await resolve_ingest_scope(
+            client=recording,  # pyright: ignore[reportArgumentType]  # predates name_equality()
+            requested=["Shop", "shop"], all_schemas=False, datasource_schema=None)
         assert len(scope.schemas) == 2
-        report = await ingestion.ingest_datasource_report_async(recording.datasource, client=recording,
-                                                                schemas=["Shop"])
+        report = await ingestion.ingest_datasource_report_async(
+            recording.datasource,
+            client=recording,  # pyright: ignore[reportArgumentType]  # predates name_equality()
+            schemas=["Shop"])
         assert [d.sql_table for d in report.datasets] == ["Shop.orders"]
 
 

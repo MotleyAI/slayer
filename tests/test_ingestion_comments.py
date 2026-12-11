@@ -44,7 +44,7 @@ from slayer.live_schema.schema_scope import SchemaRef
 from slayer.mcp.server import _render_ingest_result
 from slayer.database.client import DelegatingSqlClient, SlayerSQLClient
 from slayer.sql.dialects import ReflectedColumn, SqlDialect, TableKeys, dialect_for_ds_type, dialect_for_sa_backend
-from slayer.sql.dialects.reflection import SchemaLocation, TableLocation, clean_comment
+from slayer.sql.dialects.reflection import NameEquality, SchemaLocation, TableLocation, clean_comment
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 
@@ -166,6 +166,9 @@ class _HookClient(DelegatingSqlClient):
 
     async def current_catalog(self) -> str | None:
         return None
+
+    async def name_equality(self) -> NameEquality:
+        return self._dialect.name_equality
 
     async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]:
         return self._dialect.reflect_columns(
