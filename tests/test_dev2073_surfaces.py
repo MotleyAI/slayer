@@ -99,7 +99,9 @@ class TestWireCatalogListsNamedEdges:
         usage = catalog.pg("SELECT constraint_name, column_name FROM information_schema.key_column_usage "
                            "WHERE table_name = 'orders'")
         assert {(r["constraint_name"], r["column_name"]) for r in usage} == {
-            ("billing_address", "billing_address_id"), ("shipping_address", "shipping_address_id")}
+            ("billing_address", "billing_address_id"), ("shipping_address", "shipping_address_id"),
+            ("billing_address_fkey", "billing_address_id"), ("shipping_address_fkey", "shipping_address_id"),
+            ("orders_pkey", "id")}
 
     def test_target_side_lists_no_incoming_edge(self, catalog: ServedCatalog) -> None:
         assert _constraints(catalog, "addresses") == set()

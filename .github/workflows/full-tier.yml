@@ -161,16 +161,16 @@ jobs:
         # only in those workflows. Exclude them from the always-on integration
         # job; they run on any change to the slayer package.
         #
-        # The live-Metabase e2e suite (`metabase_e2e` marker) has
-        # its own workflow at .github/workflows/pg-facade-e2e.yml — same
+        # The live-Metabase and live-Superset e2e suites (`metabase_e2e`, `superset_e2e`
+        # markers) have their own workflows (pg-facade-e2e.yml, superset-e2e.yml) — same
         # reasoning, exclude here so this job isn't on the hook for booting
-        # a Metabase container. The Ossie compliance gate's server engines run
+        # a BI-tool container. The Ossie compliance gate's server engines run
         # nightly in ossie-compliance.yml.
         # -n logical --dist loadscope: parallelise across all vCPUs, but pin each
         # test module to one worker so the notebook suite's fixed-path DuckDB
         # (single-writer) can't hit a cross-process lock. --durations logs slowest.
         run: |
-          poetry run pytest tests/ -m "integration and not metabase_e2e" --timeout=180 --durations=25 \
+          poetry run pytest tests/ -m "integration and not metabase_e2e and not superset_e2e" --timeout=180 --durations=25 \
             -n logical --dist loadscope \
             --ignore=tests/integration/test_integration_mysql.py \
             --ignore=tests/integration/test_integration_clickhouse.py \

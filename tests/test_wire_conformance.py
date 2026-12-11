@@ -169,6 +169,28 @@ def test_an_unknown_value_is_refused_and_changes_nothing(servers: Servers, value
         assert not _reads_bare_measures(connection)
 
 
+#: The doors an ``ossie-l3`` refusal names.
+LAYER3_DOORS = ("REST", "MCP", "Python client", "CLI")
+
+
+def test_ossie_l3_is_refused_naming_the_doors_that_take_it(servers: Servers) -> None:
+    with pg_connect(servers.pg_port) as connection:
+        connection.execute("SET slayer.conformance = 'ossie-l2'")
+        with pytest.raises(psycopg.Error) as raised:
+            connection.execute("SET slayer.conformance = 'ossie-l3'")
+        assert raised.value.sqlstate == INVALID_VALUE
+        for door in LAYER3_DOORS:
+            assert door in str(raised.value), str(raised.value)
+        assert _shown(connection) == OSSIE_L2
+
+
+def test_flight_refuses_ossie_l3_naming_the_doors_that_take_it(servers: Servers) -> None:
+    with pytest.raises(pa.ArrowInvalid) as raised:
+        flight_run(servers.flight_port, AGG, conformance="ossie-l3")
+    for door in LAYER3_DOORS:
+        assert door in str(raised.value), str(raised.value)
+
+
 def test_an_unknown_startup_value_is_refused(servers: Servers) -> None:
     with pytest.raises(psycopg.Error) as raised:
         _connect_and_run(servers.pg_port, options="-c slayer.conformance=ossie-l3")

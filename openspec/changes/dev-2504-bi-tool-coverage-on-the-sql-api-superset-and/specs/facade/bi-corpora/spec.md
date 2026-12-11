@@ -9,7 +9,9 @@ For each captured corpus — Superset 6.1.0 over SQLAlchemy 1.4 and psycopg2, Ta
 every distinct statement the tool sent, replayed over the Postgres wire with the protocol it was sent with, against
 the jaffle demo built with its date shift anchored at 2026-12-10, SHALL be answered as follows. A probe or catalog
 statement SHALL return the rows a Postgres 14 server holding the same relations would return for it, as pinned in the
-corpus. A write SHALL be refused with `25006`. A data statement SHALL return the rows SLayer SQL defines for it: for a
+corpus; a probe whose value is fixed per connection SHALL succeed with the column names and types its description
+gives. A no-op SHALL get its command response and an empty statement an empty-query response. A write SHALL be
+refused with `25006`. A data statement SHALL return the rows SLayer SQL defines for it: for a
 statement that reads no measure, the rows the same text returns when run directly on the demo's database over its
 tables, unless the corpus records why that database reads the text otherwise; for a statement that reads a measure,
 the rows pinned in the corpus. A statement that reads the current time SHALL succeed with the column names and types
@@ -17,8 +19,8 @@ its description gives. In every case the row description SHALL name the columns,
 gives for the statement.
 
 #### Scenario: Superset connects and reflects
-- **WHEN** the Superset corpus's connect and reflection statements are replayed — `select pg_catalog.version()`, the `hstore` type lookup, schema and table listing, and SQLAlchemy's column, primary-key, foreign-key, index, unique, check and comment queries for every jaffle table
-- **THEN** each returns its pinned rows; the column query gives each field and measure with its Postgres type name, the primary-key query gives `id` for each table, and the foreign-key query gives `orders.customer_id` → `customers.id`
+- **WHEN** the Superset corpus's connect and reflection statements are replayed — the `hstore` type lookup, schema and table listing, and SQLAlchemy's column, primary-key, foreign-key, index, unique, check and comment queries for every jaffle table
+- **THEN** each returns its pinned rows; the column query gives each field and measure with its Postgres type name, the primary-key query gives each table's declared key, and the foreign-key query gives `orders.customer_id` → `customers.id`
 
 #### Scenario: Superset charts
 - **WHEN** the Superset corpus's chart statements are replayed — aggregates aliased `"SUM(order_total)"`, five `DATE_TRUNC` grains filtered by `TO_DATE('…', 'YYYY-MM-DD')`, a series limit joined to a ranked subquery, a virtual dataset nested as `virtual_table`, `HAVING`, `SUM` over a measure column, `SELECT pg_backend_pid()` and `DISTINCT` filter values

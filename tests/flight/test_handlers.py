@@ -118,20 +118,31 @@ def test_get_table_types_returns_three_rows(handlers: FlightHandlers) -> None:
 # --- stubbed handlers --------------------------------------------------------
 
 
-def test_get_primary_keys_empty_well_typed(handlers: FlightHandlers) -> None:
-    table: ArrowTable = handlers.handle_get_primary_keys()
-    assert table.num_rows == 0
-    assert "column_name" in table.schema.names
+def _command(name: str, **fields: str) -> Any:
+    command = getattr(fsql_pb, name)()  # pyright: ignore[reportAttributeAccessIssue]
+    for field, value in fields.items():
+        setattr(command, field, value)
+    return command
+
+
+def test_get_primary_keys_lists_a_declared_key(handlers: FlightHandlers) -> None:
+    table: ArrowTable = handlers.handle_get_primary_keys(_command("CommandGetPrimaryKeys", db_schema=MODEL,
+                                                                  table="emp"))
+    assert [(r["table_name"], r["column_name"], r["key_name"], r["key_sequence"]) for r in table.to_pylist()] == [
+        ("emp", "empno", "emp_pkey", 1)]
     assert table.schema.field("key_sequence").type == pa.int32()
 
 
-def test_keys_handlers_all_empty_with_consistent_schema(handlers: FlightHandlers) -> None:
+def test_keys_handlers_list_a_foreign_key_with_a_consistent_schema(handlers: FlightHandlers) -> None:
+    by_dept = ("emp_to_dept_fkey", "emp", "deptno", "dept", "deptno")
     for tbl in (
-        handlers.handle_get_exported_keys(),
-        handlers.handle_get_imported_keys(),
-        handlers.handle_get_cross_reference(),
+        handlers.handle_get_exported_keys(_command("CommandGetExportedKeys", db_schema=MODEL, table="dept")),
+        handlers.handle_get_imported_keys(_command("CommandGetImportedKeys", db_schema=MODEL, table="emp")),
+        handlers.handle_get_cross_reference(_command("CommandGetCrossReference", pk_db_schema=MODEL, pk_table="dept",
+                                                     fk_db_schema=MODEL, fk_table="emp")),
     ):
-        assert tbl.num_rows == 0
+        assert by_dept in {(r["fk_key_name"], r["fk_table_name"], r["fk_column_name"], r["pk_table_name"],
+                            r["pk_column_name"]) for r in tbl.to_pylist()}
         assert "pk_table_name" in tbl.schema.names
         assert "fk_column_name" in tbl.schema.names
 

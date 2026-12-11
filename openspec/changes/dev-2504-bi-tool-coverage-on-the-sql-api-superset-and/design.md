@@ -46,7 +46,8 @@ item 1 (honest wire catalogs). No harness edit: the new `facade/*` groups attach
    a feature the issue does not ask for.
 4. **Oracle per corpus entry.** `(user)` A data statement reading no measure: the same text run directly on the demo
    DuckDB over its tables. A data statement reading a measure, a probe, a catalog statement: pinned rows. A write:
-   `25006`. Each entry carries its oracle tag; a check confirms a differential entry reads no measure. `(codex)` An
+   `25006`. A probe whose value is per connection (`pg_backend_pid()`) is checked as a clock entry; a no-op or empty
+   statement is checked for its command or empty-query response. Each entry carries its oracle tag; a check confirms a differential entry reads no measure. `(codex)` An
    entry whose text DuckDB reads otherwise than Postgres is tagged pinned with the reason recorded; an entry reading
    the current time is checked for success and Describe types only; each entry is replayed with the protocol it was
    captured with and its row description must equal its `Describe`.
@@ -68,6 +69,9 @@ item 1 (honest wire catalogs). No harness edit: the new `facade/*` groups attach
    exactly once, no extras, columns ordered by the key `(codex)`. A dataset with a hidden or withheld key field has no
    PK and is referenced by no FK `(codex)`. Key metadata travels through the catalog snapshot (`CatalogField` /
    `FacadeField` gain it) `(codex)`.
+   An FK is named `<relationship>_fkey` `(user)`: beside the `RELATIONSHIP` constraint of the relationship's own name,
+   names stay unique per table, so `information_schema` readers joining `key_column_usage` by name see each key column
+   once.
 10. **The FK is an extra discovery object.** `(codex)` Ossie L2 §11.3 says a relationship is not a foreign key; it
     stays a `RELATIONSHIP` constraint on its source as before. An FK row is listed in addition, only where the model
     declares the key Postgres requires, so a tool reading keys gets the join a declared key supports. No Ossie claim

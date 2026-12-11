@@ -468,8 +468,8 @@ def test_corpus_13_pgjdbc_get_columns_smoke() -> None:
     assert "Order total" in descs
 
 
-def test_corpus_14_pgjdbc_get_primary_keys_zero_rows() -> None:
-    """#14 uses _pg_expandarray + empty pg_index → 0 rows by design (Q4-a)."""
+def test_corpus_14_pgjdbc_get_primary_keys() -> None:
+    """#14: pgjdbc's ``getPrimaryKeys`` reads ``orders``' declared key."""
     sql = """
     SELECT result.TABLE_CAT AS "TABLE_CAT",
            result.TABLE_SCHEM AS "TABLE_SCHEM",
@@ -499,15 +499,16 @@ def test_corpus_14_pgjdbc_get_primary_keys_zero_rows() -> None:
     """
     result = _translate(sql, _demo_catalog())
     assert isinstance(result, PgCatalogResult)
-    assert result.batch.rows == []
+    assert [{k: v for k, v in r.items() if k != "TABLE_CAT"} for r in result.batch.rows] == [
+        {"TABLE_SCHEM": "jaffle", "TABLE_NAME": "orders", "COLUMN_NAME": "id", "KEY_SEQ": 1, "PK_NAME": "orders_pkey"}]
     # Projection column names with case-sensitive aliases preserved.
     assert [c.name for c in result.batch.columns] == [
         "TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", "COLUMN_NAME", "KEY_SEQ", "PK_NAME",
     ]
 
 
-def test_corpus_15_fk_introspection_zero_rows() -> None:
-    """A stored relationship is no foreign key: Metabase's sync finds none."""
+def test_corpus_15_fk_introspection() -> None:
+    """A relationship to a declared key is also a foreign key: Metabase's sync finds it."""
     sql = """
     SELECT "fk_ns"."nspname" AS "fk-table-schema",
            "fk_table"."relname" AS "fk-table-name",
@@ -532,10 +533,14 @@ def test_corpus_15_fk_introspection_zero_rows() -> None:
     catalog = _demo_catalog()
     result = _translate(sql, catalog)
     assert isinstance(result, PgCatalogResult)
-    assert result.batch.rows == []  # pg_constraint empty
+    assert result.batch.rows == [{
+        "fk-table-schema": "jaffle", "fk-table-name": "orders", "fk-column-name": "customer_id",
+        "pk-table-schema": "jaffle", "pk-table-name": "customers", "pk-column-name": "id"}]
     listed = _translate("SELECT constraint_name, constraint_type FROM information_schema.table_constraints", catalog)
     assert isinstance(listed, PgCatalogResult)
-    assert listed.batch.rows == [{"constraint_name": "order_customer", "constraint_type": "RELATIONSHIP"}]
+    assert sorted((r["constraint_name"], r["constraint_type"]) for r in listed.batch.rows) == [
+        ("customers_pkey", "PRIMARY KEY"), ("order_customer", "RELATIONSHIP"), ("order_customer_fkey", "FOREIGN KEY"),
+        ("orders_pkey", "PRIMARY KEY")]
     assert [c.name for c in result.batch.columns] == [
         "fk-table-schema", "fk-table-name", "fk-column-name",
         "pk-table-schema", "pk-table-name", "pk-column-name",

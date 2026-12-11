@@ -26,8 +26,8 @@ only as `Primary and foreign keys are listed where the model declares a key` giv
 
 ### Requirement: Primary and foreign keys are listed where the model declares a key
 A listed relation whose dataset marks fields `primary_key`, every one of them listed, SHALL have one primary key named
-`<dataset>_pkey` over those fields in field order. A stored relationship SHALL be one foreign key, named as the
-relationship, exactly when the relation it references has a listed primary key, the relationship pairs each column of
+`<dataset>_pkey` over those fields in field order. A stored relationship SHALL be one foreign key, named
+`<relationship>_fkey`, exactly when the relation it references has a listed primary key, the relationship pairs each column of
 that key exactly once and no other column, and its cardinality has a one side: a `MANY_TO_ONE` relationship (also
 when none is stored) and a `ONE_TO_ONE` one SHALL be held by its source, referencing its target; a `ONE_TO_MANY` one
 SHALL be held by its target, referencing its source; a `MANY_TO_MANY` one SHALL be no foreign key. A foreign key's
@@ -40,7 +40,7 @@ snapshot. A dataset with a hidden or withheld key field SHALL have no primary ke
 
 #### Scenario: A many-to-one relationship to a key
 - **WHEN** `emp` declares `empno` as its key, `dept` declares `deptno`, and `emp_to_dept` joins `emp.deptno` to `dept.deptno` with no stored cardinality
-- **THEN** `pg_constraint` lists `emp_pkey` and `dept_pkey` with `contype = 'p'`, and `emp_to_dept` on `emp` with `contype = 'f'`, `confrelid` the oid of `dept` and `conkey` / `confkey` the attribute numbers of `emp.deptno` / `dept.deptno`; `information_schema` lists the same three constraints with their key columns; Flight's `GetImportedKeys` for `emp` and `GetExportedKeys` for `dept` each return that foreign key
+- **THEN** `pg_constraint` lists `emp_pkey` and `dept_pkey` with `contype = 'p'`, and `emp_to_dept_fkey` on `emp` with `contype = 'f'`, `confrelid` the oid of `dept` and `conkey` / `confkey` the attribute numbers of `emp.deptno` / `dept.deptno`; `information_schema` lists the same three constraints with their key columns; Flight's `GetImportedKeys` for `emp` and `GetExportedKeys` for `dept` each return that foreign key
 
 #### Scenario: Each cardinality
 - **WHEN** three relationships from `a` to `b` pair `a.b_id` with `b`'s key `id`, as `MANY_TO_ONE`, `ONE_TO_ONE` and `MANY_TO_MANY`, and one from `b` to `a` pairs `b.id` with `a.b_id` as `ONE_TO_MANY`

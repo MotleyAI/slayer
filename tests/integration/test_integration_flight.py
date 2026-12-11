@@ -13,12 +13,18 @@ N=10 concurrent ``executeQuery`` smoke test.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import threading
+from pathlib import Path
 from typing import Any
 from collections.abc import Callable
 
 import pytest
+
+from slayer.core.models import SlayerDataset
+from tests.facade._bi_corpus import DATASOURCE, ForeignKey, foreign_keys
+from tests.integration._demo_build import prepare_demo_storage
 
 
 pytestmark = pytest.mark.integration
@@ -117,38 +123,71 @@ def test_get_schemas_and_tables(
         conn.close()
 
 
-def test_get_primary_keys_empty(
+def test_get_primary_keys_lists_the_declared_key(
     flight_demo_server: tuple[str, int],
     flight_jdbc_url: Callable[..., str],
     jaydebeapi_connect: Callable[..., Any],
 ) -> None:
-    """Primary-keys stub returns no rows (Phase 1 — §5.2 of the spec).
-
-    Note: the Apache JDBC driver collapses an empty pa.Table to a 0-row /
-    0-column ResultSet on the JDBC side regardless of the column metadata
-    our pa.Schema advertises; we only assert the row count here.
-    """
+    """``getPrimaryKeys`` of ``orders``: its declared key ``id``."""
     host, port = flight_demo_server
     conn = jaydebeapi_connect(flight_jdbc_url(host=host, port=port))
     try:
         meta = conn.jconn.getMetaData()
         rs = meta.getPrimaryKeys(None, None, "orders")
-        assert _drain_count(rs) == 0
+        rows = []
+        try:
+            while rs.next():
+                rows.append((str(rs.getObject(2)), str(rs.getObject(3)), str(rs.getObject(4)),
+                             int(str(rs.getObject(5))), str(rs.getObject(6))))
+        finally:
+            rs.close()
+        assert rows == [("jaffle_shop", "orders", "id", 1, "orders_pkey")]
     finally:
         conn.close()
 
 
-def test_get_keys_and_cross_reference_empty(
+def _key_columns(rs) -> set[tuple[str, str, str, str]]:
+    """``(PKTABLE_NAME, PKCOLUMN_NAME, FKTABLE_NAME, FKCOLUMN_NAME)`` of each key row; closes ``rs``."""
+    try:
+        found = set()
+        while rs.next():
+            found.add((str(rs.getObject(3)), str(rs.getObject(4)), str(rs.getObject(7)), str(rs.getObject(8))))
+        return found
+    finally:
+        rs.close()
+
+
+def _demo_foreign_keys(base: Path, prebuilt_duckdb: str) -> list[ForeignKey]:
+    _, storage = prepare_demo_storage(base_dir=str(base), prebuilt_duckdb=prebuilt_duckdb)
+
+    async def stored() -> dict[str, SlayerDataset]:
+        found = {}
+        for name in await storage.list_datasets():
+            held = await storage.get_dataset(name)
+            if held is not None and held.data_source == DATASOURCE:
+                found[held.name] = held
+        return found
+
+    return foreign_keys(asyncio.run(stored()))
+
+
+def test_get_keys_and_cross_reference(
     flight_demo_server: tuple[str, int],
     flight_jdbc_url: Callable[..., str],
     jaydebeapi_connect: Callable[..., Any],
+    shared_demo_duckdb: str,
+    tmp_path: Path,
 ) -> None:
+    exported = {(fk.target, pk, fk.table, column) for fk in _demo_foreign_keys(tmp_path, shared_demo_duckdb)
+                if fk.target == "orders" for pk, column in zip(fk.target_columns, fk.columns)}
+    by_customer = ("customers", "id", "orders", "customer_id")
     host, port = flight_demo_server
     conn = jaydebeapi_connect(flight_jdbc_url(host=host, port=port))
     try:
         meta = conn.jconn.getMetaData()
-        assert _drain_count(meta.getExportedKeys(None, None, "orders")) == 0
-        assert _drain_count(meta.getImportedKeys(None, None, "orders")) == 0
+        assert _key_columns(meta.getExportedKeys(None, None, "orders")) == exported
+        assert by_customer in _key_columns(meta.getImportedKeys(None, None, "orders"))
+        assert _key_columns(meta.getCrossReference(None, None, "customers", None, None, "orders")) == {by_customer}
         assert _drain_count(
             meta.getCrossReference(None, None, "orders", None, None, "customers")
         ) == 0

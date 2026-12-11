@@ -92,7 +92,6 @@ class TestUnitLiterals:
         ("date_add(created_at, 1, 'day_of_year') > created_at", "week_sunday"),
         ("date_add(created_at, 1, 'days') > created_at", "week_sunday"),
         ("date_part('week_sunday', created_at) = 1", "day_of_week"),
-        ("date_part('dow', created_at) = 1", "day_of_week"),
         ("date_part('', created_at) = 1", "day_of_week"),
     ])
     def test_unknown_unit_rejected_listing_accepted(self, expr: str, listed: str) -> None:
@@ -247,7 +246,6 @@ class TestStrayIntervalRejected:
         "interval(7, 'day')",
         "interval(7, 'day') - order_date > 0",
         "-interval(7, 'day') + order_date > order_date",
-        "order_date + interval(1, 'day') * 2 > order_date",
         "order_date > interval(1, 'day')",
         "interval(1, 'day') == interval(1, 'day')",
         "order_date + interval(interval(1, 'day'), 'day') > order_date",

@@ -48,8 +48,8 @@ startup value, then a `SET`, then the statement's own `WITH (…)` SHALL take pr
 - **THEN** the description names `deptno` and `total`, as execution of the same statement does
 
 #### Scenario: A default a statement cannot take
-- **WHEN** a client runs `SET slayer.main_time_dimension = 'nope'` and then `SELECT hiredate, AGG(emp_count) FROM scott_model.emp GROUP BY hiredate`
-- **THEN** it fails with the error the statement gives with `WITH (main_time_dimension = 'nope')`, in `Parse`, `Describe` and `Execute` alike
+- **WHEN** a client runs `SET slayer.to_many_handling = 'nope'` and then `SELECT hiredate, AGG(emp_count) FROM scott_model.emp GROUP BY hiredate`
+- **THEN** it fails with the error the statement gives with `WITH (to_many_handling = 'nope')`, in `Parse`, `Describe` and `Execute` alike
 
 #### Scenario: CTEs keep their own settings
 - **WHEN** a client runs `SET slayer.whole_periods_only = on` and a statement whose CTE carries `WITH (whole_periods_only = FALSE)`
