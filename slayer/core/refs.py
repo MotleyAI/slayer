@@ -259,19 +259,9 @@ def _fragment_display(key: SqlFragmentKey) -> str:
     return text
 
 
-#: A query's windowed column by its minted field name: the window as written (``window_columns``).
-_WINDOW_DISPLAYS: dict[str, str] = {}
-
-
-def register_window_display(name: str, text: str) -> None:
-    """Show the windowed column ``name`` as the window ``text`` it computes."""
-    _WINDOW_DISPLAYS[name] = text
-
-
 def field_display(path: tuple[str, ...], leaf: str) -> str:
-    """A field reference as written: its path then its leaf, a query's windowed column as its window."""
-    window = _WINDOW_DISPLAYS.get(leaf)
-    return window if window is not None else ".".join((*map(display_token, path), leaf))
+    """A field reference as written: its path then its leaf."""
+    return ".".join((*map(display_token, path), leaf))
 
 
 def _leaf_display(key: ValueKey) -> str | None:

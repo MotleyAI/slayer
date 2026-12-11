@@ -598,6 +598,11 @@ ROWS: Tuple[LedgerRow, ...] = (
          message="The window `…` reads `…` per cell, but it is neither aggregate-valued nor determined by the "
          "window's operand grain." + SUGGEST + "Add `…` as a dimension, or aggregate it.",
          category="checker", family="windows", user=True, owner="checker"),
+    _row(module=_EE, function="check_keyless_window_anchor", exc="WindowFunctionError",
+         message="The window `…` runs over the rows of …, which has no primary key, read from another dataset's "
+         "rows: its values cannot be matched back to those rows." + SUGGEST + "Declare a primary key on …, or "
+         "compute the window in an inner raw-row stage over … and read it from there.",
+         category="checker", family="windows", user=True, owner="checker"),
     _row(module=_EE, function="_require_temporal", exc="DateOperandTypeError",
          message="…() does not take `…`: it is a time of day (Time), which only hour, minute and second read."
          + SUGGEST + "Read a part with date_part('hour' | 'minute' | 'second', x), or pass a DATE / TIMESTAMP value.",
