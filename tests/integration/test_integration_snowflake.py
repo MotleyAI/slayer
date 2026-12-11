@@ -37,7 +37,7 @@ from slayer.core.models import (
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import ingest_datasource_idempotent
-from slayer.live_schema.schema_drift import IdempotentIngestResult
+from slayer.live_schema.schema_drift import IdempotentIngestResult, validate_datasource
 from slayer.live_schema.schema_scope import SchemaContext, resolve_ingest_scope
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.importers.column_types import LiveDatasource, LiveSource
@@ -1526,3 +1526,64 @@ async def test_all_schemas_leaves_out_information_schema(sf_datasource: Datasour
     in_scope = {ctx.identity(ref.location)[1] for ref in scope.schemas}
     assert ctx.identity(SchemaLocation(name=sf_transient_schema))[1] in in_scope
     assert "INFORMATION_SCHEMA" not in in_scope
+
+
+# ---------------------------------------------------------------------------
+# QUOTED_IDENTIFIERS_IGNORE_CASE (spec: models/table-names, models/schema-drift)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def sf_ignoring_case(sf_datasource: DatasourceConfig):
+    """``sf_datasource`` whose every connection the user set ``QUOTED_IDENTIFIERS_IGNORE_CASE`` on (never SLayer)."""
+    ds = sf_datasource.model_copy(update={"name": "sf_ignore_case"})
+    engine_factory.invalidate_engine(ds)
+    engine = engine_factory.get_engine(ds)
+
+    @event.listens_for(engine, "connect")
+    def _ignore_case(dbapi_conn: Any, _rec: Any) -> None:
+        cur = dbapi_conn.cursor()
+        try:
+            cur.execute("ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE = TRUE")
+        finally:
+            cur.close()
+
+    try:
+        yield ds
+    finally:
+        engine_factory.invalidate_engine(ds)
+
+
+def _mixed_orders(schema: str, ds: DatasourceConfig) -> SlayerDataset:
+    """``orders`` of ``schema`` (stored upper-case), spelled ``"Mixed".orders``."""
+    return SlayerDataset(name="orders", sql_table=f'"{schema.capitalize()}".orders', data_source=ds.name, fields=[
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+        DatasetField(name="quantity", expression="quantity", datatype=DataType.INTEGER),
+    ])
+
+
+async def _sf_validate(ds: DatasourceConfig, datasets: list[SlayerDataset]) -> list:
+    sql_client = client.SlayerSQLClient(datasource=ds)
+    try:
+        return await validate_datasource(datasource=ds, datasets=datasets, client=sql_client)
+    finally:
+        await sql_client.aclose()
+        sql_client.close()
+
+
+async def test_quoted_identifiers_ignoring_case_compare_folded(sf_ignoring_case: DatasourceConfig,
+                                                              sf_transient_schema: str) -> None:
+    """Spec: models/schema-drift › Snowflake with quoted identifiers ignoring case."""
+    assert await _sf_validate(sf_ignoring_case, [_mixed_orders(sf_transient_schema, sf_ignoring_case)]) == []
+
+
+async def test_the_name_equality_follows_the_session_parameter(sf_ignoring_case: DatasourceConfig,
+                                                               sf_datasource: DatasourceConfig) -> None:
+    for ds, folded in ((sf_ignoring_case, True), (sf_datasource, False)):
+        sql_client = client.SlayerSQLClient(datasource=ds)
+        try:
+            equality = await sql_client.name_equality()
+        finally:
+            await sql_client.aclose()
+            sql_client.close()
+        assert (equality.schema_key("Mixed") == equality.schema_key("MIXED")) is folded

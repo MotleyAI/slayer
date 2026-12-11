@@ -15,11 +15,12 @@ in CI surfaces as a workflow failure, not a silent skip.
 """
 
 import asyncio
+import contextlib
 import math as _math
 import statistics
 from datetime import date, time, timedelta
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 import uuid
 from typing import Any
 
@@ -70,6 +71,7 @@ from slayer.core.models import (
 )
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.live_schema import ingestion
+from slayer.live_schema.schema_drift import WholeDatasetDelete, validate_datasource
 from slayer.live_schema.schema_scope import IngestScope, resolve_ingest_scope
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database import client as client_module
@@ -2483,3 +2485,140 @@ class TestMySQLSystemSchemas:
         scope = await _mysql_scope(root_with_upper_sys, requested=[requested])
         assert scope.schemas == []
         assert [s.token for s in scope.skipped] == [requested]
+
+
+# ---------------------------------------------------------------------------
+# Names compare by the server's lower_case_table_names (spec: models/table-names, models/schema-drift)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session")
+def mysql_ci_container():
+    """A MySQL 8 server initialised with ``lower_case_table_names=1`` (fixed at initialisation)."""
+    container = MySqlContainer(
+        "mysql:8.0",
+        username="slayer",
+        password="slayer",  # NOSONAR(S2068) — testcontainer credentials, not real secrets
+        dbname="slayer_root",
+        root_password="root",  # NOSONAR(S2068) — testcontainer credentials, not real secrets
+    ).with_command("--lower-case-table-names=1")
+    with container as c:
+        yield c
+
+
+def _shop_orders(sql_table: str, *, name: str = "orders") -> SlayerDataset:
+    return SlayerDataset(name=name, sql_table=sql_table, data_source="testmysql", fields=[
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+        DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
+    ])
+
+
+@contextlib.contextmanager
+def _root_with(container, statements: list[str], *, drop: list[str]) -> Generator[DatasourceConfig]:
+    """A root datasource on a fresh database of ``container``, after running ``statements``."""
+    db_name = _create_module_db(container)
+    _run_admin(container, statements)
+    try:
+        yield _ds_config(container, db_name).model_copy(update={"username": "root", "password": "root"})
+    finally:
+        _drop_module_db(container, db_name)
+        _run_admin(container, [f"DROP DATABASE IF EXISTS `{d}`" for d in drop])
+
+
+@pytest.fixture
+def ci_shop(mysql_ci_container) -> Iterator[DatasourceConfig]:
+    """``lower_case_table_names=1``: database ``Shop`` (stored ``shop``) holding ``Orders`` (stored ``orders``)."""
+    with _root_with(mysql_ci_container, ["CREATE DATABASE `Shop`",
+                                         "CREATE TABLE `Shop`.`Orders` (id INT, amount INT)"], drop=["Shop"]) as ds:
+        yield ds
+
+
+@pytest.fixture
+def cs_shop(mysql_container) -> Iterator[DatasourceConfig]:
+    """``lower_case_table_names=0``: database ``Shop`` holding ``Orders``, and no ``shop``."""
+    with _root_with(mysql_container, ["CREATE DATABASE `Shop`",
+                                      "CREATE TABLE `Shop`.`Orders` (id INT, amount INT)"], drop=["Shop"]) as ds:
+        yield ds
+
+
+async def _mysql_validate(ds: DatasourceConfig, datasets: list[SlayerDataset]) -> list:
+    client = SlayerSQLClient(datasource=ds)
+    try:
+        return await validate_datasource(datasource=ds, datasets=datasets, client=client)
+    finally:
+        await client.aclose()
+        client.close()
+
+
+@pytest.mark.integration
+class TestMySQLCaseInsensitiveNames:
+    async def test_the_name_equality_lower_cases_schemas_and_tables(self, ci_shop: DatasourceConfig) -> None:
+        """Spec: database/client-contract › A case-insensitive MySQL server is reported."""
+        client = SlayerSQLClient(datasource=ci_shop)
+        try:
+            equality = await client.name_equality()
+        finally:
+            await client.aclose()
+            client.close()
+        assert (equality.schemas.rule, equality.tables.rule) == ("lower", "lower")
+        assert equality.schema_key("Shop") == equality.schema_key("shop")
+
+    async def test_a_request_in_another_case(self, ci_shop: DatasourceConfig) -> None:
+        """Spec: models/table-names › A request in another case on a case-insensitive MySQL server."""
+        client = SlayerSQLClient(datasource=ci_shop)
+        try:
+            report = await ingestion.ingest_datasource_report_async(ci_shop, client=client, schemas=["Shop"])
+        finally:
+            await client.aclose()
+            client.close()
+        assert [d.sql_table for d in report.datasets] == ["shop.orders"]
+        assert "shop" not in report.other_schemas
+        assert await _mysql_validate(ci_shop, [_shop_orders("shop.orders")]) == []
+
+    async def test_case_differing_spellings_are_the_same_table(self, ci_shop: DatasourceConfig) -> None:
+        """Spec: models/schema-drift › A case-differing spelling on a case-insensitive MySQL server."""
+        models = [_shop_orders(t, name=f"m{i}") for i, t in enumerate(["Shop.orders", "Shop.Orders", "SHOP.ORDERS"])]
+        assert await _mysql_validate(ci_shop, models) == []
+
+    async def test_reingest_keeps_a_stored_spelling(self, ci_shop: DatasourceConfig, tmp_path) -> None:
+        """Spec: models/table-names › Re-ingest keeps a stored spelling of the same table."""
+        storage = YAMLStorage(base_dir=str(tmp_path / "store"))
+        await storage.save_datasource(ci_shop)
+        await storage.save_dataset(_shop_orders("Shop.orders"))
+        client = SlayerSQLClient(datasource=ci_shop)
+        try:
+            result = await ingestion.ingest_datasource_idempotent(datasource=ci_shop, storage=storage, client=client,
+                                                                  schemas=["shop"])
+        finally:
+            await client.aclose()
+            client.close()
+        assert await storage.list_datasets(data_source=ci_shop.name) == ["orders"]
+        stored = await storage.get_dataset("orders", data_source=ci_shop.name)
+        assert stored is not None
+        assert stored.sql_table == "Shop.orders"
+        assert result.skipped == []
+
+    @pytest.mark.parametrize("requested", ["SYS", "MYSQL"])
+    async def test_a_system_schema_in_another_case_is_skipped(self, ci_shop: DatasourceConfig, requested: str) -> None:
+        """Spec: models/ingest-scope › A MySQL system schema in another case on a case-insensitive server is
+        skipped."""
+        scope = await _mysql_scope(ci_shop, requested=[requested])
+        assert scope.schemas == []
+        assert [(s.token, "never ingested" in s.reason) for s in scope.skipped] == [(requested, True)]
+
+
+@pytest.mark.integration
+class TestMySQLCaseSensitiveNames:
+    async def test_the_name_equality_is_exact(self, cs_shop: DatasourceConfig) -> None:
+        client = SlayerSQLClient(datasource=cs_shop)
+        try:
+            equality = await client.name_equality()
+        finally:
+            await client.aclose()
+            client.close()
+        assert equality.schema_key("Shop") != equality.schema_key("shop")
+
+    async def test_a_case_differing_spelling_is_drift(self, cs_shop: DatasourceConfig) -> None:
+        """Spec: models/schema-drift › A case-differing spelling on a database comparing names exactly is drift."""
+        entries = await _mysql_validate(cs_shop, [_shop_orders("shop.orders")])
+        assert [e.dataset_name for e in entries if isinstance(e, WholeDatasetDelete)] == ["orders"]

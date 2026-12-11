@@ -49,4 +49,4 @@ Where the database's name equality cannot be read, names SHALL compare exactly. 
 
 #### Scenario: Foreign keys bind across a case-differing reflected name
 - **WHEN** on a database that compares names without case a reflected foreign key names its referred table or schema in a case different from the listing
-- **THEN** the foreign key binds to the ingested table it refers to, and a self-referencing one is kept
+- **THEN** the foreign key binds to the ingested table it refers to, and a self-referencing one spelled in another case is still skipped as a self-reference
