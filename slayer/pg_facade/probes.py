@@ -1,9 +1,9 @@
-"""Postgres-facade connection probes (DEV-1486, DEV-1569).
+"""Postgres-facade connection probes.
 
 Datasource-aware canned answers for the connect-time pings Postgres clients
 and BI drivers issue: ``version()``, ``current_database()``,
-``current_schema()``, ``SHOW <setting>``, and ``current_setting('<name>')`` /
-``set_config('<name>', '<value>', …)`` GUC-style probes.
+``current_schema()``, ``pg_backend_pid()``, ``SHOW <setting>``, and ``current_setting('<name>')`` /
+``set_config('<name>', '<value>', …)`` GUC-style probes, each function also qualified with ``pg_catalog``.
 
 These differ from the Flight facade's generic probes (datasource-specific
 ``current_database()``, PostgreSQL-shaped ``version()``), so the Postgres
@@ -11,7 +11,7 @@ facade injects ``match_pg_probe`` as the translator's ``probe_matcher`` and
 falls back to the shared ``match_probe`` for the truly generic ones
 (``SELECT 1`` / ``SELECT NULL WHERE 1=0``).
 
-DEV-1569: ``SHOW`` / ``current_setting`` consult a per-connection
+``SHOW`` / ``current_setting`` consult a per-connection
 ``session_settings`` dict (passed in by the connection) so that
 ``SET application_name = 'foo'`` followed by ``SHOW application_name``
 round-trips correctly. ``set_config(...)`` is purely read-only inside
@@ -30,7 +30,7 @@ import sqlglot.expressions as exp
 from slayer.core.enums import DataType
 from slayer.facade.rows import FacadeColumn, RowBatch
 from slayer.facade.translator import ProbeMatcherOutcome, SetSettingOp
-from slayer.pg_facade.identity import PG_SERVER_VERSION
+from slayer.pg_facade.identity import PG_SERVER_VERSION, PG_SERVER_VERSION_NUM
 
 # Default per-connection session settings, seeded into every fresh
 # ``PgConnection._session_settings``. Lowercase keys (Postgres GUC names
@@ -42,6 +42,7 @@ SESSION_SETTING_SEED: dict[str, str] = {
     "transaction_isolation": "read committed",
     "standard_conforming_strings": "on",
     "server_version": PG_SERVER_VERSION,
+    "server_version_num": PG_SERVER_VERSION_NUM,
     "client_encoding": "UTF8",
     "server_encoding": "UTF8",
     "intervalstyle": "postgres",
@@ -50,6 +51,8 @@ SESSION_SETTING_SEED: dict[str, str] = {
     "session_authorization": "slayer",
     "application_name": "",
     "jit": "off",
+    "lc_collate": "en_US.UTF-8",
+    "lc_ctype": "en_US.UTF-8",
 }
 
 # Multi-word SHOW spellings → the canonical setting they report. pgjdbc's
@@ -78,6 +81,8 @@ def _single_projection(parsed: exp.Expression) -> exp.Expression | None:
     body = exprs[0]
     if isinstance(body, exp.Alias):
         body = body.this
+    if isinstance(body, exp.Dot) and isinstance(body.this, exp.Identifier) and body.this.name.lower() == "pg_catalog":
+        body = body.expression
     return body
 
 
@@ -101,12 +106,12 @@ def _anonymous_name(node: exp.Expression) -> str | None:
 
 def match_pg_probe(
     parsed: exp.Expression, *, datasource: str, version_str: str,
-    session_settings: dict[str, str] | None = None,
+    session_settings: dict[str, str] | None = None, backend_pid: int = 1,
 ) -> RowBatch | None:
     """Return a datasource-aware canned ``RowBatch`` for a Postgres probe,
     else ``None`` (caller falls back to the shared probe matcher).
 
-    DEV-1569: ``SHOW`` / ``current_setting`` consult ``session_settings``
+    ``SHOW`` / ``current_setting`` consult ``session_settings``
     when provided (else fall back to the shared ``SESSION_SETTING_SEED``).
     ``set_config`` returns the requested value via the row batch but does
     NOT in-place mutate ``session_settings`` — keeping this function pure
@@ -146,6 +151,9 @@ def match_pg_probe(
         return _single("current_user", "slayer")
 
     name = _anonymous_name(body)
+    if name == "pg_backend_pid" and not body.expressions:
+        return RowBatch(columns=[FacadeColumn(name="pg_backend_pid", type=DataType.INTEGER)],
+                        rows=[{"pg_backend_pid": backend_pid}])
     if name == "current_setting":
         return _single("current_setting", _setting_value(body, settings))
     if name == "set_config":
@@ -155,7 +163,7 @@ def match_pg_probe(
 
 def match_pg_probe_with_mutation(
     parsed: exp.Expression, *, datasource: str, version_str: str,
-    session_settings: dict[str, str] | None = None,
+    session_settings: dict[str, str] | None = None, backend_pid: int = 1,
 ) -> ProbeMatcherOutcome | None:
     """Mutation-aware variant of :func:`match_pg_probe`. Returns a
     :class:`ProbeMatcherOutcome` carrying both the row batch and (for
@@ -166,12 +174,11 @@ def match_pg_probe_with_mutation(
     Important: this function does NOT in-place mutate ``session_settings``;
     the connection applies the mutation only after seeing the
     :class:`ProbeResult` in the Execute path (Describe-phase calls into
-    the translator must remain pure — see DEV-1569 / Codex round 1
-    F1+F2 in connection.py).
+    the translator must remain pure).
     """
     batch = match_pg_probe(
         parsed, datasource=datasource, version_str=version_str,
-        session_settings=session_settings,
+        session_settings=session_settings, backend_pid=backend_pid,
     )
     if batch is None:
         return None
@@ -184,13 +191,12 @@ def _extract_set_config_mutation(parsed: exp.Expression) -> SetSettingOp | None:
     <is_local>)`` and return a ``SetSettingOp`` carrying the (lowercased
     name, raw value) pair; return ``None`` otherwise.
 
-    DEV-1569 / Codex F3: the value may arrive wrapped in an ``exp.Cast``
+    The value may arrive wrapped in an ``exp.Cast``
     (asyncpg / pgjdbc emit ``set_config('app', $1::text, false)`` and the
     bound substitution leaves ``'value'::text``); ``_first_literal``
     peers through one level of CAST so the mutation still surfaces.
 
-    DEV-1569 / CodeRabbit thread: ``is_local=true`` is out of scope for
-    DEV-1569 (we don't model transaction-bound restoration). When the
+    ``is_local=true`` is out of scope (we don't model transaction-bound restoration). When the
     third argument is explicitly ``true``, return ``None`` so the
     connection still emits the row but doesn't persist the value.
     """
@@ -212,11 +218,11 @@ def _set_config_is_session_scope(node: exp.Anonymous) -> bool:
     """Check ``set_config`` 's third argument (``is_local``).
 
     ``False`` (session scope) is permitted; explicit ``true`` (local scope)
-    is blocked since DEV-1569 doesn't model transaction-bound restoration.
+    is blocked since transaction-bound restoration is not modelled.
     A missing third argument or an unknown shape is treated as session
     scope (per real-Postgres default).
 
-    DEV-1569 / Codex round 2 F1: extended-protocol substitution may
+    Extended-protocol substitution may
     surface the boolean wrapped in an ``exp.Cast`` (``FALSE::boolean`` /
     ``CAST(FALSE AS BOOLEAN)``); peer through one Cast level.
     """
@@ -240,7 +246,7 @@ def _is_truthy_boolean_literal(value: str) -> bool:
 
     Examples that return True: `t`, `tr`, `tru`, `true`, `y`, `ye`, `yes`,
     `on`, `1` (case-insensitive). Empty string and any other input return
-    False. Codex round 5/6.
+    False.
     """
     lowered = value.lower()
     if not lowered:
@@ -257,7 +263,7 @@ def _first_literal(node: exp.Anonymous, index: int) -> str | None:
     is a string literal (or a CAST around a string literal). Returns
     ``None`` otherwise.
 
-    DEV-1569 / Codex F3: drivers emit cast forms like ``'foo'::text`` and
+    Drivers emit cast forms like ``'foo'::text`` and
     ``cast('foo' AS TEXT)`` for set_config arguments; sqlglot parses both
     as ``exp.Cast(this=Literal('foo'), to=DataType(TEXT))``. Peer through
     one level of CAST so the underlying literal is reachable.

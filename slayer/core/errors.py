@@ -482,7 +482,10 @@ class UnknownConformanceError(SlayerError):
     def __init__(self, value: Any, other: str = "ossie-l3") -> None:
         self.value = value
         self.other = other
-        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or {other!r}.")
+        layer3 = other == "ossie-l2" and str(value).strip().lower() == "ossie-l3"
+        note = (" Ossie Layer 3 has no SQL binding: the REST API, MCP, the Python client and the CLI take "
+                "conformance 'ossie-l3'.") if layer3 else ""
+        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or {other!r}.{note}")
 
     def __reduce__(self):
         return type(self), (self.value, self.other)
@@ -1459,6 +1462,16 @@ class SlayerSqlOptionError(SlayerSqlError):
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=f"{owner}: {key!r} {reason}",
         ))
+
+
+class SlayerSqlValueError(SlayerSqlError):
+    """A statement value the native query it converts to refuses: a name, a setting's value."""
+
+    @classmethod
+    def of(cls, error: Any) -> "SlayerSqlValueError":
+        """From a pydantic ``ValidationError``: each refused value's place and reason."""
+        reasons = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'value'}: {e['msg']}" for e in error.errors())
+        return cls(_format_error_message(cls_name=cls.__name__, summary=f"a value the query refuses — {reasons}"))
 
 
 class UnsupportedSlayerSqlError(SlayerSqlError):

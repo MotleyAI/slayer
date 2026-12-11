@@ -1,4 +1,7 @@
-"""Generate hand-written Tableau .twb workbooks (live postgres connection) for the capture probe."""
+"""Write the Tableau .twb workbooks and the .tds data source (live Postgres connection) the capture publishes.
+
+usage: gen_twb.py <pg_port> <out_dir> [<source_build>]
+"""
 
 import sys
 from pathlib import Path
@@ -128,7 +131,7 @@ def write(name: str, xml: str) -> None:
 
 
 # ---------- orders column declarations ----------
-O = {
+ORDERS = {
     "id": ("string", "dimension", "nominal"),
     "customer_id": ("string", "dimension", "nominal"),
     "ordered_at": ("date", "dimension", "ordinal"),
@@ -143,7 +146,7 @@ O = {
 
 
 def odep(*names: str) -> str:
-    return "\n            ".join(dep_col(n, *O[n]) for n in names)
+    return "\n            ".join(dep_col(n, *ORDERS[n]) for n in names)
 
 
 # 1. bar: dimension + SUM
@@ -504,7 +507,7 @@ ctx = f"""<filter class='categorical' column='{ref(ds, "status", "none", "nk")}'
             <groupfilter function='member' level='[none:status:nk]' member='&quot;completed&quot;' user:ui-domain='database' user:ui-enumeration='inclusive' user:ui-marker='enumerate' />
           </filter>"""
 topn12 = topn.replace("wb04orders", "wb12orders")
-ids = [l.strip() for l in open(Path(__file__).parent.parent / "cust200.txt") if l.strip()]
+ids = (Path(__file__).parent / "cust200.txt").read_text().split()
 members = "\n".join(f"<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;{i}&quot;' />" for i in ids)
 big_in = f"""<filter class='categorical' column='{ref(ds, "customer_id", "none", "nk")}'>
             <groupfilter function='union' user:ui-domain='database' user:ui-enumeration='inclusive' user:ui-marker='enumerate'>

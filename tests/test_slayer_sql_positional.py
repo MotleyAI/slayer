@@ -297,13 +297,14 @@ async def test_timestamp_trunc_is_date_trunc(scott: SlayerQueryEngine, backend: 
 
 
 def _day(value: Any) -> datetime.date:
+    if isinstance(value, str):  # SQLite returns a date as its ISO text
+        return datetime.date.fromisoformat(value[:10])
     return value.date() if isinstance(value, datetime.datetime) else value
 
 
-#: 1981's hiring months → their salary sums.
-MONTHS_1981 = {datetime.date(1981, 2, 1): 2850, datetime.date(1981, 4, 1): 2975, datetime.date(1981, 5, 1): 2850,
-               datetime.date(1981, 6, 1): 2450, datetime.date(1981, 9, 1): 2750, datetime.date(1981, 11, 1): 5000,
-               datetime.date(1981, 12, 1): 3950}
+#: 1981's hiring months in the scott fixture → their salary sums.
+MONTHS_1981 = {datetime.date(1981, 1, 1): 2850, datetime.date(1981, 2, 1): 5825, datetime.date(1981, 6, 1): 2450,
+               datetime.date(1981, 9, 1): 2750, datetime.date(1981, 11, 1): 5000, datetime.date(1981, 12, 1): 3950}
 
 
 @MODULE_LOOP

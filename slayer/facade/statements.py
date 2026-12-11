@@ -8,10 +8,11 @@ from collections.abc import Iterator, Mapping
 from slayer.core.enums import SqlConformance
 from slayer.core.errors import (
     SetOperationError, SlayerError, SlayerSqlColumnError, SlayerSqlOptionError, SlayerSqlRelationError, SlayerSqlSyntaxError,
-    SubqueryCardinalityError, UnknownConformanceError, UnsupportedSlayerSqlError,
+    SlayerSqlValueError, SubqueryCardinalityError, UnknownConformanceError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import parse_sql_conformance
 from slayer.facade.errors import TranslationError
+from slayer.lang import SESSION_SETTINGS, session_option
 
 #: The session setting, and the Flight SQL call header, that select a connection's conformance.
 CONFORMANCE_SETTING = "slayer.conformance"
@@ -34,6 +35,7 @@ _SQLSTATE_BY_CLASS: tuple[tuple[type[BaseException], str], ...] = (
     (SetOperationError, SQLSTATE_DATATYPE_MISMATCH),
     (SubqueryCardinalityError, SQLSTATE_CARDINALITY_VIOLATION),
     (SlayerSqlOptionError, SQLSTATE_INVALID_PARAMETER_VALUE),
+    (SlayerSqlValueError, SQLSTATE_INVALID_PARAMETER_VALUE),
     (UnknownConformanceError, SQLSTATE_INVALID_PARAMETER_VALUE),
     (UnsupportedSlayerSqlError, SQLSTATE_FEATURE_NOT_SUPPORTED),
 )
@@ -60,6 +62,30 @@ def conformance_value(value: str) -> str:
 
 
 DEFAULT_CONFORMANCE = SqlConformance.SLAYER.value
+#: The prefix of a Postgres-wire session setting that defaults a query setting.
+SESSION_PREFIX = "slayer."
+
+
+def is_session_default(name: str) -> bool:
+    """Whether session setting ``name`` defaults a query setting: ``slayer.<setting>`` but the conformance."""
+    lowered = name.lower()
+    return lowered.startswith(SESSION_PREFIX) and lowered != CONFORMANCE_SETTING
+
+
+def check_session_default(name: str, value: str) -> None:
+    """Refuse session setting ``name`` = ``value`` when it defaults a query setting with a name or value refused
+    (``SlayerSqlOptionError``); an unset (empty) value is taken."""
+    if not is_session_default(name):
+        return
+    key = name.lower().removeprefix(SESSION_PREFIX)
+    if value != "" or key not in SESSION_SETTINGS:
+        session_option(key, value)
+
+
+def session_defaults(settings: Mapping[str, str]) -> dict[str, str]:
+    """Each query setting ``settings`` set a default for, with its text."""
+    return {name.lower().removeprefix(SESSION_PREFIX): value for name, value in settings.items()
+            if is_session_default(name) and value != ""}
 
 
 def _option_words(options: str) -> list[str]:

@@ -19,8 +19,11 @@ from slayer.core.enums import DataType
 
 
 class FacadeColumn(BaseModel):
+    """A result column; an ``Array`` one a catalog answers names its ``element`` type, and goes out as a typed array."""
+
     name: str
     type: DataType
+    element: DataType | None = None
 
 
 class RowBatch(BaseModel):

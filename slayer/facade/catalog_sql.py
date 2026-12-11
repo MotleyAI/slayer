@@ -14,21 +14,27 @@ import collections
 import hashlib
 import json
 import logging
+import re
 import threading
 import zlib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 import duckdb
 import sqlglot
 import sqlglot.expressions as exp
 from pydantic import BaseModel, ConfigDict
+from sqlglot.expressions.core import Expression
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 
 from slayer.core.enums import DataType, TypeKind
-from slayer.facade.catalog import CATALOG_NAME, FacadeCatalog, FacadeField, FacadeTable
+from slayer.facade.catalog import CATALOG_NAME, FacadeCatalog, FacadeField, FacadeTable, primary_key_name
 from slayer.facade.errors import SQLSTATE_UNDEFINED_TABLE, TranslationError
+from slayer.facade.pg_relations import (
+    BTREE_AM_OID, FORMAT_TYPE_NAMES, PG14_COLUMNS, default_value, logical_type, stored_type,
+)
 from slayer.facade.rows import FacadeColumn, RowBatch
-from slayer.pg_facade.identity import PG_SERVER_VERSION
+from slayer.pg_facade.identity import PG_SERVER_VERSION, PG_SERVER_VERSION_NUM
 from slayer.pg_facade.protocol import OID_BOOL, OID_DATE, OID_FLOAT8, OID_INT8, OID_TEXT, OID_TIME, OID_TIMESTAMP
 from slayer.pg_facade.types import datatype_to_oid
 
@@ -115,14 +121,124 @@ def stable_oid(*parts: str) -> int:
     return zlib.crc32(key) & 0x7FFFFFFF
 
 
+class CatalogColumn(BaseModel):
+    """A column of a catalog relation, with its Postgres type (``[]`` marking an array)."""
+
+    name: str
+    pg_type: str
+
+    @property
+    def type(self) -> DataType:
+        """The ``DataType`` its values are read as."""
+        return logical_type(self.pg_type)
+
+
 class CatalogRelation(BaseModel):
     """One catalog table's content; ``rows`` are ``{column_name: value}`` dicts."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     name: str
-    columns: list[FacadeColumn]
+    columns: Sequence[FacadeColumn | CatalogColumn]
     rows: list[dict[str, Any]]
+
+
+def _pg_relation(name: str, rows: Iterable[dict[str, Any]] = ()) -> CatalogRelation:
+    """``pg_catalog`` relation ``name`` with Postgres 14's columns, each value a row does not give defaulted."""
+    columns = [CatalogColumn(name=column, pg_type=kind) for column, kind in PG14_COLUMNS[name]]
+    return CatalogRelation(name=name, columns=list(columns), rows=[
+        {c.name: row.get(c.name, default_value(c.pg_type)) for c in columns} for row in rows])
+
+
+class _Key(BaseModel):
+    """A primary key (``p``) or foreign key (``f``) a listed table holds, with the attribute numbers of its columns
+    and, for a foreign key, of the primary key it references."""
+
+    kind: str
+    schema_name: str
+    table: str
+    name: str
+    oid: int
+    table_oid: int
+    columns: list[str]
+    attnums: list[int]
+    index_oid: int = 0
+    target_schema: str | None = None
+    target_table: str | None = None
+    target_columns: list[str] = []
+    target_attnums: list[int] = []
+    target_oid: int = 0
+
+    @property
+    def definition(self) -> str:
+        """``pg_get_constraintdef``'s text."""
+        columns = ", ".join(map(_quoted, self.columns))
+        if self.kind == "p":
+            return f"PRIMARY KEY ({columns})"
+        assert self.target_schema is not None and self.target_table is not None
+        return (f"FOREIGN KEY ({columns}) REFERENCES {_quoted(self.target_schema)}.{_quoted(self.target_table)}"
+                f"({', '.join(map(_quoted, self.target_columns))})")
+
+    @property
+    def index_definition(self) -> str:
+        """``pg_get_indexdef``'s text for a primary key's index, as the Postgres dialect writes it."""
+        index = exp.Index(
+            this=_identifier(self.name), table=exp.table_(_identifier(self.table), db=_identifier(self.schema_name)),
+            params=exp.IndexParameters(using=exp.var("btree"),
+                                       columns=[exp.Ordered(this=exp.column(_identifier(c))) for c in self.columns]))
+        return exp.Create(this=index, kind="INDEX", unique=True).sql(dialect="postgres")
+
+
+_UNQUOTED = re.compile(r"[a-z_][a-z0-9_$]*")
+#: Words ``quote_ident`` quotes although they read as identifiers.
+_RESERVED_WORDS = frozenset({
+    "all", "and", "any", "array", "as", "asc", "both", "case", "cast", "check", "collate", "column", "constraint",
+    "create", "default", "desc", "distinct", "do", "else", "end", "false", "for", "foreign", "from", "grant", "group",
+    "having", "in", "into", "is", "join", "leading", "limit", "not", "null", "offset", "on", "only", "or", "order",
+    "primary", "references", "select", "table", "then", "to", "true", "union", "unique", "user", "using", "when",
+    "where", "with",
+})
+
+
+def _identifier(name: str) -> exp.Identifier:
+    """``name`` as an identifier, quoted where ``quote_ident`` quotes it."""
+    return exp.to_identifier(name, quoted=_quoted(name) != name)
+
+
+def _quoted(name: str) -> str:
+    """``name`` as Postgres's ``quote_ident`` writes it."""
+    if _UNQUOTED.fullmatch(name) and name not in _RESERVED_WORDS:
+        return name
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _index_oid(schema: str, table: FacadeTable) -> int:
+    return stable_oid("index", schema, table.name, primary_key_name(table.name))
+
+
+def catalog_keys(catalog: FacadeCatalog) -> list[_Key]:
+    """Every primary and foreign key the catalog's listed tables hold."""
+    tables = {(schema, table.name): table for schema, table in _all_tables(catalog)}
+    keys: list[_Key] = []
+    for schema, table in _all_tables(catalog):
+        numbers = {c.name: i for i, c in enumerate(table.columns, start=1)}
+        oid = _table_oid(schema, table)
+        if table.primary_key:
+            name = primary_key_name(table.name)
+            keys.append(_Key(kind="p", schema_name=schema, table=table.name, name=name, table_oid=oid,
+                             oid=stable_oid("constraint", schema, table.name, name), columns=table.primary_key,
+                             attnums=[numbers[c] for c in table.primary_key], index_oid=_index_oid(schema, table)))
+        for fk in table.foreign_keys:
+            target = tables[(fk.target_schema, fk.target_table)]
+            target_numbers = {c.name: i for i, c in enumerate(target.columns, start=1)}
+            keys.append(_Key(
+                kind="f", schema_name=schema, table=table.name, name=fk.name, table_oid=oid,
+                oid=stable_oid("constraint", schema, table.name, fk.name), columns=fk.columns,
+                attnums=[numbers[c] for c in fk.columns], index_oid=_index_oid(fk.target_schema, target),
+                target_schema=fk.target_schema, target_table=fk.target_table, target_columns=fk.target_columns,
+                target_attnums=[target_numbers[c] for c in fk.target_columns],
+                target_oid=_table_oid(fk.target_schema, target)))
+    return keys
 
 
 def build_catalog_relations(
@@ -140,38 +256,32 @@ def build_catalog_relations(
     datatype's base name in ``information_schema.columns.data_type``.
     """
     ds = datasource or catalog.catalog_name
+    keys = catalog_keys(catalog)
     out: list[CatalogRelation] = [
         _build_pg_namespace(catalog),
-        _build_pg_class(catalog),
+        _build_pg_class(catalog, keys),
         _build_pg_attribute(catalog),
         _build_pg_type(),
-        _build_pg_proc(),
+        _pg_relation("pg_proc"),
         _build_pg_settings(),
         _build_pg_description(catalog),
         _build_pg_stat_user_tables(catalog),
-        _build_pg_enum(),
+        _pg_relation("pg_enum"),
         _build_pg_tables(catalog),
         _build_pg_views(catalog),
-        _build_pg_matviews(),
-        _build_pg_constraint(),
-        _build_pg_index(),
-        _build_pg_attrdef(),
+        _pg_relation("pg_matviews"),
+        _build_pg_constraint(keys),
+        _build_pg_index(keys),
+        _pg_relation("pg_attrdef"),
         _build_pg_am(),
         _build_pg_database(ds),
         _build_pg_roles(),
-        _build_pg_collation(),
-        _build_pg_policy(),
-        _build_pg_trigger(),
-        _build_pg_inherits(),
-        _build_pg_publication(),
-        _build_pg_publication_rel(),
-        _build_pg_publication_tables(),
-        _build_pg_partitioned_table(),
-        _build_pg_rewrite(),
-        _build_pg_extension(),
+        *(_pg_relation(name) for name in _EMPTY_RELATIONS),
         _build_is_columns(catalog, ds, type_names),
-        _build_is_table_constraints(catalog, ds),
-        _build_is_key_column_usage(catalog, ds),
+        _build_is_table_constraints(catalog, ds, keys),
+        _build_is_key_column_usage(catalog, ds, keys),
+        _build_is_referential_constraints(ds, keys),
+        _build_is_constraint_column_usage(ds, keys),
         _build_is_schemata(catalog, ds),
         _build_is_tables(catalog, ds),
     ]
@@ -180,6 +290,11 @@ def build_catalog_relations(
         out = [extras.pop(r.name, r) for r in out]
         out.extend(extras.values())
     return out
+
+
+#: The ``pg_catalog`` relations a driver reads that hold nothing here.
+_EMPTY_RELATIONS = ("pg_collation", "pg_policy", "pg_trigger", "pg_inherits", "pg_publication", "pg_publication_rel",
+                    "pg_publication_tables", "pg_partitioned_table", "pg_rewrite", "pg_extension", "pg_sequence")
 
 
 def _all_tables(catalog: FacadeCatalog):
@@ -215,160 +330,70 @@ def _user_schema_names(catalog: FacadeCatalog) -> list[str]:
 
 
 def _build_pg_namespace(catalog: FacadeCatalog) -> CatalogRelation:
-    columns = [
-        FacadeColumn(name="oid", type=DataType.INTEGER),
-        FacadeColumn(name="nspname", type=DataType.STRING),
-        FacadeColumn(name="nspowner", type=DataType.INTEGER),
-        FacadeColumn(name="nspacl", type=DataType.STRING),
-    ]
-    rows = [
-        {"oid": _namespace_oid(name), "nspname": name,
-         "nspowner": DEFAULT_OWNER_OID, "nspacl": None}
-        for name in _user_schema_names(catalog)
-    ]
-    rows.append(
-        {"oid": PG_CATALOG_NAMESPACE_OID, "nspname": "pg_catalog",
-         "nspowner": DEFAULT_OWNER_OID, "nspacl": None}
-    )
-    return CatalogRelation(name="pg_namespace", columns=columns, rows=rows)
+    rows = [{"oid": _namespace_oid(name), "nspname": name, "nspowner": DEFAULT_OWNER_OID}
+            for name in _user_schema_names(catalog)]
+    rows.append({"oid": PG_CATALOG_NAMESPACE_OID, "nspname": "pg_catalog", "nspowner": DEFAULT_OWNER_OID})
+    return _pg_relation("pg_namespace", rows)
 
 
-def _build_pg_class(catalog: FacadeCatalog) -> CatalogRelation:
-    columns = [
-        FacadeColumn(name="oid", type=DataType.INTEGER),
-        FacadeColumn(name="relname", type=DataType.STRING),
-        FacadeColumn(name="relnamespace", type=DataType.INTEGER),
-        FacadeColumn(name="reltype", type=DataType.INTEGER),
-        FacadeColumn(name="relowner", type=DataType.INTEGER),
-        FacadeColumn(name="relkind", type=DataType.STRING),
-        FacadeColumn(name="relnatts", type=DataType.INTEGER),
-        FacadeColumn(name="relhasindex", type=DataType.BOOLEAN),
-        FacadeColumn(name="relpersistence", type=DataType.STRING),
-        FacadeColumn(name="relpages", type=DataType.INTEGER),
-        FacadeColumn(name="reltuples", type=DataType.FLOAT),
-        FacadeColumn(name="relhasrules", type=DataType.BOOLEAN),
-        FacadeColumn(name="relhastriggers", type=DataType.BOOLEAN),
-        FacadeColumn(name="relrowsecurity", type=DataType.BOOLEAN),
-        FacadeColumn(name="relispartition", type=DataType.BOOLEAN),
-        FacadeColumn(name="relam", type=DataType.INTEGER),  # → pg_am.oid (heap)
-        FacadeColumn(name="relchecks", type=DataType.INTEGER),
-        FacadeColumn(name="relforcerowsecurity", type=DataType.BOOLEAN),
-        FacadeColumn(name="reloftype", type=DataType.INTEGER),
-        FacadeColumn(name="reltablespace", type=DataType.INTEGER),
-        FacadeColumn(name="reltoastrelid", type=DataType.INTEGER),
-        FacadeColumn(name="relreplident", type=DataType.STRING),
-    ]
+def _build_pg_class(catalog: FacadeCatalog, keys: list[_Key]) -> CatalogRelation:
+    """One row per table, and one per primary key's index."""
     rows = []
     seen_oids: dict[int, str] = {}
+    common = {"relowner": DEFAULT_OWNER_OID, "relpersistence": "p", "reltuples": -1.0, "relispopulated": True,
+              "relreplident": "d", "relpages": 0}
+    keyed = {(k.schema_name, k.table) for k in keys if k.kind == "p"}
     for ds, tbl in _all_tables(catalog):
         oid = _table_oid(ds, tbl)
         _check_collision(seen_oids, oid, f"{ds}.{tbl.name}")
-        natts = sum(1 for _ in _column_specs(tbl))
-        relkind = "v" if tbl.table_type == "VIEW" else "r"
-        rows.append({
-            "oid": oid, "relname": tbl.name,
-            "relnamespace": _namespace_oid(ds), "reltype": 0,
-            "relowner": DEFAULT_OWNER_OID, "relkind": relkind,
-            "relnatts": natts, "relhasindex": False, "relpersistence": "p",
-            "relpages": 0, "reltuples": -1.0,
-            "relhasrules": False, "relhastriggers": False,
-            "relrowsecurity": False, "relispartition": False,
-            "relam": PG_AM_HEAP_OID,
-            "relchecks": 0, "relforcerowsecurity": False,
-            "reloftype": 0, "reltablespace": 0, "reltoastrelid": 0,
-            "relreplident": "d",  # 'd' = default replica identity
-        })
-    return CatalogRelation(name="pg_class", columns=columns, rows=rows)
+        rows.append({**common, "oid": oid, "relname": tbl.name, "relnamespace": _namespace_oid(ds),
+                     "relkind": "v" if tbl.table_type == "VIEW" else "r", "relnatts": len(tbl.columns),
+                     "relhasindex": (ds, tbl.name) in keyed, "relam": PG_AM_HEAP_OID})
+    for key in keys:
+        if key.kind != "p":
+            continue
+        _check_collision(seen_oids, key.index_oid, f"{key.schema_name}.{key.name}")
+        rows.append({**common, "oid": key.index_oid, "relname": key.name, "relnamespace": _namespace_oid(key.schema_name),
+                     "relkind": "i", "relnatts": len(key.columns), "relam": BTREE_AM_OID, "reltuples": 0.0})
+    return _pg_relation("pg_class", rows)
+
+
+_ALIGN = {1: "c", 2: "s", 4: "i", 8: "d"}
 
 
 def _build_pg_attribute(catalog: FacadeCatalog) -> CatalogRelation:
-    columns = [
-        FacadeColumn(name="attrelid", type=DataType.INTEGER),
-        FacadeColumn(name="attname", type=DataType.STRING),
-        FacadeColumn(name="atttypid", type=DataType.INTEGER),
-        FacadeColumn(name="attnum", type=DataType.INTEGER),
-        FacadeColumn(name="attlen", type=DataType.INTEGER),
-        FacadeColumn(name="atttypmod", type=DataType.INTEGER),
-        FacadeColumn(name="attnotnull", type=DataType.BOOLEAN),
-        FacadeColumn(name="atthasdef", type=DataType.BOOLEAN),
-        FacadeColumn(name="attisdropped", type=DataType.BOOLEAN),
-        FacadeColumn(name="attidentity", type=DataType.STRING),
-        FacadeColumn(name="attgenerated", type=DataType.STRING),
-        # 0 = default collation: psql's ``\d`` collation sub-select yields NULL.
-        FacadeColumn(name="attcollation", type=DataType.INTEGER),
-    ]
     rows = []
     for ds, tbl in _all_tables(catalog):
         attrelid = _table_oid(ds, tbl)
-        attnum = 1
-        for name, data_type in _column_specs(tbl):
+        key = set(tbl.primary_key)
+        for attnum, (name, data_type) in enumerate(_column_specs(tbl), start=1):
             oid = datatype_to_oid(data_type)
+            length = _TYPE_META[oid][1]
             rows.append({
-                "attrelid": attrelid, "attname": name, "atttypid": oid,
-                "attnum": attnum, "attlen": _TYPE_META[oid][1],
-                "atttypmod": -1, "attnotnull": False, "atthasdef": False,
-                "attisdropped": False, "attidentity": "", "attgenerated": "",
+                "attrelid": attrelid, "attname": name, "atttypid": oid, "attstattarget": -1, "attlen": length,
+                "attnum": attnum, "attcacheoff": -1, "atttypmod": -1, "attbyval": length > 0,
+                "attalign": _ALIGN.get(length, "i"), "attstorage": "p" if length > 0 else "x", "attcompression": "",
+                "attnotnull": name in key, "attidentity": "", "attgenerated": "", "attislocal": True,
+                # 0 = default collation: psql's ``\d`` collation sub-select yields NULL.
                 "attcollation": 0,
             })
-            attnum += 1
-    return CatalogRelation(name="pg_attribute", columns=columns, rows=rows)
+    return _pg_relation("pg_attribute", rows)
 
 
 def _build_pg_type() -> CatalogRelation:
-    columns = [
-        FacadeColumn(name="oid", type=DataType.INTEGER),
-        FacadeColumn(name="typname", type=DataType.STRING),
-        FacadeColumn(name="typnamespace", type=DataType.INTEGER),
-        FacadeColumn(name="typlen", type=DataType.INTEGER),
-        FacadeColumn(name="typtype", type=DataType.STRING),
-        FacadeColumn(name="typcategory", type=DataType.STRING),
-        FacadeColumn(name="typisdefined", type=DataType.BOOLEAN),
-        FacadeColumn(name="typdelim", type=DataType.STRING),
-        FacadeColumn(name="typrelid", type=DataType.INTEGER),
-        FacadeColumn(name="typelem", type=DataType.INTEGER),
-        FacadeColumn(name="typarray", type=DataType.INTEGER),
-        FacadeColumn(name="typnotnull", type=DataType.BOOLEAN),
-        FacadeColumn(name="typbasetype", type=DataType.INTEGER),
-        FacadeColumn(name="typtypmod", type=DataType.INTEGER),
-        FacadeColumn(name="typcollation", type=DataType.INTEGER),
-    ]
-    rows = []
-    for oid, (typname, typlen, typcategory) in _TYPE_META.items():
-        rows.append({
-            "oid": oid, "typname": typname,
-            "typnamespace": PG_CATALOG_NAMESPACE_OID,
-            "typlen": typlen, "typtype": "b", "typcategory": typcategory,
-            "typisdefined": True, "typdelim": ",", "typrelid": 0,
-            "typelem": 0, "typarray": 0, "typnotnull": False,
-            "typbasetype": 0, "typtypmod": -1,
-            "typcollation": 0,
-        })
-    return CatalogRelation(name="pg_type", columns=columns, rows=rows)
-
-
-def _build_pg_proc() -> CatalogRelation:
-    return CatalogRelation(name="pg_proc", columns=[
-        FacadeColumn(name="oid", type=DataType.INTEGER),
-        FacadeColumn(name="proname", type=DataType.STRING),
-        FacadeColumn(name="pronamespace", type=DataType.INTEGER),
-        FacadeColumn(name="prorettype", type=DataType.INTEGER),
-    ], rows=[])
+    rows = [{
+        "oid": oid, "typname": typname, "typnamespace": PG_CATALOG_NAMESPACE_OID, "typowner": DEFAULT_OWNER_OID,
+        "typlen": typlen, "typbyval": typlen > 0, "typtype": "b", "typcategory": typcategory, "typisdefined": True,
+        "typdelim": ",", "typalign": _ALIGN.get(typlen, "i"), "typstorage": "p" if typlen > 0 else "x",
+        "typtypmod": -1,
+    } for oid, (typname, typlen, typcategory) in _TYPE_META.items()]
+    return _pg_relation("pg_type", rows)
 
 
 def _build_pg_settings() -> CatalogRelation:
-    columns = [
-        FacadeColumn(name="name", type=DataType.STRING),
-        FacadeColumn(name="setting", type=DataType.STRING),
-        FacadeColumn(name="category", type=DataType.STRING),
-        FacadeColumn(name="unit", type=DataType.STRING),
-        FacadeColumn(name="source", type=DataType.STRING),
-        FacadeColumn(name="vartype", type=DataType.STRING),
-        FacadeColumn(name="context", type=DataType.STRING),
-        FacadeColumn(name="min_val", type=DataType.STRING),
-        FacadeColumn(name="max_val", type=DataType.STRING),
-    ]
     settings = [
         ("server_version", PG_SERVER_VERSION),
+        ("server_version_num", PG_SERVER_VERSION_NUM),
         ("client_encoding", "UTF8"),
         ("server_encoding", "UTF8"),
         ("DateStyle", "ISO, MDY"),
@@ -379,20 +404,12 @@ def _build_pg_settings() -> CatalogRelation:
         ("max_index_keys", "32"),
         ("block_size", "8192"),
     ]
-    rows = [{"name": name, "setting": value, "category": "Preset Options",
-             "unit": None, "source": "default", "vartype": "string",
-             "context": "user", "min_val": None, "max_val": None}
-            for name, value in settings]
-    return CatalogRelation(name="pg_settings", columns=columns, rows=rows)
+    return _pg_relation("pg_settings", [
+        {"name": name, "setting": value, "category": "Preset Options", "source": "default", "vartype": "string",
+         "context": "user", "boot_val": value, "reset_val": value} for name, value in settings])
 
 
 def _build_pg_description(catalog: FacadeCatalog) -> CatalogRelation:
-    columns = [
-        FacadeColumn(name="objoid", type=DataType.INTEGER),
-        FacadeColumn(name="classoid", type=DataType.INTEGER),
-        FacadeColumn(name="objsubid", type=DataType.INTEGER),
-        FacadeColumn(name="description", type=DataType.STRING),
-    ]
     rows: list[dict[str, Any]] = []
     for ds, tbl in _all_tables(catalog):
         oid = _table_oid(ds, tbl)
@@ -403,371 +420,73 @@ def _build_pg_description(catalog: FacadeCatalog) -> CatalogRelation:
             if column.description:
                 rows.append({"objoid": oid, "classoid": KNOWN_SYSTEM_OIDS["pg_class"],
                              "objsubid": attnum, "description": column.description})
-    return CatalogRelation(name="pg_description", columns=columns, rows=rows)
+    return _pg_relation("pg_description", rows)
 
 
 def _build_pg_stat_user_tables(catalog: FacadeCatalog) -> CatalogRelation:
-    columns = [
-        FacadeColumn(name="schemaname", type=DataType.STRING),
-        FacadeColumn(name="relname", type=DataType.STRING),
-        FacadeColumn(name="n_live_tup", type=DataType.INTEGER),
-    ]
-    rows = [{"schemaname": ds, "relname": tbl.name, "n_live_tup": None}
-            for ds, tbl in _all_tables(catalog)]
-    return CatalogRelation(name="pg_stat_user_tables", columns=columns, rows=rows)
-
-
-def _build_pg_enum() -> CatalogRelation:
-    return CatalogRelation(name="pg_enum", columns=[
-        FacadeColumn(name="oid", type=DataType.INTEGER),
-        FacadeColumn(name="enumtypid", type=DataType.INTEGER),
-        FacadeColumn(name="enumlabel", type=DataType.STRING),
-    ], rows=[])
+    return _pg_relation("pg_stat_user_tables", [
+        {"relid": _table_oid(ds, tbl), "schemaname": ds, "relname": tbl.name, "n_live_tup": None}
+        for ds, tbl in _all_tables(catalog)])
 
 
 def _build_pg_tables(catalog: FacadeCatalog) -> CatalogRelation:
-    columns = [
-        FacadeColumn(name="schemaname", type=DataType.STRING),
-        FacadeColumn(name="tablename", type=DataType.STRING),
-        FacadeColumn(name="tableowner", type=DataType.STRING),
-        FacadeColumn(name="tablespace", type=DataType.STRING),
-        FacadeColumn(name="hasindexes", type=DataType.BOOLEAN),
-        FacadeColumn(name="hasrules", type=DataType.BOOLEAN),
-        FacadeColumn(name="hastriggers", type=DataType.BOOLEAN),
-        FacadeColumn(name="rowsecurity", type=DataType.BOOLEAN),
-    ]
-    rows = []
-    for ds, tbl in _all_tables(catalog):
-        if tbl.table_type != "TABLE":
-            continue
-        rows.append({
-            "schemaname": ds, "tablename": tbl.name,
-            "tableowner": "slayer", "tablespace": None,
-            "hasindexes": False, "hasrules": False, "hastriggers": False,
-            "rowsecurity": False,
-        })
-    return CatalogRelation(name="pg_tables", columns=columns, rows=rows)
+    return _pg_relation("pg_tables", [
+        {"schemaname": ds, "tablename": tbl.name, "tableowner": "slayer", "hasindexes": bool(tbl.primary_key)}
+        for ds, tbl in _all_tables(catalog) if tbl.table_type == "TABLE"])
 
 
 def _build_pg_views(catalog: FacadeCatalog) -> CatalogRelation:
-    columns = [
-        FacadeColumn(name="schemaname", type=DataType.STRING),
-        FacadeColumn(name="viewname", type=DataType.STRING),
-        FacadeColumn(name="viewowner", type=DataType.STRING),
-        FacadeColumn(name="definition", type=DataType.STRING),
-    ]
     # ``definition`` stays NULL: never leak datasource SQL through the facade.
+    return _pg_relation("pg_views", [
+        {"schemaname": ds, "viewname": tbl.name, "viewowner": "slayer"}
+        for ds, tbl in _all_tables(catalog) if tbl.table_type == "VIEW"])
+
+
+def _build_pg_constraint(keys: list[_Key]) -> CatalogRelation:
     rows = []
-    for ds, tbl in _all_tables(catalog):
-        if tbl.table_type != "VIEW":
-            continue
-        rows.append({
-            "schemaname": ds,
-            "viewname": tbl.name,
-            "viewowner": "slayer",
-            "definition": None,
-        })
-    return CatalogRelation(name="pg_views", columns=columns, rows=rows)
+    for key in keys:
+        row = {"oid": key.oid, "conname": key.name, "connamespace": _namespace_oid(key.schema_name),
+               "contype": key.kind, "convalidated": True, "conrelid": key.table_oid, "conindid": key.index_oid,
+               "confupdtype": " ", "confdeltype": " ", "confmatchtype": " ", "conislocal": True,
+               "connoinherit": True, "conkey": key.attnums}
+        if key.kind == "f":
+            row.update({"confrelid": key.target_oid, "confupdtype": "a", "confdeltype": "a", "confmatchtype": "s",
+                        "confkey": key.target_attnums})
+        rows.append(row)
+    return _pg_relation("pg_constraint", rows)
 
 
-def _build_pg_matviews() -> CatalogRelation:
-    return CatalogRelation(name="pg_matviews", columns=[
-        FacadeColumn(name="schemaname", type=DataType.STRING),
-        FacadeColumn(name="matviewname", type=DataType.STRING),
-        FacadeColumn(name="matviewowner", type=DataType.STRING),
-        FacadeColumn(name="tablespace", type=DataType.STRING),
-        FacadeColumn(name="hasindexes", type=DataType.BOOLEAN),
-        FacadeColumn(name="ispopulated", type=DataType.BOOLEAN),
-        FacadeColumn(name="definition", type=DataType.STRING),
-    ], rows=[])
-
-
-def _build_pg_constraint() -> CatalogRelation:
-    return CatalogRelation(name="pg_constraint", columns=[
-        FacadeColumn(name="oid", type=DataType.INTEGER),
-        FacadeColumn(name="conname", type=DataType.STRING),
-        FacadeColumn(name="contype", type=DataType.STRING),
-        FacadeColumn(name="conrelid", type=DataType.INTEGER),
-        FacadeColumn(name="confrelid", type=DataType.INTEGER),
-        FacadeColumn(name="connamespace", type=DataType.INTEGER),
-        FacadeColumn(name="conkey", type=DataType.STRING),
-        FacadeColumn(name="confkey", type=DataType.STRING),
-    ], rows=[])
-
-
-def _build_pg_index() -> CatalogRelation:
-    return CatalogRelation(name="pg_index", columns=[
-        FacadeColumn(name="indexrelid", type=DataType.INTEGER),
-        FacadeColumn(name="indrelid", type=DataType.INTEGER),
-        FacadeColumn(name="indnatts", type=DataType.INTEGER),
-        FacadeColumn(name="indnkeyatts", type=DataType.INTEGER),
-        FacadeColumn(name="indisunique", type=DataType.BOOLEAN),
-        FacadeColumn(name="indisprimary", type=DataType.BOOLEAN),
-        FacadeColumn(name="indkey", type=DataType.STRING),
-    ], rows=[])
-
-
-def _build_pg_attrdef() -> CatalogRelation:
-    return CatalogRelation(name="pg_attrdef", columns=[
-        FacadeColumn(name="oid", type=DataType.INTEGER),
-        FacadeColumn(name="adrelid", type=DataType.INTEGER),
-        FacadeColumn(name="adnum", type=DataType.INTEGER),
-        FacadeColumn(name="adbin", type=DataType.STRING),
-    ], rows=[])
+def _build_pg_index(keys: list[_Key]) -> CatalogRelation:
+    return _pg_relation("pg_index", [{
+        "indexrelid": key.index_oid, "indrelid": key.table_oid, "indnatts": len(key.columns),
+        "indnkeyatts": len(key.columns), "indisunique": True, "indisprimary": True, "indimmediate": True,
+        "indisvalid": True, "indisready": True, "indislive": True, "indkey": key.attnums,
+        "indcollation": [0] * len(key.columns), "indclass": [0] * len(key.columns),
+        "indoption": [0] * len(key.columns),
+    } for key in keys if key.kind == "p"])
 
 
 def _build_pg_am() -> CatalogRelation:
-    """Access methods: only ``heap``, which every ``pg_class.relam`` points at."""
-    return CatalogRelation(
-        name="pg_am",
-        columns=[
-            FacadeColumn(name="oid", type=DataType.INTEGER),
-            FacadeColumn(name="amname", type=DataType.STRING),
-            FacadeColumn(name="amhandler", type=DataType.INTEGER),
-            FacadeColumn(name="amtype", type=DataType.STRING),
-        ],
-        rows=[
-            {"oid": PG_AM_HEAP_OID, "amname": "heap",
-             "amhandler": 0, "amtype": "t"},
-        ],
-    )
-
-
-def _build_pg_policy() -> CatalogRelation:
-    """RLS policies — empty (psql ``\\d`` "Policies:" section)."""
-    return CatalogRelation(
-        name="pg_policy",
-        columns=[
-            FacadeColumn(name="oid", type=DataType.INTEGER),
-            FacadeColumn(name="polname", type=DataType.STRING),
-            FacadeColumn(name="polrelid", type=DataType.INTEGER),
-            FacadeColumn(name="polcmd", type=DataType.STRING),
-            FacadeColumn(name="polpermissive", type=DataType.BOOLEAN),
-            FacadeColumn(name="polroles", type=DataType.STRING),
-            FacadeColumn(name="polqual", type=DataType.STRING),
-            FacadeColumn(name="polwithcheck", type=DataType.STRING),
-        ],
-        rows=[],
-    )
-
-
-# Empty stubs for tables psql's ``\d`` touches; each declares the full column set psql references.
-
-
-def _build_pg_trigger() -> CatalogRelation:
-    """Triggers — empty."""
-    return CatalogRelation(
-        name="pg_trigger",
-        columns=[
-            FacadeColumn(name="oid", type=DataType.INTEGER),
-            FacadeColumn(name="tgrelid", type=DataType.INTEGER),
-            FacadeColumn(name="tgparentid", type=DataType.INTEGER),
-            FacadeColumn(name="tgname", type=DataType.STRING),
-            FacadeColumn(name="tgfoid", type=DataType.INTEGER),
-            FacadeColumn(name="tgtype", type=DataType.INTEGER),
-            FacadeColumn(name="tgenabled", type=DataType.STRING),
-            FacadeColumn(name="tgisinternal", type=DataType.BOOLEAN),
-            FacadeColumn(name="tgconstrrelid", type=DataType.INTEGER),
-            FacadeColumn(name="tgconstrindid", type=DataType.INTEGER),
-            FacadeColumn(name="tgconstraint", type=DataType.INTEGER),
-            FacadeColumn(name="tgdeferrable", type=DataType.BOOLEAN),
-            FacadeColumn(name="tginitdeferred", type=DataType.BOOLEAN),
-            FacadeColumn(name="tgnargs", type=DataType.INTEGER),
-            FacadeColumn(name="tgargs", type=DataType.STRING),
-            FacadeColumn(name="tgqual", type=DataType.STRING),
-            FacadeColumn(name="tgoldtable", type=DataType.STRING),
-            FacadeColumn(name="tgnewtable", type=DataType.STRING),
-        ],
-        rows=[],
-    )
-
-
-def _build_pg_inherits() -> CatalogRelation:
-    """Inheritance — empty; datasets are flat."""
-    return CatalogRelation(
-        name="pg_inherits",
-        columns=[
-            FacadeColumn(name="inhrelid", type=DataType.INTEGER),
-            FacadeColumn(name="inhparent", type=DataType.INTEGER),
-            FacadeColumn(name="inhseqno", type=DataType.INTEGER),
-            FacadeColumn(name="inhdetachpending", type=DataType.BOOLEAN),
-        ],
-        rows=[],
-    )
-
-
-def _build_pg_publication() -> CatalogRelation:
-    """Logical-replication publications — empty. ``\\dRp`` and ``\\d``
-    query this."""
-    return CatalogRelation(
-        name="pg_publication",
-        columns=[
-            FacadeColumn(name="oid", type=DataType.INTEGER),
-            FacadeColumn(name="pubname", type=DataType.STRING),
-            FacadeColumn(name="pubowner", type=DataType.INTEGER),
-            FacadeColumn(name="puballtables", type=DataType.BOOLEAN),
-            FacadeColumn(name="pubinsert", type=DataType.BOOLEAN),
-            FacadeColumn(name="pubupdate", type=DataType.BOOLEAN),
-            FacadeColumn(name="pubdelete", type=DataType.BOOLEAN),
-            FacadeColumn(name="pubtruncate", type=DataType.BOOLEAN),
-            FacadeColumn(name="pubviaroot", type=DataType.BOOLEAN),
-        ],
-        rows=[],
-    )
-
-
-def _build_pg_publication_rel() -> CatalogRelation:
-    """Publication membership — empty."""
-    return CatalogRelation(
-        name="pg_publication_rel",
-        columns=[
-            FacadeColumn(name="oid", type=DataType.INTEGER),
-            FacadeColumn(name="prpubid", type=DataType.INTEGER),
-            FacadeColumn(name="prrelid", type=DataType.INTEGER),
-        ],
-        rows=[],
-    )
-
-
-def _build_pg_publication_tables() -> CatalogRelation:
-    """Publication → table denormalized view — empty."""
-    return CatalogRelation(
-        name="pg_publication_tables",
-        columns=[
-            FacadeColumn(name="pubname", type=DataType.STRING),
-            FacadeColumn(name="schemaname", type=DataType.STRING),
-            FacadeColumn(name="tablename", type=DataType.STRING),
-        ],
-        rows=[],
-    )
-
-
-def _build_pg_partitioned_table() -> CatalogRelation:
-    """Partitioning metadata — empty. SLayer has no partitioned datasets."""
-    return CatalogRelation(
-        name="pg_partitioned_table",
-        columns=[
-            FacadeColumn(name="partrelid", type=DataType.INTEGER),
-            FacadeColumn(name="partstrat", type=DataType.STRING),
-            FacadeColumn(name="partnatts", type=DataType.INTEGER),
-            FacadeColumn(name="partdefid", type=DataType.INTEGER),
-            FacadeColumn(name="partattrs", type=DataType.STRING),
-            FacadeColumn(name="partclass", type=DataType.STRING),
-            FacadeColumn(name="partcollation", type=DataType.STRING),
-            FacadeColumn(name="partexprs", type=DataType.STRING),
-        ],
-        rows=[],
-    )
-
-
-def _build_pg_rewrite() -> CatalogRelation:
-    """Rewrite rules — empty; views surface only via ``relkind = 'v'``."""
-    return CatalogRelation(
-        name="pg_rewrite",
-        columns=[
-            FacadeColumn(name="oid", type=DataType.INTEGER),
-            FacadeColumn(name="rulename", type=DataType.STRING),
-            FacadeColumn(name="ev_class", type=DataType.INTEGER),
-            FacadeColumn(name="ev_type", type=DataType.STRING),
-            FacadeColumn(name="ev_enabled", type=DataType.STRING),
-            FacadeColumn(name="is_instead", type=DataType.BOOLEAN),
-            FacadeColumn(name="ev_qual", type=DataType.STRING),
-            FacadeColumn(name="ev_action", type=DataType.STRING),
-        ],
-        rows=[],
-    )
-
-
-def _build_pg_extension() -> CatalogRelation:
-    """Installed extensions — empty. SLayer doesn't advertise any."""
-    return CatalogRelation(
-        name="pg_extension",
-        columns=[
-            FacadeColumn(name="oid", type=DataType.INTEGER),
-            FacadeColumn(name="extname", type=DataType.STRING),
-            FacadeColumn(name="extowner", type=DataType.INTEGER),
-            FacadeColumn(name="extnamespace", type=DataType.INTEGER),
-            FacadeColumn(name="extrelocatable", type=DataType.BOOLEAN),
-            FacadeColumn(name="extversion", type=DataType.STRING),
-            FacadeColumn(name="extconfig", type=DataType.STRING),
-            FacadeColumn(name="extcondition", type=DataType.STRING),
-        ],
-        rows=[],
-    )
-
-
-def _build_pg_collation() -> CatalogRelation:
-    """Collations — empty; every ``attcollation`` is 0 (default)."""
-    return CatalogRelation(
-        name="pg_collation",
-        columns=[
-            FacadeColumn(name="oid", type=DataType.INTEGER),
-            FacadeColumn(name="collname", type=DataType.STRING),
-            FacadeColumn(name="collnamespace", type=DataType.INTEGER),
-            FacadeColumn(name="collencoding", type=DataType.INTEGER),
-            FacadeColumn(name="collcollate", type=DataType.STRING),
-            FacadeColumn(name="collctype", type=DataType.STRING),
-        ],
-        rows=[],
-    )
+    """Access methods: ``heap``, which every table's ``relam`` points at, and ``btree``, every index's."""
+    return _pg_relation("pg_am", [{"oid": PG_AM_HEAP_OID, "amname": "heap", "amtype": "t"},
+                                  {"oid": BTREE_AM_OID, "amname": "btree", "amtype": "i"}])
 
 
 def _build_pg_roles() -> CatalogRelation:
     """Roles: one synthetic principal (override via ``extra_relations``)."""
-    return CatalogRelation(
-        name="pg_roles",
-        columns=[
-            FacadeColumn(name="oid", type=DataType.INTEGER),
-            FacadeColumn(name="rolname", type=DataType.STRING),
-            FacadeColumn(name="rolsuper", type=DataType.BOOLEAN),
-            FacadeColumn(name="rolinherit", type=DataType.BOOLEAN),
-            FacadeColumn(name="rolcreaterole", type=DataType.BOOLEAN),
-            FacadeColumn(name="rolcreatedb", type=DataType.BOOLEAN),
-            FacadeColumn(name="rolcanlogin", type=DataType.BOOLEAN),
-            FacadeColumn(name="rolreplication", type=DataType.BOOLEAN),
-            FacadeColumn(name="rolconnlimit", type=DataType.INTEGER),
-            FacadeColumn(name="rolvaliduntil", type=DataType.DATETIME),
-            FacadeColumn(name="rolbypassrls", type=DataType.BOOLEAN),
-        ],
-        rows=[{
-            "oid": PG_SLAYER_ROLE_OID, "rolname": PG_SLAYER_ROLE_NAME,
-            "rolsuper": False, "rolinherit": True,
-            "rolcreaterole": False, "rolcreatedb": False,
-            "rolcanlogin": True, "rolreplication": False,
-            "rolconnlimit": -1, "rolvaliduntil": None, "rolbypassrls": False,
-        }],
-    )
+    return _pg_relation("pg_roles", [{
+        "oid": PG_SLAYER_ROLE_OID, "rolname": PG_SLAYER_ROLE_NAME, "rolinherit": True, "rolcanlogin": True,
+        "rolconnlimit": -1, "rolpassword": "********",
+    }])
 
 
 def _build_pg_database(datasource: str) -> CatalogRelation:
     """Databases: one row, the connected datasource."""
-    return CatalogRelation(
-        name="pg_database",
-        columns=[
-            FacadeColumn(name="oid", type=DataType.INTEGER),
-            FacadeColumn(name="datname", type=DataType.STRING),
-            FacadeColumn(name="datdba", type=DataType.INTEGER),
-            FacadeColumn(name="encoding", type=DataType.INTEGER),
-            FacadeColumn(name="datcollate", type=DataType.STRING),
-            FacadeColumn(name="datctype", type=DataType.STRING),
-            FacadeColumn(name="datistemplate", type=DataType.BOOLEAN),
-            FacadeColumn(name="datallowconn", type=DataType.BOOLEAN),
-            FacadeColumn(name="datconnlimit", type=DataType.INTEGER),
-            FacadeColumn(name="dattablespace", type=DataType.INTEGER),
-            FacadeColumn(name="datacl", type=DataType.STRING),
-        ],
-        rows=[{
-            "oid": stable_oid("database", datasource),
-            "datname": datasource,
-            "datdba": PG_SLAYER_ROLE_OID,
-            "encoding": PG_ENCODING_UTF8,
-            "datcollate": "en_US.UTF-8",
-            "datctype": "en_US.UTF-8",
-            "datistemplate": False, "datallowconn": True,
-            "datconnlimit": -1, "dattablespace": 1663,
-            "datacl": None,
-        }],
-    )
+    return _pg_relation("pg_database", [{
+        "oid": stable_oid("database", datasource), "datname": datasource, "datdba": PG_SLAYER_ROLE_OID,
+        "encoding": PG_ENCODING_UTF8, "datcollate": "en_US.UTF-8", "datctype": "en_US.UTF-8",
+        "datallowconn": True, "datconnlimit": -1, "dattablespace": 1663,
+    }])
 
 
 def _column_row(column: FacadeField, *, position: int, type_names: TypeNames) -> dict[str, Any]:
@@ -811,8 +530,12 @@ _CONSTRAINT_COLUMNS = ("constraint_catalog", "constraint_schema", "constraint_na
                        "table_name")
 
 
-def _build_is_table_constraints(catalog: FacadeCatalog, datasource: str) -> CatalogRelation:
-    """One row per stored relationship, on its source table; SLayer's columns name its target and cardinality."""
+_KEY_TYPES = {"p": "PRIMARY KEY", "f": "FOREIGN KEY"}
+
+
+def _build_is_table_constraints(catalog: FacadeCatalog, datasource: str, keys: list[_Key]) -> CatalogRelation:
+    """One row per stored relationship, on its source table, its SLayer columns naming its target and cardinality;
+    one per primary and foreign key."""
     names = (*_CONSTRAINT_COLUMNS, "constraint_type", "is_deferrable", "initially_deferred", "target_table_schema",
              "target_table_name", "target_columns", "relationship_cardinality")
     rows = [{
@@ -823,22 +546,66 @@ def _build_is_table_constraints(catalog: FacadeCatalog, datasource: str) -> Cata
         "target_columns": ",".join(target for _, target in edge.column_pairs),
         "relationship_cardinality": edge.reported_cardinality,
     } for schema, tbl in _all_tables(catalog) for edge in tbl.relationships]
+    rows += [{
+        "constraint_catalog": datasource, "constraint_schema": key.schema_name, "constraint_name": key.name,
+        "table_catalog": datasource, "table_schema": key.schema_name, "table_name": key.table,
+        "constraint_type": _KEY_TYPES[key.kind], "is_deferrable": "NO", "initially_deferred": "NO",
+        "target_table_schema": None, "target_table_name": None, "target_columns": None,
+        "relationship_cardinality": None,
+    } for key in keys]
     return CatalogRelation(name="_is_table_constraints", rows=rows,
                            columns=[FacadeColumn(name=n, type=DataType.STRING) for n in names])
 
 
-def _build_is_key_column_usage(catalog: FacadeCatalog, datasource: str) -> CatalogRelation:
-    """One row per joined column pair of each relationship, in pair order, with the source column."""
+def _build_is_key_column_usage(catalog: FacadeCatalog, datasource: str, keys: list[_Key]) -> CatalogRelation:
+    """One row per joined column pair of each relationship, in pair order, with the source column; one per column of
+    each key, a foreign key's with its position in the key it references."""
     rows = [{
         "constraint_catalog": datasource, "constraint_schema": schema, "constraint_name": edge.name,
         "table_catalog": datasource, "table_schema": schema, "table_name": tbl.name,
-        "column_name": source, "ordinal_position": position,
+        "column_name": source, "ordinal_position": position, "position_in_unique_constraint": None,
     } for schema, tbl in _all_tables(catalog) for edge in tbl.relationships
         for position, (source, _) in enumerate(edge.column_pairs, start=1)]
+    rows += [{
+        "constraint_catalog": datasource, "constraint_schema": key.schema_name, "constraint_name": key.name,
+        "table_catalog": datasource, "table_schema": key.schema_name, "table_name": key.table,
+        "column_name": column, "ordinal_position": position,
+        "position_in_unique_constraint": position if key.kind == "f" else None,
+    } for key in keys for position, column in enumerate(key.columns, start=1)]
     columns = [*(FacadeColumn(name=n, type=DataType.STRING) for n in _CONSTRAINT_COLUMNS),
                FacadeColumn(name="column_name", type=DataType.STRING),
-               FacadeColumn(name="ordinal_position", type=DataType.INTEGER)]
+               FacadeColumn(name="ordinal_position", type=DataType.INTEGER),
+               FacadeColumn(name="position_in_unique_constraint", type=DataType.INTEGER)]
     return CatalogRelation(name="_is_key_column_usage", columns=columns, rows=rows)
+
+
+def _build_is_referential_constraints(datasource: str, keys: list[_Key]) -> CatalogRelation:
+    """One row per foreign key, naming the primary key it references."""
+    names = ("constraint_catalog", "constraint_schema", "constraint_name", "unique_constraint_catalog",
+             "unique_constraint_schema", "unique_constraint_name", "match_option", "update_rule", "delete_rule")
+    rows = [{
+        "constraint_catalog": datasource, "constraint_schema": key.schema_name, "constraint_name": key.name,
+        "unique_constraint_catalog": datasource, "unique_constraint_schema": key.target_schema,
+        "unique_constraint_name": primary_key_name(key.target_table or ""), "match_option": "NONE",
+        "update_rule": "NO ACTION", "delete_rule": "NO ACTION",
+    } for key in keys if key.kind == "f"]
+    return CatalogRelation(name="_is_referential_constraints", rows=rows,
+                           columns=[FacadeColumn(name=n, type=DataType.STRING) for n in names])
+
+
+def _build_is_constraint_column_usage(datasource: str, keys: list[_Key]) -> CatalogRelation:
+    """Each column a key uses: a primary key's own, a foreign key's referenced ones."""
+    names = ("table_catalog", "table_schema", "table_name", "column_name", "constraint_catalog",
+             "constraint_schema", "constraint_name")
+    rows = []
+    for key in keys:
+        schema, table, columns = (key.schema_name, key.table, key.columns) if key.kind == "p" else (
+            key.target_schema, key.target_table, key.target_columns)
+        rows += [{"table_catalog": datasource, "table_schema": schema, "table_name": table, "column_name": column,
+                  "constraint_catalog": datasource, "constraint_schema": key.schema_name,
+                  "constraint_name": key.name} for column in columns]
+    return CatalogRelation(name="_is_constraint_column_usage", rows=rows,
+                           columns=[FacadeColumn(name=n, type=DataType.STRING) for n in names])
 
 
 def _build_is_schemata(
@@ -881,19 +648,10 @@ def _check_collision(seen: dict[int, str], oid: int, key: str) -> None:
 
 
 # Must list every ``_build_pg_*`` relation, or bare refs misroute as user tables.
-_PG_CATALOG_NAMES = frozenset({
-    "pg_namespace", "pg_class", "pg_attribute", "pg_type", "pg_proc",
-    "pg_settings", "pg_description", "pg_stat_user_tables", "pg_enum",
-    "pg_tables", "pg_views", "pg_matviews", "pg_constraint", "pg_index",
-    "pg_attrdef",
-    "pg_am", "pg_roles", "pg_database", "pg_collation", "pg_policy",
-    "pg_trigger", "pg_inherits",
-    "pg_publication", "pg_publication_rel", "pg_publication_tables",
-    "pg_partitioned_table", "pg_rewrite", "pg_extension",
-})
+_PG_CATALOG_NAMES = frozenset(PG14_COLUMNS)
 
 _INFO_SCHEMA_NAMES = frozenset({
-    "columns", "table_constraints", "key_column_usage",
+    "columns", "table_constraints", "key_column_usage", "referential_constraints", "constraint_column_usage",
     "schemata", "tables",
 })
 
@@ -1026,9 +784,8 @@ _CONSTANT_STUB_LITERALS: dict[str, Any] = {
     "pg_total_relation_size": 0,
     "pg_get_expr": None,
     "pg_encoding_to_char": "UTF8",
+    "pg_type_is_visible": True,
     # NULL = absent, as real Postgres answers for objects that don't exist.
-    "pg_get_constraintdef": None,
-    "pg_get_indexdef": None,
     "pg_get_triggerdef": None,
     "pg_get_viewdef": None,
     "pg_get_partkeydef": None,
@@ -1049,13 +806,16 @@ _CONSTANT_STUB_LITERALS: dict[str, Any] = {
     "pg_tablespace_size": 0,
 }
 
-# Renamed to single-arity private macros; 2-arg ``obj_description`` drops its second arg.
+# Renamed to private macros; one taking fewer arguments than Postgres's drops the rest (``pretty`` and the like).
 _LOOKUP_STUB_NAMES: dict[str, str] = {
     "format_type": "_slayer_format_type",
     "obj_description": "_slayer_obj_description",
     "col_description": "_slayer_col_description",
     "_pg_expandarray": "_slayer_pg_expandarray",
+    "pg_get_constraintdef": "_slayer_constraintdef",
+    "pg_get_indexdef": "_slayer_indexdef",
 }
+_STUB_ARITY: dict[str, int] = {"obj_description": 1, "pg_get_constraintdef": 1, "pg_get_indexdef": 1}
 
 
 def _function_name_lower(node: exp.Expression) -> str | None:
@@ -1099,9 +859,7 @@ def _unwrap_qualified_stub_call(node: exp.Expression) -> exp.Expression | None:
     if name in _LOOKUP_STUB_NAMES:
         private = _LOOKUP_STUB_NAMES[name]
         args = list(rhs.args.get("expressions") or [])
-        if name == "obj_description" and len(args) > 1:
-            args = args[:1]
-        return exp.Anonymous(this=private, expressions=args)
+        return exp.Anonymous(this=private, expressions=args[:_STUB_ARITY.get(name, len(args))])
     # Unknown fn: bare it — many exist in DuckDB; a left-in Dot reads as a missing column.
     args = list(rhs.args.get("expressions") or [])
     return exp.Anonymous(this=name, expressions=args)
@@ -1131,7 +889,8 @@ class _AstRewriter:
         parsed = parsed.transform(self._rewrite_regex_operators)
         parsed = parsed.transform(self._rewrite_schema_qualified_operator)
         parsed = parsed.transform(self._strip_collate_clause)
-        parsed = parsed.transform(self._rewrite_pg_any_array)
+        parsed = parsed.transform(self._rewrite_json_build_object)
+        parsed = parsed.transform(self._rewrite_any_array)
         # Last, so known stubs claim their calls first.
         parsed = parsed.transform(self._stub_unknown_pg_functions)
         return parsed
@@ -1404,25 +1163,43 @@ class _AstRewriter:
         if name in _LOOKUP_STUB_NAMES:
             private = _LOOKUP_STUB_NAMES[name]
             args = list(node.args.get("expressions") or [])
-            if name == "obj_description" and len(args) > 1:
-                args = args[:1]
-            return exp.Anonymous(this=private, expressions=args)
+            return exp.Anonymous(this=private, expressions=args[:_STUB_ARITY.get(name, len(args))])
         return node
 
     @staticmethod
-    def _rewrite_pg_any_array(node: exp.Expression) -> exp.Expression:
-        """``<x> = ANY(<col>)`` → ``FALSE``: array columns are untyped here, and their relations are empty."""
-        if not isinstance(node, exp.EQ):
+    def _rewrite_any_array(node: Expression) -> Expression:
+        """``<x> = ANY(<array>)`` as ``list_contains(<array>, <x>)``: DuckDB reads ``ANY`` as a subquery, which an
+        outer join's condition may not hold."""
+        if not isinstance(node, exp.EQ) or not isinstance(node.expression, exp.Any):
             return node
-        rhs = node.expression
-        if not isinstance(rhs, exp.Any):
-            return node
-        inner = rhs.this
+        inner = node.expression.this
         if isinstance(inner, exp.Paren):
             inner = inner.this
-        if isinstance(inner, exp.Column):
-            return exp.Boolean(this=False)
-        return node
+        if isinstance(inner, (exp.Query, exp.Subquery)):
+            return node
+        return exp.Anonymous(this="list_contains", expressions=[inner, node.this])
+
+    @staticmethod
+    def _rewrite_json_build_object(node: Expression) -> Expression:
+        """``json_build_object(k, v, …)`` as the text Postgres gives it: ``{"k" : v, …}``."""
+        if not isinstance(node, exp.JSONObject) and _function_name_lower(node) != "json_build_object":
+            return node
+        items = list(node.expressions)
+        if isinstance(node, exp.JSONObject):
+            items = [part for pair in items for part in (pair.this, pair.expression)]
+        if len(items) % 2:
+            return node
+
+        def text(value: Expression) -> Expression:
+            return exp.cast(exp.Anonymous(this="to_json", expressions=[value]), to="VARCHAR")
+
+        parts: list[Expression] = [exp.Literal.string("{")]
+        for i in range(0, len(items), 2):
+            if i:
+                parts.append(exp.Literal.string(", "))
+            parts += [text(items[i]), exp.Literal.string(" : "), text(items[i + 1])]
+        parts.append(exp.Literal.string("}"))
+        return exp.Anonymous(this="concat", expressions=parts)
 
     # DuckDB-native ``pg_*`` names we must NOT rewrite.
     _DUCKDB_NATIVE_PG_FUNCTIONS: frozenset[str] = frozenset()
@@ -1559,8 +1336,18 @@ _DUCKDB_TO_DATATYPE: dict[str, DataType] = {
 }
 
 
+def _result_column(name: str, typename: str) -> FacadeColumn:
+    """A catalog answer's column of DuckDB type ``typename``; a list one is a typed array of its element's type."""
+    if typename.strip().endswith("[]"):
+        return FacadeColumn(name=name, type=DataType.ARRAY,
+                            element=_duckdb_typename_to_datatype(typename.strip()[:-2]))
+    return FacadeColumn(name=name, type=_duckdb_typename_to_datatype(typename))
+
+
 def _duckdb_typename_to_datatype(typename: str) -> DataType:
-    """Map a DuckDB type name to a coarse ``DataType``; unmapped → STRING."""
+    """Map a DuckDB type name to a coarse ``DataType``; an array, a struct and anything unmapped → STRING."""
+    if str(typename).strip().endswith("]"):
+        return DataType.STRING
     base = str(typename).split("(")[0].split("[")[0].strip().upper()
     return _DUCKDB_TO_DATATYPE.get(base, DataType.STRING)
 
@@ -1618,6 +1405,7 @@ class CatalogSqlExecutor:
         self._registered_tables: set[str] = set()
         for relation in relations:
             self._register_relation(relation)
+        self._register_definitions(catalog_keys(catalog))
         self._register_stubs()
 
     def _register_relation(self, relation: CatalogRelation) -> None:
@@ -1625,7 +1413,9 @@ class CatalogSqlExecutor:
         column_defs = [
             exp.ColumnDef(
                 this=exp.to_identifier(c.name, quoted=True),
-                kind=exp.DataType.build(_DATATYPE_TO_DUCKDB_CREATE[c.type], dialect="duckdb"),
+                kind=exp.DataType.build(
+                    stored_type(c.pg_type) if isinstance(c, CatalogColumn) else _DATATYPE_TO_DUCKDB_CREATE[c.type],
+                    dialect="duckdb"),
             )
             for c in relation.columns
         ]
@@ -1643,19 +1433,36 @@ class CatalogSqlExecutor:
         )
         self._conn.executemany(insert.sql(dialect="duckdb"), params)
 
+    def _register_definitions(self, keys: list[_Key]) -> None:
+        """The texts ``format_type``, ``pg_get_constraintdef`` and ``pg_get_indexdef`` give, by OID."""
+        tables = {
+            "_slayer_type_names": list(FORMAT_TYPE_NAMES.items()),
+            "_slayer_constraintdefs": [(k.oid, k.definition) for k in keys],
+            "_slayer_indexdefs": [(k.index_oid, k.index_definition) for k in keys if k.kind == "p"],
+        }
+        columns: list[FacadeColumn | CatalogColumn] = [CatalogColumn(name="oid", pg_type="oid"),
+                                                       CatalogColumn(name="text", pg_type="text")]
+        for name, rows in tables.items():
+            self._register_relation(CatalogRelation(name=name, columns=columns,
+                                                    rows=[{"oid": oid, "text": text} for oid, text in rows]))
+
     def _register_stubs(self) -> None:
         macros = [
             "CREATE MACRO _slayer_format_type(p_oid, p_typmod) AS "
-            "    COALESCE((SELECT typname FROM pg_type WHERE oid = p_oid LIMIT 1), 'text')",
+            "    (SELECT text FROM _slayer_type_names WHERE oid = p_oid)",
+            "CREATE MACRO _slayer_constraintdef(p_oid) AS "
+            "    (SELECT text FROM _slayer_constraintdefs WHERE oid = p_oid)",
+            "CREATE MACRO _slayer_indexdef(p_oid) AS "
+            "    (SELECT text FROM _slayer_indexdefs WHERE oid = p_oid)",
             "CREATE MACRO _slayer_obj_description(p_oid) AS "
             "    (SELECT description FROM pg_description "
             "     WHERE objoid = p_oid AND objsubid = 0 LIMIT 1)",
             "CREATE MACRO _slayer_col_description(p_oid, p_attnum) AS "
             "    (SELECT description FROM pg_description "
             "     WHERE objoid = p_oid AND objsubid = p_attnum LIMIT 1)",
-            # Struct so ``(stub).x`` / ``(stub).n`` field access binds.
+            # One row per element: ``(stub).x`` the element, ``(stub).n`` its 1-based position.
             "CREATE MACRO _slayer_pg_expandarray(p_arr) AS "
-            "    STRUCT_PACK(x := CAST(NULL AS INTEGER), n := CAST(NULL AS INTEGER))",
+            "    UNNEST(list_transform(range(1, len(p_arr) + 1), i -> struct_pack(x := p_arr[i], n := i)))",
         ]
         for sql in macros:
             self._conn.execute(sql)
@@ -1683,17 +1490,10 @@ class CatalogSqlExecutor:
         """
         replacements: list[tuple[exp.Table, exp.Subquery]] = []
         for tbl in root.find_all(exp.Table):
-            db_part = tbl.args.get("db")
-            if db_part is None:
-                continue
-            schema = (
-                str(db_part.this) if hasattr(db_part, "this") else str(db_part)
-            ).lower()
-            if schema not in self._SYNTHETIC_SCHEMAS:
+            schema = self._unserved_schema(tbl)
+            if schema is None:
                 continue
             name = str(tbl.name).lower()
-            if self._served(schema, name):
-                continue
             handle = tbl.alias or tbl.name
             columns = self._discover_referenced_columns(root, handle)
             if not columns:
@@ -1702,7 +1502,8 @@ class CatalogSqlExecutor:
             output_alias = handle
             if schema == "information_schema" and not tbl.alias:
                 output_alias = f"_is_{name}"
-            subq = self._build_empty_subquery(columns, alias=output_alias)
+            listed = {str(c.name) for any_ in root.find_all(exp.Any) for c in any_.find_all(exp.Column)}
+            subq = self._build_empty_subquery(columns, alias=output_alias, arrays=listed)
             replacements.append((tbl, subq))
             logger.warning(
                 "pg-facade: synthesized empty relation for unknown catalog "
@@ -1723,6 +1524,16 @@ class CatalogSqlExecutor:
         if self._strict or (schema == "information_schema" and name in REMOVED_RELATIONS):
             raise TranslationError(f'relation "{schema}.{name}" does not exist', sqlstate=SQLSTATE_UNDEFINED_TABLE)
         return False
+
+    def _unserved_schema(self, tbl: exp.Table) -> str | None:
+        """The catalog schema ``tbl`` names when it is a relation this executor does not serve, else ``None``."""
+        db_part = tbl.args.get("db")
+        if db_part is None or not isinstance(tbl.this, exp.Identifier):  # a table function, e.g. generate_series
+            return None
+        schema = (str(db_part.this) if hasattr(db_part, "this") else str(db_part)).lower()
+        if schema not in self._SYNTHETIC_SCHEMAS or self._served(schema, str(tbl.name).lower()):
+            return None
+        return schema
 
     @staticmethod
     def _discover_referenced_columns(
@@ -1750,12 +1561,15 @@ class CatalogSqlExecutor:
 
     @staticmethod
     def _build_empty_subquery(
-        columns: list[str], *, alias: str,
+        columns: list[str], *, alias: str, arrays: frozenset[str] | set[str] = frozenset(),
     ) -> exp.Subquery:
-        """Emit ``(SELECT NULL::VARCHAR AS c1, ... WHERE FALSE) AS <alias>``."""
+        """Emit ``(SELECT NULL::VARCHAR AS c1, ... WHERE FALSE) AS <alias>``; a column in ``arrays`` (read by
+        ``= ANY(…)``) is a ``VARCHAR[]``."""
         varchar = exp.DataType.build("VARCHAR", dialect="duckdb")
+        listed = exp.DataType.build("VARCHAR[]", dialect="duckdb")
         parsed_sub = exp.select(
-            *(exp.alias_(exp.cast(exp.null(), to=varchar), c, quoted=True) for c in columns)
+            *(exp.alias_(exp.cast(exp.null(), to=listed if c in arrays else varchar), c, quoted=True)
+              for c in columns)
         ).where(exp.false())
         return exp.Subquery(
             this=parsed_sub,
@@ -1763,8 +1577,8 @@ class CatalogSqlExecutor:
         )
 
     def execute(self, *, parsed: exp.Expression, sql: str) -> RowBatch:
-        # Before the rewriter strips the qualifiers that mark a ref as catalog-qualified.
-        parsed = self._synthesize_missing_catalog_tables(parsed.copy())
+        # Before the rewriter strips the qualifiers that mark a ref as catalog-qualified; an unquoted name reads lower case.
+        parsed = self._synthesize_missing_catalog_tables(normalize_identifiers(parsed.copy(), dialect="postgres"))
         rewritten = self._rewriter.rewrite(parsed)
         try:
             duckdb_sql = rewritten.sql(dialect="duckdb")
@@ -1788,9 +1602,7 @@ class CatalogSqlExecutor:
             n = seen_keys.get(base_key, 0)
             seen_keys[base_key] = n + 1
             key = base_key if n == 0 else f"{base_key}__{n + 1}"
-            columns.append(FacadeColumn(
-                name=name, type=_duckdb_typename_to_datatype(str(typename)),
-            ))
+            columns.append(_result_column(name, str(typename)))
             col_keys.append(key)
         rows = [
             {col_keys[i]: value for i, value in enumerate(row)}

@@ -177,7 +177,7 @@ def _pg_schemas(servers: Servers) -> set[str]:
 def _pg_tables(servers: Servers) -> set[tuple[str, str]]:
     return {(r["nspname"], r["relname"]) for r in _rows(
         servers, "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c "
-                 "JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid")}
+                 "JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid WHERE c.relkind <> 'i'")}
 
 
 def _columns(servers: Servers, schema: str, table: str) -> list[dict[str, Any]]:
@@ -656,7 +656,7 @@ class TestTheCatalogRelationsArePostgres:
         assert pg_run(servers.pg_port, "SELECT pg_get_indexdef(indexrelid) FROM pg_catalog.pg_index i "
                                        "JOIN pg_catalog.pg_class c ON i.indexrelid = c.oid "
                                        "WHERE c.relname = 'dept_pkey'").rows == [
-            (f"CREATE UNIQUE INDEX dept_pkey ON {MODEL}.dept USING btree (deptno)",)]
+            (f"CREATE UNIQUE INDEX dept_pkey ON {MODEL}.dept USING btree(deptno)",)]
 
     def test_pg_expandarray(self, servers: Servers) -> None:
         sql = ("SELECT (information_schema._pg_expandarray(conkey)).x AS x, "

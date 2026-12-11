@@ -1308,6 +1308,12 @@ class SqliteDialect(SqlDialect):
             )
         return _strftime_int(_STRFTIME_PARTS[part], expr)
 
+    def epoch_part(self, expr: Expression) -> Expression:
+        """Whole seconds by ``%s``, plus the ``.ffffff`` fraction of the microsecond text."""
+        fraction = exp.Cast(this=exp.Substring(this=_timestamp_text(expr.copy()), start=lit(20), length=lit(7)),
+                            to=exp.DataType.build("REAL"))
+        return exp.Add(this=exp.Cast(this=_strftime("%s", expr), to=exp.DataType.build("REAL")), expression=fraction)
+
     def _day_gap(self, *, start: Expression, end: Expression) -> Expression:
         def julian(e: Expression) -> Expression:
             return exp.Anonymous(this="JULIANDAY", expressions=[exp.Anonymous(this="DATE", expressions=[e])])

@@ -54,8 +54,9 @@ def _shown(connection: psycopg.Connection[tuple[Any, ...]], setting: str) -> str
 
 
 def _error(connection: psycopg.Connection[tuple[Any, ...]], sql: str) -> psycopg.Error:
+    statement = cast(LiteralString, sql)
     with pytest.raises(psycopg.Error) as raised:
-        connection.execute(cast(LiteralString, sql))
+        connection.execute(statement)
     return raised.value
 
 
@@ -203,8 +204,9 @@ def test_a_default_a_statement_cannot_take(servers: Servers) -> None:
         with pytest.raises(psycopg.Error) as parsed:
             _checked(connection)
         assert (parsed.value.sqlstate, parsed.value.diag.message_primary) == want
-        with pytest.raises(psycopg.Error) as executed, psycopg.RawCursor(connection) as cursor:
-            cursor.execute(cast(LiteralString, CANNOT_TAKE), [], prepare=True)
+        statement = cast(LiteralString, CANNOT_TAKE)
+        with psycopg.RawCursor(connection) as cursor, pytest.raises(psycopg.Error) as executed:
+            cursor.execute(statement, [], prepare=True)
         assert (executed.value.sqlstate, executed.value.diag.message_primary) == want
 
 

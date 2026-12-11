@@ -16,7 +16,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import (
-    AMBIGUOUS_WEEKDAY_NAMES, BUILTIN_AGGREGATIONS, DATE_PART_ALIASES, PART_ONLY_WORDS, Conformance, SqlConformance,
+    AMBIGUOUS_WEEKDAY_NAMES, BUILTIN_AGGREGATIONS, DATE_PART_ALIASES, PART_ONLY_WORDS, SHADOWABLE_PART_CALLS,
+    Conformance, SqlConformance,
     normalize_aggregation_name,
 )
 from slayer.core.errors import UnknownConformanceError
@@ -206,7 +207,7 @@ def _call_problem(call: CallSpan) -> Optional[str]:
     if spelling is not None and spelling.ossie_arg_counts and call.arguments not in spelling.ossie_arg_counts:
         return bad_arity
     if spec is None and name in (SCALAR_SPELLINGS | set(DATE_PART_ALIASES) | AMBIGUOUS_WEEKDAY_NAMES
-                                 | set(PART_ONLY_WORDS)) and name not in OSSIE_CALL_SPELLINGS:
+                                 | set(PART_ONLY_WORDS) | set(SHADOWABLE_PART_CALLS)) and name not in OSSIE_CALL_SPELLINGS:
         return not_ossie
     return None
 

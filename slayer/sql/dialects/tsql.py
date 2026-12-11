@@ -833,6 +833,12 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     def build_current_timestamp(self) -> Expression:
         return exp.Anonymous(this="SYSDATETIME")
 
+    def epoch_part(self, expr: Expression) -> Expression:
+        """Microseconds from the epoch's wall clock to ``expr``'s, in seconds."""
+        epoch = exp.Cast(this=exp.Literal.string("1970-01-01 00:00:00"), to=_DATETIME2.copy())
+        gap = exp.Anonymous(this="DATEDIFF_BIG", expressions=[exp.var("MICROSECOND"), epoch, expr])
+        return exp.Div(this=gap, expression=exp.Literal.number("1000000.0"))
+
     def _date_part(self, part: DatePart, expr: Expression) -> Expression:
         """``DATEPART``; weekday from a fixed Monday epoch so ``DATEFIRST`` never matters."""
         if part is DatePart.DAY_OF_WEEK:

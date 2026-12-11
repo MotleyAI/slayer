@@ -432,6 +432,19 @@ _TX_BEGIN_RE = re.compile(
 )
 
 
+_DISCARD_RE = re.compile(r"^\s*DISCARD\s+(ALL|PLANS|SEQUENCES|TEMP|TEMPORARY)\s*;?\s*$", re.IGNORECASE)
+
+
+def _classify_discard(sql: str) -> NoOpResult | None:
+    """``DISCARD …``: a no-op; ``DISCARD ALL`` also resets every session setting, as ``RESET ALL`` does."""
+    match = _DISCARD_RE.match(sql)
+    if match is None:
+        return None
+    what = match.group(1).upper()
+    return NoOpResult(command_tag=f"DISCARD {what}",
+                      reset_setting=ResetSettingOp(reset_all=True) if what == "ALL" else None)
+
+
 def _classify_transaction_open(sql: str) -> NoOpResult | None:
     """Recognise ``BEGIN`` / ``START TRANSACTION`` (with optional
     characteristics like ``READ ONLY`` / ``ISOLATION LEVEL …``) pre-parse.
@@ -471,7 +484,7 @@ class Routed(BaseModel):
 
 def route(sql: str, *, dialect: str | None = None, probe_matcher: ProbeMatcher | None = None) -> Routed:
     """Classify ``sql`` without answering it."""
-    if _classify_transaction_open(sql) is not None:
+    if _classify_transaction_open(sql) is not None or _classify_discard(sql) is not None:
         return Routed(sql=sql)
     parsed = parse_routed(sql, dialect=dialect)
     if parsed is None:
@@ -479,7 +492,17 @@ def route(sql: str, *, dialect: str | None = None, probe_matcher: ProbeMatcher |
     return Routed(sql=sql, parsed=parsed, data=not _wire_answers(parsed, probe_matcher or match_probe))
 
 
+#: Verbs of a statement sqlglot reads only as a command that writes (``CREATE LOCAL TEMPORARY TABLE …``).
+_WRITE_VERBS = frozenset({"CREATE", "DROP", "ALTER", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "COPY", "GRANT",
+                          "REVOKE"})
+
+
 def _is_write(parsed: Expression) -> bool:
+    """A write or DDL statement, ``SELECT … INTO`` included."""
+    if isinstance(parsed, exp.Select) and parsed.args.get("into") is not None:
+        return True
+    if isinstance(parsed, exp.Command) and str(parsed.this or "").upper() in _WRITE_VERBS:
+        return True
     return isinstance(parsed, (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.TruncateTable, exp.Create,
                                exp.Drop, exp.Alter, exp.Comment))
 
@@ -540,7 +563,7 @@ def translate(
 
     Raises ``TranslationError`` for a write, and for a catalog query that fails.
     """
-    tx_open = _classify_transaction_open(sql)
+    tx_open = _classify_transaction_open(sql) or _classify_discard(sql)
     if tx_open is not None:
         return tx_open
     parsed = parse_routed(sql, dialect=dialect)

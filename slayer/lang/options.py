@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from slayer.core.errors import SlayerSqlOptionError
-from slayer.core.syntax import Extend, ExtendMetric, ExtendRelationship, SqlOptions, option_key
+from slayer.core.errors import SlayerSqlOptionError, SlayerSqlSyntaxError
+from slayer.core.syntax import (
+    Extend, ExtendMetric, ExtendRelationship, SqlName, SqlOption, SqlOptions, SqlQuery, option_key, parse_option_value,
+)
 
 #: A key's accepted value types and the native field it sets.
 _Spec = Tuple[Tuple[type, ...], str]
@@ -20,6 +22,10 @@ SETTINGS: Dict[str, _Spec] = {
     "variables": (_MAP, "variables"), "population_inferred": (_FLAG, "population_inferred"),
     "native_names": (_FLAG, "native_names"),
 }
+#: The settings a connection may default: all but ``name`` and ``ontology``, which name or address one statement.
+SESSION_SETTINGS: Tuple[str, ...] = tuple(k for k in SETTINGS if k not in ("name", "ontology"))
+#: A flag's words, as Postgres reads a boolean setting.
+_FLAG_WORDS = {"on": True, "true": True, "yes": True, "1": True, "off": False, "false": False, "no": False, "0": False}
 _LABEL: _Spec = (_TEXT, "label")
 ITEM_KEYS: Dict[str, Dict[str, _Spec]] = {
     "dimension": {"label": _LABEL},
@@ -74,6 +80,43 @@ def read_settings(options: Optional[SqlOptions], *, top: bool) -> Tuple[Dict[str
                                    reason="is read only with native_names = TRUE: a concept query names concepts, "
                                           "which SQL scoping does not see")
     return settings, native
+
+
+def session_option(key: str, text: str) -> SqlOption:
+    """Setting ``key``'s default given as ``text``, as a statement's ``WITH (…)`` would carry it: a flag read as
+    Postgres reads a boolean, ``variables`` as the body of ``variables = (…)``; refused naming the settings taken."""
+    owner = "the connection's settings"
+    taken = f"a connection takes {', '.join(f'slayer.{k}' for k in SESSION_SETTINGS)}"
+    if key not in SESSION_SETTINGS:
+        raise SlayerSqlOptionError(key=f"slayer.{key}", owner=owner, reason=f"is not a setting here; {taken}")
+    types = SETTINGS[key][0]
+    if types == _FLAG:
+        value: Any = _FLAG_WORDS.get(text.strip().lower())
+        if value is None:
+            raise SlayerSqlOptionError(key=f"slayer.{key}", owner=owner,
+                                       reason=f"takes on, off, true, false, yes, no, 1 or 0, not {text!r}; {taken}")
+    elif types == _MAP:
+        try:
+            value = parse_option_value(f"({text})")
+        except SlayerSqlSyntaxError as error:
+            raise SlayerSqlOptionError(key=f"slayer.{key}", owner=owner,
+                                       reason=f"takes the body of variables = (…), not {text!r} ({error}); {taken}") from None
+    else:
+        value = text
+    return SqlOption(key=SqlName(name=key), value=value)
+
+
+def with_defaults(query: SqlQuery, defaults: Mapping[str, str]) -> SqlQuery:
+    """``query`` read as though its settings carried each setting ``defaults`` gives a text for (``session_option``)
+    that they do not carry themselves."""
+    own = query.settings.entries if query.settings is not None else ()
+    options = [session_option(key, text) for key, text in defaults.items()]
+    held = {option_key(e) for e in own}
+    added = tuple(d for d in options if option_key(d) not in held)
+    if not added:
+        return query
+    start = query.settings.start if query.settings is not None else 0
+    return query.model_copy(update={"settings": SqlOptions(entries=(*added, *own), start=start)})
 
 
 def read_extensions(extensions: Sequence[Extend]) -> List[Dict[str, Any]]:

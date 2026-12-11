@@ -30,6 +30,8 @@ OID_DATE = 1082
 OID_TIME = 1083
 OID_TIMESTAMP = 1114
 OID_VOID = 2278
+OID_TEXT_ARRAY = 1009
+OID_INT8_ARRAY = 1016
 
 # --- SQLSTATE codes ----------------------------------------------------------
 

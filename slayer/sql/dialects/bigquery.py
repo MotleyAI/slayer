@@ -532,6 +532,11 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         DatePart.WEEK: "ISOWEEK", DatePart.DAY_OF_YEAR: "DAYOFYEAR",
     }
 
+    def epoch_part(self, expr: Expression) -> Expression:
+        """``UNIX_MICROS`` of the wall clock read as UTC, in seconds."""
+        micro = exp.Anonymous(this="UNIX_MICROS", expressions=[exp.Anonymous(this="TIMESTAMP", expressions=[expr])])
+        return exp.Div(this=micro, expression=exp.Literal.number("1000000.0"))
+
     def _date_part(self, part: DatePart, expr: Expression) -> Expression:
         """``EXTRACT``; BigQuery's ``DAYOFWEEK`` is Sunday=1, shifted to ISO Monday=1."""
         if part is not DatePart.DAY_OF_WEEK:

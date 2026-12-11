@@ -1,4 +1,7 @@
-"""Summarise the JSONL capture: de-duplicated statements grouped by kind, and errors paired with their statement."""
+"""Summarise a JSONL capture: distinct statements grouped by kind, and errors paired with their statement.
+
+usage: analyze.py <capture.jsonl> [<records_to_skip>]
+"""
 
 import json
 import re
@@ -6,7 +9,7 @@ import sys
 from collections import Counter, OrderedDict
 
 path, skip = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 0
-recs = [json.loads(l) for l in open(path)][skip:]
+recs = [json.loads(line) for line in open(path)][skip:]
 
 
 def norm(sql: str) -> str:

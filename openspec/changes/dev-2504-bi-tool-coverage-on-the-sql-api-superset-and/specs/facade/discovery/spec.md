@@ -62,8 +62,8 @@ has one. A `pg_catalog` relation a driver reads that holds nothing here (`pg_seq
 empty with its Postgres columns. `format_type(oid, typmod)` SHALL return Postgres's name for every type the catalog
 lists (`bigint`, `double precision`, `boolean`, `text`, `date`, `timestamp without time zone`, `time without time
 zone`) and NULL for an unknown oid, and `json_build_object`, `pg_get_serial_sequence`, `pg_get_expr`,
-`pg_get_constraintdef`, `pg_get_indexdef` and `information_schema._pg_expandarray` SHALL return what Postgres returns
-over the same rows.
+`pg_get_constraintdef` and `information_schema._pg_expandarray` SHALL return what Postgres returns over the same rows,
+and `pg_get_indexdef` the index's `CREATE UNIQUE INDEX` statement as SLayer writes Postgres SQL.
 
 #### Scenario: SQLAlchemy reflects a table
 - **WHEN** SQLAlchemy 1.4's Postgres inspector reads the columns, primary key, foreign keys, indexes, unique and check constraints and comment of `jaffle_shop.orders`

@@ -90,7 +90,7 @@ class Binder:
 
     def __init__(self, source: Source, *, clause: str, reading: Reading, outer: Optional[OuterScope] = None,
                  subqueries: Optional[SubqueryHook] = None, conjunct: Any = None,
-                 aliases: Optional[Dict[str, bool]] = None, metrics: Optional[MetricHook] = None) -> None:
+                 aliases: Optional[Dict[str, Tuple[str, bool]]] = None, metrics: Optional[MetricHook] = None) -> None:
         self.source = source
         self.clause = clause
         self.reading = reading
@@ -362,15 +362,16 @@ class Binder:
             return node
         raise unknown_column(self.source, written)
 
-    def _alias(self, name: SqlName, *, written: str, use: Use, enclosing: Optional[str]) -> bool:
-        """Whether bare ``name`` reads a select alias, as a native query reads it."""
-        aggregate = next((a for alias, a in self.aliases.items() if same_name(name, alias)), None)
-        if aggregate is None:
-            return False
+    def _alias(self, name: SqlName, *, written: str, use: Use, enclosing: Optional[str]) -> Optional[str]:
+        """The native name of the select alias bare ``name`` reads, as a native query reads it; else ``None``."""
+        found = next((held for alias, held in self.aliases.items() if same_name(name, alias)), None)
+        if found is None:
+            return None
+        native, aggregate = found
         self.reading(written, self.clause, "a select alias is read here only under the slayer conformance", None)
         if aggregate and enclosing is None:
             use.aggregate = True
-        return True
+        return native
 
     def _field_path(self, name: SqlName, *, written: str) -> Optional[str]:
         """The relation's field ``name`` heads a path into, as a native query reads it (a list's elements)."""
@@ -382,8 +383,9 @@ class Binder:
 
     def _unresolved(self, node: Ref | DottedRef, *, rest: Tuple[SqlName, ...], qualified: bool, written: str,
                     use: Use, enclosing: Optional[str]) -> Any:
-        if isinstance(node, Ref) and self._alias(rest[0], written=written, use=use, enclosing=enclosing):
-            return node
+        native = self._alias(rest[0], written=written, use=use, enclosing=enclosing) if isinstance(node, Ref) else None
+        if native is not None:
+            return Ref(name=native)
         dataset = self.source.dataset
         if dataset is None or self.source.population != dataset.name or not rest:
             raise unknown_column(self.source, written)

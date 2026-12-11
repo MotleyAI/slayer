@@ -204,6 +204,12 @@ class PrestoFamilyDialect(SqlDialect):
         """``TRUNCATE(x, d)`` takes only a DECIMAL."""
         return self.rounded_trunc(value, digits, integer=integer)
 
+    def epoch_part(self, expr: Expression) -> Expression:
+        """Milliseconds from the epoch's wall clock to ``expr``'s, in seconds."""
+        epoch = exp.Cast(this=exp.Literal.string("1970-01-01 00:00:00"), to=exp.DataType.build("TIMESTAMP"))
+        gap = exp.Anonymous(this="DATE_DIFF", expressions=[exp.Literal.string("millisecond"), epoch, expr])
+        return exp.Div(this=gap, expression=exp.Literal.number("1000.0"))
+
     def millisecond_part(self, expr: Expression) -> Expression:
         """``EXTRACT`` has no sub-second field; ``MILLISECOND`` truncates."""
         return exp.Cast(this=anon("MILLISECOND", expr), to=exp.DataType.build("INT"))

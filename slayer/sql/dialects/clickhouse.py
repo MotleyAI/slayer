@@ -844,6 +844,14 @@ class ClickhouseDialect(SqlDialect):
     def build_current_timestamp(self) -> Expression:
         return exp.Anonymous(this="now")
 
+    def epoch_part(self, expr: Expression) -> Expression:
+        """Microseconds from the epoch's wall clock to ``expr``'s, both in the server zone, in seconds."""
+        def micro(value: Expression) -> Expression:
+            return exp.Anonymous(this="toDateTime64", expressions=[value, exp.Literal.number(6)])
+        gap = exp.Anonymous(this="dateDiff", expressions=[
+            exp.Literal.string("microsecond"), micro(exp.Literal.string("1970-01-01 00:00:00")), micro(expr)])
+        return exp.Div(this=gap, expression=exp.Literal.number("1000000.0"))
+
     def _date_part(self, part: DatePart, expr: Expression) -> Expression:
         """``to<Part>`` functions; ``toDayOfWeek`` is ISO (Monday=1) in its default mode."""
         if part is DatePart.MILLISECOND:

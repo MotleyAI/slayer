@@ -48,7 +48,11 @@ of the statement. `describe_slayer_sql_sync` is its twin.
 Beside `LIMIT n OFFSET m`, a row limit may be written `OFFSET m LIMIT n` or `OFFSET m ROWS FETCH FIRST n ROWS ONLY`.
 `timestamp with time zone '…'` and `timestamptz '…'` are the zoned literal `CAST('…' AS timestamptz)`;
 `timestamp without time zone '…'` is `timestamp '…'`. `TIMESTAMP_TRUNC(x, MONTH)` is `date_trunc('month', x)`. A
-dollar-quoted body (`$$…$$`) is a string.
+dollar-quoted body (`$$…$$`) is a string. `TO_DATE('2024-01-15', 'YYYY-MM-DD')` and `TO_TIMESTAMP` of a literal with
+an ISO format are that literal cast (a `$N` bound to a string counts as a literal); `EXTRACT(DOW FROM x)` is Postgres's
+weekday (Sunday = 0) and `EXTRACT(EPOCH FROM x)` the seconds since 1970; `x + n * INTERVAL '1 DAY'` is
+`date_add(x, n, 'day')`. A quoted name holds any characters (`"sum:sal:ok"`, `"Custom SQL Query"`) as the alias of a
+select item, a subquery or a CTE, and is never read as an expression.
 
 ## Relations and columns
 
@@ -144,7 +148,7 @@ rejects:
 |---|---|
 | A bare measure where it is evaluated (`SELECT`, `HAVING`, `ORDER BY`, arithmetic) | `AGG` of it |
 | A select item outside `GROUP BY`, or no `GROUP BY` beside an aggregate | A grouping key |
-| A top-level `SELECT *` | The fields only |
+| A top-level `SELECT *` | The explicit list: the fields, then the measure columns (bare, so evaluated) |
 | Top-level `DISTINCT` over measures | The measures evaluated first |
 | A measure or aggregate in `WHERE` | A filter on the groups, like `HAVING` |
 | Any native expression: transforms (`cumsum`), keyword arguments (`percentile(x, p=0.5)`), relationship paths, datasets reached from the relation (`dept.dname`), `count(emp.*)`, `{variable}` placeholders, window functions, model-scoped metrics | As in a native query |
@@ -244,7 +248,8 @@ aggregate, a `{name}`, or a `{{` or `}}` in a string), the printer adds `native_
 
 Columns come back in select-list order. A column is named by its alias, else the last segment of a plain reference
 (`sum_sal` for `AGG(sum_sal)`), else its text with whitespace collapsed. A repeated name, ignoring case, takes a
-numeric suffix: `deptno`, `deptno_1`.
+numeric suffix: `deptno`, `deptno_1`. An alias is the name whatever it holds: `SUM(sal) AS "SUM(sal)"` is the column
+`SUM(sal)`.
 
 ## Not supported yet
 

@@ -2245,6 +2245,11 @@ class SqlDialect(BaseModel):
         """``date_part``: an integer; sub-day parts of a DATE are 0."""
         if operand is DataType.TIME:
             return self.build_time_part(part, expr)
+        if part is DatePart.DOW:
+            iso = self.build_date_part(part=DatePart.DAY_OF_WEEK, expr=expr, operand=operand)
+            return exp.Mod(this=exp.Paren(this=iso), expression=lit(7))
+        if part is DatePart.EPOCH:
+            return self.epoch_part(self.promote_to_timestamp(expr) if operand is DataType.DATE else expr.copy())
         if part in SUB_DAY_PARTS and operand is DataType.DATE:
             return self._date_part(part, self.promote_to_timestamp(expr))
         return self._date_part(part, expr.copy())
@@ -2255,6 +2260,10 @@ class SqlDialect(BaseModel):
         DatePart.DAY_OF_WEEK: "ISODOW", DatePart.DAY_OF_YEAR: "DOY",
         DatePart.HOUR: "HOUR", DatePart.MINUTE: "MINUTE", DatePart.SECOND: "SECOND",
     }
+
+    def epoch_part(self, expr: Expression) -> Expression:
+        """Seconds from 1970-01-01 00:00:00 to the timestamp ``expr``'s wall clock, the fraction kept."""
+        return exp.Cast(this=exp.Extract(this=exp.var("EPOCH"), expression=expr), to=exp.DataType.build("DOUBLE"))
 
     #: The ``EXTRACT`` field the ``millisecond`` part reads, and its units per millisecond.
     _SUBSECOND_FIELD: ClassVar[tuple[str, int]] = ("MICROSECOND", 1000)

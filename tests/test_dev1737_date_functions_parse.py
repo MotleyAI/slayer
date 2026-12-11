@@ -136,7 +136,6 @@ class TestBarePartWord:
     # `date_part(status, …)` stays a "string literal" refusal: test_non_literal_unit_rejected.
     @pytest.mark.parametrize("expr", [
         "date_part(fortnight, created_at) = 1",
-        "date_part(dow, created_at) = 1",
     ])
     def test_bare_non_part_rejected(self, expr: str) -> None:
         with pytest.raises(ValueError, match="day_of_week"):

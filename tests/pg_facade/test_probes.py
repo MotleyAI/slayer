@@ -128,14 +128,15 @@ def test_session_setting_seed_exact_contents() -> None:
 
     All keys lowercased. Includes the original 8 _SHOW_DEFAULTS entries
     plus server_encoding, intervalstyle (to align with the startup
-    ParameterStatus burst), application_name (the DEV-1569 fix target),
-    and jit (consolidating the prior current_setting('jit') canned answer).
+    ParameterStatus burst), application_name, jit (consolidating the prior
+    current_setting('jit') canned answer), server_version_num and the locale settings.
     """
     expected = {
         "search_path": '"$user", public',
         "transaction_isolation": "read committed",
         "standard_conforming_strings": "on",
         "server_version": PG_SERVER_VERSION,
+        "server_version_num": "140000",
         "client_encoding": "UTF8",
         "server_encoding": "UTF8",
         "intervalstyle": "postgres",
@@ -144,6 +145,8 @@ def test_session_setting_seed_exact_contents() -> None:
         "session_authorization": "slayer",
         "application_name": "",
         "jit": "off",
+        "lc_collate": "en_US.UTF-8",
+        "lc_ctype": "en_US.UTF-8",
     }
     assert SESSION_SETTING_SEED == expected
 

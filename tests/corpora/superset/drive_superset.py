@@ -1,7 +1,11 @@
-"""Probe: drive Superset's REST API against the capturing pg-serve; prints each call's outcome."""
+"""Register the capturing server in Superset, reflect its schemas and tables, create and refresh a dataset per table.
+
+usage: drive_superset.py <port_file> <datasets_out.json>
+"""
 
 import json
 import sys
+from typing import Any
 
 import requests
 
@@ -10,7 +14,7 @@ PORT = int(open(sys.argv[1]).read().strip())
 s = requests.Session()
 
 
-def call(method, path, **kw):
+def call(method: str, path: str, **kw: Any) -> tuple[int, Any]:
     r = s.request(method, BASE + path, timeout=120, **kw)
     try:
         body = r.json()

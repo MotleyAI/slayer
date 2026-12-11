@@ -3,7 +3,7 @@
 The [SQL API](../interfaces/pg-facade.md) (Postgres wire) and [Flight SQL](../interfaces/flight-sql.md) now read every
 data statement as [SLayer SQL](../interfaces/slayer-sql.md), the same way `execute_slayer_sql` does. Joins of every
 type, subqueries, CTEs, set operators and `SELECT DISTINCT` work where they were refused or silently dropped before.
-Four things changed for existing clients.
+Six things changed for existing clients.
 
 ## Tables are listed under their model's schema
 
@@ -51,3 +51,19 @@ a time dimension's `date_range`; code that inspected the translated query for on
 Flight SQL is a plain Flight SQL endpoint. The `environmentId` connection parameter is no longer read, and the
 connector recipes for the dbt Semantic Layer JDBC driver are gone with the names they relied on. Flight SQL now binds
 parameters, and its `GetSqlInfo` answer has the shape the Flight SQL specification defines.
+
+## A top-level `SELECT *` returns measure columns
+
+Under the default `slayer` conformance, a top-level `SELECT *` (or `<relation>.*`) reads as its explicit list: the
+relation's fields, then its measure columns, each measure evaluated as a bare measure is. `SELECT * FROM jaffle_shop.orders`
+now returns `total_revenue`, `order_count` and the other measures after the fields. Over a relation with measures the
+statement is grouped by every field, as the explicit list is, so rows whose fields repeat collapse into one. BI tools
+send a star for discovery (`WHERE 1=0`, `LIMIT 0`) and to wrap Custom SQL, and now see the measures there. List the
+fields to keep the old shape.
+
+## Primary and foreign keys are listed
+
+`pg_catalog`, `information_schema` and Flight SQL's key commands now list a primary key for each dataset that marks
+`primary_key` fields, and a foreign key for each relationship that pairs exactly the key it references. BI tools that
+read keys (Metabase, Superset, Tableau) offer those relationships as implicit joins. The `RELATIONSHIP` constraints are
+listed as before.

@@ -73,9 +73,13 @@ def load(corpus: str) -> list[Entry]:
 
 
 def dump(corpus: str, entries: Sequence[Entry]) -> None:
+    """``entries`` written back; an extended entry keeps its parameter OIDs, empty or not."""
     with CORPORA[corpus].open("w", encoding="utf-8") as handle:
         for entry in entries:
-            handle.write(json.dumps(entry.model_dump(by_alias=True, exclude_none=True)) + "\n")
+            written = entry.model_dump(by_alias=True, exclude_none=True)
+            if entry.protocol == "simple" and not entry.param_oids:
+                written.pop("param_oids")
+            handle.write(json.dumps(written) + "\n")
 
 
 # --------------------------------------------------------------------------- #
@@ -143,7 +147,13 @@ def differential_database(store: FacadeStore, *, datasets: dict[str, SlayerDatas
     """A copy of the demo database whose schema ``jaffle_shop`` holds one view per dataset, columns its fields."""
     assert store.datasource.database is not None
     shutil.copyfile(store.datasource.database, target)
-    with contextlib.closing(duckdb.connect(str(target))) as connection:
+    dataset_views(target, datasets=datasets)
+    return str(target)
+
+
+def dataset_views(database: Path, *, datasets: dict[str, SlayerDataset]) -> None:
+    """In the demo database ``database``, schema ``jaffle_shop`` with one view per dataset, columns its fields."""
+    with contextlib.closing(duckdb.connect(str(database))) as connection:
         connection.execute(f"CREATE SCHEMA {SCHEMA}")
         for dataset in datasets.values():
             assert not dataset.filters, f"{dataset.name}: a dataset filter the views do not apply"
@@ -151,7 +161,6 @@ def differential_database(store: FacadeStore, *, datasets: dict[str, SlayerDatas
                                 for f in dataset.fields if not f.hidden)
             connection.execute(f'CREATE VIEW {SCHEMA}."{dataset.name}" AS SELECT {columns} '
                                f'FROM main."{dataset.sql_table}" t')
-    return str(target)
 
 
 def _expression(field: DatasetField) -> str:

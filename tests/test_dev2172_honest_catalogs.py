@@ -241,7 +241,7 @@ class TestFanningAndToOneDimensions:
 
     def test_select_star_returns_the_relation_s_own_fields(self, mixed: Served) -> None:
         result = _pg(mixed, "SELECT * FROM things")
-        assert result.columns == list(THING_FIELDS)
+        assert result.columns == [*THING_FIELDS, *THING_MEASURES]
         assert len(result.rows) == len(THINGS)
 
     @pytest.mark.parametrize("schema", ["public", DS])

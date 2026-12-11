@@ -42,6 +42,7 @@ EXPECTED_PR_WORKFLOWS = {
     "latest-deps.yml",
     "nightly.yml",
     "pg-facade-e2e.yml",
+    "superset-e2e.yml",
 }
 DB_WORKFLOWS = (
     "integration-mysql.yml",
@@ -49,6 +50,7 @@ DB_WORKFLOWS = (
     "integration-sqlserver.yml",
     "integration-trino.yml",
     "pg-facade-e2e.yml",
+    "superset-e2e.yml",
 )
 BILLED_GATES = {
     ("ci.yml", "bigquery-gate"),
@@ -68,6 +70,7 @@ KEY_GATED_SUITES = {
     "integration-sqlserver.yml": "tests/integration/test_integration_sqlserver.py",
     "integration-trino.yml": "tests/integration/test_integration_trino.py",
     "pg-facade-e2e.yml": "tests/integration/conftest_metabase.py",
+    "superset-e2e.yml": "tests/integration/conftest_superset.py",
 }
 EXPRESSION = re.compile(r"^\$\{\{\s*(.*?)\s*\}\}$", re.DOTALL)
 CONTEXT_REF = re.compile(r"\$\{\{\s*([\w-]+)\.([\w-]+)\s*\}\}")

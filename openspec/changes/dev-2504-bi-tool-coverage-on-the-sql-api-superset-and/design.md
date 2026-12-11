@@ -104,8 +104,10 @@ item 1 (honest wire catalogs). No harness edit: the new `facade/*` groups attach
 20. **Existing tests aligned with the plan.** `(user)` Files and changes in tasks §9.
 21. **Structural fixes.** `(default; structural bias)` The `pg_catalog` emulation serves Postgres 14's columns,
     types, arrays and functions, ending the per-tool missing-column cycle (`python.protocols` 1). `lang` gives every
-    select item an internal native alias and keeps the SQL alias only as the result name, in namespaces reserved
-    against fields, other aliases and other stages `(codex)`; an alias is never re-read as an expression (principle 8).
+    select item whose SQL alias is not a valid native name, or clashes with another alias or a stage, a fresh
+    native alias, and keeps the SQL alias only as the result name `(user)`: a valid alias that clashes with nothing
+    stays the native alias, so native queries keep round-tripping through SLayer SQL; an alias is never re-read as an
+    expression (principle 8).
     Probes answer their `pg_catalog.`-qualified spellings. Conversion raises only `SlayerError` subclasses, so the
     SQLSTATE table types every refusal (principle 13).
 22. **Defaults for the remaining spellings and statements.** `(default)` `epoch` follows Postgres (seconds, fraction

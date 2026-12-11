@@ -35,6 +35,7 @@ from slayer.core.enums import (
     DATE_PART_ALIASES,
     GRANULARITY_NAMES,
     PART_ONLY_WORDS,
+    SHADOWABLE_PART_CALLS,
     RESERVED_NAMES,
     WEEKDAY_CALLS,
     TimeGranularity,
@@ -2727,6 +2728,11 @@ def _dispatch_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builtin 
             )
         _reject_bare_star_args(args, kwargs, func_name=func_name, original=original)
         return ScalarCall(name="date_part", args=(Literal(value=part.value), args[0]))
+    part = SHADOWABLE_PART_CALLS.get(func_name.lower())
+    if part is not None and not kwargs and len(args) == 1 and not isinstance(args[0], NamedArg):
+        _reject_bare_star_args(args, kwargs, func_name=func_name, original=original)
+        return ScalarCall(name="date_part", args=(Literal(value=part.value), args[0]), written=func_name,
+                          written_args=args)
 
     # Unknown name with an aggregatable first arg → AggCall candidate, validated at binding.
     if args and isinstance(args[0], _AGG_SOURCE_KINDS) and not _contains_agg_or_transform(args[0]):
@@ -2766,7 +2772,7 @@ def _date_trunc(args: Tuple[Any, ...]) -> ParsedExpr:
     unit = args[0].value.lower()
     if not unit.isidentifier() or (unit not in GRANULARITY_NAMES and (
         unit in RESERVED_SCALAR_NAMES or unit in ALL_TRANSFORMS or normalize_aggregation_name(unit) in BUILTIN_AGGREGATIONS
-        or unit in DATE_PART_ALIASES or unit in WEEKDAY_CALLS
+        or unit in DATE_PART_ALIASES or unit in WEEKDAY_CALLS or unit in SHADOWABLE_PART_CALLS
     )):
         raise _Problem(f"unknown date_trunc() unit {args[0].value!r}; use a granularity such as 'month'.")
     return DateTrunc(unit=unit, value=args[1])
@@ -2839,17 +2845,32 @@ def _charindex(args: Tuple[Any, ...]) -> ParsedExpr:
 
 #: Ossie's ISO-string parsers → the cast each one is.
 _ISO_PARSERS = {"to_date": "DATE", "to_timestamp": "TIMESTAMP_NTZ"}
+#: The ISO formats each parser reads of a string literal (lower case).
+_ISO_FORMATS = {
+    "to_date": frozenset({"yyyy-mm-dd"}),
+    "to_timestamp": frozenset({"yyyy-mm-dd", "yyyy-mm-dd hh24:mi:ss", "yyyy-mm-dd hh24:mi:ss.ms",
+                               "yyyy-mm-dd hh24:mi:ss.us"}),
+}
 
 
 def _iso_parser_hint(name: str) -> str:
+    formats = ", ".join(f"'{f.upper()}'" for f in sorted(_ISO_FORMATS[name.lower()]))
     return (f"{name.upper()}(s) takes one ISO-8601 string and is CAST(s AS {_ISO_PARSERS[name.lower()]}); a format "
-            f"string, or any other argument count, is not supported.")
+            f"string is read only over a string literal and as {formats}, and no other argument count is "
+            f"supported.")
+
+
+def _is_text_literal(node: Any) -> bool:
+    """A string literal, or a positional parameter (bound to a string before the statement is read)."""
+    return (isinstance(node, Literal) and isinstance(node.value, str)) or isinstance(node, Positional)
 
 
 def _iso_parser(name: str):
-    """Ossie ``TO_DATE(s)`` / ``TO_TIMESTAMP(s)`` as the ``CAST`` it is."""
+    """Ossie ``TO_DATE(s)`` / ``TO_TIMESTAMP(s)``, and either over a literal with an ISO format, as the ``CAST`` it is."""
     def build(args: Tuple[Any, ...]) -> ParsedExpr:
-        if len(args) != 1:
+        iso = len(args) == 2 and _is_text_literal(args[0]) and isinstance(args[1], Literal) and isinstance(
+            args[1].value, str) and args[1].value.lower() in _ISO_FORMATS[name]
+        if len(args) != 1 and not iso:
             raise _Problem(_iso_parser_hint(name))
         return Cast(source=args[0], type_text=_ISO_PARSERS[name])
     return build
@@ -3015,8 +3036,12 @@ def _is_interval(node: Any) -> bool:
 
 
 def _interval_as_date_add(*, op: str, left: Any, right: Any) -> Optional[ScalarCall]:
-    """``x + interval(n, u)`` / ``interval(n, u) + x`` / ``x - interval(n, u)`` as ``date_add``."""
-    if _is_interval(left) == _is_interval(right) or op not in ("+", "-"):
+    """``x + interval(n, u)`` / ``interval(n, u) + x`` / ``x - interval(n, u)`` as ``date_add``; an interval may be
+    multiplied by a number."""
+    if op not in ("+", "-"):
+        return None
+    left, right = _scaled_interval(left), _scaled_interval(right)
+    if _is_interval(left) == _is_interval(right):
         return None
     if op == "-" and _is_interval(left):
         return None
@@ -3027,6 +3052,25 @@ def _interval_as_date_add(*, op: str, left: Any, right: Any) -> Optional[ScalarC
     if op == "-":
         count = _folded(UnaryOp(op="-", operand=count))
     return ScalarCall(name="date_add", args=(base, count, unit))
+
+
+def _scaled_interval(node: Any) -> Any:
+    """``k * interval(n, u)`` / ``interval(n, u) * k`` as ``interval(k * n, u)``, else ``node``."""
+    if not isinstance(node, Arith) or node.op != "*" or _is_interval(node.left) == _is_interval(node.right):
+        return node
+    interval, factor = (node.right, node.left) if _is_interval(node.right) else (node.left, node.right)
+    if len(interval.args) != 2:
+        return node
+    count, unit = interval.args
+    factor = _folded(factor)
+    if isinstance(count, Literal) and count.value == 1:
+        product = factor
+    elif isinstance(count, Literal) and isinstance(count.value, Decimal) and isinstance(factor, Literal) \
+            and isinstance(factor.value, Decimal):
+        product = Literal(value=factor.value * count.value)
+    else:
+        product = Arith(op="*", left=factor, right=count)
+    return ScalarCall(name="interval", args=(product, unit))
 
 
 def walk_parsed(node: Any) -> Iterator[Any]:
@@ -5215,6 +5259,19 @@ def parse_statement(text: str) -> SqlQuery | SqlDescribe:
         raise SlayerSqlSyntaxError(detail="the statement nests too deeply to read", position=0) from None
 
 
+def parse_option_value(text: str) -> Any:
+    """``text`` as one ``WITH (…)`` value: a literal, a list or a map. Raises ``SlayerSqlSyntaxError``."""
+    try:
+        tokens = _statement_tokens(text)
+        parser = _StatementParser(text, tokens)
+        value = parser.value()
+        if parser.peek() is not None:
+            raise parser.fail("expected the end of the value")
+        return value
+    except _StatementSyntax as problem:
+        raise SlayerSqlSyntaxError(detail=problem.detail, position=problem.position) from None
+
+
 # ---------------------------------------------------------------------------
 # Ossie formula language (``requires`` / ``derived_by``)
 # ---------------------------------------------------------------------------
@@ -5748,7 +5805,7 @@ __all__ = [
     "FormulaWhere", "read_formula",
     "AggOf", "Cte", "DerivedTable", "Exists", "GroupBy", "GroupingElement", "InSubquery", "JoinedTable", "Quantified",
     "ScalarSubquery", "SUBQUERY_NODES", "SelectItem", "SetOperation", "SqlExpr", "SqlName",
-    "SqlOrderItem", "SqlQuery", "SqlSelect", "TableName", "parse_statement",
+    "SqlOrderItem", "SqlQuery", "SqlSelect", "TableName", "parse_option_value", "parse_statement",
     "Extend", "ExtendMetric", "ExtendRelationship", "ITEM_OPTION_KEYS", "SETTING_KEYS", "SqlOption", "SqlOptions",
     "binds_in_strings", "option_key", "render_statement", "sql_name_text", "sql_value_text", "written_conjuncts",
     "written_date_trunc",

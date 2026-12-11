@@ -178,8 +178,28 @@ RESET slayer.conformance;   -- back to the value the connection started with
 ```
 
 To start a connection under a conformance, pass the startup option `options=-c slayer.conformance=ossie-l2`.
-`current_setting('slayer.conformance')` returns the current value. Any other value is refused with SQLSTATE `22023`.
-The conformance never changes what the catalog lists.
+`current_setting('slayer.conformance')` returns the current value. Any other value is refused with SQLSTATE `22023`;
+`ossie-l3` is refused too, because Ossie Layer 3 has no SQL binding — the REST API, MCP, the Python client and the CLI
+take it. The conformance never changes what the catalog lists.
+
+## Session settings
+
+A connection sets defaults for the query settings of its statements, for a BI tool that cannot write `WITH (…)`:
+`slayer.<setting>` for `main_time_dimension`, `whole_periods_only`, `distinct_dimension_values`, `to_many_handling`,
+`time_zone`, `variables`, `population_inferred` and `native_names`.
+
+```sql
+SET slayer.time_zone = 'Europe/Berlin';
+SET slayer.variables = 'd = 10';   -- the body of variables = (…)
+SHOW slayer.time_zone;
+RESET slayer.time_zone;            -- RESET ALL and DISCARD ALL reset them all
+```
+
+Pass them at startup with `options=-c slayer.time_zone=UTC` (or `--slayer.time_zone=UTC`). A flag takes `on`, `off`,
+`true`, `false`, `yes`, `no`, `1` or `0`; an unset setting shows as an empty string. A statement reads each default as
+though its outermost `WITH (…)` carried it, so the startup value, then `SET`, then the statement's own `WITH (…)` win
+in that order (the statement's `variables` map replaces the default whole); CTEs and subqueries keep their own
+settings. A value a setting does not take, and any other `slayer.` name, is refused with SQLSTATE `22023`.
 
 ## Discovery
 
@@ -194,8 +214,16 @@ The conformance never changes what the catalog lists.
 * **Relationships are constraints.** Each stored relationship is a row of `information_schema.table_constraints` on
   its source table with `constraint_type = 'RELATIONSHIP'`, plus the columns `target_table_schema`,
   `target_table_name`, `target_columns` and `relationship_cardinality`; `key_column_usage` holds one row per joined
-  column. A relationship stored without a name is listed under its target dataset's name. It is never listed as a
-  foreign key.
+  column. A relationship stored without a name is listed under its target dataset's name.
+* **Keys.** A dataset whose fields mark `primary_key` (all of them listed) has a primary key `<dataset>_pkey`. A
+  relationship that pairs exactly the key of the dataset its one side references is also a foreign key
+  `<relationship>_fkey`, held by its many side: the source of a `MANY_TO_ONE` (or unstated) or `ONE_TO_ONE`
+  relationship, the target of a `ONE_TO_MANY` one; a `MANY_TO_MANY` relationship is none. Both are listed in
+  `pg_constraint`, `pg_index`, `information_schema.table_constraints`, `key_column_usage`, `referential_constraints`
+  and `constraint_column_usage`, so BI tools offer the relationship as an implicit join.
+* **`pg_catalog` is Postgres 14's.** Its relations have Postgres 14's columns and types, array columns (`conkey`,
+  `indkey`, …) read with subscripts, `unnest` and `= ANY(…)`; `format_type`, `pg_get_constraintdef`,
+  `pg_get_indexdef` and `information_schema._pg_expandarray` answer as Postgres does.
 * **Descriptions are comments** (`obj_description`, `col_description`, `pg_description`, and the `description` column
   of `information_schema.columns`); a label is in the `label` column.
 * A hidden dataset or field is not listed and stays queryable by name, and a relationship to a hidden dataset is not
@@ -296,6 +324,9 @@ In Metabase: **Admin → Databases → Add database → PostgreSQL** and fill in
 Metabase lists each dataset as a table under its model's schema. Its week breakouts use a Sunday-anchored wrapper
 (`DATE_TRUNC('week', col + INTERVAL '1 day') - INTERVAL '1 day'`), which SLayer SQL reads as written.
 
+Verified clients: Metabase 0.62, Superset 6.1.0 (SQLAlchemy 1.4, psycopg2) and Tableau Server 2023.1.20 (pgjdbc
+42.7.4). What Superset and Tableau send is pinned by captured corpora under `tests/facade/fixtures/`.
+
 ## Testing your changes
 
 The unit suites under `tests/pg_facade/`, `tests/facade/` and `tests/test_wire_*.py` serve a store in-process and
@@ -304,4 +335,5 @@ Docker:
 
 ```bash
 poetry run pytest -m metabase_e2e tests/integration/test_metabase_e2e.py -v
+poetry run pytest -m superset_e2e tests/integration/test_superset_e2e.py -v
 ```

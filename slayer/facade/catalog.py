@@ -26,16 +26,30 @@ logger = logging.getLogger(__name__)
 
 CATALOG_NAME = "slayer"
 _MANY_TO_ONE = "MANY_TO_ONE"
+_ONE_TO_MANY = "ONE_TO_MANY"
+_MANY_TO_MANY = "MANY_TO_MANY"
+
+
+def primary_key_name(table: str) -> str:
+    """The name of ``table``'s primary key."""
+    return f"{table}_pkey"
+
+
+def foreign_key_name(relationship: str) -> str:
+    """The name of the foreign key stored relationship ``relationship`` is."""
+    return f"{relationship}_fkey"
 
 
 class FacadeField(BaseModel):
-    """A column of a relation: a field, or a measure (a dataset metric)."""
+    """A column of a relation: a field, or a measure (a dataset metric); ``primary_key`` marks a column of the table's
+    listed primary key."""
 
     name: str
     data_type: DataType
     description: str | None = None
     label: str | None = None
     measure: bool = False
+    primary_key: bool = False
 
 
 class FacadeRelationship(BaseModel):
@@ -55,14 +69,36 @@ class FacadeRelationship(BaseModel):
         return self.cardinality or _MANY_TO_ONE
 
 
+class FacadeForeignKey(BaseModel):
+    """A foreign key a table holds, from a stored relationship: its columns, ordered by the referenced primary key's."""
+
+    name: str
+    columns: list[str]
+    target_schema: str
+    target_table: str
+    target_columns: list[str]
+
+    @property
+    def target_key(self) -> str:
+        """The name of the primary key it references."""
+        return primary_key_name(self.target_table)
+
+
 class FacadeTable(BaseModel):
-    """A listed dataset: its fields in dataset order, then its measures."""
+    """A listed dataset: its fields in dataset order, then its measures; its stored relationships and the foreign keys
+    it holds."""
 
     name: str
     table_type: str
     description: str | None = None
     columns: list[FacadeField]
     relationships: list[FacadeRelationship] = []
+    foreign_keys: list[FacadeForeignKey] = []
+
+    @property
+    def primary_key(self) -> list[str]:
+        """Its primary key's columns, in field order; empty when it lists none."""
+        return [c.name for c in self.columns if c.primary_key]
 
 
 class FacadeSchema(BaseModel):
@@ -168,7 +204,10 @@ def _typed(datatype: str | None) -> DataType:
 
 
 def _table(dataset: CatalogDataset, *, listed: set[tuple[str, str]]) -> FacadeTable:
-    fields = [FacadeField(name=f.name, data_type=_typed(f.datatype), description=f.description, label=f.label)
+    key = [f for f in dataset.listed if f.primary_key]
+    keyed = bool(key) and not any(f.hidden for f in key)
+    fields = [FacadeField(name=f.name, data_type=_typed(f.datatype), description=f.description, label=f.label,
+                          primary_key=keyed and f.primary_key)
               for f in dataset.listed if not f.hidden]
     measures = [FacadeField(name=m.name, data_type=_typed(m.datatype), description=m.description, label=m.label,
                             measure=True) for m in dataset.measures]
@@ -196,8 +235,34 @@ def render_catalog(relations: Relations) -> FacadeCatalog:
         found.setdefault(model.name, []).extend(d for d in relations.of(model) if _listable(d))
     held = {model: _unambiguous(model, datasets) for model, datasets in found.items()}
     listed = {(model, d.name) for model, datasets in held.items() for d in datasets}
-    return FacadeCatalog(schemas=[FacadeSchema(name=model, tables=[_table(d, listed=listed) for d in datasets])
-                                  for model, datasets in held.items()])
+    catalog = FacadeCatalog(schemas=[FacadeSchema(name=model, tables=[_table(d, listed=listed) for d in datasets])
+                                     for model, datasets in held.items()])
+    _hold_foreign_keys(catalog)
+    return catalog
+
+
+def _hold_foreign_keys(catalog: FacadeCatalog) -> None:
+    """Each stored relationship pairing exactly the primary key its one side references, as a foreign key of its many
+    side: the source of a ``MANY_TO_ONE`` (also when none is stored) or ``ONE_TO_ONE`` one, the target of a
+    ``ONE_TO_MANY`` one; a ``MANY_TO_MANY`` one is none."""
+    tables = {(schema.name, table.name): table for schema in catalog.schemas for table in schema.tables}
+    for schema in catalog.schemas:
+        for table in schema.tables:
+            for edge in table.relationships:
+                cardinality = edge.reported_cardinality
+                target = tables.get((edge.target_schema, edge.target_table))
+                if cardinality == _MANY_TO_MANY or target is None:
+                    continue
+                pairs = edge.column_pairs
+                holder, referenced = (target, table) if cardinality == _ONE_TO_MANY else (table, target)
+                referenced_schema = schema.name if cardinality == _ONE_TO_MANY else edge.target_schema
+                by_key = {b: a for a, b in pairs} if cardinality != _ONE_TO_MANY else {a: b for a, b in pairs}
+                key = referenced.primary_key
+                if not key or len(pairs) != len(key) or sorted(by_key) != sorted(key):
+                    continue
+                holder.foreign_keys.append(FacadeForeignKey(
+                    name=foreign_key_name(edge.name), columns=[by_key[k] for k in key], target_schema=referenced_schema,
+                    target_table=referenced.name, target_columns=list(key)))
 
 
 def build_catalog(*, datasets_by_datasource: dict[str, list[SlayerDataset]]) -> FacadeCatalog:

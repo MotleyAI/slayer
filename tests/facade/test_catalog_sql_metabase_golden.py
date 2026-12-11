@@ -415,11 +415,11 @@ def test_corpus_12_describe_fields_columns_join() -> None:
     # COL_DESCRIPTION returns the column description for `total`.
     total_row = next(r for r in rows if r["table-name"] == "orders" and r["name"] == "total")
     assert total_row["field-comment"] == "Order total"
-    # A measure reads as a column of its base type; a relationship makes no column a primary key.
+    # A measure reads as a column of its base type; each declared key's column is a primary key.
     revenue_row = next(r for r in rows if r["table-name"] == "orders" and r["name"] == "revenue")
     assert revenue_row["database-type"] == "float8"
     assert revenue_row["field-comment"] == "Total revenue"
-    assert not any(r["pk?"] for r in rows)
+    assert {(r["table-name"], r["name"]) for r in rows if r["pk?"]} == {("orders", "id"), ("customers", "id")}
     assert {r["table-schema"] for r in rows} == {"jaffle"}
     # Aliases preserved.
     expected_aliases = ["name", "database-type", "database-position", "table-schema",

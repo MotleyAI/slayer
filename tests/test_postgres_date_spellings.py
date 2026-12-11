@@ -304,7 +304,8 @@ class TestIsoFormat:
                                                         request: pytest.FixtureRequest) -> None:
         cast = await _outcome(engine, "fn.order_date >= CAST('2024-02-30' AS DATE)")
         if request.node.callspec.params["engine"] != "sqlite":  # SQLite's cast takes any text
-            assert isinstance(cast, type) and issubclass(cast, Exception), cast
+            assert isinstance(cast, type), cast
+            assert issubclass(cast, Exception), cast
         assert await _outcome(engine, "fn.order_date >= TO_DATE('2024-02-30', 'YYYY-MM-DD')") == cast
 
     async def test_a_bound_string_counts_as_a_literal(self, scott: SlayerQueryEngine) -> None:

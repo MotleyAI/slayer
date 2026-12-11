@@ -14,6 +14,7 @@ from slayer.core.errors import (
     SlayerSqlParameterError, SlayerSqlRelationError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
+from slayer.core.names import NAME_PATTERN
 from slayer.core.query import merged_key
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
@@ -104,6 +105,7 @@ class _Item(BaseModel):
     of_measure: bool = False
     written: bool = False  # under native_names: its entry holds ``text``, as written
     key: str = ""
+    native: Optional[str] = None  # its native entry's alias, once placed: never the SQL alias but as written
     entry: str = ""
     index: int = -1
 
@@ -797,7 +799,7 @@ class _SelectLowering:
         self.correlated: List[Tuple[str, OuterRef]] = []
         self.unique = False
         self.aggregates = False
-        self.aliases: Dict[str, bool] = {}
+        self.aliases: Dict[str, Tuple[str, bool]] = {}
         self.settings: Dict[str, Any] = {}
         self.extensions: List[Dict[str, Any]] = []
         self.native_names = False
@@ -884,7 +886,8 @@ class _SelectLowering:
                               empty=a.empty, group_by=a.group_by, absent=a.absent, keyed=a.keyed,
                               decorrelated=self.decorrelated | tuples, joined=True, stage=a.stage)
 
-    async def lowered(self) -> Lowered:
+    async def read_source(self) -> None:
+        """This query's relation: joined when a decorrelated subquery's stages join onto it, a concept, or ``FROM``."""
         if self.select.source is not None and self.joined:
             # Read by a decorrelated subquery's stages: a joined population each joins onto.
             self.source = await _Joining(self.owner, scope=self.scope, extensions=read_extensions(
@@ -894,6 +897,9 @@ class _SelectLowering:
         elif self.select.source is not None:
             self.source = await self.owner.relation(self.select.source, scope=self.scope,
                                                     extensions=read_extensions(self.query.extensions))
+
+    async def lowered(self) -> Lowered:
+        await self.read_source()
         self.base = self.source.population
         self.native_names = await self.read_extras()
         if not self.plain_group():
@@ -901,7 +907,7 @@ class _SelectLowering:
         if self.native_names:
             return await self.finish(self.native_query())
         await self.select_list()
-        self.aliases = {i.alias: i.kind == "aggregate" for i in self.items if i.alias is not None}
+        self.aliases = {i.alias: (i.native or i.key, i.kind == "aggregate") for i in self.items if i.alias is not None}
         where = await self.where()
         keys, grouped = await self.group_by()
         having = await self.having()
@@ -981,7 +987,7 @@ class _SelectLowering:
     async def select_list(self) -> None:
         for item in self.select.items:
             if item.star is not None:
-                self.star(item)
+                await self.star(item)
             else:
                 if item.options is not None:
                     self.owner.extension_reading(_WITH_OPTIONS, _SELECT)
@@ -992,8 +998,24 @@ class _SelectLowering:
         names = result_names([i.name for i in self.items]) if self.outermost else [i.name for i in self.items]
         for item, name in zip(self.items, names):
             item.name, item.key = name, self.owner.key()
+        self.native_aliases()
 
-    def star(self, item: SelectItem) -> None:
+    def native_aliases(self) -> None:
+        """Each aliased item's native alias: its SQL alias when a valid name no earlier item's alias takes, else a fresh
+        one derived from it."""
+        taken = {i.alias.casefold() for i in self.items if i.alias is not None}
+        held: Set[str] = set()
+        for item in self.items:
+            if item.alias is None or item.written:
+                continue
+            clash = item.alias.casefold() in held
+            item.native = item.alias if NAME_PATTERN.match(item.alias) and not clash else _alias_from(item.alias,
+                                                                                                    taken=taken)
+            taken.add(item.native.casefold())
+            held.add(item.native.casefold())
+
+    async def star(self, item: SelectItem) -> None:
+        """The star's fields, then its measure columns; at the top a measure column reads as written in its place."""
         qualifier = item.star or ()
         named = {q for c in self.source.columns if not c.outer for q in c.qualifiers} if self.source.joined else set(
             self.source.qualifiers)
@@ -1003,15 +1025,27 @@ class _SelectLowering:
             raise SlayerSqlColumnError(name=f"{written_name(qualifier)}.*", candidates=[
                 written_name(q) for q in named], reason="the star names no relation of FROM")
         written = f"{written_name(qualifier)}.*" if qualifier else "*"
-        for column in self._starred(match):
+        columns = self._starred(match)
+        for column in [c for c in columns if c.measure is None] + [c for c in columns if c.measure is not None]:
             if column.measure is None:
                 self.items.append(_Item(name=column.name, text=column.name, output=column.name, tree=column.value,
                                         kind="value", fields=[(column.name, column.value)]))
             elif self.outermost:
-                self.owner.reading(written, _SELECT, "a top-level star returns its relation's fields only under the "
-                                                     "slayer conformance", "List the columns, evaluating each measure with AGG")
+                self.owner.reading(written, _SELECT, "a top-level star reads its measure columns as bare measures only "
+                                                     "under the slayer conformance",
+                                   "List the columns, evaluating each measure with AGG")
+                self.items.append(await self.item(SelectItem(expr=SqlExpr(
+                    tree=self._column_ref(column, qualifier=match), text=column.name, start=item.start))))
             else:
                 self.items.append(_Item(name=column.name, text=column.name, kind="measure", measure=column.measure))
+
+    def _column_ref(self, column: Column, *, qualifier: Optional[Tuple[SqlName, ...]]) -> Ref | DottedRef:
+        """A reference reading ``column`` as a star does: through its relation's qualifier in a join."""
+        held = qualifier or (column.qualifiers[0] if self.source.joined and column.qualifiers else None)
+        if held is None:
+            return Ref(name=column.name, quoted=True)
+        parts = (*(n.name for n in held), column.name)
+        return DottedRef(parts=parts, quoted=True, quoted_parts=(True,) * len(parts))
 
     def _starred(self, qualifier: Optional[Tuple[SqlName, ...]]) -> List[Column]:
         """The columns a star reads: one relation's, or every column no join key consumed (each join's keys lead it)."""
@@ -1293,14 +1327,14 @@ class _SelectLowering:
         return entry
 
     def item_field(self, item: _Item) -> str:
-        """How an order entry names ``item``: its key inside a subquery; else its alias, else (or when a native query
-        reads the alias as a field) its native text."""
+        """How an order entry names ``item``: its key inside a subquery; else its native alias, else (or when a native
+        query reads that alias as a field) its native text."""
         if self.keyed_entries:
             return item.key
         dataset = self.source.dataset
-        misread = dataset is not None and item.alias is not None and any(
-            f.casefold() == item.alias.casefold() for f in dataset.fields)
-        return item.alias if item.alias is not None and not misread else text_of(item.tree)
+        misread = dataset is not None and item.native is not None and any(
+            f.casefold() == item.native.casefold() for f in dataset.fields)
+        return item.native if item.native is not None and not misread else text_of(item.tree)
 
     async def order_key(self, expr: SqlExpr) -> str:
         tree = expr.tree
@@ -1353,7 +1387,8 @@ class _SelectLowering:
             item.key = item.key or self.owner.key()
             entry["alias"] = item.key
         elif item.alias is not None:
-            entry["alias"] = item.alias
+            entry["alias"] = item.native or item.alias
+        item.native = entry.get("alias")
         entry.update(options)
         same = next((i for i, e in enumerate(entries) if self.merges(e, entry, tree=tree)), None) \
             if self.top and item.alias is None else None
@@ -1413,15 +1448,16 @@ class _SelectLowering:
         entries: List[Dict[str, Any]] = getattr(native, listed)
         taken = {str(e["alias"]).casefold() for lst in (native.dimensions, native.time_dimensions, native.metrics)
                  for e in lst if "alias" in e}
+        alias = item.native
         if self.top:  # a result key: the alias, else the entry's identity (metadata never names it)
-            clash = (item.alias is not None and item.alias.casefold() in taken) or (item.alias is None and any(
+            clash = (alias is not None and alias.casefold() in taken) or (alias is None and any(
                 "alias" not in e and {k: e.get(k) for k in identity} == identity for e in entries))
         else:  # a stage column: named as the engine flattens it
             before = self.stage_names(native)
             clash = len(self.stage_names(native, extra=(listed, entry))) == len(before)
             taken |= before
         if clash:
-            item.alias = entry["alias"] = _alias_from(item.name, taken=taken)
+            item.native = entry["alias"] = _alias_from(item.name, taken=taken)
 
     def stage_names(self, native: Native, *, extra: Optional[Tuple[str, Dict[str, Any]]] = None) -> Set[str]:
         """The casefolded stage column names of ``native``'s entries, plus ``extra`` (its list and entry)."""

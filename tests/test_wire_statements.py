@@ -225,7 +225,7 @@ def test_temporary_tables_are_writes(servers: Servers, sql: str, params: list[An
 def _extended_statuses(connection: psycopg.Connection[tuple[Any, ...]], sql: str) -> list[pq.ExecStatus]:
     """``Parse``, ``Bind``, ``Describe``, ``Execute`` and ``Sync`` of ``sql``: each result's status."""
     connection.pgconn.send_query_params(sql.encode(), None)
-    return [result.status for result in connection.wait(generators.execute(connection.pgconn))]
+    return [pq.ExecStatus(result.status) for result in connection.wait(generators.execute(connection.pgconn))]
 
 
 @pytest.mark.parametrize("sql", ["", "/* c */", "  -- c\n"])

@@ -265,7 +265,8 @@ def test_table_typed_models_stay_as_pg_class_r() -> None:
     do not bleed into pg_views."""
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
     for row in relations["pg_class"].rows:
-        assert row["relkind"] == "r"
+        if row["relkind"] != "i":  # a primary key's index
+            assert row["relkind"] == "r"
     assert relations["pg_views"].rows == []
 
 
@@ -1233,7 +1234,7 @@ def test_pg_namespace_has_the_schema_and_pg_catalog() -> None:
 
 def test_pg_class_one_row_per_model_relkind_r() -> None:
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
-    rows = relations["pg_class"].rows
+    rows = [r for r in relations["pg_class"].rows if r["relkind"] != "i"]  # without the primary keys' indexes
     by_name = {r["relname"]: r for r in rows}
     assert set(by_name) == {"orders", "customers"}
     assert all(r["relkind"] == "r" for r in rows)
