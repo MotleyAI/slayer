@@ -81,6 +81,8 @@ async def test_an_operand_without_a_value(tmp_path: Path, backend: str) -> None:
     ("earns_4000", "Person.earns IN (4000, NULL)", [(1,)]),
     ("not_4000", "NOT (Person.earns IN (4000, NULL))", [(2,), (3,), (4,)]),
     ("not_out_4000", "NOT (Person.earns NOT IN (4000, NULL))", [(1,)]),
+    ("parent_not_null", "NOT (Person.child_of == NULL)", [(1,), (2,), (3,), (4,)]),
+    ("no_null_parent", "NOT Person.child_of(NULL)", [(1,), (2,), (3,), (4,)]),
 ])
 @ON_BACKENDS
 async def test_a_null_operand_or_member_is_no_value(tmp_path: Path, backend: str, name: str, rule: str,

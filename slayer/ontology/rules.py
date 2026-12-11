@@ -305,14 +305,12 @@ class _Entry:
 
     def comparison(self, node: Cmp) -> Any:
         if node.op in ("in", "not in") and isinstance(node.right, TupleLit):
-            left = self.value(node.left)[0]
-            members = tuple(e for e in node.right.elements if not _no_value(e))
-            if not members:
-                return _guarded(LiteralNode(value=node.op != "in"), left)
-            return _guarded(Cmp(op=node.op, left=left, right=TupleLit(elements=members)), left)
+            return self.membership(node)
         if node.op not in _COMPARISONS:
             raise _Unread(_R.OUTSIDE_SUBSET, node.op)
         objects = self.entity(node.left), self.entity(node.right)
+        if _no_value(node.left) or _no_value(node.right):
+            return self.with_no_value(node, objects)
         if objects != (None, None):
             if node.op not in ("==", "!="):
                 raise _Unread(_R.OUTSIDE_SUBSET, f"entities compared with {node.op}")
@@ -322,6 +320,21 @@ class _Entry:
         if left_kind is not None and right_kind is not None and left_kind != right_kind:
             raise _Unread(_R.TYPE_MISMATCH, f"{left_kind} compared with {right_kind}")
         return _guarded(Cmp(op=node.op, left=left, right=right), left, right)
+
+    def membership(self, node: Cmp) -> Any:
+        """``IN`` / ``NOT IN`` over a list; a ``NULL`` member matches nothing."""
+        left = self.value(node.left)[0]
+        members = tuple(e for e in node.right.elements if not _no_value(e))
+        if not members:
+            return _guarded(LiteralNode(value=node.op != "in"), left)
+        return _guarded(Cmp(op=node.op, left=left, right=TupleLit(elements=members)), left)
+
+    def with_no_value(self, node: Cmp, objects: tuple[Any, Any]) -> Any:
+        """A comparison with ``NULL``: false, once its other side reads."""
+        for side, read in zip((node.left, node.right), objects):
+            if read is None and not _no_value(side):
+                self.value(side)
+        return LiteralNode(value=False)
 
     def exists(self, node: Any) -> Any:
         if not isinstance(node, DottedRef):
@@ -349,6 +362,8 @@ class _Entry:
         if place is not None:
             if place.link is not None:
                 raise _Unread(_R.OUTSIDE_SUBSET, "a fact of a relationship of arity three or more")
+            if _no_value(arguments[0]):
+                return LiteralNode(value=False)
             return self.same_objects("==", (tree, place), self.entity(arguments[0]), name=steps[-1].name)
         argument, kind = self.value(arguments[0])
         target_kind = value_kind(self.ontology, last.target if last else None)
