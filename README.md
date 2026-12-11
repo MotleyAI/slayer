@@ -19,6 +19,8 @@ SLayer enables AI-powered data analytics on top of your warehouse. SLayer gives 
 
 SLayer handles database connectivity (read-only), SQL translation, common data transformations, and row-level security, so LLMs and humans don't have to. Manage definitions easily with an agent or by yourself.
 
+SLayer is an implementation of [Apache Ossie](https://github.com/apache/ossie), the open standard for semantic models. Ossie models work with SLayer as is. More on [Ossie compliance](https://docs.motley.ai/slayer/interfaces/ossie-compliance/).
+
 SLayer is at the core of [Motley](https://motley.ai) and is maintained with ♡ by the same team.
 
 ## How SLayer is different
