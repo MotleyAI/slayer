@@ -2679,7 +2679,7 @@ class SqlDialect(BaseModel):
             raise refusal(datasource, *unread, reason=f"type {datasource.type!r} does not read {', '.join(unread)}")
         if datasource.connection_string:
             return []
-        if is_set(datasource, "ca_certificate") and not datasource.tls:
+        if "tls" in self.connection_fields and is_set(datasource, "ca_certificate") and not datasource.tls:
             raise refusal(datasource, *TLS_FIELDS, reason="ca_certificate applies only with tls: true")
         return []
 
@@ -2793,8 +2793,25 @@ class SqlDialect(BaseModel):
 
     @property
     def builds_sync_engines(self) -> bool:
-        """Whether this type's engines are synchronous ones: a per-connection hook or its own build needs them."""
-        return self.needs_sync_connections or type(self).build_engine is not SqlDialect.build_engine
+        """Whether this type's engines are synchronous ones: a per-connection hook, its own build or the client's
+        own timeout needs them."""
+        return (
+            self.needs_sync_connections or self.client_side_timeout
+            or type(self).build_engine is not SqlDialect.build_engine
+        )
+
+    #: The server enforces no statement timeout: the client cancels an over-time statement itself.
+    client_side_timeout: ClassVar[bool] = False
+
+    def cancel_statement(self, dbapi_connection: Any, *, limit: float) -> None:  # NOSONAR(S1172) — no-op hook default
+        """Hook (``client_side_timeout``): from another thread, cancel the statement running on
+        ``dbapi_connection`` at the server, within ``limit`` seconds."""
+        return None
+
+    def abort_connection(self, dbapi_connection: Any) -> None:  # NOSONAR(S1172) — no-op hook default
+        """Hook (``client_side_timeout``): from another thread, break ``dbapi_connection``'s transport so that a
+        statement running on it fails; never close or free the connection, which that statement's thread still uses."""
+        return None
 
     def statement_timeout(self, timeout_seconds: int) -> Expression | None:  # NOSONAR(S1172) — no-op hook default
         """Hook: statement that sets the timeout before the query, or ``None``."""
