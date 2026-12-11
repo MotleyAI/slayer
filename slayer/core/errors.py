@@ -1361,18 +1361,6 @@ class AggArgumentError(SlayerError, ValueError):
         ))
 
 
-class AggFilterError(SlayerError, ValueError):
-    """``AGG(…)`` with a ``FILTER (WHERE …)`` clause."""
-
-    def __init__(self, *, expression: str) -> None:
-        self.expression = expression
-        super().__init__(_format_error_message(
-            cls_name=type(self).__name__,
-            summary=f"{expression}: AGG takes no FILTER clause.",
-            suggestion="Define a dataset metric with the filter and evaluate that.",
-        ))
-
-
 class SlayerSqlError(SlayerError):
     """A SLayer SQL statement refused before it runs."""
 

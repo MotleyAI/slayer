@@ -506,9 +506,10 @@ def _metric_entry_names(i: int, m: QueryMetric, *, derived: Derived) -> EntryNam
 
 def _short_forms(key: Optional[str], name: Optional[str]) -> Tuple[Tuple[str, str], ...]:
     """``count``, the pre-2.0 spelling of a root-qualified row count's key ``P._count``, with that key."""
-    if key is None or name != "_count" or name == key:
-        return ()
-    return (("count", qualified_reference(key[:len(key) - len(name) - 1], name)),)
+    forms: List[Tuple[str, str]] = []
+    if key is not None and name == "_count" and name != key:
+        forms.append(("count", qualified_reference(key[:len(key) - len(name) - 1], name)))
+    return tuple(forms)
 
 
 def entry_naming_aliases(

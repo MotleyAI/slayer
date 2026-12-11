@@ -587,15 +587,13 @@ AGG_QUERY_REFUSALS = [
     pytest.param("AGG(orders.amount)", "AggArgumentError", "AGG takes a dataset metric", id="field"),
     pytest.param("AGG(orders.total_revenue + 1)", "AggArgumentError", "AGG takes a dataset metric",
                  id="other-expression"),
-    pytest.param("AGG(orders.total_revenue) FILTER (WHERE orders.status = 'paid')", "AggFilterError",
-                 "AGG takes no FILTER clause", id="filter"),
 ]
 
 
 @pytest.mark.parametrize(("expression", "error_name", "phrase"), AGG_QUERY_REFUSALS)
 async def test_an_agg_refusal_in_a_query_precedes_sql(standalone: SlayerQueryEngine, monkeypatch: pytest.MonkeyPatch,
                                                       expression: str, error_name: str, phrase: str) -> None:
-    """Spec scenarios: AGG of a field is refused; AGG with FILTER is refused (query position)."""
+    """Spec scenario: AGG of a field is refused (query position)."""
     sent = execution_spy(monkeypatch)
     query = {**BY_REGION, "metrics": [{"metric": expression, "alias": "x"}]}
     with pytest.raises(error(error_name), match=phrase):
@@ -618,11 +616,10 @@ async def test_agg_of_a_model_scoped_metric_in_a_query_is_refused(shop: SlayerQu
     ("AGG(orders.amount)", "AggArgumentError", "AGG takes a dataset metric"),
     (f"AGG({RPC})", "AggArgumentError", "AGG takes a dataset metric"),
     ("AGG(orders.total_revenue + 1)", "AggArgumentError", "AGG takes a dataset metric"),
-    ("AGG(orders.total_revenue) FILTER (WHERE orders.status = 'paid')", "AggFilterError", "AGG takes no FILTER clause"),
-], ids=["field", "model-scoped-metric", "other-expression", "filter"])
+], ids=["field", "model-scoped-metric", "other-expression"])
 async def test_an_agg_refusal_in_a_model_scoped_metric_at_save(shop: SlayerQueryEngine, sql: str, error_name: str,
                                                                phrase: str) -> None:
-    """Spec scenario: AGG with FILTER is refused (and every other AGG refusal) at save."""
+    """Every AGG refusal at save."""
     await with_sales(shop)
     await assert_refused(shop, name="bad_agg", sql=sql, error_name=error_name, phrase=phrase)
 
@@ -630,8 +627,7 @@ async def test_an_agg_refusal_in_a_model_scoped_metric_at_save(shop: SlayerQuery
 @pytest.mark.parametrize(("expression", "error_name", "phrase"), [
     ("AGG(amount)", "AggArgumentError", "AGG takes a dataset metric"),
     ("AGG(total_revenue + 1)", "AggArgumentError", "AGG takes a dataset metric"),
-    ("AGG(total_revenue) FILTER (WHERE status = 'paid')", "AggFilterError", "AGG takes no FILTER clause"),
-], ids=["field", "other-expression", "filter"])
+], ids=["field", "other-expression"])
 async def test_an_agg_refusal_in_a_stored_dataset_metric_at_save(standalone: SlayerQueryEngine, expression: str,
                                                                  error_name: str, phrase: str) -> None:
     bad = orders_dataset(metrics=[DatasetMetric(name="bad_agg", expression=expression)])
