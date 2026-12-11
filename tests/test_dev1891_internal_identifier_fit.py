@@ -865,6 +865,13 @@ class TestManglingComposition:
         assert not [n for n in _identifiers(out, "bigquery") if _nbytes(n) > 300]
         bq.assert_no_overlimit_identifiers(out)  # must not falsely reject
 
+    def test_a_dotted_qualifier_is_never_mangled(self) -> None:
+        """A dotted schema (``[sales.v1].orders``) qualifies a name, so it keeps its dot; a dotted alias is mangled."""
+        ts = get_dialect("tsql")
+        out = ts.rewrite_emitted_sql("SELECT COUNT(*) AS [orders.n] FROM [sales.v1].orders AS orders")
+        assert "[sales.v1].orders" in out
+        assert f"[{encode_alias('orders.n')}]" in out
+
     @pytest.mark.parametrize("dialect", ["bigquery", "tsql"])
     async def test_result_keys_stay_canonical_and_decode(self, dialect: str) -> None:
         """The emitted outer aliases must be exactly ``emit_alias`` of the

@@ -1,0 +1,989 @@
+{
+ "fields": {
+  "AIRCRAFT.capacity": [
+   [
+    "Capacity",
+    [],
+    []
+   ]
+  ],
+  "AIRCRAFT.carrier_code": [
+   [
+    "CarrierCode",
+    [],
+    []
+   ]
+  ],
+  "AIRCRAFT.manufacturer": [
+   [
+    "ManufacturerName",
+    [],
+    []
+   ],
+   [
+    "ManufacturerName",
+    [],
+    []
+   ],
+   [
+    "ManufacturerName",
+    [],
+    []
+   ]
+  ],
+  "AIRCRAFT.model": [
+   [
+    "ModelName",
+    [],
+    []
+   ],
+   [
+    "ModelName",
+    [],
+    []
+   ]
+  ],
+  "AIRCRAFT.name": [
+   [
+    "String",
+    [],
+    []
+   ]
+  ],
+  "AIRCRAFT.nr_seats": [
+   [
+    "Integer",
+    [],
+    []
+   ]
+  ],
+  "AIRCRAFT.serial_nr": [
+   [
+    "SerialNr",
+    [],
+    []
+   ]
+  ],
+  "AIRCRAFT.tail_nr": [
+   [
+    "TailNr",
+    [],
+    []
+   ]
+  ],
+  "AIRCRAFT.year": [
+   [
+    "Year",
+    [],
+    []
+   ]
+  ],
+  "AIRPORT.city_nm": [
+   [
+    "CityName",
+    [],
+    []
+   ],
+   [
+    "CityName",
+    [],
+    []
+   ]
+  ],
+  "AIRPORT.code": [
+   [
+    "AirportCode",
+    [],
+    []
+   ]
+  ],
+  "AIRPORT.latitude": [
+   [
+    "DegreesLatitude",
+    [
+     "-90\u201390"
+    ],
+    []
+   ]
+  ],
+  "AIRPORT.longitude": [
+   [
+    "DegreesLongitude",
+    [
+     "-180\u2013180"
+    ],
+    []
+   ]
+  ],
+  "AIRPORT.market_nm": [
+   [
+    "MarketName",
+    [],
+    []
+   ],
+   [
+    "MarketName",
+    [],
+    []
+   ]
+  ],
+  "AIRPORT.name": [
+   [
+    "AirportName",
+    [],
+    []
+   ]
+  ],
+  "AIRPORT.state_code": [
+   [
+    "StateCode",
+    [],
+    []
+   ],
+   [
+    "StateCode",
+    [],
+    []
+   ],
+   [
+    "StateCode",
+    [],
+    []
+   ]
+  ],
+  "AIRPORT.state_nm": [
+   [
+    "StateName",
+    [],
+    []
+   ]
+  ],
+  "CARRIER.code": [
+   [
+    "CarrierCode",
+    [],
+    []
+   ]
+  ],
+  "CARRIER.name": [
+   [
+    "CarrierName",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.arr_delay": [
+   [
+    "Delay",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.arrival": [
+   [
+    "DateTime",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.cancel_code": [
+   [
+    "CancelationCode",
+    [
+     "one of A, B, C, D"
+    ],
+    []
+   ]
+  ],
+  "FLIGHT.cancelled": [
+   [
+    "FlightId",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.carrier_code": [
+   [
+    "CarrierCode",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.date": [
+   [
+    "Date",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.dep_delay": [
+   [
+    "Delay",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.departure": [
+   [
+    "DateTime",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.distance": [
+   [
+    "Distance",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.diverted": [
+   [
+    "FlightId",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.id": [
+   [
+    "FlightId",
+    [],
+    []
+   ],
+   [
+    "FlightId",
+    [],
+    []
+   ],
+   [
+    "FlightId",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.nr": [
+   [
+    "FlightNr",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.route_id": [
+   [
+    "RouteId",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.scheduled_arrival": [
+   [
+    "DateTime",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.scheduled_departure": [
+   [
+    "DateTime",
+    [],
+    []
+   ]
+  ],
+  "FLIGHT.tail_nr": [
+   [
+    "TailNr",
+    [],
+    []
+   ]
+  ],
+  "ROUTE.dest_airport_code": [
+   [
+    "AirportCode",
+    [],
+    []
+   ]
+  ],
+  "ROUTE.dist_grp": [
+   [
+    "DistanceGroup",
+    [
+     "1\u201310"
+    ],
+    []
+   ]
+  ],
+  "ROUTE.distance": [
+   [
+    "Distance",
+    [],
+    []
+   ]
+  ],
+  "ROUTE.id": [
+   [
+    "RouteId",
+    [],
+    []
+   ]
+  ],
+  "ROUTE.name": [
+   [
+    "String",
+    [],
+    []
+   ]
+  ],
+  "ROUTE.orig_airport_code": [
+   [
+    "AirportCode",
+    [],
+    []
+   ]
+  ],
+  "RUNWAY.airport_code": [
+   [
+    "AirportCode",
+    [],
+    []
+   ]
+  ],
+  "RUNWAY.designator": [
+   [
+    "RunwayDesignator",
+    [],
+    []
+   ]
+  ],
+  "RUNWAY.length": [
+   [
+    "RunwayLength",
+    [],
+    []
+   ]
+  ],
+  "RUNWAY.shape": [
+   [
+    "RunwayGeometry",
+    [],
+    []
+   ]
+  ]
+ },
+ "findings": [
+  {
+   "check": "constraint",
+   "concept": "CancelationCode",
+   "constraint": "CancelationCode == 'A' OR CancelationCode == 'B' OR CancelationCode == 'C' OR CancelationCode == 'D'",
+   "data_source": "flights",
+   "dataset_name": "FLIGHT",
+   "dataset_relationship": null,
+   "fields": [
+    "cancel_code"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "FLIGHT.cancel_code",
+   "reason": null,
+   "relationship": null,
+   "samples": [
+    "X"
+   ],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 1 row(s) at FLIGHT.cancel_code violate 'CancelationCode == 'A' OR CancelationCode == 'B' OR CancelationCode == 'C' OR CancelationCode == 'D'' of 'CancelationCode', e.g. X.",
+   "violations": 1
+  },
+  {
+   "check": "constraint",
+   "concept": "DegreesLatitude",
+   "constraint": "DegreesLatitude <= 90",
+   "data_source": "flights",
+   "dataset_name": "AIRPORT",
+   "dataset_relationship": null,
+   "fields": [
+    "latitude"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "AIRPORT.latitude",
+   "reason": null,
+   "relationship": null,
+   "samples": [
+    95.0
+   ],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 1 row(s) at AIRPORT.latitude violate 'DegreesLatitude <= 90' of 'DegreesLatitude', e.g. 95.0.",
+   "violations": 1
+  },
+  {
+   "check": "constraint",
+   "concept": "DegreesLatitude",
+   "constraint": "DegreesLatitude >= -90",
+   "data_source": "flights",
+   "dataset_name": "AIRPORT",
+   "dataset_relationship": null,
+   "fields": [
+    "latitude"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "AIRPORT.latitude",
+   "reason": null,
+   "relationship": null,
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 0 row(s) at AIRPORT.latitude violate 'DegreesLatitude >= -90' of 'DegreesLatitude'.",
+   "violations": 0
+  },
+  {
+   "check": "constraint",
+   "concept": "DegreesLongitude",
+   "constraint": "DegreesLongitude <= 180",
+   "data_source": "flights",
+   "dataset_name": "AIRPORT",
+   "dataset_relationship": null,
+   "fields": [
+    "longitude"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "AIRPORT.longitude",
+   "reason": null,
+   "relationship": null,
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 0 row(s) at AIRPORT.longitude violate 'DegreesLongitude <= 180' of 'DegreesLongitude'.",
+   "violations": 0
+  },
+  {
+   "check": "constraint",
+   "concept": "DegreesLongitude",
+   "constraint": "DegreesLongitude >= -180",
+   "data_source": "flights",
+   "dataset_name": "AIRPORT",
+   "dataset_relationship": null,
+   "fields": [
+    "longitude"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "AIRPORT.longitude",
+   "reason": null,
+   "relationship": null,
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 0 row(s) at AIRPORT.longitude violate 'DegreesLongitude >= -180' of 'DegreesLongitude'.",
+   "violations": 0
+  },
+  {
+   "check": "constraint",
+   "concept": "DistanceGroup",
+   "constraint": "1 <= DistanceGroup",
+   "data_source": "flights",
+   "dataset_name": "ROUTE",
+   "dataset_relationship": null,
+   "fields": [
+    "dist_grp"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "ROUTE.dist_grp",
+   "reason": null,
+   "relationship": null,
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 0 row(s) at ROUTE.dist_grp violate '1 <= DistanceGroup' of 'DistanceGroup'.",
+   "violations": 0
+  },
+  {
+   "check": "constraint",
+   "concept": "DistanceGroup",
+   "constraint": "DistanceGroup <= 10",
+   "data_source": "flights",
+   "dataset_name": "ROUTE",
+   "dataset_relationship": null,
+   "fields": [
+    "dist_grp"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "ROUTE.dist_grp",
+   "reason": null,
+   "relationship": null,
+   "samples": [
+    12
+   ],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 1 row(s) at ROUTE.dist_grp violate 'DistanceGroup <= 10' of 'DistanceGroup', e.g. 12.",
+   "violations": 1
+  },
+  {
+   "check": "identifier",
+   "concept": "Aircraft",
+   "constraint": null,
+   "data_source": "flights",
+   "dataset_name": "AIRCRAFT",
+   "dataset_relationship": null,
+   "fields": [
+    "tail_nr"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": null,
+   "reason": null,
+   "relationship": null,
+   "samples": [],
+   "suggestion": "declare tail_nr the primary key of dataset 'AIRCRAFT'",
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 'Aircraft' is identified by tail_nr of dataset 'AIRCRAFT', which its keys do not make unique; declare tail_nr the primary key of dataset 'AIRCRAFT'.",
+   "violations": null
+  },
+  {
+   "check": "identifier",
+   "concept": "Airport",
+   "constraint": null,
+   "data_source": "flights",
+   "dataset_name": "AIRPORT",
+   "dataset_relationship": null,
+   "fields": [
+    "code"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": null,
+   "reason": null,
+   "relationship": null,
+   "samples": [],
+   "suggestion": "declare code the primary key of dataset 'AIRPORT'",
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 'Airport' is identified by code of dataset 'AIRPORT', which its keys do not make unique; declare code the primary key of dataset 'AIRPORT'.",
+   "violations": null
+  },
+  {
+   "check": "identifier",
+   "concept": "Carrier",
+   "constraint": null,
+   "data_source": "flights",
+   "dataset_name": "CARRIER",
+   "dataset_relationship": null,
+   "fields": [
+    "code"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": null,
+   "reason": null,
+   "relationship": null,
+   "samples": [],
+   "suggestion": "declare code the primary key of dataset 'CARRIER'",
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 'Carrier' is identified by code of dataset 'CARRIER', which its keys do not make unique; declare code the primary key of dataset 'CARRIER'.",
+   "violations": null
+  },
+  {
+   "check": "identifier",
+   "concept": "Flight",
+   "constraint": null,
+   "data_source": "flights",
+   "dataset_name": "FLIGHT",
+   "dataset_relationship": null,
+   "fields": [
+    "id"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": null,
+   "reason": null,
+   "relationship": null,
+   "samples": [],
+   "suggestion": "declare id the primary key of dataset 'FLIGHT'",
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 'Flight' is identified by id of dataset 'FLIGHT', which its keys do not make unique; declare id the primary key of dataset 'FLIGHT'.",
+   "violations": null
+  },
+  {
+   "check": "identifier",
+   "concept": "Route",
+   "constraint": null,
+   "data_source": "flights",
+   "dataset_name": "ROUTE",
+   "dataset_relationship": null,
+   "fields": [
+    "id"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": null,
+   "reason": null,
+   "relationship": null,
+   "samples": [],
+   "suggestion": "declare id the primary key of dataset 'ROUTE'",
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 'Route' is identified by id of dataset 'ROUTE', which its keys do not make unique; declare id the primary key of dataset 'ROUTE'.",
+   "violations": null
+  },
+  {
+   "check": "identifier",
+   "concept": "Runway",
+   "constraint": null,
+   "data_source": "flights",
+   "dataset_name": "RUNWAY",
+   "dataset_relationship": null,
+   "fields": [
+    "designator",
+    "airport_code"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": null,
+   "reason": null,
+   "relationship": null,
+   "samples": [],
+   "suggestion": "declare designator, airport_code the primary key of dataset 'RUNWAY'",
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 'Runway' is identified by designator, airport_code of dataset 'RUNWAY', which its keys do not make unique; declare designator, airport_code the primary key of dataset 'RUNWAY'.",
+   "violations": null
+  },
+  {
+   "check": "not_checked",
+   "concept": "Flight",
+   "constraint": "Flight.departs_at < Flight.arrives_at",
+   "data_source": "flights",
+   "dataset_name": null,
+   "dataset_relationship": null,
+   "fields": [],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": null,
+   "reason": "a rule of relationship 'Flight.departs_at', outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "relationship": "Flight.departs_at",
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 'Flight.departs_at < Flight.arrives_at' is not checked: a rule of relationship 'Flight.departs_at', outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "violations": null
+  },
+  {
+   "check": "not_checked",
+   "concept": "Flight",
+   "constraint": "Flight.operated_by(Aircraft.carrier)",
+   "data_source": "flights",
+   "dataset_name": null,
+   "dataset_relationship": null,
+   "fields": [],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": null,
+   "reason": "a rule of relationship 'Flight.aircraft', outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "relationship": "Flight.aircraft",
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 'Flight.operated_by(Aircraft.carrier)' is not checked: a rule of relationship 'Flight.aircraft', outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "violations": null
+  },
+  {
+   "check": "not_checked",
+   "concept": "Flight",
+   "constraint": "Flight.scheduled_departure < Flight.scheduled_arrival",
+   "data_source": "flights",
+   "dataset_name": null,
+   "dataset_relationship": null,
+   "fields": [],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": null,
+   "reason": "a rule of relationship 'Flight.scheduled_departure', outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "relationship": "Flight.scheduled_departure",
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 'Flight.scheduled_departure < Flight.scheduled_arrival' is not checked: a rule of relationship 'Flight.scheduled_departure', outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "violations": null
+  },
+  {
+   "check": "not_checked",
+   "concept": "Route",
+   "constraint": "NOT Route.departure(Airport)",
+   "data_source": "flights",
+   "dataset_name": null,
+   "dataset_relationship": null,
+   "fields": [],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": null,
+   "reason": "a rule of relationship 'Route.destination', outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "relationship": "Route.destination",
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 'NOT Route.departure(Airport)' is not checked: a rule of relationship 'Route.destination', outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "violations": null
+  },
+  {
+   "check": "not_checked",
+   "concept": "Route",
+   "constraint": "NOT Route.destination(Airport)",
+   "data_source": "flights",
+   "dataset_name": null,
+   "dataset_relationship": null,
+   "fields": [],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": null,
+   "reason": "a rule of relationship 'Route.departure', outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "relationship": "Route.departure",
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 'NOT Route.destination(Airport)' is not checked: a rule of relationship 'Route.departure', outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "violations": null
+  },
+  {
+   "check": "not_checked",
+   "concept": null,
+   "constraint": "COUNT[Airport] > 0",
+   "data_source": "flights",
+   "dataset_name": null,
+   "dataset_relationship": null,
+   "fields": [],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": null,
+   "reason": "a document-level rule, outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "relationship": null,
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 'COUNT[Airport] > 0' is not checked: a document-level rule, outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "violations": null
+  },
+  {
+   "check": "not_checked",
+   "concept": null,
+   "constraint": "COUNT[Carrier] > 0",
+   "data_source": "flights",
+   "dataset_name": null,
+   "dataset_relationship": null,
+   "fields": [],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": null,
+   "reason": "a document-level rule, outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "relationship": null,
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 'COUNT[Carrier] > 0' is not checked: a document-level rule, outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path required links)",
+   "violations": null
+  },
+  {
+   "check": "required_link",
+   "concept": "Airport",
+   "constraint": "Airport.latitude",
+   "data_source": "flights",
+   "dataset_name": "AIRPORT",
+   "dataset_relationship": null,
+   "fields": [
+    "code"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "AIRPORT.code",
+   "reason": null,
+   "relationship": "Airport.latitude",
+   "samples": [
+    "BOS"
+   ],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 1 'Airport' object(s) from AIRPORT.code have no 'Airport.latitude', e.g. BOS.",
+   "violations": 1
+  },
+  {
+   "check": "required_link",
+   "concept": "Airport",
+   "constraint": "Airport.latitude",
+   "data_source": "flights",
+   "dataset_name": "ROUTE",
+   "dataset_relationship": null,
+   "fields": [
+    "dest_airport_code"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "ROUTE.dest_airport_code",
+   "reason": null,
+   "relationship": "Airport.latitude",
+   "samples": [
+    "ZZZ"
+   ],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 1 'Airport' object(s) from ROUTE.dest_airport_code have no 'Airport.latitude', e.g. ZZZ.",
+   "violations": 1
+  },
+  {
+   "check": "required_link",
+   "concept": "Airport",
+   "constraint": "Airport.latitude",
+   "data_source": "flights",
+   "dataset_name": "ROUTE",
+   "dataset_relationship": null,
+   "fields": [
+    "orig_airport_code"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "ROUTE.orig_airport_code",
+   "reason": null,
+   "relationship": "Airport.latitude",
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 0 'Airport' object(s) from ROUTE.orig_airport_code have no 'Airport.latitude'.",
+   "violations": 0
+  },
+  {
+   "check": "required_link",
+   "concept": "Airport",
+   "constraint": "Airport.latitude",
+   "data_source": "flights",
+   "dataset_name": "RUNWAY",
+   "dataset_relationship": null,
+   "fields": [
+    "airport_code"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "RUNWAY.airport_code",
+   "reason": null,
+   "relationship": "Airport.latitude",
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 0 'Airport' object(s) from RUNWAY.airport_code have no 'Airport.latitude'.",
+   "violations": 0
+  },
+  {
+   "check": "required_link",
+   "concept": "Airport",
+   "constraint": "Airport.longitude",
+   "data_source": "flights",
+   "dataset_name": "AIRPORT",
+   "dataset_relationship": null,
+   "fields": [
+    "code"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "AIRPORT.code",
+   "reason": null,
+   "relationship": "Airport.longitude",
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 0 'Airport' object(s) from AIRPORT.code have no 'Airport.longitude'.",
+   "violations": 0
+  },
+  {
+   "check": "required_link",
+   "concept": "Airport",
+   "constraint": "Airport.longitude",
+   "data_source": "flights",
+   "dataset_name": "ROUTE",
+   "dataset_relationship": null,
+   "fields": [
+    "dest_airport_code"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "ROUTE.dest_airport_code",
+   "reason": null,
+   "relationship": "Airport.longitude",
+   "samples": [
+    "ZZZ"
+   ],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 1 'Airport' object(s) from ROUTE.dest_airport_code have no 'Airport.longitude', e.g. ZZZ.",
+   "violations": 1
+  },
+  {
+   "check": "required_link",
+   "concept": "Airport",
+   "constraint": "Airport.longitude",
+   "data_source": "flights",
+   "dataset_name": "ROUTE",
+   "dataset_relationship": null,
+   "fields": [
+    "orig_airport_code"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "ROUTE.orig_airport_code",
+   "reason": null,
+   "relationship": "Airport.longitude",
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 0 'Airport' object(s) from ROUTE.orig_airport_code have no 'Airport.longitude'.",
+   "violations": 0
+  },
+  {
+   "check": "required_link",
+   "concept": "Airport",
+   "constraint": "Airport.longitude",
+   "data_source": "flights",
+   "dataset_name": "RUNWAY",
+   "dataset_relationship": null,
+   "fields": [
+    "airport_code"
+   ],
+   "finding": "ontology",
+   "mapping": "flights_mapping",
+   "multiplicity": null,
+   "ontology": "Flights",
+   "position": "RUNWAY.airport_code",
+   "reason": null,
+   "relationship": "Airport.longitude",
+   "samples": [],
+   "suggestion": null,
+   "summary": "Mapping 'flights_mapping' (ontology 'Flights'): 0 'Airport' object(s) from RUNWAY.airport_code have no 'Airport.longitude'.",
+   "violations": 0
+  }
+ ]
+}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, Literal
 
 import yaml
@@ -10,6 +11,7 @@ from slayer.core.document_text import edit_list_items, edit_text, parse_document
 from slayer.core.errors import OntologyDocumentInvalidError, OntologyMappingInvalidError, UnreadableDocumentError
 from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
 from slayer.core.slayer_extension import checked
+from slayer.ontology.names import identifier_key
 from slayer.ontology.ontology import ontology_problems
 from slayer.ontology.schema import schema_errors
 
@@ -94,6 +96,12 @@ def stored_name_reasons(data: Any, *, name: str) -> list[str]:
     if declared is None or declared == name:
         return []
     return [f"its name {declared!r} differs from the name it is stored under ({name!r})"]
+
+
+def colliding_name_reasons(name: str, *, stored: Iterable[str]) -> list[str]:
+    """Why ontology ``name`` cannot be stored beside ``stored``: another one answers to its name."""
+    return [f"its name {name!r} names the stored ontology {other!r}" for other in sorted(stored)
+            if other != name and identifier_key(other) == identifier_key(name)]
 
 
 def checked_mapping_shape(text: str, *, name: str, data_source: str) -> dict[str, Any]:

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 import sqlalchemy as sa
 from sqlalchemy.engine.url import URL, make_url
 
+from slayer.sql.dialects.schema_names import persisted_schema_part
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import TIER2_LIBRARY, TIER2_NATIVE_FUNCTIONS, NativeFn, SqlDialect
 from slayer.sql.dialects.connection import is_set, refusal, require
@@ -22,6 +23,7 @@ class DatabricksDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = False
     sqlglot_name: str = "databricks"
     database_name: ClassVar[str] = "Databricks"
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema"})
     library_functions: ClassVar[frozenset[str]] = TIER2_LIBRARY
     native_functions: ClassVar[frozenset[NativeFn]] = TIER2_NATIVE_FUNCTIONS
     ilike_native: ClassVar[bool] = True
@@ -60,7 +62,7 @@ class DatabricksDialect(SqlDialect):
         query = {
             name: value for name, value in (
                 ("http_path", datasource.http_path), ("catalog", datasource.catalog),
-                ("schema", datasource.schema_name),
+                ("schema", persisted_schema_part(datasource.schema_name, dialect=self, catalog=datasource.catalog)),
             ) if value
         }
         return URL.create(

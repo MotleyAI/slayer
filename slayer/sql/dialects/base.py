@@ -56,13 +56,17 @@ from slayer.sql._identifier_fit import (
     SqlLexis,
     fit_identifier,
     overlimit_in,
+    qualifiers_in,
     quoted_in,
     substitute_in,
 )
+from slayer.sql.dialects.schema_names import listing_has
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
+    ObjectListing,
     ReflectedColumn,
     ResultColumnType,
+    SchemaLocation,
     TableKeys,
     TableLocation,
     all_of,
@@ -77,13 +81,13 @@ from slayer.sql.dialects.reflection import (
     inspector_column_names,
     is_untyped_sa_type,
     inspector_foreign_keys,
+    inspector_object_names,
     inspector_unique_constraints,
     inspector_unique_indexes,
     keys_of_reads,
     recover,
     relation,
     result_column_type_of_name,
-    schema_token,
 )
 from slayer.sql.naming_bijection import decode_alias, encode_alias
 
@@ -1078,8 +1082,18 @@ class SqlDialect(BaseModel):
     # The Inspector's PK is final: an empty one means "no PK", never an INFORMATION_SCHEMA retry.
     primary_key_inspector_only: bool = False
 
-    # ``get_schema_names()`` yields ``catalog.schema`` tokens; elsewhere a dot is part of the name.
+    # The deprecated string schema methods' tokens are ``catalog.schema``; elsewhere a dot is part of the name.
     catalog_qualified_schema_tokens: bool = False
+
+    # The database's own catalogs, never ingested (lower-case).
+    system_catalogs: ClassVar[frozenset[str]] = frozenset()
+
+    # The database's own schemas, never ingested: by exact denoted name, …
+    system_schemas: ClassVar[frozenset[str]] = frozenset()
+    # … in any case (lower-case here), where the database reserves the name in every case, …
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset()
+    # … or by prefix (per-session temp schemas).
+    system_schema_prefixes: ClassVar[tuple[str, ...]] = ()
 
     # Whether quoting an identifier changes which object it names, and how an unquoted one is folded.
     identifier_folding: ClassVar[IdentifierFolding] = "none"
@@ -2672,7 +2686,7 @@ class SqlDialect(BaseModel):
             raise refusal(datasource, *unread, reason=f"type {datasource.type!r} does not read {', '.join(unread)}")
         if datasource.connection_string:
             return []
-        if is_set(datasource, "ca_certificate") and not datasource.tls:
+        if "tls" in self.connection_fields and is_set(datasource, "ca_certificate") and not datasource.tls:
             raise refusal(datasource, *TLS_FIELDS, reason="ca_certificate applies only with tls: true")
         return []
 
@@ -2786,8 +2800,25 @@ class SqlDialect(BaseModel):
 
     @property
     def builds_sync_engines(self) -> bool:
-        """Whether this type's engines are synchronous ones: a per-connection hook or its own build needs them."""
-        return self.needs_sync_connections or type(self).build_engine is not SqlDialect.build_engine
+        """Whether this type's engines are synchronous ones: a per-connection hook, its own build or the client's
+        own timeout needs them."""
+        return (
+            self.needs_sync_connections or self.client_side_timeout
+            or type(self).build_engine is not SqlDialect.build_engine
+        )
+
+    #: The server enforces no statement timeout: the client cancels an over-time statement itself.
+    client_side_timeout: ClassVar[bool] = False
+
+    def cancel_statement(self, dbapi_connection: Any, *, limit: float) -> None:  # NOSONAR(S1172) — no-op hook default
+        """Hook (``client_side_timeout``): from another thread, cancel the statement running on
+        ``dbapi_connection`` at the server, within ``limit`` seconds."""
+        return None
+
+    def abort_connection(self, dbapi_connection: Any) -> None:  # NOSONAR(S1172) — no-op hook default
+        """Hook (``client_side_timeout``): from another thread, break ``dbapi_connection``'s transport so that a
+        statement running on it fails; never close or free the connection, which that statement's thread still uses."""
+        return None
 
     def statement_timeout(self, timeout_seconds: int) -> Expression | None:  # NOSONAR(S1172) — no-op hook default
         """Hook: statement that sets the timeout before the query, or ``None``."""
@@ -2915,7 +2946,7 @@ class SqlDialect(BaseModel):
         """Inspector columns; when it raises, ``columns_query`` plus ``column_comments_query``."""
         location = TableLocation(name=table, schema_name=schema, catalog=catalog)
         try:
-            raw = inspector.get_columns(table, schema=schema_token(schema=schema, catalog=catalog))
+            raw = inspector.get_columns(table, schema=self.inspector_schema(location.schema_location))
             return self.columns_from_inspector(raw, connection=connection, inspector=inspector, location=location)
         except Exception:  # noqa: BLE001 — catalog fallback below
             recover(connection)
@@ -3001,7 +3032,7 @@ class SqlDialect(BaseModel):
         catalog: str | None,
     ) -> TableKeys:
         """PK, FKs and whole-table unique key sets; each read best-effort, a failure logged at WARNING and listed."""
-        token = schema_token(schema=schema, catalog=catalog)
+        argument = self.inspector_schema(TableLocation(name=table, schema_name=schema, catalog=catalog).schema_location)
         return keys_of_reads(
             primary_key=best_effort(
                 lambda: self._primary_key(
@@ -3010,16 +3041,16 @@ class SqlDialect(BaseModel):
                 connection=connection, default=[], table=table, what="primary key",
             ),
             foreign_keys=best_effort(
-                lambda: inspector_foreign_keys(inspector, table=table, token=token),
+                lambda: inspector_foreign_keys(inspector, table=table, schema=argument),
                 connection=connection, default=[], table=table, what="foreign keys",
             ),
             unique_sets=[
                 best_effort(
-                    lambda: inspector_unique_constraints(inspector, table=table, token=token),
+                    lambda: inspector_unique_constraints(inspector, table=table, schema=argument),
                     connection=connection, default=[], table=table, what="unique constraints",
                 ),
                 best_effort(
-                    lambda: inspector_unique_indexes(inspector, table=table, token=token),
+                    lambda: inspector_unique_indexes(inspector, table=table, schema=argument),
                     connection=connection, default=[], table=table, what="unique indexes",
                 ),
             ],
@@ -3031,7 +3062,8 @@ class SqlDialect(BaseModel):
     ) -> list[str]:
         """The Inspector's PK; when it yields none, ``primary_key_query`` (unless the Inspector is final)."""
         try:
-            result = inspector.get_pk_constraint(table, schema=schema_token(schema=schema, catalog=catalog))
+            location = TableLocation(name=table, schema_name=schema, catalog=catalog).schema_location
+            result = inspector.get_pk_constraint(table, schema=self.inspector_schema(location))
             found = inspector_column_names(result.get("constrained_columns")) if isinstance(result, dict) else None
         except Exception:
             if self.primary_key_inspector_only:
@@ -3094,8 +3126,61 @@ class SqlDialect(BaseModel):
         return None
 
     def current_catalog_sql(self) -> str | None:
-        """Hook: the statement reading the connection's current catalog where schema tokens are catalog-qualified."""
+        """Hook: the statement reading the connection's current catalog; ``None`` where schemas sit in no catalog."""
         return None
+
+    # Schemas and their relations: the one reader of a schema's existence and contents.
+
+    def inspector_schema(self, location: SchemaLocation | None) -> str | None:
+        """Hook: the Inspector's ``schema=`` argument for ``location`` (``None``: the connection default)."""
+        if location is None:
+            return None
+        if location.catalog is None:
+            return location.name
+        return f"{location.catalog}.{location.name}"  # SQLAlchemy's multipart ``schema=`` convention
+
+    def reflect_schema_locations(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+    ) -> list[SchemaLocation]:
+        """Every visible schema; the Inspector's names, each one schema."""
+        return [SchemaLocation(name=name) for name in inspector.get_schema_names() or []]
+
+    def reflect_schema_exists(
+        self, *, connection: CatalogConnection | None, inspector: Any, location: SchemaLocation,
+    ) -> bool:
+        """Whether ``location`` exists: by default, whether it is listed."""
+        return listing_has(self.reflect_schema_locations(connection=connection, inspector=inspector), location,
+                           dialect=self)
+
+    def reflect_schema_objects(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+        location: SchemaLocation | None,
+    ) -> ObjectListing:
+        """The tables, views and materialized views of ``location`` (``None``: the connection default)."""
+        schema = self.inspector_schema(location)
+        return ObjectListing(
+            tables=list(inspector.get_table_names(schema=schema) or []),
+            views=inspector_object_names(inspector, accessor="get_view_names", schema=schema),
+            materialized_views=inspector_object_names(inspector, accessor="get_materialized_view_names",
+                                                      schema=schema),
+        )
+
+    def reflect_table_comment(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+        location: TableLocation,
+    ) -> str | None:
+        """The table's own comment; raises ``NotImplementedError`` where the dialect records none."""
+        comment = inspector.get_table_comment(
+            location.name, schema=self.inspector_schema(location.schema_location),
+        )
+        return clean_comment(comment.get("text"))
+
+    def reflect_table_exists(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+        location: TableLocation,
+    ) -> bool:
+        """Whether ``location`` names an existing table or view."""
+        return bool(inspector.has_table(location.name, schema=self.inspector_schema(location.schema_location)))
 
     def normalize_reflected_name(self, name: str) -> str:
         """Hook: a schema name as reflection reports it (case-folding dialects lower an all-upper name)."""
@@ -3131,9 +3216,11 @@ class DottedAliasManglingMixin(_MixinBase):
         """Base LENGTH pass, then ``.`` -> ``___`` inside quoted identifiers."""
         fitted = super().fit_emitted(text, aliases=aliases, exempt=exempt)
         q_open, q_close = self.alias_quote_open, self.alias_quote_close
+        # A name qualifying another (a schema or table) is never an alias.
+        qualifiers = qualifiers_in(fitted, quote_open=q_open, quote_close=q_close)
         dotted = {
             name: encode_alias(name)
-            for name in quoted_in(fitted, quote_open=q_open, quote_close=q_close)
+            for name in quoted_in(fitted, quote_open=q_open, quote_close=q_close) - qualifiers
             if self.dotted_alias_re.fullmatch(f"{q_open}{name}{q_close}")
         }
         return substitute_in(fitted, dotted, quote=lambda name: f"{q_open}{name}{q_close}")

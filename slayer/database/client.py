@@ -31,10 +31,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from slayer import async_utils
 from slayer.async_utils import on_caller_thread, run_sync
+from slayer.core.deprecation import warn_deprecated
 from slayer.core.enums import DataType
 from slayer.core.models import DatasourceConfig
 from slayer.core.warnings import SlayerStatementTimeoutSkippedWarning, StatementTimeoutSkippedWarning
 from slayer.database import engine_factory, server_profiles
+from slayer.database.deadline import StatementDeadline
 from slayer.database.errors import (
     AuthenticationRefused,
     ConnectFailure,
@@ -42,21 +44,23 @@ from slayer.database.errors import (
     ObjectNotFound,
     SessionStatementRefused,
     SqlClientError,
+    StatementTimedOut,
     WriteStatementRefused,
 )
 from slayer.sql import connection_policy
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.dialects.base import ExplainStatements, ServerProfile, describe_type_name_code
+from slayer.sql.dialects.connection import DEFAULT_CONNECT_TIMEOUT
 from slayer.sql.dialects.drivers import load_driver, plugin_errors
+from slayer.sql.dialects.schema_names import location_of_legacy_token
 from slayer.sql.dialects.reflection import (
-    LiveName,
+    ObjectListing,
     ReflectedColumn,
     ResultColumnType,
+    SchemaLocation,
     TableKeys,
     TableLocation,
-    clean_comment,
     recover,
-    schema_token,
 )
 from slayer.sql.render.parse import is_read_only_query, parse_query
 from slayer.sql.reserved_keywords import prequote_reserved_identifiers
@@ -193,13 +197,51 @@ class UnparseableTypeProbeError(ValueError):
         self.sql = sql
 
 
-class ObjectListing(BaseModel):
-    """The relations of one schema as the database lists them by kind (a name may repeat across kinds), in
-    SQLAlchemy's spelling."""
+def _warn_string_schema_methods(what: str) -> None:
+    warn_deprecated(
+        f"{what}: list_schemas() / list_objects(schema) are deprecated and removed in 3.0; implement "
+        "list_schema_locations() and list_schema_objects(location).",
+        removal="3.0", stacklevel=3,
+    )
 
-    tables: list[LiveName] = Field(default_factory=list)
-    views: list[LiveName] = Field(default_factory=list)
-    materialized_views: list[LiveName] = Field(default_factory=list)
+
+def legacy_token_of_location(location: SchemaLocation | None, *, dialect: SqlDialect) -> str | None:
+    """``location`` as the deprecated string methods' token (``None``: the connection default)."""
+    if location is None:
+        return None
+    if location.catalog is not None and dialect.catalog_qualified_schema_tokens:
+        return f"{location.catalog}.{location.name}"
+    return location.name
+
+
+def _implemented(client: Any, name: str) -> Callable[..., Any] | None:
+    """``client``'s own ``name`` method; ``None`` when absent or only the ``SqlClient`` Protocol's stub."""
+    method = getattr(client, name, None)
+    if method is None or getattr(type(client), name, None) is getattr(SqlClient, name):
+        return None
+    return method
+
+
+async def schema_locations_of(client: Any) -> list[SchemaLocation]:
+    """``client``'s schema locations; a client with only ``list_schemas()`` is read by its token rule, deprecated."""
+    listed = _implemented(client, "list_schema_locations")
+    if listed is not None:
+        return await listed()
+    _warn_string_schema_methods(f"{type(client).__name__} lists schemas by list_schemas() only")
+    dialect = dialect_for_ds_type(client.datasource.type)
+    return [location_of_legacy_token(t, dialect=dialect) for t in await client.list_schemas()]
+
+
+async def schema_objects_of(client: Any, location: SchemaLocation | None) -> ObjectListing:
+    """``client``'s objects at ``location``; a client with only ``list_objects(schema)`` is read by its token rule,
+    deprecated."""
+    listed = _implemented(client, "list_schema_objects")
+    if listed is not None:
+        return await listed(location)
+    _warn_string_schema_methods(f"{type(client).__name__} lists objects by list_objects(schema) only")
+    return await client.list_objects(
+        legacy_token_of_location(location, dialect=dialect_for_ds_type(client.datasource.type)),
+    )
 
 
 _PRIVATE_ENGINE_CLOSED = "private in-memory engine closed"
@@ -445,13 +487,50 @@ async def _set_timeout_async(
 
 
 @contextlib.contextmanager
+def _cancelled_at_timeout(
+    conn, *, engine: Any, dialect: SqlDialect, datasource_name: str, timeout_seconds: float,
+) -> Generator[None, None, None]:
+    """Cancel the block's statement at the server once ``timeout_seconds`` pass, failing the block; the statement
+    then has ``engine``'s connect limit to end, and ``conn`` is discarded unless the cancel is what ended it."""
+    deadline = StatementDeadline(
+        conn.connection.dbapi_connection, dialect=dialect, timeout_seconds=timeout_seconds,
+        limit=engine_factory.connect_limit(engine) or DEFAULT_CONNECT_TIMEOUT,
+    )
+    deadline.start()
+    failure: Exception | None = None
+    fired = False
+    try:
+        yield
+    except Exception as exc:  # noqa: BLE001 — re-raised below unless the deadline fired
+        failure = exc
+    finally:
+        fired = deadline.end()
+        if fired and (failure is None or deadline.unclear) and not conn.invalidated:
+            conn.invalidate()  # the cancel may still reach this connection
+    if fired:
+        raise StatementTimedOut(
+            f"Datasource {datasource_name!r}: the statement was cancelled at its timeout of "
+            f"{timeout_seconds:g} seconds.",
+        ) from failure
+    if failure is not None:
+        raise failure
+
+
+@contextlib.contextmanager
 def _statement_timeout(
     conn, *, engine: Any, dialect: SqlDialect, datasource_name: str, timeout_seconds: int,
     transaction_local: bool = False,
 ) -> Generator[list[StatementTimeoutSkippedWarning], None, None]:
-    """Put the dialect's timeout on ``conn`` for the block (a session statement once per value); yields the skips."""
+    """Put the dialect's timeout on ``conn`` for the block (a session statement once per value, or the client's own
+    cancel); yields the skips."""
     if dialect.timeout_reads_profile and not dialect.timeout_permitted(_server_profile(conn, engine=engine, dialect=dialect)):
         yield [_skip(datasource_name, timeout_seconds, "readonly_user")]
+        return
+    if dialect.client_side_timeout:
+        with _cancelled_at_timeout(
+            conn, engine=engine, dialect=dialect, datasource_name=datasource_name, timeout_seconds=timeout_seconds,
+        ):
+            yield []
         return
     dbapi_connection = conn.connection.dbapi_connection
     prior = dialect.set_connection_timeout(dbapi_connection, timeout_seconds)
@@ -659,13 +738,13 @@ class SqlClient(Protocol):
 
     async def ping(self) -> None: ...
 
-    async def list_schemas(self) -> list[str]: ...
+    async def list_schema_locations(self) -> list[SchemaLocation]: ...
 
     async def default_schema(self) -> str | None: ...
 
     async def current_catalog(self) -> str | None: ...
 
-    async def list_objects(self, schema: str | None) -> ObjectListing: ...
+    async def list_schema_objects(self, location: SchemaLocation | None) -> ObjectListing: ...
 
     async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]: ...
 
@@ -1103,8 +1182,18 @@ class SlayerSQLClient:
         """Raise unless the database answers a trivial statement."""
         await self._metadata(lambda conn: _exec_verbatim(conn, "SELECT 1"))
 
+    async def list_schema_locations(self) -> list[SchemaLocation]:
+        return await self._metadata(lambda conn: self._dialect.reflect_schema_locations(
+            connection=conn, inspector=_LazyInspector(conn),
+        ))
+
     async def list_schemas(self) -> list[str]:
-        return await self._metadata(lambda conn: list(sa.inspect(conn).get_schema_names() or []))
+        """Deprecated: the schema tokens (``catalog.schema`` on DuckDB); use :meth:`list_schema_locations`."""
+        _warn_string_schema_methods("SlayerSQLClient.list_schemas()")
+        return [
+            token for location in await self.list_schema_locations()
+            if (token := legacy_token_of_location(location, dialect=self._dialect)) is not None
+        ]
 
     async def default_schema(self) -> str | None:
         try:
@@ -1117,8 +1206,14 @@ class SlayerSQLClient:
     async def current_catalog(self) -> str | None:
         return await self._metadata(self._current_catalog_sync)
 
+    async def list_schema_objects(self, location: SchemaLocation | None) -> ObjectListing:
+        return await self._metadata(functools.partial(self._list_schema_objects_sync, location=location))
+
     async def list_objects(self, schema: str | None) -> ObjectListing:
-        return await self._metadata(functools.partial(self._list_objects_sync, schema=schema))
+        """Deprecated: the objects of a schema token; use :meth:`list_schema_objects`."""
+        _warn_string_schema_methods("SlayerSQLClient.list_objects(schema)")
+        location = None if schema is None else location_of_legacy_token(schema, dialect=self._dialect)
+        return await self.list_schema_objects(location)
 
     async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]:
         return await self._metadata(functools.partial(self._reflect_columns_sync, location=location))
@@ -1151,31 +1246,19 @@ class SlayerSQLClient:
         value = row[0] if row else None
         return value if isinstance(value, str) and value else None
 
-    def _default_token(self, conn: sa.Connection) -> str | None:
-        """The connection default as an Inspector token: catalog-qualified where tokens are."""
-        if not self._dialect.catalog_qualified_schema_tokens:
-            return None
-        return schema_token(schema=self._default_schema_sync(conn), catalog=self._current_catalog_sync(conn))
+    def _schema_listed(self, conn: sa.Connection, location: SchemaLocation) -> bool:
+        """Whether ``location`` exists; unreadable → ``True``."""
+        try:
+            return self._dialect.reflect_schema_exists(connection=conn, inspector=_LazyInspector(conn),
+                                                       location=location)
+        except Exception:  # noqa: BLE001 — unknown listing never claims absence
+            recover(conn)
+            return True
 
-    def _location_token(self, conn: sa.Connection, location: TableLocation) -> str | None:
-        """``location``'s Inspector token; unset parts are the connection's current ones where tokens qualify."""
-        if location.catalog is None and self._dialect.catalog_qualified_schema_tokens:
-            return schema_token(
-                schema=location.schema_name or self._default_schema_sync(conn),
-                catalog=self._current_catalog_sync(conn),
-            )
-        return schema_token(schema=location.schema_name, catalog=location.catalog)
-
-    def _list_objects_sync(self, conn: sa.Connection, *, schema: str | None) -> ObjectListing:
-        inspector = sa.inspect(conn)
-        if schema is not None and not _schema_listed(inspector, schema, conn=conn):
-            raise ObjectNotFound(f"schema {schema!r} not found")
-        token = schema if schema is not None else self._default_token(conn)
-        return ObjectListing(
-            tables=list(inspector.get_table_names(schema=token) or []),
-            views=_object_names(inspector, accessor="get_view_names", token=token),
-            materialized_views=_object_names(inspector, accessor="get_materialized_view_names", token=token),
-        )
+    def _list_schema_objects_sync(self, conn: sa.Connection, *, location: SchemaLocation | None) -> ObjectListing:
+        if location is not None and not self._schema_listed(conn, location):
+            raise ObjectNotFound(f"schema {location.name!r} not found")
+        return self._dialect.reflect_schema_objects(connection=conn, inspector=_LazyInspector(conn), location=location)
 
     def _reflect_columns_sync(self, conn: sa.Connection, *, location: TableLocation) -> list[ReflectedColumn]:
         try:
@@ -1196,7 +1279,9 @@ class SlayerSQLClient:
     def _absent(self, conn: sa.Connection, location: TableLocation) -> bool:
         """Whether the Inspector confirms ``location`` does not exist (unconfirmable → ``False``)."""
         try:
-            return not sa.inspect(conn).has_table(location.name, schema=self._location_token(conn, location))
+            return not self._dialect.reflect_table_exists(
+                connection=conn, inspector=_LazyInspector(conn), location=location,
+            )
         except Exception:  # noqa: BLE001 — unconfirmable
             recover(conn)
             return False
@@ -1212,12 +1297,11 @@ class SlayerSQLClient:
 
     def _table_comment_sync(self, conn: sa.Connection, *, location: TableLocation) -> str | None:
         try:
-            comment = sa.inspect(conn).get_table_comment(
-                location.name, schema=self._location_token(conn, location),
+            return self._dialect.reflect_table_comment(
+                connection=conn, inspector=_LazyInspector(conn), location=location,
             )
         except NotImplementedError:
             return None
-        return clean_comment(comment.get("text"))
 
     def execute_sync(
         self,
@@ -1801,28 +1885,6 @@ class _LazyInspector:
         return getattr(self._inspector, name)
 
 
-def _schema_listed(inspector: Any, schema: str, *, conn: sa.Connection) -> bool:
-    """Whether ``schema`` (bare or catalog-qualified) is among the listed schemas; unlistable → ``True``."""
-    try:
-        names = [n.casefold() for n in inspector.get_schema_names() or []]
-    except Exception:  # noqa: BLE001 — unknown listing never claims absence
-        recover(conn)
-        return True
-    wanted = schema.casefold()
-    return any(n == wanted or ("." not in wanted and n.rpartition(".")[2] == wanted) for n in names)
-
-
-def _object_names(inspector: Any, *, accessor: str, token: str | None) -> list[str]:
-    """An optional ``get_*_names`` accessor's names; ``[]`` when the dialect lacks the kind, raises when reading it fails."""
-    read = getattr(inspector, accessor, None)
-    if read is None:
-        return []
-    try:
-        return list(read(schema=token) or [])
-    except NotImplementedError:
-        return []
-
-
 class DelegatingSqlClient:
     """Forwards every operation, closing included, to ``inner``; subclass it and override what a gateway serves.
 
@@ -1851,8 +1913,23 @@ class DelegatingSqlClient:
     async def ping(self) -> None:
         await self.inner.ping()
 
+    def _serves_strings_only(self, *, string_method: str, location_method: str) -> bool:
+        """Whether this subclass overrides the deprecated ``string_method`` but not ``location_method``."""
+        own = type(self)
+        return (getattr(own, string_method) is not getattr(DelegatingSqlClient, string_method)
+                and getattr(own, location_method) is getattr(DelegatingSqlClient, location_method))
+
+    async def list_schema_locations(self) -> list[SchemaLocation]:
+        """The wrapped client's; a subclass overriding only ``list_schemas()`` lists by its tokens, deprecated."""
+        if self._serves_strings_only(string_method="list_schemas", location_method="list_schema_locations"):
+            _warn_string_schema_methods(f"{type(self).__name__} overrides list_schemas() only")
+            dialect = dialect_for_ds_type(self.datasource.type)
+            return [location_of_legacy_token(t, dialect=dialect) for t in await self.list_schemas()]
+        return await schema_locations_of(self.inner)
+
     async def list_schemas(self) -> list[str]:
-        return await self.inner.list_schemas()
+        """Deprecated: forwards ``list_schemas()``; use :meth:`list_schema_locations`."""
+        return await self.inner.list_schemas()  # type: ignore[attr-defined]
 
     async def default_schema(self) -> str | None:
         return await self.inner.default_schema()
@@ -1860,8 +1937,17 @@ class DelegatingSqlClient:
     async def current_catalog(self) -> str | None:
         return await self.inner.current_catalog()
 
+    async def list_schema_objects(self, location: SchemaLocation | None) -> ObjectListing:
+        """The wrapped client's; a subclass overriding only ``list_objects(schema)`` lists by tokens, deprecated."""
+        if self._serves_strings_only(string_method="list_objects", location_method="list_schema_objects"):
+            _warn_string_schema_methods(f"{type(self).__name__} overrides list_objects(schema) only")
+            return await self.list_objects(legacy_token_of_location(location,
+                                                                    dialect=dialect_for_ds_type(self.datasource.type)))
+        return await schema_objects_of(self.inner, location)
+
     async def list_objects(self, schema: str | None) -> ObjectListing:
-        return await self.inner.list_objects(schema)
+        """Deprecated: forwards ``list_objects(schema)``; use :meth:`list_schema_objects`."""
+        return await self.inner.list_objects(schema)  # type: ignore[attr-defined]
 
     async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]:
         return await self.inner.reflect_columns(location)

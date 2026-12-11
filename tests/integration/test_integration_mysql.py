@@ -54,6 +54,7 @@ from tests._dev2000_fixtures import (
     row_values,
 )
 from tests._engine_helpers import disposable_engine
+from tests._dotted_schema import TABLE_COMMENT, DottedSchemaChecks, Seed
 from tests._reserved_alias_probe import keyword_universe, unquoted_alias_failures
 from tests.integration import _dev2458_matrix as dev2458
 
@@ -69,6 +70,7 @@ from slayer.core.models import (
 )
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.live_schema import ingestion
+from slayer.live_schema.schema_scope import IngestScope, resolve_ingest_scope
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database import client as client_module
 from slayer.database import engine_factory
@@ -2363,3 +2365,121 @@ class TestTimeOfDay:
         assert datasource is not None
         datasets = await _ingest(datasource, include_tables=["shifts"])
         assert {f.name: f.datatype for f in datasets[0].fields}["starts_at"] is DataType.TIME
+
+
+# ---------------------------------------------------------------------------
+# A database whose name holds a dot (spec: database/client-contract, models/table-names)
+# ---------------------------------------------------------------------------
+
+_DOTTED_DDL = [
+    "CREATE DATABASE `sales.v1`",
+    "CREATE TABLE `sales.v1`.customers (id INT PRIMARY KEY, name VARCHAR(20))",
+    "CREATE TABLE `sales.v1`.orders (id INT PRIMARY KEY, customer_id INT, code VARCHAR(20) UNIQUE, amount INT, "
+    f"FOREIGN KEY (customer_id) REFERENCES `sales.v1`.customers(id)) COMMENT='{TABLE_COMMENT}'",
+    "INSERT INTO `sales.v1`.customers VALUES (1, 'a'), (2, 'b')",
+    "INSERT INTO `sales.v1`.orders VALUES (1, 1, 'x', 10), (2, 2, 'y', 20)",
+    "CREATE VIEW `sales.v1`.orders_v AS SELECT * FROM `sales.v1`.orders",
+]
+_DOTTED_USER = "dotted"
+
+
+def _run_admin(mysql_container, statements: list[str]) -> None:
+    conn = _admin_connect(mysql_container)
+    try:
+        with conn.cursor() as cur:
+            for statement in statements:
+                cur.execute(statement)
+    finally:
+        conn.close()
+
+
+@pytest.fixture(scope="module")
+def dotted_ds(mysql_container) -> Iterator[DatasourceConfig]:
+    # Its own user sees only its database and ``sales.v1``: ``--all-schemas`` must not sweep other suites' databases.
+    db_name = _create_module_db(mysql_container)
+    _run_admin(mysql_container, [
+        *_DOTTED_DDL,
+        f"CREATE USER '{_DOTTED_USER}'@'%' IDENTIFIED BY '{_DOTTED_USER}'",
+        f"GRANT ALL PRIVILEGES ON `{db_name}`.* TO '{_DOTTED_USER}'@'%'",
+        f"GRANT ALL PRIVILEGES ON `sales.v1`.* TO '{_DOTTED_USER}'@'%'",
+    ])
+    try:
+        yield _ds_config(mysql_container, db_name).model_copy(
+            update={"username": _DOTTED_USER, "password": _DOTTED_USER})
+    finally:
+        _drop_module_db(mysql_container, db_name)
+        _run_admin(mysql_container, ["DROP DATABASE IF EXISTS `sales.v1`", f"DROP USER IF EXISTS '{_DOTTED_USER}'@'%'"])
+
+
+@pytest.mark.integration
+class TestMySQLDottedSchema(DottedSchemaChecks):
+    seed = Seed()
+
+
+# ---------------------------------------------------------------------------
+# The server's own schemas (spec: models/ingest-scope)
+# ---------------------------------------------------------------------------
+
+_MYSQL_OWN = {"mysql", "sys", "information_schema", "performance_schema"}
+
+
+@pytest.fixture
+def root_with_upper_sys(mysql_container) -> Iterator[DatasourceConfig]:
+    """A root datasource on a server holding a user database ``SYS`` beside the system ``sys``."""
+    db_name = _create_module_db(mysql_container)
+    conn = _admin_connect(mysql_container)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("CREATE DATABASE `SYS`")
+            cur.execute("CREATE TABLE `SYS`.t_upper (id INT)")
+    finally:
+        conn.close()
+    try:
+        yield _ds_config(mysql_container, db_name).model_copy(update={"username": "root", "password": "root"})
+    finally:
+        _drop_module_db(mysql_container, db_name)
+        conn = _admin_connect(mysql_container)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("DROP DATABASE IF EXISTS `SYS`")
+        finally:
+            conn.close()
+
+
+async def _mysql_scope(ds: DatasourceConfig, *, requested: list[str] | None = None,
+                       all_schemas: bool = False) -> IngestScope:
+    client = SlayerSQLClient(datasource=ds)
+    try:
+        return await resolve_ingest_scope(client=client, requested=requested, all_schemas=all_schemas,
+                                          datasource_schema=None)
+    finally:
+        await client.aclose()
+        client.close()
+
+
+@pytest.mark.integration
+class TestMySQLSystemSchemas:
+    async def test_all_schemas_keeps_a_user_database_differing_in_case(
+        self, root_with_upper_sys: DatasourceConfig,
+    ) -> None:
+        """Spec: models/ingest-scope › A MySQL user database differing in case from a system one is ingested."""
+        scope = await _mysql_scope(root_with_upper_sys, all_schemas=True)
+        in_scope = {str(ref.location.name) for ref in scope.schemas if ref.location is not None}
+        assert {"SYS", root_with_upper_sys.database} <= in_scope
+        assert not in_scope & _MYSQL_OWN
+        client = SlayerSQLClient(datasource=root_with_upper_sys)
+        try:
+            report = await ingestion.ingest_datasource_report_async(root_with_upper_sys, client=client, schemas=["SYS"])
+        finally:
+            await client.aclose()
+            client.close()
+        assert [d.sql_table for d in report.datasets] == ["SYS.t_upper"]
+
+    @pytest.mark.parametrize("requested", ["INFORMATION_SCHEMA", "PERFORMANCE_SCHEMA"])
+    async def test_a_system_schema_is_skipped_in_any_case(
+        self, root_with_upper_sys: DatasourceConfig, requested: str,
+    ) -> None:
+        """Spec: models/ingest-scope › A MySQL system schema is skipped in any case."""
+        scope = await _mysql_scope(root_with_upper_sys, requested=[requested])
+        assert scope.schemas == []
+        assert [s.token for s in scope.skipped] == [requested]

@@ -82,6 +82,7 @@ Trino.Generator.TRANSFORMS.pop(exp.AtTimeZone, None)
 class PrestoFamilyDialect(SqlDialect):
     """Grammar and portable library shared by Trino, Presto and Athena."""
     enforces_unique_keys: ClassVar[bool] = False
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema"})
 
     sqlglot_name: str = "presto"
     array_cast_types: ClassVar[bool] = True
@@ -276,6 +277,9 @@ class TrinoDialect(PrestoFamilyDialect):
     time_of_day_parts: ClassVar[bool] = True
     # A bare ``TIME`` is ``TIME(3)`` here.
     time_of_day_precision: ClassVar[Optional[int]] = 6
+
+    def current_catalog_sql(self) -> str | None:
+        return "SELECT current_catalog"
 
     def build_time_text(self, value: Expression) -> Expression:
         return trimmed_fraction(as_text(exp.Cast(this=value, to=self.time_of_day_type())))

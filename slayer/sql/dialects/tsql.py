@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional
 
 from sqlalchemy.engine.url import URL
+from sqlalchemy.sql.elements import quoted_name
 from sqlglot import exp
 from sqlglot.expressions.datatypes import DType
 from sqlglot.expressions.core import Expr, Expression
@@ -64,7 +65,12 @@ from slayer.sql.dialects._ordered_set_split import (
     split_percentile_selects,
 )
 from slayer.sql.dialects.patterns import RE2, RegexFlavour
-from slayer.sql.dialects.reflection import ResultColumnType, info_schema_type, result_column_type_of_name
+from slayer.sql.dialects.reflection import (
+    ResultColumnType,
+    SchemaLocation,
+    info_schema_type,
+    result_column_type_of_name,
+)
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -122,7 +128,7 @@ _ODBC_SQL_TYPES: dict[int, tuple[str, DataType]] = {
 }
 
 
-# Caveat: a single-bracketed word-only path like ``[schema.tbl]`` false-positive mangles.
+# Caveat: a single-bracketed word-only path like ``[schema.tbl]`` as the last part (not a qualifier) false-positive mangles.
 _TSQL_DOTTED_ALIAS_RE = re.compile(r"\[(\w+(?:\.\w+)+)\]", re.ASCII)
 
 
@@ -348,6 +354,7 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     decimal_text_exponent: ClassVar[bool] = False
     native_lists: ClassVar[bool] = False
     database_name: ClassVar[str] = "SQL Server"
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema", "sys"})
     nulls_clause: bool = False
     ds_type_aliases: frozenset[str] = frozenset({"mssql", "sqlserver", "tsql"})
     transaction_mode: ClassVar[TransactionMode] = "driver_autocommit"
@@ -375,6 +382,17 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     time_of_day_parts: ClassVar[bool] = True
     # A bare ``TIME`` is ``TIME(7)`` here.
     time_of_day_precision: ClassVar[Optional[int]] = 6
+
+    def current_catalog_sql(self) -> str | None:
+        return "SELECT DB_NAME()"
+
+    def inspector_schema(self, location: SchemaLocation | None) -> str | None:
+        """One quoted name: the Inspector reads ``a.b`` as database ``a``, schema ``b``, and never decodes ``]]``."""
+        if location is None:
+            return None
+        if location.catalog is None:
+            return quoted_name(location.name, True)
+        return ".".join("[" + str(part).replace("]", "]]") + "]" for part in (location.catalog, location.name))
 
     def build_connection_url(self, datasource: DatasourceConfig) -> str:
         """An ODBC Driver 18 URL to ``localhost`` unless ``host`` says otherwise."""

@@ -35,7 +35,7 @@ SLayer is focused on the common agentic **search → inspect → query** flow. I
 
 Agents, apps and humans can talk to SLayer via [MCP](https://docs.motley.ai/slayer/reference/mcp/), [REST API](https://docs.motley.ai/slayer/reference/rest-api/), [CLI](https://docs.motley.ai/slayer/reference/cli/), [Python](https://docs.motley.ai/slayer/reference/python-client/), [Flight SQL](https://docs.motley.ai/slayer/interfaces/flight-sql/), or Postgres-based [SQL API](https://docs.motley.ai/slayer/interfaces/pg-facade/). SLayer [supports](https://docs.motley.ai/slayer/configuration/datasources/#supported-database-types) most popular databases.
 
-SLayer fits next to your existing data stack. It also provides importers for [dbt](https://docs.motley.ai/slayer/dbt/dbt_import/), [Cube](https://docs.motley.ai/slayer/cube/cube_import/), and [Ossie](https://docs.motley.ai/slayer/osi/osi_import/) configs.
+SLayer fits next to your existing data stack. It also provides importers for [dbt](https://docs.motley.ai/slayer/dbt/dbt_import/), [Cube](https://docs.motley.ai/slayer/cube/cube_import/), and [Ossie](https://docs.motley.ai/slayer/osi/osi_import/) configs. Supports Ossie Layer 4 ontologies and mappings, including queries by concept.
 
 **See [docs](https://docs.motley.ai/slayer/) for more.**
 

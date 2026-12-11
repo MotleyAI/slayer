@@ -118,6 +118,9 @@ slayer query @query.json --explain
 # Run a saved query by name, refined
 slayer query monthly_revenue --refine '{"dimensions": ["regions.name"]}'
 
+# A query in an ontology's concepts (see Queries by concept)
+slayer query @concept_query.json
+
 # Pass runtime variables (always overrides query.variables / dataset.query_variables)
 slayer query monthly_revenue --variables region=US --variables threshold=100
 slayer query @query.json --variables-json '{"region": "US"}'
@@ -152,7 +155,7 @@ slayer ingest --datasource my_postgres --surface-internals
 | Flag | Required | Description |
 |------|----------|-------------|
 | `--datasource` | Yes | Datasource name |
-| `--schema` | No | Database schema to inspect |
+| `--schema` | No | Schema(s) to inspect, comma-separated; quote a name holding a dot or comma (`'"sales.v1"'`) |
 | `--include` | No | Comma-separated tables to include |
 | `--exclude` | No | Comma-separated tables to exclude |
 | `--no-views` | No | Skip views and materialized views (ingested by default) |

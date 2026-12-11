@@ -27,9 +27,9 @@ from slayer.live_schema.schema_scope import SchemaRef, is_quoted_name, table_sch
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.importers.physical import PhysicalIndex
 from slayer.database import engine_factory
-from slayer.database.client import DelegatingSqlClient, ExecutionResult, ObjectListing, SlayerSQLClient
+from slayer.database.client import DelegatingSqlClient, ObjectListing, SlayerSQLClient
 from slayer.sql.dialects import get_dialect
-from slayer.sql.dialects.reflection import ReflectedColumn, TableLocation
+from slayer.sql.dialects.reflection import ReflectedColumn, SchemaLocation, TableLocation
 from slayer.sql.naming import denoted_name, render_table_name
 from slayer.sql.render.parse import parse_table
 from slayer.live_schema.type_refinement import refine_dict_with_live_schema
@@ -220,12 +220,13 @@ class _ReflectingClient(DelegatingSqlClient):
 async def test_listed_objects_keep_their_quoting() -> None:
     datasource = DatasourceConfig(name=DS, type="snowflake")
     client = _ReflectingClient(inner=SlayerSQLClient(datasource=datasource))
-    objects = await list_ingestable_objects(client=client, ref=SchemaRef(name="s"))
+    objects = await list_ingestable_objects(client=client, ref=SchemaRef(location=SchemaLocation(name="s")))
     assert [(o.name, o.quoted) for o in objects] == [("lower_items", True), ("orders", False)]
     snowflake = get_dialect("snowflake")
-    assert [SchemaRef(name="s", requested="s").qualify(o.live_name, dialect=snowflake) for o in objects] == [
-        's."lower_items"', "s.orders"]
-    ((_, names),) = await _list_live_objects(_DriftScope(refs=(SchemaRef(name="s"),)), client=client, datasource=datasource)
+    ref = SchemaRef(location=SchemaLocation(name="s"), explicit=True)
+    assert [ref.qualify(o.live_name, dialect=snowflake) for o in objects] == ['s."lower_items"', "s.orders"]
+    scope = _DriftScope(refs=(SchemaRef(location=SchemaLocation(name="s")),))
+    ((_, names),) = await _list_live_objects(scope, client=client, datasource=datasource)
     assert [is_quoted_name(n) for n in names] == [True, False]
 
 
@@ -238,7 +239,7 @@ class _TwinsClient(DelegatingSqlClient):
 
 async def test_listed_folded_and_exact_twins_stay_two_objects() -> None:
     client = _TwinsClient(inner=SlayerSQLClient(datasource=DatasourceConfig(name=DS, type="snowflake")))
-    objects = await list_ingestable_objects(client=client, ref=SchemaRef(name="s"))
+    objects = await list_ingestable_objects(client=client, ref=SchemaRef(location=SchemaLocation(name="s")))
     assert [(o.name, o.quoted, o.kind) for o in objects] == [("foo", False, "table"), ("foo", True, "view")]
 
 
@@ -250,7 +251,7 @@ async def test_drift_snapshot_reads_folded_and_exact_twins_separately(monkeypatc
         return LiveTable(columns={})
 
     monkeypatch.setattr(schema_drift, "_introspect_live_object", introspect)
-    snapshot, ref = DriftSnapshot(created_at=0.0), SchemaRef(name="s")
+    snapshot, ref = DriftSnapshot(created_at=0.0), SchemaRef(location=SchemaLocation(name="s"))
     datasource = DatasourceConfig(name=DS, type="snowflake")
     client = _TwinsClient(inner=SlayerSQLClient(datasource=datasource))
     for name in ("foo", quoted_name("foo", True), "foo"):
@@ -265,8 +266,8 @@ class _SnowflakeDatabaseClient(DelegatingSqlClient):
         super().__init__(inner=SlayerSQLClient(datasource=DatasourceConfig(name=DS, type="snowflake")))
         self.located: list[TableLocation] = []
 
-    async def execute(self, sql: str) -> ExecutionResult:
-        return ExecutionResult(rows=[{"current_database": "SLAYER_CI"}])
+    async def current_catalog(self) -> str | None:
+        return "SLAYER_CI"
 
     async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]:
         self.located.append(location)
@@ -277,7 +278,8 @@ async def test_a_catalog_matches_the_current_database_by_the_name_it_denotes() -
     client = _SnowflakeDatabaseClient()
     ref = await table_schema_ref(catalog="slayer_ci", schema="s", client=client)
     assert ref is not None
-    assert ref.catalog is None
+    assert ref.location is not None
+    assert ref.location.catalog is None
     exact_lowercase = quoted_name("slayer_ci", True)
     with pytest.raises(ValueError, match="not reachable"):
         await table_schema_ref(catalog=exact_lowercase, schema="s", client=client)
@@ -303,12 +305,13 @@ def test_ingestion_identity_tells_a_quoted_schema_from_the_folded_one() -> None:
 async def test_drift_fallback_lists_a_quoted_schema_of_the_current_database_only() -> None:
     models = [SlayerDataset(name=name, data_source=DS, sql_table=sql_table, fields=[DatasetField(name="qty")])
               for name, sql_table in (("here", 'slayer_ci."lower_schema".t'), ("away", "otherdb.s.t"))]
-    (token,) = await schema_drift._dataset_schema_tokens(models, client=_SnowflakeDatabaseClient())
-    assert (token, is_quoted_name(token)) == ("lower_schema", True)
+    (location,) = await schema_drift._dataset_schema_locations(models, client=_SnowflakeDatabaseClient())
+    assert (location.name, is_quoted_name(location.name)) == ("lower_schema", True)
 
 
 def test_table_location_keeps_the_quoting_of_its_names() -> None:
-    location = table_location(quoted_name("lower_items", True), SchemaRef(name=quoted_name("lower_schema", True)))
+    location = table_location(quoted_name("lower_items", True),
+                              SchemaRef(location=SchemaLocation(name=quoted_name("lower_schema", True))))
     assert [is_quoted_name(n) for n in (location.name, location.schema_name)] == [True, True]
 
 

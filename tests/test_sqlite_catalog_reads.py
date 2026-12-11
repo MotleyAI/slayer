@@ -75,11 +75,11 @@ def _inspector_keys(insp: Any, name: str) -> TableKeys:
     """What the Inspector reads, unqualified (no failing statement), through SLayer's base key rules."""
     pk = inspector_column_names(insp.get_pk_constraint(name).get("constrained_columns")) or []
     uniques = [
-        *inspector_unique_constraints(insp, table=name, token=None),
-        *inspector_unique_indexes(insp, table=name, token=None),
+        *inspector_unique_constraints(insp, table=name, schema=None),
+        *inspector_unique_indexes(insp, table=name, schema=None),
     ]
     return TableKeys(
-        primary_key=pk, foreign_keys=inspector_foreign_keys(insp, table=name, token=None),
+        primary_key=pk, foreign_keys=inspector_foreign_keys(insp, table=name, schema=None),
         unique_key_sets=without_primary_key(pk, uniques),
     )
 

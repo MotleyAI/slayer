@@ -53,9 +53,18 @@ class Relationship(BaseModel):
         return [r for r in _items(self.raw.get("requires")) if isinstance(r, str)]
 
     @property
+    def derived_by(self) -> list[str]:
+        return [r for r in _items(self.raw.get("derived_by")) if isinstance(r, str)]
+
+    @property
     def role_names(self) -> list[str | None]:
         """The name of each further role, ``None`` where unnamed."""
         return [r.get("name") if isinstance(r.get("name"), str) else None for r in _dicts(self.raw.get("roles"))]
+
+    @property
+    def effective_names(self) -> list[str]:
+        """Each role's effective name, the first role's (its concept) included: its name, else its concept."""
+        return [self.concept, *(n or c for n, c in zip(self.role_names, self.roles))]
 
 
 def _items(value: Any) -> list[Any]:
@@ -80,6 +89,7 @@ class Ontology(BaseModel):
     identifiers: dict[str, list[str]] = {}
     descriptions: dict[str, str] = {}
     requires: dict[str, list[str]] = {}
+    derived_by: dict[str, list[str]] = {}
     document_requires: list[str] = []
 
     @classmethod
@@ -92,6 +102,7 @@ class Ontology(BaseModel):
             if concept not in out.kinds and isinstance(component.get("description"), str):
                 out.descriptions[concept] = component["description"]
             out.requires.setdefault(concept, _strings(component.get("requires")))
+            out.derived_by.setdefault(concept, _strings(component.get("derived_by")))
             out.kinds.setdefault(concept, str(component.get("type")))
             out.supertypes.setdefault(concept, []).extend(s for s in _items(component.get("extends"))
                                                           if isinstance(s, str))

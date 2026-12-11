@@ -9,7 +9,7 @@ Scenario seed data, unless a scenario says otherwise (Ossie Layer 3 Appendix B):
 
 ### Requirement: A query reference is anchored at its first segment
 
-In every position of a query (dimensions, time dimensions, metrics and their aggregation arguments, `partition_by=` members, filters, order, `main_time_dimension`), a dotted reference's first segment SHALL name its **anchor**: a dataset of the reading dataset's datasource that is visible to the caller, a stage of the same query list (which precedes a same-named dataset), or the time spine. The remaining segments SHALL be an explicit route from the anchor, each hop spelled by an edge name or a target dataset name as `models/join-traversal` defines, ending at a field, a dataset metric, `*` or a list element. A first segment SHALL be matched by the identifier-case rule of `queries/identifier-case` (exact spelling first, then a unique case-insensitive match; a quoted segment exactly, else by its Ossie normalized form). An edge name, a dataset of another datasource and a dataset hidden from the caller SHALL NOT be an anchor; such a first segment SHALL fail with a typed error naming it, which for an edge name suggests the spelling `<dataset>.<edge>.<rest>` for each dataset declaring or receiving that edge, and which never reveals a hidden dataset. A stored definition (a field's expression, a dataset filter, a saved metric, a custom aggregation's defaults) SHALL keep reading its references from its declaring dataset and SHALL NOT be anchored this way.
+In every position of a query (dimensions, time dimensions, metrics and their aggregation arguments, `partition_by=` members, filters, order, `main_time_dimension`), a dotted reference's first segment SHALL name its **anchor**: a dataset of the reading dataset's datasource that is visible to the caller, a stage of the same query list (which precedes a same-named dataset), or the time spine. The remaining segments SHALL be an explicit route from the anchor, each hop spelled by an edge name or a target dataset name as `models/join-traversal` defines, ending at a field, a dataset metric, `*` or a list element. A hop that names a stage of the same query list, and that no relationship incident to the dataset it leaves spells, SHALL reach that stage over the stage's own relationship to that dataset, in every position and whatever else the query names; a relationship incident to the dataset the hop leaves that the hop spells SHALL take precedence over such a stage, a relationship the query declares to a stage keeping its precedence over a same-named dataset (`queries/multi-stage` › Stage names are query-local). A first segment SHALL be matched by the identifier-case rule of `queries/identifier-case` (exact spelling first, then a unique case-insensitive match; a quoted segment exactly, else by its Ossie normalized form). An edge name, a dataset of another datasource and a dataset hidden from the caller SHALL NOT be an anchor; such a first segment SHALL fail with a typed error naming it, which for an edge name suggests the spelling `<dataset>.<edge>.<rest>` for each dataset declaring or receiving that edge, and which never reveals a hidden dataset. A stored definition (a field's expression, a dataset filter, a saved metric, a custom aggregation's defaults) SHALL keep reading its references from its declaring dataset and SHALL NOT be anchored this way.
 
 #### Scenario: An Ossie query runs with Ossie's reference meaning
 - **WHEN** the query `{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}` runs
@@ -42,6 +42,18 @@ In every position of a query (dimensions, time dimensions, metrics and their agg
 #### Scenario: Stored definitions stay dataset-local
 - **WHEN** `customers` has a field `region_label` with expression `upper(region)`, a dataset filter `region <> 'TEST'`, and a saved metric `aov = sum(orders.amount) / count(*)`, and a query with `population: "orders"` selects `customers.region_label` and `customers.aov`
 - **THEN** `region` and `count(*)` inside the definitions read `customers`' own field and rows, and `orders.amount` crosses `customers`' own relationship, exactly as before this change
+
+#### Scenario: A hop reaches a sibling stage in every position
+- **WHEN** `a → x`, `a → y`, `b → p → x` and `b → q → y` are many-to-one, and stage `sx` (population `x`, dimension `x.id`, metric `max(x.v)` aliased `mv`) inherits a relationship to `a` and to `p`, and a query with `population: "a"` reads `a.sx.mv` as a metric argument, as a dimension and in a filter, each once alone and once beside the metric `max(sx.mv)`
+- **THEN** each executes with the hand-computed values under the key `a.sx.mv`, the same with and without the other metric
+
+#### Scenario: A hop naming a stage follows the identifier-case rule
+- **WHEN** the same query measures `max(a.SX.mv)` unquoted
+- **THEN** it reads the stage `sx`
+
+#### Scenario: A reverse-walked relationship precedes a same-named stage
+- **WHEN** `a → x` is many-to-one, a sibling stage is named `a` and inherits a relationship to `x`, and a query with `population: "x"` measures `count(x.a.id)`, once alone and once beside a metric anchored at the stage `a`
+- **THEN** both count the rows of the dataset `a`
 
 ### Requirement: The anchor is reached by its only to-one path
 
@@ -114,6 +126,14 @@ A query SHALL reach a reference's anchor from its **reading dataset** as follows
 #### Scenario: Two paths of Ossie steps stay ambiguous
 - **WHEN** `a → b`, `a → c` and `c → b` are all many-to-one and a query with `population: "a"` selects `b.name`
 - **THEN** it fails with the ambiguity error naming `a.b.name` and `a.c.b.name`
+
+#### Scenario: Every spelling an ambiguity names executes
+- **WHEN** `a → x`, `a → y`, `b → p → x` and `b → q → y` are many-to-one, and stage `sx` (population `x`, dimension `x.id`, metric `max(x.v)` aliased `mv`) inherits a relationship to `a` and to `p`, and a query with `population: "a"` measures `count_distinct(sx.mv || '-' || y.w)`
+- **THEN** it fails with the ambiguity error naming the source spelled from `a` and from `b`, and each named spelling, written in place of the source, executes with the hand-computed value
+
+#### Scenario: A stage is read by a hop from its one-to-one twin
+- **WHEN** stage `pc` (population `orders`, dimension `orders.customer_id`, metric `sum(orders.amount)` aliased `revenue`) inherits a relationship to `customers`, and a query with `population: "customers"` grouped by `customers.region` measures `sum(case when customers.segment = 'retail' then customers.pc.revenue else 0 end)`
+- **THEN** it returns the same rows as the same metric written with `pc.revenue`
 
 ### Requirement: A bare name is a metric
 

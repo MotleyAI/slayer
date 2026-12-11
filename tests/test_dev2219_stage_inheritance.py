@@ -12,8 +12,11 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
-from slayer.core.errors import UnrelatedDatasetError, UnresolvableDimensionRelationshipError
+from slayer.core.errors import (
+    PopulationInferenceError, UnrelatedDatasetError, UnresolvableDimensionRelationshipError,
+)
 from slayer.core.models import DatasetField
+from slayer.core.query import SlayerQuery
 
 from tests._dev2219_fixtures import (
     DIALECTS,
@@ -37,6 +40,12 @@ from tests._dev2219_fixtures import (
     shop,
     with_datasets,
 )
+
+RAW: dict[str, Any] = {"distinct_dimension_values": False}
+#: ``a`` over ``orders`` by customer; ``b`` over ``a``.
+A = q(name="a", population="orders", dimensions=["orders.customer_id"])
+B = q(name="b", population="a", dimensions=["a.customer_id"])
+
 
 @pytest.fixture(params=DIALECTS)
 async def engine(request):
@@ -337,3 +346,48 @@ class TestDeclaredEdgesWin:
         stages = [stage, over("inv", dimensions=["regions.name"], metric="sum(inv.amt)")]
         with pytest.raises(UnresolvableDimensionRelationshipError):
             await engine.execute(stages)
+
+
+# --------------------------------------------------------------------------- #
+# A root-less consumer infers over the edges its sibling stages inherit.
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("dialect", DIALECTS)
+class TestRootLessConsumer:
+    async def test_a_raw_row_sibling_has_no_grain(self, dialect: str) -> None:
+        raw = q(name="s1", population="orders", dimensions=["orders.customer_id"], **RAW)
+        query: list[SlayerQuery | dict] = [raw, q(dimensions=["events.id", "s1.customer_id"], **RAW)]
+        async with shop(dialect) as engine:
+            with pytest.raises(PopulationInferenceError):
+                await engine.execute(query)
+
+    async def test_a_population_spelled_in_another_case_lends_its_edges(self, dialect: str) -> None:
+        def stage(population: str) -> Any:
+            return q(name="s", population=population, dimensions=[f"{population}.customer_id"])
+
+        consumer = q(dimensions=["s.customer_id", "customers.region"], **RAW)
+        async with shop(dialect) as engine:
+            upper = await outcome(engine, [stage("ORDERS"), consumer])
+            lower = await outcome(engine, [stage("orders"), consumer])
+        assert upper == lower
+
+    async def test_an_inherited_edge_repeated_in_an_extension_applies_once(self, dialect: str) -> None:
+        stage = q(name="s", population="orders", dimensions=["orders.customer_id"])
+        repeated = q(dimensions=["s.customer_id", "customers.region"], **RAW,
+                     extensions=[ext("s", relationship_to("customers", [("customer_id", "id")]))])
+        async with shop(dialect) as engine:
+            found = await outcome(engine, [stage, repeated])
+            expected = await outcome(engine, [stage, q(dimensions=["s.customer_id", "customers.region"], **RAW)])
+        assert found == expected
+
+    async def test_a_stage_over_a_stage_exposes_its_columns(self, dialect: str) -> None:
+        async with shop(dialect) as engine:
+            inferred = await outcome(engine, [A, B, q(dimensions=["b.customer_id"], **RAW)])
+            named = await outcome(engine, [A, B, q(population="b", dimensions=["b.customer_id"], **RAW)])
+        assert inferred == named
+
+    async def test_a_stage_over_a_stage_inherits_its_producers_edges(self, dialect: str) -> None:
+        dimensions = ["b.customer_id", "customers.region"]
+        async with shop(dialect) as engine:
+            inferred = await outcome(engine, [A, B, q(dimensions=dimensions, **RAW)])
+            named = await outcome(engine, [A, B, q(population="b", dimensions=dimensions, **RAW)])
+        assert inferred == named

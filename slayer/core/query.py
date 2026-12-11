@@ -69,6 +69,7 @@ from slayer.core.vocabulary import (
     same_ignoring_deprecations,
 )
 from slayer.core.warnings import DeprecatedInputWarning
+from slayer.core.written import Written
 from slayer.core.syntax import (
     AggCall,
     DateTrunc,
@@ -773,6 +774,8 @@ class QueryDimension(QueryInput):
     label: str | None = None
     # Pre-substitution text; an unaliased expression is named from it.
     _template: str | None = PrivateAttr(default=None)
+    # Written in a concept query: named from that text (``slayer.core.written``).
+    _written: Written | None = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -808,10 +811,13 @@ class QueryDimension(QueryInput):
 
     @property
     def name(self) -> str | None:
-        """The alias, else the reference's leaf; ``None`` for an unnamed expression (its name is derived at binding)."""
+        """The alias, else the reference's leaf, else ``None`` (an unnamed expression's name is derived at binding); an
+        entry written as a reference in a concept query is named as that reference."""
         if self.alias is not None:
             return self.alias
         ref = self.ref
+        if ref is None and self._written is not None and (written := field_ref_of(self._written.text)) is not None:
+            return written.name
         return ref.name if ref is not None else None
 
 
@@ -937,6 +943,7 @@ class TimeDimension(QueryInput):
     label: str | None = None
     # Pre-substitution dimension; an unaliased expression is named from it.
     _template: str | None = PrivateAttr(default=None)
+    _written: Written | None = PrivateAttr(default=None)
 
     @property
     def template(self) -> str:
@@ -1110,6 +1117,7 @@ class QueryMetric(MetricBase, QueryInput):
 
     _TEXT: ClassVar[str] = "metric"
     _WHAT: ClassVar[str] = "a query metric entry"
+    _written: Written | None = PrivateAttr(default=None)
 
     metric: str = Field(description="A saved metric's reference or an aggregate expression.")
     alias: str | None = Field(
@@ -1764,6 +1772,13 @@ class SlayerQuery(QueryInput):
     population_inferred: bool = Field(
         default=False,
         description="Set by saving; keeps the rows inferred while `population` pins the anchor.",
+    )
+    ontology: str | None = Field(
+        default=None,
+        description=(
+            "A stored ontology's name: references then read its concepts and relationships "
+            "(Concept.relationship...), through the datasource's mappings, instead of datasets."
+        ),
     )
     extensions: list[DatasetExtension] | None = Field(
         default=None,

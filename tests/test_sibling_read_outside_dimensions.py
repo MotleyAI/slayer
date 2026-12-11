@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.errors import PopulationErrorReason, PopulationInferenceError
+from slayer.core.errors import PopulationInferenceError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import SetQuery, SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
@@ -167,27 +167,31 @@ async def test_a_saved_list_reads_a_sibling_as_the_direct_run_does(engine, stage
 
 
 # --------------------------------------------------------------------------- #
-# Inference fails closed: only a dimension anchored at a sibling
+# Inference: a dimension anchored at a sibling is inferred, the sibling standing in as a dataset
 # --------------------------------------------------------------------------- #
 ORDERED: dict[str, Any] = {"name": "o", "population": "orders", "dimensions": ["orders.ordered_at"]}
 PARTITIONED = "sum(orders.amount, partition_by=[isl.code])"
 
 
-@pytest.mark.parametrize("sibling, stage, written", [
-    (ISL, {"dimensions": ["isl.code"], "metrics": [REV]}, "isl.code"),
-    (ORDERED, {"time_dimensions": [{"field": "o.ordered_at", "granularity": "month"}], "metrics": [REV]},
-     "o.ordered_at"),
-    (ISL, {"dimensions": [R, {"field": PARTITIONED, "alias": "p"}]}, PARTITIONED),
+@pytest.mark.parametrize("sibling, stage, population, keys, expected", [
+    (ISL, {"dimensions": ["isl.code"], "metrics": [REV]}, "isl", ("isl.code", REV),
+     [("T1", 650), ("T2", 650), ("T3", 650)]),
+    (ORDERED, {"time_dimensions": [{"field": "o.ordered_at", "granularity": "month"}], "metrics": [REV]}, "o",
+     ("o.ordered_at", REV), [("2025-01", 650), ("2025-02", 650)]),
+    (ISL, {"dimensions": [R, {"field": PARTITIONED, "alias": "p"}]}, "customers × isl", (R, "p"),
+     [("EAST", 650), ("WEST", 650), ("NORTH", 650)]),
 ], ids=["dimension", "time_dimension", "partition_key"])
-async def test_a_dimension_on_a_sibling_is_refused_naming_it(engine, sibling: dict[str, Any], stage: dict[str, Any],
-                                                             written: str) -> None:
-    with pytest.raises(PopulationInferenceError) as ei:
-        await read(engine, stage, sibling, dry_run=True)
-    err = ei.value
-    assert err.reason is PopulationErrorReason.SIBLING_STAGE
-    assert written in str(err)
-    assert repr(sibling["name"]) in str(err)
-    assert "population" in str(err)
+async def test_a_dimension_on_a_sibling_is_inferred_as_over_a_dataset(
+    engine, sibling: dict[str, Any], stage: dict[str, Any], population: str, keys: tuple[str, ...],
+    expected: list[tuple],
+) -> None:
+    resp = await read(engine, stage, sibling)
+    assert (resp.population, resp.population_inferred) == (population, True)
+    got = table(resp, *keys)
+    if sibling is ORDERED:
+        got = sorted(((bucket_key(k), v) for k, v in got), key=repr)
+    assert got == rows(*expected)
+    assert kinds(resp, "unrelated_dataset")
 
 
 # --------------------------------------------------------------------------- #

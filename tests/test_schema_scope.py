@@ -1,12 +1,15 @@
 """Pure-unit tests for the schema-identity value objects.
 
 No database: exercises ``SchemaRef`` (the one owner of schema identity), the
-single ``sql_table_location`` reader, the dialect-gated token constructor, the
+single ``sql_table_location`` reader, the
 system-schema filter, and the shared scope-conflict validator. Resolution
 precedence / dedup / current-catalog preference is inherently dialect- and
 catalog-semantic and lives in ``test_ingestion_schema_qualification.py`` instead.
 """
 from __future__ import annotations
+
+import importlib
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -14,17 +17,23 @@ from sqlalchemy.sql.elements import quoted_name
 
 from slayer.live_schema.schema_scope import (
     IngestScope,
+    SchemaContext,
     SchemaRef,
     SkippedSchema,
     is_system_schema,
-    schema_ref_from_token,
     sql_table_location,
     validate_scope_args,
 )
-from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, dialect_for_ds_type, get_dialect
 from slayer.sql.dialects.reflection import TableLocation
+from slayer.sql.dialects.schema_names import same_live_name
 
 DUCKDB = get_dialect("duckdb")
+
+
+def _location(name: str, *, catalog: str | None = None) -> Any:
+    """``SchemaLocation(name, catalog)``, resolved lazily so the module collects until it exists."""
+    return importlib.import_module("slayer.sql.dialects.reflection").SchemaLocation(name=name, catalog=catalog)
 
 
 # ---------------------------------------------------------------------------
@@ -35,78 +44,61 @@ DUCKDB = get_dialect("duckdb")
 class TestSchemaRefQualify:
     def test_explicit_single_schema_is_verbatim(self) -> None:
         """A user-named single schema is emitted exactly as typed (D-5)."""
-        ref = SchemaRef(catalog="fda", name="openfda_rest",
-                        requested="openfda_rest", is_default=False)
+        ref = SchemaRef(location=_location("openfda_rest", catalog="fda"), explicit=True, is_default=False)
         assert ref.qualify("reports", dialect=DUCKDB) == "openfda_rest.reports"
 
     def test_explicit_schema_is_verbatim_even_when_default(self) -> None:
         """``--schema public`` keeps producing ``public.orders`` — the explicit
         request wins over the default-stays-bare rule."""
-        ref = SchemaRef(catalog="fda", name="main", requested="main",
-                        is_default=True)
+        ref = SchemaRef(location=_location("main", catalog="fda"), explicit=True, is_default=True)
         assert ref.qualify("t", dialect=DUCKDB) == "main.t"
 
     def test_explicit_three_part_schema_is_verbatim(self) -> None:
         """An explicit catalog-qualified schema emits a 3-part name (D-5)."""
-        ref = SchemaRef(catalog="att_main", name="ofr",
-                        requested="att_main.ofr", is_default=False)
+        ref = SchemaRef(location=_location("ofr", catalog="att_main"), explicit=True, typed_catalog="att_main",
+                        is_default=False)
         assert ref.qualify("reports", dialect=DUCKDB) == "att_main.ofr.reports"
 
     def test_auto_default_schema_is_bare(self) -> None:
         """Bare ingest of the default schema qualifies nothing (D-9)."""
-        ref = SchemaRef(catalog="fda", name="main", requested=None,
-                        is_default=True)
+        ref = SchemaRef(location=_location("main", catalog="fda"), is_default=True)
         assert ref.qualify("orders", dialect=DUCKDB) == "orders"
 
     def test_auto_non_default_schema_drops_the_catalog(self) -> None:
         """An auto-resolved non-default schema emits the bare last segment."""
-        ref = SchemaRef(catalog="fda", name="openfda_rest", requested=None,
-                        is_default=False)
+        ref = SchemaRef(location=_location("openfda_rest", catalog="fda"), is_default=False)
         assert ref.qualify("reports", dialect=DUCKDB) == "openfda_rest.reports"
 
     def test_none_schema_is_bare(self) -> None:
         """A dialect with no schema concept qualifies nothing."""
-        ref = SchemaRef(catalog=None, name=None, requested=None, is_default=True)
+        ref = SchemaRef(location=None, is_default=True)
         assert ref.qualify("orders", dialect=DUCKDB) == "orders"
 
     def test_multi_schema_default_entry_stays_bare(self) -> None:
         """Under ``schemas=[main, ofr]`` the default is NOT verbatim: its ref
         carries ``requested=None`` so it qualifies to the bare name, and only
         the non-default sibling is prefixed (the D-9 multi-schema amendment)."""
-        main = SchemaRef(catalog="fda", name="main", requested=None,
-                         is_default=True)
-        ofr = SchemaRef(catalog="fda", name="openfda_rest", requested=None,
-                        is_default=False)
+        main = SchemaRef(location=_location("main", catalog="fda"), is_default=True)
+        ofr = SchemaRef(location=_location("openfda_rest", catalog="fda"), is_default=False)
         assert main.qualify("t", dialect=DUCKDB) == "t"
         assert ofr.qualify("t", dialect=DUCKDB) == "openfda_rest.t"
 
     def test_persisted_schema_name_is_verbatim(self) -> None:
         """A persisted ``datasource.schema_name='main'`` is explicit → verbatim,
         so it emits ``main.t`` (contrast the multi-schema case above)."""
-        ref = SchemaRef(catalog="fda", name="main", requested="main",
-                        is_default=True)
+        ref = SchemaRef(location=_location("main", catalog="fda"), explicit=True, is_default=True)
         assert ref.qualify("t", dialect=DUCKDB) == "main.t"
 
 
 class TestSchemaRefDerived:
-    def test_token_joins_catalog_and_name(self) -> None:
-        ref = SchemaRef(catalog="fda", name="openfda_rest")
-        assert ref.token == "fda.openfda_rest"
-
-    def test_token_is_bare_without_catalog(self) -> None:
-        assert SchemaRef(catalog=None, name="public").token == "public"
-
-    def test_token_is_none_without_a_name(self) -> None:
-        assert SchemaRef(catalog=None, name=None).token is None
-
     def test_explicit_flag_tracks_requested(self) -> None:
-        assert SchemaRef(name="s", requested="s").explicit is True
-        assert SchemaRef(name="s", requested=None).explicit is False
+        assert SchemaRef(location=_location("s"), explicit=True).explicit is True
+        assert SchemaRef(location=_location("s")).explicit is False
 
     def test_is_frozen(self) -> None:
-        ref = SchemaRef(name="s")
+        ref = SchemaRef(location=_location("s"))
         with pytest.raises(ValidationError):
-            ref.name = "other"  # type: ignore[misc]
+            ref.location = _location("other")  # type: ignore[misc]
 
 
 # ---------------------------------------------------------------------------
@@ -135,95 +127,67 @@ class TestSqlTableLocation:
 
 
 # ---------------------------------------------------------------------------
-# schema_ref_from_token — catalog split gated on the dialect (§3.1)
-# ---------------------------------------------------------------------------
-
-
-class TestTokenConstructor:
-    def test_duckdb_token_splits_into_catalog_and_name(self) -> None:
-        ref = schema_ref_from_token("fda.openfda_rest", dialect_name="duckdb")
-        assert (ref.catalog, ref.name) == ("fda", "openfda_rest")
-
-    def test_duckdb_bare_token_has_no_catalog(self) -> None:
-        ref = schema_ref_from_token("openfda_rest", dialect_name="duckdb")
-        assert (ref.catalog, ref.name) == (None, "openfda_rest")
-
-    def test_postgres_dotted_schema_name_is_not_a_catalog(self) -> None:
-        """Postgres allows ``CREATE SCHEMA "foo.bar"`` — reading the dot as a
-        catalog would capture a request for a nonexistent ``bar``."""
-        ref = schema_ref_from_token("foo.bar", dialect_name="postgresql")
-        assert (ref.catalog, ref.name) == (None, "foo.bar")
-
-    def test_sqlite_token_passes_through(self) -> None:
-        ref = schema_ref_from_token("main", dialect_name="sqlite")
-        assert (ref.catalog, ref.name) == (None, "main")
-
-    def test_requested_is_carried_through(self) -> None:
-        ref = schema_ref_from_token(
-            "fda.ofr", dialect_name="duckdb", requested="ofr"
-        )
-        assert ref.requested == "ofr"
-        assert ref.explicit is True
-
-
-# ---------------------------------------------------------------------------
 # system-schema filter (§3.2)
 # ---------------------------------------------------------------------------
 
 
+_ALL_DIALECTS = {type(d).__name__: d for d in (
+    *(get_dialect(name) for name in SQLGLOT_NAMES), dialect_for_ds_type("mariadb"), dialect_for_ds_type("athena"),
+)}
+
+# Every candidate is a live name in SQLAlchemy's spelling; a dot is part of the name.
+_CANDIDATES = [
+    "mysql", "sys", "SYS", "Sys", "system", "SYSTEM", "System", "pg_catalog", "PG_CATALOG", "pg_toast", "pg_temp_1",
+    "pg_toast_temp_7", "PG_TEMP_1", "performance_schema", "PERFORMANCE_SCHEMA", "information_schema",
+    "INFORMATION_SCHEMA", "Information_Schema", "sys_temp", "main", "public", "default", "temp", "systems", "my_sys",
+    "system.x", "information_schema.x", "sys.x",
+]
+_ANY_CASE_INFO = {"information_schema", "INFORMATION_SCHEMA", "Information_Schema"}
+_PG = {"pg_catalog", "pg_toast", "pg_temp_1", "pg_toast_temp_7", "information_schema"}
+_MYSQL = {"mysql", "sys", "performance_schema", "PERFORMANCE_SCHEMA", *_ANY_CASE_INFO}
+
+# dialect → (candidates matched as plain names, candidates matched as ``quoted_name``s)
+_SYSTEM_CANDIDATES: dict[str, tuple[set[str], set[str]]] = {
+    "PostgresDialect": (_PG, _PG),
+    "RedshiftDialect": (_PG, _PG),
+    "MysqlDialect": (_MYSQL, _MYSQL),
+    "MariadbDialect": (_MYSQL, _MYSQL),
+    "TsqlDialect": ({"sys", "SYS", "Sys", *_ANY_CASE_INFO}, {"sys", "SYS", "Sys", *_ANY_CASE_INFO}),
+    "ClickhouseDialect": ({"system", "information_schema", "INFORMATION_SCHEMA"},
+                          {"system", "information_schema", "INFORMATION_SCHEMA"}),
+    "SnowflakeDialect": ({"information_schema", "INFORMATION_SCHEMA"}, {"INFORMATION_SCHEMA"}),
+    "OracleDialect": ({"sys", "SYS", "system", "SYSTEM"}, {"SYS", "SYSTEM"}),
+    "DuckdbDialect": ({"pg_catalog", "PG_CATALOG", *_ANY_CASE_INFO}, {"pg_catalog", "PG_CATALOG", *_ANY_CASE_INFO}),
+    "TrinoDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
+    "PrestoDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
+    "AthenaDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
+    "DatabricksDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
+    "SparkDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
+    "BigqueryDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
+    "SqliteDialect": (set(), set()),
+}
+
+
 class TestSystemSchemaFilter:
-    @pytest.mark.parametrize(
-        "token",
-        [
-            "information_schema",
-            "pg_catalog",
-            "pg_toast",
-            "performance_schema",
-            "mysql",
-            "sys",
-            "sys_temp",
-            "pg_temp_3",
-            "pg_toast_temp_7",
-            "INFORMATION_SCHEMA",          # case-insensitive
-            "PG_Catalog",
-        ],
-    )
-    def test_bookkeeping_names_filtered_on_any_dialect(self, token) -> None:
-        assert is_system_schema(token) is True
-        assert is_system_schema(token, qualifies=True) is True
+    """Spec: models/ingest-scope › each database's own system schemas, matched as that database resolves names."""
 
-    @pytest.mark.parametrize(
-        "token",
-        [
-            "system.information_schema",   # bare last segment matches
-            "system.main",                 # first segment 'system'
-            "temp.main",                   # first segment 'temp'
-            "temp.analytics",              # DuckDB temp catalog, or a dotted PG name
-            "temp",                        # DuckDB temp catalog
-            "system",                      # DuckDB system catalog
-        ],
-    )
-    def test_duckdb_catalog_tokens_filtered_only_when_qualifying(self, token) -> None:
-        assert is_system_schema(token, qualifies=True) is True
-        # On non-catalog dialects these are ordinary user schemas (Codex review).
-        assert is_system_schema(token, qualifies=False) is False
+    def test_every_registered_dialect_is_covered(self) -> None:
+        assert set(_SYSTEM_CANDIDATES) == set(_ALL_DIALECTS)
 
-    @pytest.mark.parametrize(
-        "token",
-        [
-            "main",
-            "public",
-            "openfda_rest",
-            "analytics",
-            "systems",        # not 'system'
-            "temporary",      # not 'temp'
-            "my_sys",         # last segment is 'my_sys', not 'sys'
-            "att_main.openfda_rest",
-        ],
-    )
-    def test_user_schemas_survive(self, token) -> None:
-        assert is_system_schema(token) is False
-        assert is_system_schema(token, qualifies=True) is False
+    @pytest.mark.parametrize("dialect_name", sorted(_SYSTEM_CANDIDATES))
+    def test_plain_names(self, dialect_name: str) -> None:
+        dialect = _ALL_DIALECTS[dialect_name]
+        matched = {name for name in _CANDIDATES if is_system_schema(name, dialect=dialect)}
+        assert matched == _SYSTEM_CANDIDATES[dialect_name][0]
+
+    @pytest.mark.parametrize("dialect_name", sorted(_SYSTEM_CANDIDATES))
+    def test_quoted_names(self, dialect_name: str) -> None:
+        dialect = _ALL_DIALECTS[dialect_name]
+        matched = {name for name in _CANDIDATES if is_system_schema(quoted_name(name, True), dialect=dialect)}
+        assert matched == _SYSTEM_CANDIDATES[dialect_name][1]
+
+    def test_the_base_dialect_declares_none(self) -> None:
+        assert not any(is_system_schema(name, dialect=SqlDialect()) for name in _CANDIDATES)
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +229,7 @@ class TestScopeConflictValidator:
 
 class TestPayloadTypes:
     def test_ingest_scope_defaults(self) -> None:
-        scope = IngestScope(schemas=[SchemaRef(name="main", is_default=True)])
+        scope = IngestScope(schemas=[SchemaRef(location=_location("main"), is_default=True)])
         assert scope.other_schemas == []
         assert scope.skipped == []
 
@@ -280,15 +244,15 @@ class TestQuotedSchemaName:
 
     @pytest.mark.parametrize("requested", [True, False])
     def test_quoted_lowercase_schema_qualifies_quoted(self, requested: bool) -> None:
-        schema = quoted_name("lower_schema", True)
-        ref = schema_ref_from_token(schema, dialect_name="snowflake", requested=schema if requested else None)
+        ref = SchemaRef(location=_location(quoted_name("lower_schema", True)), explicit=requested)
         assert ref.qualify(quoted_name("lower_table", True), dialect=get_dialect("snowflake")) == (
             '"lower_schema"."lower_table"')
 
-    def test_quoted_schema_token_keeps_its_quoting(self) -> None:
-        ref = schema_ref_from_token(quoted_name("lower_schema", True), dialect_name="snowflake")
-        assert getattr(ref.token, "quote", None) is True
-        assert ref != schema_ref_from_token("lower_schema", dialect_name="snowflake")
+    def test_quoted_schema_location_keeps_its_quoting(self) -> None:
+        ref = SchemaRef(location=_location(quoted_name("lower_schema", True)))
+        assert ref.location is not None
+        assert getattr(ref.location.name, "quote", None) is True
+        assert ref != SchemaRef(location=_location("lower_schema"))
 
     def test_stored_quoted_parts_read_back_flagged_quoted(self) -> None:
         at = sql_table_location('db."lower_schema"."lower_table"', dialect=get_dialect("snowflake"))
@@ -296,3 +260,43 @@ class TestQuotedSchemaName:
         assert flags == [("db", None), ("lower_schema", True), ("lower_table", True)]
         unquoted = sql_table_location("lower_schema.lower_table", dialect=get_dialect("snowflake")).schema_name
         assert getattr(unquoted, "quote", None) is not True
+
+    def test_a_quoted_typed_catalog_stays_quoted(self) -> None:
+        ctx = SchemaContext(ds_type="snowflake", current_catalog="lowerdb")
+        ref = ctx.spelled_ref('"lowerdb".s', explicit=True)
+        assert ref.qualify("t", dialect=get_dialect("snowflake")) == '"lowerdb".s.t'
+
+    def test_an_unquoted_typed_catalog_stays_unquoted(self) -> None:
+        ctx = SchemaContext(ds_type="snowflake", current_catalog="SHOP")
+        ref = ctx.spelled_ref("shop.s", explicit=True)
+        assert ref.qualify("t", dialect=get_dialect("snowflake")) == "shop.s.t"
+
+    @pytest.mark.parametrize(("found", "wanted", "same"), [
+        ("foo", quoted_name("foo", True), False),  # Snowflake's FOO is not "foo"
+        (quoted_name("foo", True), quoted_name("foo", True), True),
+        ("foo", "FOO", True),
+        ("Sales", "sales", True),  # never flagged: compared without case
+    ])
+    def test_live_names_compare_by_their_quote_flags(self, found: str, wanted: str, same: bool) -> None:
+        assert same_live_name(found, wanted, dialect=get_dialect("snowflake")) is same
+
+    def test_a_quoted_default_schema_keeps_its_identity(self) -> None:
+        ctx = SchemaContext(ds_type="snowflake", default_schema=quoted_name("lower_schema", True))
+        assert ctx.identity(None) == (None, "lower_schema")
+        location = ctx.default_location()
+        assert location is not None
+        assert getattr(location.name, "quote", None) is True
+
+
+class TestSqlServerInspectorSchema:
+    """SQLAlchemy splits a ``schema=`` text at its dots and never decodes ``]]``."""
+
+    @pytest.mark.parametrize("name", ["sales.v1", "sales].v1", "dbo"])
+    def test_a_schema_is_one_quoted_name(self, name: str) -> None:
+        schema = get_dialect("tsql").inspector_schema(_location(name))
+        assert schema == name
+        assert getattr(schema, "quote", None) is True
+
+    def test_a_catalog_qualified_schema_brackets_both_parts(self) -> None:
+        schema = get_dialect("tsql").inspector_schema(_location("sales.v1", catalog="shop]db"))
+        assert schema == "[shop]]db].[sales.v1]"

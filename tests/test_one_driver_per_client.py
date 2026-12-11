@@ -77,6 +77,8 @@ _CALLS: dict[str, Callable[[SlayerSQLClient], Awaitable[Any]]] = {
     "default_schema": lambda c: c.default_schema(),
     "current_catalog": lambda c: c.current_catalog(),
     "list_objects": lambda c: c.list_objects(None),
+    "list_schema_locations": lambda c: c.list_schema_locations(),
+    "list_schema_objects": lambda c: c.list_schema_objects(None),
     "reflect_columns": lambda c: c.reflect_columns(_LOCATION),
     "reflect_table_keys": lambda c: c.reflect_table_keys(_LOCATION),
     "table_comment": lambda c: c.table_comment(_LOCATION),
@@ -372,6 +374,7 @@ def test_an_async_sqlite_driver_is_refused_synchronously(monkeypatch: pytest.Mon
 
 
 @pytest.mark.parametrize(("ds_type", "needs_sync"), [("sqlite", True), ("snowflake", True), ("postgres", False),
-                                                       ("mysql", False), ("duckdb", False)])
+                                                       ("mysql", False), ("duckdb", False),
+                                                       ("motherduck", True)])
 def test_per_connection_hooks_need_sync_connections(ds_type, needs_sync) -> None:
     assert dialect_for_ds_type(ds_type).needs_sync_connections is needs_sync

@@ -191,6 +191,10 @@ def _constant(value: Expression) -> bool:
     return next((bool(node.meta[CONSTANT_INPUT]) for node in value.walk() if CONSTANT_INPUT in node.meta), False)
 
 
+PG_SYSTEM_SCHEMAS = frozenset({"information_schema", "pg_catalog", "pg_toast"})
+PG_SYSTEM_SCHEMA_PREFIXES = ("pg_temp_", "pg_toast_temp_")
+
+
 class PostgresDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = True
     sqlglot_name: str = "postgres"
@@ -219,6 +223,8 @@ class PostgresDialect(SqlDialect):
     )
 
     database_name: ClassVar[str] = "Postgres"
+    system_schemas: ClassVar[frozenset[str]] = PG_SYSTEM_SCHEMAS
+    system_schema_prefixes: ClassVar[tuple[str, ...]] = PG_SYSTEM_SCHEMA_PREFIXES
     native_lists: ClassVar[bool] = True
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     time_of_day_parts: ClassVar[bool] = True
@@ -461,6 +467,9 @@ class PostgresDialect(SqlDialect):
 
     def build_collect(self, value: Expression, element: Optional[DataType]) -> Expression:
         return self.filtered_collect(value)
+
+    def current_catalog_sql(self) -> str | None:
+        return "SELECT current_database()"
 
     def column_comments_query(self, location: TableLocation) -> exp.Select:
         scope = (

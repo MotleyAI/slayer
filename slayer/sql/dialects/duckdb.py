@@ -47,13 +47,17 @@ from slayer.sql.dialects.connection import file_database_url
 from slayer.sql.dialects.patterns import RE2, RegexFlavour
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
+    ObjectListing,
     ReflectedColumn,
     ReflectedForeignKey,
     ResultColumnType,
+    SchemaLocation,
     TableKeys,
+    TableLocation,
     all_of,
     best_effort,
     call,
+    clean_comment,
     col,
     column_from_type_string,
     eq_literal,
@@ -86,15 +90,41 @@ def _compact(values: Expression) -> Expression:
 _TYPE_NAME_OVERRIDES = {"JSON": DataType.STRING}
 
 
-def _scope(*, table: str, schema: str | None, catalog: str | None) -> list[Expression]:
-    """One table of one schema of one catalog; unset parts are the connection's current ones."""
+def _schema_scope(*, schema: str | None, catalog: str | None) -> list[Expression]:
+    """One schema of one catalog; unset parts are the connection's current ones."""
     return [
-        eq_literal(col("table_name"), table),
         eq_literal(col("schema_name"), schema) if schema
         else exp.EQ(this=col("schema_name"), expression=call("current_schema")),
         eq_literal(col("database_name"), catalog) if catalog
         else exp.EQ(this=col("database_name"), expression=call("current_database")),
     ]
+
+
+def _scope(*, table: str, schema: str | None, catalog: str | None) -> list[Expression]:
+    """One table of one schema of one catalog; unset parts are the connection's current ones."""
+    return [eq_literal(col("table_name"), table), *_schema_scope(schema=schema, catalog=catalog)]
+
+
+def _relation_names(
+    connection: CatalogConnection | None, *, function: str, name_field: str, scope: list[Expression],
+) -> list[str]:
+    """The non-internal relation names ``function()`` lists in ``scope``, ordered."""
+    query = (
+        exp.select(col(name_field)).from_(table_function(function))
+        .where(all_of([*scope, exp.Not(this=col("internal"))])).order_by(col(name_field))
+    )
+    return [name for (name,) in fetch(connection, query, dialect="duckdb")]
+
+
+def _relation_comments(connection: CatalogConnection | None, *, location: TableLocation) -> list[tuple[Any, ...]]:
+    """The comment of each table or view at ``location``."""
+    rows: list[tuple[Any, ...]] = []
+    for function, name_field in (("duckdb_tables", "table_name"), ("duckdb_views", "view_name")):
+        scope = [eq_literal(col(name_field), location.name),
+                 *_schema_scope(schema=location.schema_name, catalog=location.catalog)]
+        query = exp.select(col("comment")).from_(table_function(function)).where(all_of(scope))
+        rows.extend(fetch(connection, query, dialect="duckdb"))
+    return rows
 
 
 def _plain_index_columns(sql: str | None) -> list[str] | None:
@@ -139,6 +169,8 @@ class DuckdbDialect(SqlDialect):
     approx_percentile_native: bool = True
     url_scheme: str | None = "duckdb"
     catalog_qualified_schema_tokens: bool = True
+    system_catalogs: ClassVar[frozenset[str]] = frozenset({"system", "temp"})
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema", "pg_catalog"})
     regex_flavour: ClassVar[Optional[RegexFlavour]] = RE2
     database_name: ClassVar[str] = "DuckDB"
     native_lists: ClassVar[bool] = True
@@ -255,6 +287,45 @@ class DuckdbDialect(SqlDialect):
 
     def current_catalog_sql(self) -> str | None:
         return "SELECT current_database()"
+
+    # Schemas and relations come from DuckDB's catalog functions: duckdb_engine's Inspector splits a dotted name.
+
+    def reflect_schema_locations(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+    ) -> list[SchemaLocation]:
+        query = (
+            exp.select(col("database_name"), col("schema_name")).from_(table_function("duckdb_schemas"))
+            .where(exp.Not(this=call("starts_with", col("schema_name"), exp.Literal.string("pg_"))))
+            .order_by(col("database_name"), col("schema_name"))
+        )
+        return [SchemaLocation(name=name, catalog=catalog)
+                for catalog, name in fetch(connection, query, dialect=self.sqlglot_name)]
+
+    def reflect_schema_objects(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+        location: SchemaLocation | None,
+    ) -> ObjectListing:
+        def scope() -> list[Expression]:
+            return _schema_scope(schema=location.name if location else None,
+                                 catalog=location.catalog if location else None)
+
+        return ObjectListing(
+            tables=_relation_names(connection, function="duckdb_tables", name_field="table_name", scope=scope()),
+            views=_relation_names(connection, function="duckdb_views", name_field="view_name", scope=scope()),
+        )
+
+    def reflect_table_comment(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+        location: TableLocation,
+    ) -> str | None:
+        rows = _relation_comments(connection, location=location)
+        return clean_comment(rows[0][0]) if rows else None
+
+    def reflect_table_exists(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+        location: TableLocation,
+    ) -> bool:
+        return bool(_relation_comments(connection, location=location))
 
     def build_connection_url(self, datasource: DatasourceConfig) -> str:
         return file_database_url(datasource)

@@ -38,15 +38,26 @@ from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDime
 from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import ingest_datasource_idempotent
 from slayer.live_schema.schema_drift import IdempotentIngestResult
+from slayer.live_schema.schema_scope import SchemaContext, resolve_ingest_scope
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.importers.column_types import LiveDatasource, LiveSource
 from slayer.database import client, engine_factory
 from slayer.database.client import ResultColumnType
 from slayer.sql.dialects import SnowflakeDialect
-from slayer.sql.dialects.reflection import TableLocation
+from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
 from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cast_fixtures import check_author_casts, check_try_cast_targets
+from tests._dotted_schema import (
+    ORDER_ROWS,
+    TABLE_COMMENT,
+    DottedSchemaChecks,
+    Seed,
+    check_answers_without_drift,
+    dotted_orders,
+    sql_client,
+)
+from tests._engine_helpers import owned_query_engine
 from tests._dev2120_fixtures import (
     DOCS_ROWS,
     LIB,
@@ -1323,7 +1334,7 @@ def test_quoted_lowercase_table_ingests_types_and_queries(sf_datasource, sf_engi
                            include_tables=["lower_items"])
         model = run_sync(storage.get_dataset("lower_items"))
         assert model is not None
-        assert model.sql_table == f'{sf_transient_schema}."lower_items"'
+        assert model.sql_table == f'{sf_transient_schema.lower()}."lower_items"'
         tags = model.get_field("tags")
         assert tags is not None
         assert tags.element_type is DataType.INTEGER
@@ -1427,3 +1438,91 @@ def test_window_offset_functions(sf_windows: SlayerQueryEngine, case: WindowCase
                          ids=lambda c: c.__name__)
 def test_window_frames(sf_windows: SlayerQueryEngine, check) -> None:
     run_sync(check(sf_windows))
+
+
+# ---------------------------------------------------------------------------
+# A schema whose name holds a dot (spec: database/client-contract, models/table-names)
+# ---------------------------------------------------------------------------
+
+_SUFFIX = uuid.uuid4().hex[:8]
+#: Unique on the shared account; prefixed tables never collide with another schema's under ``--all-schemas``.
+_DOTTED_SEED = Seed(schema_name=f"sales.v1_{_SUFFIX}", prefix=f"d{_SUFFIX}_")
+
+
+def _dotted_ddl(seed: Seed) -> list[str]:
+    q, p = seed.quoted, seed.prefix
+    return [
+        f"CREATE TRANSIENT SCHEMA {q}",
+        f"CREATE TABLE {q}.{p}customers (id NUMBER(38,0) PRIMARY KEY, name TEXT)",
+        f"CREATE TABLE {q}.{p}orders (id NUMBER(38,0) PRIMARY KEY, "
+        f"customer_id NUMBER(38,0) REFERENCES {q}.{p}customers(id), code TEXT UNIQUE, amount NUMBER(38,0))",
+        f"INSERT INTO {q}.{p}customers VALUES (1, 'a'), (2, 'b')",
+        f"INSERT INTO {q}.{p}orders VALUES (1, 1, 'x', 10), (2, 2, 'y', 20)",
+        f"COMMENT ON TABLE {q}.{p}orders IS '{TABLE_COMMENT}'",
+        f"CREATE VIEW {q}.{p}orders_v AS SELECT * FROM {q}.{p}orders",
+    ]
+
+
+@pytest.fixture(scope="module")
+def dotted_ds(sf_transient_schema: str):
+    profile = _profile_or_skip()
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        if profile.get("database"):
+            cur.execute(f"USE DATABASE {profile['database']}")
+        for statement in _dotted_ddl(_DOTTED_SEED):
+            cur.execute(statement)
+        yield DatasourceConfig(name="sf_test", type="snowflake", connection_name=_CONNECTION_NAME,
+                               schema_name=sf_transient_schema)
+    finally:
+        try:
+            cur.execute(f"DROP SCHEMA IF EXISTS {_DOTTED_SEED.quoted} CASCADE")
+        finally:
+            cur.close()
+            conn.close()
+
+
+class TestSnowflakeDottedSchema(DottedSchemaChecks):
+    seed = _DOTTED_SEED
+
+    async def test_all_schemas_ingests_it(self, dotted_ds: DatasourceConfig, tmp_path) -> None:
+        """Spec: models/table-names › Every Tier-1 database that allows a dotted schema. Through the ingestion API,
+        not the CLI's exit code: other schemas on the shared account collide by name, which the scenario ignores."""
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        await storage.save_datasource(dotted_ds)
+        async with sql_client(dotted_ds) as client:
+            await ingest_datasource_idempotent(datasource=dotted_ds, storage=storage, client=client, all_schemas=True)
+        dataset = await dotted_orders(storage, ds=dotted_ds, seed=_DOTTED_SEED)
+        await check_answers_without_drift(storage, ds=dotted_ds, dataset=dataset)
+
+    async def test_a_dotted_default_schema(self, dotted_ds: DatasourceConfig, tmp_path) -> None:
+        """Spec: models/table-names › A dotted default schema on Snowflake."""
+        ds = DatasourceConfig.model_validate({**dotted_ds.model_dump(), "schema_name": _DOTTED_SEED.quoted})
+        async with sql_client(ds) as sql:
+            assert str(await sql.default_schema()) == _DOTTED_SEED.schema_name
+        orders = _DOTTED_SEED.orders
+        bare = SlayerDataset(name="orders", sql_table=orders, data_source=ds.name,
+                             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)])
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        async with owned_query_engine(storage=storage, datasources=[ds]) as engine:
+            await storage.save_dataset(bare)
+            response = await engine.execute(SlayerQuery.model_validate(
+                {"population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}]}))
+        assert [next(iter(row.values())) for row in response.data] == [ORDER_ROWS], response.data
+
+
+async def test_all_schemas_leaves_out_information_schema(sf_datasource: DatasourceConfig,
+                                                         sf_transient_schema: str) -> None:
+    """Spec: models/ingest-scope › Snowflake's INFORMATION_SCHEMA is never in an ``all_schemas`` scope."""
+    sql_client = client.SlayerSQLClient(datasource=sf_datasource)
+    try:
+        scope = await resolve_ingest_scope(client=sql_client, requested=None, all_schemas=True,
+                                           datasource_schema=None)
+    finally:
+        await sql_client.aclose()
+        sql_client.close()
+    ctx = SchemaContext(ds_type="snowflake")
+    in_scope = {ctx.identity(ref.location)[1] for ref in scope.schemas}
+    assert ctx.identity(SchemaLocation(name=sf_transient_schema))[1] in in_scope
+    assert "INFORMATION_SCHEMA" not in in_scope
