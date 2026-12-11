@@ -20,6 +20,9 @@ from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.database.errors import SqlClientError
+from slayer.live_schema.ingestion import IngestionScanReport, ingest_datasource_report_async
+from slayer.live_schema.schema_scope import IngestScope, SchemaContext, resolve_ingest_scope, sql_table_location
+from slayer.sql.dialects import get_dialect
 from tests.integration._tier2_smoke import assert_fails_cleanly, ingest_and_aggregate
 
 pytest.importorskip("testcontainers.oracle")
@@ -334,3 +337,61 @@ def test_a_schema_that_does_not_exist_fails_cleanly(oracle: _Server) -> None:
 
 def test_no_schema_set_keeps_the_users_own(oracle: _Server) -> None:
     assert _values(oracle.reader(), _CURRENT_SCHEMA) == [_READER.upper()]
+
+
+# ---------------------------------------------------------------------------
+# Oracle-maintained users (spec: models/ingest-scope)
+# ---------------------------------------------------------------------------
+
+
+async def _oracle_scope(ds: DatasourceConfig, *, requested: list[str] | None = None,
+                        all_schemas: bool = False) -> IngestScope:
+    client = SlayerSQLClient(ds)
+    try:
+        return await resolve_ingest_scope(client=client, requested=requested, all_schemas=all_schemas,
+                                          datasource_schema=None)
+    finally:
+        await client.aclose()
+        client.close()
+
+
+async def test_all_schemas_lists_no_oracle_maintained_user(oracle: _Server) -> None:
+    """Spec: models/ingest-scope › All schemas on Oracle lists no maintained user."""
+    conn = oracle.system_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT username FROM all_users WHERE oracle_maintained = 'Y'")
+            maintained = {row[0] for row in cur.fetchall()}
+    finally:
+        conn.close()
+    assert {"SYS", "SYSTEM"} <= maintained
+    ctx = SchemaContext(ds_type="oracle")
+    scope = await _oracle_scope(oracle.datasource(), all_schemas=True)
+    in_scope = {ctx.identity(ref.location)[1] for ref in scope.schemas}
+    assert {_USER.upper(), _READER.upper(), _QUOTED_SCHEMA} <= in_scope
+    assert not in_scope & maintained
+    report = await _oracle_report(oracle.datasource(), all_schemas=True)
+    owners = set()
+    for dataset in report.datasets:
+        assert dataset.sql_table is not None
+        location = sql_table_location(dataset.sql_table, dialect=get_dialect("oracle")).schema_location
+        owners.add(_USER.upper() if location is None else ctx.identity(location)[1])  # bare: the connection default
+    assert _USER.upper() in owners
+    assert not owners & maintained
+
+
+async def _oracle_report(ds: DatasourceConfig, **scope: Any) -> IngestionScanReport:
+    client = SlayerSQLClient(ds)
+    try:
+        return await ingest_datasource_report_async(ds, client=client, **scope)
+    finally:
+        await client.aclose()
+        client.close()
+
+
+async def test_a_requested_system_schema_is_skipped(oracle: _Server) -> None:
+    """Spec: models/ingest-scope › A requested SYSTEM schema is skipped on Oracle."""
+    report = await _oracle_report(oracle.datasource(), schemas=["SYSTEM"])
+    assert report.datasets == []
+    assert [s.token for s in report.skipped_schemas] == ["SYSTEM"]
+    assert "never ingested" in report.skipped_schemas[0].reason

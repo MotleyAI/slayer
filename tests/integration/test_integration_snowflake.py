@@ -38,12 +38,13 @@ from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDime
 from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import ingest_datasource_idempotent
 from slayer.live_schema.schema_drift import IdempotentIngestResult
+from slayer.live_schema.schema_scope import SchemaContext, resolve_ingest_scope
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.importers.column_types import LiveDatasource, LiveSource
 from slayer.database import client, engine_factory
 from slayer.database.client import ResultColumnType
 from slayer.sql.dialects import SnowflakeDialect
-from slayer.sql.dialects.reflection import TableLocation
+from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
 from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cast_fixtures import check_author_casts, check_try_cast_targets
@@ -1509,3 +1510,19 @@ class TestSnowflakeDottedSchema(DottedSchemaChecks):
             response = await engine.execute(SlayerQuery.model_validate(
                 {"population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}]}))
         assert [next(iter(row.values())) for row in response.data] == [ORDER_ROWS], response.data
+
+
+async def test_all_schemas_leaves_out_information_schema(sf_datasource: DatasourceConfig,
+                                                         sf_transient_schema: str) -> None:
+    """Spec: models/ingest-scope › Snowflake's INFORMATION_SCHEMA is never in an ``all_schemas`` scope."""
+    sql_client = client.SlayerSQLClient(datasource=sf_datasource)
+    try:
+        scope = await resolve_ingest_scope(client=sql_client, requested=None, all_schemas=True,
+                                           datasource_schema=None)
+    finally:
+        await sql_client.aclose()
+        sql_client.close()
+    ctx = SchemaContext(ds_type="snowflake")
+    in_scope = {ctx.identity(ref.location)[1] for ref in scope.schemas}
+    assert ctx.identity(SchemaLocation(name=sf_transient_schema))[1] in in_scope
+    assert "INFORMATION_SCHEMA" not in in_scope
