@@ -1,4 +1,4 @@
-"""FILTER result keys come from the expression text; a filtered aggregate never shares its twin's name or value.
+"""FILTER result keys come from the one namer; a filtered aggregate never shares its twin's name or value.
 
 Spec: aggregations/functional-form › An aggregation accepts a FILTER clause. Data: the idiom dataset; ``first`` /
 ``last`` rank by ``order_date``. Earliest order 1 (10), earliest open 2 (20); latest 11 (5), latest open 9 (25).
@@ -38,30 +38,30 @@ def _row(resp) -> dict:
 class TestResultKeys:
     async def test_constant_condition_named_from_its_text(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(metrics=[PAID_COUNT, "sum(orders.amount) FILTER (WHERE orders.amount > 10)"]))
-        assert _row(resp) == {"orders.count_filter_where_status_paid": 7, "orders.amount_sum_filter_where_amount_10": 475}
+        assert _row(resp) == {"orders._count_filter_status_paid": 7, "orders.amount_sum_filter_amount_10": 475}
 
     async def test_variable_and_constant_conditions_follow_one_rule(self, engine: SlayerQueryEngine) -> None:
         variable = await engine.execute(q(metrics=["sum(orders.amount) FILTER (WHERE orders.amount > {n})"], variables={"n": 10}))
         constant = await engine.execute(q(metrics=["sum(orders.amount) FILTER (WHERE orders.amount > 10)"]))
-        assert _row(variable) == {"orders.amount_sum_filter_where_amount_n": 475}
-        assert _row(constant) == {"orders.amount_sum_filter_where_amount_10": 475}
+        assert _row(variable) == {"orders.amount_sum_filter_amount_n": 475}
+        assert _row(constant) == {"orders.amount_sum_filter_amount_10": 475}
 
     async def test_spellings_of_one_formula_share_a_key(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(metrics=["count(orders.*)   filter (where orders.status = 'paid')"]))
-        assert _row(resp) == {"orders.count_filter_where_status_paid": 7}
+        assert _row(resp) == {"orders._count_filter_status_paid": 7}
 
     async def test_ordering_by_the_filtered_formula(self, engine: SlayerQueryEngine) -> None:
         for direction, expected in (("desc", ["paid", "open"]), ("asc", ["open", "paid"])):
             resp = await engine.execute(q(dimensions=["orders.status"], metrics=[PAID_COUNT],
                                           order=[{"field": PAID_COUNT, "direction": direction}]))
-            assert resp.columns == ["orders.status", "orders.count_filter_where_status_paid"], resp.columns
+            assert resp.columns == ["orders.status", "orders._count_filter_status_paid"], resp.columns
             assert [r["orders.status"] for r in resp.data] == expected, resp.sql
 
 
 class TestFilteredTwinsStayDistinct:
     async def test_unnamed_filtered_first_beside_first(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(metrics=[OPEN_FIRST, "first(orders.amount)"]))
-        assert _row(resp) == {"orders.amount_first_filter_where_status_open": 20, "orders.amount_first": 10}
+        assert _row(resp) == {"orders.amount_first_filter_status_open": 20, "orders.amount_first": 10}
 
     async def test_named_filtered_first_beside_first(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(metrics=[m(OPEN_FIRST, "fo"), m("first(orders.amount)", "f")]))

@@ -54,16 +54,19 @@ NULL_PLACEMENT_RANKS = {5: 1, 6: 2, 4: 3, 3: 4, 2: 5, 1: 6}
 
 
 async def layer1_value(engine: QueryRunner, row: Row) -> tuple[Any, Bracket]:
-    """``row`` evaluated: an aggregate over every order, a scalar or window at order 3."""
+    """``row`` evaluated: an aggregate over every order; a scalar, or a window over every order, at order 3."""
     if row.kind == "aggregate":
         query = q(metrics=[{"metric": row.expression, "alias": "v"}])
+    elif row.kind == "window":
+        query = q(dimensions=[{"field": "orders.id", "alias": "id"}, {"field": row.expression, "alias": "v"}])
     else:
         query = q(dimensions=[{"field": row.expression, "alias": "v"}], filter="orders.id = 3")
     start = utc_now()
     response = await engine.execute(query)
     end = utc_now()
-    assert len(response.data) == 1, response.data
-    return response.data[0]["v"], Bracket(start=start, end=end)
+    data = [r for r in response.data if r["id"] == 3] if row.kind == "window" else response.data
+    assert len(data) == 1, response.data
+    return data[0]["v"], Bracket(start=start, end=end)
 
 
 async def check_layer1(engine: QueryRunner, row: Row, *, engine_name: str) -> None:

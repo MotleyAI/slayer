@@ -109,7 +109,7 @@ The query-backed dataset wrap (`_expand_query_backed_dataset`, via `flat_name` i
 
 2. **Query-side filters** strict-resolve at enrichment time: any bare name that isn't a `DatasetField` / `DatasetMetric` / custom aggregation / query alias / canonical-agg synthesis raises a clear error.
 
-3. **A windowed field is a column.** A query filter naming a field whose definition holds a window function, or holding a row-level window itself, filters on the value computed over its dataset's rows (see [datasets.md](datasets.md#window-functions-in-a-fields-expression)).
+3. **A windowed field is a column.** A query filter naming a field whose definition holds a window function filters on the value computed over all its dataset's rows (see [datasets.md](datasets.md#window-functions-in-a-fields-expression)); a row-level window written in the query is computed over the rows its other field filters keep.
 
 4. **Single reference-resolution surface.** Identifier handling lives in `slayer/core/refs.py`; relationship walks live in the binder (`slayer/engine/binding.py`), which resolves each hop against the resolved source bundle.
 
