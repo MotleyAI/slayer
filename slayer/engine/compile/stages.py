@@ -3125,13 +3125,14 @@ def _check_param_partition_keys(*, agg: AggregateKey, alias: str, context: "_Pro
         check_partition_keys_attributable(
             alias=alias, root_name=home.name, explicit=True,
             unattributable=_unattributable_param_keys(
-                partition_keys=written, target_path=target_path, home=home, context=context,
+                partition_keys=written, target_path=target_path, home=home, context=context, source=value.source,
             ),
         )
 
 
 def _unattributable_param_keys(
     *, partition_keys: Grain, target_path: Tuple[str, ...], home: SlayerDataset, context: "_ProducerSynthesisContext",
+    source: ValueKey,
 ) -> List[Tuple[str, str]]:
     """``(display, reason)`` for each explicit partition key ``home`` cannot attribute."""
     host, bundle = context.host_dataset, context.bundle
@@ -3143,7 +3144,8 @@ def _unattributable_param_keys(
             key=pk, target_path=target_path, host_dataset=host, datasets_by_name=bundle.datasets_by_name,
         ) is not None:
             continue
-        pk_home = home_reach(pk, home=home, host=host, datasets_by_name=home_datasets, path=target_path)
+        pk_home = home_reach(pk, home=home, host=host, datasets_by_name=home_datasets, path=target_path,
+                             source=source)
         if pk_home is not None and grain_member_attributable(
             key=pk_home, target_path=(), root_dataset=home, datasets_by_name=home_datasets, bundle=home_bundle,
             host_dataset=home, host_name=home.name,
