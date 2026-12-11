@@ -53,11 +53,12 @@ EXPECTED: dict[str, frozenset[str]] = {
     "mariadb": LIBRARY - REGEX - {"regexp_count", "json_value"},
     **{d: TIER2_SET for d in TIER2},
 }
-DS_TYPES = (*TIER1, "mariadb", *TIER2, *PRESTO)
+#: Types that generate another type's SQL: they stay only in the coverage checks.
+SHARED_SQL = ("athena", "motherduck")
+DS_TYPES = (*TIER1, "mariadb", *TIER2, *PRESTO, "motherduck")
 NO_LIST = ("sqlite", "mysql", "mariadb", "tsql", *TIER2)
 NATIVE_LIST = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", *PRESTO)
-#: The engine matrices: Athena generates Presto's SQL, so it stays only in the coverage checks.
-ENGINE_TYPES = tuple(t for t in DS_TYPES if t != "athena")
+ENGINE_TYPES = tuple(t for t in DS_TYPES if t not in SHARED_SQL)
 #: Every coercion position runs here; the other Tier-2 dialects run one.
 ALL_POSITIONS = (*TIER1, "mariadb", "spark")
 #: Every list refusal runs here; the Tier-2 dialects run one construct.
@@ -125,8 +126,11 @@ class TestDeclaredSets:
         assert dialect_for_sa_backend("no_such_backend").library_functions == frozenset()
 
     def test_database_names_are_unique(self) -> None:
-        names = [database(t) for t in DS_TYPES if t != "athena"]
+        names = [database(t) for t in ENGINE_TYPES]
         assert len(set(names)) == len(names)
+
+    def test_motherduck_declares_duckdbs_library(self) -> None:
+        assert declared("motherduck") == declared("duckdb")
 
 
 # --------------------------------------------------------------------------- #
@@ -253,7 +257,7 @@ REFUSED = [(c, t) for t in ENGINE_TYPES for c in cases_on(t) if not supported(t,
 
 
 def test_the_engine_matrix_runs_every_approved_pair() -> None:
-    assert set(ALL_POSITIONS) | {"redshift", "databricks", "oracle", "presto", "athena"} == set(DS_TYPES)
+    assert set(ALL_POSITIONS) | {"redshift", "databricks", "oracle", "presto", *SHARED_SQL} == set(DS_TYPES)
     pairs = [(c.case_id, t) for t, cases in TRANSLATED.items() for c in cases] + [(c.case_id, t) for c, t in REFUSED]
     assert sorted(pairs) == sorted((c.case_id, t) for t in ENGINE_TYPES for c in cases_on(t))
     assert len(COERCION_CASES) == 13
@@ -606,7 +610,7 @@ class TestDocsSupportTable:
         _, rows = _support_table()
         assert sorted(rows) == sorted(LIBRARY)
 
-    @pytest.mark.parametrize("ds_type", [t for t in DS_TYPES if t != "athena"])
+    @pytest.mark.parametrize("ds_type", ENGINE_TYPES)
     def test_agrees_with_the_code(self, ds_type: str) -> None:
         databases, rows = _support_table()
         column = databases.index(database(ds_type))

@@ -566,6 +566,7 @@ carve_outs:
   - {name: columns, file: slayer/sql/dialects/duckdb.py, reason: "physical database or result-set column"}
   - {name: describe_cursor_column, file: slayer/sql/dialects/duckdb.py, reason: "physical database or result-set column"}
   - {name: reflect_columns, file: slayer/sql/dialects/duckdb.py, reason: "physical database or result-set column"}
+  - {name: describe_cursor_column, file: slayer/sql/dialects/motherduck.py, reason: "physical database or result-set column"}
   - {name: column_comments_query, file: slayer/sql/dialects/mysql.py, reason: "physical database or result-set column"}
   - {name: describe_cursor_column, file: slayer/sql/dialects/mysql.py, reason: "physical database or result-set column"}
   - {name: emulates_full_join, file: slayer/sql/dialects/mysql.py, reason: "SQL JOIN as an operation"}

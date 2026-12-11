@@ -50,10 +50,15 @@ On ClickHouse, an element filter on a list reached through a relationship, like 
 
 ## Tier 2 — code-covered
 
-Code-covered; Oracle, Presto and Spark also have a connection smoke test.
+Code-covered; Oracle, Presto, Spark and MotherDuck also have a connection smoke test.
 
-Redshift, Presto, Athena (its own type, generating Presto's SQL), Databricks, Spark, Oracle. Every one but Redshift
-connects from typed fields with its own install extra; see [Datasources](configuration/datasources.md#tier-2-with-an-install-extra).
+Redshift, Presto, Athena (its own type, generating Presto's SQL), Databricks, Spark, Oracle, MotherDuck. Every one
+but Redshift connects from typed fields with an install extra; see [Datasources](configuration/datasources.md#tier-2-with-an-install-extra).
+
+MotherDuck (type `motherduck`) connects to MotherDuck's Postgres endpoint and generates DuckDB's SQL, so it supports
+what DuckDB supports: what this page says every Tier-2 database refuses does not describe it, and its column on the
+tables below is DuckDB's. It is Tier 2 because that SQL is tested on DuckDB 1.x while the endpoint runs DuckDB 2. The
+endpoint enforces no statement timeout, so SLayer cancels an over-time statement itself.
 
 Presto translates the portable library as Trino does; Redshift, Databricks, Spark and Oracle translate only `LIKE` / `ILIKE`, `trim` / `ltrim` / `rtrim`, `replace`, `strpos` / `instr`, `greatest` and `least` (see [below](#portable-library-support)), and on Oracle an empty string is NULL, so these functions read `''` as NULL there.
 
@@ -73,6 +78,7 @@ an engine you pass to a client keeps its own settings.
 | **MySQL / MariaDB** | Yes | The session is made read-only by the connection's `init_command`; a URL that sets its own `init_command` is refused |
 | **ClickHouse** | Yes | Each request carries `readonly = 2` when the user's own level is 0; a user at 1 or 2 is already read-only. Only the `clickhouse+http` driver is accepted |
 | **Oracle** | Yes | From 23ai the session is read-only from connection start (`ALTER SESSION SET READ_ONLY = TRUE`); before 23ai each transaction begins `SET TRANSACTION READ ONLY`, one extra request per transaction; there a DDL statement, which Oracle commits implicitly, ends that transaction and is not refused by the database, nor is a later write in the same transaction |
+| **MotherDuck** | Yes | Each transaction begins `READ ONLY` (the endpoint has no session read-only mode), so each statement costs a transaction start and end as well. Only psycopg is accepted |
 | **SQL Server, Snowflake, BigQuery, Trino, Presto, Athena, Databricks, Spark** | No | No connection-level read-only mode |
 | **Redshift** | No | Not yet |
 
