@@ -11,10 +11,7 @@ from sqlglot import exp
 
 from slayer.core.models import DatasetMetric, DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.core.refs import auto_name_from_expression
-from slayer.core.syntax import parse_expr
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
-from slayer.sql.naming import expression_text_alias
 from slayer.storage.yaml_storage import YAMLStorage
 
 from tests._dev1879_helpers import mart_dataset, targets_dataset
@@ -47,9 +44,8 @@ def assert_keys(resp: SlayerResponse, expected: list[str], *, dialect: str) -> N
     assert set(resp.attributes.dimensions) | set(resp.attributes.metrics) <= set(expected)
 
 
-def sanitized(text: str) -> str:
-    """The product's derived name of an unaliased expression."""
-    return expression_text_alias(parse_expr(text))
+#: The derived key of ``sum(orders.amount) / count(customers.*)``, whose references share no anchor.
+ANCHORLESS = "orders_amount_sum_customers_count"
 
 
 # --------------------------------------------------------------------------- #
@@ -114,8 +110,8 @@ async def test_expression_keys_carry_their_common_anchor(engine, backend: str, p
         "metrics": ["sum(orders.amount) / count(orders.*)", "sum(orders.amount) / count(customers.*)"],
     })
     assert_keys(resp, [
-        f"orders.{sanitized('sum(amount) / count(*)')}",
-        sanitized("sum(orders.amount) / count(customers.*)"),
+        "orders.amount_sum_count",
+        ANCHORLESS,
     ], dialect=backend)
 
 
@@ -126,8 +122,8 @@ async def test_computed_dimension_keys_carry_their_common_anchor(engine, backend
         "metrics": ["count(orders.*)"],
     })
     assert_keys(resp, [
-        f"orders.{auto_name_from_expression('amount * 2')}",
-        f"customers.{auto_name_from_expression('upper(region)')}",
+        "orders.amount_2",
+        "customers.upper_region",
         "orders._count",
     ], dialect=backend)
 
@@ -203,7 +199,7 @@ async def test_stage_columns_keep_their_names(engine, backend: str) -> None:
 
 
 async def test_an_anchorless_expression_names_its_stage_column_by_its_key(engine, backend: str) -> None:
-    key = sanitized("sum(orders.amount) / count(customers.*)")
+    key = ANCHORLESS
     resp = await engine.execute([
         {"name": "s1", "population": "orders", "metrics": ["sum(orders.amount) / count(customers.*)"]},
         {"population": "s1", "dimensions": [f"s1.{key}"]},
