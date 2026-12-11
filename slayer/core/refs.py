@@ -1,8 +1,7 @@
-"""Shared identifier and aggregation-suffix definitions for SLayer references (single source
+"""Shared identifier definitions and key display for SLayer references (single source
 of truth). Depends only on ``slayer.core.keys`` so dataset/query validators avoid circular imports."""
 from __future__ import annotations
 
-import hashlib
 import re
 from decimal import Decimal
 from operator import attrgetter
@@ -44,25 +43,6 @@ IDENTIFIER_RE = re.compile(r"^[a-zA-Z_]\w*$")
 
 # An identifier or dotted path; used to scan expression text for reference candidates.
 IDENT_OR_PATH_RE = re.compile(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*")
-
-
-# Aggregation-suffix utilities
-
-_NON_IDENT_RE = re.compile(r"\W+")
-
-
-def auto_name_from_expression(expression: str) -> str:
-    """Deterministic identifier for an expression-derived name (computed
-    dimensions AND expression-aggregation leaves — one convention product-wide);
-    long names fold to ``<head>_<hash8>_<tail>`` to avoid prefix collisions."""
-    base = re.sub(r"\W+", "_", expression.strip()).strip("_").lower() or "expr"
-    if base[0].isdigit():
-        base = f"e_{base}"
-    if len(base) > 48:
-        digest = hashlib.sha256(expression.encode("utf-8")).hexdigest()[:8]
-        base = f"{base[:28]}_{digest}_{base[-8:]}"
-    # No ``__`` — reserved for join-path aliases in generated SQL.
-    return re.sub(r"_+", "_", base).strip("_")
 
 
 # The row-level ``ValueKey`` kinds an ``AggregateKey.source`` may take when it
@@ -179,45 +159,6 @@ def legacy_key_repr(key: Any) -> str:
     return spelled_cls + "(" + ", ".join(f"{n}={v}" for n, v in fields) + ")"
 
 
-def agg_signature_suffix(
-    agg_args: list[str] | None,
-    agg_kwargs: dict | None,
-) -> str:
-    """Deterministic identifier suffix from aggregation args/kwargs (empty when both empty); differentiates parametric variants (``percentile(p=0.5)`` vs ``(p=0.95)``)."""
-    args = agg_args or []
-    kwargs = agg_kwargs or {}
-    if not args and not kwargs:
-        return ""
-    parts: list[str] = []
-    for a in args:
-        sanitized = _NON_IDENT_RE.sub("_", str(a)).strip("_")
-        if sanitized:
-            parts.append(sanitized)
-    for k in sorted(kwargs.keys()):
-        sk = _NON_IDENT_RE.sub("_", str(k)).strip("_")
-        sv = _NON_IDENT_RE.sub("_", str(kwargs[k])).strip("_")
-        if sk:
-            parts.append(sk)
-        if sv:
-            parts.append(sv)
-    return "_" + "_".join(parts) if parts else ""
-
-
-def partition_key_fragment(key: ValueKey) -> str:
-    """A partition key as an identifier fragment: a field by its path and leaf, any other key by its name fragment."""
-    if isinstance(key, (TimeTruncKey, ListSetKey)):
-        key = key.source
-    if isinstance(key, FieldKey):
-        parts = [*map(display_token, key.path), key.leaf]
-    elif isinstance(key, FieldSqlKey):
-        parts = [*map(display_token, key.path), key.field_name]
-    elif isinstance(key, AttachedKey):
-        parts = [key_display(key)]
-    else:
-        parts = [_key_fragment(key)]
-    return _NON_IDENT_RE.sub("_", "_".join(parts)).strip("_")
-
-
 def dotted_key_display(pk: ValueKey) -> str:
     """Human-readable dotted path for a key in error messages."""
     if isinstance(pk, (TimeTruncKey, ListSetKey)):
@@ -318,19 +259,9 @@ def _fragment_display(key: SqlFragmentKey) -> str:
     return text
 
 
-#: A query's windowed column by its minted field name: the window as written (``window_columns``).
-_WINDOW_DISPLAYS: dict[str, str] = {}
-
-
-def register_window_display(name: str, text: str) -> None:
-    """Show the windowed column ``name`` as the window ``text`` it computes."""
-    _WINDOW_DISPLAYS[name] = text
-
-
 def field_display(path: tuple[str, ...], leaf: str) -> str:
-    """A field reference as written: its path then its leaf, a query's windowed column as its window."""
-    window = _WINDOW_DISPLAYS.get(leaf)
-    return window if window is not None else ".".join((*map(display_token, path), leaf))
+    """A field reference as written: its path then its leaf."""
+    return ".".join((*map(display_token, path), leaf))
 
 
 def _leaf_display(key: ValueKey) -> str | None:
@@ -408,9 +339,8 @@ def _decimal_to_plain_str(value: Decimal) -> str:
 
 
 def agg_kwarg_canonical_str(value: Any) -> str:
-    """Canonicalize an AggregateKey kwarg/arg value to the SQL-string form the generator's
-    ``_validate_agg_param_value`` accepts (so a ``FieldKey`` never leaks as Pydantic repr).
-    ``bool``/``None`` raise (kept distinct from numerics to fail loudly); ``FieldKey`` → ``[path.]leaf``."""
+    """An ``AggregateKey`` scalar or field parameter as the SQL-string form the generator's ``_validate_agg_param_value``
+    accepts; ``bool`` / ``None`` and any other kind raise."""
     if isinstance(value, bool):
         # bool is-a int, must check first.
         raise TypeError(
@@ -431,98 +361,10 @@ def agg_kwarg_canonical_str(value: Any) -> str:
         return value.name
     if isinstance(value, (FieldKey, FieldSqlKey)):
         return ".".join((*map(display_token, value.path), value.leaf if isinstance(value, FieldKey) else value.field_name))
-    if isinstance(value, AggregateKey):
-        return _agg_key_canonical_str(value)
-    if isinstance(value, AttachedKey):
-        return key_display(value)
-    if isinstance(value, TransformKey):
-        return _transform_key_canonical_str(value)
-    if isinstance(value, SqlFragmentKey):
-        return sql_fragment_digest(value)
-    if isinstance(value, (ScalarCallKey, ArithmeticKey, CastKey, InKey, TimeTruncKey, LiteralKey, ListSetKey,
-                          WindowKey)):
-        # A row-level expression parameter (a FILTER-masked one included).
-        return auto_name_from_expression(key_display(value))
     raise TypeError(
         f"AggregateKey kwarg value of type {type(value).__name__!r} "
         f"is not supported: {value!r}",
     )
-
-
-def sql_fragment_digest(value: SqlFragmentKey) -> str:
-    """A short stable name for a bound parameter expression (template + refs)."""
-    refs = ",".join(agg_kwarg_canonical_str(r) for r in value.refs)
-    digest = hashlib.sha256(f"{value.template}|{refs}".encode("utf-8"))
-    return f"expr_{digest.hexdigest()[:8]}"
-
-
-def _agg_key_canonical_str(value: AggregateKey) -> str:
-    """Canonical fragment for an aggregate-valued parameter (alias/identity only;
-    render-time reads the picked ``_p<i>`` field). Ordered positional args are
-    included so aggregates differing only in positionals (a ranked ``first``'s
-    ranking key) never collapse to the same fragment."""
-    parts = [value.agg]
-    if isinstance(value.source, (FieldKey, FieldSqlKey)):
-        parts.append(agg_kwarg_canonical_str(value.source))
-    parts.extend(
-        f"arg{i}_{agg_kwarg_canonical_str(a)}" for i, a in enumerate(value.args)
-    )
-    parts.extend(f"{k}_{agg_kwarg_canonical_str(v)}" for k, v in value.kwargs)
-    if (grain := value.written_grain) is not None:
-        pks = sorted(_key_fragment(p) for p in grain)
-        if pks:
-            parts.append("by_" + "_".join(pks))
-    return "_".join(parts)
-
-
-_CANONICAL_FRAGMENT_KINDS = (FieldKey, FieldSqlKey, AggregateKey, TransformKey, AttachedKey)
-
-
-def _key_fragment(key: ValueKey) -> str:
-    """Name fragment of any key: a field, aggregate, transform or attached key by its canonical form, any other by
-    its sanitised expression text."""
-    if isinstance(key, _CANONICAL_FRAGMENT_KINDS):
-        return agg_kwarg_canonical_str(key)
-    return auto_name_from_expression(key_display(key))
-
-
-def _time_aware_key_display(key: ValueKey) -> str:
-    """A partition/time key's display with a ``TimeTruncKey``'s granularity kept, so
-    the same field bucketed month vs year yields distinct fragments (identity)."""
-    display = partition_key_fragment(key)
-    if isinstance(key, TimeTruncKey):
-        return f"{display}_{key.granularity}"
-    return display
-
-
-def _transform_key_canonical_str(value: TransformKey) -> str:
-    """Canonical fragment for a transform-valued parameter (alias/identity
-    only — render reads the picked field). Op, its scalar kwargs, the input
-    fragment, its rank partition keys, and the resolved time key — every time key
-    carrying its granularity (a bucketed ``cumsum`` differs from an unbucketed one)."""
-    parts = [value.op]
-    parts.extend(f"{k}_{agg_kwarg_canonical_str(v)}" for k, v in value.kwargs)
-    parts.append(_key_fragment(value.input))
-    if value.partition_keys:
-        parts.append(
-            "by_" + "_".join(sorted(_time_aware_key_display(p) for p in value.partition_keys))
-        )
-    if value.time_key is not None:
-        parts.append(_time_aware_key_display(value.time_key))
-    return "_".join(parts)
-
-
-def canonical_agg_name(
-    metric_name: str,
-    aggregation_name: str,
-    agg_args: list[str] | None = None,
-    agg_kwargs: dict | None = None,
-) -> str:
-    """Canonical hidden-field name for an aggregated metric ref (``sum(revenue)`` → ``revenue_sum``, ``count(*)`` → ``_count``)."""
-    suffix = agg_signature_suffix(agg_args, agg_kwargs)
-    if metric_name == "*":
-        return f"_{aggregation_name}{suffix}"
-    return f"{metric_name}_{aggregation_name}{suffix}"
 
 
 def functional_agg_text(*, source: str, suffix: str) -> str:

@@ -54,7 +54,7 @@ A numeric aggregation reads a boolean parameter the same way (`weighted_avg(orde
 **Naming.** The result key derives from the expression via the same sanitizer
 used for computed dimensions: `sum(orders.amount - orders.cost)` →
 `orders.amount_cost_sum`, formatting-insensitively (`sum(orders.amount-orders.cost)` is the
-same key). Every operand is named by its expression text — date comparisons, nested aggregates and transforms included — spelled from the operands' common dataset, which the key carries (`sum(customers.spend - 1)` → `customers.spend_1_sum`, under every population). Very long expressions fold to a stable-hash key. An explicit
+same key). Every operand is named as it would be as a column of its own — a nested aggregate or transform by its own result name (`sum(orders.amount * avg(orders.amount, partition_by=orders.status))` → `orders.amount_amount_avg_partition_by_status_sum`), a time bucket by its source and granularity — spelled from the operands' common dataset, which the key carries (`sum(customers.spend - 1)` → `customers.spend_1_sum`, under every population). A name over 48 characters folds once, at the end, to a stable-hash key. An explicit
 `name` overrides the derived key; two *different* expressions whose derived
 keys collide (`sum(orders.amount - orders.cost)` and `sum(orders.amount + orders.cost)`) fail with a
 duplicate-key error asking for a rename.
@@ -90,7 +90,7 @@ An aggregate, transform or metric inside `c` is rejected, the clause composes wi
 On a custom aggregation the clause restricts the rows its expression reads (`COUNT(*)` included), and a grouped cell with no passing rows reads NULL.
 On a [re-aggregation](#re-aggregation-aggregate-over-an-attached-value) it keeps the operand cells passing `c` (`sum(sum(orders.amount, partition_by=[orders.city, orders.region])) FILTER (WHERE orders.city = 'Alpha')`); `c` must be determined by the operand grain, else a typed error names the `partition_by=` remedy.
 
-An unnamed filtered aggregation's result key is its expression text (`count(orders.*) FILTER (WHERE orders.status = 'paid')` → `orders.count_filter_where_status_paid`), the same with or without a `{variable}` in the condition.
+An unnamed filtered aggregation's result key is its expression text (`count(orders.*) FILTER (WHERE orders.status = 'paid')` → `orders._count_filter_status_paid`), the same with or without a `{variable}` in the condition.
 
 ### Windowed aggregations
 
@@ -274,7 +274,7 @@ Metric expressions define what aggregated values a query returns. They go in the
 ]
 ```
 
-The `name` is optional — if omitted, an expression that is more than a plain aggregate reference derives it from its references' common dataset and its sanitized text (`"sum(orders.revenue) / count(orders.*)"` → `orders.revenue_sum_count`; very long names hash-fold), while plain references keep their usual keys (`count(orders.*)` → `orders._count`). The `label` is an optional human-readable display name for the field.
+The `name` is optional — if omitted, an expression that is more than a plain aggregate reference derives it from its references' common dataset and its parts' names, each part named as its own column (`"sum(orders.revenue) / count(orders.*)"` → `orders.revenue_sum_count`, `"sum(orders.revenue - 1) * 2"` → `orders.revenue_1_sum_2`; a name over 48 characters folds once, at the end), while plain references keep their usual keys (`count(orders.*)` → `orders._count`). The `label` is an optional human-readable display name for the field.
 
 When a metric is renamed via `name`, query filters and ORDER BY entries in the same node accept either form — the raw aggregation expression or the user alias. See [Filters → Filtering on Computed Metrics](filters.md#filtering-on-computed-metrics).
 
@@ -478,7 +478,7 @@ The rank family's `partition_by=` may name a computed dimension, as an aggregati
 
 Every Mode B position reads Ossie's window syntax: `function(args) OVER ([PARTITION BY …] [ORDER BY … [ASC|DESC] [NULLS FIRST|LAST]] [ROWS|RANGE frame])`. The function is a ranking function (`ROW_NUMBER`, `RANK`, `DENSE_RANK`, `PERCENT_RANK`, `CUME_DIST`, `NTILE(n)`), an offset function (`LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`) or an Ossie aggregation (`SUM`, `COUNT`, `AVG`, `MIN`, `MAX`, `STDDEV`, `VARIANCE`, …, with or without `FILTER (WHERE …)`); `first`, `last`, `collect` and custom aggregations are refused under `OVER`.
 
-A window whose arguments and keys hold no aggregate is **row-level**: a column of the dataset its references are anchored at, computed over that dataset's filtered rows before any join, query filter or aggregation, exactly as a field declared with the same text. So a query's filters do not change it:
+A window whose arguments and keys hold no aggregate is **row-level**: read as a column of the dataset its references are anchored at, computed over that dataset's rows the query's field filters keep, as SQL's `WHERE` applies before its windows:
 
 ```json
 {
@@ -489,7 +489,7 @@ A window whose arguments and keys hold no aggregate is **row-level**: a column o
 }
 ```
 
-returns each order's number among all orders of its region, the filtered-out order 1 included. Filter on the window (`ROW_NUMBER() OVER (…) = 1`) to keep the first rows.
+numbers each order among its region's orders the filter keeps, order 1 left out. A filter on the window (`ROW_NUMBER() OVER (…) = 1`) applies after the windows, and measure filters, order and limit never change one. A field declared with the same text is computed before any query filter, over all its dataset's rows; to window over every row, declare such a field or compute the window in an inner stage. A row-level window over a dataset with no primary key runs only over the query's own population.
 
 A window with an aggregate among its arguments or keys is **measure-level**: a transform over its operand's cells, with SQL's meaning. Its keys are aggregates or determined by its operand grain (a query dimension, or a row-level expression of them); dimensions it does not name do not partition it, and measure filters apply afterwards:
 

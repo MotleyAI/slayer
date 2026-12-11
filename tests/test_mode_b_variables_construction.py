@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from slayer.core.query import QueryDimension, SlayerQuery
+from slayer.engine.extensions import stage_output_names
 
 _CANNOT_NAME = re.compile(r"can(?:'|no)t name")
 
@@ -19,7 +20,8 @@ def build(**kw: Any) -> SlayerQuery:
 def test_string_dimension_with_placeholder() -> None:
     q = build(dimensions=["orders.amount * {k}"])
     assert q.dimensions == [QueryDimension(field="orders.amount * {k}")]
-    assert [d.name for d in q.dimensions or []] == ["amount_k"]
+    assert [d.name for d in q.dimensions or []] == [None]
+    assert stage_output_names(q) == ["amount_k"]
 
 
 def test_order_expression_with_placeholder() -> None:

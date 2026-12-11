@@ -285,7 +285,7 @@ class TestCrossModelExpressions:
         # No rename → the dotted leaf's dots collapse into the auto-named key.
         resp = await exec_backend.execute(orders_q(
             dimensions=["orders.status"], metrics=["sum(orders.amount - customers.discount)"]))
-        assert "sum_orders_amount_customers_discount" in resp.columns
+        assert "orders_amount_customers_discount_sum" in resp.columns
 
 
 # --------------------------------------------------------------------------- #

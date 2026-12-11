@@ -3286,12 +3286,10 @@ _STATEMENT_OPS = {"==": "=", "!=": "<>"}
 
 
 class _Style(Enum):
-    """How the renderer spells: canonical with written quoting kept, canonical quote-blind (identity), or the pre-2.0
-    result-name seed (quote-blind)."""
+    """How the renderer spells: canonical with written quoting kept, or canonical quote-blind (identity)."""
 
     CANONICAL = "canonical"
     IDENTITY = "identity"
-    LEGACY = "legacy"
     #: Canonical, as a SLayer SQL statement spells it.
     STATEMENT = "statement"
 
@@ -3303,7 +3301,7 @@ def _is_null(node: Any) -> bool:
 def _argument_text(node: Any, *, style: _Style) -> str:
     """A non-scalar call's argument: a ``name = value`` comparison parenthesised, so it never reads as a keyword."""
     text = _render(node, style=style)
-    if (style is not _Style.LEGACY and isinstance(node, Cmp) and node.op == "==" and isinstance(node.left, Ref)
+    if (isinstance(node, Cmp) and node.op == "==" and isinstance(node.left, Ref)
             and not _reference_text(node.left, style=style).startswith('"')):
         return f"({text})"
     return text
@@ -3322,11 +3320,11 @@ def _canonical_call_params(
 
 
 def _canonical_kwarg(name: str, value: Any, *, bare_direction: bool, style: _Style) -> str:
-    """``name=value``; a transform's recognised ``direction`` renders normalised (bare in the legacy seed)."""
+    """``name=value``; a transform's recognised ``direction`` renders normalised."""
     if bare_direction and name == "direction" and isinstance(value, Literal):
         direction = normalize_direction(value.value)
         if direction is not None:
-            return direction if style is _Style.LEGACY else f"direction='{direction}'"
+            return f"direction='{direction}'"
     return f"{name}={_canonical_kwarg_text(value, style=style)}"
 
 
@@ -3393,8 +3391,9 @@ _ARITH_PREC = {"+": _P_ADD, "-": _P_ADD, "*": _P_MUL, "/": _P_MUL, "%": _P_MUL}
 
 
 def _written_in(node: Any, *, style: _Style) -> bool:
-    """Whether ``node`` renders as ``x in y``: a list membership, outside the legacy seed."""
-    return style is not _Style.LEGACY and isinstance(node, ScalarCall) and node.list_membership is not None
+    """Whether ``node`` renders as ``x in y``: a list membership."""
+    del style
+    return isinstance(node, ScalarCall) and node.list_membership is not None
 
 
 def _precedence(node: Any, *, style: _Style) -> int:
@@ -3446,12 +3445,6 @@ def quote_blind_metric_text(parsed: Any) -> str:
     return _render(parsed, style=_Style.IDENTITY)
 
 
-def legacy_result_name_seed(parsed: Any) -> str:
-    """The text result keys are named from: the canonical text in the pre-2.0 aggregation spelling, so keys stay
-    stable. Never parsed or shown."""
-    return _render(parsed, style=_Style.LEGACY)
-
-
 def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat per-node-kind rendering table; each branch is one spelling rule.
     if isinstance(parsed, SUBQUERY_NODES):
         return _subquery_text(parsed, style=style)
@@ -3494,11 +3487,11 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
     if isinstance(parsed, (Arith, Cmp)):
         prec = _precedence(parsed, style=style)
         left = _operand_text(parsed.left, minimum=prec + 1 if isinstance(parsed, Cmp) else prec, style=style)
-        if style is not _Style.LEGACY and isinstance(parsed, Cmp) and parsed.op in ("is", _IS_NOT) and _is_null(parsed.right):
+        if isinstance(parsed, Cmp) and parsed.op in ("is", _IS_NOT) and _is_null(parsed.right):
             return f"{left} {parsed.op.upper()} NULL"
         right = _operand_text(parsed.right, minimum=prec + 1, style=style)
         ops = _STATEMENT_OPS if style is _Style.STATEMENT else _CANONICAL_OPS
-        return f"{left} {parsed.op if style is _Style.LEGACY else ops.get(parsed.op, parsed.op)} {right}"
+        return f"{left} {ops.get(parsed.op, parsed.op)} {right}"
     if isinstance(parsed, UnaryOp):
         operand = _operand_text(parsed.operand, minimum=_precedence(parsed, style=style) + 1, style=style)
         return f"not {operand}" if parsed.op == "not" else f"{parsed.op}{operand}"
@@ -3549,7 +3542,7 @@ def _window_head_text(call: ParsedExpr, *, style: _Style) -> str:
     elif call.agg == "count_distinct":
         head = f"COUNT(DISTINCT {_render(call.source, style=style)})"
     else:
-        return _canonical_agg_text(call, style=_Style.CANONICAL if style is _Style.LEGACY else style)
+        return _canonical_agg_text(call, style=style)
     return head if call.filter is None else f"{head} FILTER (WHERE {_render(call.filter, style=style)})"
 
 
@@ -3564,14 +3557,10 @@ def _frame_text(frame: WindowFrame) -> str:
 
 
 def _canonical_agg_text(parsed: AggCall, *, style: _Style) -> str:
-    source = _render(parsed.source, style=style)
-    if style is _Style.LEGACY and isinstance(parsed.source, (Ref, DottedRef, StarSource)):
-        text = f"{source}:{parsed.agg}{_canonical_call_params(parsed.args, parsed.kwargs, style=style)}"
-    else:
-        parts = [_argument_text(parsed.source, style=style)]
-        parts += [_argument_text(a, style=style) for a in parsed.args]
-        parts += [f"{k}={_canonical_kwarg_text(v, style=style)}" for k, v in parsed.kwargs]
-        text = f"{parsed.agg}({', '.join(parts)})"
+    parts = [_argument_text(parsed.source, style=style)]
+    parts += [_argument_text(a, style=style) for a in parsed.args]
+    parts += [f"{k}={_canonical_kwarg_text(v, style=style)}" for k, v in parsed.kwargs]
+    text = f"{parsed.agg}({', '.join(parts)})"
     if parsed.filter is not None:
         text += f" FILTER (WHERE {_render(parsed.filter, style=style)})"
     return text
@@ -5770,7 +5759,7 @@ __all__ = [
     "aggregation_reading", "bind_variables", "call_keywords", "call_source", "canonical_metric_text",
     "classify_arguments", "colon_twin", "comparison_hint",
     "bare_literal_text", "dotted_quoting", "drop_root_hop", "drop_root_qualifier", "has_bindings", "keyword_spelling",
-    "legacy_result_name_seed", "map_refs", "metric_dependency_problems", "metric_text_at_path", "onto_path",
+    "map_refs", "metric_dependency_problems", "metric_text_at_path", "onto_path",
     "quote_blind_metric_text", "statement_text",
     "parse_bound_expr", "parse_expr", "parse_template", "placeholder_names", "positional_hint", "referenced_paths",
     "respell_references", "rewrite_colon_spans", "root_relative", "split_entity_agg_ref", "StringLiteralSpan",

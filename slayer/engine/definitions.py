@@ -36,7 +36,9 @@ from slayer.sql.definitions import check_metric_forms, with_converted_sql
 from slayer.sql.dialects import dialect_for_ds_type, ossie_token
 from slayer.sql.render.row_expr import render_row_expression
 from slayer.sql.window_detect import holds_window
-from slayer.engine.window_columns import WINDOW_FIELD_PREFIX
+
+#: Name prefix of a field filter's windowed column (reserved ``__slayer_`` space).
+WINDOW_FIELD_PREFIX = "__slayer_window_"
 
 __all__ = [
     "SOURCE_READER_PREFIX", "ColumnTypes", "check_metric_forms", "check_portable_fields", "needs_live_types",

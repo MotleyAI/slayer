@@ -48,6 +48,7 @@ from slayer.core.keys import (
     StarKey,
     TimeTruncKey,
     ValueKey,
+    is_query_window,
     reroot_value_key,
     source_anchor_path,
     substitute_value_keys,
@@ -699,6 +700,16 @@ def reroot_from_root(
             mapping[r] = rerooted
         elif isinstance(r, _PATH_LEAVES):
             mapping[r] = reroot_value_key(r, target_path=tp)
+    for w in reversed(list(walk_value_keys(key))):  # innermost first
+        if is_query_window(w) and w not in mapping:
+            # A query window's anchor reroots as a field at its route does.
+            probe = FieldKey(path=w.anchor, leaf=w.function)
+            moved = _reroot_leaf_via_host(probe, target_path=tp, root_dataset=root_dataset,
+                                          datasets_by_name=datasets_by_name, host_name=host_name)
+            rerooted_probe = moved or reroot_value_key(probe, target_path=tp)
+            assert isinstance(rerooted_probe, FieldKey)
+            anchor = rerooted_probe.path
+            mapping[w] = substitute_value_keys(w, mapping).model_copy(update={"anchor": anchor})
     # One pass, each host leaf mapped once: a stripped leaf equal to a host key
     # is never re-mapped, a via-host leaf never stripped.
     return lower_axis_hops(

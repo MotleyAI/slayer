@@ -14,9 +14,11 @@ import pytest
 
 from slayer.core.errors import GranularityCallError, NameCollisionError
 from slayer.core.models import SlayerDataset
-from slayer.core.query import SlayerQuery, computed_dimension_name, query_stages
+from slayer.core.query import SlayerQuery, query_stages
+from slayer.core.syntax import parse_expr
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
+from slayer.sql.naming import fold_name, name_of_parsed
 from slayer.storage.migrations import CURRENT_VERSIONS
 from tests._dev1920_colon_errors import assert_colon_refused
 from tests._dev1920_fixtures import (  # noqa: F401 — fixture
@@ -36,6 +38,7 @@ from tests._dev1920_fixtures import (  # noqa: F401 — fixture
     store_base,
     stored_query,
 )
+from tests._dev2598_fixtures import folded
 from tests._library_names_fixtures import SUM_A, agg, stored_engine, t_doc, value
 from tests._granularity_rename_fixtures import (
     DS as EVENTS_DS,
@@ -66,10 +69,10 @@ def _fresh(**fields: Any) -> SlayerQuery:
 
 class TestVersions:
     def test_versions_bumped(self) -> None:
-        assert CURRENT_VERSIONS["SlayerModel"] == 32
-        assert CURRENT_VERSIONS["SlayerQuery"] == 20
+        assert CURRENT_VERSIONS["SlayerModel"] == 33
+        assert CURRENT_VERSIONS["SlayerQuery"] == 21
         assert CURRENT_VERSIONS["DatasourceConfig"] == 4
-        assert CURRENT_VERSIONS["Memory"] == 15
+        assert CURRENT_VERSIONS["Memory"] == 16
 
 
 #: (stored metric expression, the expression it loads as).
@@ -207,7 +210,7 @@ KEYED_DIMENSIONS = [
 KEYED_MEASURES = ["amount:sum / *:count", "amount:sum + price:sum + balance:sum + *:count + price:max + price:min"]
 RECORDED_KEYS = [
     "amount_sum_partition_by_region", "iif_amount_sum_partition_by_002eb04b_gh_other", "band",
-    "orders.amount_sum_count", "orders.amount_sum_price_sum_balance_4ffaf4a2_rice_min",
+    "orders.amount_sum_count", "orders." + folded("amount_sum_price_sum_balance_sum_count_price_max_price_min"),
 ]
 
 
@@ -221,7 +224,7 @@ class TestKeysAndNames:
             "case when sum(amount, partition_by=customer_id) > 50 then 'high' else 'other' end",
             "sum(amount, partition_by=status)",
         ]
-        assert [d.alias == computed_dimension_name(d.template) for d in dims] == [True, True, False]
+        assert [d.alias == fold_name(name_of_parsed(parse_expr(d.template))) for d in dims] == [True, False, False]
 
     def test_names_survive_a_dump(self) -> None:
         query = _stored(dimensions=KEYED_DIMENSIONS)
