@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field, computed_field
 
 from slayer.core.warnings import OntologyMismatchWarning, RuleNotEvaluatedWarning
 
-OntologyCheck = Literal["identifier", "multiplicity", "constraint", "required_link", "not_checked", "not_evaluated"]
+OntologyCheck = Literal["identifier", "multiplicity", "constraint", "required_link", "rule", "not_checked",
+                        "not_evaluated"]
 
 
 def _listed(values: list[Any]) -> str:
@@ -34,8 +35,9 @@ class OntologyFinding(BaseModel):
     violations: int | None = None
     samples: list[Any] = []
     suggestion: str | None = None
+    #: A ``not_checked`` or ``not_evaluated`` finding's ``ConceptQueryReason`` value.
     reason: str | None = None
-    #: What a ``not_evaluated`` reason names; left out of every other finding.
+    #: What ``reason`` names; left out when there is none.
     detail: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property
@@ -59,15 +61,27 @@ class OntologyFinding(BaseModel):
         if self.check == "required_link":
             return (f"{head}: {self.violations} '{self.concept}' object(s) from {self.position} have no "
                     f"'{self.relationship}'" + (f", e.g. {_listed(self.samples)}." if self.samples else "."))
+        if self.check == "rule":
+            return self._rule_summary(head)
         if self.check == "not_evaluated":
             return not_evaluated_text(member=self.member or "", reason=self.reason or "", entry=self.constraint,
                                       detail=self.detail, head=head)
+        return self._not_checked_summary(head)
+
+    def _not_checked_summary(self, head: str) -> str:
         what = "it"
         if self.constraint:
-            what = f"'{self.constraint}'"
+            what = f"'{self.constraint}'" + (f" of '{self.member}'" if self.member else "")
         elif self.position:
             what = f"position {self.position}"
-        return f"{head}: {what} is not checked: {self.reason}"
+        return f"{head}: {what} is not checked ({self.reason})" + (f": {self.detail}." if self.detail else ".")
+
+    def _rule_summary(self, head: str) -> str:
+        if self.member is None:
+            held = "does not hold" if self.violations else "holds"
+            return f"{head}: '{self.constraint}' {held}."
+        return (f"{head}: {self.violations} '{self.concept}' object(s) violate '{self.constraint}' of "
+                f"'{self.member}'" + (f", e.g. {_listed(self.samples)}." if self.samples else "."))
 
     def as_warning(self) -> OntologyMismatchWarning | RuleNotEvaluatedWarning:
         """This identifier, multiplicity or ``not_evaluated`` finding as a save warning."""

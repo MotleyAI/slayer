@@ -4,6 +4,7 @@ not evaluated (``ontologies/concept-queries``). Pure: no mapping, no data."""
 from __future__ import annotations
 
 from collections.abc import Iterator
+from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,6 +22,7 @@ from slayer.ontology.ontology import Ontology, Relationship
 RuleForm = Literal["row", "aggregate", "concept"]
 _R = ConceptQueryReason
 _COMPARISONS = frozenset({"==", "!=", "<", "<=", ">", ">="})
+_NOT_A_CONDITION = "a rule that is not a condition"
 
 
 class CompiledRule(BaseModel):
@@ -93,6 +95,35 @@ def _null_test(tree: Any) -> Cmp:
     return Cmp(op="is not", left=tree, right=LiteralNode(value=None))
 
 
+def _all(trees: list[Any]) -> Any:
+    return trees[0] if len(trees) == 1 else BoolOp(op="and", operands=tuple(trees))
+
+
+def _guarded(atom: Any, *operands: Any) -> Any:
+    """``atom`` two-valued: false wherever an operand has no value."""
+    guards: list[Any] = []
+    for operand in operands:
+        guard = _null_test(operand)
+        if not _constant(operand) and not _condition(operand) and guard not in guards:
+            guards.append(guard)
+    return _all([*guards, atom])
+
+
+def _constant(tree: Any) -> bool:
+    if isinstance(tree, UnaryOp) and tree.op == "-":
+        return _constant(tree.operand)
+    return isinstance(tree, (LiteralNode, TupleLit))
+
+
+def _condition(tree: Any) -> bool:
+    """A compiled tree that is already a two-valued condition."""
+    return isinstance(tree, (Cmp, BoolOp)) or (isinstance(tree, UnaryOp) and tree.op == "not")
+
+
+def _at(read: tuple[DottedRef, Place]) -> tuple[DottedRef, str]:
+    return read[0], read[1].concept
+
+
 def _known_function(name: str, argc: int) -> bool:
     spec = SCALAR_SPECS.get(name.lower())
     if spec is not None:
@@ -110,9 +141,17 @@ class _Entry:
         self.head = head
         self.bound: dict[str, Any] = {}
         self.kinds: dict[str, str | None] = {}
+        #: The objects each name bound to an entity path reaches.
+        self.places: dict[str, Place] = {}
 
     def var(self, name: str, *, quoted: bool = False) -> _Var | None:
         return self.variables.get(identifier_key(name, quoted=quoted))
+
+    def bind(self, key: str, tree: Any, *, place: Place | None = None, kind: str | None = None) -> None:
+        self.bound[key] = tree
+        self.kinds[key] = kind
+        if place is not None and place.link is None:
+            self.places[key] = place
 
     def foreign(self, name: str) -> _Unread:
         """Why a path head that is no variable of the rule is refused."""
@@ -121,25 +160,65 @@ class _Entry:
         return _Unread(_R.DATASET_FIELD, name)
 
     def path(self, parts: list[tuple[str, bool]], *, existence: bool) -> tuple[DottedRef, Member | None, Place | None]:
-        """A path from the head variable, walked; ``existence``: read only as an existence test."""
+        """A path from the head variable or a name bound to an entity path, walked; ``existence``: read only as an
+        existence test."""
         name, quoted = parts[0]
-        found = self.var(name, quoted=quoted)
-        if found is None:
-            raise self.foreign(name)
-        if identifier_key(name, quoted=quoted) != self.head:
-            raise _Unread(_R.OUTSIDE_SUBSET, f"a path from {name!r}, which is not the variable the rule reads from")
-        place: Place | None = Place(concept=found.concept)
+        key = identifier_key(name, quoted=quoted)
+        start: tuple[str, ...]
+        if key in self.places:
+            start, place = tuple(self.bound[key].parts), self.places[key]
+        else:
+            found = self.var(name, quoted=quoted)
+            if found is None:
+                raise self.foreign(name)
+            if key != self.head:
+                raise _Unread(_R.OUTSIDE_SUBSET, f"a path from {name!r}, which is not the variable the rule reads from")
+            start, place = (found.concept,), Place(concept=found.concept)
+        tree, last, reached = self.walk(place, parts[1:], existence=existence)
+        return DottedRef(parts=(*start, *tree)), last, reached
+
+    def walk(self, start: Place, parts: list[tuple[str, bool]], *,
+             existence: bool) -> tuple[tuple[str, ...], Member | None, Place | None]:
+        """The segments ``parts`` walked from ``start``: the names walked, the last member and the place reached."""
+        place: Place | None = start
         last: Member | None = None
-        for i, (segment, segment_quoted) in enumerate(parts[1:], start=1):
+        for i, (segment, segment_quoted) in enumerate(parts, start=1):
             if place is None:
                 raise _Unread(_R.UNKNOWN_NAME, segment)
             last = member(self.ontology, place, segment, quoted=segment_quoted)
             if last is None:
                 raise _Unread(_R.UNKNOWN_NAME, segment)
-            if not last.functional and not (existence and i == len(parts) - 1):
+            if not last.functional and not (existence and i == len(parts)):
                 raise _Unread(_R.NOT_FUNCTIONAL, last.relationship.label)
             place = last.reaches
-        return DottedRef(parts=(found.concept, *(p for p, _ in parts[1:]))), last, place
+        return tuple(p for p, _ in parts), last, place
+
+    def entity(self, node: Any) -> tuple[DottedRef, Place] | None:
+        """``node``'s path and the objects it reaches, when it reads an entity: the head variable, a name bound to an
+        entity path, or a path reaching objects."""
+        if isinstance(node, Ref):
+            key = identifier_key(node.name, quoted=node.quoted)
+            if key in self.places:
+                return self.bound[key], self.places[key]
+            found = self.variables.get(key)
+            if key == self.head and found is not None and key not in self.bound:
+                return DottedRef(parts=(found.concept,)), Place(concept=found.concept)
+            return None
+        if isinstance(node, DottedRef):
+            tree, _, place = self.path([(p, node.quoted_at(i)) for i, p in enumerate(node.parts)], existence=False)
+            return (tree, place) if place is not None and place.link is None else None
+        return None
+
+    def same_objects(self, op: str, left: tuple[DottedRef, Place] | None, right: tuple[DottedRef, Place] | None,
+                     *, name: str) -> Any:
+        """Two entity reads compared (``==`` or ``!=``): equal when every identifying value is."""
+        if left is None or right is None or not self.ontology.related(left[1].concept, right[1].concept):
+            raise _Unread(_R.TYPE_MISMATCH, f"{name}: an entity compared with a value or an unrelated entity")
+        lefts, rights = self.leaves(*_at(left)), self.leaves(*_at(right))
+        if len(lefts) != len(rights):
+            raise _Unread(_R.TYPE_MISMATCH, f"{name}: entities identified differently")
+        equal = _all([Cmp(op="==", left=a, right=b) for a, b in zip(lefts, rights)])
+        return _guarded(equal if op == "==" else UnaryOp(op="not", operand=equal), *lefts, *rights)
 
     def leaves(self, tree: DottedRef, concept: str) -> list[Any]:
         return [DottedRef(parts=(*tree.parts, *rest)) for rest in identifier_paths(self.ontology, concept)]
@@ -217,14 +296,20 @@ class _Entry:
 
     def comparison(self, node: Cmp) -> Any:
         if node.op in ("in", "not in") and isinstance(node.right, TupleLit):
-            return Cmp(op=node.op, left=self.value(node.left)[0], right=node.right)
+            left = self.value(node.left)[0]
+            return _guarded(Cmp(op=node.op, left=left, right=node.right), left)
         if node.op not in _COMPARISONS:
             raise _Unread(_R.OUTSIDE_SUBSET, node.op)
+        objects = self.entity(node.left), self.entity(node.right)
+        if objects != (None, None):
+            if node.op not in ("==", "!="):
+                raise _Unread(_R.OUTSIDE_SUBSET, f"entities compared with {node.op}")
+            return self.same_objects(node.op, *objects, name=node.op)
         left, left_kind = self.value(node.left)
         right, right_kind = self.value(node.right)
         if left_kind is not None and right_kind is not None and left_kind != right_kind:
             raise _Unread(_R.TYPE_MISMATCH, f"{left_kind} compared with {right_kind}")
-        return Cmp(op=node.op, left=left, right=right)
+        return _guarded(Cmp(op=node.op, left=left, right=right), left, right)
 
     def exists(self, node: Any) -> Any:
         if not isinstance(node, DottedRef):
@@ -249,13 +334,15 @@ class _Entry:
         if arguments is None or len(arguments) != 1:
             raise _Unread(_R.OUTSIDE_SUBSET, "a fact that is not a binary relationship's")
         tree, last, place = self.fact_path(node)
-        argument, kind = self.value(arguments[0])
         if place is not None:
-            raise _Unread(_R.OUTSIDE_SUBSET, "a fact comparing an entity")
+            if place.link is not None:
+                raise _Unread(_R.OUTSIDE_SUBSET, "a fact of a relationship of arity three or more")
+            return self.same_objects("==", (tree, place), self.entity(arguments[0]), name=steps[-1].name)
+        argument, kind = self.value(arguments[0])
         target_kind = value_kind(self.ontology, last.target if last else None)
         if kind is not None and target_kind is not None and kind != target_kind:
             raise _Unread(_R.TYPE_MISMATCH, steps[-1].name)
-        return Cmp(op="==", left=tree, right=argument)
+        return _guarded(Cmp(op="==", left=tree, right=argument), tree, argument)
 
     def fact_path(self, node: FormulaFact) -> tuple[DottedRef, Member | None, Place | None]:
         """The path a fact's relationship reads (its arguments checked against its roles)."""
@@ -386,8 +473,10 @@ def _binding(entry: _Entry, conjunct: Any, *, variables: dict[str, _Var],
             return _role_binding(entry, role, side.name, other, relationship=relationship)
     for side, other in sides:
         if isinstance(side, Ref) and _free(entry, side):
-            _remember(entry, identifier_key(side.name, quoted=side.quoted), *entry.value(other))
-            return None, entry.bound[identifier_key(side.name, quoted=side.quoted)], None
+            key = identifier_key(side.name, quoted=side.quoted)
+            value, kind = entry.value(other)
+            entry.bind(key, value, kind=kind)
+            return None, value, None
     return None
 
 
@@ -411,13 +500,8 @@ def _role_binding(entry: _Entry, role: int, name: str, other: Any, *,
         return _bind(entry, role, tree, relationship=relationship, last=last, place=place, name=name)
     value, kind = entry.value(other)
     _check_kind(entry, relationship.roles[role - 1], kind, name=name)
-    _remember(entry, identifier_key(name), value, kind)
+    entry.bind(identifier_key(name), value, kind=kind)
     return role, value, None
-
-
-def _remember(entry: _Entry, key: str, value: Any, kind: str | None) -> None:
-    entry.bound[key] = value
-    entry.kinds[key] = kind
 
 
 def _free(entry: _Entry, node: Ref) -> bool:
@@ -445,7 +529,7 @@ def _bind(entry: _Entry, role: int, tree: DottedRef, *, relationship: Relationsh
         _check_kind(entry, concept, "boolean", name=name)
     else:
         _check_kind(entry, concept, value_kind(entry.ontology, last.target if last else None), name=name)
-    entry.bound[identifier_key(name)] = tree
+    entry.bind(identifier_key(name), tree, place=place)
     return role, tree, place
 
 
@@ -595,6 +679,202 @@ def _heads(tree: Any) -> Iterator[str]:
             yield node.parts[0]
         elif isinstance(node, FormulaFact):
             yield node.steps[0].name
+
+
+def _named_heads(tree: Any) -> Iterator[tuple[str, bool]]:
+    """Every name a path, a fact or a bare reference of ``tree`` starts from, and whether it was quoted."""
+    for node in walk_parsed(tree):
+        head = _head_of(node)
+        if head is not None:
+            yield head
+
+
+def _no_aggregate(tree: Any) -> None:
+    if any(isinstance(n, FormulaAggregate) for n in walk_parsed(tree)):
+        raise _Unread(_R.OUTSIDE_SUBSET, "an aggregate in a rule on one object")
+
+
+# --------------------------------------------------------------------------- #
+# requires entries
+# --------------------------------------------------------------------------- #
+RequiresLevel = Literal["document", "entity", "value", "relationship"]
+
+
+class RequiresCheck(BaseModel):
+    """A ``requires`` entry compiled: ``condition`` holds for every object of ``population`` within ``scope``
+    (identified by ``keys``); at document level it reads each of ``aggregates`` (one row each) as ``a<i>``; at value
+    level it reads ``variable`` as the value. Trees read concepts."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    condition: Any
+    population: str | None = None
+    keys: list[Any] = []
+    scope: list[Any] = []
+    aggregates: list[CompiledRule] = []
+    variable: str | None = None
+
+
+class RequiresRule(BaseModel):
+    """One ``requires`` entry read at its ``level``: a required link, a compiled ``check``, or ``reason`` (with
+    ``detail``) it is not checked."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    level: RequiresLevel
+    concept: str | None = None
+    relationship: str | None = None
+    entry: str
+    required_link: bool = False
+    reason: ConceptQueryReason | None = None
+    detail: str | None = None
+    check: RequiresCheck | None = Field(default=None, exclude=True)
+
+    @property
+    def member(self) -> str:
+        """``Concept.relationship``, the concept, or ``""`` at document level."""
+        return f"{self.concept}.{self.relationship}" if self.relationship else self.concept or ""
+
+    @property
+    def evaluated(self) -> bool:
+        return self.reason is None
+
+
+def link_requirement(ontology: Ontology, concept: str, tree: Any) -> Relationship | None:
+    """The relationship an entity's single-path ``requires`` entry demands a link through; ``None`` otherwise."""
+    if not ontology.is_entity(concept) or not isinstance(tree, DottedRef) or len(tree.parts) != 2:
+        return None
+    found = ontology.resolve(concept, ".".join(tree.parts))
+    return found if found is not None and found.arity <= 2 else None
+
+
+class _Document(_Entry):
+    """A document-level formula: each aggregate (``EXISTS`` read as a count) a one-row stage, read as ``a<i>``."""
+
+    def __init__(self, ontology: Ontology) -> None:
+        super().__init__(ontology, {}, head="")
+        self.aggregates: list[CompiledRule] = []
+
+    def value(self, node: Any) -> tuple[Any, str | None]:
+        if isinstance(node, FormulaAggregate):
+            return self.aggregate(node)
+        return super().value(node)
+
+    def condition(self, node: Any) -> Any:
+        if isinstance(node, FormulaExists):
+            anchor = _anchor(self.ontology, FormulaAggregate(method="COUNT", values=(), where=node.formula),
+                             variables={})
+            count, _ = self.aggregate(FormulaAggregate(method="COUNT", values=(Ref(name=anchor),), where=node.formula))
+            return Cmp(op=">", left=count, right=LiteralNode(value=Decimal(0)))
+        return super().condition(node)
+
+    def aggregate(self, node: FormulaAggregate) -> tuple[Ref, str | None]:
+        if node.group_by:
+            raise _Unread(_R.OUTSIDE_SUBSET, "a grouped aggregate in a document rule")
+        if len(node.values) != 1:
+            raise _Unread(_R.OUTSIDE_SUBSET, "an aggregate of several values")
+        anchor = _anchor(self.ontology, node, variables={})
+        inner = _Entry(self.ontology, {identifier_key(anchor): _Var(concept=anchor)}, head=identifier_key(anchor))
+        condition = [inner.condition(c) for c in _conjuncts(node.where)] if node.where is not None else []
+        metric, kind = _aggregated(inner, node, anchor=anchor)
+        self.aggregates.append(CompiledRule(population=anchor, dimensions=[], metric=metric, condition=condition))
+        return Ref(name=f"a{len(self.aggregates) - 1}"), kind
+
+
+def _document_check(ontology: Ontology, tree: Any) -> RequiresCheck:
+    if not _boolean(tree):
+        raise _Unread(_R.OUTSIDE_SUBSET, "a document rule that is not a condition")
+    entry = _Document(ontology)
+    condition = entry.condition(tree)
+    if not entry.aggregates:
+        raise _Unread(_R.OUTSIDE_SUBSET, "a document rule reading no concept")
+    return RequiresCheck(condition=condition, aggregates=entry.aggregates)
+
+
+def _entity_check(ontology: Ontology, concept: str, tree: Any) -> RequiresCheck:
+    """A rule on one variable named after ``concept`` or a supertype, for every object of ``concept``."""
+    _no_aggregate(tree)
+    names = {identifier_key(a) for a in ontology.ancestors(concept)}
+    heads = {identifier_key(n, quoted=q) for n, q in _named_heads(tree)} & names
+    if len(heads) > 1:
+        raise _Unread(_R.OUTSIDE_SUBSET, "a rule on several variables")
+    head = next(iter(heads), identifier_key(concept))
+    entry = _Entry(ontology, {head: _Var(concept=concept)}, head=head)
+    if not _boolean(tree) and not isinstance(tree, (Ref, DottedRef)):
+        raise _Unread(_R.OUTSIDE_SUBSET, _NOT_A_CONDITION)
+    return RequiresCheck(population=concept, keys=entry.leaves(DottedRef(parts=(concept,)), concept),
+                         condition=entry.condition(tree))
+
+
+def _relationship_check(ontology: Ontology, relationship: Relationship, tree: Any) -> RequiresCheck:
+    """A role constraint: for every first-role object with a link, a further role read through the relationship."""
+    _no_aggregate(tree)
+    variables = _role_variables(relationship)
+    first = relationship.effective_names[0]
+    entry = _Entry(ontology, variables, head=identifier_key(first))
+    further = {k for k, v in variables.items() if v.role}
+    read = {identifier_key(n, quoted=q) for n, q in _named_heads(tree)} & further
+    if read and relationship.arity > 2:
+        raise _Unread(_R.OUTSIDE_SUBSET, "a further role of a relationship of arity three or more")
+    link = [(first, False), (relationship.name, False)]
+    if read:
+        tree_of, last, place = entry.path(link, existence=False)
+        target = last.target if last is not None and place is None else None
+        entry.bind(next(iter(read)), tree_of, place=place, kind=value_kind(ontology, target))
+    if not _boolean(tree) and not isinstance(tree, (Ref, DottedRef)):
+        raise _Unread(_R.OUTSIDE_SUBSET, _NOT_A_CONDITION)
+    return RequiresCheck(population=relationship.concept,
+                         keys=entry.leaves(DottedRef(parts=(relationship.concept,)), relationship.concept),
+                         scope=[entry.exists(DottedRef(parts=tuple(p for p, _ in link)))],
+                         condition=entry.condition(tree))
+
+
+def _value_check(ontology: Ontology, concept: str, tree: Any) -> RequiresCheck:
+    """A condition on the value type ``concept`` alone, read at every position it plays."""
+    entry = _Entry(ontology, {}, head="")
+    entry.bind(identifier_key(concept), Ref(name=concept), kind=value_kind(ontology, concept))
+    if not _boolean(tree) and not isinstance(tree, Ref):
+        raise _Unread(_R.OUTSIDE_SUBSET, _NOT_A_CONDITION)
+    return RequiresCheck(variable=concept, condition=entry.condition(tree))
+
+
+def _requires(ontology: Ontology, reading: RequiresRule, relationship: Relationship | None) -> RequiresRule:
+    try:
+        tree = read_formula(reading.entry)
+    except ValueError as problem:
+        return reading.model_copy(update={"reason": _R.UNPARSEABLE, "detail": str(problem)})
+    concept = reading.concept or ""
+    try:
+        if reading.level == "entity" and link_requirement(ontology, concept, tree) is not None:
+            return reading.model_copy(update={"required_link": True})
+        if reading.level == "document":
+            check = _document_check(ontology, tree)
+        elif reading.level == "entity":
+            check = _entity_check(ontology, concept, tree)
+        elif reading.level == "value":
+            check = _value_check(ontology, concept, tree)
+        else:
+            assert relationship is not None
+            check = _relationship_check(ontology, relationship, tree)
+    except _Unread as problem:
+        return reading.model_copy(update={"reason": problem.reason, "detail": problem.detail})
+    except ConceptQueryError as problem:
+        return reading.model_copy(update={"reason": problem.reason, "detail": problem.detail or problem.subject})
+    return reading.model_copy(update={"check": check})
+
+
+def read_requires_rules(ontology: Ontology) -> list[RequiresRule]:
+    """One reading per ``requires`` entry of ``ontology``, document level first, then in document order."""
+    out = [_requires(ontology, RequiresRule(level="document", entry=e), None) for e in ontology.document_requires]
+    for concept in ontology.kinds:
+        level: RequiresLevel = "entity" if ontology.is_entity(concept) else "value"
+        out += [_requires(ontology, RequiresRule(level=level, concept=concept, entry=e), None)
+                for e in ontology.requires.get(concept, [])]
+        for relationship in ontology.relationships.get(concept, {}).values():
+            out += [_requires(ontology, RequiresRule(level="relationship", concept=concept,
+                                                     relationship=relationship.name, entry=e), relationship)
+                    for e in relationship.requires]
+    return out
 
 
 # --------------------------------------------------------------------------- #

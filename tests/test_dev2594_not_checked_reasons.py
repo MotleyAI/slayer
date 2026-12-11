@@ -47,8 +47,10 @@ async def test_each_reason(tmp_path: Path) -> None:
     for entry, (reason, naming) in REASONS.items():
         [listed] = unchecked(found, entry)
         assert (listed.ontology, reason_of(listed)) == (PEOPLE, reason), listed.summary
-        assert listed.detail and naming in listed.detail, listed.summary
-        assert reason in listed.summary and listed.detail in listed.summary
+        assert listed.detail, listed.summary
+        assert naming in listed.detail, listed.summary
+        assert reason in listed.summary
+        assert listed.detail in listed.summary
     [functional] = unchecked(found, "child.earns > 0")
     assert functional.relationship == "Person.parent_of"
     assert {f.concept for e in REASONS for f in unchecked(found, e)} == {"Person"}
@@ -82,7 +84,8 @@ async def test_a_check_the_database_rejects(tmp_path: Path) -> None:
     for failed in (*unchecked(found, entry), *unchecked(found, "DegreesLatitude <= 90")):
         assert reason_of(failed) == "query_failed", failed.summary
         assert any(s in (failed.detail or "") for s in ("Hartsfield", "onversion")), failed.detail
-    assert unchecked(found, entry) and unchecked(found, "DegreesLatitude <= 90")
+    assert unchecked(found, entry)
+    assert unchecked(found, "DegreesLatitude <= 90")
     assert [f for f in ontology_findings(found, "rule") if f.constraint == "COUNT[Carrier] > 0"], "the rest still run"
 
 

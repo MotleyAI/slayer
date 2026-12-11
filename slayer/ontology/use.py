@@ -10,21 +10,23 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.datasource_scope import DatasourceScope
+from slayer.core.errors import ConceptQueryReason
 from slayer.core.models import DatasetRelationship, SlayerDataset, is_key_set_unique
-from slayer.core.names import qualified_reference
 from slayer.core.syntax import (
-    BoolOp, Cmp, DottedRef, Literal as LiteralNode, Ref, TupleLit, UnaryOp, mapped_value, parse_mapping_expression,
-    read_requires, requires_violation, walk_parsed,
+    AggCall, BoolOp, Cmp, DottedRef, Literal as LiteralNode, Ref, TupleLit, UnaryOp, canonical_metric_text, map_refs,
+    mapped_value, parse_mapping_expression, read_formula, read_requires, walk_parsed,
 )
 from slayer.ontology.findings import OntologyFinding
 from slayer.ontology.names import identifier_key
 from slayer.ontology.ontology import Ontology, Relationship
-from slayer.core.datasource_scope import DatasourceScope
+from slayer.ontology.rules import RequiresCheck, link_requirement, read_requires_rules
 
 OBJECTS_STAGE = "ontology_check_objects"
 LINK_STAGE = "ontology_check_link_"
 SAMPLE_SIZE = 5
 _TO_ONE = ("ManyToOne", "OneToOne")
+_R = ConceptQueryReason
 _PLACEHOLDER = re.compile(r"\{([^{}:]*)(?::([^{}]*))?\}")
 _HYPHEN_BOUND = re.compile(r"(\w)- ")
 
@@ -420,18 +422,26 @@ def _number(value: Any) -> str:
     return f"{value:f}".rstrip("0").rstrip(".") if isinstance(value, Decimal) and "." in f"{value:f}" else str(value)
 
 
-def domains(ontology: Ontology, concept: str) -> tuple[list[str], list[str]]:
-    """``concept``'s value constraints, its supertypes' included: the plain ones as domains, the rest as written."""
+def _plain_domain(text: str, *, variable: str) -> tuple[str, Any] | str | None:
+    """A plain constraint's domain over ``variable``; ``None`` for any other rule."""
+    reading = read_requires(text)
+    return _domain(reading.tree, variable=variable) if reading.kind == "plain" and reading.variable == variable \
+        else None
+
+
+def domains(ontology: Ontology, concept: str, *,
+            checks: dict[tuple[str, str], RequiresCheck]) -> tuple[list[str], list[str]]:
+    """``concept``'s value constraints, its supertypes' included: the plain ones as domains, the other ``checks`` as
+    written, and the rules not checked as written."""
     lows: list[tuple[str, Any]] = []
     highs: list[tuple[str, Any]] = []
     shown: list[str] = []
     other: list[str] = []
     for declaring, text in ontology.inherited_requires(concept):
-        reading = read_requires(text)
-        if reading.kind != "plain" or reading.variable != declaring:
+        if (declaring, text) not in checks:
             other.append(text)
             continue
-        domain = _domain(reading.tree, variable=declaring)
+        domain = _plain_domain(text, variable=declaring)
         if isinstance(domain, tuple) and domain[0] in (">", ">="):
             lows.append(domain)
         elif isinstance(domain, tuple) and domain[0] in ("<", "<="):
@@ -549,13 +559,14 @@ def _identifying_verbalization(ontology: Ontology, occurrence: Occurrence, leaf:
     return verbalized(identifying, subject=occurrence.object, roles=[value])
 
 
-def _field_annotations(mapped: _Mapped, occurrence: Occurrence) -> Iterator[tuple[str, str, FieldAnnotation]]:
+def _field_annotations(mapped: _Mapped, occurrence: Occurrence, *,
+                       checks: dict[tuple[str, str], RequiresCheck]) -> Iterator[tuple[str, str, FieldAnnotation]]:
     ontology = mapped.ontology
     entity = occurrence.object.concept if occurrence.object.entity else None
     for leaf in occurrence.object.leaves:
         relationship, verbalization = _annotation_relationship(occurrence, leaf)
         verbalization = verbalization or _identifying_verbalization(ontology, occurrence, leaf)
-        shown, other = domains(ontology, leaf.concept) if ontology.is_value(leaf.concept) else ([], [])
+        shown, other = domains(ontology, leaf.concept, checks=checks) if ontology.is_value(leaf.concept) else ([], [])
         description = ontology.description(leaf.concept) or (ontology.description(entity) if entity else None)
         for dataset, field in leaf.reads:
             yield dataset, field, FieldAnnotation(
@@ -583,8 +594,9 @@ def annotate(use: StoredUse) -> Annotations:
 
 
 def _add_field_annotations(out: Annotations, mapped: _Mapped) -> None:
+    checks = value_checks(mapped.ontology)
     for occurrence in (o for o in mapped.occurrences if o.kind != "referent"):
-        for dataset, field, annotation in _field_annotations(mapped, occurrence):
+        for dataset, field, annotation in _field_annotations(mapped, occurrence, checks=checks):
             held = out.held(dataset).fields.setdefault(identifier_key(field), [])
             if annotation not in held:
                 held.append(annotation)
@@ -679,80 +691,38 @@ def model_findings(use: StoredUse) -> list[OntologyFinding]:
         *_multiplicity_findings(mapped, data_source=use.data_source))]
 
 
+
+
 # --------------------------------------------------------------------------- #
 # Data checks
 # --------------------------------------------------------------------------- #
 class CheckPlan(BaseModel):
-    """A data check: ``count`` returns the violations as ``n``, ``sample`` up to five as ``s0``, ``s1``, …"""
+    """A data check: ``count`` returns the violations as ``n``; ``sample``, when there is one, up to five as ``s0``,
+    ``s1``, …"""
 
     finding: OntologyFinding
     count: Any
-    sample: Any
-    width: int
+    sample: Any = None
+    width: int = 0
 
 
-def link_requirement(ontology: Ontology, concept: str, text: str) -> Relationship | None:
-    """The relationship an entity's single-path ``requires`` entry demands a link through; ``None`` otherwise."""
-    reading = read_requires(text)
-    if reading.kind != "path" or not ontology.is_entity(concept):
-        return None
-    found = ontology.resolve(concept, ".".join(reading.path))
-    return found if found is not None and found.arity <= 2 else None
+def written(tree: Any) -> str:
+    return canonical_metric_text(tree)
 
 
-def _value_requirement(ontology: Ontology, concept: str, text: str) -> bool:
-    reading = read_requires(text)
-    return ontology.is_value(concept) and reading.kind == "plain" and reading.variable == concept
+def counted(relation: str) -> dict[str, str]:
+    """The metric counting ``relation``'s rows as ``n``."""
+    return {"metric": written(AggCall(source=DottedRef(parts=(relation, "*")), agg="count")), "alias": "n"}
 
 
-_NUMERIC = frozenset({"Integer", "Decimal", "Float"})
-
-
-def _literal_mismatch(ontology: Ontology, concept: str, text: str) -> str | None:
-    """Why plain ``text`` compares ``concept`` with a literal its built-in type cannot hold; ``None`` when it fits."""
-    built_in = ontology.built_in(concept)
-    if built_in in (None, "Any"):
-        return None
-    fits = {"Boolean": built_in == "Boolean", "number": built_in in _NUMERIC,
-            "string": built_in not in _NUMERIC | {"Boolean"}}
-    for node in walk_parsed(read_requires(text).tree):
-        kind = _literal_kind(node.value) if isinstance(node, LiteralNode) else None
-        if kind is not None and not fits[kind]:
-            return f"it compares '{concept}' ({built_in}) with a {kind} literal, which SLayer cannot check"
-    return None
-
-
-def _literal_kind(value: Any) -> str | None:
-    if isinstance(value, bool):
-        return "Boolean"
-    if isinstance(value, Decimal):
-        return "number"
-    return "string" if isinstance(value, str) else None
+def not_checked(*, data_source: str, mapping: str, ontology: str | None, reason: ConceptQueryReason, detail: str,
+                **values: Any) -> OntologyFinding:
+    return OntologyFinding(check="not_checked", data_source=data_source, mapping=mapping, ontology=ontology,
+                           reason=reason.value, detail=detail, **values)
 
 
 def _not_checked(mapped: _Mapped, *, data_source: str, **values: Any) -> OntologyFinding:
-    return OntologyFinding(check="not_checked", data_source=data_source, mapping=mapped.name,
-                           ontology=mapped.ontology.name, **values)
-
-
-_OUTSIDE = ("outside the forms SLayer checks (value-type constraints in the plain Layer 1 subset and single-path "
-            "required links)")
-
-
-def _rules_not_checked(mapped: _Mapped, *, data_source: str) -> Iterator[OntologyFinding]:
-    ontology = mapped.ontology
-    for text in ontology.document_requires:
-        yield _not_checked(mapped, data_source=data_source, constraint=text, reason=f"a document-level rule, {_OUTSIDE}")
-    for concept in ontology.kinds:
-        for text in ontology.requires.get(concept, []):
-            if not (_value_requirement(ontology, concept, text) or link_requirement(ontology, concept, text)):
-                yield _not_checked(mapped, data_source=data_source, concept=concept, constraint=text,
-                                   reason=f"a rule of '{concept}' {_OUTSIDE}")
-        for relationship in ontology.relationships.get(concept, {}).values():
-            for text in relationship.requires:
-                yield _not_checked(mapped, data_source=data_source, concept=concept,
-                                   relationship=relationship.label, constraint=text,
-                                   reason=f"a rule of relationship '{relationship.label}', {_OUTSIDE}")
+    return not_checked(data_source=data_source, mapping=mapped.name, ontology=mapped.ontology.name, **values)
 
 
 def _leaves(mapped: _Mapped) -> list[Leaf]:
@@ -764,43 +734,42 @@ def _leaves(mapped: _Mapped) -> list[Leaf]:
     return list(out.values())
 
 
+def value_checks(ontology: Ontology) -> dict[tuple[str, str], RequiresCheck]:
+    """Each value type's compiled ``requires`` entries, by ``(value type, entry)``."""
+    return {(r.concept or "", r.entry): r.check for r in read_requires_rules(ontology)
+            if r.level == "value" and r.check is not None}
+
+
 def _value_plans(mapped: _Mapped, *, data_source: str) -> Iterator[CheckPlan | OntologyFinding]:
     ontology = mapped.ontology
-    listed: set[str] = set()
+    checks = value_checks(ontology)
     for leaf in _leaves(mapped):
-        if len(leaf.datasets) > 1 and leaf.expression not in listed:
-            listed.add(leaf.expression)
+        if len(leaf.datasets) > 1:
             yield _not_checked(mapped, data_source=data_source, concept=leaf.concept, position=leaf.expression,
-                               reason="the expression reads more than one dataset")
+                               reason=_R.SEVERAL_DATASETS, detail=", ".join(sorted(leaf.datasets)))
         if len(leaf.datasets) != 1 or not ontology.is_value(leaf.concept):
             continue
         for declaring, text in ontology.inherited_requires(leaf.concept):
-            if _value_requirement(ontology, declaring, text):
-                yield _value_plan(mapped, leaf=leaf, declaring=declaring, text=text, data_source=data_source)
+            check = checks.get((declaring, text))
+            if check is not None:
+                yield _value_plan(mapped, leaf=leaf, check=check, text=text, data_source=data_source)
 
 
-def _value_plan(mapped: _Mapped, *, leaf: Leaf, declaring: str, text: str,
-                data_source: str) -> CheckPlan | OntologyFinding:
-    """The data check of value constraint ``text`` (declared on ``declaring``) on single-dataset ``leaf``, or why it
-    is not checked."""
-    ontology = mapped.ontology
+def _value_plan(mapped: _Mapped, *, leaf: Leaf, check: RequiresCheck, text: str, data_source: str) -> CheckPlan:
+    """The data check of value constraint ``text`` on single-dataset ``leaf``."""
     dataset = next(iter(leaf.datasets))
     finding = OntologyFinding(check="constraint", data_source=data_source, mapping=mapped.name,
-                              ontology=ontology.name, concept=leaf.concept, dataset_name=dataset,
+                              ontology=mapped.ontology.name, concept=leaf.concept, dataset_name=dataset,
                               fields=[f for _, f in leaf.reads], constraint=text, position=leaf.expression)
-    mismatch = _literal_mismatch(ontology, declaring, text)
-    if mismatch is not None:
-        return finding.model_copy(update={"check": "not_checked", "reason": mismatch})
-    try:
-        filters = requires_violation(text, variable=declaring, expression=leaf.expression)
-        value = mapped_value(leaf.expression).value
-    except ValueError as exc:
-        return finding.model_copy(update={"check": "not_checked", "reason": str(exc)})
+    value = parse_mapping_expression(leaf.expression).value
+    variable = Ref(name=check.variable or "")
+    holds = map_refs(check.condition, lambda ref: value if ref == variable else ref)
+    mapped_at = mapped_value(leaf.expression)
+    filters = [*mapped_at.conditions(), written(UnaryOp(op="not", operand=holds))]
     return CheckPlan(
         finding=finding, width=1,
-        count={"population": dataset, "filter": filters,
-               "metrics": [{"metric": f"count({qualified_reference(dataset)}.*)", "alias": "n"}]},
-        sample={"population": dataset, "filter": filters, "dimensions": [{"field": value, "alias": "s0"}],
+        count={"population": dataset, "filter": filters, "metrics": [counted(dataset)]},
+        sample={"population": dataset, "filter": filters, "dimensions": [{"field": mapped_at.value, "alias": "s0"}],
                 "limit": SAMPLE_SIZE})
 
 
@@ -815,28 +784,29 @@ def _stage(name: str, mapped_object: ObjectMap, *, extra: list[ObjectMap]) -> di
 
 def _link_plan(producer: ObjectMap, linkers: list[Link], finding: OntologyFinding) -> CheckPlan:
     keys = [f"k{i}" for i in range(len(producer.leaves))]
+    names = [f"{LINK_STAGE}{i}" for i in range(len(linkers))]
     stages = [_stage(OBJECTS_STAGE, producer, extra=[]),
-              *(_stage(f"{LINK_STAGE}{i}", link.subject, extra=link.roles) for i, link in enumerate(linkers))]
-    main: dict[str, Any] = {"population": OBJECTS_STAGE, "filter": [f"{LINK_STAGE}{i}.k0 IS NULL"
-                                                                     for i in range(len(linkers))]}
+              *(_stage(name, link.subject, extra=link.roles) for name, link in zip(names, linkers))]
+    main: dict[str, Any] = {"population": OBJECTS_STAGE, "filter": [
+        written(Cmp(op="is", left=DottedRef(parts=(name, "k0")), right=LiteralNode(value=None))) for name in names]}
     if linkers:
         main["extensions"] = [{"dataset": OBJECTS_STAGE, "relationships": [
-            {"name": f"{LINK_STAGE}{i}", "to": f"{LINK_STAGE}{i}", "from_columns": keys, "to_columns": keys}
-            for i in range(len(linkers))]}]
-    count = [*stages, {**main, "metrics": [{"metric": f"count({OBJECTS_STAGE}.*)", "alias": "n"}]}]
-    sample = [*stages, {**main, "dimensions": [{"field": f"{OBJECTS_STAGE}.{k}", "alias": f"s{i}"}
+            {"name": name, "to": name, "from_columns": keys, "to_columns": keys} for name in names]}]
+    count = [*stages, {**main, "metrics": [counted(OBJECTS_STAGE)]}]
+    sample = [*stages, {**main, "dimensions": [{"field": written(DottedRef(parts=(OBJECTS_STAGE, k))), "alias": f"s{i}"}
                                                for i, k in enumerate(keys)], "limit": SAMPLE_SIZE}]
     return CheckPlan(finding=finding, count=count, sample=sample, width=len(keys))
 
 
 def _link_plans(mapped: _Mapped, *, data_source: str) -> Iterator[CheckPlan | OntologyFinding]:
-    ontology = mapped.ontology
-    for concept in ontology.kinds:
-        for text in ontology.requires.get(concept, []):
-            relationship = link_requirement(ontology, concept, text)
-            if relationship is not None and relationship.name not in ontology.identify_by(concept):
-                yield from _requirement_plans(mapped, concept=concept, text=text, relationship=relationship,
-                                              data_source=data_source)
+    for reading in read_requires_rules(mapped.ontology):
+        if not reading.required_link or reading.concept is None:
+            continue
+        concept = reading.concept
+        relationship = link_requirement(mapped.ontology, concept, read_formula(reading.entry))
+        if relationship is not None and relationship.name not in mapped.ontology.identify_by(concept):
+            yield from _requirement_plans(mapped, concept=concept, text=reading.entry, relationship=relationship,
+                                          data_source=data_source)
 
 
 def _requirement_plans(mapped: _Mapped, *, concept: str, text: str, relationship: Relationship,
@@ -847,8 +817,10 @@ def _requirement_plans(mapped: _Mapped, *, concept: str, text: str, relationship
                             "concept": concept, "relationship": relationship.label, "constraint": text}
     linkers = [link for link in mapped.links if link.relationship.label == relationship.label
                and ontology.related(link.subject.concept, concept)]
-    if any(len(link.subject.datasets | {d for o in link.roles for d in o.datasets}) != 1 for link in linkers):
-        yield OntologyFinding(check="not_checked", **base, reason="a link of it reads more than one dataset")
+    several = [link for link in linkers if len(link.subject.datasets | {d for o in link.roles for d in o.datasets}) != 1]
+    if several:
+        datasets = several[0].subject.datasets | {d for o in several[0].roles for d in o.datasets}
+        yield not_checked(**base, reason=_R.SEVERAL_DATASETS, detail=", ".join(sorted(datasets)))
         return
     producers: dict[tuple[str, ...], ObjectMap] = {}
     for found in (o.object for o in mapped.occurrences):
@@ -861,28 +833,24 @@ def _requirement_plans(mapped: _Mapped, *, concept: str, text: str, relationship
 def _producer_plan(producer: ObjectMap, *, linkers: list[Link], base: dict[str, Any]) -> CheckPlan | OntologyFinding:
     position = ", ".join(producer.expressions)
     if len(producer.datasets) != 1:
-        return OntologyFinding(check="not_checked", **base, position=position,
-                               reason="the position reads more than one dataset")
+        return not_checked(**base, position=position, reason=_R.SEVERAL_DATASETS,
+                           detail=", ".join(sorted(producer.datasets)))
     finding = OntologyFinding(check="required_link", **base, position=position,
                               dataset_name=next(iter(producer.datasets)),
                               fields=[f for leaf in producer.leaves for _, f in leaf.reads])
     matching = [link for link in linkers if len(link.subject.leaves) == len(producer.leaves)]
-    try:
-        return _link_plan(producer, matching, finding)
-    except ValueError as exc:
-        return finding.model_copy(update={"check": "not_checked", "reason": str(exc)})
+    return _link_plan(producer, matching, finding)
 
 
-def ontology_checks(use: StoredUse) -> tuple[list[OntologyFinding], list[CheckPlan]]:
-    """``use``'s findings that need no database, and the plans of the data checks."""
+def mapping_checks(use: StoredUse) -> tuple[list[OntologyFinding], list[CheckPlan]]:
+    """``use``'s per-mapping findings that need no database, and the plans of its value and required-link checks."""
     findings: list[OntologyFinding] = [
-        OntologyFinding(check="not_checked", data_source=use.data_source, mapping=u.name, ontology=u.ontology,
-                        reason="the mapping does not resolve: " + "; ".join(u.problems)) for u in use.unresolved]
+        not_checked(data_source=use.data_source, mapping=u.name, ontology=u.ontology,
+                    reason=_R.UNRESOLVED_MAPPING, detail="; ".join(u.problems)) for u in use.unresolved]
     plans: list[CheckPlan] = []
     for mapped in walked(use):
         findings += [*_identifier_findings(mapped, data_source=use.data_source),
-                     *_multiplicity_findings(mapped, data_source=use.data_source),
-                     *_rules_not_checked(mapped, data_source=use.data_source)]
+                     *_multiplicity_findings(mapped, data_source=use.data_source)]
         for item in [*_value_plans(mapped, data_source=use.data_source),
                      *_link_plans(mapped, data_source=use.data_source)]:
             if isinstance(item, CheckPlan):

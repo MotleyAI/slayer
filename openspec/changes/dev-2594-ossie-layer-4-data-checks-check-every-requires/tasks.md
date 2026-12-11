@@ -11,24 +11,24 @@
 
 ## 2. Compiler (slayer/ontology/rules.py, slayer/core/syntax.py)
 
-- [ ] 2.1 Two-valued atoms: every comparison, `IN` and fact carries `<operand> IS NOT NULL` for each operand; verify 1.4's two-valued tests and the DEV-2476 suites pass
-- [ ] 2.2 Entity comparisons and facts with entity arguments compare every identifying value; paths from a bound role variable continue from its bound path; verify 1.4
-- [ ] 2.3 `requires` readings: one reading per entry with its level (document, entity, value, relationship), its compiled check or a typed reason (role substitution for relationships, `EXISTS`/aggregates without `GROUP BY` at document level, single-variable conditions for value types); verify unit tests over the flights, SAP and People ontologies
-- [ ] 2.4 Mapping expressions and formulas are read without recording legacy spellings; verify 1.5
+- [x] 2.1 Two-valued atoms: every comparison, `IN` and fact carries `<operand> IS NOT NULL` for each operand; verify 1.4's two-valued tests and the DEV-2476 suites pass
+- [x] 2.2 Entity comparisons and facts with entity arguments compare every identifying value; paths from a bound role variable continue from its bound path; verify 1.4
+- [x] 2.3 `requires` readings: one reading per entry with its level (document, entity, value, relationship), its compiled check or a typed reason (role substitution for relationships, `EXISTS`/aggregates without `GROUP BY` at document level, single-variable conditions for value types); verify unit tests over the flights, SAP and People ontologies
+- [x] 2.4 Mapping expressions and formulas are read without recording legacy spellings; verify 1.5
 
 ## 3. Checks (slayer/ontology/, slayer/engine/query_engine.py)
 
-- [ ] 3.1 `rule` check plans per ontology from `readable(use, ontology)`: concept queries for the violations (count; up to five identifier samples; document level one row when the formula fails), built as trees and written by the canonical writer; verify 1.1
-- [ ] 3.2 Value checks widened to every compiled single-variable condition, per mapped position, trees not f-strings; required-link plans written from trees too; verify 1.3 and the DEV-2475 data-check suites
-- [ ] 3.3 Typed `not_checked`: `ConceptQueryReason` gains `query_failed` and `unresolved_mapping`; every not-checked finding carries `reason` + `detail`, rules once per ontology; `_ontology_findings` reports a failed check as `query_failed`; verify 1.2
-- [ ] 3.4 `OntologyFinding`: `rule` check kind and its `summary`; not-checked summary "… is not checked (`reason`): `detail`"; verify 1.1, 1.2 and `tests/test_ontology_checks_report_only.py`
+- [x] 3.1 `rule` check plans per ontology from `readable(use, ontology)`: concept queries for the violations (count; up to five identifier samples; document level one row when the formula fails), built as trees and written by the canonical writer; verify 1.1
+- [x] 3.2 Value checks widened to every compiled single-variable condition, per mapped position, trees not f-strings; required-link plans written from trees too; verify 1.3 and the DEV-2475 data-check suites
+- [x] 3.3 Typed `not_checked`: `ConceptQueryReason` gains `query_failed` and `unresolved_mapping`; every not-checked finding carries `reason` + `detail`, rules once per ontology; `_ontology_findings` reports a failed check as `query_failed`; verify 1.2
+- [x] 3.4 `OntologyFinding`: `rule` check kind and its `summary`; not-checked summary "… is not checked (`reason`): `detail`"; verify 1.1, 1.2 and `tests/test_ontology_checks_report_only.py`
 
 ## 4. Inspect and annotations
 
-- [ ] 4.1 Field annotations: checked non-domain rules in `domains`, `not_checked` only for rules not checked; verify 1.3
-- [ ] 4.2 Ontology inspect shows each `requires` entry as checked or with its ontology-only reason, in markdown and json; verify 1.6
+- [x] 4.1 Field annotations: checked non-domain rules in `domains`, `not_checked` only for rules not checked; verify 1.3
+- [x] 4.2 Ontology inspect shows each `requires` entry as checked or with its ontology-only reason, in markdown and json; verify 1.6
 
 ## 5. Docs and gates
 
-- [ ] 5.1 `docs/concepts/ontologies.md` › Checks against the data: the checked forms per level, the two-valued reading, what stays not checked and the typed reasons; update every `validate_datasets` reference (REST, MCP, CLI, Python) naming `rule` and the typed reasons, and `slayer/memories/help_content` if it describes the checks; verify `zensical.toml` nav unchanged or updated
+- [x] 5.1 `docs/concepts/ontologies.md` › Checks against the data: the checked forms per level, the two-valued reading, what stays not checked and the typed reasons; update every `validate_datasets` reference (REST, MCP, CLI, Python) naming `rule` and the typed reasons, and `slayer/memories/help_content` if it describes the checks; verify `zensical.toml` nav unchanged or updated
 - [ ] 5.2 Run the local test scope (`la-affected-tests --base main` plus the DEV-2474/2475/2476 ontology suites), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check` and `openspec validate dev-2594-ossie-layer-4-data-checks-check-every-requires --strict`; all green
