@@ -1,0 +1,11 @@
+#!/bin/bash
+# Host has no rpm: run it inside a UBI container against the installer's directory.
+args=()
+for a in "$@"; do
+  if [[ -f "$a" ]]; then
+    d=$(cd "$(dirname "$a")" && pwd); args+=("/x/$(basename "$a")")
+  else
+    args+=("$a")
+  fi
+done
+exec docker run --rm -v "$d":/x:ro registry.access.redhat.com/ubi9/ubi-minimal rpm "${args[@]}"

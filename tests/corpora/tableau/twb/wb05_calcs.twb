@@ -1,0 +1,489 @@
+<?xml version='1.0' encoding='utf-8' ?>
+
+<!-- build 20231.24.1212.0335                               -->
+<workbook source-build='2023.1.20 (20231.24.1212.0335)' source-platform='win' version='18.1' xmlns:user='http://www.tableausoftware.com/xml/user'>
+  <document-format-change-manifest>
+    <_.fcp.ObjectModelEncapsulateLegacy.true...ObjectModelEncapsulateLegacy />
+    <_.fcp.ObjectModelTableType.true...ObjectModelTableType />
+    <_.fcp.SchemaViewerObjectModel.true...SchemaViewerObjectModel />
+  </document-format-change-manifest>
+  <preferences>
+    <preference name='ui.encoding.shelf.height' value='24' />
+    <preference name='ui.shelf.height' value='26' />
+  </preferences>
+  <datasources>
+    <datasource caption='orders' inline='true' name='federated.wb05orders' version='18.1'>
+      <connection class='federated'>
+        <named-connections>
+          <named-connection caption='127.0.0.1' name='postgres.slayerconn0001'>
+            <connection authentication='username-password' class='postgres' dbname='jaffle_shop' odbc-native-protocol='' one-time-sql='' port='42747' server='127.0.0.1' sslmode='' username='probe' />
+          </named-connection>
+        </named-connections>
+        <relation connection='postgres.slayerconn0001' name='orders' table='[jaffle_shop].[orders]' type='table' />
+        
+      </connection>
+      <aliases enabled='yes' />
+      <column caption="size_bucket" datatype='string' name='[Calculation_if]' role='dimension' type='nominal'><calculation class='tableau' formula='IF [order_total] &gt; 20 THEN "big" ELSEIF [order_total] &gt; 10 THEN "medium" ELSE "small" END' /></column>
+      <column caption="status_code" datatype='string' name='[Calculation_case]' role='dimension' type='nominal'><calculation class='tableau' formula='CASE [status] WHEN "completed" THEN "C" WHEN "refunded" THEN "R" ELSE "X" END' /></column>
+      <column caption="store_prefix" datatype='string' name='[Calculation_left]' role='dimension' type='nominal'><calculation class='tableau' formula="LEFT([store_id], 4)" /></column>
+      <column caption="is_complete" datatype='boolean' name='[Calculation_contains]' role='dimension' type='nominal'><calculation class='tableau' formula='CONTAINS([status], "comp")' /></column>
+      <column caption="days_since" datatype='integer' name='[Calculation_datediff]' role='measure' type='quantitative'><calculation class='tableau' formula="DATEDIFF('day', [ordered_at], TODAY())" /></column>
+      <column caption="ship_date" datatype='date' name='[Calculation_dateadd]' role='dimension' type='ordinal'><calculation class='tableau' formula="DATEADD('day', 7, [ordered_at])" /></column>
+      <column caption="zn_tax" datatype='real' name='[Calculation_zn]' role='measure' type='quantitative'><calculation class='tableau' formula="ZN([tax_paid])" /></column>
+      <column caption="ifnull_status" datatype='string' name='[Calculation_ifnull]' role='dimension' type='nominal'><calculation class='tableau' formula='IFNULL([status], "unknown")' /></column>
+      <column caption="int_total" datatype='integer' name='[Calculation_int]' role='measure' type='quantitative'><calculation class='tableau' formula="INT([order_total])" /></column>
+      <column caption="str_total" datatype='string' name='[Calculation_str]' role='dimension' type='nominal'><calculation class='tableau' formula="STR(ROUND([order_total], 0))" /></column>
+      <column caption="float_sub" datatype='real' name='[Calculation_float]' role='measure' type='quantitative'><calculation class='tableau' formula="FLOAT([subtotal]) / 2" /></column>
+      <column caption="date_cast" datatype='date' name='[Calculation_date]' role='dimension' type='ordinal'><calculation class='tableau' formula="DATE([ordered_at])" /></column>
+      <column caption="tax_ratio" datatype='real' name='[Calculation_ratio]' role='measure' type='quantitative'><calculation class='tableau' formula="SUM([tax_paid]) / SUM([subtotal])" /></column>
+      <layout dim-ordering='alphabetic' measure-ordering='alphabetic' show-structure='true' />
+      
+    </datasource>
+  </datasources>
+  <worksheets>
+    <worksheet name='calc_size_bucket'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb05orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb05orders'>
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='real' name='[tax_paid]' role='measure' type='quantitative' />
+            <column datatype='real' name='[subtotal]' role='measure' type='quantitative' /><column caption="size_bucket" datatype='string' name='[Calculation_if]' role='dimension' type='nominal'><calculation class='tableau' formula='IF [order_total] &gt; 20 THEN "big" ELSEIF [order_total] &gt; 10 THEN "medium" ELSE "small" END' /></column><column-instance column='[Calculation_if]' derivation='None' name='[none:Calculation_if:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb05orders].[none:Calculation_if:nk]</rows>
+        <cols>[federated.wb05orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-502981253661}' />
+    </worksheet>
+    <worksheet name='calc_status_code'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb05orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb05orders'>
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='real' name='[tax_paid]' role='measure' type='quantitative' />
+            <column datatype='real' name='[subtotal]' role='measure' type='quantitative' /><column caption="status_code" datatype='string' name='[Calculation_case]' role='dimension' type='nominal'><calculation class='tableau' formula='CASE [status] WHEN "completed" THEN "C" WHEN "refunded" THEN "R" ELSE "X" END' /></column><column-instance column='[Calculation_case]' derivation='None' name='[none:Calculation_case:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb05orders].[none:Calculation_case:nk]</rows>
+        <cols>[federated.wb05orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-358257581866}' />
+    </worksheet>
+    <worksheet name='calc_store_prefix'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb05orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb05orders'>
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='real' name='[tax_paid]' role='measure' type='quantitative' />
+            <column datatype='real' name='[subtotal]' role='measure' type='quantitative' /><column caption="store_prefix" datatype='string' name='[Calculation_left]' role='dimension' type='nominal'><calculation class='tableau' formula="LEFT([store_id], 4)" /></column><column-instance column='[Calculation_left]' derivation='None' name='[none:Calculation_left:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb05orders].[none:Calculation_left:nk]</rows>
+        <cols>[federated.wb05orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-713558623669}' />
+    </worksheet>
+    <worksheet name='calc_is_complete'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb05orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb05orders'>
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='real' name='[tax_paid]' role='measure' type='quantitative' />
+            <column datatype='real' name='[subtotal]' role='measure' type='quantitative' /><column caption="is_complete" datatype='boolean' name='[Calculation_contains]' role='dimension' type='nominal'><calculation class='tableau' formula='CONTAINS([status], "comp")' /></column><column-instance column='[Calculation_contains]' derivation='None' name='[none:Calculation_contains:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb05orders].[none:Calculation_contains:nk]</rows>
+        <cols>[federated.wb05orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-049213002725}' />
+    </worksheet>
+    <worksheet name='calc_days_since'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb05orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb05orders'>
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='real' name='[tax_paid]' role='measure' type='quantitative' />
+            <column datatype='real' name='[subtotal]' role='measure' type='quantitative' /><column caption="days_since" datatype='integer' name='[Calculation_datediff]' role='measure' type='quantitative'><calculation class='tableau' formula="DATEDIFF('day', [ordered_at], TODAY())" /></column><column-instance column='[Calculation_datediff]' derivation='Sum' name='[sum:Calculation_datediff:qk]' pivot='key' type='quantitative' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb05orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb05orders].[sum:Calculation_datediff:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-984678404296}' />
+    </worksheet>
+    <worksheet name='calc_ship_date'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb05orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb05orders'>
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='real' name='[tax_paid]' role='measure' type='quantitative' />
+            <column datatype='real' name='[subtotal]' role='measure' type='quantitative' /><column caption="ship_date" datatype='date' name='[Calculation_dateadd]' role='dimension' type='ordinal'><calculation class='tableau' formula="DATEADD('day', 7, [ordered_at])" /></column><column-instance column='[Calculation_dateadd]' derivation='None' name='[none:Calculation_dateadd:ok]' pivot='key' type='ordinal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb05orders].[none:Calculation_dateadd:ok]</rows>
+        <cols>[federated.wb05orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-465606233465}' />
+    </worksheet>
+    <worksheet name='calc_zn_tax'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb05orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb05orders'>
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='real' name='[tax_paid]' role='measure' type='quantitative' />
+            <column datatype='real' name='[subtotal]' role='measure' type='quantitative' /><column caption="zn_tax" datatype='real' name='[Calculation_zn]' role='measure' type='quantitative'><calculation class='tableau' formula="ZN([tax_paid])" /></column><column-instance column='[Calculation_zn]' derivation='Sum' name='[sum:Calculation_zn:qk]' pivot='key' type='quantitative' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb05orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb05orders].[sum:Calculation_zn:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-725337702692}' />
+    </worksheet>
+    <worksheet name='calc_ifnull_status'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb05orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb05orders'>
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='real' name='[tax_paid]' role='measure' type='quantitative' />
+            <column datatype='real' name='[subtotal]' role='measure' type='quantitative' /><column caption="ifnull_status" datatype='string' name='[Calculation_ifnull]' role='dimension' type='nominal'><calculation class='tableau' formula='IFNULL([status], "unknown")' /></column><column-instance column='[Calculation_ifnull]' derivation='None' name='[none:Calculation_ifnull:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb05orders].[none:Calculation_ifnull:nk]</rows>
+        <cols>[federated.wb05orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-612913438851}' />
+    </worksheet>
+    <worksheet name='calc_int_total'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb05orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb05orders'>
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='real' name='[tax_paid]' role='measure' type='quantitative' />
+            <column datatype='real' name='[subtotal]' role='measure' type='quantitative' /><column caption="int_total" datatype='integer' name='[Calculation_int]' role='measure' type='quantitative'><calculation class='tableau' formula="INT([order_total])" /></column><column-instance column='[Calculation_int]' derivation='Sum' name='[sum:Calculation_int:qk]' pivot='key' type='quantitative' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb05orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb05orders].[sum:Calculation_int:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-104815554721}' />
+    </worksheet>
+    <worksheet name='calc_str_total'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb05orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb05orders'>
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='real' name='[tax_paid]' role='measure' type='quantitative' />
+            <column datatype='real' name='[subtotal]' role='measure' type='quantitative' /><column caption="str_total" datatype='string' name='[Calculation_str]' role='dimension' type='nominal'><calculation class='tableau' formula="STR(ROUND([order_total], 0))" /></column><column-instance column='[Calculation_str]' derivation='None' name='[none:Calculation_str:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb05orders].[none:Calculation_str:nk]</rows>
+        <cols>[federated.wb05orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-042661903571}' />
+    </worksheet>
+    <worksheet name='calc_float_sub'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb05orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb05orders'>
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='real' name='[tax_paid]' role='measure' type='quantitative' />
+            <column datatype='real' name='[subtotal]' role='measure' type='quantitative' /><column caption="float_sub" datatype='real' name='[Calculation_float]' role='measure' type='quantitative'><calculation class='tableau' formula="FLOAT([subtotal]) / 2" /></column><column-instance column='[Calculation_float]' derivation='Sum' name='[sum:Calculation_float:qk]' pivot='key' type='quantitative' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb05orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb05orders].[sum:Calculation_float:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-863733319942}' />
+    </worksheet>
+    <worksheet name='calc_date_cast'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb05orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb05orders'>
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='real' name='[tax_paid]' role='measure' type='quantitative' />
+            <column datatype='real' name='[subtotal]' role='measure' type='quantitative' /><column caption="date_cast" datatype='date' name='[Calculation_date]' role='dimension' type='ordinal'><calculation class='tableau' formula="DATE([ordered_at])" /></column><column-instance column='[Calculation_date]' derivation='None' name='[none:Calculation_date:ok]' pivot='key' type='ordinal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb05orders].[none:Calculation_date:ok]</rows>
+        <cols>[federated.wb05orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-616092341077}' />
+    </worksheet>
+    <worksheet name='calc_tax_ratio'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb05orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb05orders'>
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='real' name='[tax_paid]' role='measure' type='quantitative' />
+            <column datatype='real' name='[subtotal]' role='measure' type='quantitative' /><column caption="tax_ratio" datatype='real' name='[Calculation_ratio]' role='measure' type='quantitative'><calculation class='tableau' formula="SUM([tax_paid]) / SUM([subtotal])" /></column><column-instance column='[Calculation_ratio]' derivation='User' name='[usr:Calculation_ratio:qk]' pivot='key' type='quantitative' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb05orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb05orders].[usr:Calculation_ratio:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-182320240179}' />
+    </worksheet>
+  </worksheets>
+  <windows source-height='30'>
+    <window class='worksheet' name='calc_size_bucket'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='calc_status_code'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='calc_store_prefix'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='calc_is_complete'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='calc_days_since'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='calc_ship_date'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='calc_zn_tax'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='calc_ifnull_status'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='calc_int_total'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='calc_str_total'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='calc_float_sub'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='calc_date_cast'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='calc_tax_ratio'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+  </windows>
+</workbook>

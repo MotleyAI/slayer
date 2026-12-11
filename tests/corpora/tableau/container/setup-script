@@ -1,0 +1,7 @@
+#!/bin/bash
+# Driver installation and other artifact installation script
+set -eux
+mkdir -p /opt/tableau/tableau_driver/jdbc
+cp /docker/customer-files/postgresql-42.7.4.jar /opt/tableau/tableau_driver/jdbc/
+chmod 755 /opt/tableau/tableau_driver /opt/tableau/tableau_driver/jdbc
+chmod 644 /opt/tableau/tableau_driver/jdbc/postgresql-42.7.4.jar

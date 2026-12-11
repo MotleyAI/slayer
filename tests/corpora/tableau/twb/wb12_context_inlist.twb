@@ -1,0 +1,310 @@
+<?xml version='1.0' encoding='utf-8' ?>
+
+<!-- build 20231.24.1212.0335                               -->
+<workbook source-build='2023.1.20 (20231.24.1212.0335)' source-platform='win' version='18.1' xmlns:user='http://www.tableausoftware.com/xml/user'>
+  <document-format-change-manifest>
+    <_.fcp.ObjectModelEncapsulateLegacy.true...ObjectModelEncapsulateLegacy />
+    <_.fcp.ObjectModelTableType.true...ObjectModelTableType />
+    <_.fcp.SchemaViewerObjectModel.true...SchemaViewerObjectModel />
+  </document-format-change-manifest>
+  <preferences>
+    <preference name='ui.encoding.shelf.height' value='24' />
+    <preference name='ui.shelf.height' value='26' />
+  </preferences>
+  <datasources>
+    <datasource caption='orders' inline='true' name='federated.wb12orders' version='18.1'>
+      <connection class='federated'>
+        <named-connections>
+          <named-connection caption='127.0.0.1' name='postgres.slayerconn0001'>
+            <connection authentication='username-password' class='postgres' dbname='jaffle_shop' odbc-native-protocol='' one-time-sql='' port='42747' server='127.0.0.1' sslmode='' username='probe' />
+          </named-connection>
+        </named-connections>
+        <relation connection='postgres.slayerconn0001' name='orders' table='[jaffle_shop].[orders]' type='table' />
+        
+      </connection>
+      <aliases enabled='yes' />
+      
+      <layout dim-ordering='alphabetic' measure-ordering='alphabetic' show-structure='true' />
+      
+    </datasource>
+  </datasources>
+  <worksheets>
+    <worksheet name='context_topn'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb12orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb12orders'>
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[customer_id]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' /><column-instance column='[status]' derivation='None' name='[none:status:nk]' pivot='key' type='nominal' /><column-instance column='[customer_id]' derivation='None' name='[none:customer_id:nk]' pivot='key' type='nominal' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          <filter class='categorical' column='[federated.wb12orders].[none:status:nk]' context='true'>
+            <groupfilter function='member' level='[none:status:nk]' member='&quot;completed&quot;' user:ui-domain='database' user:ui-enumeration='inclusive' user:ui-marker='enumerate' />
+          </filter><filter class='categorical' column='[federated.wb12orders].[none:customer_id:nk]'>
+            <groupfilter count='5' end='top' function='end' units='records' user:ui-marker='end' user:ui-top-by-field='true'>
+              <groupfilter direction='DESC' expression='SUM([order_total])' function='order' user:ui-marker='order'>
+                <groupfilter function='level-members' level='[none:customer_id:nk]' user:ui-enumeration='all' user:ui-marker='enumerate' />
+              </groupfilter>
+            </groupfilter>
+          </filter>
+          <slices><column>[federated.wb12orders].[none:status:nk]</column><column>[federated.wb12orders].[none:customer_id:nk]</column></slices>
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb12orders].[none:customer_id:nk]</rows>
+        <cols>[federated.wb12orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-312565367334}' />
+    </worksheet>
+    <worksheet name='in_list_200'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb12orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb12orders'>
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='string' name='[customer_id]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' /><column-instance column='[status]' derivation='None' name='[none:status:nk]' pivot='key' type='nominal' /><column-instance column='[customer_id]' derivation='None' name='[none:customer_id:nk]' pivot='key' type='nominal' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          <filter class='categorical' column='[federated.wb12orders].[none:customer_id:nk]'>
+            <groupfilter function='union' user:ui-domain='database' user:ui-enumeration='inclusive' user:ui-marker='enumerate'>
+              <groupfilter function='member' level='[none:customer_id:nk]' member='&quot;00309099-beb2-4105-ad85-78022ecfa6c5&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;00784163-0c2e-4077-8622-f9bd70fb82b2&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0096147a-f5e7-4ac6-a89a-d24d3342a2db&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0109c780-3d8d-49bc-8d12-13a70e2ded3c&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;010bf738-0d88-4526-ac1b-98e48edfa4c0&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;011b67bd-e557-4b40-ab48-e8c9d62fc547&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;018c4838-2a12-4e2e-8c80-3f11fed97145&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;018cc796-94a0-4a02-84ec-604b32cf1a1d&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;01cb63b2-e7b7-41de-9ce9-9b7151d3a37d&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;01ecaea5-eb98-4cdc-8100-c9589f391352&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;021a57d9-eea1-42f2-8eb4-56d4b78e71f0&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0222c6f1-1de8-4c48-b1b1-ac44a59d8180&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0260b8f7-9da7-4c25-9ade-2115ddd164fc&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;02698594-a665-4e59-a120-b943acfd16d3&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;029cc87d-f2ad-4358-bbad-ef1e0d2c7fd4&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;029d5d51-9095-42f0-8b11-b9eef32a3f3a&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;02dad7b6-65a4-4485-91fe-07b000b09476&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;02e23867-7ff1-480d-a57c-63f9c63d133e&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;02f43176-2873-4c48-8229-33931ef9c249&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;02fa1b7a-9e23-4b7f-8f1a-c6170500ba12&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;032902e5-0484-47c1-a81c-a9cb254f43ad&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0341503f-9d16-4b27-a0ff-5dc8ccf67fa2&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;035d6117-4757-4b3c-985d-a85478190832&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0369f987-cebb-445b-afd2-38f66ba7704b&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;03826d2d-1667-4e2f-8437-1d77f0b35f43&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;03a4ffcc-77f0-4405-93d9-6bdbab86c55a&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;03a7bc12-812b-4fca-a7e8-75e261966596&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;03c1aaf3-d9dc-478b-96d7-a41df26f3243&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;03d9bddd-6f88-4588-806a-348a35e92775&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;03e16525-c661-4831-89ec-ca1016b654c4&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;03e21a69-bf41-49b3-87bc-1d34dfdbc7fe&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;03e35000-138b-4dc6-9b66-295054c37d53&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;03f7d3c5-75a3-482a-9d59-efc8f857770e&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;04143ab8-1e11-460c-b415-dea8ae777928&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;04453ab8-160b-4d94-895d-506565eb475d&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;044ab435-b9f8-4388-be59-c56185a9ca03&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;04a09da5-1ca3-424c-8627-3df653f43adc&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;04c50962-ce04-4a67-aef6-b021e3b19ae9&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;04ecb2a9-4f8f-46b5-8f47-666bd758a2ca&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;04ff5733-14b3-49b5-a5dc-b718788a779a&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;050bc9b6-3a9e-4c24-a0fb-ac87563ff812&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0515335e-139b-489a-820d-99be16aaf637&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;051bf798-8039-4ed2-9ed8-ed014df9dcae&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;05263b31-8d91-41f5-a2d8-17fcd868b88d&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;05373bb6-ea8b-40df-9c13-5e52359f6f70&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;05637e05-d997-47f8-9e6b-eb942db3feec&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;058e62b4-fa2e-470c-88ca-9265027faf16&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;058eebbc-15ff-4d33-b12f-72c16ddfb3c4&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;05a3e775-fd2f-49ab-b411-6224ff504ca7&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;05deb9fe-ad36-4998-a853-74b9cb5f75c6&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;05eaef27-8640-4c47-a0a1-13bdc2c72a87&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;061407cd-5a16-4a22-90c9-c69ddfa5f19f&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;063c9381-3e81-4133-ab66-19ca7c70320e&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;064d4a0b-7f44-49e9-a5b6-13656cabd064&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;06548ecc-2200-423c-84d7-39b58e85789a&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;06a28d66-d603-4baf-8fc8-30937b1d1d82&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;06cf2b50-b0c1-45e6-9e12-5e4ed7dc2d01&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;07076256-a1b9-4b2e-aafc-a97db0bbe86e&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0726220a-d83e-42bf-a65f-629edf789508&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;073181c4-8215-4c3e-ac12-34fa3dbf2edc&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;074429fe-3e3a-461b-9f0a-ede7cf74cbea&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0756c9ff-76ad-4417-9709-0ec09f575c8c&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;077afe30-b534-49e4-b48d-36b350f789ce&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;07c019ee-bc19-4a50-ba88-3ccc2f829f9f&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;07f4e3d4-b17e-42d6-82ff-5457a30b5f79&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;07feb39d-d1ff-4ba4-a39a-8cf49c99e7e8&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0800dfe5-a9b8-4505-b3bb-c60390abb3f6&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0807c111-d224-4166-ad45-108c48d95560&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;081e2f39-f540-4f99-84b5-9c08be1e4f5e&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;08748de5-75df-4282-a09e-8cb84fca6cbb&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;08817bfe-8482-40aa-8a60-899099024294&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;088364cc-b776-4748-92c8-5b723225605b&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;08d985c4-4709-4297-8f33-aa6668ecf88f&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0981db2b-d0a3-4304-be46-6193acae41c9&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;098b0b03-1b4c-4a86-8261-aee2e665c45e&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;09c466e5-35e0-4895-9f34-56b7ad69ff8a&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;09d218ae-1770-411d-b2a7-fa89d3767f27&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0a2d4ac4-03ad-433d-b0e6-f08755e40fa0&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0a394895-0c58-430f-a9da-320392ed709c&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0a3bc5f4-6fa6-4ca8-bab0-84fd5f8d33f6&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0a3d4070-4b2f-476c-8056-26c67cd249aa&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0a42e9da-de4b-4a31-ab50-401015bb6eec&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0a75f5cc-6c63-47d1-b102-70f4721a8079&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0ab0c6b6-2792-4a7c-ae2c-c222cd7fd4a0&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0ade87e4-6b4c-4703-96be-048523a887ac&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0ae69fb2-f8c0-4f75-9e10-c6f09bca7bc3&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0b1b1851-0e33-4f61-915c-6f235b1ac29e&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0b1b2eda-4b10-4d48-bfad-7da658fcbfad&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0b22777a-aa09-49b5-aadd-49095516d56e&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0b82573d-610e-46fe-9dcb-8943acda3089&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0b9057a2-4b41-4618-a8b5-9bdf308acfd6&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0c26c474-9508-4fea-9c00-179c22924d05&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0c2f5234-2ba8-43f2-b28a-a4d9c44b134e&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0c6bacca-e163-41ba-9aa1-c202021805d2&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0c767563-507d-4bce-9e33-90dc33463627&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0ca1ad53-de86-4f83-8635-2a671abf938b&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0cbd019b-95ba-4cca-9545-e0fac8806cba&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0d0ba75f-26be-4715-9516-1116556cf1fd&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0d241d8d-24ef-41fa-bf2d-bfcba4e71d1d&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0d58812d-2b28-4877-b5d6-f591c7d48c50&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0d60565a-7a56-419e-b765-f51a81d2a2f8&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0d711aaf-3828-49eb-9513-8bc28362d13f&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0d8cf802-c778-4411-9d7a-bdd8fd2780f3&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0d9b268a-9c15-442f-9b94-6a8c9b331f49&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0db2b699-1d30-4369-89f1-9bb3656c18a1&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0dc61217-645c-4619-aee6-61e315078bbe&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0e0076a3-59a0-41bd-ba18-be0cf82e16a8&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0e158f55-359b-432c-a72a-ed54c703d8bd&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0e39f7af-be30-4f9f-8e64-4f197c0f672b&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0e47e0e2-8ed2-4a66-a54b-f781b4d6a199&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0e604aa3-22a3-4902-a578-b8c17cb650b2&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0e9019af-e116-4e47-bcd3-41b6c9d06292&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0f1f8832-56c6-42ed-b1d1-48a5b90c3a41&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0f5064a2-d7a5-45ce-98de-6c2a1efbb6ad&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0f79f60b-c03b-4b0a-88d1-7117e952c647&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0fa5f1b4-c6a8-4f5e-9546-a5e837a78fe6&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0ffabcc9-f360-4976-9486-f1c9bc097fa9&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;0ffc41de-e571-4003-9ed5-0306e4580a27&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;103f14fe-5e58-4377-9dee-ea37bc8aae09&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;106744fa-0875-43ed-a470-0b0d9f295122&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;10779677-b275-44af-959a-f70749095aae&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1090b33e-8024-4246-bc13-b132a49e57b0&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;109b5236-d4b7-4ff3-a981-af3c49718b93&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;10a42c5e-c7e7-44af-ba78-a141052fd9ab&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;10b89977-e879-4b97-a18a-353c78750c27&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;10ca1594-48fa-47d2-8487-7fc303a99a11&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;10f5ca59-bd58-4048-b393-42c0e7aaf0aa&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;112c9ff2-5daf-4895-9ba7-ff25f4b1730c&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;113f11e3-e987-426b-9857-e9f2c1a38c9e&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;11592c1d-0132-495c-9b7e-d078547dff81&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;118f5316-ff48-4f0f-b35f-59c986688d29&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;11d12205-ac6a-48c7-aae1-77dd140655ca&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;11d68432-76b3-4c66-ab00-462fd87ff132&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;12007136-e0df-4d21-9ab5-7a8659d508a1&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;122348b0-5af5-405b-807b-b8d118dd17dc&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1294a360-17dc-4237-bd58-c516f4d7f774&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1299ae62-c5aa-4134-9cd8-e648f52f2250&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;12db6dac-0048-46ff-886e-b01892962343&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;12ebd33d-702a-4c6e-b150-6ab97b2bf1fa&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;130b88cb-2313-43e1-971c-0a2773a90003&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;13223b08-5404-4c6e-bd74-5d8e34a60403&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;13344748-b069-4769-9b6d-735d069a8a8e&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;134d7ef7-975c-4cb5-8072-357fd0692b81&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;138d83f8-40c7-4c5d-af74-bb23b8de4d19&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;13977888-b510-4af8-a29c-20839cc09b59&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;13df1988-cebb-4f5b-a2e6-3d22b73fa1f3&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;141da326-4d75-4208-8d5c-f1eb86b5a97d&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;143e2226-70ea-4cb8-b82c-4920b1d1c289&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;145b9fc6-57cb-4c35-909d-773564cdba54&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;146828da-5fd3-433d-9d83-5009992c263a&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;14a4db4b-0763-4ab3-bd25-98ea2aef3ca8&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;14c6fc9f-8b2b-4a49-8fe2-b16c5cfcc1c4&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;14e0ca57-ba5f-4370-80c4-35706875db07&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;150ba45e-d425-43fa-af74-e4be648aae22&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;152bf074-cccd-4ad1-ae3f-d42c7b0ba059&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;153e2a7c-3325-4a5a-9955-0df22fd54090&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;15602609-54f3-4c6f-a19b-e6cf7fd4b16c&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;15793209-871e-4f4e-91e8-f3e49e82d51b&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;15e9e0c3-1a56-41bd-8797-5e0bbafcb594&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1615a0fb-eebf-4218-85fe-03707e7e8fd5&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;164084fd-6cdb-4514-8388-edc953307321&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;16d8d472-0e6a-4771-9c6f-51a0b54b45aa&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;16df83ca-21f4-47e0-b301-ad08d09d6047&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;16f3332d-0f96-4f45-9574-c9fdead113fa&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1722ddf3-92b0-4794-8162-9316525edd04&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1745acfe-f809-4dfa-ab53-ce3863cf93d0&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;175f3a3f-80a0-4f5e-9c83-2b16ef2ef78c&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;17a0ffbf-370b-4abd-8466-7afd0dfc2c80&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;17d9e510-5680-4b15-8e98-67899e2d2287&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;17e13478-0e5d-4b54-a9ef-c8edde83bd56&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1800da67-da7b-4dc6-a2cf-20f814acec20&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1835bccc-4ed5-4ac6-b7e6-a42deee8d74d&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1836eec4-cdf5-4258-8a70-4c578113e754&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1860abdf-6538-4b6c-875e-9006afc0a73a&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;189f439f-1c6b-49f7-bed3-332d6e1cc025&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;18c737ee-d649-4127-928d-e84ff4bed380&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;18cc3960-a971-49b8-973e-3c8ebea6d559&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;18dc1c22-62ee-49b3-ba89-0ad68bf8aa63&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;18fd1c80-a968-405d-b779-0b84673988e6&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1918c429-0110-4b55-a0ff-22fed12adc20&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;192226d4-8491-4286-baa3-4c35424ec238&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;192d3bc9-c235-43f1-84bc-798e055f6520&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1959d9d3-ab8c-49ba-a34d-192d1d8fbf2e&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;196f8d02-1927-45c3-8d19-5100b5823159&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1970a541-a520-4fe3-90f1-8abd7b66b35d&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;19a431b1-1ca9-4db3-8dad-2138e08d21df&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1a305608-997e-45ce-bbf4-5cf25331a21c&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1a33fc3a-96b2-47ac-acac-0f1c374586dc&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1a3aade8-0aa7-43bc-ac00-d37a26c0af59&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1a467e40-ee9c-48a6-9bdb-0e9f88465ac2&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1a48e672-4504-4541-88a8-e3d12a2318ae&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1abc4da2-ec42-4ac5-b999-8e8493eb2a6e&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1ae0544a-2df0-447b-a663-e1aa52356bc0&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1ae510c3-6c2a-4623-96b3-029617cda061&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1b1adc4f-64f4-42aa-baad-9f016d141707&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1b29ac56-aeaa-4bbd-b4f9-34001def481a&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1b47ad7e-9125-40bb-a7ce-efb8839b3bd2&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1b82e245-324d-4ac3-93b8-99a6929235c4&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1bab31e3-3b6c-4966-acf6-2dc7c1599f09&quot;' />
+<groupfilter function='member' level='[none:customer_id:nk]' member='&quot;1bd32bce-8d58-4946-80b4-a8b7cabd0f93&quot;' />
+            </groupfilter>
+          </filter>
+          <slices><column>[federated.wb12orders].[none:customer_id:nk]</column></slices>
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb12orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb12orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-718222384322}' />
+    </worksheet>
+  </worksheets>
+  <windows source-height='30'>
+    <window class='worksheet' name='context_topn'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='in_list_200'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+  </windows>
+</workbook>
