@@ -14,13 +14,13 @@
 
 ## 2. Remove the formula name and the check
 
-- [ ] 2.1 Remove `DeclaredMetric.canonical_alias` (`slayer/ir/bound.py`), `_MetricNaming.canonical` and `_saved_aggregate_alias` (`slayer/engine/bind_inputs.py`), and the `canonical_alias` argument at the `DeclaredMetric` build site. Verify: no reference to `canonical_alias` as a `DeclaredMetric` attribute remains (LSP references); the 1.1 tests pass.
-- [ ] 2.2 In `slayer/engine/compile/projection.py`, remove `ValueRegistry.intern(canonical_alias=)`, `_validate_alias_collisions`, the `source_field_names` / `host_dataset_name` parameters of `ValueRegistry` and `ProjectionPlanner.plan`, and `m.canonical_alias` from `reserve_public_names`. Verify: the 1.1 hidden, transform, cross-dataset and later-stage scenarios pass.
-- [ ] 2.3 Remove `check_canonical_alias_shadows_field` (`slayer/engine/elaborate_env.py`), `_source_field_names` and its call in `slayer/engine/compile/stages.py`, and `host_dataset_name` (`slayer/core/scope.py`) once LSP shows no other references. Verify: `poetry run la-arch-check` passes; ruff is clean.
+- [x] 2.1 Remove `DeclaredMetric.canonical_alias` (`slayer/ir/bound.py`), `_MetricNaming.canonical` and `_saved_aggregate_alias` (`slayer/engine/bind_inputs.py`), and the `canonical_alias` argument at the `DeclaredMetric` build site. Verify: no reference to `canonical_alias` as a `DeclaredMetric` attribute remains (LSP references); the 1.1 tests pass.
+- [x] 2.2 In `slayer/engine/compile/projection.py`, remove `ValueRegistry.intern(canonical_alias=)`, `_validate_alias_collisions`, the `source_field_names` / `host_dataset_name` parameters of `ValueRegistry` and `ProjectionPlanner.plan`, and `m.canonical_alias` from `reserve_public_names`. Verify: the 1.1 hidden, transform, cross-dataset and later-stage scenarios pass.
+- [x] 2.3 Remove `check_canonical_alias_shadows_field` (`slayer/engine/elaborate_env.py`), `_source_field_names` and its call in `slayer/engine/compile/stages.py`, and `host_dataset_name` (`slayer/core/scope.py`) once LSP shows no other references. Verify: `poetry run la-arch-check` passes; ruff is clean.
 
 ## 3. Retire the error class
 
-- [ ] 3.1 In `slayer/core/errors.py`:
+- [x] 3.1 In `slayer/core/errors.py`:
   - Move `CanonicalAliasShadowsFieldError` to a private backing class, still a `NameCollisionError` subclass.
   - Resolve both `CanonicalAliasShadowsFieldError` and `CanonicalAliasShadowsColumnError` through the module `__getattr__` to it, with exactly one `FutureWarning` per lookup via `slayer.core.deprecation.warn_deprecated(..., removal="3.0")`.
   - Remove the 1.x name from `_RENAMED_CLASSES`.
@@ -30,8 +30,8 @@
 
 ## 4. Docs
 
-- [ ] 4.1 In `docs/concepts/filters.md:109`, drop the two stale "enrichment-time validations". In `docs/upgrading/2.0.md` (around line 1271), say that `CanonicalAliasShadowsColumnError` / `CanonicalAliasShadowsFieldError` are retired and never raised. Grep `docs/` for any other mention. Verify: the docs build has no orphan page; grep finds no claim that the refusal exists.
+- [x] 4.1 In `docs/concepts/filters.md:109`, drop the two stale "enrichment-time validations". In `docs/upgrading/2.0.md` (around line 1271), say that `CanonicalAliasShadowsColumnError` / `CanonicalAliasShadowsFieldError` are retired and never raised. Grep `docs/` for any other mention. Verify: the docs build has no orphan page; grep finds no claim that the refusal exists.
 
 ## 5. Gates
 
-- [ ] 5.1 Run the local test scope (`la-affected-tests --base main` plus the 1.x files), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline), `poetry run la-arch-check`, and `openspec validate dev-2651-an-explicitly-aliased-aggregate-is-refused --strict`. Verify: all green.
+- [x] 5.1 Run the local test scope (`la-affected-tests --base main` plus the 1.x files), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline), `poetry run la-arch-check`, and `openspec validate dev-2651-an-explicitly-aliased-aggregate-is-refused --strict`. Verify: all green.

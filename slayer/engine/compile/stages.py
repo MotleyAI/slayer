@@ -6104,10 +6104,6 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         attach_plans=regroup_attach_plans,
     )
 
-    # An inferred stage's host is the planner's choice, never a namespace the query's aliases live in.
-    source_col_names = frozenset() if bundle.row_supply is not None else _source_field_names(scope)
-    host_name = host_dataset_name(scope)
-
     # Windowed-metric guards on the pre-projection trees; returns the cleanly-selected windowed AggregateKeys.
     selected_windowed = _guard_windowed_metrics(
         metric_vks=[dm.bound.value_key for dm in declared_metrics],
@@ -6121,8 +6117,6 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         filters=bound_filters,
         order=order_specs,
         typing=_typing(scope=scope, bundle=bundle, producer_registry=producer_registry),
-        source_field_names=source_col_names,
-        host_dataset_name=host_name,
     )
     grain_sids = projection.public_projection[:n_dims + n_tds]
     carried = _cell_read_slots(
@@ -6320,7 +6314,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         )
     # Per-mask structural reachability summary, in this plan's coordinate system.
     reachability_anchor_dataset = render_source_dataset or bundle.population
-    source_relation = host_name
+    source_relation = host_dataset_name(scope)
     filter_reachability: List[FilterReachability] = []
     # One expansion cache for the whole plan (both visitors and every filter share it).
     reachability_cache: dict = {}
@@ -6649,14 +6643,6 @@ def _plan_src_row_filters(
                 expression=BoundExpr(value_key=residual),
             ))
     return where_ids, rewrites
-
-
-def _source_field_names(
-    scope: DatasetScope,
-) -> FrozenSet[str]:
-    if scope.population is not None:
-        return frozenset(c.name for c in scope.population.fields)
-    return frozenset()
 
 
 def _bucket_slots(slots: List[ValueSlot]):

@@ -186,6 +186,7 @@ async def test_the_derived_name_of_an_aliased_aggregate_reads_the_field(engines)
     {"order": [{"field": "amount_sum", "direction": "desc"}]},
 ], ids=["filter", "order"])
 async def test_the_derived_name_of_an_aliased_aggregate_is_no_name_of_the_query(plain, position) -> None:
+    query = {"population": "orders", "dimensions": ["orders.status"], "metrics": [m("sum(orders.amount)", "total")],
+             **position}
     with pytest.raises(UnknownReferenceError, match="amount_sum"):
-        await plain.execute({"population": "orders", "dimensions": ["orders.status"],
-                             "metrics": [m("sum(orders.amount)", "total")], **position})
+        await plain.execute(query)

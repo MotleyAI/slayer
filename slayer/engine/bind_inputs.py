@@ -185,7 +185,7 @@ from slayer.ir.prebound import ModePolicy, PreboundQuery, partition_declared_met
 from slayer.ir.source_bundle import InnerRestriction, ResolvedSourceBundle, resolve_scope
 from slayer.sql.dialects import SqlDialect
 from slayer.sql.naming import (
-    canonical_aggregate_alias, derived_key, flat_name as _flatten_dotted, fold_name,
+    derived_key, flat_name as _flatten_dotted, fold_name,
 )
 from slayer.sql.render.row_expr import casts_to
 
@@ -1589,12 +1589,11 @@ def _declared_time_dimensions(
 
 
 class _MetricNaming(BaseModel):
-    """How a metric entry is named: its declared and public names, its formula's name, the saved metric it references,
-    if any, and whether its derived name is folded."""
+    """How a metric entry is named: its declared and public names, the saved metric it references, if any, and whether
+    its derived name is folded."""
 
     declared_name: str
     public_name: str
-    canonical: Optional[str] = None
     saved: Optional[DatasetMetric] = None
     folded: bool = False
 
@@ -1610,17 +1609,15 @@ def _metric_naming(
     derived = None if key is None else _relative_name(key, scope=scope)
     declared_name = explicit_name or (saved_ref[2] if saved_ref is not None else None) or derived or expression
     public_name = explicit_name or key or _legacy_key(scope, declared_name)
-    # A named or saved metric stays reachable by its formula's name.
-    canonical = (_saved_aggregate_alias(bound.value_key) if saved_ref is not None else None) or derived
     if explicit_name is None and m._written is not None:
         written = _written_names("metric", written=m._written, scope=scope, bundle=bundle,
                                  declared=DeclaredMetric(bound=bound, declared_name=declared_name,
                                                          public_name=public_name))
-        declared_name, public_name, canonical = written["declared_name"], written["public_name"], None
+        declared_name, public_name = written["declared_name"], written["public_name"]
     # Composed names that differ never share an emitted one: a fold meeting another name fails.
     folded = explicit_name is None and not isinstance(parsed, DottedRef) and _folded_entry(
         m, scope=scope, bundle=bundle, aliases=aliases)
-    return _MetricNaming(declared_name=declared_name, public_name=public_name, canonical=canonical,
+    return _MetricNaming(declared_name=declared_name, public_name=public_name,
                          saved=saved_ref[1] if saved_ref is not None else None, folded=folded)
 
 
@@ -1657,15 +1654,12 @@ def _bound_metric(
         fmt = _format_for_metric_expression(scope=scope, bound=bound, bundle=bundle)
         if coerced is not None:
             bound = _coerced(bound, to=coerced, scope=scope, bundle=bundle)
-        canonical = naming.canonical
         return _BoundMetric(
             declared=DeclaredMetric(
                 bound=bound,
                 declared_name=naming.declared_name,
                 public_name=naming.public_name,
                 label=label,
-                # Keep the formula's name when the surfaced name differs, so a filter / ORDER BY naming it resolves.
-                canonical_alias=canonical if canonical is not None and canonical != naming.declared_name else None,
                 name_is_explicit=m.alias is not None,
                 # Priority: the entry's datatype, the saved metric's, then aggregation-aware inference.
                 datatype=explicit_type or _type_for_metric_expression(scope=scope, bound=bound, bundle=bundle),
@@ -2383,12 +2377,6 @@ class _EntryNames:
         check_derived_name_collision(
             name=name, first=prior[0], second=entry, collides=prior[1] != key and (derived or prior[2]),
         )
-
-
-def _saved_aggregate_alias(key: ValueKey) -> Optional[str]:
-    """A saved aggregate's formula name, read from its anchor."""
-    return canonical_aggregate_alias(key, profile="stage_expression") if isinstance(key, AggregateKey) else None
-
 
 
 def _host_is_spine(scope: DatasetScope) -> bool:

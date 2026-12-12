@@ -83,7 +83,6 @@ class DeclaredMetric(BaseModel):
     declared_name: str
     public_name: Optional[str] = None
     label: Optional[str] = None
-    canonical_alias: Optional[str] = None
     name_is_explicit: bool = False
     datatype: Optional[DataType] = None
     element_type: Optional[DataType] = None
