@@ -1,7 +1,8 @@
 """Aggregate- and transform-valued partition keys of nested aggregations compute.
 
 Specs: queries/partitioned-aggregates › Attached parameters on row-level sources, › A re-aggregation's outer grain is
-judged against its operand dataset, › Determined partition keys execute as their by-name spelling;
+judged against its operand dataset, › Determined partition keys execute as their by-name spelling (incl. a key
+aggregate carrying its own attached parameter);
 queries/measure-naming › Derived names spell every key from the expression.
 """
 
@@ -14,13 +15,14 @@ import pytest
 import pytest_asyncio
 
 from slayer.core.errors import (
-    ParameterGrainError,
     PartitionKeyError,
     QueryTypeError,
     SlayerError,
     UnsafeRelationshipInputError,
 )
+from slayer.core.keys import AggregateKey
 from slayer.core.query import SlayerQuery
+from slayer.engine.plan import plan_query
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from tests._dev2015_fixtures import bucket_key, cg_engine
@@ -111,8 +113,6 @@ class TestWeightPartitionedByAnAggregate:
         o = await outcome(local, _q(dimensions=["orders.status"], metric=WEIGHT_BY_REGION_TOTAL))
         assert _values(o, "orders.status") == _approx({"new": 4850 / 215, "ok": 18275 / 535})
 
-    @pytest.mark.xfail(strict=True, raises=ParameterGrainError,
-                       reason="DEV-2630: a key aggregate carrying its own parameter is refused")
     async def test_key_aggregate_with_its_own_weight(self, local: SlayerQueryEngine) -> None:
         """The key differs per region, so the weight is each region's total: plain averages."""
         key = ("weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=orders.status), "
@@ -340,6 +340,138 @@ async def test_undetermined_aggregate_key_keeps_its_error(local: SlayerQueryEngi
     err = await _refused(local, A0_POSITIONS[position])
     assert isinstance(err, PartitionKeyError)
     assert "sum(amount, partition_by=[status])" in str(err)
+
+
+# --------------------------------------------------------------------------- #
+# Determined partition keys › A key aggregate carrying its own attached parameter
+# --------------------------------------------------------------------------- #
+#: North 15350/555, South 15575/385: each region its own partition.
+K = ("weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=orders.status), "
+     "partition_by=orders.region)")
+K_UNGRAINED = "weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=orders.status))"
+K_VALUES = {"North": 15350 / 555, "South": 15575 / 385}
+BY_K = f"sum(orders.amount, partition_by={K})"
+WEIGHT_BY_K = f"weighted_avg(orders.amount, weight={BY_K})"
+REGION = ["orders.region"]
+K_DIMENSION = {"field": K, "alias": "k"}
+COUNT = {"metric": "count(orders.*)", "alias": "n"}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("key", [K, K_UNGRAINED], ids=["grained", "ungrained"])
+@pytest.mark.parametrize(("template", "expected"), [
+    ("sum(orders.amount, partition_by={k})", {"North": 105, "South": 110}),
+    ("weighted_avg(orders.amount, weight=sum(orders.amount, partition_by={k}))", {"North": 105 / 4, "South": 110 / 3}),
+], ids=["outer_key", "weight_key"])
+async def test_key_aggregate_with_its_own_parameter(local: SlayerQueryEngine, key: str, template: str,
+                                                    expected: dict[str, float]) -> None:
+    o = await outcome(local, _q(dimensions=REGION, metric=template.format(k=key)))
+    assert _values(o, "orders.region") == _approx(expected)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("dimensions", [REGION, [*REGION, K_DIMENSION]], ids=["plain", "k_dimension"])
+class TestKeyAggregateWithItsOwnParameterPerPosition:
+    async def test_filter(self, local: SlayerQueryEngine, dimensions: list[Any]) -> None:
+        o = await outcome(local, _q(dimensions=dimensions, metrics=[COUNT], filter=[f"{BY_K} > 107"]))
+        assert _values(o, "orders.region", "n") == {"South": 3}
+
+    async def test_weight_filter(self, local: SlayerQueryEngine, dimensions: list[Any]) -> None:
+        o = await outcome(local, _q(dimensions=dimensions, metrics=[COUNT], filter=[f"{WEIGHT_BY_K} > 30"]))
+        assert _values(o, "orders.region", "n") == {"South": 3}
+
+    async def test_order_key(self, local: SlayerQueryEngine, dimensions: list[Any]) -> None:
+        o = await outcome(local, _q(dimensions=dimensions, metrics=[COUNT],
+                                    order=[{"field": BY_K, "direction": "desc"}]))
+        assert o.error is None, o
+        assert [r[0] for r in o.rows] == ["South", "North"]
+
+    async def test_beside_its_key(self, local: SlayerQueryEngine, dimensions: list[Any]) -> None:
+        o = await outcome(local, _q(dimensions=dimensions, metrics=[{"metric": K, "alias": "key"}], metric=BY_K))
+        assert _values(o, "orders.region", "key") == _approx(K_VALUES)
+        assert _values(o, "orders.region") == {"North": 105, "South": 110}
+        if len(dimensions) > 1:
+            assert _values(o, "orders.region", "k") == _approx(K_VALUES)
+
+
+@MODULE_LOOP
+async def test_key_aggregate_with_its_own_parameter_inside_an_expression_key(local: SlayerQueryEngine) -> None:
+    """Both regions' keys exceed 20: one partition."""
+    o = await outcome(local, _q(dimensions=REGION, metric=(
+        f"sum(orders.amount, partition_by=CASE WHEN {K} > 20 THEN 1 ELSE 0 END)")))
+    assert _values(o, "orders.region") == {"North": 215, "South": 215}
+
+
+@MODULE_LOOP
+async def test_key_aggregate_alone(local: SlayerQueryEngine) -> None:
+    o = await outcome(local, _q(dimensions=REGION, metric=K))
+    assert _values(o, "orders.region") == _approx(K_VALUES)
+
+
+def test_key_aggregate_alone_has_no_separate_producer() -> None:
+    planned = plan_query(query=SlayerQuery.model_validate(_q(dimensions=REGION, metric=K)), bundle=_BUNDLE)
+    assert [s.key.agg for s in planned.aggregate_slots if isinstance(s.key, AggregateKey)] == ["weighted_avg"]
+    for attach in planned.regroup_attach_plans:
+        assert all(getattr(s.original_key, "agg", None) != "weighted_avg" for s in attach.substitutions)
+        assert all(getattr(a.root, "agg", None) != "weighted_avg" for a in attach.producer_plan.answer_slots)
+
+
+#: ``K`` alone on DuckDB, as emitted before the inline route kept its grain.
+K_ALONE_SQL = '''WITH _cm_amount_sum_partition_by_status AS (
+  SELECT
+    _stage_inner."status" AS "status",
+    _stage_inner."amount_sum_partition_by_status" AS "amount_sum_partition_by_status"
+  FROM (
+    SELECT
+      orders.status AS "status",
+      CAST(SUM(orders.amount) AS DOUBLE) AS "amount_sum_partition_by_status"
+    FROM orders AS orders
+    GROUP BY
+      orders.status
+  ) AS _stage_inner
+)
+SELECT
+  orders.region AS "orders.region",
+  CAST(SUM(
+    orders.amount * _cm_amount_sum_partition_by_status."amount_sum_partition_by_status"
+  ) * 1.0 / NULLIF(
+    SUM(
+      CASE
+        WHEN NOT orders.amount IS NULL
+        THEN _cm_amount_sum_partition_by_status."amount_sum_partition_by_status"
+      END
+    ),
+    0
+  ) AS DOUBLE) AS "v"
+FROM orders AS orders
+LEFT JOIN _cm_amount_sum_partition_by_status
+  ON orders.status IS NOT DISTINCT FROM _cm_amount_sum_partition_by_status."status"
+GROUP BY
+  orders.region
+ORDER BY
+  "orders.region" ASC'''
+
+
+async def test_key_aggregate_alone_sql_unchanged() -> None:
+    async with orders_engine("duckdb") as engine:
+        o = await outcome(engine, _q(dimensions=REGION, metric=K))
+    assert o.sql == K_ALONE_SQL
+
+
+@MODULE_LOOP
+async def test_key_aggregate_with_its_own_parameter_undetermined(local: SlayerQueryEngine) -> None:
+    err = await _refused(local, _q(dimensions=["orders.status"], metric=BY_K))
+    assert isinstance(err, PartitionKeyError)
+    assert "weighted_avg(amount, weight=sum(amount, partition_by=[status])" in str(err)
+
+
+@MODULE_LOOP
+@pytest.mark.xfail(strict=True, raises=ValueError,
+                   reason="DEV-2655: an aggregate partition key in the transform-input position gets no routing")
+async def test_key_aggregate_with_its_own_parameter_as_transform_input(local: SlayerQueryEngine) -> None:
+    parsed = SlayerQuery.model_validate(_q(dimensions=REGION, metric=f"rank({BY_K}, direction='desc')"))
+    rows = (await local.execute(parsed)).data
+    assert {r["orders.region"]: r["v"] for r in rows} == {"South": 1, "North": 2}
 
 
 # --------------------------------------------------------------------------- #

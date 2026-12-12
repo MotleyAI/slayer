@@ -1,17 +1,17 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 In `tests/test_aggregate_valued_partition_keys.py`, remove DEV-2601's strict xfail on
+- [x] 1.1 In `tests/test_aggregate_valued_partition_keys.py`, remove DEV-2601's strict xfail on
   `TestWeightPartitionedByAnAggregate::test_key_aggregate_with_its_own_weight`; verify it fails on this branch's base
   with `ParameterGrainError`.
-- [ ] 1.2 Add one test per new scenario of `specs/queries/partitioned-aggregates/spec.md` (a key aggregate carrying its
+- [x] 1.2 Add one test per new scenario of `specs/queries/partitioned-aggregates/spec.md` (a key aggregate carrying its
   own attached parameter, every consumer position incl. the computed-dimension combinations, inside an expression key,
   at exactly the query grain, undetermined at `[orders.status]`) over `local` (SQLite + DuckDB); verify each fails
   before the fix (except the pure regression guards: the undetermined-key error, `K` alone, and the
   computed-dimension combinations, which pass on main and stay green). "No separate producer" for `K` alone: assert on
   the planned query (no attach answers `K`) and that its SQL equals main's.
-- [ ] 1.3 Pin `rank(sum(orders.amount, partition_by=K), direction='desc')` at `[orders.region]` (expected South 1,
+- [x] 1.3 Pin `rank(sum(orders.amount, partition_by=K), direction='desc')` at `[orders.region]` (expected South 1,
   North 2) as `xfail(strict=True, raises=ValueError)` whose reason names DEV-2655; verify it xfails.
-- [ ] 1.4 Apply the approved alignments (design Decision 7) in `tests/test_dev1903_producer_flag.py` and
+- [x] 1.4 Apply the approved alignments (design Decision 7) in `tests/test_dev1903_producer_flag.py` and
   `tests/test_transform_operand_grain.py`; the aligned tests fail on main only where they pin the new disposition
   (`test_redundant_partition_strip`), and the three importing files collect.
 
