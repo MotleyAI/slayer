@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,9 @@ from slayer.core.models import (
     DatasourceConfig,
     SlayerDataset,
 )
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.graphql.members import TypeCache, _representatives, returned_types
+from slayer.graphql.names import graphql_names
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.storage.base import StorageBackend
 from tests._dev2476_fixtures import concept_query, dim, flights_engine
@@ -203,3 +207,38 @@ def test_a_concept_query_dataset_is_typed_as_it_runs(tmp_path: Path) -> None:
     client = serving(create_app(storage=asyncio.run(stored())))
     assert _field_types(client, "flights_delays_Aggregate_max") == {"code": "String", "d": "Float"}
     assert "Value" not in _field_types(client, "flights_ROUTE_Aggregate_max").values()
+
+
+def test_a_load_warned_field_stands_only_for_itself() -> None:
+    def dataset(*, warned: bool) -> SlayerDataset:
+        a = DatasetField(name="a", datatype=DataType.STRING)
+        return SlayerDataset(name="t", sql_table="t", data_source="ds", fields=[
+            a.model_copy(update={"load_warning": "cannot run"}) if warned else a,
+            DatasetField(name="b", datatype=DataType.STRING)])
+
+    shared = _representatives(dataset(warned=False), functions={"max": ["a", "b"]})
+    assert len(set(shared.values())) == 1
+    alone = _representatives(dataset(warned=True), functions={"max": ["a", "b"]})
+    assert len(alone) == 2
+    assert alone == {call: call for call in alone}
+
+
+def test_related_datasets_share_one_digest_in_their_type_keys(tmp_path: Path) -> None:
+    by_datasource = {"shop": [orders_dataset(), customers_dataset()]}
+    kept = TypeCache()
+    storage = build_shop(tmp_path)
+
+    async def typed() -> None:
+        engine = SlayerQueryEngine(storage=storage)
+        try:
+            await returned_types(engine, datasets_by_datasource=by_datasource, names=graphql_names(by_datasource),
+                                 database_types={}, kept=kept)
+        finally:
+            await engine.aclose()
+            engine.close()
+
+    asyncio.run(typed())
+    digests = {key[-1] for key in kept._kept}
+    assert len(kept._kept) == 2
+    assert len(digests) == 1
+    assert re.fullmatch(r"[0-9a-f]{64}", digests.pop())
