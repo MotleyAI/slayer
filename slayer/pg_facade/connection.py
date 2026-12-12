@@ -1045,11 +1045,10 @@ class PgConnection:
         fields = _batch_fields(batch, result_formats)
         if send_row_description:
             self._writer.write(proto.encode_row_description(fields))
-        # The catalog SQL executor stashes a position-aware key list on
-        # the batch so duplicate output column names (Postgres allows
+        # Catalog and probe answers stash a position-aware key list on the
+        # batch so duplicate output column names (Postgres allows
         # ``SELECT oid AS x, relname AS x``) don't collapse to a single
-        # dict entry. Fall back to ``col.name`` for batches built by the
-        # canned probe paths where duplicates can't arise.
+        # dict entry. Fall back to ``col.name`` for batches without one.
         row_keys = getattr(batch, "_row_keys", None) or [c.name for c in batch.columns]
         for row in batch.rows:
             self._writer.write(proto.encode_data_row([

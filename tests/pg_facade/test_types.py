@@ -321,7 +321,7 @@ def test_value_from_text_reads_an_array_literal() -> None:
     assert t.value_from_text(b"{}", _OID_INT8_ARRAY) == []
 
 
-@pytest.mark.parametrize("text", [b"1,2", b"{{1},{2}}", b'{"a"b}'])
+@pytest.mark.parametrize("text", [b"1,2", b"{{1},{2}}", b'{"a"b}', b'{"1}', b'{"a\\}', b"{a\\}"])
 def test_value_from_text_refuses_what_is_no_one_dimensional_array(text: bytes) -> None:
     with pytest.raises(ValueError):
         t.value_from_text(text, _OID_INT8_ARRAY)

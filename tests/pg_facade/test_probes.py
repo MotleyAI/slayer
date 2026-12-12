@@ -473,3 +473,11 @@ def test_a_probe_beside_a_projection_that_is_no_probe_is_not_answered() -> None:
 def test_two_set_config_projections_are_not_answered() -> None:
     """One statement carries one setting write; two would lose one."""
     assert _probe("SELECT set_config('a', '1', false), set_config('b', '2', false)") is None
+
+
+def test_probe_projections_sharing_a_name_keep_each_value() -> None:
+    batch = _probe("SELECT current_database() AS x, current_schema() AS x")
+    assert batch is not None
+    assert [c.name for c in batch.columns] == ["x", "x"]
+    keys = getattr(batch, "_row_keys")
+    assert [batch.rows[0][k] for k in keys] == ["jaffle", "public"]

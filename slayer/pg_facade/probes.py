@@ -135,6 +135,7 @@ def match_pg_probe(
         return None
     described: list[FacadeColumn] = []
     row: dict[str, object] = {}
+    keys: list[str] = []
     for alias, body in projections:
         answer = _probe_answer(body, datasource=datasource, version_str=version_str, settings=settings,
                                backend_pid=backend_pid)
@@ -142,8 +143,16 @@ def match_pg_probe(
             return None
         name, dtype, value = answer
         described.append(FacadeColumn(name=alias or name, type=dtype))
-        row[alias or name] = value
-    return RowBatch(columns=described, rows=[row])
+        # A repeated output name keeps its wire name; its row key is made unique.
+        key, n = alias or name, len(keys)
+        while key in row:
+            n += 1
+            key = f"{alias or name}__{n}"
+        keys.append(key)
+        row[key] = value
+    batch = RowBatch(columns=described, rows=[row])
+    object.__setattr__(batch, "_row_keys", keys)
+    return batch
 
 
 def _probe_answer(

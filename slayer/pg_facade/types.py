@@ -329,9 +329,13 @@ def _array_item(chars: str, at: int, *, text: str) -> tuple[str | None, int]:
         if chars[at] in "{}" and not quoted:
             raise ValueError(f"a multidimensional array parameter is not supported: {text!r}")
         at += chars[at] == "\\"
+        if at == len(chars):
+            raise ValueError(f"invalid input for an array parameter: {text!r}")
         item.append(chars[at])
         at += 1
     if quoted:
+        if at == len(chars):
+            raise ValueError(f"invalid input for an array parameter: {text!r}")
         return "".join(item), at + 1
     word = "".join(item).strip()
     return (None if word.upper() == "NULL" else word), at
