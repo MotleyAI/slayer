@@ -31,8 +31,10 @@ from slayer.pg_facade.protocol import (
     OID_DATE,
     OID_FLOAT8,
     OID_INT8,
+    OID_INT8_ARRAY,
     OID_NUMERIC,
     OID_TEXT,
+    OID_TEXT_ARRAY,
     OID_TIME,
     OID_TIMESTAMP,
 )
@@ -58,11 +60,31 @@ _PG_EPOCH_DATETIME = _dt.datetime(2000, 1, 1)
 _MICROS_PER_DAY = 86_400_000_000
 
 
-def datatype_to_oid(dt: DataType | None) -> int:
-    """Map a SLayer ``DataType`` to a Postgres OID; unknown / None → text."""
+def datatype_to_oid(dt: DataType | None, element: DataType | None = None) -> int:
+    """Map a SLayer ``DataType`` to a Postgres OID; unknown / None → text. An ``Array`` with an ``element`` type is a
+    typed array: of ``int8`` for an integer element, else of ``text``."""
     if dt is None:
         return OID_TEXT
+    if dt is DataType.ARRAY and element is not None:
+        return OID_INT8_ARRAY if element.kind is TypeKind.INT else OID_TEXT_ARRAY
     return DATATYPE_TO_OID.get(dt, OID_TEXT)
+
+
+#: Each typed array's element OID.
+_ARRAY_ELEMENTS: dict[int, int] = {OID_INT8_ARRAY: OID_INT8, OID_TEXT_ARRAY: OID_TEXT}
+
+
+def _array_text(values: Any, element: int) -> str:
+    """A one-dimensional Postgres array literal: ``{1,2}``, an element quoted where Postgres quotes it."""
+    parts = []
+    for value in values:
+        if value is None:
+            parts.append("NULL")
+            continue
+        text = (value_to_text(value, element) or b"").decode("utf-8")
+        plain = text and text.upper() != "NULL" and not any(c in text for c in '{},"\\ \t\n')
+        parts.append(text if plain else '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"')
+    return "{" + ",".join(parts) + "}"
 
 
 # --- text-format output ------------------------------------------------------
@@ -80,6 +102,8 @@ def value_to_text(value: Any, oid: int = OID_TEXT) -> bytes | None:
     """
     if value is None:
         return None
+    if oid in _ARRAY_ELEMENTS:
+        return _array_text(value, _ARRAY_ELEMENTS[oid]).encode("utf-8")
     # OID-driven coercion runs first so a datetime in a DATE column is
     # narrowed to a date before the per-type dispatch below.
     if oid == OID_DATE and isinstance(value, _dt.datetime):
@@ -115,6 +139,8 @@ def value_to_binary(value: Any, oid: int) -> bytes | None:
     (``None`` → SQL NULL)."""
     if value is None:
         return None
+    if oid in _ARRAY_ELEMENTS:
+        return _array_binary(value, _ARRAY_ELEMENTS[oid])
     if oid == OID_INT8:
         return struct.pack(">q", int(value))
     if oid == OID_FLOAT8:
@@ -132,6 +158,16 @@ def value_to_binary(value: Any, oid: int) -> bytes | None:
     # OID_TEXT and any fallback → UTF-8 text bytes (same as text format).
     text = value_to_text(value)
     return text if text is not None else b""
+
+
+def _array_binary(values: Any, element: int) -> bytes:
+    """A one-dimensional Postgres array in binary format: its header, then each element's length and bytes."""
+    items = list(values)
+    out = [struct.pack(">iiiii", 1, int(any(v is None for v in items)), element, len(items), 1)]
+    for value in items:
+        encoded = value_to_binary(value, element)
+        out.append(struct.pack(">i", -1) if encoded is None else struct.pack(">i", len(encoded)) + encoded)
+    return b"".join(out)
 
 
 def _as_date(value: Any) -> _dt.date:

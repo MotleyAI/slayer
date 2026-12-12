@@ -500,6 +500,11 @@ class SnowflakeDialect(SqlDialect):
         found = anon("GET_PATH", document, lit(_snowflake_path(path)))
         return case((either(anon("IS_DOUBLE", found), anon("IS_DECIMAL", found.copy())), anon("TO_DOUBLE", found.copy())))
 
+    def epoch_part(self, expr: Expression) -> Expression:
+        """``EPOCH_MICROSECOND`` of the wall clock, in seconds."""
+        micro = exp.Anonymous(this="DATE_PART", expressions=[exp.var("EPOCH_MICROSECOND"), expr])
+        return exp.Div(this=micro, expression=exp.Literal.number("1000000.0"))
+
     def _second_gap(self, *, start: Expression, end: Expression) -> Expression:
         """No interval type: ``DATEDIFF`` of second-aligned timestamps is exact."""
         return exp.Anonymous(this="DATEDIFF", expressions=[exp.var("SECOND"), start, end])

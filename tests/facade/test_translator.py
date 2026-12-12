@@ -688,7 +688,7 @@ def test_a_statement_returns_its_rows(servers: Servers, wire: str, sql: str, row
 @pytest.mark.parametrize("wire", WIRES)
 def test_a_star_lists_the_relation_s_own_fields(servers: Servers, wire: str) -> None:
     columns, rows = _run(servers, wire, "SELECT * FROM orders ORDER BY id")
-    assert columns == ORDER_FIELDS
+    assert columns == [*ORDER_FIELDS, "aov"]
     assert [row[0] for row in rows] == [order[0] for order in ORDERS]
     columns, rows = _run(servers, wire, "SELECT * FROM customers")
     assert columns == ["id", "region", "name", "email"]

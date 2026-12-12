@@ -4,8 +4,8 @@ Currently hosts the Flight SQL demo-server fixture used by both
 ``test_integration_flight.py`` (JayDeBeAPI) and
 ``test_integration_flight_pyarrow_client.py``.
 
-Also re-exports the ``metabase_e2e_env`` fixture from
-``conftest_metabase.py`` so the live-Metabase suite can pick it
+Also re-exports the ``metabase_e2e_env`` and ``superset_e2e_env`` fixtures from
+``conftest_metabase.py`` / ``conftest_superset.py`` so the live-BI suites can pick them
 up via pytest's auto-discovery without an explicit import (which would
 shadow it via parameter binding in every test).
 """
@@ -46,6 +46,10 @@ except ModuleNotFoundError as exc:
 # guard and would skip cleanly.
 try:
     from tests.integration.conftest_metabase import metabase_e2e_env  # noqa: F401
+except ImportError:
+    pass
+try:
+    from tests.integration.conftest_superset import superset_e2e_env  # noqa: F401
 except ImportError:
     pass
 

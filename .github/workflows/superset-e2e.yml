@@ -1,0 +1,141 @@
+name: PG Facade Live-Superset E2E
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'slayer/pg_facade/**'
+      - 'slayer/facade/**'
+      - 'slayer/lang/**'
+      - 'slayer/core/syntax.py'
+      - 'slayer/core/enums.py'
+      - 'slayer/core/errors.py'
+      - 'slayer/engine/slayer_sql.py'
+      - 'slayer/demo/**'
+      - 'tests/facade/fixtures/superset_v6_1_corpus.jsonl'
+      - 'tests/facade/fixtures/tableau_v2023_1_corpus.jsonl'
+      - 'tests/corpora/superset/Dockerfile'
+      - 'tests/integration/test_superset_e2e.py'
+      - 'tests/integration/conftest_superset.py'
+      - 'tests/integration/_pg_serve_helpers.py'
+      - 'tests/integration/conftest.py'
+      - 'pyproject.toml'
+      - 'poetry.lock'
+      - '.github/workflows/superset-e2e.yml'
+      - '.github/actions/poetry-env/**'
+  pull_request:
+    # Every base branch: stacked PRs need the same gate as PRs to main.
+    branches: ['**']
+    paths:
+      - 'slayer/pg_facade/**'
+      - 'slayer/facade/**'
+      - 'slayer/lang/**'
+      - 'slayer/core/syntax.py'
+      - 'slayer/core/enums.py'
+      - 'slayer/core/errors.py'
+      - 'slayer/engine/slayer_sql.py'
+      - 'slayer/demo/**'
+      - 'tests/facade/fixtures/superset_v6_1_corpus.jsonl'
+      - 'tests/facade/fixtures/tableau_v2023_1_corpus.jsonl'
+      - 'tests/corpora/superset/Dockerfile'
+      - 'tests/integration/test_superset_e2e.py'
+      - 'tests/integration/conftest_superset.py'
+      - 'tests/integration/_pg_serve_helpers.py'
+      - 'tests/integration/conftest.py'
+      - 'pyproject.toml'
+      - 'poetry.lock'
+      - '.github/workflows/superset-e2e.yml'
+      - '.github/actions/poetry-env/**'
+
+# A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Skips the suite on a tree that already passed it (rules: .github/workflows/README.md).
+  tested-tree:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: superset-e2e.yml
+      python-version: "3.11"
+
+  superset-e2e:
+    needs: tested-tree
+    if: needs.tested-tree.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    # Environment skips (Docker, a service never ready) fail, so a green run, and its record, means the suite ran.
+    env:
+      SLAYER_REQUIRE_LIVE_ENV: "1"
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      - name: Restore Superset image
+        id: superset_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/superset-image.tar
+          key: superset-image-6.1.0-${{ hashFiles('tests/corpora/superset/Dockerfile') }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Load Superset image from cache
+        if: steps.superset_cache.outputs.cache-hit == 'true'
+        run: docker load -i /tmp/superset-image.tar
+
+      - name: Build and save Superset image
+        if: steps.superset_cache.outputs.cache-hit != 'true'
+        run: |
+          docker build -t slayer-superset-e2e:6.1.0 tests/corpora/superset
+          docker save slayer-superset-e2e:6.1.0 -o /tmp/superset-image.tar
+
+      # Saved from main only, like every cache here (PRs read main's).
+      - name: Save Superset image
+        if: github.ref == 'refs/heads/main' && steps.superset_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/superset-image.tar
+          key: ${{ steps.superset_cache.outputs.cache-primary-key }}
+
+      - name: Run live-Superset e2e suite
+        timeout-minutes: 20
+        run: poetry run pytest -m superset_e2e tests/integration/test_superset_e2e.py -v --timeout=600
+
+      - name: Dump Superset container logs on failure
+        if: failure()
+        run: |
+          if [ -f /tmp/slayer-superset-e2e-container.log ]; then
+            echo "=== /tmp/slayer-superset-e2e-container.log ==="
+            cat /tmp/slayer-superset-e2e-container.log
+          else
+            echo "No fixture-side log dump found — falling back to docker logs."
+            for cid in $(docker ps -aq --filter ancestor=slayer-superset-e2e:6.1.0); do
+              echo "=== container $cid ==="
+              docker logs --tail=400 "$cid" || true
+            done
+          fi
+
+  record-tested-tree:
+    needs: [tested-tree, superset-e2e]
+    if: >-
+      needs.tested-tree.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.tested-tree.outputs.key }}

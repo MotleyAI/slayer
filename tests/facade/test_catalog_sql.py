@@ -189,35 +189,43 @@ def test_pg_stat_user_tables_n_live_tup_is_null() -> None:
 
 
 @pytest.mark.parametrize("relname", [
-    "pg_enum", "pg_views", "pg_matviews", "pg_constraint", "pg_index", "pg_attrdef",
+    "pg_enum", "pg_views", "pg_matviews", "pg_attrdef",
 ])
 def test_relations_designed_empty_are_empty(relname: str) -> None:
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
     assert relations[relname].rows == []
 
 
+#: The demo catalog's constraints: (name, type, table).
+DEMO_CONSTRAINTS = [("customers_pkey", "PRIMARY KEY", "customers"), ("order_customer", "RELATIONSHIP", "orders"),
+                    ("order_customer_fkey", "FOREIGN KEY", "orders"), ("orders_pkey", "PRIMARY KEY", "orders")]
+
+
 def test_is_table_constraints_lists_a_relationship_on_its_source() -> None:
     batch = _run("SELECT table_schema, table_name, constraint_name, constraint_type, target_table_schema, "
                  "target_table_name, target_columns, relationship_cardinality "
                  "FROM information_schema.table_constraints")
-    assert batch.rows == [{
+    assert [r for r in batch.rows if r["constraint_type"] == "RELATIONSHIP"] == [{
         "table_schema": "jaffle", "table_name": "orders", "constraint_name": "order_customer",
         "constraint_type": "RELATIONSHIP", "target_table_schema": "jaffle", "target_table_name": "customers",
         "target_columns": "id", "relationship_cardinality": "MANY_TO_ONE",
     }]
+    assert sorted((r["constraint_name"], r["constraint_type"], r["table_name"]) for r in batch.rows) == DEMO_CONSTRAINTS
 
 
 def test_is_key_column_usage_lists_a_relationships_source_columns() -> None:
     batch = _run("SELECT constraint_name, table_schema, table_name, column_name "
                  "FROM information_schema.key_column_usage")
-    assert batch.rows == [{"constraint_name": "order_customer", "table_schema": "jaffle", "table_name": "orders",
-                           "column_name": "id"}]
+    assert sorted((r["constraint_name"], r["table_schema"], r["table_name"], r["column_name"]) for r in batch.rows) == [
+        ("customers_pkey", "jaffle", "customers", "id"), ("order_customer", "jaffle", "orders", "id"),
+        ("order_customer_fkey", "jaffle", "orders", "id"), ("orders_pkey", "jaffle", "orders", "id")]
 
 
-def test_a_relationship_is_no_primary_or_foreign_key() -> None:
-    batch = _run("SELECT constraint_name FROM information_schema.table_constraints "
+def test_primary_and_foreign_keys_are_listed() -> None:
+    batch = _run("SELECT constraint_name, constraint_type FROM information_schema.table_constraints "
                  "WHERE constraint_type IN ('PRIMARY KEY', 'FOREIGN KEY')")
-    assert batch.rows == []
+    assert sorted((r["constraint_name"], r["constraint_type"]) for r in batch.rows) == [
+        ("customers_pkey", "PRIMARY KEY"), ("order_customer_fkey", "FOREIGN KEY"), ("orders_pkey", "PRIMARY KEY")]
 
 
 def test_pg_tables_one_row_per_table_typed_model() -> None:
@@ -257,7 +265,8 @@ def test_table_typed_models_stay_as_pg_class_r() -> None:
     do not bleed into pg_views."""
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
     for row in relations["pg_class"].rows:
-        assert row["relkind"] == "r"
+        if row["relkind"] != "i":  # a primary key's index
+            assert row["relkind"] == "r"
     assert relations["pg_views"].rows == []
 
 
@@ -314,15 +323,7 @@ def test_empty_catalog_relations_project_metabase_referenced_columns() -> None:
         ("pg_views", "SELECT schemaname, viewname, viewowner, definition FROM pg_views"),
         ("pg_matviews", "SELECT schemaname, matviewname, matviewowner, "
                         "hasindexes, ispopulated FROM pg_matviews"),
-        ("pg_constraint", "SELECT oid, conname, contype, conrelid, confrelid, "
-                          "connamespace, conkey, confkey FROM pg_constraint"),
-        ("pg_index", "SELECT indexrelid, indrelid, indkey, indisprimary, "
-                     "indnkeyatts FROM pg_index"),
         ("pg_attrdef", "SELECT oid, adrelid, adnum, adbin FROM pg_attrdef"),
-        ("information_schema.table_constraints",
-         "SELECT constraint_name, constraint_schema, constraint_name, table_schema, "
-         "table_name, constraint_type FROM information_schema.table_constraints "
-         "WHERE constraint_type <> 'RELATIONSHIP'"),
     ]
     ex = _executor()
     for _label, sql in queries:
@@ -911,9 +912,9 @@ def test_format_type_known_oid_returns_typname() -> None:
     assert batch.rows == [{"t": "text"}]
 
 
-def test_format_type_unknown_oid_falls_back_to_text() -> None:
+def test_format_type_unknown_oid_is_null() -> None:
     batch = _run("SELECT format_type(99999, NULL) AS t")
-    assert batch.rows == [{"t": "text"}]
+    assert batch.rows == [{"t": None}]
 
 
 def test_obj_description_returns_table_description() -> None:
@@ -947,15 +948,12 @@ def test_pg_total_relation_size_zero() -> None:
     assert batch.rows == [{"s": 0}]
 
 
-def test_pg_expandarray_stub_struct_pack_yields_null_fields() -> None:
-    # _pg_expandarray returns a struct with `n` and `x` fields per Codex B2 fix.
-    batch = _run("SELECT (_pg_expandarray('1 2 3')).n AS n, (_pg_expandarray('1 2 3')).x AS x")
-    assert batch.rows[0]["n"] is None
-    assert batch.rows[0]["x"] is None
+def test_pg_expandarray_yields_each_element_and_its_position() -> None:
+    batch = _run("SELECT (_pg_expandarray(ARRAY[10, 20, 30])).x AS x, (_pg_expandarray(ARRAY[10, 20, 30])).n AS n")
+    assert sorted((r["x"], r["n"]) for r in batch.rows) == [(10, 1), (20, 2), (30, 3)]
 
 
-def test_pg_expandarray_through_empty_pg_index_yields_zero_rows() -> None:
-    # End-to-end shape of corpus #14: pg_index empty + _pg_expandarray stub ⇒ 0 rows.
+def test_pg_expandarray_through_pg_index_lists_each_primary_key() -> None:
     sql = """
     SELECT result.PK_NAME
     FROM (
@@ -972,7 +970,7 @@ def test_pg_expandarray_through_empty_pg_index_yields_zero_rows() -> None:
     ) result
     """
     batch = _run(sql)
-    assert batch.rows == []
+    assert {r["pk_name"] for r in batch.rows} == {"orders_pkey", "customers_pkey"}
 
 
 # --- result-type coercion ---------------------------------------------------
@@ -1236,7 +1234,7 @@ def test_pg_namespace_has_the_schema_and_pg_catalog() -> None:
 
 def test_pg_class_one_row_per_model_relkind_r() -> None:
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
-    rows = relations["pg_class"].rows
+    rows = [r for r in relations["pg_class"].rows if r["relkind"] != "i"]  # without the primary keys' indexes
     by_name = {r["relname"]: r for r in rows}
     assert set(by_name) == {"orders", "customers"}
     assert all(r["relkind"] == "r" for r in rows)

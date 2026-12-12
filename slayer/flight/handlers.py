@@ -19,7 +19,7 @@ import decimal
 import logging
 import struct
 import threading
-from collections.abc import Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from typing import Any, TypeVar
 
 import pyarrow as pa
@@ -33,7 +33,7 @@ from slayer.core.enums import DataType, TypeKind
 from slayer.core.format import encode_text
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
-from slayer.facade.catalog import CATALOG_NAME, FacadeField, FacadeTable, Reading, read_store
+from slayer.facade.catalog import CATALOG_NAME, FacadeField, FacadeTable, Reading, primary_key_name, read_store
 from slayer.facade.catalog_sql import executor_for, measure_type_name
 from slayer.facade.datatypes import datatype_to_jdbc
 from slayer.facade.statements import DEFAULT_CONFORMANCE, conformance_value
@@ -228,6 +228,31 @@ _SCHEMA_GET_PRIMARY_KEYS = pa.schema([
     pa.field("key_name", pa.utf8()),
 ])
 
+#: Flight SQL's ``NO_ACTION`` update and delete rule.
+_NO_ACTION = 3
+
+
+class _KeyFilter(BaseModel):
+    """A key command's catalog, schema and table filter."""
+
+    catalog: str | None = None
+    db_schema: str | None = None
+    table: str
+
+
+def _optional(message: Any, name: str) -> str | None:
+    """Optional field ``name`` of a Flight SQL command, ``None`` when unset."""
+    return getattr(message, name) if message.HasField(name) else None
+
+
+def _named(row: dict[str, Any], side: str, where: Any) -> bool:
+    """Whether a key row's ``side`` (``pk`` or ``fk``) table is the one ``where`` names."""
+    catalog = where.catalog if isinstance(where, _KeyFilter) else _optional(where, "catalog")
+    schema = where.db_schema if isinstance(where, _KeyFilter) else _optional(where, "db_schema")
+    return (catalog in (None, CATALOG_NAME) and schema in (None, row[f"{side}_db_schema_name"])
+            and row[f"{side}_table_name"] == where.table)
+
+
 _SCHEMA_GET_KEYS = pa.schema([
     pa.field("pk_catalog_name", pa.utf8()),
     pa.field("pk_db_schema_name", pa.utf8()),
@@ -320,17 +345,51 @@ class FlightHandlers:
 
     # ----- stubbed (empty-but-well-typed) ----------------------------------
 
-    def handle_get_primary_keys(self) -> pa.Table:
-        return _empty_table(_SCHEMA_GET_PRIMARY_KEYS)
+    def handle_get_primary_keys(self, cmd: "fsql_pb.CommandGetPrimaryKeys") -> pa.Table:  # pyright: ignore[reportAttributeAccessIssue] — generated protobuf class, no stubs
+        """The primary key of table ``cmd.table``, a row per column in key order."""
+        rows = [{"catalog_name": CATALOG_NAME, "db_schema_name": schema, "table_name": table.name,
+                 "column_name": column, "key_sequence": position, "key_name": primary_key_name(table.name)}
+                for schema, table in self._tables(cmd)
+                if table.name == cmd.table for position, column in enumerate(table.primary_key, start=1)]
+        return pa.Table.from_pylist(rows, schema=_SCHEMA_GET_PRIMARY_KEYS)
 
-    def handle_get_exported_keys(self) -> pa.Table:
-        return _empty_table(_SCHEMA_GET_KEYS)
+    def handle_get_exported_keys(self, cmd: "fsql_pb.CommandGetExportedKeys") -> pa.Table:  # pyright: ignore[reportAttributeAccessIssue] — generated protobuf class, no stubs
+        """The foreign keys referencing table ``cmd.table``."""
+        return self._keys(lambda row: _named(row, "pk", cmd))
 
-    def handle_get_imported_keys(self) -> pa.Table:
-        return _empty_table(_SCHEMA_GET_KEYS)
+    def handle_get_imported_keys(self, cmd: "fsql_pb.CommandGetImportedKeys") -> pa.Table:  # pyright: ignore[reportAttributeAccessIssue] — generated protobuf class, no stubs
+        """The foreign keys table ``cmd.table`` holds."""
+        return self._keys(lambda row: _named(row, "fk", cmd))
 
-    def handle_get_cross_reference(self) -> pa.Table:
-        return _empty_table(_SCHEMA_GET_KEYS)
+    def handle_get_cross_reference(self, cmd: "fsql_pb.CommandGetCrossReference") -> pa.Table:  # pyright: ignore[reportAttributeAccessIssue] — generated protobuf class, no stubs
+        """The foreign keys table ``cmd.fk_table`` holds referencing table ``cmd.pk_table``."""
+        pk = _KeyFilter(catalog=_optional(cmd, "pk_catalog"), db_schema=_optional(cmd, "pk_db_schema"), table=cmd.pk_table)
+        fk = _KeyFilter(catalog=_optional(cmd, "fk_catalog"), db_schema=_optional(cmd, "fk_db_schema"), table=cmd.fk_table)
+        return self._keys(lambda row: _named(row, "pk", pk) and _named(row, "fk", fk))
+
+    def _tables(self, cmd: Any) -> list[tuple[str, FacadeTable]]:
+        """The listed tables of the schema ``cmd`` names, every one when it names none."""
+        if _optional(cmd, "catalog") not in (None, CATALOG_NAME):
+            return []
+        schema = _optional(cmd, "db_schema")
+        return [(s.name, t) for s in self._read().catalog.schemas if schema in (None, s.name) for t in s.tables]
+
+    def _keys(self, keep: Callable[[dict[str, Any]], bool]) -> pa.Table:
+        """Each foreign key's rows ``keep`` keeps, a row per column pair in key order."""
+        rows = []
+        for schema in self._read().catalog.schemas:
+            for table in schema.tables:
+                for key in table.foreign_keys:
+                    for position, (column, target) in enumerate(zip(key.columns, key.target_columns), start=1):
+                        rows.append({
+                            "pk_catalog_name": CATALOG_NAME, "pk_db_schema_name": key.target_schema,
+                            "pk_table_name": key.target_table, "pk_column_name": target,
+                            "fk_catalog_name": CATALOG_NAME, "fk_db_schema_name": schema.name,
+                            "fk_table_name": table.name, "fk_column_name": column, "key_sequence": position,
+                            "fk_key_name": key.name, "pk_key_name": key.target_key,
+                            "update_rule": _NO_ACTION, "delete_rule": _NO_ACTION,
+                        })
+        return pa.Table.from_pylist([r for r in rows if keep(r)], schema=_SCHEMA_GET_KEYS)
 
     def handle_get_xdbc_type_info(self) -> pa.Table:
         rows = [

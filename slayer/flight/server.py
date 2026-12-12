@@ -173,13 +173,13 @@ class FlightSqlServer(fl.FlightServerBase):
         if suffix == "CommandGetTableTypes":
             return self._catalog_flight_info(descriptor, h.handle_get_table_types())
         if suffix == "CommandGetPrimaryKeys":
-            return self._catalog_flight_info(descriptor, h.handle_get_primary_keys())
+            return self._catalog_flight_info(descriptor, h.handle_get_primary_keys(msg))  # type: ignore[arg-type]
         if suffix == "CommandGetExportedKeys":
-            return self._catalog_flight_info(descriptor, h.handle_get_exported_keys())
+            return self._catalog_flight_info(descriptor, h.handle_get_exported_keys(msg))  # type: ignore[arg-type]
         if suffix == "CommandGetImportedKeys":
-            return self._catalog_flight_info(descriptor, h.handle_get_imported_keys())
+            return self._catalog_flight_info(descriptor, h.handle_get_imported_keys(msg))  # type: ignore[arg-type]
         if suffix == "CommandGetCrossReference":
-            return self._catalog_flight_info(descriptor, h.handle_get_cross_reference())
+            return self._catalog_flight_info(descriptor, h.handle_get_cross_reference(msg))  # type: ignore[arg-type]
         if suffix == "CommandGetXdbcTypeInfo":
             return self._catalog_flight_info(descriptor, h.handle_get_xdbc_type_info())
         if suffix == "CommandGetSqlInfo":
@@ -225,13 +225,13 @@ class FlightSqlServer(fl.FlightServerBase):
         if suffix == "CommandGetTableTypes":
             return fl.RecordBatchStream(h.handle_get_table_types())
         if suffix == "CommandGetPrimaryKeys":
-            return fl.RecordBatchStream(h.handle_get_primary_keys())
+            return fl.RecordBatchStream(h.handle_get_primary_keys(msg))  # type: ignore[arg-type]
         if suffix == "CommandGetExportedKeys":
-            return fl.RecordBatchStream(h.handle_get_exported_keys())
+            return fl.RecordBatchStream(h.handle_get_exported_keys(msg))  # type: ignore[arg-type]
         if suffix == "CommandGetImportedKeys":
-            return fl.RecordBatchStream(h.handle_get_imported_keys())
+            return fl.RecordBatchStream(h.handle_get_imported_keys(msg))  # type: ignore[arg-type]
         if suffix == "CommandGetCrossReference":
-            return fl.RecordBatchStream(h.handle_get_cross_reference())
+            return fl.RecordBatchStream(h.handle_get_cross_reference(msg))  # type: ignore[arg-type]
         if suffix == "CommandGetXdbcTypeInfo":
             return fl.RecordBatchStream(h.handle_get_xdbc_type_info())
         if suffix == "CommandGetSqlInfo":

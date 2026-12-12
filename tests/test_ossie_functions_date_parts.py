@@ -94,13 +94,12 @@ class TestDayOfWeek:
     @pytest.mark.parametrize("name", ["DAYOFWEEK", "dayofweek"])
     async def test_function_form_refused(self, engine: SlayerQueryEngine, name: str) -> None:
         error = await refusal(engine, fn_body(f"{name}(fn.created_at)"))
-        for remedy in ("EXTRACT(DAYOFWEEK FROM x)", "date_part('day_of_week', x)", "date_part('day_of_week', x) % 7"):
+        for remedy in ("EXTRACT(DAYOFWEEK FROM x)", "date_part('day_of_week', x)", "date_part('dow', x)"):
             assert remedy in str(error), str(error)
 
-    @pytest.mark.parametrize("expr", ["extract(dow from fn.created_at)", "date_part('weekday', fn.created_at)"])
-    async def test_dow_and_weekday_parts_stay_refused(self, engine: SlayerQueryEngine, expr: str) -> None:
-        error = await refusal(engine, fn_body(filter=[f"{expr} = 1"]))
-        assert "date_part('day_of_week', x) % 7" in str(error), str(error)
+    async def test_weekday_part_stays_refused(self, engine: SlayerQueryEngine) -> None:
+        error = await refusal(engine, fn_body(filter=["date_part('weekday', fn.created_at) = 1"]))
+        assert "date_part('dow', x)" in str(error), str(error)
 
 
 class TestPartOnlyNamesAsAggregations:

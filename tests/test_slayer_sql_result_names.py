@@ -50,11 +50,35 @@ async def test_column_metadata_is_keyed_by_result_name(scott: SlayerQueryEngine)
 
 @MODULE_LOOP
 @pytest.mark.parametrize(("text", "columns"), [
-    ("SELECT loc AS place, * FROM scott_model.dept", ["place", "deptno", "dname", "loc"]),
-    ("SELECT d.*, d.deptno FROM scott_model.dept d", ["deptno", "dname", "loc", "deptno_1"]),
+    ("SELECT loc AS place, * FROM scott_model.dept", ["place", "deptno", "dname", "loc", "dept_count"]),
+    ("SELECT d.*, d.deptno FROM scott_model.dept d", ["deptno", "dname", "loc", "dept_count", "deptno_1"]),
 ], ids=["star", "relation star"])
 async def test_a_star_expands_in_place(scott: SlayerQueryEngine, text: str, columns: list[str]) -> None:
     assert (await run(scott, text, conformance=SLAYER)).columns == columns
+
+
+QUOTED = ('SELECT job AS "a b", COUNT(*) AS "a_b", SUM(sal) AS "SUM(sal)", MAX(sal) AS "sal" FROM scott_model.emp '
+          'GROUP BY "a b" ORDER BY "SUM(sal)" DESC')
+#: job, headcount, salary sum, top salary; by salary sum, largest first.
+BY_PAYROLL = [("MANAGER", 3, 8275, 2975), ("ANALYST", 2, 6000, 3000), ("SALESMAN", 4, 5600, 1600),
+              ("PRESIDENT", 1, 5000, 5000), ("CLERK", 4, 4150, 1300)]
+
+
+@MODULE_LOOP
+async def test_aliases_that_are_no_identifiers(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, QUOTED)
+    assert response.columns == ["a b", "a_b", "SUM(sal)", "sal"]
+    assert_rows(response, BY_PAYROLL, backend=backend)
+    outer = await run(scott, f'SELECT "a b", "SUM(sal)" FROM ({QUOTED}) t ORDER BY "a b"')
+    assert outer.columns == ["a b", "SUM(sal)"]
+    assert_rows(outer, sorted((job, total) for job, _, total, _ in BY_PAYROLL), backend=backend)
+
+
+@MODULE_LOOP
+async def test_two_quoted_aliases_that_repeat(scott: SlayerQueryEngine) -> None:
+    response = await run(scott, 'SELECT job AS "x(y)", ename AS "X(Y)" FROM scott_model.emp')
+    assert response.columns == ["x(y)", "X(Y)_1"]
+    assert len(response.data) == 14
 
 
 @MODULE_LOOP

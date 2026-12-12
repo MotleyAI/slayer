@@ -193,7 +193,7 @@ jobs:
         run: |
           read -ra modules <<< "$MODULES"
           rc=0
-          poetry run pytest "${modules[@]}" -m "integration and not metabase_e2e and not nightly" --timeout=180 \
+          poetry run pytest "${modules[@]}" -m "integration and not metabase_e2e and not superset_e2e and not nightly" --timeout=180 \
             --durations=25 -n logical --dist loadscope || rc=$?
           if [ "$rc" -eq 5 ]; then
             echo "No integration test selected."

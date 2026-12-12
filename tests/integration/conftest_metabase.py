@@ -43,7 +43,7 @@ ADMIN_SITE_NAME = "SLayer PG E2E"
 
 HEALTH_TIMEOUT_S = 180
 METADATA_TIMEOUT_S = 90
-DOCKER_INFO_TIMEOUT_S = 5
+DOCKER_INFO_TIMEOUT_S = 60  # a daemon busy loading a cached image answers slowly
 DOCKER_RUN_TIMEOUT_S = 240  # generous: covers first-time image pull
 DOCKER_STOP_TIMEOUT_S = 15
 

@@ -377,20 +377,23 @@ async def test_two_relations_with_one_name(scott: SlayerQueryEngine) -> None:
 async def test_star_reads_every_relations_fields_with_a_using_key_once(scott: SlayerQueryEngine) -> None:
     response = await run(scott, "SELECT * FROM scott_model.dept d JOIN scott_model.emp e USING (deptno) "
                                 "WHERE e.empno = 7839")
-    assert response.columns == ["deptno", "dname", "loc", "empno", "ename", "job", "mgr", "hiredate", "sal", "comm"]
+    assert response.columns == ["deptno", "dname", "loc", "empno", "ename", "job", "mgr", "hiredate", "sal", "comm",
+                                "dept_count", *EMP_MEASURES]
     relation = await run(scott, "SELECT e.* FROM scott_model.dept d JOIN scott_model.emp e USING (deptno) "
                                 "WHERE e.empno = 7839")
-    assert relation.columns == ["empno", "ename", "job", "mgr", "hiredate", "sal", "comm", "deptno"]
+    assert relation.columns == ["empno", "ename", "job", "mgr", "hiredate", "sal", "comm", "deptno", *EMP_MEASURES]
 
 
 TEN = "(SELECT deptno FROM scott_model.dept WHERE deptno = 10) c"
+#: emp's measure columns, which a star reads after the fields.
+EMP_MEASURES = ("sum_sal", "avg_sal", "emp_count", "comm_count", "sum_comm", "avg_comm")
 
 
 @MODULE_LOOP
 async def test_star_keeps_a_column_a_using_key_did_not_consume(scott: SlayerQueryEngine, backend: str) -> None:
     response = await run(scott, "SELECT * FROM (scott_model.dept a JOIN scott_model.dept b USING (deptno)) "
                                 f"CROSS JOIN {TEN} WHERE a.deptno = 20")
-    assert_rows(response, [(20, "RESEARCH", "DALLAS", "RESEARCH", "DALLAS", 10)], backend=backend)
+    assert_rows(response, [(20, "RESEARCH", "DALLAS", "RESEARCH", "DALLAS", 10, 1, 1)], backend=backend)
 
 
 @MODULE_LOOP

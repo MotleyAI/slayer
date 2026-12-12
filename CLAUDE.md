@@ -30,7 +30,7 @@ present the exact edit and wait for the OK, even when a broader plan already men
 ```bash
 poetry install -E all                                # install with all extras
 poetry run pytest -m "not integration"               # unit tests (excludes integration)
-poetry run pytest tests/ -m "integration and not metabase_e2e" -n logical --dist loadscope \
+poetry run pytest tests/ -m "integration and not metabase_e2e and not superset_e2e" -n logical --dist loadscope \
   --ignore=tests/integration/test_integration_mysql.py \
   --ignore=tests/integration/test_integration_clickhouse.py \
   --ignore=tests/integration/test_integration_sqlserver.py \
@@ -83,7 +83,7 @@ Oracle / Presto / Spark run there nightly on main, and by hand.
 
 ```bash
 poetry run pytest -m "not integration"                        # unit only
-poetry run pytest tests/ -m "integration and not metabase_e2e" -n logical --dist loadscope \
+poetry run pytest tests/ -m "integration and not metabase_e2e and not superset_e2e" -n logical --dist loadscope \
   --ignore=tests/integration/test_integration_mysql.py \
   --ignore=tests/integration/test_integration_clickhouse.py \
   --ignore=tests/integration/test_integration_sqlserver.py \

@@ -16,6 +16,7 @@ from slayer.async_utils import run_sync
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.flight import _flight_sql_pb2 as fsql_pb
 from slayer.pg_facade import protocol as proto
 from slayer.storage.access_filtered import AccessFilteredStorage
 from tests._dev2172_fixtures import FacadeStore, Servers, serve
@@ -31,6 +32,7 @@ from tests._wire_fixtures import (
     SCOTT_TABLES,
     SLAYER,
     TYPE_NAME_KEY,
+    _catalog,
     field_metadata,
     flight_rows,
     flight_run,
@@ -175,7 +177,7 @@ def _pg_schemas(servers: Servers) -> set[str]:
 def _pg_tables(servers: Servers) -> set[tuple[str, str]]:
     return {(r["nspname"], r["relname"]) for r in _rows(
         servers, "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c "
-                 "JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid")}
+                 "JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid WHERE c.relkind <> 'i'")}
 
 
 def _columns(servers: Servers, schema: str, table: str) -> list[dict[str, Any]]:
@@ -407,10 +409,14 @@ class TestRelationshipsAreConstraints:
             assert _key_columns(servers, relationship["name"]) == [
                 (MODEL, relationship["from"], column) for column in relationship["from_columns"]]
 
-    def test_a_relationship_is_no_foreign_key(self, servers: Servers) -> None:
+    def test_a_relationship_to_a_declared_key_is_also_a_foreign_key(self, servers: Servers) -> None:
         assert _constraints(servers), "relationships are listed"
-        assert _constraints(servers, "constraint_type = 'FOREIGN KEY'") == []
-        assert _rows(servers, "SELECT conname FROM pg_catalog.pg_constraint WHERE contype = 'f'") == []
+        keyed = {"emp_to_dept_fkey", "emp_to_manager_fkey", "pet_to_owner_fkey"}
+        assert {r["constraint_name"] for r in _constraints(servers, "constraint_type = 'FOREIGN KEY'")
+                if r["table_schema"] == MODEL} == keyed
+        assert {r["conname"] for r in _rows(servers, "SELECT conname FROM pg_catalog.pg_constraint WHERE contype = 'f'")
+                } == keyed
+        assert "bonus_to_emp_fkey" not in {r["conname"] for r in _rows(servers, "SELECT conname FROM pg_catalog.pg_constraint")}
 
     def test_a_self_relationship_and_two_to_one_target(self, extras: Servers) -> None:
         listed = _constraints(extras)
@@ -430,6 +436,233 @@ class TestRelationshipsAreConstraints:
         by_name = {r["constraint_name"]: r["relationship_cardinality"] for r in _constraints(extras)}
         assert by_name["leg_origin"] == "MANY_TO_ONE"
         assert by_name["emp_to_dept"] == "MANY_TO_ONE"
+
+
+# --------------------------------------------------------------------------- #
+# Primary and foreign keys are listed where the model declares a key
+# --------------------------------------------------------------------------- #
+KEYS = "keys"
+
+
+def _int(name: str, **extra: Any) -> DatasetField:
+    return DatasetField(name=name, datatype=DataType.INTEGER, **extra)
+
+
+def _rel(name: str, to: str, pairs: list[tuple[str, str]],
+         cardinality: RelationshipCardinality | None = None) -> DatasetRelationship:
+    return DatasetRelationship(name=name, to=to, from_columns=[a for a, _ in pairs], to_columns=[b for _, b in pairs],
+                               cardinality=cardinality)
+
+
+#: ``a`` → ``b`` in each cardinality; ``shipments`` → a composite key, a partial key, no key and a hidden key.
+KEYS_DATASETS = [
+    _plain("a", KEYS, _int("id", primary_key=True), _int("b_id"), relationships=[
+        _rel("a_b_many", "b", [("b_id", "id")], RelationshipCardinality.MANY_TO_ONE),
+        _rel("a_b_one", "b", [("b_id", "id")], RelationshipCardinality.ONE_TO_ONE),
+        _rel("a_b_mm", "b", [("b_id", "id")], RelationshipCardinality.MANY_TO_MANY)]),
+    _plain("b", KEYS, _int("id", primary_key=True), relationships=[
+        _rel("b_a", "a", [("id", "b_id")], RelationshipCardinality.ONE_TO_MANY)]),
+    _plain("lines", KEYS, _int("order_id", primary_key=True), _int("line_no", primary_key=True), _int("qty")),
+    _plain("notes", KEYS, _int("id")),
+    _plain("secret", KEYS, _int("id", primary_key=True, hidden=True), _int("level")),
+    _plain("shipments", KEYS, _int("id", primary_key=True), _int("order_id"), _int("line_no"), _int("note_id"),
+           _int("secret_id"), relationships=[
+               _rel("ship_line", "lines", [("line_no", "line_no"), ("order_id", "order_id")]),
+               _rel("ship_line_partial", "lines", [("line_no", "line_no")]),
+               _rel("ship_note", "notes", [("note_id", "id")]),
+               _rel("ship_secret", "secret", [("secret_id", "id")])]),
+]
+
+
+@pytest.fixture(scope="module")
+def keyed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Servers]:
+    """Scott, and the datasource ``keys``."""
+    base = tmp_path_factory.mktemp("discovery_keys")
+    built = scott_store(base)
+    asyncio.run(add_datasets(built.storage, base, {KEYS: KEYS_DATASETS}))
+    with serve(built) as running:
+        yield running
+
+
+def _pg_keys(servers: Servers, schema: str) -> dict[str, dict[str, Any]]:
+    """``pg_constraint`` keys of ``schema`` by name: type, table, referenced table, and the key columns' names."""
+    rows = _rows(servers, "SELECT c.conname, c.contype, c.conkey, c.confkey, r.relname AS tbl, f.relname AS ref "
+                          "FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON c.conrelid = r.oid "
+                          "JOIN pg_catalog.pg_namespace n ON r.relnamespace = n.oid "
+                          "LEFT JOIN pg_catalog.pg_class f ON c.confrelid = f.oid "
+                          f"WHERE n.nspname = '{schema}' AND c.contype IN ('p', 'f')")
+    names = {(r["tbl"], r["attnum"]): r["attname"] for r in _rows(
+        servers, "SELECT c.relname AS tbl, a.attnum, a.attname FROM pg_catalog.pg_attribute a "
+                 "JOIN pg_catalog.pg_class c ON a.attrelid = c.oid JOIN pg_catalog.pg_namespace n "
+                 f"ON c.relnamespace = n.oid WHERE n.nspname = '{schema}'")}
+    return {r["conname"]: {"type": r["contype"], "table": r["tbl"], "ref": r["ref"],
+                           "columns": [names[(r["tbl"], k)] for k in r["conkey"]],
+                           "ref_columns": [names[(r["ref"], k)] for k in r["confkey"] or []]} for r in rows}
+
+
+def _is_keys(servers: Servers, schema: str) -> dict[str, tuple[str, str, list[str]]]:
+    """``information_schema`` keys of ``schema`` by name: type, table, and key columns in order."""
+    listed = _rows(servers, "SELECT constraint_name, constraint_type, table_name FROM information_schema.table_constraints "
+                            f"WHERE table_schema = '{schema}' AND constraint_type IN ('PRIMARY KEY', 'FOREIGN KEY')")
+    return {r["constraint_name"]: (r["constraint_type"], r["table_name"], [
+        c for (_, _, c) in _key_columns(servers, r["constraint_name"])]) for r in listed}
+
+
+def _flight_keys(servers: Servers, command: str, **fields: str) -> list[dict[str, Any]]:
+    message = getattr(fsql_pb, command)()
+    for name, value in fields.items():
+        setattr(message, name, value)
+    return _catalog(servers.flight_port, message, command)
+
+
+class TestPrimaryAndForeignKeys:
+    def test_a_many_to_one_relationship_to_a_key(self, servers: Servers) -> None:
+        keys = _pg_keys(servers, MODEL)
+        assert {name: k["type"] for name, k in keys.items() if name in {"emp_pkey", "dept_pkey", "emp_to_dept_fkey"}} == {
+            "emp_pkey": "p", "dept_pkey": "p", "emp_to_dept_fkey": "f"}
+        assert (keys["emp_pkey"]["table"], keys["emp_pkey"]["columns"]) == ("emp", ["empno"])
+        assert (keys["dept_pkey"]["table"], keys["dept_pkey"]["columns"]) == ("dept", ["deptno"])
+        fk = keys["emp_to_dept_fkey"]
+        assert (fk["table"], fk["columns"], fk["ref"], fk["ref_columns"]) == ("emp", ["deptno"], "dept", ["deptno"])
+        listed = _is_keys(servers, MODEL)
+        assert listed["emp_pkey"] == ("PRIMARY KEY", "emp", ["empno"])
+        assert listed["dept_pkey"] == ("PRIMARY KEY", "dept", ["deptno"])
+        assert listed["emp_to_dept_fkey"] == ("FOREIGN KEY", "emp", ["deptno"])
+
+    def test_information_schema_names_the_referenced_key(self, servers: Servers) -> None:
+        referential = _rows(servers, "SELECT constraint_name, unique_constraint_name "
+                                     "FROM information_schema.referential_constraints "
+                                     f"WHERE constraint_schema = '{MODEL}' AND constraint_name = 'emp_to_dept_fkey'")
+        assert referential == [{"constraint_name": "emp_to_dept_fkey", "unique_constraint_name": "dept_pkey"}]
+        used = _rows(servers, "SELECT table_name, column_name FROM information_schema.constraint_column_usage "
+                              f"WHERE constraint_schema = '{MODEL}' AND constraint_name = 'emp_to_dept_fkey'")
+        assert used == [{"table_name": "dept", "column_name": "deptno"}]
+        position = _rows(servers, "SELECT column_name, position_in_unique_constraint "
+                                  "FROM information_schema.key_column_usage "
+                                  f"WHERE table_schema = '{MODEL}' AND constraint_name = 'emp_to_dept_fkey'")
+        assert position == [{"column_name": "deptno", "position_in_unique_constraint": 1}]
+
+    def test_a_primary_keys_index(self, servers: Servers) -> None:
+        index = _rows(servers, "SELECT ci.relname, ci.relkind, i.indisprimary, i.indisunique, i.indnkeyatts "
+                               "FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ct ON i.indrelid = ct.oid "
+                               "JOIN pg_catalog.pg_class ci ON i.indexrelid = ci.oid "
+                               "JOIN pg_catalog.pg_namespace n ON ct.relnamespace = n.oid "
+                               f"WHERE n.nspname = '{MODEL}' AND ct.relname = 'dept'")
+        assert index == [{"relname": "dept_pkey", "relkind": "i", "indisprimary": True, "indisunique": True,
+                          "indnkeyatts": 1}]
+
+    def test_flight_serves_the_keys(self, servers: Servers) -> None:
+        primary = _flight_keys(servers, "CommandGetPrimaryKeys", db_schema=MODEL, table="emp")
+        assert [(r["table_name"], r["column_name"], r["key_name"], r["key_sequence"]) for r in primary] == [
+            ("emp", "empno", "emp_pkey", 1)]
+
+        def pairs(rows: list[dict[str, Any]]) -> set[tuple[str, ...]]:
+            return {(r["fk_key_name"], r["fk_table_name"], r["fk_column_name"], r["pk_table_name"], r["pk_column_name"])
+                    for r in rows}
+
+        by_dept = ("emp_to_dept_fkey", "emp", "deptno", "dept", "deptno")
+        assert by_dept in pairs(_flight_keys(servers, "CommandGetImportedKeys", db_schema=MODEL, table="emp"))
+        assert pairs(_flight_keys(servers, "CommandGetExportedKeys", db_schema=MODEL, table="dept")) == {by_dept}
+        assert pairs(_flight_keys(servers, "CommandGetCrossReference", pk_db_schema=MODEL, pk_table="dept",
+                                  fk_db_schema=MODEL, fk_table="emp")) == {by_dept}
+
+    def test_each_cardinality(self, keyed: Servers) -> None:
+        keys = _pg_keys(keyed, KEYS)
+        foreign = {name: (k["table"], k["columns"], k["ref"], k["ref_columns"]) for name, k in keys.items()
+                   if k["type"] == "f"}
+        held_by_a = ("a", ["b_id"], "b", ["id"])
+        assert {name: foreign.get(name) for name in ("a_b_many_fkey", "a_b_one_fkey", "b_a_fkey", "a_b_mm_fkey")} == {
+            "a_b_many_fkey": held_by_a, "a_b_one_fkey": held_by_a, "b_a_fkey": held_by_a, "a_b_mm_fkey": None}
+        assert _is_keys(keyed, KEYS)["b_a_fkey"] == ("FOREIGN KEY", "a", ["b_id"])
+        assert {r["constraint_name"]: r["unique_constraint_name"] for r in _rows(
+            keyed, "SELECT constraint_name, unique_constraint_name FROM information_schema.referential_constraints "
+                   f"WHERE constraint_schema = '{KEYS}'") if r["constraint_name"].startswith(("a_", "b_"))} == {
+            "a_b_many_fkey": "b_pkey", "a_b_one_fkey": "b_pkey", "b_a_fkey": "b_pkey"}
+
+    def test_a_composite_key(self, keyed: Servers) -> None:
+        keys = _pg_keys(keyed, KEYS)
+        assert (keys["lines_pkey"]["type"], keys["lines_pkey"]["columns"]) == ("p", ["order_id", "line_no"])
+        fk = keys["ship_line_fkey"]
+        assert (fk["table"], fk["columns"], fk["ref"], fk["ref_columns"]) == (
+            "shipments", ["order_id", "line_no"], "lines", ["order_id", "line_no"])
+        assert _is_keys(keyed, KEYS)["ship_line_fkey"] == ("FOREIGN KEY", "shipments", ["order_id", "line_no"])
+
+    def test_no_key_a_partial_key_a_hidden_key(self, keyed: Servers) -> None:
+        keys = _pg_keys(keyed, KEYS)
+        assert not {"ship_line_partial_fkey", "ship_note_fkey", "ship_secret_fkey", "secret_pkey"} & set(keys)
+        assert not {"ship_line_partial_fkey", "ship_note_fkey", "ship_secret_fkey", "secret_pkey"} & set(_is_keys(keyed, KEYS))
+        relationships = {r["constraint_name"] for r in _constraints(keyed) if r["table_schema"] == KEYS}
+        assert {"ship_line_partial", "ship_note", "ship_secret", "ship_line"} <= relationships
+        assert _flight_keys(keyed, "CommandGetPrimaryKeys", db_schema=KEYS, table="secret") == []
+
+
+# --------------------------------------------------------------------------- #
+# The catalog relations are Postgres's
+# --------------------------------------------------------------------------- #
+class TestTheCatalogRelationsArePostgres:
+    def test_array_columns(self, servers: Servers) -> None:
+        assert pg_run(servers.pg_port, "SELECT conkey[1], array_length(conkey, 1) FROM pg_catalog.pg_constraint "
+                                       "WHERE conname = 'dept_pkey'").rows == [(1, 1)]
+        assert pg_run(servers.pg_port, "SELECT a.attname FROM pg_catalog.pg_attribute a, pg_catalog.pg_constraint c "
+                                       "WHERE c.conname = 'dept_pkey' AND a.attrelid = c.conrelid "
+                                       "AND a.attnum = ANY(c.conkey)").rows == [("deptno",)]
+
+    def test_unnest_and_generate_subscripts(self, servers: Servers) -> None:
+        sql = ("SELECT unnest(conkey) AS k, generate_subscripts(conkey, 1) AS s FROM pg_catalog.pg_constraint "
+               "WHERE conname = 'bonus_pkey'")
+        assert sorted(pg_run(servers.pg_port, sql).rows, key=lambda r: r[1]) == [(1, 1), (2, 2), (3, 3), (4, 4)]
+
+    def test_format_type(self, servers: Servers) -> None:
+        assert pg_run(servers.pg_port, "SELECT format_type(20, -1), format_type(701, -1), format_type(1114, -1), "
+                                       "format_type(99999, -1)").rows == [
+            ("bigint", "double precision", "timestamp without time zone", None)]
+
+    def test_format_type_names_every_listed_type(self, servers: Servers) -> None:
+        sql = ("SELECT format_type(16, -1), format_type(25, -1), format_type(1082, -1), format_type(1083, -1), "
+               "pg_catalog.format_type(20, NULL)")
+        assert pg_run(servers.pg_port, sql).rows == [("boolean", "text", "date", "time without time zone", "bigint")]
+
+    @pytest.mark.parametrize("relation", ["pg_sequence"])
+    def test_an_empty_relation_a_driver_reads(self, servers: Servers, relation: str) -> None:
+        result = pg_run(servers.pg_port, f"SELECT * FROM pg_catalog.{relation}")
+        assert result.rows == []
+        assert result.columns[:3] == ["seqrelid", "seqtypid", "seqstart"]
+
+    @pytest.mark.parametrize(("relation", "columns"), [
+        ("pg_constraint", ["oid", "conname", "connamespace", "contype", "condeferrable", "condeferred",
+                           "convalidated", "conrelid", "contypid", "conindid", "conparentid", "confrelid",
+                           "confupdtype", "confdeltype", "confmatchtype", "conislocal", "coninhcount",
+                           "connoinherit", "conkey", "confkey", "conpfeqop", "conppeqop", "conffeqop", "conexclop",
+                           "conbin"]),
+        ("pg_index", ["indexrelid", "indrelid", "indnatts", "indnkeyatts", "indisunique", "indisprimary",
+                      "indisexclusion", "indimmediate", "indisclustered", "indisvalid", "indcheckxmin", "indisready",
+                      "indislive", "indisreplident", "indkey", "indcollation", "indclass", "indoption", "indexprs",
+                      "indpred"]),
+    ])
+    def test_a_relation_has_postgres_14_columns(self, servers: Servers, relation: str, columns: list[str]) -> None:
+        assert pg_run(servers.pg_port, f"SELECT * FROM pg_catalog.{relation} LIMIT 0").columns == columns
+
+    def test_json_build_object_and_catalog_functions(self, servers: Servers) -> None:
+        assert pg_run(servers.pg_port, "SELECT json_build_object('a', 1, 'b', 'x')::text FROM pg_catalog.pg_namespace "
+                                       "WHERE nspname = 'pg_catalog'").rows == [
+            ('{"a" : 1, "b" : "x"}',)]
+        assert pg_run(servers.pg_port, f"SELECT pg_get_serial_sequence('{MODEL}.emp', 'empno') FROM pg_catalog.pg_namespace "
+                                       "WHERE nspname = 'pg_catalog'").rows == [(None,)]
+        assert pg_run(servers.pg_port, "SELECT pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint "
+                                       "WHERE conname = 'emp_to_dept_fkey'").rows == [
+            (f"FOREIGN KEY (deptno) REFERENCES {MODEL}.dept(deptno)",)]
+        assert pg_run(servers.pg_port, "SELECT pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint "
+                                       "WHERE conname = 'dept_pkey'").rows == [("PRIMARY KEY (deptno)",)]
+        assert pg_run(servers.pg_port, "SELECT pg_get_indexdef(indexrelid) FROM pg_catalog.pg_index i "
+                                       "JOIN pg_catalog.pg_class c ON i.indexrelid = c.oid "
+                                       "WHERE c.relname = 'dept_pkey'").rows == [
+            (f"CREATE UNIQUE INDEX dept_pkey ON {MODEL}.dept USING btree(deptno)",)]
+
+    def test_pg_expandarray(self, servers: Servers) -> None:
+        sql = ("SELECT (information_schema._pg_expandarray(conkey)).x AS x, "
+               "(information_schema._pg_expandarray(conkey)).n AS n FROM pg_catalog.pg_constraint "
+               "WHERE conname = 'emp_to_dept_fkey'")
+        assert pg_run(servers.pg_port, sql).rows == [(8, 1)]
 
 
 # --------------------------------------------------------------------------- #

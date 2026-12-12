@@ -77,11 +77,12 @@ READINGS = {
         constructs=("sum_sal", "deptno"), clause="SELECT"),
     "a top-level star": Reading(
         text="SELECT * FROM scott_model.dept ORDER BY deptno",
-        rows=[(10, "ACCOUNTING", "NEW YORK"), (20, "RESEARCH", "DALLAS"), (30, "SALES", "CHICAGO"),
-              (40, "OPERATIONS", "BOSTON")], columns=["deptno", "dname", "loc"], constructs=("*",), clause="SELECT"),
+        rows=[(10, "ACCOUNTING", "NEW YORK", 1), (20, "RESEARCH", "DALLAS", 1), (30, "SALES", "CHICAGO", 1),
+              (40, "OPERATIONS", "BOSTON", 1)], columns=["deptno", "dname", "loc", "dept_count"], constructs=("*",),
+        clause="SELECT"),
     "a top-level relation star": Reading(
-        text="SELECT d.* FROM scott_model.dept d WHERE deptno = 10", rows=[(10, "ACCOUNTING", "NEW YORK")],
-        columns=["deptno", "dname", "loc"], constructs=("d.*",), clause="SELECT"),
+        text="SELECT d.* FROM scott_model.dept d WHERE deptno = 10", rows=[(10, "ACCOUNTING", "NEW YORK", 1)],
+        columns=["deptno", "dname", "loc", "dept_count"], constructs=("d.*",), clause="SELECT"),
     "distinct over a measure": Reading(
         text="SELECT DISTINCT deptno, sum_sal FROM scott_model.emp ORDER BY deptno", rows=PAYROLL,
         constructs=("DISTINCT", "sum_sal"), clause="SELECT"),
@@ -194,6 +195,61 @@ async def test_a_star_in_a_subquery_carries_measures_under_every_conformance(sco
         response = await run(scott, "SELECT AGG(dept_count) AS n FROM (SELECT * FROM scott_model.dept) t",
                              conformance=conformance)
         assert_rows(response, [(4,)], backend=backend)
+
+
+EMP_COLUMNS = ("empno", "ename", "job", "mgr", "hiredate", "sal", "comm", "deptno",
+               "sum_sal", "avg_sal", "emp_count", "comm_count", "sum_comm", "avg_comm")
+EMP_LIST = ", ".join(EMP_COLUMNS)
+DEPT_LIST = "deptno, dname, loc, dept_count"
+#: A statement with a top-level star → the same statement with each star written as its explicit list.
+STARS = {
+    "a star": ("SELECT * FROM scott_model.emp", f"SELECT {EMP_LIST} FROM scott_model.emp"),
+    "distinct": ("SELECT DISTINCT * FROM scott_model.emp", f"SELECT DISTINCT {EMP_LIST} FROM scott_model.emp"),
+    "a relation star over a join": (
+        "SELECT d.* FROM scott_model.dept d JOIN scott_model.emp e ON d.deptno = e.deptno",
+        "SELECT d.deptno, d.dname, d.loc, d.dept_count FROM scott_model.dept d JOIN scott_model.emp e "
+        "ON d.deptno = e.deptno"),
+    "a set operation": ("SELECT * FROM scott_model.dept UNION ALL SELECT * FROM scott_model.dept",
+                        f"SELECT {DEPT_LIST} FROM scott_model.dept UNION ALL SELECT {DEPT_LIST} FROM scott_model.dept"),
+    "a cte": ("WITH x AS (SELECT * FROM scott_model.dept) SELECT * FROM x",
+              f"WITH x AS (SELECT {DEPT_LIST} FROM scott_model.dept) SELECT {DEPT_LIST} FROM x"),
+    "limit 0": ("SELECT * FROM scott_model.emp LIMIT 0", f"SELECT {EMP_LIST} FROM scott_model.emp LIMIT 0"),
+}
+
+
+async def _answer(engine: SlayerQueryEngine, text: str) -> tuple[Any, ...]:
+    """The statement's columns and sorted rows, or its refusal's class and message."""
+    try:
+        response = await run(engine, text)
+    except Exception as exc:  # noqa: BLE001 — a refusal is compared whatever its class
+        return type(exc), str(exc)
+    return list(response.columns), sorted(result_rows(response), key=repr)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", list(STARS))
+async def test_a_star_means_its_explicit_list(scott: SlayerQueryEngine, name: str) -> None:
+    star, explicit = STARS[name]
+    assert await _answer(scott, star) == await _answer(scott, explicit)
+
+
+@MODULE_LOOP
+async def test_a_star_over_emp_returns_its_measure_columns(scott: SlayerQueryEngine) -> None:
+    response = await run(scott, "SELECT * FROM scott_model.emp")
+    assert list(response.columns) == list(EMP_COLUMNS)
+    assert len(response.data) == 14
+
+
+NOTES = Table(name="notes", columns=(("body", "TEXT"), ("n", "INT")), rows=(("same", 1), ("same", 1)))
+NOTES_MODEL = document_text(name="notes_model", datasets=[dataset(
+    "notes", fields=[field("body"), field("n", datatype="Integer")])])
+
+
+async def test_a_star_over_a_relation_without_measures(backend: Backend, tmp_path: Path) -> None:
+    async with scott_engine(backend, tmp_path, tables=[NOTES], documents=[NOTES_MODEL]) as engine:
+        response = await run(engine, "SELECT * FROM notes_model.notes")
+    assert list(response.columns) == ["body", "n"]
+    assert_rows(response, [("same", 1), ("same", 1)], backend=backend)
 
 
 async def _native_error(engine: SlayerQueryEngine, query: dict[str, Any]) -> type[Exception]:

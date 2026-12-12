@@ -111,6 +111,7 @@ from slayer.core.keys import (
     ListSetKey,
     SCALAR_SPECS,
     ScalarCallKey,
+    scalar_result_type,
     StarKey,
     TimePointCmpKey,
     TimeTruncKey,
@@ -1364,8 +1365,7 @@ def _leaf_count_type(key: object, *, field_type: FieldTypeFn) -> Optional[DataTy
     if isinstance(key, (ArithmeticKey, TimePointCmpKey, InKey)) and is_boolean_shaped(key):
         return DataType.BOOLEAN
     if isinstance(key, ScalarCallKey):
-        spec = SCALAR_SPECS.get(key.name)
-        return None if spec is None else spec.result
+        return scalar_result_type(key)
     if isinstance(key, CastKey) and kind_of(key.data_type) is not TypeKind.UNKNOWN:
         return key.data_type
     return None

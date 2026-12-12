@@ -239,7 +239,7 @@ Every library function, operator and pattern language means the same on SQLite, 
 
 ### Ossie spellings
 
-Ossie's names for library functions are spellings of them, with their value, result key and SQL, matched case-insensitively: `IF` and `IFF` are `iif`, `NVL` is `ifnull`, `NVL2(e, a, b)` is `iif(e IS NOT NULL, a, b)`, `STARTSWITH` / `ENDSWITH` are `starts_with` / `ends_with`, `CHARINDEX(sub, s)` is `instr(s, sub)` (no start position), `TRUNCATE` is `trunc`, `TO_DATE(s)` is `CAST(s AS DATE)`, `TO_TIMESTAMP(s)` is `CAST(s AS TIMESTAMP_NTZ)` (a format argument is refused), and `TIMESTAMP_NTZ '…'` is a `TIMESTAMP '…'` literal. A dataset's own aggregation of one of these names keeps its meaning there.
+Ossie's names for library functions are spellings of them, with their value, result key and SQL, matched case-insensitively: `IF` and `IFF` are `iif`, `NVL` is `ifnull`, `NVL2(e, a, b)` is `iif(e IS NOT NULL, a, b)`, `STARTSWITH` / `ENDSWITH` are `starts_with` / `ends_with`, `CHARINDEX(sub, s)` is `instr(s, sub)` (no start position), `TRUNCATE` is `trunc`, `TO_DATE(s)` is `CAST(s AS DATE)`, `TO_TIMESTAMP(s)` is `CAST(s AS TIMESTAMP_NTZ)` (a format argument is read only over a string literal and as an ISO format — `'YYYY-MM-DD'`, and for `TO_TIMESTAMP` also `'YYYY-MM-DD HH24:MI:SS'` with `.MS` or `.US` — and refused otherwise), and `TIMESTAMP_NTZ '…'` is a `TIMESTAMP '…'` literal. A dataset's own aggregation of one of these names keeps its meaning there.
 
 ### Regular expressions
 
@@ -279,14 +279,14 @@ case-insensitively):
 
 | Function | Returns | Part / unit |
 |---|---|---|
-| `date_part(part, ts)` | INT | `year`, `iso_year`, `quarter`, `month`, `week`, `day`, `day_of_week`, `day_of_year`, `hour`, `minute`, `second`, `millisecond` |
+| `date_part(part, ts)` | INT (`epoch`: a number) | `year`, `iso_year`, `quarter`, `month`, `week`, `day`, `day_of_week`, `dow`, `day_of_year`, `hour`, `minute`, `second`, `millisecond`, `epoch` |
 | `date_diff(unit, start, end)` | INT | `second`, `minute`, `hour`, `day`, `week`, `week_sunday`, `month`, `quarter`, `year` |
 | `date_add(ts, n, unit)` | DATE or TIMESTAMP | same units as `date_diff` |
 | `date_trunc(unit, ts)` | DATE for a day-or-coarser bucket of a DATE, else TIMESTAMP | any granularity, the datasource's custom ones included |
 | `current_date()` / `now()` | DATE / TIMESTAMP | — |
 | `current_time()` | [`Time`](#time-of-day) | — |
 
-`extract(part from ts)` and `year(ts)`, `quarter(ts)`, `month(ts)`, `week(ts)` (the ISO week number), `day(ts)`, `hour(ts)`, `minute(ts)` and `second(ts)` mean `date_part('part', ts)`, and the aliases `isodow` / `day_of_week`, `doy` / `dayofyear` / `day_of_year`, `isoyear` / `iso_year`, `isoweek` / `iso_week` / `weekofyear` and `dayofmonth` / `day_of_month` work both as one-argument functions (`isodow(ts)`) and as parts. Ossie's `dayofweek` (`EXTRACT(DAYOFWEEK FROM ts)`) and `millisecond` are parts only: `dayofweek(ts)` and `millisecond(ts)` are rejected, as are `dow` and `weekday` in any position, because databases number weekdays differently. As in `extract`, `date_part`'s part may be written as a bare word: `date_part(MONTH, ts)` means `date_part('month', ts)`.
+`extract(part from ts)` and `year(ts)`, `quarter(ts)`, `month(ts)`, `week(ts)` (the ISO week number), `day(ts)`, `hour(ts)`, `minute(ts)` and `second(ts)` mean `date_part('part', ts)`, and the aliases `isodow` / `day_of_week`, `doy` / `dayofyear` / `day_of_year`, `isoyear` / `iso_year`, `isoweek` / `iso_week` / `weekofyear` and `dayofmonth` / `day_of_month` work both as one-argument functions (`isodow(ts)`) and as parts. Ossie's `dayofweek` (`EXTRACT(DAYOFWEEK FROM ts)`) and `millisecond` are parts only: `dayofweek(ts)` and `millisecond(ts)` are rejected, as is `weekday` in any position, because databases number weekdays differently. `dow` is Postgres's numbering (Sunday = 0 … Saturday = 6), as a part and as `dow(ts)` — unless the dataset declares an aggregation named `dow`. As in `extract`, `date_part`'s part may be written as a bare word: `date_part(MONTH, ts)` means `date_part('month', ts)`.
 
 ```json
 {
@@ -301,6 +301,8 @@ case-insensitively):
   `iso_year` the year that week belongs to, so `2024-12-30` is week 1 of 2025. Pair `week`
   with `iso_year`, never with `year`. Sub-day parts of a DATE are 0. `millisecond` is the
   millisecond component, truncated (0 … 999; `10:15:42.001999` gives 1), never the whole seconds.
+* **`dow` and `epoch`.** `dow` is Sunday = 0 … Saturday = 6 (`day_of_week % 7`); `epoch` is the seconds from
+  1970-01-01 00:00:00 to the value's wall clock, its fraction kept (a DATE is its midnight).
 * **`date_diff` counts calendar boundaries crossed**, not elapsed units:
   `date_diff('month', '2024-01-31', '2024-02-01')` is 1 and `date_diff('day', '2024-03-01 23:59:00', '2024-03-02 00:01:00')`
   is 1. It is negative when `end` precedes `start`. `week` boundaries are Mondays, `week_sunday`
@@ -311,7 +313,8 @@ case-insensitively):
   integer; a computed count (`date_add(orders.order_date, orders.sla_days, 'day')`) is truncated toward zero.
 * **`interval` spelling.** `ts + interval(n, unit)`, `interval(n, unit) + ts` and
   `ts - interval(n, unit)` are exactly `date_add` (chains apply left to right), an `INTERVAL '…'`
-  literal included; `interval` anywhere else is rejected.
+  literal included. An interval times a number (`7 * INTERVAL '1 day'`, `INTERVAL '1 day' * n`) is
+  `interval(7 * 1, 'day')` in those positions; `interval` anywhere else is rejected.
 * **Typed operands.** Date operands must be DATE / TIMESTAMP: a field declared with that
   `datatype`, `min`/`max`/`first`/`last` of one, a date function, the clock, an ISO literal, a
   `DATE '…'` / `TIMESTAMP '…'` literal, a `CAST(… AS DATE)` / `CAST(… AS TIMESTAMP)`, or

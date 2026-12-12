@@ -69,10 +69,14 @@ class Source(BaseModel):
     composed: bool = False
 
     def named(self, alias: Optional[SqlName], *, names: Sequence[Tuple[SqlName, ...]]) -> "Source":
-        """This relation under ``alias`` when given (hiding ``names``), else under ``names``."""
-        if alias is None:
-            return self.model_copy(update={"qualifiers": list(names), "hidden": []})
-        return self.model_copy(update={"qualifiers": [(alias,)], "hidden": list(names)})
+        """This relation under ``alias`` when given (hiding ``names``), else under ``names``; a join read in place is
+        one relation then, each column named by that qualifier alone."""
+        qualifiers, hidden = ([(alias,)], list(names)) if alias is not None else (list(names), [])
+        update: Dict[str, Any] = {"qualifiers": qualifiers, "hidden": hidden}
+        if self.joined and alias is not None:
+            update["columns"] = [c if c.outer else c.model_copy(update={"qualifiers": tuple(qualifiers), "hidden": ()})
+                                 for c in self.columns]
+        return self.model_copy(update=update)
 
 
 class Resolved(BaseModel):

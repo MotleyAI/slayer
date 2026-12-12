@@ -48,7 +48,7 @@ REFUSED = {
     "starts_with(orders.status, 'p')": True,
     "DAYOFWEEK(orders.created_at) = 1": False,
     "MILLISECOND(orders.created_at) = 0": False,
-    "TO_DATE('2024-01-15', 'YYYY-MM-DD') < orders.order_date": False,
+    "TO_DATE('2024-01-15', 'YYYY-MM-DD') < orders.order_date": True,
 }
 
 

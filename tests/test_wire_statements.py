@@ -9,17 +9,18 @@ import datetime
 from collections.abc import Generator, Iterator, Sequence
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, LiteralString, cast
 
 import psycopg
 import pyarrow as pa
 import pyarrow.flight as fl
 import pytest
-from psycopg import pq
+from psycopg import generators, pq
 from pydantic import BaseModel
 
 from slayer import usage_reporting
 from slayer.async_utils import run_sync
+from slayer.core.errors import SlayerError
 from slayer.core.policy import ColumnFilterRuleset, SessionPolicy
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.pg_facade import protocol as proto
@@ -29,7 +30,7 @@ from tests._slayer_sql_fixtures import OSSIE_L2, SLAYER, assert_rows, run, seal_
 from tests._slayer_sql_shop import ORDERS
 from tests._usage_reporting_helpers import end_process, quiet_config, show, usage
 from tests._wire_fixtures import (
-    EMP_FIELDS, MODEL, TYPE_NAME_KEY, Prepared, Servers, _checked, field_metadata, flight_rows, flight_run,
+    EMP_FIELDS, EMP_MEASURES, MODEL, TYPE_NAME_KEY, Prepared, Servers, _checked, field_metadata, flight_rows, flight_run,
     flight_schema, flight_schemas, pg_connect, pg_describe, pg_error, pg_run, scott_servers, scott_store,
 )
 
@@ -184,6 +185,91 @@ def test_probes_noops_and_writes(servers: Servers) -> None:
     refusal = pg_error(servers.pg_port, f"DELETE FROM {EMP}")
     assert refusal.sqlstate == "25006"
     assert "read-only" in (refusal.diag.message_primary or "")
+
+
+def _one(connection: psycopg.Connection[tuple[Any, ...]], sql: str) -> Any:
+    row = connection.execute(cast(LiteralString, sql)).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_qualified_and_driver_probes(servers: Servers) -> None:
+    with pg_connect(servers.pg_port) as connection:
+        assert _one(connection, "select pg_catalog.version()") == _one(connection, "select version()")
+        pid = _one(connection, "SELECT pg_backend_pid()")
+        assert isinstance(pid, int)
+        assert _one(connection, "SELECT pg_catalog.pg_backend_pid()") == pid
+        assert _one(connection, "SHOW server_version_num") == "140000"
+        assert _one(connection, "SELECT current_setting('server_version_num')") == "140000"
+        assert _one(connection, "SELECT pg_catalog.current_setting('server_version_num')") == "140000"
+        assert _one(connection, "SELECT setting FROM pg_catalog.pg_settings WHERE name = 'server_version_num'") \
+            == "140000"
+
+
+TEMPORARY_TABLES = (
+    'SELECT * INTO TEMPORARY TABLE "#t" FROM (SELECT 1 AS col) AS c LIMIT 1',
+    '-- statement does not return rows\nSELECT *\nINTO TEMPORARY TABLE "#t"\nFROM (SELECT 1 AS COL) AS CHECKTEMP\nLIMIT 1',
+    'CREATE LOCAL TEMPORARY TABLE "#t" ("COL" INTEGER) ON COMMIT PRESERVE ROWS',
+    'DROP TABLE "#t"',
+)
+
+
+@pytest.mark.parametrize("params", [None, []], ids=["simple", "extended"])
+@pytest.mark.parametrize("sql", TEMPORARY_TABLES)
+def test_temporary_tables_are_writes(servers: Servers, sql: str, params: list[Any] | None) -> None:
+    refusal = pg_error(servers.pg_port, sql, params)
+    assert refusal.sqlstate == "25006"
+    assert "read-only" in (refusal.diag.message_primary or "")
+
+
+def _extended_statuses(connection: psycopg.Connection[tuple[Any, ...]], sql: str) -> list[pq.ExecStatus]:
+    """``Parse``, ``Bind``, ``Describe``, ``Execute`` and ``Sync`` of ``sql``: each result's status."""
+    connection.pgconn.send_query_params(sql.encode(), None)
+    return [pq.ExecStatus(result.status) for result in connection.wait(generators.execute(connection.pgconn))]
+
+
+@pytest.mark.parametrize("sql", ["", "/* c */", "  -- c\n"])
+def test_an_empty_statement_in_the_extended_protocol(servers: Servers, sql: str) -> None:
+    with pg_connect(servers.pg_port) as connection:
+        assert _extended_statuses(connection, sql) == [pq.ExecStatus.EMPTY_QUERY]
+        assert _one(connection, "SELECT 1") == 1
+
+
+@pytest.mark.parametrize("sql", ["", "/* c */"])
+def test_an_empty_statement_in_the_simple_protocol(servers: Servers, sql: str) -> None:
+    with pg_connect(servers.pg_port) as connection:
+        connection.pgconn.send_query(sql.encode())
+        statuses = [r.status for r in connection.wait(generators.execute(connection.pgconn))]
+        assert statuses == [pq.ExecStatus.EMPTY_QUERY]
+
+
+#: Statements whose native query fails the native model's validation.
+NATIVE_INVALID = (
+    f'WITH EXTEND emp (METRIC "a b" AS max(sal)) SELECT AGG("a b") AS n FROM {EMP}',
+    f"SELECT hiredate, AGG(emp_count) FROM {EMP} GROUP BY hiredate WITH (to_many_handling = 'nope')",
+    f"SELECT hiredate, AGG(emp_count) FROM {EMP} GROUP BY hiredate WITH (time_zone = 'Nope/Zone')",
+)
+
+
+@pytest.mark.parametrize("sql", NATIVE_INVALID)
+def test_a_native_validation_failure_is_a_typed_error(store: FacadeStore, sql: str) -> None:
+    with pytest.raises(Exception) as raised:  # noqa: PT011 — the class is the assertion
+        reference(store, sql)
+    assert isinstance(raised.value, SlayerError), type(raised.value)
+
+
+@pytest.mark.parametrize("params", [None, []], ids=["simple", "extended"])
+@pytest.mark.parametrize("sql", NATIVE_INVALID)
+def test_a_native_validation_failure_is_never_xx000(servers: Servers, sql: str, params: list[Any] | None) -> None:
+    refusal = pg_error(servers.pg_port, sql, params)
+    assert refusal.sqlstate not in {None, "XX000"}, refusal
+
+
+@pytest.mark.parametrize("sql", NATIVE_INVALID)
+def test_describe_of_a_native_validation_failure_is_never_xx000(servers: Servers, sql: str) -> None:
+    with pytest.raises(psycopg.Error) as raised:
+        pg_describe(servers.pg_port, sql)
+    assert raised.value.sqlstate not in {None, "XX000"}, raised.value
 
 
 def test_flight_probes_and_writes(servers: Servers) -> None:
@@ -418,10 +504,23 @@ def test_a_measure_column_carries_the_marker_in_a_flight_schema(servers: Servers
     assert arrow_kind(schema.field("s").type) == NUMERIC
 
 
+ZERO_ROW_STARS = (f"SELECT * FROM {EMP} LIMIT 0", f"SELECT * FROM {EMP} WHERE 1=0")
+
+
 @pytest.mark.parametrize("wire", WIRES)
-def test_a_zero_row_star_projection(servers: Servers, wire: str) -> None:
-    answer = wire_run(servers, wire, f"SELECT * FROM {EMP} LIMIT 0")
-    assert (answer.columns, answer.rows) == (list(EMP_FIELDS), [])
+@pytest.mark.parametrize("sql", ZERO_ROW_STARS)
+def test_a_zero_row_star_projection(servers: Servers, wire: str, sql: str) -> None:
+    answer = wire_run(servers, wire, sql)
+    assert (answer.columns, answer.rows) == ([*EMP_FIELDS, *EMP_MEASURES], [])
+
+
+@pytest.mark.parametrize("sql", ZERO_ROW_STARS)
+def test_a_zero_row_star_is_typed_as_described(servers: Servers, sql: str) -> None:
+    described = pg_describe(servers.pg_port, sql)
+    ran = pg_run(servers.pg_port, sql)
+    assert (described.columns, described.type_codes) == (ran.columns, ran.type_codes)
+    listed = pg_describe(servers.pg_port, f"SELECT {', '.join((*EMP_FIELDS, *EMP_MEASURES))} FROM {EMP} LIMIT 0")
+    assert ran.type_codes == listed.type_codes
 
 
 def test_a_zero_row_measure_projection(servers: Servers) -> None:
