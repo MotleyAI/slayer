@@ -330,6 +330,11 @@ async def test_a_set_query_reads_case_differing_input_names_as_compiled(engine: 
     assert list(final_stage_names(entries, datasets=DATASETS, data_source="test").outputs) == ["status"]
 
 
+def test_an_empty_query_list_is_unreadable() -> None:
+    with pytest.raises(ValueError):
+        final_stage_names([], datasets=DATASETS, data_source="test")
+
+
 @pytest.mark.parametrize("raw", [
     [_A, _B, {"operation": "union", "inputs": ["zzz", "b"]}],
     [_A, {**_B, "name": "A"}, {"operation": "union", "inputs": ["a", "A"]}],

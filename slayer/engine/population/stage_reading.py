@@ -319,7 +319,10 @@ def _final_stage(dataset: SlayerDataset) -> SiblingStage:
 
 def _written(identity: str, *, queries: Sequence[_Entry], datasets: Sequence[str] = ()) -> SiblingStage:
     """The final entry of ``queries`` (``identity`` when unnamed) among the entries before it, each set query read as
-    its stand-in and each population naming a stage, else one of ``datasets``, spelled as it is declared."""
+    its stand-in and each population naming a stage, else one of ``datasets``, spelled as it is declared; raises
+    ``ValueError`` on an empty list."""
+    if not queries:
+        raise ValueError("A query list needs at least one entry.")
     final = queries[-1]
     identity = final.name or identity
     entries, sets = set_stand_ins(list(queries))
