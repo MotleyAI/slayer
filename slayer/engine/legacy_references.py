@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, InstanceOf
 from slayer.core.deprecation import deprecated_input
 from slayer.core.direction import normalize_direction
 from slayer.core.enums import BUILTIN_AGGREGATION_PARAM_ORDER, BUILTIN_AGGREGATIONS, normalize_aggregation_name
-from slayer.core.errors import AmbiguousReferenceError
+from slayer.core.errors import AmbiguousReferenceError, NameCollisionError
 from slayer.core.names import match_name, quoted_name, spelled_name
 from slayer.core.query import (
     BarePosition, BareReading, QueryDimension, QueryMetric, QueryRefinement, SlayerQuery, TimeDimension,
@@ -26,13 +26,13 @@ from slayer.core.query import (
 from slayer.core.models import SlayerDataset
 from slayer.core.syntax import (
     AggCall, DottedRef, Literal, NamedArg, Ref, ScalarCall, StarSource, TransformCall, WindowCall, _BaseNode, drop_root_hop,
-    keyword_spelling, map_refs, parse_expr, parse_template, quote_blind_metric_text, reference_spans, root_relative,
-    walk_parsed, walk_references,
+    dotted_quoting, keyword_spelling, map_refs, parse_expr, parse_template, quote_blind_metric_text, reference_spans,
+    root_relative, walk_parsed, walk_references,
 )
 from slayer.core.time_spine import TIME_SPINE_DATASET, TIME_SPINE_FIELD, is_spine_spelling
 from slayer.core.warnings import DeprecatedInputWarning
 from slayer.engine.extensions import (
-    declared_names, naming_datasets, stage_entry_names, stage_output_names, unaliased_dimension_name,
+    EntryNames, declared_names, naming_datasets, query_names, stage_entry_names, stage_output_names,
 )
 
 if TYPE_CHECKING:  # pragma: no cover — typing only: storage modules import the frozen old derivation from here
@@ -142,12 +142,14 @@ class Conversions:
 
 def convert_text(
     text: str, *, population: str, aliases: Iterable[str], anchors: AnchorNames, conversions: Conversions,
-    edges: Iterable[str] = (), position: BarePosition = "filter",
+    edges: Iterable[str] = (), position: BarePosition = "filter", short_forms: Optional[Mapping[str, str]] = None,
+    short_entries: Optional[Mapping[str, str]] = None,
 ) -> str:
-    """``text`` with each root-relative reference read from ``population`` at ``position``; each conversion is
-    noted."""
+    """``text`` with each root-relative reference read from ``population`` at ``position``, a result key's
+    ``short_forms`` read as that key (``short_entries``: each key's entry text); each conversion is noted."""
     parsed, spans = reference_spans(text)
     declared = list(aliases)
+    shorts = dict(short_forms or {})
     prefix = spelled_name(population)
     keyword_names = _keyword_names(parsed)
     local_edges = list(edges)
@@ -165,19 +167,98 @@ def convert_text(
         if span is None or (call is not None and anchors.reads_keyword(population=population, call=call,
                                                                         name=node.name)):
             continue
-        written = text[span[0]:span[1]]
-        if isinstance(node, StarSource):
-            agg = aggregation or "count"
-            conversions.note(f"{agg}(*)", f"{agg}({prefix}.*)")
-            edits[span] = f"{prefix}.*"
-        elif _converts_reference(node, population=population, anchors=anchors, declared=declared, edges=local_edges,
-                                 position=position):
-            conversions.note(written, f"{prefix}.{written}")
-            edits[span] = f"{prefix}.{written}"
+        edit = _reference_edit(node, written=text[span[0]:span[1]], aggregation=aggregation, population=population,
+                               anchors=anchors, declared=declared, shorts=shorts, entries=short_entries or {},
+                               edges=local_edges, position=position)
+        if edit is not None:
+            conversions.note(edit[0], edit[1])
+            edits[span] = edit[2]
     out = text
     for (start, end), replacement in sorted(edits.items(), reverse=True):
         out = out[:start] + replacement + out[end:]
     return out
+
+
+def _reference_edit(node: Any, *, written: str, aggregation: Optional[str], population: str, anchors: AnchorNames,
+                    declared: List[str], shorts: Dict[str, str], entries: Mapping[str, str], edges: List[str],
+                    position: BarePosition) -> Optional[Tuple[str, str, str]]:
+    """``(old, new, replacement)`` converting reference ``node`` (spelled ``written``), else ``None``."""
+    prefix = spelled_name(population)
+    if isinstance(node, StarSource):
+        agg = aggregation or "count"
+        return f"{agg}(*)", f"{agg}({prefix}.*)", f"{prefix}.*"
+    replacement = _reference_replacement(node, written=written, population=population, anchors=anchors,
+                                         declared=declared, shorts=shorts, entries=entries, edges=edges,
+                                         position=position)
+    return None if replacement is None else (written, replacement, replacement)
+
+
+def _reference_replacement(node: Any, *, written: str, population: str, anchors: AnchorNames, declared: List[str],
+                           shorts: Dict[str, str], entries: Mapping[str, str], edges: List[str],
+                           position: BarePosition) -> Optional[str]:
+    """The qualified twin of the ``Ref`` or ``DottedRef`` ``node`` (spelled ``written``), else ``None``."""
+    if isinstance(node, Ref):
+        key = _short_form_key(node, population=population, anchors=anchors, declared=declared, shorts=shorts,
+                              entries=entries, position=position)
+        if key is not None:
+            return key
+    if isinstance(node, DottedRef) and "count" in shorts and _is_qualified_count(node, population=population,
+                                                                                 anchors=anchors):
+        return _unclashed(written, key=shorts["count"], population=population, anchors=anchors, entries=entries)
+    if _converts_reference(node, population=population, anchors=anchors, declared=declared, edges=edges,
+                           position=position):
+        return f"{spelled_name(population)}.{written}"
+    return None
+
+
+def _names_member(node: Ref, *, population: str, anchors: AnchorNames) -> bool:
+    """Whether bare ``node`` names a field or metric of ``population``."""
+    pop = population.casefold()
+    members = [*anchors.fields.get(pop, ()), *anchors.metrics.get(pop, ())]
+    return _is_alias(node.name, declared=members, quoted=node.quoted) if members else False
+
+
+def _is_qualified_count(node: DottedRef, *, population: str, anchors: AnchorNames) -> bool:
+    """Whether ``node`` is ``P.count`` for a population ``P`` known to have no member ``count``."""
+    pop = population.casefold()
+    if len(node.parts) != 2 or pop not in anchors.fields:
+        return False
+    head, leaf = dotted_quoting(node)
+    members = [*anchors.fields[pop], *anchors.metrics.get(pop, ())]
+    return (_is_alias(node.parts[0], declared=[population], quoted=head)
+            and _is_alias(node.parts[1], declared=["count"], quoted=leaf)
+            and not _is_alias(node.parts[1], declared=members, quoted=leaf))
+
+
+def _short_form_key(node: Ref, *, population: str, anchors: AnchorNames, declared: List[str],
+                    shorts: Dict[str, str], entries: Mapping[str, str], position: BarePosition) -> Optional[str]:
+    """The derived result key bare ``node`` reads as its root-relative short form, by ``position``'s precedence; one
+    that also names a metric of the population is refused."""
+    if not shorts or _is_alias(node.name, declared=declared, quoted=node.quoted):
+        return None
+    try:
+        found = match_name(name=node.name, declared=list(shorts), quoted=node.quoted)
+    except AmbiguousReferenceError:
+        return None
+    if found is None or _names_member(node, population=population, anchors=anchors):
+        return None
+    reading = anchors.reading(node.name, population=population, quoted=node.quoted, position=position,
+                              aliases=[*declared, found])
+    if reading == "population":
+        return None
+    return _unclashed(node.name, key=shorts[found], population=population, anchors=anchors, entries=entries)
+
+
+def _unclashed(short: str, *, key: str, population: str, anchors: AnchorNames, entries: Mapping[str, str]) -> str:
+    """``key``, the result key short form ``short`` reads; refused when it also names a metric of the population."""
+    leaf = key.rsplit(".", 1)[-1]
+    if _is_alias(leaf, declared=list(anchors.metrics.get(population.casefold(), ())), quoted=False):
+        raise NameCollisionError(
+            summary=f"{short!r} is the short form of the result key {key!r} of {entries.get(key, key)!r}, which "
+                    f"also names the metric {key!r} of {population!r}.",
+            suggestion=f"Alias {entries.get(key, key)!r} and read it by that alias.",
+        )
+    return key
 
 
 def _converts_argument(*, call: str, name: str, population: str, anchors: AnchorNames, declared: List[str],
@@ -261,13 +342,22 @@ class _Converter(BaseModel):
     anchors: AnchorNames
     conversions: Any
     edges: List[str] = []
+    #: The names every entry read alongside declares; ``own``: the converted source's, by kind and position.
+    names: List[EntryNames] = []
+    own: Dict[Tuple[str, int], EntryNames] = {}
 
-    def text(self, value: str, *, position: BarePosition = "filter", own_alias: Optional[str] = None) -> str:
-        """``value`` converted at ``position``; ``own_alias`` (the entry's own) shadows nothing in its own field."""
-        aliases = [a for a in self.aliases if a != own_alias] if own_alias else self.aliases
+    def text(self, value: str, *, position: BarePosition = "filter", own: Optional[EntryNames] = None) -> str:
+        """``value`` converted at ``position``; the ``own`` entry's names shadow nothing in its own field."""
+        aliases = [a for a in self.aliases if a != own.explicit] if own is not None and own.explicit else self.aliases
+        others = [e for e in self.names if e is not own]
+        shorts = {s: key for e in others for s, key in e.short_forms}
+        entries = {key: e.text for e in others for _, key in e.short_forms}
         try:
             return convert_text(value, population=self.population, aliases=aliases, anchors=self.anchors,
-                                conversions=self.conversions, edges=self.edges, position=position)
+                                conversions=self.conversions, edges=self.edges, position=position, short_forms=shorts,
+                                short_entries=entries)
+        except NameCollisionError:
+            raise
         except ValueError:
             return value  # an unparseable text is reported where it binds
 
@@ -275,13 +365,14 @@ class _Converter(BaseModel):
         """``data`` with the converted entries of ``source`` (a query or refinement) in place of its own."""
         dims = getattr(source, "dimensions", None)
         if dims:
-            data["dimensions"] = [self._dimension(d) for d in dims]
+            data["dimensions"] = [self._dimension(d, own=self.own.get(("dimension", i))) for i, d in enumerate(dims)]
         tds = getattr(source, "time_dimensions", None)
         if tds:
-            data["time_dimensions"] = [self._time_dimension(td) for td in tds]
+            data["time_dimensions"] = [self._time_dimension(td, own=self.own.get(("time_dimension", i)))
+                                       for i, td in enumerate(tds)]
         metrics = getattr(source, "metrics", None)
         if metrics:
-            data["metrics"] = [self._metric(m) for m in metrics]
+            data["metrics"] = [self._metric(m, own=self.own.get(("metric", i))) for i, m in enumerate(metrics)]
         flt = getattr(source, "filter", None)
         if isinstance(flt, str):
             data["filter"] = self.text(flt)
@@ -297,22 +388,28 @@ class _Converter(BaseModel):
         if main:
             data["main_time_dimension"] = self.text(main, position="entry")
 
-    def _dimension(self, d: QueryDimension) -> QueryDimension:
-        own = d.alias
-        if own is None and d.ref is None:
-            own = unaliased_dimension_name(d.template)
-        new = self.text(d.field, position="entry", own_alias=own)
+    def _dimension(self, d: QueryDimension, *, own: Optional[EntryNames]) -> QueryDimension:
+        new = self.text(d.field, position="entry", own=own)
         if new == d.field:
             return d
         return d.model_copy(update={"field": new, **({"alias": None} if _noop_alias(d) else {})})
 
-    def _time_dimension(self, td: TimeDimension) -> TimeDimension:
-        new = self.text(td.field, position="entry", own_alias=td.alias)
+    def _time_dimension(self, td: TimeDimension, *, own: Optional[EntryNames]) -> TimeDimension:
+        new = self.text(td.field, position="entry", own=own)
         return td if new == td.field else td.model_copy(update={"field": new})
 
-    def _metric(self, m: QueryMetric) -> QueryMetric:
-        new = self.text(m.metric, position="entry", own_alias=m.alias)
+    def _metric(self, m: QueryMetric, *, own: Optional[EntryNames]) -> QueryMetric:
+        new = self.text(m.metric, position="entry", own=own)
         return m if new == m.metric else m.model_copy(update={"metric": new})
+
+
+def _with_entry_names(aliases: List[str], names: List[EntryNames]) -> List[str]:
+    """``aliases`` and every entry's derived name, each a name of the query (queries/measure-naming)."""
+    return list(dict.fromkeys([*aliases, *(e.explicit for e in names if e.explicit)]))
+
+
+def _by_position(names: List[EntryNames]) -> Dict[Tuple[str, int], EntryNames]:
+    return {(e.kind, e.index): e for e in names}
 
 
 def _extension_edges(query: SlayerQuery, *, population: str) -> List[str]:
@@ -346,8 +443,11 @@ def convert_query(query: SlayerQuery, *, anchors: AnchorNames, conversions: Conv
     population = query.population_name
     if population is None:
         return query
-    converter = _Converter(population=population, aliases=_live_aliases(query), anchors=anchors.extended_by(query),
-                           conversions=conversions, edges=_extension_edges(query, population=population))
+    names = query_names(query)
+    converter = _Converter(population=population, aliases=_with_entry_names(_live_aliases(query), names),
+                           anchors=anchors.extended_by(query),
+                           conversions=conversions, edges=_extension_edges(query, population=population),
+                           names=names, own=_by_position(names))
     data: Dict[str, Any] = {name: getattr(query, name) for name in query.model_fields_set | {"version"}}
     before = dict(data)
     converter.entries(data, query)
@@ -363,9 +463,13 @@ def convert_refinement(
     population = saved.population_name
     if population is None:
         return refinement
-    converter = _Converter(population=population, aliases=_live_aliases(saved, refinement),
+    own = query_names(refinement, root=population)
+    saved_names = query_names(saved)
+    converter = _Converter(population=population,
+                           aliases=_with_entry_names(_live_aliases(saved, refinement), [*saved_names, *own]),
                            anchors=anchors.extended_by(saved, refinement), conversions=conversions,
-                           edges=_extension_edges(saved, population=population))
+                           edges=_extension_edges(saved, population=population),
+                           names=[*saved_names, *own], own=_by_position(own))
     data: Dict[str, Any] = {name: getattr(refinement, name) for name in refinement.model_fields_set}
     converter.entries(data, refinement)
     data = {k: v for k, v in data.items() if k in refinement.model_fields_set}

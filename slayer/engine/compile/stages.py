@@ -122,7 +122,7 @@ from slayer.engine.elaborate_env import (
 from slayer.engine.elaborate import elaborate_synthesized
 from slayer.ir.bound import BoundExpr, BoundFilter, DeclaredMetric, OrderSpec, bound_filter_from_key, row_restriction_from_key
 from slayer.engine.zone_state import output_time_zone
-from slayer.engine.compile.discovery import RootDisposition, TransformRouting, discover_roots, row_attach_inputs
+from slayer.engine.compile.discovery import RootDisposition, TransformRouting, discover_roots
 from slayer.ir.elaborated import ConjunctTyping, ElaboratedProducer, ElaboratedQuery, ElaboratedStage
 from slayer.ir.terms import Aggregate, AggregateHome, AggregateHomes
 from slayer.engine.population.anchors import anchor_route
@@ -1082,6 +1082,7 @@ def _trailing_window_kernel(
 
 def _ranked_kernel(
     *,
+    producer_plan: PlannedQuery,
     agg_key: AggregateKey,
     root_dataset: SlayerDataset,
     bundle: ResolvedSourceBundle,
@@ -1093,10 +1094,10 @@ def _ranked_kernel(
     assert agg in ("first", "last")
     return RankedProducerKernel(
         agg=agg,
-        ranking_time_key=_checked_ranking_time_key(
+        ranking_time_key=substitute_value_keys(key=_checked_ranking_time_key(
             row_keys=ranking_candidates, agg_key=agg_key, root_dataset=root_dataset,
             bundle=bundle, alias=alias, target_rooted=target_rooted,
-        ),
+        ), mapping=_row_attach_fields(producer_plan)),
     )
 
 
@@ -1145,13 +1146,10 @@ def _decided_kernel(
             producer_plan=producer_plan, agg_key=decision.answer, root_dataset=root_dataset, bundle=bundle,
             alias=alias, target_rooted=target_rooted, ranking_candidates=ranking_candidates,
         )}
-    kernel = _ranked_kernel(
-        agg_key=decision.answer, root_dataset=root_dataset, bundle=bundle,
+    return {"kernel": _ranked_kernel(
+        producer_plan=producer_plan, agg_key=decision.answer, root_dataset=root_dataset, bundle=bundle,
         alias=alias, target_rooted=target_rooted, ranking_candidates=ranking_candidates,
-    )
-    return {"kernel": kernel.model_copy(update={
-        "ranking_time_key": substitute_value_keys(kernel.ranking_time_key, _row_attach_fields(producer_plan)),
-    })}
+    )}
 
 
 def _row_attach_fields(producer_plan: PlannedQuery) -> Dict[ValueKey, ValueKey]:
@@ -3715,9 +3713,14 @@ def _synthesize_reaggregation_producer(  # NOSONAR(S3776) — one cohesive secon
     attached_outer = [g for g in outer_grain if outer_readings[g].constituents and g not in union_grain]
     # Its row fields beside the attached value (`sum(...) + customers.multiplier`) are grain columns too.
     mixed_fields = [k for g in attached_outer for k in outer_readings[g].fields]
-    for g in attached_outer:
-        constituents.extend(c for c in outer_readings[g].constituents if c not in constituents)
-    carrier_grain = union_grain | Grain.of([*row_outer, *field_params, *mixed_fields, *key_fields, *cond_fields])
+    outer_constituents = [c for g in attached_outer for c in outer_readings[g].constituents]
+    constituents.extend(dict.fromkeys(c for c in outer_constituents if c not in constituents))
+    # Its value is read at its own grain, joined per operand cell on that grain's members (Axioms 2.3, 7).
+    own_members = [m for c in outer_constituents for m in constituent_grain(
+        c=c, projected_dim_keys=context.projected_dim_keys, projected_td_keys=context.projected_td_keys,
+        active_bucket=prebound.main_time_key) if m not in union_grain]
+    carrier_grain = union_grain | Grain.of([
+        *row_outer, *field_params, *mixed_fields, *own_members, *key_fields, *cond_fields])
     # A degenerate one is homed on the cell (Axiom 2.4): its rows are those of the plan reading it.
     evaluation, supplied = _reader_rows(reader, attach_phase=attach_phase, producer_registry=producer_registry)
     at_reader = degenerate and window_raw is None and not evaluation.operand
@@ -4453,6 +4456,34 @@ def _assert_total_routing(prebound: PreboundQuery, *, homes: AggregateHomes) -> 
                     )
 
 
+def _assert_inline_aggregates_determined(
+    prebound: PreboundQuery, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
+) -> None:
+    """Producer routing invariant: an aggregate a producer computes inline sits at a grain its own grain
+    determines; any other was misrouted and would be computed at the wrong grain."""
+    grain = Grain.of(dm.bound.value_key for dm in prebound.grain_declared_metrics)
+    keys = [*(dm.bound.value_key for dm in prebound.declared_metrics),
+            *(bf.value_key for bf in prebound.bound_filters), *(sp.bound.value_key for sp in prebound.order_specs)]
+    for vk in keys:
+        for k in _computed_here(vk):
+            if isinstance(k, AggregateKey) and any(grain_witness(
+                    key=pk, grain=grain, host_dataset=scope.population,
+                    datasets_by_name=bundle.datasets_by_name, bundle=bundle) is not None
+                    for pk in k.partition_keys or ()):
+                raise ValueError(
+                    f"Aggregate {_canonical_name(k)!r} is computed inline by a producer at a grain its own does not "
+                    f"determine — a routing gap the planner cannot compile."
+                )
+
+
+def _computed_here(key: ValueKey) -> Iterator[ValueKey]:
+    """``key``'s nodes, but an attached value's members: another producer computes those."""
+    yield key
+    if not isinstance(key, AttachedKey):
+        for c in key.children():
+            yield from _computed_here(c)
+
+
 def _aggregate_terms_under_root(
     *, root: ValueKey, env: ElaboratedQuery, combined: set,
 ) -> Tuple[Dict[ValueKey, Aggregate], bool]:
@@ -4593,16 +4624,14 @@ def _uniform_coercions(prebound: PreboundQuery) -> Dict[ValueKey, CastKey]:
     ))
 
 
-def _group_routed_roots(  # NOSONAR(S3776) — one grouping pass over the dispositions; the bucket / nesting / inline-demotion arms share the bucket state.
+def _group_routed_roots(  # NOSONAR(S3776) — one grouping pass over the dispositions; the bucket / nesting arms share the bucket state.
     dispositions: Sequence[RootDisposition], *,
     reagg_mapping: "_PhasedAnswers",
     nests: Callable[[ValueKey, str], bool],
-    homes: AggregateHomes,
 ) -> _RoutedRoots:
     """Group the dispositions per (phase, routing), keep only the roots ``nests``
-    admits (an inline root's inputs and a re-aggregation always attach), and demote
-    a row-attach root whose every producer disposition was dropped to inline,
-    attaching its inputs; each root reads its phase's re-aggregation answers."""
+    admits (an inline root's inputs and a re-aggregation always attach); each root reads its phase's re-aggregation
+    answers."""
     out = _RoutedRoots()
 
     def _mapped(k: ValueKey, phase: str) -> ValueKey:
@@ -4618,9 +4647,6 @@ def _group_routed_roots(  # NOSONAR(S3776) — one grouping pass over the dispos
 
     inline_roots = [d.root for d in dispositions if d.routing == "inline"]
     inputs = {a for r in inline_roots for a in attached_inputs(r)}
-    names_of: Dict[ValueKey, Tuple[str, ...]] = {}
-    for d in dispositions:
-        names_of.setdefault(d.root, d.consumer_public_names)
     combined: List[Tuple[ValueKey, RootDisposition]] = []
     for d in dispositions:
         if d.routing in ("shifted", "inline"):
@@ -4647,20 +4673,7 @@ def _group_routed_roots(  # NOSONAR(S3776) — one grouping pass over the dispos
             _add(out.combined_target, k)
         elif nests(d.root, "combined"):
             _add(out.combined_local, k)
-    producer_bound = {*out.row_local, *out.row_target, *out.combined_local, *out.combined_target}
-    demoted = [
-        d.root for d in dispositions
-        if d.routing in ("local_producer", "target_rooted") and is_row_attach_root(d.root)
-        and _mapped(d.root, d.phase) not in producer_bound and d.root not in inline_roots
-    ]
-    for root in dict.fromkeys([*inline_roots, *demoted]):
-        for inp in (row_attach_inputs(root, names=names_of.get(root, ()), homes=homes)
-                    if root in demoted else []):
-            if inp.routing == "reaggregation_constituent" and isinstance(inp.root, AggregateKey):
-                out.add_constituent(inp.root, inp.consumer_public_names)
-            else:
-                _add(out.row_target if inp.routing == "target_rooted" else out.row_local,
-                     inp.root)
+    for root in dict.fromkeys(inline_roots):
         for a in attached_inputs(root):
             _add(out.inline_inputs, a)
     return out
@@ -5242,11 +5255,13 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
     original, original_homes = prebound, homes
     # Re-aggregations from their original keys (typed against the unsubstituted dimensions): a row one first, as every
     # other root may read it; a combined one once the row producers its inherited field masks read are minted.
-    reagg_routed = _group_routed_roots(dispositions, reagg_mapping=_PhasedAnswers(), nests=nests, homes=homes)
+    reagg_routed = _group_routed_roots(dispositions, reagg_mapping=_PhasedAnswers(), nests=nests)
     answers = _PhasedAnswers()
 
     def _synthesize_reaggs(routed_reaggs: _RoutedRoots, *, masks: Optional[_PopulationMasks] = None,
-                           at: Population = population) -> List[RegroupAttachPlan]:
+                           at: Population = population,
+                           known: Optional[Mapping[ValueKey, ValueKey]] = None) -> List[RegroupAttachPlan]:
+        """``known``: the answers minted at earlier phases its join keys read, by default the row re-aggregations'."""
         if not (routed_reaggs.row_reagg or routed_reaggs.combined_reagg):
             return []
         assert producer_dataset is not None
@@ -5256,7 +5271,8 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
         ).model_copy(update={"evaluation": evaluation})
         out = _synthesize_reaggregations(
             routed_reaggs, context=context if masks is None else context.model_copy(update={"masks": masks}),
-            producer_registry=producer_registry, population=at, known=answers.at("row"),
+            producer_registry=producer_registry, population=at,
+            known=answers.at("row") if known is None else known,
         )
         for a in out:
             phased = answers.row if a.attach_phase == "row" else answers.combined
@@ -5277,7 +5293,7 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
 
     row_reagg_attaches = _synthesize_reaggs(reagg_routed.model_copy(update={"combined_reagg": []}))
     prebound, homes, reagg_mapping = _substituted(reagg_routed.row_reagg)
-    routed = _group_routed_roots(dispositions, reagg_mapping=reagg_mapping, nests=nests, homes=homes)
+    routed = _group_routed_roots(dispositions, reagg_mapping=reagg_mapping, nests=nests)
     ctx = _LocalRegroupContext(
         prebound=prebound, bundle=bundle, scope=scope, stage_schemas=stage_schemas,
         producer_source_dataset=producer_source_dataset, producer_registry=producer_registry,
@@ -5299,10 +5315,10 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
     if reagg_routed.combined_reagg:
         combined_reagg_attaches = _synthesize_reaggs(
             reagg_routed.model_copy(update={"row_reagg": []}), masks=ctx.masks_at("combined"),
-            at=ctx.population_at("combined"),
+            at=ctx.population_at("combined"), known={**answers.at("row"), **mapping},
         )
         prebound, homes, reagg_mapping = _substituted([*reagg_routed.row_reagg, *reagg_routed.combined_reagg])
-        routed = _group_routed_roots(dispositions, reagg_mapping=reagg_mapping, nests=nests, homes=homes)
+        routed = _group_routed_roots(dispositions, reagg_mapping=reagg_mapping, nests=nests)
         ctx = ctx.model_copy(update={"prebound": prebound, "reagg_originals": reagg_mapping.originals})
     combined_units = units_of(ctx=ctx, routed=routed, homes=homes, phase="combined")
     synthesized.update(zip((rank for rank, _ in combined_units), _synthesized_in_dependency_order(
@@ -5611,7 +5627,10 @@ def compile_stage(
     steps (population disposal, redundant-partition strip, total routing) run here only."""
     registry = ProducerRegistry(attaches)
     registry.update(producer_registry or {})
-    return _emit_planned(_route_top_level(env, producer_registry=registry))
+    planned = _emit_planned(_route_top_level(env, producer_registry=registry))
+    if attaches is None:  # standalone: its own registry is the statement's
+        planned = planned.model_copy(update={"attached_types": registry.attaches.resolved()})
+    return planned
 
 
 def _host_level_windows(prebound: PreboundQuery, *, homes: AggregateHomes) -> Dict[WindowKey, bool]:
@@ -5948,12 +5967,14 @@ def _route_producer(
     env, layer = _with_window_routing(env, producer_registry=producer_registry)
     prebound, scope, bundle = env.prebound, env.scope, env.bundle
     _assert_in_place_transform_grains(prebound, in_place=context.in_place)
+    nests = _producer_nesting_rule(prebound, context=context)
     dispositions = discover_roots(
         prebound, filter_typings=env.filter_typings, scope=scope, bundle=bundle, homes=env.homes,
         # The producer's own supply, never the bundle's: that one is the enclosing query's.
         transforms=TransformRouting(
             in_place=context.in_place, rows_are_host_cells=_rows_are_host_cells(context.row_supply),
         ),
+        nests=nests,
     )
     regrouped = _plan_regroups(
         prebound=prebound, filter_typings=list(env.filter_typings),
@@ -5961,12 +5982,13 @@ def _route_producer(
         producer_source_dataset=_producer_source_dataset(env),
         producer_registry=producer_registry,
         dispositions=dispositions,
-        nests=_producer_nesting_rule(prebound, context=context),
+        nests=nests,
         homes=env.homes,
         population=context.population,
         own_window_cells=context.domain_of is not None,
         evaluation=context.evaluation,
     )
+    _assert_inline_aggregates_determined(regrouped.prebound, scope=scope, bundle=bundle)
     return _Routed(
         query=env.query, env=env, typed_prebound=prebound, prebound=regrouped.prebound,
         attaches=regrouped.attaches, population=context.population,

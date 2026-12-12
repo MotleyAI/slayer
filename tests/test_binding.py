@@ -27,6 +27,7 @@ from slayer.core.keys import (
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.scope import DatasetScope, StageField, StageSchema
 from slayer.engine.binding import (
+    QueryNames,
     bind_expr,
     bind_filter,
 )
@@ -534,13 +535,13 @@ class TestWindowedField:
 
 class TestNestedAggregateParamDimAliasMap:
     def test_nested_partition_by_resolves_computed_dim(self) -> None:
-        # dim_alias_map must thread into a nested aggregate param's partition_by.
+        # The query's names must thread into a nested aggregate param's partition_by.
         parsed = parse_expr(
             "weighted_avg(amount, weight=count(id, partition_by=my_dim))")
         computed = FieldKey(leaf="status")
         outer = bind_expr(
             parsed=parsed, scope=_scope(), bundle=_bundle(),
-            dimension_alias_map={"my_dim": computed},
+            names=QueryNames().with_entry(["my_dim"], entry="my_dim", value=computed),
         ).value_key
         assert isinstance(outer, AggregateKey)
         weight = dict(outer.kwargs)["weight"]
@@ -549,7 +550,7 @@ class TestNestedAggregateParamDimAliasMap:
         assert computed in weight.partition_keys
 
     def test_nested_partition_by_without_thread_is_unresolved(self) -> None:
-        # Guard: the bare computed-dim name only binds through dim_alias_map.
+        # Guard: the bare computed-dim name only binds through the query's names.
         parsed = parse_expr(
             "weighted_avg(amount, weight=count(id, partition_by=my_dim))")
         scope, bundle = _scope(), _bundle()
