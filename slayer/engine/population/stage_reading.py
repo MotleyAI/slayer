@@ -323,14 +323,15 @@ def _written(identity: str, *, queries: Sequence[_Entry], datasets: Sequence[str
     ``ValueError`` on an empty list."""
     if not queries:
         raise ValueError("A query list needs at least one entry.")
-    final = queries[-1]
+    *_, final = queries
     identity = final.name or identity
     entries, sets = set_stand_ins(list(queries))
-    declared = [q.name for q in entries[:-1] if q.name]
-    entries = [respelled(q, tiers=[declared, datasets]) for q in entries]
-    named = {q.name: q for q in entries[:-1] if q.name}
+    *before, last = entries
+    declared = [q.name for q in before if q.name]
+    *before, last = [respelled(q, tiers=[declared, datasets]) for q in [*before, last]]
+    named = {q.name: q for q in before if q.name}
     identities = {n for n in sets if n and n != final.name} | ({identity} if isinstance(final, SetQuery) else set())
-    return read_stage(identity, stage=entries[-1], named=named, displays={n: n for n in named}, sets=identities)
+    return read_stage(identity, stage=last, named=named, displays={n: n for n in named}, sets=identities)
 
 
 def stage_names(
