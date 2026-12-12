@@ -47,7 +47,7 @@ from slayer.core.enums import RANK_FAMILY_TRANSFORMS
 from slayer.core.field_expression import portable_text
 from slayer.core.granularity import CustomGranularity, Granularity, granularity_parts, nests_into
 from slayer.core.granularity import bucket_type as granularity_bucket_type
-from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine
+from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine, spine_field
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_zones import CIVIL
 from slayer.core.keys import split_top_level_and, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, is_query_window, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
@@ -134,6 +134,7 @@ from slayer.sql.naming import (
     flat_name,
     key_identifier,
     maybe_quote_ident,
+    nested_window_column,
     internal_result_key,
     next_slot_result_key,
     result_key_from_alias,
@@ -6387,7 +6388,7 @@ class SQLGenerator:
         columns = {w.key: w.column for w in layer.windows}
         nested = [k for w in layer.windows for k in walk_value_keys(w.key) if is_query_window(k) and k not in columns]
         for i, k in enumerate(dict.fromkeys(reversed(nested))):
-            columns[k] = f"__slayer_wn_{i}"
+            columns[k] = nested_window_column(i)
         depth: Dict[ValueKey, int] = {}
         for k in sorted(columns, key=lambda w: len(list(walk_value_keys(w)))):
             depth[k] = 1 + max((depth[c] for c in walk_value_keys(k) if c is not k and c in columns), default=0)
@@ -6404,7 +6405,7 @@ class SQLGenerator:
                 read: Dict[ValueKey, ValueKey] = {k: FieldKey(leaf=c) for k, c in columns.items() if depth[k] < level}
                 select = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(alias)), *(
                     render_value_key(key=k.map_children(lambda child, read=read: substitute_value_keys(child, read)),
-                                     ctx=ctx).as_(c)
+                                     ctx=ctx).as_(base_identifier(extended.get_field(c), name=c))
                     for k, c in columns.items() if depth[k] == level))
                 conditions: List[Expression] = []
                 if level == 1:
@@ -6756,7 +6757,7 @@ class SQLGenerator:
             for cte in with_node.expressions:
                 self._gen_spine_ctes.append(cte_entry(cte=cte, name=cte.alias_or_name, depends_on=[]))
             with_node.pop()
-        series = exp.select(start.as_(exp.to_identifier(TIME_SPINE_FIELD, quoted=True))).from_(
+        series = exp.select(start.as_(base_identifier(spine_field(), name=TIME_SPINE_FIELD))).from_(
             exp.Subquery(this=sequence, alias=exp.to_identifier("_seq")),
         ).where(exp.and_(
             d.build_temporal_comparison(op="<", operand=start.copy(), value=factor.upper),
