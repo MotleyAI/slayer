@@ -11,8 +11,8 @@ from slayer.core.models import DatasourceConfig
 from slayer.database.client import SlayerSQLClient
 
 
-def _rows(ds: DatasourceConfig, sql: str) -> list[dict[str, Any]]:
-    """``sql``'s rows through ``execute`` and ``execute_sync``; both must agree."""
+def _rows(ds: DatasourceConfig, sql: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``sql``'s rows through ``execute`` and through ``execute_sync``."""
     client = SlayerSQLClient(ds)
 
     async def run() -> list[dict[str, Any]]:
@@ -22,17 +22,12 @@ def _rows(ds: DatasourceConfig, sql: str) -> list[dict[str, Any]]:
             await client.aclose()
 
     try:
-        rows = asyncio.run(run())
-        assert client.execute_sync(sql).rows == rows
+        return asyncio.run(run()), client.execute_sync(sql).rows
     finally:
         client.close()
-    return rows
 
 
-def check_json_cells(ds: DatasourceConfig, sql: str, *, json_null: bool = True, sql_null: bool = True) -> None:
-    """``sql`` selects ``o`` (the object ``{"a": 1}``), ``jn`` (JSON null; when ``json_null``) and ``sn`` (SQL NULL;
-    when ``sql_null``), each of the database's JSON type."""
-    (row,) = _rows(ds, sql)
+def _check_row(row: dict[str, Any], *, json_null: bool, sql_null: bool) -> None:
     assert isinstance(row["o"], JsonText), (type(row["o"]), row["o"])
     assert json.loads(row["o"]) == {"a": 1}
     if json_null:
@@ -40,3 +35,13 @@ def check_json_cells(ds: DatasourceConfig, sql: str, *, json_null: bool = True, 
         assert row["jn"] == "null"
     if sql_null:
         assert row["sn"] is None
+
+
+def check_json_cells(ds: DatasourceConfig, sql: str, *, json_null: bool = True, sql_null: bool = True) -> None:
+    """``sql`` selects ``o`` (the object ``{"a": 1}``), ``jn`` (JSON null; when ``json_null``) and ``sn`` (SQL NULL;
+    when ``sql_null``), each of the database's JSON type; ``execute`` and ``execute_sync`` agree."""
+    async_rows, sync_rows = _rows(ds, sql)
+    assert sync_rows == async_rows
+    for rows in (async_rows, sync_rows):
+        (row,) = rows
+        _check_row(row, json_null=json_null, sql_null=sql_null)

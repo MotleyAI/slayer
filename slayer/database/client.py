@@ -1655,9 +1655,10 @@ async def _execute_sql_async(
             timing.record("set_timeout", _t)
             _t = timing.start()
             dialect = dialect_for_ds_type(db_type)
-            with dialect.reading_results():
+            json_text = connection_policy.keeps_json_text(conn.dialect)
+            with _reading_results(dialect, json_text=json_text):
                 result = await _exec_verbatim_async(conn, sql)
-                rows = _fetch_rows(result, dialect=dialect)
+                rows = _fetch_rows(result, dialect=dialect, json_text=json_text)
             if writes or not result.returns_rows:
                 await conn.commit()
             timing.record("query", _t)
@@ -1759,9 +1760,10 @@ def _execute_sql_sync(
         datasource_name=datasource_name or str(engine.url), timeout_seconds=timeout_seconds,
         transaction_local=transaction_local,
     ) as skipped:
-        with dialect.reading_results():
+        json_text = connection_policy.keeps_json_text(conn.dialect)
+        with _reading_results(dialect, json_text=json_text):
             result = _exec_verbatim(conn=conn, sql=sql)
-            rows = _fetch_rows(result, dialect=dialect)
+            rows = _fetch_rows(result, dialect=dialect, json_text=json_text)
         if writes or not result.returns_rows:
             conn.commit()
     return ExecutionResult(rows=rows, warnings=skipped)
@@ -1783,11 +1785,12 @@ def _explain_sync(
 
 def _plan_rows_sync(conn: Any, statements: ExplainStatements, *, dialect: SqlDialect) -> list[dict[str, Any]]:
     """The plan rows; plan mode is switched off whatever happens, and ``conn`` invalidated unless that is confirmed."""
+    json_text = connection_policy.keeps_json_text(conn.dialect)
     if statements.session_on is None or statements.session_off is None:
-        return _fetch_rows(_exec_verbatim(conn, statements.statement), dialect=dialect)
+        return _fetch_rows(_exec_verbatim(conn, statements.statement), dialect=dialect, json_text=json_text)
     try:
         _exec_verbatim(conn, statements.session_on)
-        rows = _fetch_rows(_exec_verbatim(conn, statements.statement), dialect=dialect)
+        rows = _fetch_rows(_exec_verbatim(conn, statements.statement), dialect=dialect, json_text=json_text)
     except BaseException:
         if _switch_off_sync(conn, statements.session_off) is not None:
             conn.invalidate()
@@ -1823,11 +1826,12 @@ async def _explain_async(
 
 async def _plan_rows_async(conn: Any, statements: ExplainStatements, *, dialect: SqlDialect) -> list[dict[str, Any]]:
     """Async sibling of ``_plan_rows_sync``; a cancelled plan statement also invalidates ``conn``."""
+    json_text = connection_policy.keeps_json_text(conn.dialect)
     if statements.session_on is None or statements.session_off is None:
-        return _fetch_rows(await _exec_verbatim_async(conn, statements.statement), dialect=dialect)
+        return _fetch_rows(await _exec_verbatim_async(conn, statements.statement), dialect=dialect, json_text=json_text)
     try:
         await _exec_verbatim_async(conn, statements.session_on)
-        rows = _fetch_rows(await _exec_verbatim_async(conn, statements.statement), dialect=dialect)
+        rows = _fetch_rows(await _exec_verbatim_async(conn, statements.statement), dialect=dialect, json_text=json_text)
     except BaseException as exc:
         failure = await _switch_off_async(conn, statements.session_off)
         if failure is not None or isinstance(exc, asyncio.CancelledError):
@@ -1903,15 +1907,21 @@ def _cell_reader(*, reader: Callable[[Any], Any] | None, kind: ResultCellKind) -
     return read
 
 
-def _fetch_rows(result, *, dialect: SqlDialect) -> list[dict[str, Any]]:
-    """A row-returning result's rows, each column classified once from the cursor description and each cell read by
-    ``_cell_reader``; a statement returning none (DDL) yields ``[]``."""
+def _reading_results(dialect: SqlDialect, *, json_text: bool) -> contextlib.AbstractContextManager[None]:
+    """The dialect's read context on an engine SLayer built; none on a caller's."""
+    return dialect.reading_results() if json_text else contextlib.nullcontext()
+
+
+def _fetch_rows(result, *, dialect: SqlDialect, json_text: bool) -> list[dict[str, Any]]:
+    """A row-returning result's rows, each column classified once from the cursor description (JSON-typed only when
+    ``json_text``: the driver returns JSON text) and each cell read by ``_cell_reader``; a statement returning none
+    (DDL) yields ``[]``."""
     if not result.returns_rows:
         return []
     columns = list(result.keys())
     description = getattr(getattr(result, "cursor", None), "description", None) or []
     readers = dialect.result_readers(description) if description else {}
-    kinds = [dialect.result_cell_kind(d) for d in description]
+    kinds = [dialect.result_cell_kind(d) for d in description] if json_text else []
     cells = [
         _cell_reader(reader=readers.get(i), kind=kinds[i] if i < len(kinds) else ResultCellKind.OTHER)
         for i in range(len(columns))

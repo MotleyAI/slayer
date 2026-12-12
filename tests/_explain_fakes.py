@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.engine.default import DefaultDialect
 
 from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
@@ -124,6 +125,7 @@ class FakeSyncConn:
         self.id = conn_id
         self.invalidated = False
         self.info: dict[str, Any] = {}
+        self.dialect = DefaultDialect()
         self.connection = SimpleNamespace(dbapi_connection=SimpleNamespace())
 
     def exec_driver_sql(self, sql: str, execution_options: Any = None) -> _Result:
@@ -170,6 +172,7 @@ class FakeAsyncConn:
         self.id = conn_id
         self.invalidated = False
         self.info: dict[str, Any] = {}
+        self.dialect = DefaultDialect()
 
     async def exec_driver_sql(self, sql: str, execution_options: Any = None) -> _Result:
         return await self.db.run_async(self.id, sql, execution_options)

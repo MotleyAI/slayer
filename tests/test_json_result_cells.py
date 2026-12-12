@@ -18,6 +18,7 @@ from slayer.database.client import ExecutionResult, SlayerSQLClient
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.reflection import ResultCellKind
 from tests import _motherduck_fake as fake
+from tests._engine_helpers import disposable_engine
 
 JSON, JSON_LIST, LIST, OTHER = ResultCellKind.JSON, ResultCellKind.JSON_LIST, ResultCellKind.LIST, ResultCellKind.OTHER
 
@@ -113,7 +114,7 @@ class _Result:
 
 def _read(ds_type: str, columns: Sequence[tuple[str, Any]], *rows: tuple[Any, ...]) -> list[dict[str, Any]]:
     result = _Result([_row(name, code) for name, code in columns], rows)
-    return client_module._fetch_rows(result, dialect=dialect_for_ds_type(ds_type))
+    return client_module._fetch_rows(result, dialect=dialect_for_ds_type(ds_type), json_text=True)
 
 
 class TestReadStep:
@@ -161,7 +162,14 @@ class TestReadStep:
     def test_a_statement_returning_no_rows_reads_none(self) -> None:
         result = _Result([], [])
         result.returns_rows = False
-        assert client_module._fetch_rows(result, dialect=dialect_for_ds_type("postgres")) == []
+        assert client_module._fetch_rows(result, dialect=dialect_for_ds_type("postgres"), json_text=True) == []
+
+    def test_clickhouse_array_of_json_elements_are_json_text(self) -> None:
+        (row,) = _read("clickhouse", [("l", "Array(Nullable(JSON))")], ("['{\"a\":1,\"b\":\"x, y\"}',NULL,'{\"c\":[1,2]}']",))
+        first, second, third = row["l"]
+        assert _is_json_text(first, '{"a":1,"b":"x, y"}')
+        assert second is None
+        assert _is_json_text(third, '{"c":[1,2]}')
 
 
 # --------------------------------------------------------------------------- #
@@ -222,6 +230,28 @@ class TestDuckdb:
         assert _is_json_text(rows[0]["doc"], '{"a": [1, "x"]}')
         assert _is_json_text(rows[1]["doc"], "null")
         assert rows[2]["doc"] is None
+
+
+# --------------------------------------------------------------------------- #
+# A caller-supplied engine: read as its driver returns it
+# --------------------------------------------------------------------------- #
+_CALLER_SQL = "SELECT '\"null\"'::JSON AS s, '{\"a\":1}'::JSON AS o"
+
+
+class TestCallerEngine:
+    def test_cells_are_what_the_callers_driver_returns(self) -> None:
+        with disposable_engine("duckdb:///:memory:") as engine:
+            client = SlayerSQLClient(
+                DatasourceConfig(name="json_caller", type="duckdb", database=":memory:"), sa_engine=engine,
+            )
+            try:
+                row = client.execute_sync(_CALLER_SQL).rows[0]
+            finally:
+                client.close()
+            with engine.connect() as conn:
+                direct = dict(conn.exec_driver_sql(_CALLER_SQL).mappings().one())
+        assert type(row["s"]) is str
+        assert row == {"s": "null", "o": {"a": 1}} == direct
 
 
 # --------------------------------------------------------------------------- #

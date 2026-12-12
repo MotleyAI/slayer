@@ -77,6 +77,9 @@ logical types). Import law: `database -> core` and `sql -> core` already exist; 
     returns the server's text only while SLayer's client executes and fetches** (a context variable set around both,
     in the same thread). `google-cloud-bigquery` parses JSON in a module-level parser with no per-connection hook,
     and a process-wide switch would change results for other code using the library in the same process. (user)
+16. **A caller-supplied engine is read as its driver returns it.** SLayer never reconfigures an engine it does not
+    own (database P3), and marking a driver-decoded string as JSON text would turn the JSON string `"null"` into
+    JSON `null`. (user)
 
 ## Risks / Trade-offs
 

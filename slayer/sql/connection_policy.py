@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import weakref
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
@@ -32,6 +33,8 @@ TIMEOUT_IN_FORCE = "slayer_statement_timeout"
 _PLUGIN = "slayer_connection_policy"
 _DIALECT_KWARG = "slayer_dialect"
 _JSON_DESERIALIZER = "json_deserializer"
+# The SQLAlchemy dialects of the engines the plugin built: their JSON-typed cells arrive as text.
+_JSON_TEXT_DIALECTS: weakref.WeakSet[Dialect] = weakref.WeakSet()
 
 _POOLER_TYPES = frozenset({"postgres", "postgresql"})
 _POOLER_BACKEND = "postgresql"
@@ -143,6 +146,12 @@ class _PolicyPlugin(CreateEnginePlugin):
     def engine_created(self, engine: sa.Engine) -> None:
         _install(engine, dialect=self._dialect)
         self._dialect.keep_json_text(engine)
+        _JSON_TEXT_DIALECTS.add(engine.dialect)
 
 
 plugins.register(_PLUGIN, __name__, "_PolicyPlugin")
+
+
+def keeps_json_text(sa_dialect: Dialect) -> bool:
+    """Whether ``sa_dialect`` is that of an engine SLayer built, whose JSON-typed cells arrive as text."""
+    return sa_dialect in _JSON_TEXT_DIALECTS

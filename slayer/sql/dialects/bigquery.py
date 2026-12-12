@@ -186,18 +186,26 @@ _PARSER_LOCK = threading.Lock()
 
 
 def _keep_json_text_in_slayer_reads() -> None:
-    """Wrap the library's JSON cell parser, once, to return the server's text under ``_JSON_AS_TEXT``."""
+    """Wrap the library's cell parser, once: a top-level JSON cell is the server's text under ``_JSON_AS_TEXT``; a
+    JSON field inside a record stays decoded."""
     parser = importlib.import_module("google.cloud.bigquery._helpers").CellDataParser
     with _PARSER_LOCK:
-        parse = parser.json_to_py
+        parse, parse_record = parser.json_to_py, parser.record_to_py
         if getattr(parse, _KEEPS_JSON_TEXT, False):
             return
 
         def json_to_py(self: Any, value: Any, field: Any) -> Any:
             return value if _JSON_AS_TEXT.get() else parse(self, value, field)
 
+        def record_to_py(self: Any, value: Any, field: Any) -> Any:
+            token = _JSON_AS_TEXT.set(False)
+            try:
+                return parse_record(self, value, field)
+            finally:
+                _JSON_AS_TEXT.reset(token)
+
         setattr(json_to_py, _KEEPS_JSON_TEXT, True)
-        parser.json_to_py = json_to_py
+        parser.json_to_py, parser.record_to_py = json_to_py, record_to_py
 
 
 @contextlib.contextmanager

@@ -22,10 +22,12 @@ from sqlalchemy_bigquery.base import BigQueryDialect  # noqa: E402  # ALLOW(impo
 _SCHEMA = [
     SchemaField("o", "JSON"), SchemaField("jn", "JSON"), SchemaField("sn", "JSON"),
     SchemaField("l", "JSON", mode="REPEATED"), SchemaField("t", "STRING"),
+    SchemaField("s", "RECORD", fields=[SchemaField("j", "JSON")]),
 ]
 #: One REST result row: the server's JSON text per cell.
 _ROW = {"f": [
     {"v": '{"a":1}'}, {"v": "null"}, {"v": None}, {"v": [{"v": '{"b":2}'}, {"v": "null"}]}, {"v": '{"a":1}'},
+    {"v": {"f": [{"v": '{"a":1}'}]}},
 ]}
 _FAILS = "SELECT fails"
 
@@ -94,6 +96,13 @@ def test_json_cells_are_the_servers_text(client: SlayerSQLClient, run: Callable[
     assert row["l"] == ['{"b":2}', "null"]
     assert all(isinstance(e, JsonText) for e in row["l"])
     assert type(row["t"]) is str
+
+
+def test_a_json_field_inside_a_struct_stays_decoded(
+    client: SlayerSQLClient, run: Callable[..., ExecutionResult],
+) -> None:
+    (row,) = run(client, "SELECT 1").rows
+    assert row["s"] == {"j": {"a": 1}}
 
 
 def test_the_parser_the_wrapper_replaces_exists() -> None:

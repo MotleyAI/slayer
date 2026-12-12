@@ -70,12 +70,14 @@ database's `JSON` type elsewhere), wrapped (`Nullable(JSON)`) or not, in any spe
 of a JSON type SHALL be a list of JSON-typed elements. A Snowflake `ARRAY` SHALL stay a list.
 
 Every non-NULL cell, and every non-NULL list element, of a JSON type SHALL be read as the JSON text the database
-returned for it, verbatim, on every dialect and every driver SLayer connects with, synchronous or asynchronous. A JSON
+returned for it, verbatim, on every dialect and driver, on every engine SLayer builds, synchronous or asynchronous. A JSON
 `null` SHALL be read as the text `null`, distinct from SQL NULL, which SHALL be read as NULL. No JSON-typed value
 SHALL be read as a value the driver decoded from that text, nor as text re-written from such a value. Python callers
 of SLayer's SQL client SHALL receive each such value as a string holding that text.
 
 A cell whose column type the result does not name as a JSON type SHALL be read as the driver returns it.
+
+A cell read through an engine the caller supplies SHALL be read as that engine's driver returns it.
 
 #### Scenario: A JSON object on DuckDB, MotherDuck and Postgres
 - **WHEN** `SELECT '{"a":1}'::JSON` runs on DuckDB and on MotherDuck, and `SELECT '{"a":1}'::json` and
@@ -106,3 +108,7 @@ A cell whose column type the result does not name as a JSON type SHALL be read a
 #### Scenario: A column the result does not type as JSON
 - **WHEN** a result column's type is not one of the database's JSON types, or the result names no type for it
 - **THEN** its cells are read as the driver returns them
+
+#### Scenario: A caller-supplied engine
+- **WHEN** SLayer's SQL client runs on an engine the caller passed in, and a result column is of a JSON type
+- **THEN** its cells are read as that engine's driver returns them, and the caller's engine is not reconfigured

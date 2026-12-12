@@ -9325,9 +9325,9 @@ files = [
 
 [extras]
 advanced-search = ["ladybug", "litellm", "numpy"]
-all = ["clickhouse-sqlalchemy", "databricks-sdk", "databricks-sqlalchemy", "dbt-core", "httpx", "impyla", "ladybug", "litellm", "numpy", "opentelemetry-api", "opentelemetry-exporter-otlp-proto-http", "opentelemetry-sdk", "oracledb", "pandas", "protobuf", "psycopg", "pyarrow", "pyathena", "pyhive", "pymysql", "pyodbc", "requests", "snowflake-connector-python", "snowflake-sqlalchemy", "sqlalchemy-bigquery", "trino"]
+all = ["clickhouse-sqlalchemy", "databricks-sdk", "databricks-sqlalchemy", "dbt-core", "google-cloud-bigquery", "httpx", "impyla", "ladybug", "litellm", "numpy", "opentelemetry-api", "opentelemetry-exporter-otlp-proto-http", "opentelemetry-sdk", "oracledb", "pandas", "protobuf", "psycopg", "pyarrow", "pyathena", "pyhive", "pymysql", "pyodbc", "requests", "snowflake-connector-python", "snowflake-sqlalchemy", "sqlalchemy-bigquery", "trino"]
 athena = ["pyathena"]
-bigquery = ["sqlalchemy-bigquery"]
+bigquery = ["google-cloud-bigquery", "sqlalchemy-bigquery"]
 clickhouse = ["clickhouse-sqlalchemy"]
 client = ["httpx", "pandas"]
 databricks = ["databricks-sdk", "databricks-sqlalchemy"]
@@ -9347,4 +9347,4 @@ trino = ["trino"]
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.11"
-content-hash = "a830002648d7422aa3a06c432309ca6b43e86fbb24b36f0c6d82de9f5a905fab"
+content-hash = "c8e916d4e29af920c54e52cb57efb95481303a50080cb1de0628d31a0dcc544c"
