@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from slayer.osi.models import OSIAIContextObject, OSIDocument
+from slayer.osi.models import OSIDocument
+from slayer.core.ossie_content import OSIAIContextObject
 from slayer.osi.parser import KNOWN_OSI_VERSIONS, parse_osi_path
 from tests._osi_helpers import FIXTURES, ds, f, flat, legacy, write_yaml
 
@@ -35,8 +36,8 @@ def test_parse_yaml_file_structure() -> None:
     assert ordered_at.dimension is not None
     assert ordered_at.dimension.is_time is True
     amount = next(f for f in orders.fields if f.name == "amount")
-    assert amount.expression.dialects[0].dialect == "ANSI_SQL"
-    assert amount.expression.dialects[0].expression == "amount"
+    assert amount.expression.nonportable_dialects[0].dialect == "ANSI_SQL"
+    assert amount.expression.nonportable_dialects[0].expression == "amount"
 
 
 def test_relationship_from_alias() -> None:
@@ -57,7 +58,7 @@ def test_metrics_parsed() -> None:
         "total_amount", "order_count", "aov",
         "revenue_line", "cust_reach", "rev_plus_pop", "bridge_metric",
     }
-    assert metrics["total_amount"].expression.dialects[0].expression == "SUM(amount)"
+    assert metrics["total_amount"].expression.nonportable_dialects[0].expression == "SUM(amount)"
 
 
 def test_yaml_and_json_parse_identically() -> None:

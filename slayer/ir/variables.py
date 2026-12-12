@@ -286,8 +286,8 @@ def _substituted_expression(col: DatasetField, sub: Callable[[str, str], str], v
     if expression is None:
         return None
     sql = bind_variables(expression.sql, variables) if expression.sql and has_bindings(expression.sql) else expression.sql
-    entries = [e.model_copy(update={"expression": sub(e.expression, label)}) for e in expression.dialects or []]
-    return expression.model_copy(update={"sql": sql, "dialects": entries or expression.dialects})
+    entries = [e.model_copy(update={"expression": sub(e.expression, label)}) for e in expression.nonportable_dialects or []]
+    return expression.model_copy(update={"sql": sql, "nonportable_dialects": entries or expression.nonportable_dialects})
 
 
 def _substituted_fields(

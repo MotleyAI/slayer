@@ -1,0 +1,67 @@
+version: 0.3.0.dev0
+name: routing
+datasets:
+- name: orders
+  source: orders
+  primary_key:
+  - order_id
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: String
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: String
+  - name: amount
+    expression:
+      sql: amount
+    datatype: Integer
+  - name: status
+    expression:
+      sql: status
+    datatype: String
+  metrics:
+  - name: total_revenue
+    expression:
+      sql: SUM(amount)
+- name: customers
+  source: customers
+  primary_key:
+  - customer_id
+  fields:
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: String
+  - name: region
+    expression:
+      sql: region
+    datatype: String
+relationships:
+- name: orders_to_customers
+  from: orders
+  to: customers
+  from_columns:
+  - customer_id
+  to_columns:
+  - customer_id
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 3
+      entity: orders_to_customers
+      fingerprint: 4e919cad6251d346b85ff620fe5d37853018549d73db6057b84be3bf4c93ee31
+      kind: relationship
+      declarations:
+      - dataset: orders
+        relationship:
+          to: customers
+          from_columns:
+          - customer_id
+          to_columns:
+          - customer_id
+          join_type: left
+          trusted: false
+          name: orders_to_customers

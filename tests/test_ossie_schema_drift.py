@@ -847,6 +847,105 @@ def test_ci_runs_the_agg_shape_tests_on_the_newest_sqlglot() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Re-vendoring also writes the schema copies the package ships
+# --------------------------------------------------------------------------- #
+#: Packaged schema file name → the managed upstream file it copies.
+PACKAGED = {"ossie-schema.json": SCHEMA, "ontology.json": "ontology/ontology.json", "mapping.json": "ontology/mapping.json"}
+SCHEMA_CHECKOUT: dict[str, bytes] = {
+    **CHECKOUT_FILES,
+    SCHEMA: b'{"title": "core"}\n',
+    "ontology/ontology.json": b'{"title": "ontology"}\n',
+    "ontology/mapping.json": b'{"title": "mapping"}\n',
+}
+PACKAGE_BEFORE: dict[str, bytes] = {**{name: b'{"old": true}\n' for name in PACKAGED}, "notes.local": b"mine\n"}
+PACKAGE_AFTER: dict[str, bytes] = {**{name: SCHEMA_CHECKOUT[up] for name, up in PACKAGED.items()}, "notes.local": b"mine\n"}
+
+
+def _roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, default: Path | None = None) -> tuple[Path, Path]:
+    """A previous corpus and a packaged schema directory under ``tmp_path``, with the script's default roots pointed at
+    ``default`` (the corpus unless given) and at the directory, so no run reaches the repository's own."""
+    corpus = _corpus(tmp_path / "corpus", listed={"examples/gone.yaml": b"gone\n", "examples/shop.yaml": b"old\n"})
+    package = tmp_path / "package" / "schemas"
+    package.mkdir(parents=True)
+    for name, data in PACKAGE_BEFORE.items():
+        (package / name).write_bytes(data)
+    default = default or corpus
+    monkeypatch.setattr(drift_check, "CORPUS", default)
+    monkeypatch.setattr(drift_check, "PROVENANCE", default / "provenance.yaml")
+    monkeypatch.setattr(drift_check, "HARVESTED", default / "harvested")
+    monkeypatch.setattr(drift_check, "PACKAGED_SCHEMAS", package)
+    return corpus, package
+
+
+def test_a_default_vendor_writes_the_packaged_schema_copies(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    checkout = _checkout(tmp_path / "ossie", SCHEMA_CHECKOUT)
+    corpus, package = _roots(monkeypatch, tmp_path)
+    _fake_harvest(monkeypatch)
+    assert drift_check.cli(["--vendor", str(checkout)]) == drift_check.EXIT_SAME
+    assert _tree(package) == PACKAGE_AFTER
+    tree = _tree(corpus)
+    assert {p: tree.get(p) for p in SCHEMA_CHECKOUT} == SCHEMA_CHECKOUT
+
+
+def test_a_vendor_into_another_directory_leaves_the_packaged_schemas(monkeypatch: pytest.MonkeyPatch,
+                                                                    tmp_path: Path) -> None:
+    checkout = _checkout(tmp_path / "ossie", SCHEMA_CHECKOUT)
+    corpus, package = _roots(monkeypatch, tmp_path, default=tmp_path / "default_corpus")
+    _fake_harvest(monkeypatch)
+    assert _vendor(checkout, corpus) == drift_check.EXIT_SAME
+    assert _tree(corpus)[SCHEMA] == SCHEMA_CHECKOUT[SCHEMA]
+    assert _tree(package) == PACKAGE_BEFORE
+    assert not (tmp_path / "default_corpus").exists()
+
+
+def test_vendor_refuses_a_packaged_schema_link_escaping_the_package(monkeypatch: pytest.MonkeyPatch,
+                                                                   tmp_path: Path) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(b"precious\n")
+    checkout = _checkout(tmp_path / "ossie", SCHEMA_CHECKOUT)
+    corpus, package = _roots(monkeypatch, tmp_path)
+    (package / "mapping.json").unlink()
+    (package / "mapping.json").symlink_to(outside)
+    before = _tree(corpus)
+    _fake_harvest(monkeypatch)
+    assert drift_check.cli(["--vendor", str(checkout)]) == drift_check.EXIT_VENDOR
+    assert outside.read_bytes() == b"precious\n"
+    assert _tree(corpus) == before
+    assert {name: (package / name).read_bytes() for name in ("ossie-schema.json", "ontology.json")} == {
+        name: PACKAGE_BEFORE[name] for name in ("ossie-schema.json", "ontology.json")}
+
+
+@pytest.mark.parametrize("failing_path", [
+    "package/schemas/ossie-schema.json", "package/schemas/ontology.json", "package/schemas/mapping.json",
+    "corpus/validation/validate.py", "corpus/provenance.yaml",
+])
+def test_a_failed_write_in_either_root_rolls_both_back(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                       failing_path: str) -> None:
+    """The provenance is the corpus's last write and each packaged copy fails in turn, so whichever root is written
+    first, one case fails after it was touched."""
+    checkout = _checkout(tmp_path / "ossie", SCHEMA_CHECKOUT)
+    corpus, package = _roots(monkeypatch, tmp_path)
+    before = _tree(corpus)
+    _fake_harvest(monkeypatch)
+    target = tmp_path / failing_path
+    previous = target.read_bytes() if target.is_file() else None
+    real = Path.write_bytes
+    attempts: list[Path] = []
+
+    def failing(self: Path, data: bytes) -> int:
+        if self == target and data != previous:
+            attempts.append(self)
+            raise OSError("disk full")
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", failing)
+    assert drift_check.cli(["--vendor", str(checkout)]) == drift_check.EXIT_VENDOR
+    assert attempts == [target]
+    assert _tree(corpus) == before
+    assert _tree(package) == PACKAGE_BEFORE
+
+
+# --------------------------------------------------------------------------- #
 # A re-vendor scoped to some managed paths
 # --------------------------------------------------------------------------- #
 QUERY_CASE = "compliance/query/a01_case.ost"
@@ -910,6 +1009,17 @@ def test_a_scoped_vendor_refuses_a_path_outside_the_managed_set(monkeypatch: pyt
     _fake_harvest(monkeypatch)
     assert _scoped_vendor(checkout, corpus, path) == drift_check.EXIT_VENDOR
     assert _tree(corpus) == before
+
+
+@pytest.mark.parametrize(("only", "refreshed"), [([SCHEMA], {"ossie-schema.json"}), (["compliance/query/"], set())],
+                         ids=["covers a packaged copy", "covers none"])
+def test_a_default_scoped_vendor_refreshes_only_the_packaged_copies_it_covers(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, only: list[str], refreshed: set[str]) -> None:
+    checkout = _checkout(tmp_path / "ossie", {**SCOPED, **SCHEMA_CHECKOUT})
+    _, package = _roots(monkeypatch, tmp_path)
+    _fake_harvest(monkeypatch)
+    assert drift_check.cli(["--vendor", str(checkout), "--only", *only]) == drift_check.EXIT_SAME
+    assert _tree(package) == {**PACKAGE_BEFORE, **{name: PACKAGE_AFTER[name] for name in refreshed}}
 
 
 def test_the_query_cases_and_layer2_spec_are_vendored_at_a_recorded_upstream_commit() -> None:

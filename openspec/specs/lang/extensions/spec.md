@@ -64,7 +64,8 @@ The `WITH` list of a query SHALL take `EXTEND <dataset> (<entry>, …)` entries,
 native `extensions` entry adds, visible only in that query: `METRIC <name> AS <expr> [WITH (label, description, type,
 meta)]` a metric, and `RELATIONSHIP [<name>] TO <dataset> ON (<column>, …) = (<column>, …) [WITH (join_type,
 cardinality, trusted, description, meta)]` a relationship. A metric's expression MAY instead be given as `WITH
-(expression = (sql = …, dialects = [(dialect = …, expression = …), …]))`, holding `sql`, `dialects` or both. A
+(expression = (sql = …, nonportable_dialects = [(dialect = …, expression = …), …]))`, holding `sql`,
+`nonportable_dialects` or both; the deprecated `dialects` key still reads, converted with a deprecation warning. A
 dataset extended twice in one query, an empty expression map, a metric with both `AS <expr>` and `expression`, and any
 entry a native `extensions` entry refuses SHALL fail with a typed error, the last with the native error. An `EXTEND`
 in a CTE's `WITH` list SHALL extend that stage only.

@@ -177,15 +177,20 @@ async def test_extension_metric_metadata(scott: SlayerQueryEngine) -> None:
 EXPRESSIONS = {
     "shorthand": ("AS max(sal)", "max(sal)"),
     "sql only": ("WITH (expression = (sql = 'max(sal)'))", {"sql": "max(sal)"}),
-    "an ossie-only dialect entry": (f"WITH (expression = (dialects = [(dialect = '{OSSIE_SQL}', expression = 'max(sal)')]))",
-                                    {"dialects": [{"dialect": OSSIE_SQL, "expression": "max(sal)"}]}),
+    "an ossie-only dialect entry": (
+        f"WITH (expression = (nonportable_dialects = [(dialect = '{OSSIE_SQL}', expression = 'max(sal)')]))",
+        {"nonportable_dialects": [{"dialect": OSSIE_SQL, "expression": "max(sal)"}]}),
     "a foreign dialect plus ossie": (
-        "WITH (expression = (dialects = [(dialect = 'ORACLE', expression = 'MAX(sal)'), "
+        "WITH (expression = (nonportable_dialects = [(dialect = 'ORACLE', expression = 'MAX(sal)'), "
         f"(dialect = '{OSSIE_SQL}', expression = 'max(sal)')]))",
-        {"dialects": [{"dialect": "ORACLE", "expression": "MAX(sal)"}, {"dialect": OSSIE_SQL, "expression": "max(sal)"}]}),
+        {"nonportable_dialects": [{"dialect": "ORACLE", "expression": "MAX(sal)"},
+                                  {"dialect": OSSIE_SQL, "expression": "max(sal)"}]}),
     "sql plus dialects": (
+        "WITH (expression = (sql = 'max(sal)', nonportable_dialects = [(dialect = 'ORACLE', expression = 'MAX(sal)')]))",
+        {"sql": "max(sal)", "nonportable_dialects": [{"dialect": "ORACLE", "expression": "MAX(sal)"}]}),
+    "the deprecated dialects key": (
         "WITH (expression = (sql = 'max(sal)', dialects = [(dialect = 'ORACLE', expression = 'MAX(sal)')]))",
-        {"sql": "max(sal)", "dialects": [{"dialect": "ORACLE", "expression": "MAX(sal)"}]}),
+        {"sql": "max(sal)", "nonportable_dialects": [{"dialect": "ORACLE", "expression": "MAX(sal)"}]}),
 }
 
 

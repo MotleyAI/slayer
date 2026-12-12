@@ -21,7 +21,7 @@ from tests._dev2217_fixtures import DS, sql_engine, strict
 from tests._dev2243_fixtures import dataset, document_text, field, metric, relationship
 
 #: The vendored Ossie revision the compliance page and these cases are measured against.
-REVISION = "c2980498"
+REVISION = "044de3fc"
 #: The issue that will make every valid Ossie document load and behave.
 FORMAT = "DEV-2464"
 
@@ -100,7 +100,7 @@ async def is_time_false_axis(base: Path) -> None:
 
 async def metric_dialect_entry(base: Path) -> None:
     doc = orders_doc(field("amount", datatype="Float"), metrics=[{"name": "m", "expression": {
-        "sql": "SUM(amount)", "dialects": [{"dialect": "DUCKDB", "expression": "SUM(amount) * 2"}]}}])
+        "sql": "SUM(amount)", "nonportable_dialects": [{"dialect": "DUCKDB", "expression": "SUM(amount) * 2"}]}}])
     async with sql_engine(base, sql=ORDERS_SQL, documents=[doc]) as engine:
         response = await engine.execute({"population": "orders", "metrics": ["orders.m"]})
     assert response.data == [{"orders.m": 60.0}]

@@ -7947,7 +7947,7 @@ def _user_authored_exemptions(
             texts.append(expression)
         elif isinstance(expression, dict):
             texts += [expression.get("sql"),
-                      *(e.get("expression") for e in expression.get("dialects") or [] if isinstance(e, dict))]
+                      *(e.get("expression") for e in expression.get("nonportable_dialects") or [] if isinstance(e, dict))]
         return [s for s in texts if isinstance(s, str) and s]
 
     surfaces: List[str] = []

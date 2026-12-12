@@ -56,6 +56,14 @@ async def _referenced_datasets(
     return referenced, query_backed
 
 
+async def _stores_time_spine(*, storage: "StorageBackend", data_source: Optional[str]) -> bool:
+    """Whether ``data_source`` stores a dataset named exactly as the built-in time spine."""
+    if data_source is None:
+        return False
+    stored = await storage.get_dataset(TIME_SPINE_DATASET, data_source=data_source)
+    return stored is not None and stored.name == TIME_SPINE_DATASET
+
+
 async def build_resolved_source_bundle(
     *,
     query: SlayerQuery,
@@ -98,9 +106,7 @@ async def build_resolved_source_bundle(
     # dataset's own data_source, falling back to the hint only when it carries none.
     walk_ds = source_dataset.data_source or data_source or None
     await _check_spine_spellings(storage=storage, spellings=respelled_spine, data_source=walk_ds)
-    spine_clash = walk_ds is not None and (
-        await storage.get_dataset(TIME_SPINE_DATASET, data_source=walk_ds)
-    ) is not None
+    spine_clash = await _stores_time_spine(storage=storage, data_source=walk_ds)
     peer_names, peer_edge_names = await _datasource_names(storage=storage, data_source=walk_ds, failures=failures)
     query, named_queries = respelled_stages(query, named_queries, datasets=[*peer_names, TIME_SPINE_DATASET])
     referenced_datasets, query_backed = await _referenced_datasets(
@@ -499,8 +505,18 @@ class _DatasetReadCache:
         return getattr(self._inner, name)
 
     async def load_datasets(self, **kwargs: Any) -> Any:
-        """The inner backend's ``load_datasets``, reading through this cache."""
-        return await StorageBackend.load_datasets(cast(StorageBackend, self), **kwargs)
+        """The inner backend's ``load_datasets`` (its document datasets included), each dataset read through this
+        cache."""
+        loaded, failures = await self._inner.load_datasets(**kwargs)
+        out: List[SlayerDataset] = []
+        for dataset in loaded:
+            key = (dataset.name, dataset.data_source)
+            if key not in self._datasets:
+                self._datasets[key] = await self._resolve(dataset) if self._resolve is not None else dataset
+            cached = self._datasets[key]
+            if cached is not None:
+                out.append(cached)
+        return out, failures
 
     async def get_dataset(
         self, name: str, data_source: Optional[str] = None

@@ -6,7 +6,7 @@ Exports one datasource's SLayer models as an Ossie (OSI) semantic-model document
 ## Requirements
 
 ### Requirement: Export writes one current-spec document per datasource
-`slayer export-osi --datasource X` and the Python export API SHALL write the datasource's semantic model — every stored semantic-model document and every standalone dataset of `X` — as one flat current-spec Ossie document (`version: 0.3.0.dev0`) that validates against the pinned upstream Ossie schema. When `X` holds exactly one semantic-model document and no standalone dataset, no `--datasets` subset is given and extensions are not omitted, the output SHALL be that document's stored text unchanged (converted to JSON only when the output file is JSON). With `--no-extensions`, the output SHALL be that text with only its `SLAYER` entries removed, every other line kept. Otherwise the document SHALL hold every dataset, relationship and model-scoped metric of `X`: document entities as stored, standalone datasets exported by the rules below; the document's `name` and `description` SHALL come from the datasource; and each source document's `name`, `description`, `ai_context`, non-portable extensions and the names of its datasets SHALL be carried in a document-level `SLAYER` entry, so that importing the export into an empty datasource restores each source document. Datasets SHALL be ordered by name, and fields, metrics and relationships in a deterministic order, so that exporting unchanged content twice produces identical documents. Export SHALL NOT access the database directly; any metadata it needs SHALL be read through the query engine.
+`slayer export-osi --datasource X` and the Python export API SHALL write the datasource's semantic model — every model of `X`, its datasource model included (and, on a backend without the semantic-model hooks, every standalone dataset) — as one flat current-spec Ossie document (`version: 0.3.0.dev0`) that validates against the pinned upstream Ossie schema. Every dataset SHALL export by one rule: each Ossie-defined key of its stored entity exactly as stored, and, wherever the dataset's `SLAYER` entry changes what its core means (row filters, a query-backed or `sql`-structured source, SLayer-only fields and metrics), the rules below in place of the stored core for that content; a dataset with no stored entity (a backend without the semantic-model hooks) SHALL export by the rules below. When `X` holds exactly one model, stored as one flat document none of whose entities carry such `SLAYER` content, no `--datasets` subset is given and extensions are not omitted, the output SHALL be that document's stored text unchanged (converted to JSON only when the output file is JSON). With `--no-extensions`, the output for such a document SHALL be that text with only its `SLAYER` entries removed, every other line kept. Otherwise the document SHALL hold every dataset, relationship and model-scoped metric of `X`; the document's `name` and `description` SHALL come from the datasource, except that when `X` holds exactly one model the document's `name`, `description`, `ai_context` and other vendors' non-portable extensions SHALL be that model's own; and each source model's `name`, `description`, `ai_context`, non-portable extensions and the names of its datasets SHALL be carried in a document-level `SLAYER` entry, so that importing the export into an empty datasource restores each source model. Datasets SHALL be ordered by name, and fields, metrics and relationships in a deterministic order, so that exporting unchanged content twice produces identical documents. Export SHALL NOT access the database directly; any metadata it needs SHALL be read through the query engine.
 
 #### Scenario: Exported document validates
 - **WHEN** a datasource with table-backed, sql-mode and query-backed models, joins and measures is exported
@@ -29,12 +29,20 @@ Exports one datasource's SLayer models as an Ossie (OSI) semantic-model document
 - **THEN** the output equals the stored text of `sales`
 
 #### Scenario: No extensions strips only SLAYER entries
-- **WHEN** a datasource holds only the document `sales`, one of whose datasets carries a `SLAYER` entry and a `DBT` entry, and is exported with `--no-extensions`
+- **WHEN** a datasource holds only the document `sales`, one of whose datasets carries a `SLAYER` entry holding its `hidden` flag and a `DBT` entry, and is exported with `--no-extensions`
 - **THEN** the output equals the stored text without the `SLAYER` entry, and the `DBT` entry and every other line are kept
 
 #### Scenario: Two documents and a standalone dataset merge
-- **WHEN** a datasource holds documents `sales` and `support` and a standalone dataset `stores` with a relationship into `sales`'s dataset `orders`, and is exported and imported into an empty datasource
-- **THEN** the export is one valid document holding all three sources' datasets and the relationship, and the re-import restores the documents `sales` and `support` and the standalone dataset `stores`
+- **WHEN** a datasource holds documents `sales` and `support` and the dataset `stores` of its datasource model with a relationship into `sales`'s dataset `orders`, and is exported and imported into an empty datasource
+- **THEN** the export is one valid document holding all three models' datasets and the relationship, and the re-import restores the documents `sales` and `support` and the dataset `stores` in the datasource model
+
+#### Scenario: A SLayer row filter exports as a filtered source
+- **WHEN** dataset `orders` of the document `sales` carries the `SLAYER` row filter `status <> 'test'`, and the datasource is exported with and without extensions
+- **THEN** in both exports the `source` of `orders` is a query returning exactly the rows of its table where the filter holds
+
+#### Scenario: Stored Ossie keys export as stored
+- **WHEN** a dataset of the datasource model declares a two-field `unique_keys` entry, a `Date` field with `is_time: false`, and a field whose expression carries a `DUCKDB` entry, and its DuckDB datasource is exported
+- **THEN** the exported dataset carries the same `unique_keys` entry, `is_time: false` and the same expression with every dialect entry
 
 ### Requirement: Model subset
 
@@ -106,23 +114,27 @@ A model's primary-key columns SHALL export as `primary_key`, and its single-colu
 
 ### Requirement: Relationships
 
-Each join SHALL export as one relationship whose `from` is the many side and `to` is the one side, keyed by field names: a many-to-one or one-to-one join from its model to its target, and a one-to-many join from its target to its model with its key pairs swapped. Each join SHALL export as its own relationship, also when another join relates the same datasets on the same keys, so that the document holds one relationship per edge native traversal sees. A join whose cardinality is undetermined SHALL export only when the declared keys prove a direction (the target side's keys are its primary key or a unique key, or else the source side's keys are), and SHALL otherwise be reported with the workaround of setting the join's cardinality. Many-to-many joins SHALL be reported. A relationship's `name` SHALL be the join's name, else a generated name; generated names SHALL be unique in the document.
+Each join SHALL export as one relationship in its declared direction, keyed by field names: `from` its model, `to` its target, with `cardinality: OneToMany` for a one-to-many join, `cardinality: OneToOne` for a one-to-one join, and no `cardinality` key for a many-to-one join. Each join SHALL export as its own relationship, also when another join relates the same datasets on the same keys, so that the document holds one relationship per edge native traversal sees. A join whose cardinality is undetermined SHALL export only when the declared keys prove one: many-to-one when only the target side's keys are its primary key or a unique key, one-to-many when only the source side's keys are, one-to-one when both are. It SHALL otherwise be reported with the workaround of setting the join's cardinality. Many-to-many joins SHALL be reported. A join that exports with its cardinality SHALL NOT be reported as lossy for that cardinality. A relationship's `name` SHALL be the join's name, else a generated name; generated names SHALL be unique in the document.
 
 #### Scenario: Many-to-one join
 - **WHEN** `orders` joins `customers` many-to-one on `[customer_id, id]`
-- **THEN** the document has a relationship `from: orders`, `to: customers`, `from_columns: [customer_id]`, `to_columns: [id]`
+- **THEN** the document has a relationship `from: orders`, `to: customers`, `from_columns: [customer_id]`, `to_columns: [id]` and no `cardinality` key
 
 #### Scenario: One-to-many join
 - **WHEN** `customers` joins `orders` one-to-many on `[id, customer_id]` and `orders` declares no join to `customers`
-- **THEN** the document has a relationship `from: orders`, `to: customers`, `from_columns: [customer_id]`, `to_columns: [id]`
+- **THEN** the document has a relationship `from: customers`, `to: orders`, `from_columns: [id]`, `to_columns: [customer_id]`, `cardinality: OneToMany`
+
+#### Scenario: One-to-one join
+- **WHEN** `orders` joins `invoices` one-to-one on `[id, order_id]`
+- **THEN** the document has a relationship `from: orders`, `to: invoices`, `cardinality: OneToOne`, and the report holds no entry about its cardinality
 
 #### Scenario: A named mirror exports as a second relationship
 - **WHEN** `orders` joins `customers` many-to-one on `[customer_id, id]` and `customers` declares the join `placed_orders` to `orders` one-to-many on `[id, customer_id]`
-- **THEN** the document has two relationships `from: orders`, `to: customers` on those keys, one of them named `placed_orders`
+- **THEN** the document has two relationships on those keys: one `from: orders`, `to: customers`, and `placed_orders` `from: customers`, `to: orders` with `cardinality: OneToMany`
 
 #### Scenario: Undetermined cardinality proven by keys
-- **WHEN** a join with no cardinality targets `customers` on `customers.id`, its primary key
-- **THEN** it exports as a relationship to `customers`
+- **WHEN** a join with no cardinality targets `customers` on `customers.id`, its primary key, and its source keys are no key of its model
+- **THEN** it exports as a relationship to `customers` with no `cardinality` key
 
 #### Scenario: Undetermined cardinality not provable
 - **WHEN** a join with no cardinality keys on columns that are a primary or unique key on neither side
@@ -256,18 +268,18 @@ A comparison of a temporal value with an instant — a date-time literal or a da
 
 ### Requirement: Each expression form exports as itself
 
-A field's portable `sql` SHALL export as the field's `sql`, and each `dialects` entry SHALL export as a `dialects` entry with its text; an entry tagged with the datasource's own dialect, or a field's `sql` not yet converted, SHALL export under the Ossie token for the datasource's type. Every supported datasource type SHALL map to exactly one Ossie dialect token, which the importer reads as that datasource's own dialect. Datasource-dialect text SHALL never be exported as portable `sql`. When a field's definition has another field's definition replaced into it, the result SHALL be portable `sql` only when every replaced part is portable, and otherwise the entry for the datasource's dialect.
+A field's portable `sql` SHALL export as the field's `sql`, and each `nonportable_dialects` entry SHALL export as a `nonportable_dialects` entry with its text; an entry tagged with the datasource's own dialect, or a field's `sql` not yet converted, SHALL export under the Ossie token for the datasource's type. Every supported datasource type SHALL map to exactly one Ossie dialect token, which the importer reads as that datasource's own dialect. Datasource-dialect text SHALL never be exported as portable `sql`. When a field's definition has another field's definition replaced into it, the result SHALL be portable `sql` only when every replaced part is portable, and otherwise the entry for the datasource's dialect.
 
 #### Scenario: Portable expression
 - **WHEN** a DuckDB field is `expression: "price * quantity"`
-- **THEN** its exported field has `sql: price * quantity` and no `dialects`
+- **THEN** its exported field has `sql: price * quantity` and no `nonportable_dialects`
 
 #### Scenario: Dialect-only expression
-- **WHEN** a Postgres field is `{dialects: [{dialect: POSTGRES, expression: "amount / qty"}]}`
-- **THEN** its exported field has no `sql` and one `dialects` entry `POSTGRES` holding `amount / qty`
+- **WHEN** a Postgres field is `{nonportable_dialects: [{dialect: POSTGRES, expression: "amount / qty"}]}`
+- **THEN** its exported field has no `sql` and one `nonportable_dialects` entry `POSTGRES` holding `amount / qty`
 
 #### Scenario: A portable field over a dialect field
-- **WHEN** a Postgres field `ratio` is `expression: "orders.part * 2"` and `part` is `{dialects: [{dialect: POSTGRES, expression: "amount / qty"}]}`
+- **WHEN** a Postgres field `ratio` is `expression: "orders.part * 2"` and `part` is `{nonportable_dialects: [{dialect: POSTGRES, expression: "amount / qty"}]}`
 - **THEN** exported `ratio` has no `sql` and one `POSTGRES` entry reading `(amount / qty) * 2`
 
 #### Scenario: Export and re-import keep values
@@ -359,3 +371,10 @@ A field whose portable `sql` holds a window function SHALL export under "Each ex
 #### Scenario: A window inside a window stays in the extension
 - **WHEN** `orders` has the portable fields `rn: ROW_NUMBER() OVER (ORDER BY id)` and `top: MAX(orders.rn) OVER ()`
 - **THEN** field `rn` is exported with its `sql`, field `top` is carried only in the extension, and the document validates against upstream's validator
+
+### Requirement: Relationship names stay unique in a merged export
+When two stored models of the exported datasource hold relationships of the same name, the merged document SHALL name the first, in the document's relationship order, as stored, and each later one `<name>_<n>` with the lowest `n` from 2 that no relationship of the document holds, and SHALL report each renaming. With extensions enabled, the document-level `SLAYER` entry SHALL record each renamed relationship's stored name in its model's boundary, and importing the export SHALL restore that name.
+
+#### Scenario: Two models hold a relationship of the same name
+- **WHEN** documents `sales` and `support` each hold a relationship named `link`, and the datasource is exported and imported into an empty datasource
+- **THEN** the export is one valid document holding the relationships `link` and `link_2`, its report names the renaming, and the re-import restores a relationship named `link` in each of `sales` and `support`

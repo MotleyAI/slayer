@@ -59,7 +59,7 @@ Inside a model-scoped metric's expression, a dotted reference `d.f` SHALL be a f
 - **THEN** the metric answers by bare name, and the document's core `metrics` do not contain `arpu_pct`
 
 ### Requirement: Model-scoped metric names and definitions are checked at save
-Saving a model-scoped metric through SLayer SHALL be refused, with a typed error naming the metric, when its name collides with a reserved word, a library function name or a dataset name of the datasource, or when its definition is circular through other model-scoped metrics.
+Saving a model-scoped metric through SLayer SHALL be refused, with a typed error naming the metric, when its name collides with a reserved word, a library function name or a dataset name of the datasource, or when its definition is circular through other model-scoped metrics. The reserved function names `agg` and `metric` are not library function names: a model-scoped metric SHALL be allowed either name, as Ossie allows a metric to be named `agg` or `metric`.
 
 #### Scenario: A circular definition is refused
 - **WHEN** model-scoped metrics `a` (`b + 1`) and `b` (`a + 1`) are saved together
@@ -68,6 +68,10 @@ Saving a model-scoped metric through SLayer SHALL be refused, with a typed error
 #### Scenario: A name equal to a library function is refused
 - **WHEN** a model-scoped metric named `sum` is saved
 - **THEN** the save fails with a typed error naming `sum`
+
+#### Scenario: A reserved function name is a legal metric name
+- **WHEN** model-scoped metrics named `agg` and `metric`, each with expression `SUM(orders.amount)`, are saved
+- **THEN** both save, and a query naming `agg` and `metric` returns each one's value
 
 ### Requirement: AGG evaluates a dataset metric as one component
 `AGG(d.m)` SHALL evaluate the dataset metric `m` of dataset `d` as one component homed on `d`, returning the same values as the metric reference `d.m`. It SHALL be accepted in model-scoped metrics, in query expressions, and in stored dataset metrics, where its argument follows that definition's own reference rules (`AGG(m)` for a metric of the same dataset, `AGG(path.m)` across to-one relationships); in a query expression it SHALL be accepted in every position the reference `d.m` is (`queries/saved-measures` › Position parity and resolution order). Its argument SHALL be a single reference to a dataset metric; `AGG` of a field, `AGG` of a model-scoped metric and `AGG` of any other expression SHALL each be refused with a typed error, at save for a stored definition and before SQL generation for a query. `AGG(d.m) FILTER (WHERE c)` SHALL evaluate as `d.m FILTER (WHERE c)` (`aggregations/functional-form` › FILTER applies to every aggregate-valued term), checked at save for a stored definition; Ossie does not define it, so a definition using it SHALL be stored only in its entity's `SLAYER` extension when it belongs to a document. In a stored dataset metric, `AGG(source.x)` (`source` in any case) SHALL be Ossie's evaluation of a measure of the dataset's source, never a relationship path or a dataset named `source`, and SHALL follow `models/semantic-model-documents` ("Entities SLayer cannot evaluate yet still load"). A stored dataset metric using any other `AGG` form, which Ossie does not define in that position, SHALL be stored only in its entity's `SLAYER` extension when it belongs to a document.

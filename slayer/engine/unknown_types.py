@@ -46,6 +46,8 @@ class UnknownTypes:
         typed = self._cache.get(key) if fingerprint is not None else None
         if typed is None:
             typed = await _probe(dataset, untyped, storage=storage, client_for=client_for)
+            if typed is None:  # the probe did not run: retried on the next resolve
+                return dataset
             if fingerprint is not None:
                 self._cache[key] = typed
         if not typed:
@@ -56,9 +58,10 @@ class UnknownTypes:
 async def _probe(
     dataset: SlayerDataset, fields: list[DatasetField], *, storage: StorageBackend,
     client_for: Callable[[DatasourceConfig], SqlClient],
-) -> dict[str, DatasetField]:
+) -> dict[str, DatasetField] | None:
     """Each probed field typed by its expression's result type over ``dataset``'s source: a zero-row query where the
-    cursor types results, else a census over sampled rows; on SQLite a plain column read as ingestion types it."""
+    cursor types results, else a census over sampled rows; on SQLite a plain column read as ingestion types it.
+    ``None`` when the probe could not run."""
     datasource = await storage.get_datasource(dataset.data_source)
     if datasource is None:
         return {}
@@ -78,7 +81,7 @@ async def _probe(
         found = await client.get_result_column_types(render_type_probe(select, dialect=dialect))
     except Exception as exc:  # noqa: BLE001 — an unprobeable field stays unknown; the query refuses it where it binds
         logger.info("Type probe of %s.%s failed: %s", dataset.data_source, dataset.name, exc)
-        return {}
+        return None
     try:
         ingested = await _ingested_types(select, client=client, dialect=dialect)
     except Exception as exc:  # noqa: BLE001 — the refinement is optional; the probed result types stand

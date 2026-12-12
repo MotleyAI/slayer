@@ -10,7 +10,6 @@ import yaml
 from pydantic import BaseModel
 
 from slayer.osi.models import (
-    OSIAIContextObject,
     OSIDataset,
     OSIDimension,
     OSIDocument,
@@ -18,6 +17,7 @@ from slayer.osi.models import (
     OSIMetric,
     OSIRelationship,
 )
+from slayer.core.ossie_content import OSIAIContextObject
 from slayer.core.ossie_expression import OSINonportableExtension
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.ossie_expression import OSIDialectExpression
@@ -43,7 +43,7 @@ _MODEL_FOR_DEF: dict[str, type[BaseModel]] = {
     "AIContext": OSIAIContextObject,
 }
 # $defs that are scalar value types, not objects.
-_SCALAR_DEFS = frozenset({"Dialect", "Vendor", "DataType"})
+_SCALAR_DEFS = frozenset({"Dialect", "Vendor", "DataType", "Cardinality"})
 # (def, property) pairs the importer knowingly does not model.
 _IGNORED_PROPERTIES: frozenset[tuple[str, str]] = frozenset()
 

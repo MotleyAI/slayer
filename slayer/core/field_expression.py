@@ -31,7 +31,7 @@ class ExpressionObject(AtomicAssignment):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
     sql: str | None = None
-    dialects: list[DialectEntry] | None = None
+    nonportable_dialects: list[DialectEntry] | None = None
 
 
 #: A definition as written: a string (shorthand for ``{sql: …}``) or the object.
@@ -70,7 +70,7 @@ def portable_text(expression: Expression | None) -> str | None:
         return expression
     if expression.sql:
         return expression.sql
-    return next((e.expression for e in expression.dialects or [] if token(e.dialect) == OSSIE_SQL), None)
+    return next((e.expression for e in expression.nonportable_dialects or [] if token(e.dialect) == OSSIE_SQL), None)
 
 
 def stored_definition_text(field: dict) -> object:
@@ -83,7 +83,7 @@ def stored_definition_text(field: dict) -> object:
         return expression
     if expression.get("sql") is not None:
         return expression["sql"]
-    texts = {e.get("expression") for e in expression.get("dialects") or [] if isinstance(e, dict)}
+    texts = {e.get("expression") for e in expression.get("nonportable_dialects") or [] if isinstance(e, dict)}
     return texts.pop() if len(texts) == 1 else ""
 
 
@@ -91,14 +91,14 @@ def dialect_entries(expression: Expression | None, dialect: str) -> list[Dialect
     """The entries of ``expression`` for ``dialect``."""
     if not isinstance(expression, ExpressionObject):
         return []
-    return [e for e in expression.dialects or [] if token(e.dialect) == token(dialect)]
+    return [e for e in expression.nonportable_dialects or [] if token(e.dialect) == token(dialect)]
 
 
 def dialect_tokens(expression: Expression | None) -> list[str]:
     """The dialects ``expression`` carries entries for, as written."""
     if not isinstance(expression, ExpressionObject):
         return []
-    return [e.dialect for e in expression.dialects or []]
+    return [e.dialect for e in expression.nonportable_dialects or []]
 
 
 def running_form(*, owner: str, expression: Expression, dialect: str) -> RunningForm:

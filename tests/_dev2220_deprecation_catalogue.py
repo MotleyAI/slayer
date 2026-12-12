@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 
@@ -69,7 +70,7 @@ Surface = Literal[
     "dataset key", "query key", "refinement key", "extension key", "datatype value", "root-relative reference",
     "REST route", "CLI", "MCP argument", "search vocabulary", "environment", "Python name", "attribute", "method",
     "error", "storage hook", "Mode-B spelling", "strict", "source_model extension", "field sql", "broadcast",
-    "notice", "stored", "SLayer SQL", "schema spelling",
+    "notice", "stored", "expression key", "SLayer SQL", "schema spelling",
 ]
 Kind = Literal["deprecated_input", "deprecated_spelling", "notice", "silent"]
 #: ``python``: a ``FutureWarning`` per conversion; ``stderr``: the CLI prints it as one ``Deprecated: …`` line.
@@ -923,6 +924,21 @@ _HOOKS: dict[str, tuple[str, dict[str, str], Callable[[StorageBackend, SlayerDat
 }
 
 
+#: Hooks reached only for a 2.0 standalone dataset: a stored-format dataset is read and written without them.
+_STANDALONE_HOOKS = frozenset({"get_model", "update_column_sampled"})
+#: Hooks reached only on a store without the stored format: a built-in store's sample moves a 2.0 dataset into it.
+_NO_STORED_FORMAT = frozenset({"update_column_sampled"})
+
+
+async def _as_standalone(storage: YAMLStorage, dataset: SlayerDataset) -> None:
+    """Store ``dataset`` as a 2.0 standalone row instead of in its datasource model."""
+    await storage.delete_dataset(dataset.name, data_source=DS)
+    folder = os.path.join(storage.base_dir, "models", DS)
+    os.makedirs(folder, exist_ok=True)
+    data = dataset.model_copy(update={"semantic_model": None}).model_dump(mode="json", exclude_none=True)
+    Path(folder, f"{dataset.name}.yaml").write_text(yaml.safe_dump(data))
+
+
 async def _old_hook_reached(ctx: Ctx, *, old: str) -> Observed:
     new, keywords, call = _HOOKS[old]
     back = {o: n for n, o in keywords.items()}
@@ -933,14 +949,20 @@ async def _old_hook_reached(ctx: Ctx, *, old: str) -> Observed:
         return await getattr(YAMLStorage, new)(self, *args, **{back.get(k, k): v for k, v in kwargs.items()})
 
     plain_base, base = ctx.tmp_path / "plain", ctx.tmp_path / "hooks"
-    plain, _ = await seeded_shop(plain_base), await seeded_shop(base)
+    plain, hooked = await seeded_shop(plain_base), await seeded_shop(base)
     dataset = await plain.get_dataset("orders", data_source=DS)
     assert dataset is not None
-    backend = type("Backend1x", (YAMLStorage,), {old: hook})(base_dir=str(base))
+    if old in _STANDALONE_HOOKS:
+        for store in (plain, hooked):
+            assert isinstance(store, YAMLStorage)
+            await _as_standalone(store, dataset)
+    configured: dict[str, Any] = {"_supports_stored_format": lambda self: False} if old in _NO_STORED_FORMAT else {}
+    backend = type("Backend1x", (YAMLStorage,), {old: hook, **configured})(base_dir=str(base))
+    reference = type("Backend2x", (YAMLStorage,), configured)(base_dir=str(plain_base)) if configured else plain
     got = await call(backend, dataset)
     assert reached
     assert set(reached) == {old}
-    assert got == await call(plain, dataset)
+    assert got == await call(reference, dataset)
     return Observed()
 
 
@@ -1019,8 +1041,18 @@ async def _saved_fields_agree(ctx: Ctx, *, old: dict[str, Any], new: dict[str, A
 FIELD_SQL: tuple[Case, ...] = (
     Case(id="field sql:sql", pinned=VOCABULARY, surface="field sql", kind="deprecated_input", surfaced=True,
          check=partial(_saved_fields_agree, old={"name": "net", "sql": "amount * 2"},
-                       new={"name": "net", "expression": {"dialects": [{"dialect": "SQLITE",
+                       new={"name": "net", "expression": {"nonportable_dialects": [{"dialect": "SQLITE",
                                                                        "expression": "amount * 2"}]}})),
+)
+
+EXPRESSION_KEYS: tuple[Case, ...] = (
+    Case(id="expression key:dialects", pinned=VOCABULARY, surface="expression key", kind="deprecated_input",
+         surfaced=True,
+         check=partial(_saved_fields_agree,
+                       old={"name": "net", "expression": {"dialects": [{"dialect": "SQLITE",
+                                                                        "expression": "amount * 2"}]}},
+                       new={"name": "net", "expression": {"nonportable_dialects": [{"dialect": "SQLITE",
+                                                                                    "expression": "amount * 2"}]}})),
 )
 
 
@@ -1095,6 +1127,7 @@ STORED: tuple[Case, ...] = (
                  "metrics": ["orders.n_orders"], "version": 3}),
 )
 
+
 async def _statements_agree(ctx: Ctx, *, old: str, new: str) -> Observed:
     expected = await ctx.env.vocab.execute_slayer_sql(new)
     converted = await ctx.env.vocab.execute_slayer_sql(old)
@@ -1143,6 +1176,6 @@ SCHEMA_FORMS: tuple[Case, ...] = (
 
 CASES: tuple[Case, ...] = (
     *DATASET_KEYS, *DATATYPE_VALUES, *QUERY_KEYS, *REST_ROUTES, *CLI, *MCP, *SEARCH, *ENVIRONMENT, *PYTHON_NAMES,
-    *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL,
+    *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL, *EXPRESSION_KEYS,
     *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *SLAYER_SQL, *SCHEMA_FORMS,
 )

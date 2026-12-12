@@ -163,7 +163,7 @@ async def test_saving_rewrites_an_old_name(engine: SlayerQueryEngine) -> None:
 # Stored documents
 # --------------------------------------------------------------------------- #
 def test_versions_bumped() -> None:
-    assert {e: CURRENT_VERSIONS[e] for e in PRE} == {e: v + 1 for e, v in PRE.items()}
+    assert all(CURRENT_VERSIONS[e] >= v + 1 for e, v in PRE.items())
 
 
 def _stored_query(**body: Any) -> dict[str, Any]:

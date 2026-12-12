@@ -202,8 +202,8 @@ WITH EXTEND emp (METRIC top_sal AS max(sal) WITH (label = 'Top'),
 SELECT emp.home.dname, AGG(emp.top_sal) AS t FROM scott_model.emp GROUP BY 1
 ```
 
-A metric's expression may instead be a map, `METRIC m WITH (expression = (sql = 'max(sal)', dialects = [(dialect =
-'ORACLE', expression = 'MAX(sal)')]))`. A relationship takes `join_type`, `cardinality`, `trusted`, `description` and
+A metric's expression may instead be a map, `METRIC m WITH (expression = (sql = 'max(sal)', nonportable_dialects =
+[(dialect = 'ORACLE', expression = 'MAX(sal)')]))`. A relationship takes `join_type`, `cardinality`, `trusted`, `description` and
 `meta`.
 
 **`NULLS DEFAULT`.** An `ORDER BY` item with `NULLS DEFAULT` places NULLs as a native order entry with no `nulls` does

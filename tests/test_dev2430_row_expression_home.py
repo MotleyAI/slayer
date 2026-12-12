@@ -236,7 +236,7 @@ async def test_a_derived_operand_reading_only_across_a_many_to_many_hop_is_homed
                                        "alias": "x"}]}, id="time-dimension"),
 ])
 async def test_an_unanalysable_derived_operand_keeps_its_resolution_error(backend: str, extra: dict) -> None:
-    bad = DatasetField(name="bad_ts", datatype=DataType.DATE, expression=ExpressionObject(dialects=[
+    bad = DatasetField(name="bad_ts", datatype=DataType.DATE, expression=ExpressionObject(nonportable_dialects=[
         DialectEntry(dialect=d, expression=UNPARSEABLE_SQL) for d in ("DUCKDB", "SQLITE")]))
     async with _engine(backend, orders=_plus(orders_dataset(), bad)) as eng:
         err = await _refused(eng, q(population="customers", metrics=[COUNT], **extra), error=ModeASqlParseError)

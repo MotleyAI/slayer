@@ -337,8 +337,10 @@ async def test_a_document_dataset_metric_with_filter_is_kept_and_exported_in_its
     for doc in (yaml.safe_load(await stored_text(shop)), yaml.safe_load((await export_osi(
             engine=shop, datasource=DS, datasets=None, extensions=True)).text)):
         orders = _ds(doc, "orders")
-        assert [m["name"] for m in orders["metrics"]] == ["total_revenue"]
-        assert any("done" in yaml.safe_dump(data) for data in _slayer_entries(orders))
+        assert [m["name"] for m in orders["metrics"]] == ["total_revenue", "done"]
+        done = next(m for m in orders["metrics"] if m["name"] == "done")
+        assert done["expression"]["sql"] == "SUM(CASE WHEN status = 'completed' THEN amount ELSE NULL END)"
+        assert any("done" in yaml.safe_dump(data) for data in _slayer_entries(done))
         assert semantic_model_module().ossie_validity_errors(doc) == []
 
 

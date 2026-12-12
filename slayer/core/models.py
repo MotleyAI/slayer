@@ -175,6 +175,19 @@ def _validate_field_name(name: str, context: str) -> str:
     return name
 
 
+def name_problem(kind: str, name: str) -> str | None:
+    """Why SLayer cannot reference a ``kind`` (dataset, field, metric, relationship) named ``name``; ``None`` if it can."""
+    checks = {"dataset": lambda: _validate_dataset_name(name, "Dataset"),
+              "field": lambda: _validate_field_name(name, "Field"),
+              "metric": lambda: check_metric_name(name, what="DatasetMetric name"),
+              "relationship": lambda: _validate_dataset_name(name, "Relationship")}
+    try:
+        checks[kind]()
+    except ValueError as exc:
+        return str(exc).strip().splitlines()[0]
+    return None
+
+
 def is_base_field_sql(sql: str | None) -> bool:
     """A definition text that names one physical column (unset, bare or double-quoted identifier)."""
     return sql is None or unquoted_identifier(sql) is not None
@@ -292,7 +305,7 @@ class DatasetField(DatasetPart):
     expression: Expression | None = Field(
         default=None,
         description=(
-            "The field's definition: portable SQL as a string (shorthand for {sql: ...}), or {sql, dialects: "
+            "The field's definition: portable SQL as a string (shorthand for {sql: ...}), or {sql, nonportable_dialects: "
             "[{dialect, expression}]}. A bare name reads the source column, dataset.field reads a field. Unset reads "
             "the source column of the field's name."
         ),
@@ -413,9 +426,9 @@ class DatasetField(DatasetPart):
 
     @model_validator(mode="after")
     def _validate_sql_expression(self) -> "DatasetField":
-        if isinstance(self.expression, ExpressionObject) and not self.expression.sql and not self.expression.dialects:
+        if isinstance(self.expression, ExpressionObject) and not self.expression.sql and not self.expression.nonportable_dialects:
             raise FieldExpressionError(owner=f"Field {self.name!r}", reason="its expression has neither sql nor a "
-                                       "dialects entry.")
+                                       "nonportable_dialects entry.")
         for native in self.native_texts:
             _check_one_expression(field=self.name, sql=native)
         return self
@@ -423,7 +436,7 @@ class DatasetField(DatasetPart):
     @property
     def native_texts(self) -> list[str]:
         """Every native SQL text the field carries: its dialect entries and a deprecated ``sql``."""
-        entries = (self.expression.dialects or []) if isinstance(self.expression, ExpressionObject) else []
+        entries = (self.expression.nonportable_dialects or []) if isinstance(self.expression, ExpressionObject) else []
         return [*(e.expression for e in entries), *([self.sql] if self.sql is not None else [])]
 
     @property
@@ -742,7 +755,7 @@ class DatasetMetric(MetricBase, DatasetPart):
     _TEXT: ClassVar[str] = "expression"
     expression: Expression = Field(
         description=(
-            "Same syntax as the query object's metrics, as a string or {sql, dialects}; only sql (or an "
+            "Same syntax as the query object's metrics, as a string or {sql, nonportable_dialects}; only sql (or an "
             "OSSIE_SQL_2026 entry) is evaluated. source.x reads the dataset's source column."
         ),
     )
@@ -780,7 +793,7 @@ class DatasetMetric(MetricBase, DatasetPart):
         text = portable_text(self.expression)
         if text is None:
             assert self.load_warning is not None  # validated
-            entries = self.expression.dialects if isinstance(self.expression, ExpressionObject) else None
+            entries = self.expression.nonportable_dialects if isinstance(self.expression, ExpressionObject) else None
             return next((e.expression for e in entries or []), "")
         return text
 
@@ -1135,8 +1148,6 @@ class DatasetRelationship(DatasetPart):
     _query_local: bool = PrivateAttr(default=False)
     # Runtime-only: a stage edge inherited on pass-through keys, with the edge it derives from.
     _inherited_from: RelationshipOrigin | None = PrivateAttr(default=None)
-    # Runtime-only: the ``from`` dataset of the semantic-model document relationship it stands for.
-    _document_from: str | None = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -1168,15 +1179,6 @@ class DatasetRelationship(DatasetPart):
     def as_inherited(self, origin: RelationshipOrigin) -> "DatasetRelationship":
         out = self.model_copy()
         out._inherited_from = origin
-        return out
-
-    @property
-    def document_from(self) -> str | None:
-        return self._document_from
-
-    def from_document(self, from_dataset: str) -> "DatasetRelationship":
-        out = self.model_copy()
-        out._document_from = from_dataset
         return out
 
     @field_validator("name")
@@ -1402,6 +1404,8 @@ class SlayerDataset(DatasetPart):
     # Runtime-only (never persisted): a query stage's user spelling in relationship paths.
     # Runtime-only: a document dataset as it was read, the base a save merges its changes from.
     _read_as: "SlayerDataset | None" = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
+    #: The version each stored stage was written at, when read from a document's ``SLAYER`` entry.
+    _stage_versions: tuple[int | None, ...] = PrivateAttr(default=())  # NOSONAR(S5890) — pydantic PrivateAttr
     _spelling: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor; the attribute holds str | None
     # Runtime-only: this dataset is the P factor of a ``time_spine × P`` population.
     _population_spine: bool = PrivateAttr(default=False)
@@ -1435,6 +1439,16 @@ class SlayerDataset(DatasetPart):
     # Runtime-only: key sets unique by construction (a stage's grain, a per-query row number).
     _constructed_keys: tuple[tuple[str, ...], ...] = PrivateAttr(default=())
     _singleton: bool = PrivateAttr(default=False)
+
+    @property
+    def stage_versions(self) -> tuple[int | None, ...]:
+        return self._stage_versions
+
+    def with_stage_versions(self, versions: tuple[int | None, ...]) -> "SlayerDataset":
+        """This dataset recording the version each of its stored stages was written at."""
+        out = self.model_copy()
+        out._stage_versions = versions
+        return out
 
     @property
     def constructed_keys(self) -> list[list[str]]:

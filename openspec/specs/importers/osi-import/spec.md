@@ -48,7 +48,7 @@ A document whose root holds a `semantic_model` key and that does not declare `0.
 - **THEN** the stored document's metric reads `SUM(orders.amount)`, it answers by bare name, and the report lists the rewrite
 
 ### Requirement: Invalid documents are refused with every reason
-A document that is not valid Ossie SHALL be refused with every reason, each naming its entity: a root mixing both semantic-model shapes, a root that is none of a semantic-model, ontology or mapping document, an empty or malformed `semantic_model`, a wrapper declaring `0.3.0.dev0`, a key Ossie does not define, a duplicate name (compared as Ossie compares identifiers), a key or relationship naming an undeclared field, mismatched relationship key lengths, a relationship naming a dataset outside the document, a metric reference that breaks Ossie's metric scoping, an expression with neither `sql` nor a `dialects` entry, and an extension whose `data` is not a JSON object. Ontology and mapping documents SHALL be refused by the rules of the `ontologies/ontology-documents` capability. A file whose YAML or JSON repeats an explicit mapping key, at any depth, SHALL be refused naming every repeated key and its line, as upstream `validate.py` refuses it; repeated YAML merge directives SHALL be allowed and a key a merge supplies SHALL be overridable. A scalar the YAML loader cannot build SHALL be a reason naming the value and its line, never an unhandled error. When the text cannot be read into a document (unparseable, a repeated key, an unbuildable scalar), those reasons SHALL be the only ones reported for the file. A refused document SHALL store nothing; the other files of the same import SHALL still be imported, and the command SHALL exit non-zero when any file was refused.
+A document that is not valid Ossie SHALL be refused with every reason, each naming its entity: a root mixing both semantic-model shapes, a root that is none of a semantic-model, ontology or mapping document, an empty or malformed `semantic_model`, a wrapper declaring `0.3.0.dev0`, a key Ossie does not define, a duplicate name (compared as Ossie compares identifiers), a key or relationship naming an undeclared field, mismatched relationship key lengths, a relationship naming a dataset outside the document, a metric reference that breaks Ossie's metric scoping, an expression with neither `sql` nor a `nonportable_dialects` entry, and an extension whose `data` is not a JSON object. Ontology and mapping documents SHALL be refused by the rules of the `ontologies/ontology-documents` capability. A file whose YAML or JSON repeats an explicit mapping key, at any depth, SHALL be refused naming every repeated key and its line, as upstream `validate.py` refuses it; repeated YAML merge directives SHALL be allowed and a key a merge supplies SHALL be overridable. A scalar the YAML loader cannot build SHALL be a reason naming the value and its line, never an unhandled error. When the text cannot be read into a document (unparseable, a repeated key, an unbuildable scalar), those reasons SHALL be the only ones reported for the file. A refused document SHALL store nothing; the other files of the same import SHALL still be imported, and the command SHALL exit non-zero when any file was refused.
 
 #### Scenario: Every reason is listed
 - **WHEN** a document has a duplicate field name in `orders` and a relationship naming the undeclared field `customer_ref`
@@ -193,3 +193,25 @@ An ontology document carrying the deprecated `ontology_mappings` SHALL import as
 #### Scenario: flights.yaml is upgraded
 - **WHEN** `flights.yaml` is imported into datasource `flights` of an empty store
 - **THEN** ontology `Flights` is stored without `ontology_mappings`, semantic model `Flights semantic model` and mapping `flights_mapping` are stored in `flights`, the mapping's concept mappings equal those of `flights.mapping.yaml`, and the report lists one upgrade entry naming `flights.yaml`
+
+### Requirement: Relationship cardinality imports
+The importer SHALL read a relationship's `cardinality` (`ManyToOne`, `OneToMany` or `OneToOne`) and store it in the document as written. A relationship without the key SHALL import as many-to-one. Any other value SHALL refuse the document, naming the relationship.
+
+#### Scenario: A one-to-many relationship imports
+- **WHEN** a document declares `customers_to_visits` from `customers` to `visits` with `cardinality: OneToMany`
+- **THEN** the stored document holds the relationship as written and `customers` reads back with a one-to-many relationship to `visits`
+
+#### Scenario: An unknown cardinality is refused
+- **WHEN** a relationship declares `cardinality: ManyToMany`
+- **THEN** the import refuses the document, naming the relationship and the value
+
+### Requirement: The earlier dialects key keeps importing
+The importer SHALL read an expression's earlier key `dialects` as `nonportable_dialects`, on every field and metric, whatever version the document declares, and SHALL store the document with the key respelled as part of the upgrade the report lists. A document that uses the earlier key anywhere SHALL add exactly one informational entry to the report, naming the document. An expression carrying both keys SHALL refuse the document, naming the entity.
+
+#### Scenario: A SLayer 2.1 export restores
+- **WHEN** a document exported by 2.1 holds a field whose expression is `{dialects: [{dialect: POSTGRES, expression: "amount / qty"}]}`
+- **THEN** the stored document holds `{nonportable_dialects: [{dialect: POSTGRES, expression: "amount / qty"}]}`, the field evaluates as before, and the report holds one informational entry naming the document
+
+#### Scenario: Both keys on one expression
+- **WHEN** a metric's expression carries both `dialects` and `nonportable_dialects`
+- **THEN** the import refuses the document, naming the metric

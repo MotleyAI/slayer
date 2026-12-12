@@ -1,0 +1,89 @@
+version: 0.3.0.dev0
+name: billing
+datasets:
+- name: orders
+  source: orders
+  primary_key:
+  - order_id
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: String
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: String
+  - name: amount
+    expression:
+      sql: amount
+    datatype: Integer
+  - name: status
+    expression:
+      sql: status
+    datatype: String
+  metrics:
+  - name: total_revenue
+    expression:
+      sql: SUM(amount)
+- name: invoices
+  source: invoices
+  primary_key:
+  - invoice_id
+  fields:
+  - name: invoice_id
+    expression:
+      sql: invoice_id
+    datatype: String
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: String
+  - name: total
+    expression:
+      sql: total
+    datatype: Integer
+  metrics:
+  - name: invoice_total
+    expression:
+      sql: SUM(total)
+- name: customers
+  source: customers
+  primary_key:
+  - customer_id
+  fields:
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: String
+  - name: region
+    expression:
+      sql: region
+    datatype: String
+relationships:
+- name: orders_to_invoices
+  from: orders
+  to: invoices
+  from_columns:
+  - order_id
+  to_columns:
+  - order_id
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 3
+      entity: orders_to_invoices
+      fingerprint: 6012a0b1a666e26991e6566cb54b49a9b8d24f9d389450a2ee32461be29a056b
+      kind: relationship
+      declarations:
+      - dataset: orders
+        relationship:
+          to: invoices
+          from_columns:
+          - order_id
+          to_columns:
+          - order_id
+          join_type: left
+          cardinality: one_to_one
+          trusted: false
+          name: orders_to_invoices

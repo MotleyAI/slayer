@@ -39,8 +39,8 @@ dataset of the same bare name for the rest of the statement.
 - **THEN** it returns the four department numbers, read from the CTE
 
 #### Scenario: A standalone dataset beside a model named like its datasource
-- **WHEN** datasource `sales` holds a semantic model `sales` declaring `orders`, and a dataset `returns` no model declares, and `SELECT COUNT(*) AS n FROM sales.returns`, `SELECT COUNT(*) AS n FROM returns` and `SELECT COUNT(*) AS n FROM sales.orders` run
-- **THEN** each returns its dataset's count, and a model-scoped metric of `sales` is no column of `returns`
+- **WHEN** datasource `sales` holds a semantic model `sales` declaring `orders`, a dataset `returns` is then saved with no semantic model, and `SELECT COUNT(*) AS n FROM sales.returns`, `SELECT COUNT(*) AS n FROM returns` and `SELECT COUNT(*) AS n FROM sales.orders` run
+- **THEN** each returns its dataset's count; `returns` is a member of `sales` (its datasource model), so a model-scoped metric of `sales` applies to it as to `orders`
 
 ### Requirement: A relation's columns are its fields and its measures
 A dataset relation SHALL have one column per field and one measure column per dataset metric, of type `T

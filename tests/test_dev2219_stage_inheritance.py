@@ -15,11 +15,12 @@ from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import (
     PopulationInferenceError, UnrelatedDatasetError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.models import DatasetField
+from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 
 from tests._dev2219_fixtures import (
     DIALECTS,
+    DS,
     INVOICE_TOTAL_BY_BILLING,
     REVENUE_BY_NAME,
     REVENUE_BY_ORDER_REGION,
@@ -38,6 +39,7 @@ from tests._dev2219_fixtures import (
     q,
     rel,
     shop,
+    tie,
     with_datasets,
 )
 
@@ -45,6 +47,10 @@ RAW: dict[str, Any] = {"distinct_dimension_values": False}
 #: ``a`` over ``orders`` by customer; ``b`` over ``a``.
 A = q(name="a", population="orders", dimensions=["orders.customer_id"])
 B = q(name="b", population="a", dimensions=["a.customer_id"])
+#: ``a`` and ``b`` with ``status`` in their grain: many rows per customer, so their inherited edge to ``customers`` is
+#: many-to-one, not one-to-one (which Ossie steps both ways, leaving no closest candidate).
+A_BY_STATUS = q(name="a", population="orders", dimensions=["orders.customer_id", "orders.status"])
+B_BY_STATUS = q(name="b", population="a", dimensions=["a.customer_id", "a.status"])
 
 
 @pytest.fixture(params=DIALECTS)
@@ -371,7 +377,7 @@ class TestRootLessConsumer:
         assert upper == lower
 
     async def test_an_inherited_edge_repeated_in_an_extension_applies_once(self, dialect: str) -> None:
-        stage = q(name="s", population="orders", dimensions=["orders.customer_id"])
+        stage = q(name="s", population="orders", dimensions=["orders.customer_id", "orders.status"])
         repeated = q(dimensions=["s.customer_id", "customers.region"], **RAW,
                      extensions=[ext("s", relationship_to("customers", [("customer_id", "id")]))])
         async with shop(dialect) as engine:
@@ -388,6 +394,37 @@ class TestRootLessConsumer:
     async def test_a_stage_over_a_stage_inherits_its_producers_edges(self, dialect: str) -> None:
         dimensions = ["b.customer_id", "customers.region"]
         async with shop(dialect) as engine:
-            inferred = await outcome(engine, [A, B, q(dimensions=dimensions, **RAW)])
-            named = await outcome(engine, [A, B, q(population="b", dimensions=dimensions, **RAW)])
+            inferred = await outcome(engine, [A_BY_STATUS, B_BY_STATUS, q(dimensions=dimensions, **RAW)])
+            named = await outcome(engine, [A_BY_STATUS, B_BY_STATUS, q(population="b", dimensions=dimensions, **RAW)])
         assert inferred == named
+
+    async def test_a_one_to_one_inherited_edge_repeated_in_an_extension_ties_as_inherited(self, dialect: str) -> None:
+        """Spec scenario: An inherited edge repeated in an extension changes nothing."""
+        stage = q(name="s", population="orders", dimensions=["orders.customer_id"])
+        dimensions = ["s.customer_id", "customers.region"]
+        repeated = q(dimensions=dimensions, **RAW, extensions=[ext("s", relationship_to("customers", [("customer_id", "id")]))])
+        async with shop(dialect) as engine:
+            found = await outcome(engine, [stage, repeated])
+            expected = await outcome(engine, [stage, q(dimensions=dimensions, **RAW)])
+            assert await tie(engine, [stage, repeated]) == ["customers", "s"]
+        assert found == expected
+
+    async def test_a_stage_over_a_stage_grouped_by_the_key_ties_with_its_target(self, dialect: str) -> None:
+        dimensions = ["b.customer_id", "customers.region"]
+        async with shop(dialect) as engine:
+            assert await tie(engine, [A, B, q(dimensions=dimensions, **RAW)]) == ["b", "customers"]
+            named = await outcome(engine, [A, B, q(population="b", dimensions=dimensions, **RAW)])
+        assert named[0] == "ok"
+        assert named[1]
+
+    async def test_a_stored_query_backed_dataset_ties_over_its_inherited_edge(self, dialect: str) -> None:
+        """Spec scenario: A stored query-backed model's inherited edges are read by inference."""
+        stored = SlayerDataset(name="pc", data_source=DS, source_queries=[
+            q(population="orders", dimensions=["orders.customer_id"], metrics=[m("sum(orders.amount)", "revenue")])])
+        dimensions = ["pc.customer_id", "customers.region"]
+        async with shop(dialect) as engine:
+            await engine.save_dataset(stored)
+            assert await tie(engine, q(dimensions=dimensions, **RAW)) == ["customers", "pc"]
+            named = await outcome(engine, q(population="pc", dimensions=dimensions, **RAW))
+        assert named[0] == "ok"
+        assert named[1]

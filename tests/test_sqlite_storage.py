@@ -1,5 +1,6 @@
 """Tests for SQLite storage."""
 
+import contextlib
 import tempfile
 import os
 
@@ -7,6 +8,8 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.storage import sqlite_storage
+from slayer.storage.sqlite_conn import open_connection
 from slayer.storage.sqlite_storage import SQLiteStorage
 
 
@@ -95,3 +98,21 @@ class TestSQLiteDatasourceStorage:
         await storage.save_datasource(ds)
         loaded = await storage.get_datasource("env_ds")
         assert loaded.host == "resolved-host"
+
+
+def test_a_folder_read_takes_both_document_tables_in_one_transaction(
+        storage: SQLiteStorage, monkeypatch: pytest.MonkeyPatch) -> None:
+    statements: list[str] = []
+
+    @contextlib.contextmanager
+    def traced(db_path, **kwargs):
+        with open_connection(db_path, **kwargs) as conn:
+            conn.set_trace_callback(statements.append)
+            yield conn
+
+    monkeypatch.setattr(sqlite_storage, "open_connection", traced)
+    storage._read_folder_sync("test_ds")
+    assert statements[0] == "BEGIN"
+    assert statements[-1] == "COMMIT"
+    assert [s.split(" FROM ")[1].split()[0] for s in statements[1:-1]] == [
+        "document_revisions", "documents", "semantic_models"]

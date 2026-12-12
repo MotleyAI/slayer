@@ -1957,12 +1957,9 @@ async def _run_additive_pass(
         datasource=datasource, storage=storage, client=client, stored=list(stored.values()),
         retyped=[plan.datasets[n] for n in rest if n in stored],
     )
-    errors: list[schema_drift.IngestionError] = []
-    for name in [*name_only, *rest]:
-        try:
-            await storage.save_dataset(plan.datasets[name], failures=failures)
-        except Exception as exc:  # noqa: BLE001 — best-effort per-dataset isolation
-            errors.append(schema_drift.IngestionError(dataset_name=name, data_source=datasource.name, error=str(exc)))
+    saved = await storage.save_datasets([plan.datasets[name] for name in [*name_only, *rest]], failures=failures)
+    errors = [schema_drift.IngestionError(dataset_name=f.name, data_source=datasource.name, error=str(f.error))
+              for f in saved]
     failed = {e.dataset_name for e in errors}
     broken = dependents.report_broken(found, unsaved=failed)
 

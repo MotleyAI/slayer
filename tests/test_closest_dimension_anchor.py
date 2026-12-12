@@ -249,7 +249,8 @@ def _named(name: str, target: str, column: str, cardinality: RelationshipCardina
 
 
 #: ``orders`` determines ``customers`` yet reads ``stores`` by its own relationship; the second edge to
-#: ``customers`` keeps ``accounts`` from determining it.
+#: ``customers`` keeps ``accounts`` from determining it. ``customer`` is many-to-one onto a unique ``customers_id``:
+#: ``customers`` reads ``accounts`` to-one, by no Ossie step, so ``orders``' own edge stays its one Ossie path.
 AROUND_TABLES = [
     _t("customers", ("id", "name"), ("C1", "Ann"), ("C2", "Bob")),
     _t("stores", ("id", "name"), ("S1", "Phl"), ("S2", "Chi")),
@@ -259,11 +260,12 @@ AROUND_TABLES = [
 AROUND_DATASETS = [
     _ds("customers", "name"), _ds("stores", "name"),
     _ds("accounts", "customers_id", "referrer_id", "stores_id", rels=(
-        _named("customer", "customers", "customers_id", RelationshipCardinality.ONE_TO_ONE),
+        _named("customer", "customers", "customers_id", RelationshipCardinality.MANY_TO_ONE),
         _named("referrer", "customers", "referrer_id", RelationshipCardinality.MANY_TO_ONE),
         _named("home_store", "stores", "stores_id", RelationshipCardinality.MANY_TO_ONE))),
     _ds("orders", "customers_id", "stores_id", rels=(_to("customers"), _to("stores"))),
 ]
+AROUND_DATASETS[2].fields[1] = AROUND_DATASETS[2].fields[1].model_copy(update={"unique": True})
 
 
 class TestReadingAroundTheClosest:

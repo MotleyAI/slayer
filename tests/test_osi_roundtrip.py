@@ -129,7 +129,7 @@ def _datasets() -> list[SlayerDataset]:
     to_active = DatasetRelationship(to="active_orders", from_columns=["id"], to_columns=["customer_id"],
                           cardinality=RelationshipCardinality.ONE_TO_MANY)
     visitor = DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"], name="visitor",
-                        join_type=JoinType.INNER, cardinality=None)
+                        join_type=JoinType.INNER, cardinality=RelationshipCardinality.MANY_TO_ONE)
     to_profile = DatasetRelationship(to="customer_profiles", from_columns=["id"], to_columns=["id"],
                            cardinality=RelationshipCardinality.ONE_TO_ONE)
     profiles = SlayerDataset(name="customer_profiles", sql_table="customers", data_source=DATASOURCE,

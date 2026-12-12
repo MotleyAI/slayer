@@ -45,7 +45,7 @@ _THIRD = (
     "CREATE TABLE third.items (id INTEGER)",
     "CREATE TABLE third.junk (x INTEGER)",
 )
-_BAD = ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="no_such_fn(id)")])
+_BAD = ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="no_such_fn(id)")])
 
 
 def _duck_ds(path: Path, *statements: str) -> DatasourceConfig:

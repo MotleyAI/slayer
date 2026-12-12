@@ -122,13 +122,13 @@ async def test_a_dataset_no_document_declares_is_in_its_datasources_model(backen
 
 @pytest_asyncio.fixture
 async def named_like(backend: Backend, tmp_path: Path) -> AsyncGenerator[SlayerQueryEngine]:
-    """A document named like its datasource, declaring ``orders``, beside the standalone dataset ``solo``."""
+    """A document named like its datasource, declaring ``orders``; ``solo``, saved after it with no model, joins it."""
     document = document_text(name=QUERY_DS, datasets=[dataset(
         "orders", primary_key=["id"], fields=[field("id", datatype="Integer"), field("quantity", datatype="Integer")],
         metrics=[metric("total_quantity", "SUM(quantity)")])],
         metrics=[metric("total_twice", "AGG(orders.total_quantity) * 2")])
-    async with scott_engine(backend, tmp_path, tables=[ORDERS], documents=[document],
-                            datasets=[_standalone("solo", data_source=QUERY_DS, backend=backend)]) as engine:
+    async with scott_engine(backend, tmp_path, tables=[ORDERS], documents=[document]) as engine:
+        await engine.storage.save_dataset(_standalone("solo", data_source=QUERY_DS, backend=backend), _validate=False)
         yield engine
 
 
@@ -151,9 +151,10 @@ async def test_a_model_scoped_metric_applies_to_the_documents_own_datasets(named
     assert_rows(response, [(10,)], backend=backend)
 
 
-async def test_a_model_scoped_metric_does_not_apply_to_a_standalone_dataset(named_like: SlayerQueryEngine) -> None:
-    refusal = await refused(named_like, f"SELECT total_twice AS t FROM {QUERY_DS}.solo", COLUMN_ERROR)
-    assert refusal.name == "total_twice"
+async def test_a_model_scoped_metric_applies_to_a_dataset_the_datasource_model_holds(
+        named_like: SlayerQueryEngine, backend: str) -> None:
+    response = await run(named_like, f"SELECT total_twice AS t FROM {QUERY_DS}.solo")
+    assert_rows(response, [(10,)], backend=backend)
 
 
 async def test_a_mixed_case_document_dataset_is_in_its_document(backend: Backend, tmp_path: Path) -> None:
@@ -172,7 +173,7 @@ async def test_an_unreadable_document_of_an_unregistered_datasource_breaks_no_ca
     storage = YAMLStorage(base_dir=str(tmp_path))
     await storage.save_semantic_model_text(data_source="ghost", name="ghost_model", text=document_text(
         name="ghost_model", datasets=[dataset("t", fields=[field("id", datatype="Integer")])]))
-    (stored,) = tmp_path.rglob("ghost_model.yaml")
+    (stored,) = tmp_path.rglob("ghost_model.semantic_model.yaml")
     stored.write_text("name: [unclosed\n", encoding="utf-8")
     assert await StorageCatalog(storage).models() == [CatalogModel(name="ghost_model", data_source="ghost", datasets=[])]
 

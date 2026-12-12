@@ -32,7 +32,7 @@ _RELATIONSHIP_KEYS: Dict[str, _Spec] = {
     "join_type": (_TEXT, "join_type"), "cardinality": (_TEXT, "cardinality"), "trusted": (_FLAG, "trusted"),
     "description": (_TEXT, "description"), "meta": (_MAP, "meta"),
 }
-_EXPRESSION_KEYS = ("sql", "dialects")
+_EXPRESSION_KEYS = ("sql", "nonportable_dialects", "dialects")  # `dialects`: deprecated, converted by the extension
 
 
 def read_options(options: Optional[SqlOptions], *, keys: Mapping[str, _Spec], owner: str) -> Dict[str, Any]:
@@ -101,7 +101,7 @@ def _metric(entry: ExtendMetric) -> Dict[str, Any]:
     if entry.expr is None and expression is None:
         raise SlayerSqlOptionError(key="expression", owner=owner, reason="is missing: write AS <expression>")
     if expression is not None and (not expression or set(expression) - set(_EXPRESSION_KEYS)):
-        raise SlayerSqlOptionError(key="expression", owner=owner, reason="takes a map of sql, dialects or both")
+        raise SlayerSqlOptionError(key="expression", owner=owner, reason="takes a map of sql, nonportable_dialects or both")
     return {"name": entry.name.name, "expression": entry.expr.text if entry.expr is not None else expression,
             **fields}
 

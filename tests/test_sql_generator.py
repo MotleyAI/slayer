@@ -1,5 +1,6 @@
 """Tests for the SQL generator."""
 
+from typing import Any
 import re as _re
 import tempfile
 from contextlib import asynccontextmanager
@@ -13,42 +14,56 @@ from sqlglot import exp
 
 from slayer.core.enums import DataType, JoinType, TimeGranularity
 from slayer.core.field_expression import DialectEntry, ExpressionObject
-from slayer.core.models import Aggregation, AggregationParam, DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
+from slayer.core.models import (
+    Aggregation,
+    AggregationParam,
+    DatasetField,
+    DatasetRelationship,
+    DatasourceConfig,
+    SlayerDataset,
+)
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.database.client import ResultColumnType
+from slayer.database.engine_factory import client_cache_key
+from slayer.engine.plan import plan_query
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
-from slayer.engine.plan import plan_query
-from slayer.database.client import ResultColumnType
 from slayer.sql.dialects import get_dialect
-from slayer.database.engine_factory import client_cache_key
 from slayer.sql.generator import (
     SQLGenerator,
     _wrap_cast_for_type,
 )
 from slayer.sql.scope_check import assert_scope_closed
+from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
-
 from tests._dev1965_fixtures import post_filter_where, split_chain
 from tests._engine_helpers import (
     _assert_valid_sql,
     _engine_generate,
-    orders_agg_sql,
     _extract_cte_body,
     _extract_src_body,
     _join_aliases,
     _norm,
+    orders_agg_sql,
+)
+from tests._field_builders import (
+    col,
+    literal_time_orders,
+    log_completed_orders,
+    log_orders,
+    pk,
+    public_orders,
+    to_customers,
 )
 from tests._rank_direction_fixtures import rank_windows
-from slayer.storage.base import StorageBackend
-from tests._field_builders import col, literal_time_orders, log_completed_orders, log_orders, pk, public_orders, to_customers
 from tests._trusted import trusting, trusting_all
 
 
 class _TrustingStorage(YAMLStorage):
     """Stores every relationship trusted: these tests pin the inline-join lowering."""
 
-    async def _save_dataset_impl(self, dataset: SlayerDataset) -> None:
-        await super()._save_dataset_impl(trusting(dataset))
+    async def save_dataset(self, dataset: SlayerDataset, **kwargs: Any) -> None:
+        await super().save_dataset(trusting(dataset), **kwargs)
 
 
 def _outer_order_terms(sql: str, dialect: str = "postgres") -> list[tuple[str, str]]:
@@ -3237,7 +3252,7 @@ class TestMeasureSourceSqlJoinInference:
         model = self._orders_dataset(extra_fields=[
             DatasetField(
                 name="region_prop_x",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(customers.regions.props, '$.x')")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(customers.regions.props, '$.x')")]),
                 datatype=DataType.FLOAT,
             ),
         ])
@@ -8535,7 +8550,7 @@ def planets_dataset() -> SlayerDataset:
             DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
             DatasetField(
                 name="rn",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -8595,7 +8610,7 @@ class TestCastEmissionColumn:
                     DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                     DatasetField(
                         name="x",
-                        expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="json_extract(blob, '$.x')") for d in ("POSTGRES", "SQLITE")]),
+                        expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="json_extract(blob, '$.x')") for d in ("POSTGRES", "SQLITE")]),
                         datatype=blob_type,
                     ),
                 ],
@@ -8702,7 +8717,7 @@ class TestCastEmissionColumn:
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(
                     name="x",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="CAST(json_extract(blob, '$.x') AS DOUBLE)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="CAST(json_extract(blob, '$.x') AS DOUBLE)")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -8935,7 +8950,7 @@ class TestCastEmissionNonBasePaths:
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(
                     name="score",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -8962,7 +8977,7 @@ class TestCastEmissionNonBasePaths:
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(
                     name="score",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
                     datatype=DataType.FLOAT,
                 ),
                 DatasetField(name="weight", expression="weight_col", datatype=DataType.FLOAT),
@@ -9629,7 +9644,7 @@ class TestFilterOuterParenWrapDev1539:
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                DatasetField(name="midrange", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="amount BETWEEN 100 AND 500")]), datatype=DataType.BOOLEAN),
+                DatasetField(name="midrange", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="amount BETWEEN 100 AND 500")]), datatype=DataType.BOOLEAN),
             ],
         )
         query = SlayerQuery(
@@ -9949,7 +9964,7 @@ class TestCrossModelAggregateSourceSqlJoinInference:
     async def test_mode_a_function_wrapping_source_sql(self, storage) -> None:
         engine = await self._engine_with(storage, self._customers_v2(extra_fields=[
             DatasetField(name="region_prop_x",
-                   expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(regions.props, '$.x')")]), datatype=DataType.FLOAT),
+                   expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(regions.props, '$.x')")]), datatype=DataType.FLOAT),
         ]))
         query = SlayerQuery(
             population="orders_x",

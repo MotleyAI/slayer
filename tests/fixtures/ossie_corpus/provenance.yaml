@@ -2,8 +2,8 @@
 # Each file maps to its upstream git blob sha; harvested/ holds documents harvested from upstream validation/tests.
 # Written by `python scripts/ossie_schema_drift.py --vendor <checkout>`.
 repository: apache/ossie
-commit: c2980498a9daea7a6de379c8e8047f28e65c363a
-committed: '2026-11-26'
+commit: 044de3fc02edaed82c86d17ae5ac2d08504c4b43
+committed: '2026-12-01'
 harvested: harvested/
 scoped:
 - commit: 43b84be42c242426cc7fb319607299b476ec0707
@@ -12,28 +12,28 @@ scoped:
   - compliance/query/
   - core-spec/relational_semantics.md
 files:
-  compliance/expressions/invalid.txt: ae047f6369611bdc42197decce4be89e629366a1
+  compliance/expressions/invalid.txt: 26ea1a71bddd0e6e491ea34422f825e209db88ba
   compliance/expressions/valid.txt: 598a8ec5701c10f7e120ccfc68ba4d82b1139f0a
   compliance/portability/grader/.gitignore: 7a60b85e148f80966a550e5ab6a762a907c69ca6
-  compliance/portability/grader/grade.py: 0e6732f123abccc8ba9d3a1f9a5a3ec08c5ba784
-  compliance/portability/grader/README.md: a80ebccc4980bc9c43d5bedf6740893c02c4c4a3
-  compliance/portability/grader/test_grade.py: cb3b1b75fe90342a42f64c2fe46a056492cd4efa
-  compliance/portability/m0/m0_ansi_qualified.ossie.yaml: 3ab09c62154a02a2935be262f522144e4521ef5a
-  compliance/portability/m0/m0_ossiesql_qualified.ossie.yaml: d3de59686f9187eb04903597e7eda7c821e0923b
-  compliance/portability/m0/m0_sum_bare.ossie.yaml: d45a111a684b6cc60d9ccf702ec4dd5c30509d2d
-  compliance/portability/m1/m1_scalar_field.ossie.yaml: bc6cc87f6c2990ea5e6854bcb31bddb1948317a6
-  compliance/portability/m2/m2_aggregates_bare.ossie.yaml: 6458f43058b99a7a86a3a1e4bdc41c21c5d18750
-  compliance/portability/m2/m2_aggregates_qualified.ossie.yaml: 3804417b2f57a33f96df8e675a40440a7b14eaca
-  compliance/portability/m3/m3_filter_clause_bare.ossie.yaml: 2763f78e1326f158206b75948ea574f0737a2c80
-  compliance/portability/m3/m3_filter_clause_qualified.ossie.yaml: b1fa1be434eff29e11477241adbc39b16a6192b8
-  compliance/portability/m3/m3_filtered_agg_bare.ossie.yaml: 7f86740096ccf1737331a7011fe84a333d6cb15e
-  compliance/portability/m3/m3_filtered_agg_qualified.ossie.yaml: 61d4d2d9a7a693d1ab41a9cbf50e50dbb06c0fb1
-  compliance/portability/m4/m4_cross_dataset.ossie.yaml: 82af35afca0932d9ca0ec7b5853f549bbf513b7a
-  compliance/portability/m5/m5_agg_ref.ossie.yaml: 02f3c5959c226647c495897f32444b8a0b382e98
-  compliance/portability/m5/m5_metric_ref.ossie.yaml: b5d1fb8890276a9f55ee676f2e97c787d3832f3e
-  compliance/portability/m6/m6_date_scalars.ossie.yaml: 273a7ec9467e47f4914ecff2b578d6d7f607d0b8
-  compliance/portability/m7/m7_window_order.ossie.yaml: ad5acc17fdd30e5fbf64327971cece65d35af4d2
-  compliance/portability/m8/m8_ratio_to_total.ossie.yaml: 160b402ce0febf99168cbc8add66b35bf514e370
+  compliance/portability/grader/grade.py: 9ed295b821d600e750fa53d7f7199cc1b0cd3491
+  compliance/portability/grader/README.md: 2383f5941ed87f59a023541ef906ca161fea9127
+  compliance/portability/grader/test_grade.py: 7fe148d441cbcea43894a34727149b5cada2bd90
+  compliance/portability/m0/m0_ansi_qualified.ossie.yaml: b0eff7a82470608e973c738b8dbc480e0d7c9a0f
+  compliance/portability/m0/m0_ossiesql_qualified.ossie.yaml: 3ff6566c8ba47feda3b35b017c23216e7d1506f8
+  compliance/portability/m0/m0_sum_bare.ossie.yaml: 96fb6174d8662e17a41cf222b4985db0ac6c78d5
+  compliance/portability/m1/m1_scalar_field.ossie.yaml: 192aa3863cc39c1f71c2cc75b3616260511c6bf0
+  compliance/portability/m2/m2_aggregates_bare.ossie.yaml: 63692fc4ecbdaf79069dc525af851b934f80ef5f
+  compliance/portability/m2/m2_aggregates_qualified.ossie.yaml: befb42d7728ae57d1e644067aa557ed2a9c4b52b
+  compliance/portability/m3/m3_filter_clause_bare.ossie.yaml: d6a950f426f79624e411706b942f6e65c2b5156f
+  compliance/portability/m3/m3_filter_clause_qualified.ossie.yaml: 7c5efa1055b40fe419092fb25c08c9f2f6606009
+  compliance/portability/m3/m3_filtered_agg_bare.ossie.yaml: 8bdb42c7628fffc74798218aacb97f3618ddf430
+  compliance/portability/m3/m3_filtered_agg_qualified.ossie.yaml: 7d2e7aa00c630e82cd39821f822471b1b8f3e98d
+  compliance/portability/m4/m4_cross_dataset.ossie.yaml: 8072d9968c960a74dd603e8e1d38760b89dd86f3
+  compliance/portability/m5/m5_agg_ref.ossie.yaml: 717f866dd59129e0cef895c44738928f6d6e0859
+  compliance/portability/m5/m5_metric_ref.ossie.yaml: 423813d79ad36045ed0ed2c65a2c6a4d592ea182
+  compliance/portability/m6/m6_date_scalars.ossie.yaml: c8cef7cb8016712f2ebcdeb6dcd0648a1ccdf245
+  compliance/portability/m7/m7_window_order.ossie.yaml: dd383b3b5a32cf0043f364afd0ebf503a64bff02
+  compliance/portability/m8/m8_ratio_to_total.ossie.yaml: cf093ce3564f9cc7f1d08de33a7c13730400af7d
   compliance/portability/manifest.yaml: 3873f4a7a83281fa75a7bc7cece46301a7102f82
   compliance/portability/README.md: 518725e386a11dfd9d31deb7367536733a1c0a30
   compliance/query/a01_grand_total.ost: 82ceb0aee87fb6a85c2b5357ca32538dc8735838
@@ -97,6 +97,7 @@ files:
   compliance/wide_table/a19_sales_by_year.ost: e56cd29db4313c9a2d59a0ffa5bad5029ad22303
   compliance/wide_table/a20_filter_on_sale_year.ost: cab3ea5c80ffddba27fea39adc2435e8057c6dfa
   compliance/wide_table/a21_single_path_on_ambiguous_model.ost: 1623ae02788835b258fc683c49beb4aa73c93137
+  compliance/wide_table/a22_step_from_to_side.ost: 0ebbcdcb8bba6b7921e52b7c95adbc8ce653810c
   compliance/wide_table/e01_invalid_query_unknown_key.ost: 777162edb5bac32aadbba907af340a70a4b51bea
   compliance/wide_table/e02_invalid_query_null.ost: f432f548001cf90ea094a4ccab7959c233b56597
   compliance/wide_table/e03_empty_aggregation_query.ost: 81684b12511bcfdbe0bca6ef591e1c7ef6f9da70
@@ -122,19 +123,20 @@ files:
   compliance/wide_table/e23_no_anchor_stores.ost: b0401398ab9ef6df65e9085490090e2118e0f865
   compliance/wide_table/e24_ambiguous_path_dimension.ost: 0a0fd1c8b08223349bffb2a2174088561c0cf49c
   compliance/wide_table/e25_ambiguous_path_filter.ost: 1198a5c576e986fb2378ef56bf50ed9cc87b56de
-  compliance/wide_table/README.md: b04e9975149f512615f934cc7b5f09c548e097ee
+  compliance/wide_table/e26_no_step_from_one_side.ost: 42b746c4414d91a4fed213a0bdd40d5d743a8fb2
+  compliance/wide_table/README.md: 18734fd4f75fe20e2a019da8d13d92527af95f1e
   compliance/wide_table/retail/retail.sql: c78df7a7c5c6be5cc0fdee2f4f236f4cbcd3459b
-  compliance/wide_table/retail/retail_model.ossie.yaml: bc89e2f12221f60b921b9a6435d40b2b3609dfb6
+  compliance/wide_table/retail/retail_model.ossie.yaml: debe88821ae9679f58df6d06a5753e089d4e0c6a
   compliance/wide_table/stores/stores.sql: 41b4889eebc4b4a0939417c55d9f042027e55a0a
   compliance/wide_table/stores/stores_ambiguous_model.ossie.yaml: 20d187ca800560b7e8ae18b4f42e3484cf9db861
   compliance/wide_table/stores/stores_model.ossie.yaml: 0de54e980536b71bdfd3c6b113968f2f071fa8d8
-  core-spec/expression_language.md: 7bbd21895ab33f56d581cf472d303df2e2d0645c
-  core-spec/ossie-schema.json: 8c9b934034358e203825af8827657fab20c25855
+  core-spec/expression_language.md: a5004dda41927886cebee4e1bcacdbd9f45019a9
+  core-spec/ossie-schema.json: 456f3297059488375e2f6fb220f155ad1ea9f388
   core-spec/relational_semantics.md: 5e36c3b8bbe0ea82cd957a527d5452856c57b9ec
-  core-spec/spec.md: cefe33b6959de606eb0cb943eb3fea81d6e4205b
-  core-spec/spec.yaml: edf973c5fd97028bb3d0097f3ffb6fa0af079c1a
+  core-spec/spec.md: 248569cdfa88e6a9ba3bd9f6cba8b2477c3cb732
+  core-spec/spec.yaml: 28666faf228428fe5115bae58d57e65a6bff755c
   core-spec/spec_layers.md: c152866f6bad8e5c47811c1abbd3936e49529422
-  core-spec/wide_table_semantics.md: 98aa3d2c52667a346bb22c0bb6ba07f8b4cac5e7
+  core-spec/wide_table_semantics.md: 7da6c2245eb7dcbe73a06c2ce0d46360ec38f899
   examples/flights.mapping.yaml: eb33ea29d28c4ccdbf27788bdb1cd9a69c33b242
   examples/flights.ontology.yaml: 053e0fc66fa97d6fb6f9feb88e8e9be494ff37ef
   examples/flights.semantic_model.yaml: 02e548f2354fbe0874fa2e31ba3fabdf8f652ae7
@@ -143,7 +145,7 @@ files:
   examples/minimal.json: 9d4199fb06b5777d3ba600672b7f90d57599a600
   examples/minimal.yaml: 99da2e955b2c93c0c16840746fd786f8bc3300c6
   examples/README.md: 62daf05078742274a07c12d550a2ac4d278b46da
-  examples/renamed_fields.yaml: a6806f25f6d56798eca3064069c37dca5bf1ab22
+  examples/renamed_fields.yaml: f1c77302e0274e4bafb42f723c7ea9c5f76a1f3e
   examples/sap_business_partner.mapping.yaml: 7fd4605b7696bc62ef3fcb08af0fce6254a125c6
   examples/sap_business_partner.ontology.yaml: 81c451c1bc7b1af286208c68402130b4d4fe69b4
   examples/sap_business_partner.semantic_model.yaml: e690dfaafb2ab602b8833ce62c30b84bde07a52f
@@ -154,4 +156,4 @@ files:
   ontology/ontology.json: 274a1c1e2a8bf46648196085f2c3c68c139098b6
   ontology/ontology.md: 89dad577ad256d6432a8a832ddaabf65e4cfd75d
   python/src/ossie/_loading.py: fb889e0a4da45023d2edba1a0972ae619c552c35
-  validation/validate.py: 15ed6ee95c6ace0073ba5c2a4ae869eded5ab726
+  validation/validate.py: ee654a747103a8d51329217222a8c3cc85661896

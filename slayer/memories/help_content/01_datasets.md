@@ -15,7 +15,7 @@ first two become the FROM clause at query time.
 Row-level SQL expressions; the role (group-by key or aggregation source) is decided
 per query. A list field (`datatype: ARRAY`) groups and compares as the set of its distinct elements and
 takes only `count` / `count_distinct`; aggregate its elements through `<field>.value` (e.g. `tags.value`).
-A field's `expression` is portable SQL (or `{sql, dialects: [{dialect, expression}]}`, the entry for the datasource's dialect running first); a bare name reads the source column and `dataset.field` reads a field, with no aggregations or {{product}} transforms. A field `filter` becomes
+A field's `expression` is portable SQL (or `{sql, nonportable_dialects: [{dialect, expression}]}`, the entry for the datasource's dialect running first); a bare name reads the source column and `dataset.field` reads a field, with no aggregations or {{product}} transforms. A field `filter` becomes
 CASE WHEN inside aggregates — `sum(orders.active_revenue)` counts only matching rows,
 without affecting sibling metrics. `allowed_aggregations` whitelists what may
 aggregate the field; a sole `primary_key: true` field is restricted to count / count_distinct / count_distinct_approx / min / max / collect.
