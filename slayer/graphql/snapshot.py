@@ -14,6 +14,9 @@ from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import Loaded
 
 
+_SEMANTIC_DOCUMENTS = "the semantic model documents"
+
+
 def _read_only(what: str) -> NoReturn:
     raise RuntimeError(f"a schema build writes nothing: {what}")
 
@@ -75,13 +78,13 @@ class StoredSnapshot(StorageBackend):
         return []  # the documents' datasets are held, decomposed, as standalone datasets
 
     async def _owner_of(self, name: str, *, data_source: str) -> str | None:
-        _not_held("the semantic model documents")
+        _not_held(_SEMANTIC_DOCUMENTS)
 
     async def list_semantic_models(self, data_source: str | None = None) -> list[tuple[str, str]]:
-        _not_held("the semantic model documents")
+        _not_held(_SEMANTIC_DOCUMENTS)
 
     async def _list_semantic_model_identities(self) -> list[tuple[str, str]]:
-        _not_held("the semantic model documents")
+        _not_held(_SEMANTIC_DOCUMENTS)
 
     async def _list_ontology_names(self) -> list[str]:
         _not_held("the ontology documents")

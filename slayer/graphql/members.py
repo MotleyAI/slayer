@@ -260,6 +260,16 @@ class TypeCache:
         self._used = set()
 
 
+def _component(start: str, *, links: dict[str, set[str]]) -> set[str]:
+    """The names reachable from ``start`` over ``links``, itself included."""
+    seen, frontier = {start}, [start]
+    while frontier:
+        for linked in links[frontier.pop()] - seen:
+            seen.add(linked)
+            frontier.append(linked)
+    return seen
+
+
 def _component_digests(datasets: list[SlayerDataset]) -> dict[str, str]:
     """Each dataset's digest of the content of its connected datasets through relationships either way, itself
     included."""
@@ -274,11 +284,7 @@ def _component_digests(datasets: list[SlayerDataset]) -> dict[str, str]:
     for name in by_name:
         if name in out:
             continue
-        seen, frontier = {name}, [name]
-        while frontier:
-            for linked in links[frontier.pop()] - seen:
-                seen.add(linked)
-                frontier.append(linked)
+        seen = _component(name, links=links)
         digest = hashlib.sha256()
         for linked in sorted(seen):
             digest.update(by_name[linked].model_dump_json().encode())

@@ -292,5 +292,6 @@ def test_an_integral_json_number_is_an_int_and_a_long(tmp_path: Path) -> None:
 
 def test_a_non_finite_float_literal_is_refused() -> None:
     assert SCALARS["Float"].parse_literal(parse_value("1.5")) == 1.5
+    huge = parse_value("1e999")
     with pytest.raises(GraphQLError, match="finite"):
-        SCALARS["Float"].parse_literal(parse_value("1e999"))
+        SCALARS["Float"].parse_literal(huge)

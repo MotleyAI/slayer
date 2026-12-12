@@ -197,12 +197,19 @@ def _qualities(header: str) -> dict[str, float]:
     return out
 
 
+def _quality(qualities: dict[str, float], *, media: str, any_type: bool) -> float:
+    """The quality of ``media`` from the most specific range that matches it; ``*/*`` counts only with ``any_type``."""
+    ranges = [media, f"{media.partition('/')[0]}/*", *(["*/*"] if any_type else [])]
+    return next((qualities[r] for r in ranges if r in qualities), 0.0)
+
+
 def _accepted(header: str) -> str:
-    """The response media type ``header`` asks for under RFC 9110: the named type of higher quality, the GraphQL
-    response type on a tie, JSON when neither is named with a quality above 0."""
-    quality = _qualities(header)
-    graphql_response = quality.get(_GRAPHQL_RESPONSE, 0.0)
-    return _GRAPHQL_RESPONSE if graphql_response > 0 and graphql_response >= quality.get(_JSON, 0.0) else _JSON
+    """The response media type ``header`` asks for under RFC 9110: the type of higher quality, the GraphQL response
+    type on a tie, JSON when neither is acceptable; ``*/*`` alone accepts JSON only."""
+    qualities = _qualities(header)
+    graphql_response = _quality(qualities, media=_GRAPHQL_RESPONSE, any_type=False)
+    plain_json = _quality(qualities, media=_JSON, any_type=True)
+    return _GRAPHQL_RESPONSE if graphql_response > 0 and graphql_response >= plain_json else _JSON
 
 
 class _Media(BaseModel):

@@ -271,6 +271,11 @@ def test_one_error_per_field(tmp_path: Path) -> None:
     ("application/json, application/graphql-response+json", 400, GRAPHQL_RESPONSE),
     ("*/*", 200, "application/json"),
     ("text/html", 200, "application/json"),
+    ("application/*", 400, GRAPHQL_RESPONSE),
+    ("application/*, application/json;q=0.5", 400, GRAPHQL_RESPONSE),
+    ("application/*;q=0.5, application/json", 200, "application/json"),
+    ("application/*;q=0, application/json", 200, "application/json"),
+    ("*/*, application/json;q=0.5", 200, "application/json"),
 ])
 def test_accept_is_read_by_its_rules(client: TestClient, accept: str, status: int, media_type: str) -> None:
     response = gql(client, "mutation { x }", accept=accept)

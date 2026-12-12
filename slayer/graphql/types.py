@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from collections.abc import Callable
 from typing import Any, Literal
 
 from graphql import (
@@ -313,31 +314,44 @@ def _forced(built: _DatasetTypes) -> None:
         _ = own.fields
 
 
+def _failed_step(
+    specs: dict[str, DatasetSpec], *, build: Callable[[str, DatasetSpec], None], datasource: str,
+) -> list[str]:
+    """The root field names of the datasets in ``specs`` whose ``build`` raised, each logged."""
+    failed: list[str] = []
+    for field, spec in specs.items():
+        try:
+            build(field, spec)
+        except Exception:
+            logger.warning("GraphQL schema: dataset %r of %r failed to build", spec.name, datasource, exc_info=True)
+            failed.append(field)
+    return failed
+
+
+def _attempt(
+    specs: dict[str, DatasetSpec], *, datasource: str, namespace: str, types: _Types,
+) -> tuple[dict[str, _DatasetTypes], list[str]]:
+    """The types of each dataset in ``specs``, and the root field names of those that failed to build."""
+    by_dataset = {spec.name for spec in specs.values()}
+    for spec in specs.values():
+        spec.hops = {token: hop for token, hop in spec.hops.items() if hop.target in by_dataset}
+    all_types: dict[str, _DatasetTypes] = {}
+
+    def construct(field: str, spec: DatasetSpec) -> None:
+        all_types[spec.name] = _DatasetTypes(spec, stem=f"{namespace}_{field}", types=types, all_types=all_types)
+
+    failed = _failed_step(specs, build=construct, datasource=datasource) or _failed_step(
+        specs, build=lambda _, spec: _forced(all_types[spec.name]), datasource=datasource)
+    return all_types, failed
+
+
 def _dataset_types(
     specs: dict[str, DatasetSpec], *, datasource: str, namespace: str, types: _Types, meta: SchemaMeta,
 ) -> dict[str, _DatasetTypes]:
     """The types of each dataset in ``specs``; one whose types fail to build is left out of ``specs``, logged and
     listed, and the rest built again without it."""
     while True:
-        by_dataset = {spec.name for spec in specs.values()}
-        for spec in specs.values():
-            spec.hops = {token: hop for token, hop in spec.hops.items() if hop.target in by_dataset}
-        all_types: dict[str, _DatasetTypes] = {}
-        failed: list[str] = []
-        for step in ("construct", "force"):
-            for field, spec in specs.items():
-                try:
-                    if step == "construct":
-                        all_types[spec.name] = _DatasetTypes(spec, stem=f"{namespace}_{field}", types=types,
-                                                             all_types=all_types)
-                    else:
-                        _forced(all_types[spec.name])
-                except Exception:
-                    logger.warning("GraphQL schema: dataset %r of %r failed to build", spec.name, datasource,
-                                   exc_info=True)
-                    failed.append(field)
-            if failed:
-                break
+        all_types, failed = _attempt(specs, datasource=datasource, namespace=namespace, types=types)
         if not failed:
             return all_types
         for field in failed:
