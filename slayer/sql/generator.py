@@ -6396,7 +6396,7 @@ class SQLGenerator:
                 read: Dict[ValueKey, ValueKey] = {k: FieldKey(leaf=c) for k, c in columns.items() if depth[k] < level}
                 select = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(alias)), *(
                     render_value_key(key=k.map_children(lambda child, read=read: substitute_value_keys(child, read)),
-                                     ctx=ctx).as_(c, quoted=True)
+                                     ctx=ctx).as_(c)
                     for k, c in columns.items() if depth[k] == level))
                 conditions: List[Expression] = []
                 if level == 1:

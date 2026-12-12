@@ -18,18 +18,18 @@ from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationsh
 from slayer.core.names import qualified_reference
 from slayer.core.query import SlayerQuery
 from slayer.live_schema.ingestion import (
-    IntrospectedColumn, _fields_to_dataset, _sql_table_identity, ingest_datasource_idempotent, list_ingestable_objects,
+    IntrospectedColumn, _fields_to_dataset, ingest_datasource_idempotent, list_ingestable_objects,
 )
 from slayer.live_schema.introspect_utils import table_location
 from slayer.live_schema import schema_drift
 from slayer.live_schema.schema_drift import DriftSnapshot, LiveTable, _DriftScope, _list_live_objects
-from slayer.live_schema.schema_scope import SchemaRef, is_quoted_name, table_schema_ref
+from slayer.live_schema.schema_scope import SchemaContext, SchemaRef, is_quoted_name, table_schema_ref
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.importers.physical import PhysicalIndex
 from slayer.database import engine_factory
 from slayer.database.client import DelegatingSqlClient, ObjectListing, SlayerSQLClient
 from slayer.sql.dialects import get_dialect
-from slayer.sql.dialects.reflection import ReflectedColumn, SchemaLocation, TableLocation
+from slayer.sql.dialects.reflection import NameEquality, ReflectedColumn, SchemaLocation, TableLocation
 from slayer.sql.naming import denoted_name, render_table_name
 from slayer.sql.render.parse import parse_table
 from slayer.live_schema.type_refinement import refine_dict_with_live_schema
@@ -269,6 +269,12 @@ class _SnowflakeDatabaseClient(DelegatingSqlClient):
     async def current_catalog(self) -> str | None:
         return "SLAYER_CI"
 
+    async def default_schema(self) -> str | None:
+        return None
+
+    async def name_equality(self) -> NameEquality:
+        return NameEquality()
+
     async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]:
         self.located.append(location)
         return [ReflectedColumn(name="qty", type=DataType.INTEGER)]
@@ -296,9 +302,9 @@ async def test_type_refinement_reads_a_quoted_schema_in_the_current_database() -
 
 
 def test_ingestion_identity_tells_a_quoted_schema_from_the_folded_one() -> None:
-    snowflake = get_dialect("snowflake")
-    exact = _sql_table_identity('"lower_schema".t', default_schema=None, dialect=snowflake)
-    folded = _sql_table_identity("lower_schema.t", default_schema=None, dialect=snowflake)
+    ctx = SchemaContext(ds_type="snowflake")
+    exact = ctx.table_identity('"lower_schema".t')
+    folded = ctx.table_identity("lower_schema.t")
     assert exact != folded
 
 

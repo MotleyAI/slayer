@@ -198,6 +198,7 @@ from slayer.engine.dataset_reads import narrowing_datasets
 from slayer.live_schema.schema_scope import IngestScopeArgs
 from slayer.sql.dialects.schema_names import persisted_schema_location
 from slayer.live_schema.type_refinement import live_table_location
+from slayer.live_schema.schema_scope import SchemaContext
 from slayer.engine.unknown_types import UnknownTypes
 from slayer.engine.response_meta import (
     FieldMetadata as FieldMetadata,  # re-export for slayer_client / tests
@@ -257,7 +258,7 @@ from slayer.sql.render.library import check_library_support
 from slayer.sql.naming import key_identifier
 from slayer.sql.render.parse import parse_table
 from slayer.sql.sql_template import SqlTemplateError, sql_template
-from slayer.sql.dialects.reflection import TableLocation
+from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
 from slayer.database.engine_factory import ClientCacheKey, _sql_client_cache_key, client_cache_key
 from slayer.sql.zoned_reads import collect_zone_warnings
 from slayer.core.time_zones import CIVIL
@@ -1521,6 +1522,20 @@ class SlayerQueryEngine:
         if reason is not None:
             raise SlayerError(f"{lead} {reason} Alternatively, restructure the filter.")
 
+    async def _own_catalog(self, datasource: DatasourceConfig, *, catalog: str) -> tuple[bool, str | None]:
+        """Whether ``catalog`` is the connection's own (read, else the configured ``database``), by the database's
+        name equality (unreadable: no), and its spelling as reads take it."""
+        try:
+            ctx = await SchemaContext.read(self.client_for(datasource))
+        except Exception:  # noqa: BLE001 — unknown: fail closed
+            logger.debug("Reading the connection's catalog failed", exc_info=True)
+            return False, None
+        if ctx.current_catalog is None:
+            ctx = ctx.model_copy(update={"current_catalog": datasource.database})
+        if ctx.current_catalog is None or ctx.catalog_key(catalog) is not None:
+            return False, None
+        return True, ctx.readable(SchemaLocation(name="", catalog=catalog)).catalog
+
     async def _column_present(
         self,
         *,
@@ -1533,17 +1548,16 @@ class SlayerQueryEngine:
             datasource.schema_name, dialect=dialect_for_ds_type(datasource.type), catalog=datasource.database,
         )
         schema = scoped_table.schema_name or (default.name if default is not None else None)
-        # Cross-catalog refs can't be confirmed (introspection takes no catalog
-        # argument) — fail closed rather than risk an under-filter.
-        if scoped_table.catalog and (
-            not datasource.database
-            or scoped_table.catalog.casefold() != datasource.database.casefold()
-        ):
-            return None
+        catalog = scoped_table.catalog
+        if catalog:
+            # Another catalog's refs can't be confirmed — fail closed rather than risk an under-filter.
+            own, catalog = await self._own_catalog(datasource, catalog=catalog)
+            if not own:
+                return None
         # Catalog in the key so BigQuery-style catalog twins never share a fact.
         key = (
             _sql_client_cache_key(datasource),
-            scoped_table.catalog,
+            catalog,
             schema,
             scoped_table.name,
             column,
@@ -1553,7 +1567,7 @@ class SlayerQueryEngine:
         try:
             # Carry the catalog so a same-named twin in another catalog never unions in.
             cols = await self.client_for(datasource).reflect_columns(
-                TableLocation(name=scoped_table.name, schema_name=schema, catalog=scoped_table.catalog),
+                TableLocation(name=scoped_table.name, schema_name=schema, catalog=catalog),
             )
         except Exception as exc:  # introspection failed -> cannot confirm
             logger.warning(

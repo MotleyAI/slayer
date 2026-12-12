@@ -1,9 +1,11 @@
 """One schema identity: a schema travels as its catalog and name, never as text joining them; every schema
-spelling a user types or SLayer prints is read and written by SLayer's identifier rule.
+spelling a user types or SLayer prints is read and written by SLayer's identifier rule; live names are compared
+only by the database's own name equality.
 
 Behavioural half: a dotted schema round-trips through the CLI, MCP, REST and a persisted ``schema_name`` on DuckDB
-and Postgres — ingest, the printed hint, paste it back, then drift reports and deletes nothing. Source half: the
-token joiners and splitters are gone.
+and Postgres, and a case-differing spelling on DuckDB and SQLite — ingest, the printed hint, paste it back, then
+drift reports and deletes nothing. Source half: the token joiners and splitters, and the retired live-name
+comparisons, are gone.
 """
 
 from __future__ import annotations
@@ -16,12 +18,15 @@ from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import event
 
 from slayer.api.server import create_app
 from slayer.core.models import DatasourceConfig
+from slayer.database import engine_factory
 from slayer.live_schema.schema_drift import WholeDatasetDelete
 from slayer.live_schema.schema_scope import SchemaRef
 from slayer.mcp.server import create_mcp_server
+from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import run_cli_in_process
 from tests._dotted_schema import QUOTED, dotted_orders, seed_statements
@@ -38,7 +43,11 @@ pg_proc = factories.postgresql_proc(port=None, postgres_options="-c unix_socket_
 REPO = Path(__file__).resolve().parent.parent
 #: Names of the retired joiners / splitters of schema text.
 BANNED = frozenset({"schema_token", "schema_ref_from_token", "_ref_from_token"})
+#: Names of the retired comparisons of live names outside the database's own name equality.
+RETIRED = frozenset({"same_live_name"})
 SURFACES = ["cli", "mcp", "rest"]
+#: Schema ``Shop`` holding ``orders``, pasted back in another case.
+LISTED, TYPED = "Shop", "shop"
 
 
 @contextmanager
@@ -126,23 +135,83 @@ async def test_a_persisted_spelling_round_trips(dotted_ds: DatasourceConfig, tmp
     await _no_drift(ds, storage, store)
 
 
-def _named(tree: ast.AST) -> Generator[tuple[int, str]]:
+@contextmanager
+def _sqlite_with_shop(tmp_path: Path) -> Generator[DatasourceConfig]:
+    """A SQLite database holding ``in_main``, every connection attaching a file holding ``orders`` as ``Shop``."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    main, shop = tmp_path / "main.db", tmp_path / "shop.db"
+    with transaction(str(main)) as conn:
+        conn.execute("CREATE TABLE in_main (x INTEGER)")
+    with transaction(str(shop)) as conn:
+        conn.execute("CREATE TABLE orders (x INTEGER)")
+    ds = DatasourceConfig(name="ds", type="sqlite", database=str(main))
+    engine_factory.invalidate_engine(ds)
+    engine = engine_factory.get_engine(ds)
+
+    @event.listens_for(engine, "connect", insert=True)  # before SLayer's query_only
+    def _attach(dbapi_conn: Any, _rec: Any) -> None:
+        dbapi_conn.execute(f"ATTACH DATABASE '{shop}' AS \"{LISTED}\"")
+
+    try:
+        yield ds
+    finally:
+        engine_factory.invalidate_engine(ds)
+
+
+@pytest.fixture(params=["duckdb", "sqlite"])
+def shop_ds(request: pytest.FixtureRequest, tmp_path: Path) -> Generator[DatasourceConfig]:
+    """A datasource on each in-process backend whose default schema sits beside schema ``Shop``."""
+    if request.param == "duckdb":
+        yield duck_datasource(tmp_path / "db", seed=False,
+                              extra=[f'CREATE SCHEMA "{LISTED}"', f'CREATE TABLE "{LISTED}".orders (x INTEGER)'])
+        return
+    with _sqlite_with_shop(tmp_path / "db") as ds:
+        yield ds
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+async def test_a_case_differing_spelling_round_trips(shop_ds: DatasourceConfig, surface: str, tmp_path: Path) -> None:
+    store = str(tmp_path / "store")
+    storage = YAMLStorage(base_dir=store)
+    await storage.save_datasource(shop_ds)
+    assert LISTED in await _printed_hint(shop_ds, storage)
+    await _paste(surface, ds=shop_ds, storage=storage, store=store, spelling=TYPED)
+    orders = await storage.get_dataset("orders", data_source=shop_ds.name)
+    assert orders is not None
+    assert orders.sql_table == f"{LISTED}.orders"
+    async with owned_query_engine(storage=storage) as engine:
+        entries = await engine.validate_datasets(data_source=shop_ds.name)
+    assert not [e for e in entries if isinstance(e, WholeDatasetDelete)], entries
+    result = run_cli_in_process(["validate-datasets", "--datasource", shop_ds.name, "--force-clean", "--yes",
+                                 "--storage", store])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert await storage.get_dataset("orders", data_source=shop_ds.name) is not None
+
+
+def _named(tree: ast.AST, names: frozenset[str]) -> Generator[tuple[int, str]]:
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in BANNED:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names:
             yield node.lineno, node.name
-        elif isinstance(node, ast.Name) and node.id in BANNED:
+        elif isinstance(node, ast.Name) and node.id in names:
             yield node.lineno, node.id
-        elif isinstance(node, ast.Attribute) and node.attr in BANNED:
+        elif isinstance(node, ast.Attribute) and node.attr in names:
             yield node.lineno, node.attr
-        elif isinstance(node, ast.alias) and node.name in BANNED:
+        elif isinstance(node, ast.alias) and node.name in names:
             yield getattr(node, "lineno", 0), node.name
 
 
+def _found(names: frozenset[str]) -> list[str]:
+    return [f"{path.relative_to(REPO).as_posix()}:{line} {name}"
+            for path in sorted((REPO / "slayer").rglob("*.py"))
+            for line, name in _named(ast.parse(path.read_text(encoding="utf-8")), names)]
+
+
 def test_no_code_joins_or_splits_schema_text() -> None:
-    found = [f"{path.relative_to(REPO).as_posix()}:{line} {name}"
-             for path in sorted((REPO / "slayer").rglob("*.py"))
-             for line, name in _named(ast.parse(path.read_text(encoding="utf-8")))]
-    assert found == []
+    assert _found(BANNED) == []
+
+
+def test_no_code_compares_live_names_outside_the_name_equality() -> None:
+    assert _found(RETIRED) == []
 
 
 def test_a_schema_ref_has_no_joined_token() -> None:

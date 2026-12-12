@@ -28,7 +28,7 @@ from slayer.sql.dialects.base import (
 )
 from slayer.sql.dialects._ordered_set_split import ranked_percentiles, split_percentile_selects
 from slayer.sql.dialects.patterns import JAVA, RegexFlavour
-from slayer.sql.dialects.reflection import TableLocation
+from slayer.sql.dialects.reflection import NameEquality, TableLocation
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -264,6 +264,7 @@ class PrestoFamilyDialect(SqlDialect):
 
 class TrinoDialect(PrestoFamilyDialect):
     enforces_unique_keys: ClassVar[bool] = False
+    name_equality: ClassVar[NameEquality] = NameEquality.uniform("lower")
     set_all_native: ClassVar[bool] = True
     sqlglot_name: str = "trino"
     decimal_text_exponent: ClassVar[bool] = False
