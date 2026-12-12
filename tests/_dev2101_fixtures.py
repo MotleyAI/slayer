@@ -328,7 +328,7 @@ def day(value: Any) -> str | None:
     return None if value is None else str(value)[:10]
 
 
-async def emit(query: SlayerQuery, *, dialect: str, datasets: Iterable[SlayerDataset] | None = None,
+async def emit(query: SlayerQuery | list[SlayerQuery | dict], *, dialect: str, datasets: Iterable[SlayerDataset] | None = None,
                datasource_fields: dict | None = None) -> str:
     """Dry-run SQL for ``query`` over the dev2101 datasets on ``dialect`` (asserts it parses there)."""
     first, *rest = list(datasets) if datasets is not None else dev2101_datasets()

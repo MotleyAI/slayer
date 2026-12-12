@@ -633,6 +633,8 @@ carve_outs:
   - {name: _WINDOWED_COLUMN_BYTES, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: relation_column, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: windowed_column, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: layer_window_column, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: nested_window_column, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: _joined_column, file: slayer/sql/naming.py, reason: "physical database or result-set column"}
   - {name: joined_columns, file: slayer/sql/naming.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/sql/render/cte_assembly.py, reason: "SQL column in a SQL AST, statement or wire surface"}
@@ -643,6 +645,9 @@ carve_outs:
   - {name: respelled_columns, file: slayer/sql/root_scope.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/sql/scope.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: joins, file: slayer/sql/scope_check.py, reason: "SQL JOIN as an operation"}
+  - {name: _CASE_INSENSITIVE_COLUMNS, file: slayer/sql/scope_check.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: _Columns, file: slayer/sql/scope_check.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: columns, file: slayer/sql/scope_check.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: HasColumn, file: slayer/sql/session_policy.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
   - {name: _apply_column_ruleset, file: slayer/sql/session_policy.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
   - {name: _apply_join_ruleset, file: slayer/sql/session_policy.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
