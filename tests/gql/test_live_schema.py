@@ -135,6 +135,13 @@ def test_requests_during_a_rebuild(served: TestClient, stored: YAMLStorage, buil
         on_loop(served, release)
         asking.join()
         pytest.fail("a request during a rebuild waited for the build")
+
+    async def started() -> None:
+        async with asyncio.timeout(10):
+            while builds.count == 0:
+                await asyncio.sleep(0.01)
+
+    on_loop(served, started)
     assert (builds.count, builds.released) == (1, 0)
     assert len(answers) == 2
     for response in answers:
