@@ -86,8 +86,10 @@ def _assert_library_parses() -> None:
 
 def test_json_cells_are_the_servers_text(client: SlayerSQLClient, run: Callable[..., ExecutionResult]) -> None:
     (row,) = run(client, "SELECT 1").rows
-    assert isinstance(row["o"], JsonText) and row["o"] == '{"a":1}'
-    assert isinstance(row["jn"], JsonText) and row["jn"] == "null"
+    assert isinstance(row["o"], JsonText)
+    assert row["o"] == '{"a":1}'
+    assert isinstance(row["jn"], JsonText)
+    assert row["jn"] == "null"
     assert row["sn"] is None
     assert row["l"] == ['{"b":2}', "null"]
     assert all(isinstance(e, JsonText) for e in row["l"])

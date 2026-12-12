@@ -235,7 +235,8 @@ A column's type is known without running the statement: `Describe` reads no data
 | `Timestamp`, zoned timestamp | `timestamp` (1114) |
 | list, JSON, untyped | `text` (25) |
 
-A list travels as its JSON array text and a JSON value as its JSON text. Other values are encoded as on every SLayer
+A list travels as its JSON array text and a JSON-typed value as the database's JSON text, a JSON `null` as the text
+`null` and SQL NULL as NULL. Other values are encoded as on every SLayer
 output: a UUID as its string, bytes as `\x` followed by lowercase hex, an interval as an ISO-8601 duration.
 `CAST(<expr> AS <type>)` is reported with the cast's type.
 

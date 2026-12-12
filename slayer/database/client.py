@@ -33,6 +33,7 @@ from slayer import async_utils
 from slayer.async_utils import on_caller_thread, run_sync
 from slayer.core.deprecation import warn_deprecated
 from slayer.core.enums import DataType
+from slayer.core.format import JsonText
 from slayer.core.models import DatasourceConfig
 from slayer.core.warnings import SlayerStatementTimeoutSkippedWarning, StatementTimeoutSkippedWarning
 from slayer.database import engine_factory, server_profiles
@@ -57,6 +58,7 @@ from slayer.sql.dialects.reflection import (
     NameEquality,
     ObjectListing,
     ReflectedColumn,
+    ResultCellKind,
     ResultColumnType,
     SchemaLocation,
     TableKeys,
@@ -1652,8 +1654,10 @@ async def _execute_sql_async(
         ) as skipped:
             timing.record("set_timeout", _t)
             _t = timing.start()
-            result = await _exec_verbatim_async(conn, sql)
-            rows = _fetch_rows(result, dialect=dialect_for_ds_type(db_type))
+            dialect = dialect_for_ds_type(db_type)
+            with dialect.reading_results():
+                result = await _exec_verbatim_async(conn, sql)
+                rows = _fetch_rows(result, dialect=dialect)
             if writes or not result.returns_rows:
                 await conn.commit()
             timing.record("query", _t)
@@ -1749,13 +1753,15 @@ def _execute_sql_sync(
     transaction_local: bool = False,
     writes: bool = False,
 ) -> ExecutionResult:
+    dialect = dialect_for_ds_type(db_type)
     with engine.connect() as conn, _statement_timeout(
-        conn, engine=engine, dialect=dialect_for_ds_type(db_type),
+        conn, engine=engine, dialect=dialect,
         datasource_name=datasource_name or str(engine.url), timeout_seconds=timeout_seconds,
         transaction_local=transaction_local,
     ) as skipped:
-        result = _exec_verbatim(conn=conn, sql=sql)
-        rows = _fetch_rows(result, dialect=dialect_for_ds_type(db_type))
+        with dialect.reading_results():
+            result = _exec_verbatim(conn=conn, sql=sql)
+            rows = _fetch_rows(result, dialect=dialect)
         if writes or not result.returns_rows:
             conn.commit()
     return ExecutionResult(rows=rows, warnings=skipped)
@@ -1870,21 +1876,47 @@ async def _until_done(fut: asyncio.Future[Any]) -> None:
         raise
 
 
+def _json_elements(value: Any) -> Any:
+    """A list (or driver tuple) with each text element, at any depth, as JSON text; anything else unchanged."""
+    if isinstance(value, str):
+        return JsonText.of(value)
+    if isinstance(value, (list, tuple)):
+        return [_json_elements(e) for e in value]
+    return value
+
+
+def _cell_reader(*, reader: Callable[[Any], Any] | None, kind: ResultCellKind) -> Callable[[Any], Any]:
+    """One column's read of a cell: the dialect's reader, then JSON text marking by ``kind``, then a tuple as a list."""
+
+    def read(v: Any) -> Any:
+        if v is None:
+            return None
+        if reader is not None:
+            v = reader(v)
+        # A list in a JSON column is a repeated one (BigQuery): driver JSON decoding is off.
+        if (kind is ResultCellKind.JSON and isinstance(v, (str, list, tuple))) or (
+            kind is ResultCellKind.JSON_LIST and isinstance(v, (list, tuple))
+        ):
+            return _json_elements(v)
+        return list(v) if isinstance(v, tuple) else v
+
+    return read
+
+
 def _fetch_rows(result, *, dialect: SqlDialect) -> list[dict[str, Any]]:
-    """A row-returning result's rows, each cell read by its dialect reader and each driver tuple as a Python
-    list; a statement returning none (DDL) yields ``[]``."""
+    """A row-returning result's rows, each column classified once from the cursor description and each cell read by
+    ``_cell_reader``; a statement returning none (DDL) yields ``[]``."""
     if not result.returns_rows:
         return []
     columns = list(result.keys())
-    description = getattr(getattr(result, "cursor", None), "description", None)
+    description = getattr(getattr(result, "cursor", None), "description", None) or []
     readers = dialect.result_readers(description) if description else {}
-
-    def cell(i: int, v: Any) -> Any:
-        if v is not None and i in readers:
-            v = readers[i](v)
-        return list(v) if isinstance(v, tuple) else v
-
-    return [{c: cell(i, v) for i, (c, v) in enumerate(zip(columns, row))} for row in result.fetchall()]
+    kinds = [dialect.result_cell_kind(d) for d in description]
+    cells = [
+        _cell_reader(reader=readers.get(i), kind=kinds[i] if i < len(kinds) else ResultCellKind.OTHER)
+        for i in range(len(columns))
+    ]
+    return [{c: read(v) for c, read, v in zip(columns, cells, row)} for row in result.fetchall()]
 
 
 def _typed_failure(exc: BaseException) -> SqlClientError | None:

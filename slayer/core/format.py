@@ -5,6 +5,7 @@ import decimal
 import json
 import math
 import numbers
+import re
 import uuid
 from enum import Enum
 from typing import Any
@@ -195,6 +196,72 @@ def format_number(value: float | decimal.Decimal, format_spec: NumberFormat) -> 
 # --------------------------------------------------------------------------- #
 # The result-value codec: one JSON form and one text form per value.
 # --------------------------------------------------------------------------- #
+class JsonText(str):
+    """A JSON-typed result cell: the database's JSON text, verbatim."""
+
+    __slots__ = ()
+
+    @classmethod
+    def of(cls, text: str | bytes | bytearray | memoryview) -> "JsonText":
+        """``text`` (bytes as UTF-8) as JSON text."""
+        return cls(bytes(text).decode() if isinstance(text, (bytes, bytearray, memoryview)) else text)
+
+
+_JSON_TOKEN = re.compile(
+    r'[ \t\n\r]*(?:(?P<value>"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"'
+    r"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)|(?P<punct>[\[\]{},:]))"
+)
+_TRAILING_SPACE = re.compile(r"[ \t\n\r]*")
+
+
+def _after_value(closers: list[str], punct: str | None) -> str | None:
+    if punct == ",":
+        return "value" if closers[-1] == "]" else "key"
+    if punct == closers[-1]:
+        closers.pop()
+        return "after"
+    return None
+
+
+def _open_value(closers: list[str], value: str | None, punct: str | None) -> str | None:
+    if value is not None:
+        return "after"
+    if punct in ("[", "{"):
+        closers.append("]" if punct == "[" else "}")
+        return "first" if punct == "[" else "first_key"
+    return None
+
+
+def _json_step(expect: str, closers: list[str], value: str | None, punct: str | None) -> str | None:
+    """The state after one token, ``None`` when the token is invalid there."""
+    if expect in ("first", "first_key") and punct == closers[-1]:
+        closers.pop()
+        return "after"
+    if expect in ("key", "first_key"):
+        return "colon" if value is not None and value.startswith('"') else None
+    if expect == "colon":
+        return "value" if punct == ":" else None
+    if expect == "after":
+        return _after_value(closers, punct)
+    return _open_value(closers, value, punct)
+
+
+def _is_strict_json(text: str) -> bool:
+    """Whether ``text`` is one RFC 8259 JSON value (no ``NaN`` / ``Infinity``); iterative, so any depth."""
+    closers: list[str] = []  # the open containers' closing brackets
+    expect: str | None = "value"  # value | first (value or closer) | key | first_key (key or closer) | colon | after
+    pos = 0
+    while not (expect == "after" and not closers):
+        token = _JSON_TOKEN.match(text, pos)
+        if token is None or expect is None:
+            return False
+        pos = token.end()
+        expect = _json_step(expect, closers, token.group("value"), token.group("punct"))
+        if expect is None:
+            return False
+    return _TRAILING_SPACE.fullmatch(text, pos) is not None
+
+
 def _duration(value: dt.timedelta) -> str:
     """ISO-8601 duration; a negative interval is ``-`` + its magnitude's duration."""
     sign = "-" if value < dt.timedelta(0) else ""
@@ -243,6 +310,8 @@ def _write_json(value: object, *, indent: int | None, depth: int) -> str:
         return "null"
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, JsonText) and _is_strict_json(value):
+        return str(value)
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, (numbers.Number, decimal.Decimal)):

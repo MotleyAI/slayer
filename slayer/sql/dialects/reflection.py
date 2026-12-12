@@ -7,6 +7,7 @@ import re
 import string
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
+from enum import Enum
 from typing import Annotated, Any, Literal, Protocol, TypeVar
 
 import sqlalchemy as sa
@@ -437,6 +438,51 @@ def info_schema_list_element(data_type_str: str | None) -> DataType | None:
     if info_schema_list_element(inner) is not None or inner.upper().startswith(("STRUCT", "MAP", "UNION", "ROW")):
         return DataType.OPAQUE
     return info_schema_type(unwrap_clickhouse_wrapper_str(inner))[0]
+
+
+class ResultCellKind(str, Enum):
+    """How a result column's cells are read: JSON text, a list of JSON texts, another list, or as the driver
+    returns them."""
+
+    JSON = "json"
+    JSON_LIST = "json_list"
+    LIST = "list"
+    OTHER = "other"
+
+
+def _list_inner(text: str) -> str | None:
+    """A list type's element type text (``""`` for Snowflake's untyped ``ARRAY``), else ``None``."""
+    upper = text.upper()
+    if upper == "ARRAY":
+        return ""
+    bracket = re.fullmatch(r"(.+?)\s*\[[0-9]*\]", text, flags=re.DOTALL)
+    if bracket is not None:
+        return bracket.group(1)
+    if upper.startswith(("LIST(", "ARRAY(", "ARRAY<")) and upper.endswith((")", ">")):
+        return text[min(i for i in (text.find("("), text.find("<")) if i >= 0) + 1:-1].strip()
+    return None
+
+
+def _type_name_kind(name: str | None, *, json_types: frozenset[str]) -> ResultCellKind:
+    if not name:
+        return ResultCellKind.OTHER
+    text = unwrap_clickhouse_wrapper_str(name)
+    inner = _list_inner(text)
+    if inner is not None:
+        element = _type_name_kind(inner, json_types=json_types)
+        is_json = element in (ResultCellKind.JSON, ResultCellKind.JSON_LIST)
+        return ResultCellKind.JSON_LIST if is_json else ResultCellKind.LIST
+    head = text.partition("(")[0].strip().upper()
+    return ResultCellKind.JSON if head in json_types and head != "ARRAY" else ResultCellKind.OTHER
+
+
+def result_cell_kind(column: ResultColumnType | None, *, json_types: frozenset[str]) -> ResultCellKind:
+    """``column``'s cell kind; a JSON type is one of ``json_types`` in any case or wrapper, Snowflake's ``ARRAY``
+    a list."""
+    if column is None:
+        return ResultCellKind.OTHER
+    kind = _type_name_kind(column.db_type, json_types=json_types)
+    return ResultCellKind.LIST if kind is ResultCellKind.OTHER and column.type.is_list else kind
 
 
 def result_column_type_of_name(

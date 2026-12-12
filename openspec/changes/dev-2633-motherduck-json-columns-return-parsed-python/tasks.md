@@ -28,17 +28,17 @@
   (`test_an_abandoned_statement_is_still_cancelled_at_its_timeout`): wait on the task and the server's receipt with a
   `_PROMPT` deadline; a task finished first is awaited so its error surfaces; the task is always awaited before the
   test ends — verify the test still passes and fails fast (not hangs) when `execute` raises early
-- [ ] 1.10 Leave `tests/integration/test_dev2172_postgres.py` unchanged; it must still pass after implementation
+- [x] 1.10 Leave `tests/integration/test_dev2172_postgres.py` unchanged; it must still pass after implementation
 - [x] 1.11 Unit tests for decision 15: the parser attribute the wrapper replaces exists in the installed
   `google-cloud-bigquery`; code outside SLayer's execute / fetch still gets the library's parsed JSON
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 Add `JsonText(str)` to `slayer/core/format.py` and its JSON / text forms in the one codec (strict validity
+- [x] 2.1 Add `JsonText(str)` to `slayer/core/format.py` and its JSON / text forms in the one codec (strict validity
   check, verbatim embed, JSON-string fallback) — verify 1.1 passes
-- [ ] 2.2 Add the shared JSON-type classifier on the dialect (reads `json_db_types`, normalises case / wrappers /
+- [x] 2.2 Add the shared JSON-type classifier on the dialect (reads `json_db_types`, normalises case / wrappers /
   array forms, excludes `ARRAY`-typed) — verify 1.2 passes
-- [ ] 2.3 Replace `_fetch_rows`' reader application with one metadata-driven read step: classify each column once,
+- [x] 2.3 Replace `_fetch_rows`' reader application with one metadata-driven read step: classify each column once,
   apply the dialect's `result_readers`, then mark JSON cells and JSON list elements as `JsonText`, in that order —
   verify 1.6 passes
 - [ ] 2.4 Add one dialect hook that keeps JSON as text on an engine, installed on every engine path (factory sync
@@ -46,16 +46,16 @@
   processor; Postgres covers psycopg (sync and async), psycopg2, pg8000 and asyncpg, scalar and array JSON types;
   MotherDuck's psycopg too; any other driver 1.8's probes show decoding — verify 1.3, 1.4, 1.5 pass
   (BigQuery: decision 15)
-- [ ] 2.5 Make the integration tests of 1.8 pass where runnable locally (testcontainers suites; Snowflake / BigQuery
+- [x] 2.5 Make the integration tests of 1.8 pass where runnable locally (testcontainers suites; Snowflake / BigQuery
   with local credentials); the rest in CI
-- [ ] 2.6 Verify 1.7 and 1.10 pass
+- [x] 2.6 Verify 1.7 and 1.10 pass
 
 ## 3. Docs and gates
 
-- [ ] 3.1 `docs/reference/python-client.md`: a JSON column's cells are `str` holding the database's JSON text (was a
+- [x] 3.1 `docs/reference/python-client.md`: a JSON column's cells are `str` holding the database's JSON text (was a
   parsed `dict` / `list`); JSON `null` is the text `null` — verify the page builds in `zensical.toml` nav (already
   linked)
-- [ ] 3.2 `docs/interfaces/pg-facade.md`: a JSON value travels as the server's JSON text, JSON `null` as the text
+- [x] 3.2 `docs/interfaces/pg-facade.md`: a JSON value travels as the server's JSON text, JSON `null` as the text
   `null`
-- [ ] 3.3 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline),
+- [x] 3.3 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline),
   `poetry run la-arch-check` — all clean
