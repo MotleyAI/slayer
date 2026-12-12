@@ -254,18 +254,11 @@ class TestJoinRegistration:
         scope.enter_predicate("amount > 1")
         assert scope.relationship_paths.as_list() == []
 
-    def test_dual_scan_keeps_paths_that_expansion_removes(self) -> None:
-        """The pre-expansion scan is load-bearing.
+    def test_a_crossing_inlined_to_a_constant_keeps_its_path(self) -> None:
+        """The expansion records a crossed path before it inlines the target field.
 
-        ``customers.flag_const`` is a DERIVED field on customers whose sql is
-        the constant ``1``, so expansion rewrites the reference to ``1`` and the
-        relationship disappears from the expanded AST entirely. The relationship
-        is only discoverable by scanning BEFORE expansion.
-
-        The crossing ref must be the ONLY one in the predicate — with any other
-        surviving ``customers.*`` reference, an implementation that scans only
-        after expansion would still find the path and this test would pass
-        while proving nothing.
+        ``customers.flag_const`` is the constant ``1``, so the reference vanishes from the expanded AST; it must be
+        the predicate's ONLY ``customers`` reference, else a scan of the expanded text would find the path too.
         """
         customers = _customers()
         customers.fields.append(
@@ -287,8 +280,7 @@ class TestJoinRegistration:
         assert "customers" not in _sql_of(node), _sql_of(node)
         # ... and the relationship path is still registered
         assert ("customers",) in scope.relationship_paths.as_list(), (
-            "the pre-expansion scan did not run: a crossing ref that inlines "
-            "to a constant lost its relationship path"
+            "a crossing ref that inlines to a constant lost its relationship path"
         )
 
 

@@ -1,21 +1,21 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Create `tests/test_definition_reads_from_its_dataset.py` with the issue's fixture (customers
+- [x] 1.1 Create `tests/test_definition_reads_from_its_dataset.py` with the issue's fixture (customers
   `customer_key, credit, tier`: `(1, 10, gold)`, `(2, 20, silver)`, `(3, 40, bronze)`; orders `order_key,
   customer_key, status, tier`: orders 1–3 of customer 1, order 4 of customer 2, every `status` `ok`, every `tier` `o`;
   edge `orders.customer` many-to-one; fields `orders.ccred ≔ customer.credit`, `orders.ctier ≔ customer.tier`,
   `customers.utier ≔ upper(tier)`, `orders.cutier ≔ customer.utier`, `orders.rich` = `status` filtered by
   `customer.credit >= 20`, `orders.ustatus ≔ upper(orders.status)`), executed on `BACKENDS` (SQLite, DuckDB) through
   the module-scoped `seeded_exec_engine` pattern; verify it collects.
-- [ ] 1.2 One test per delta scenario of "Revisits are frame-local" (the new ones): reading back (`sum` and `count`
+- [x] 1.2 One test per delta scenario of "Revisits are frame-local" (the new ones): reading back (`sum` and `count`
   rows, plus the dry-run SQL joining `customers` twice), `error` refusal (`AssociationError`), no silent misread
   (`ctier`), derived field read back (`cutier`), field filter read back (`rich`), own-dataset qualifier (`ustatus`),
   population `orders` unchanged (`ccred`); verify the read-back, `ctier`, `cutier` and `rich` tests FAIL on the
   unfixed code (DB error or wrong rows) and the `error` / `ustatus` / population-`orders` guards pass.
-- [ ] 1.3 A `fragment_closure` unit test (`slayer/engine/reference_closure.py`): the closure of `orders.ccred`'s
+- [x] 1.3 A `fragment_closure` unit test (`slayer/engine/reference_closure.py`): the closure of `orders.ccred`'s
   definition at owner path `('customer',)` from root `customers` includes `('customer', 'customer')`; verify it FAILS on
   the unfixed code.
-- [ ] 1.4 Rename `tests/test_dev1745_mode_a_door.py::test_dual_scan_keeps_paths_that_expansion_removes` (e.g.
+- [x] 1.4 Rename `tests/test_dev1745_mode_a_door.py::test_dual_scan_keeps_paths_that_expansion_removes` (e.g.
   `test_a_crossing_inlined_to_a_constant_keeps_its_path`) and rewrite its docstring: the expansion records the crossed
   path before inlining; assertions unchanged. Verify it passes before and after the fix.
 
