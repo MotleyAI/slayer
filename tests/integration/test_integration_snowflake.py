@@ -78,6 +78,7 @@ from tests._dev2018_fixtures import (
 )
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
+from tests.integration._json_cells import check_json_cells
 from tests.integration._one_request import MARKERS, PATHS, assert_one_request_each, run_three
 from tests.integration import _dev2458_matrix as dev2458
 from tests import _dev2530_fixtures as dev2530
@@ -1613,3 +1614,10 @@ async def test_the_name_equality_follows_the_session_parameter(sf_ignoring_case:
 async def test_the_name_equality_is_exact_by_default(sf_datasource: DatasourceConfig) -> None:
     equality = await _sf_name_equality(sf_datasource)
     assert equality.schema_key("Mixed") != equality.schema_key("MIXED")
+
+
+def test_json_column_cells_are_the_servers_json_text(sf_datasource: DatasourceConfig) -> None:
+    check_json_cells(
+        sf_datasource,
+        "SELECT PARSE_JSON('{\"a\":1}') AS o, PARSE_JSON('null') AS jn, NULL::VARIANT AS sn",
+    )

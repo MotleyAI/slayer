@@ -73,6 +73,10 @@ logical types). Import law: `database -> core` and `sql -> core` already exist; 
 14. **The spec delta explicitly removes "a JSON value the driver has already decoded to a scalar SHALL be written as
     that scalar"**; tests assert the client's `JsonText` cells directly, and
     `tests/integration/test_dev2172_postgres.py` stays unchanged as an output-compatibility check. (codex)
+15. **BigQuery's JSON decoding is switched off by wrapping the client library's JSON cell parser once; the wrapper
+    returns the server's text only while SLayer's client executes and fetches** (a context variable set around both,
+    in the same thread). `google-cloud-bigquery` parses JSON in a module-level parser with no per-connection hook,
+    and a process-wide switch would change results for other code using the library in the same process. (user)
 
 ## Risks / Trade-offs
 
