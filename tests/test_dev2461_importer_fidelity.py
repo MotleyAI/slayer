@@ -29,7 +29,6 @@ from slayer.core.enums import DataType, JoinType
 from slayer.core.errors import (
     AmbiguousHopError,
     AmbiguousReferenceError,
-    CanonicalAliasShadowsFieldError,
     ListTypeError,
     UnknownReferenceError,
 )
@@ -361,10 +360,8 @@ class TestQuotedNames:
     @pytest.mark.parametrize("ref", ['"AMOUNT"', 'shared."AMOUNT"', "AMOUNT"])
     async def test_an_exact_saved_metric_beats_a_field_in_another_spelling(self, engine: SlayerQueryEngine,
                                                                            ref: str) -> None:
-        # Reaching the metric (not the field ``amount``) meets the shadowed-alias refusal on its own dataset.
-        query = q(population="shared", metrics=[m(ref, "a")])
-        with pytest.raises(CanonicalAliasShadowsFieldError):
-            await engine.execute(query)
+        resp = await engine.execute(q(population="shared", metrics=[m(ref, "a")]))
+        assert num(single(resp, "a")) == 60.0
 
     async def test_an_exact_saved_metric_beats_a_field_from_another_dataset(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(population="orders", metrics=[m('shared."AMOUNT"', "a")]))

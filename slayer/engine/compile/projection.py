@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Dict, FrozenSet, List, Optional
+from typing import Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from slayer.core.enums import DataType
 from slayer.core.format import NumberFormat
 from slayer.engine.key_metadata import SlotTyping
-from slayer.engine.elaborate_env import check_canonical_alias_shadows_field, check_duplicate_metric_name
+from slayer.engine.elaborate_env import check_duplicate_metric_name
 from slayer.core.keys import (
     AggregateKey,
     ArithmeticKey,
@@ -46,11 +46,6 @@ __all__ = [
     "filter_referenced_slot_ids",
 ]
 
-# Hoisted from the two signatures below: a paren inside a keyword-only default
-# string breaks rope's patchedast (dr-refactor), so keep the literal here.
-_HOST_FALLBACK_NAME = "(host)"
-
-
 # ValueRegistry
 
 
@@ -70,20 +65,10 @@ def _fill_missing_metadata(
 
 
 class ValueRegistry:
-    """Interns ``ValueKey``s by structural identity into ``ValueSlot``s; ``source_field_names`` drives alias-collision checks."""
+    """Interns ``ValueKey``s by structural identity into ``ValueSlot``s."""
 
-    def __init__(
-        self,
-        *,
-        typing: SlotTyping,
-        source_field_names: Optional[FrozenSet[str]] = None,
-        host_dataset_name: str = _HOST_FALLBACK_NAME,
-    ) -> None:
+    def __init__(self, *, typing: SlotTyping) -> None:
         self._typing = typing
-        self._source_fields: FrozenSet[str] = (
-            source_field_names or frozenset()
-        )
-        self._host_dataset_name = host_dataset_name
         self._slots: Dict[SlotId, ValueSlot] = {}
         self._by_key: Dict[ValueKey, SlotId] = {}
         self._declared_names: Dict[str, SlotId] = {}
@@ -111,17 +96,6 @@ class ValueRegistry:
             n += 1
         return f"{declared_name}_{n}"
 
-    def _validate_alias_collisions(self, *, declared_name: str, canonical_alias: Optional[str]) -> None:
-        """A renamed metric's canonical alias may not shadow a source field (a user-written name may)."""
-        check_canonical_alias_shadows_field(
-            expression=declared_name,
-            canonical=canonical_alias if (
-                canonical_alias is not None
-                and canonical_alias.casefold() in {f.casefold() for f in self._source_fields}
-            ) else None,
-            dataset=self._host_dataset_name,
-        )
-
     def intern(
         self,  # NOSONAR(S107) — keyword-only slot metadata, not positional sprawl
         *,
@@ -129,7 +103,6 @@ class ValueRegistry:
         declared_name: str,
         phase: Phase,
         public_name: Optional[str] = None,
-        canonical_alias: Optional[str] = None,
         hidden: bool = False,
         type: Optional[DataType] = None,
         element_type: Optional[DataType] = None,
@@ -139,8 +112,6 @@ class ValueRegistry:
         format: Optional[NumberFormat] = None,
         is_dimension: bool = False,
     ) -> SlotId:
-        self._validate_alias_collisions(declared_name=declared_name, canonical_alias=canonical_alias)
-
         existing_sid = self._by_key.get(key)
         if existing_sid is not None:
             return self._merge_into_existing(
@@ -362,20 +333,14 @@ class ProjectionPlanner:
         filters: List[BoundFilter],
         order: List[OrderSpec],
         typing: SlotTyping,
-        source_field_names: Optional[FrozenSet[str]] = None,
-        host_dataset_name: str = _HOST_FALLBACK_NAME,
     ) -> ProjectionPlan:
-        registry = ValueRegistry(
-            typing=typing,
-            source_field_names=source_field_names,
-            host_dataset_name=host_dataset_name,
-        )
+        registry = ValueRegistry(typing=typing)
         # Claim every declared name before interning so hidden-name uniquification
         # is order-independent.
         registry.reserve_public_names(
             name
             for m in metrics
-            for name in (m.declared_name, m.public_name, m.canonical_alias)
+            for name in (m.declared_name, m.public_name)
         )
         public_projection: List[SlotId] = []
         for m in metrics:
@@ -391,7 +356,6 @@ class ProjectionPlanner:
                 key=m.bound.value_key,
                 declared_name=m.declared_name,
                 public_name=m.public_name,
-                canonical_alias=m.canonical_alias,
                 phase=phase,
                 type=m.datatype,
                 element_type=m.element_type,

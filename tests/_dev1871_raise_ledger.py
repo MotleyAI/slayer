@@ -489,8 +489,6 @@ ROWS: Tuple[LedgerRow, ...] = (
          message="This metric references row-level …, not available at the query grain (not among the query dimensions).\n  at metric …"
          + SUGGEST + "Add the row-level reference to the query dimensions, or aggregate it.",
          category="checker", family="positions", user=True, owner="checker"),
-    _row(module=_EE, function="check_canonical_alias_shadows_field", exc="CanonicalAliasShadowsFieldError", message="",
-         category="checker", family="names", user=True, owner="checker"),
     _row(module=_EE, function="check_duplicate_metric_name", exc="DuplicateMetricNameError", message="",
          category="checker", family="names", user=True, owner="checker"),
     _row(module=_EE, function='check_dimension_call_known', exc='UnknownGranularityError',

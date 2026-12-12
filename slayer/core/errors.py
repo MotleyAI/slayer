@@ -805,8 +805,8 @@ class DuplicateMetricNameError(NameCollisionError):
         )
 
 
-class CanonicalAliasShadowsFieldError(NameCollisionError):
-    """An expression's canonical alias (``amount_sum`` for ``sum(amount)``) shadows a source field."""
+class _RetiredCanonicalAliasShadowsFieldError(NameCollisionError):
+    """Retired: nothing raises it; reached as ``CanonicalAliasShadowsFieldError`` and its 1.x name."""
 
     def __init__(self, expression: str, canonical: str, dataset: str) -> None:
         self.expression = expression
@@ -2036,7 +2036,6 @@ class QueryBackedCycleError(SlayerError, ValueError):
 _RENAMED_CLASSES = {
     "AmbiguousJoinPathError": "AmbiguousRelationshipPathError",
     "AmbiguousModelError": "AmbiguousDatasetError",
-    "CanonicalAliasShadowsColumnError": "CanonicalAliasShadowsFieldError",
     "CircularJoinPathError": "CircularRelationshipPathError",
     "ColumnCycleError": "DatasetFieldCycleError",
     "ColumnSqlStatementError": "FieldSqlStatementError",
@@ -2067,8 +2066,11 @@ if TYPE_CHECKING:
     @deprecated("AmbiguousModelError is deprecated; use AmbiguousDatasetError", category=None)
     class AmbiguousModelError(AmbiguousDatasetError): ...
 
-    @deprecated("CanonicalAliasShadowsColumnError is deprecated; use CanonicalAliasShadowsFieldError", category=None)
-    class CanonicalAliasShadowsColumnError(CanonicalAliasShadowsFieldError): ...
+    @deprecated("CanonicalAliasShadowsFieldError is retired and never raised", category=None)
+    class CanonicalAliasShadowsFieldError(_RetiredCanonicalAliasShadowsFieldError): ...
+
+    @deprecated("CanonicalAliasShadowsColumnError is retired and never raised", category=None)
+    class CanonicalAliasShadowsColumnError(_RetiredCanonicalAliasShadowsFieldError): ...
 
     @deprecated("CircularJoinPathError is deprecated; use CircularRelationshipPathError", category=None)
     class CircularJoinPathError(CircularRelationshipPathError): ...
@@ -2136,8 +2138,15 @@ if TYPE_CHECKING:
     class UnsafeJoinInputError(UnsafeRelationshipInputError): ...
 
 
-from slayer.core import vocabulary  # noqa: E402  # ALLOW(import-not-top): circular — vocabulary imports errors
+from slayer.core import deprecation, vocabulary  # noqa: E402  # ALLOW(import-not-top): circular — vocabulary imports errors
+
+
+_RETIRED_CLASSES = frozenset({"CanonicalAliasShadowsFieldError", "CanonicalAliasShadowsColumnError"})
 
 
 def __getattr__(name: str) -> Any:
+    if name in _RETIRED_CLASSES:
+        deprecation.warn_deprecated(
+            f"slayer.core.errors.{name} is retired and never raised; it is removed in SLayer 3.0.", removal="3.0")
+        return _RetiredCanonicalAliasShadowsFieldError
     return vocabulary.renamed_name(name, namespace=globals(), renames=_RENAMED_CLASSES)
