@@ -1,16 +1,16 @@
 ## 1. Failing tests (pr-tests)
 
-- [ ] 1.1 Add joined-population cases to `CASES` in `tests/test_law_stage_output_names.py`, over the law's own
+- [x] 1.1 Add joined-population cases to `CASES` in `tests/test_law_stage_output_names.py`, over the law's own
   `orders` ⋈ `customers` fixtures (`o.customer_id = c.id`): a reference per alias, a computed dimension, an unnamed
   metric, a time dimension, an aliased entry, a nested join (`relation`), a case-variant alias (`O.status` under
   declared `o`) and a quoted alias (`"o".status`). The law expands a query-backed dataset, so these also run the
   save-time wrapper. Verify each new case fails on main (static names keep `o__`/`c__`, or the expansion raises the
   "rendered output columns … do not match" `ValueError`).
-- [ ] 1.2 Create `tests/test_joined_stage_names.py` (unit; SQLite and DuckDB through `tests/_slayer_sql_fixtures`
+- [x] 1.2 Create `tests/test_joined_stage_names.py` (unit; SQLite and DuckDB through `tests/_slayer_sql_fixtures`
   `scott_fixtures()`), one test per scenario of `specs/lang/query-results/spec.md` (the five CTE-over-a-join scenarios)
   and of `specs/queries/references/spec.md` (the five new joined-stage scenarios). Add a `converted(...)` check that
   the CTE statement lowers to a final query reading `x.dname` (no `d__`). Verify every test fails on main.
-- [ ] 1.3 Add a test that `build_flat_rename_wrapper` has no default for its population keyword (calling it without
+- [x] 1.3 Add a test that `build_flat_rename_wrapper` has no default for its population keyword (calling it without
   one raises `TypeError`), next to the existing wrapper tests (`tests/test_stage_wrapper_helper.py`). Verify it fails
   on main.
 
