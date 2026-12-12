@@ -80,7 +80,8 @@ def selected(nodes: list[FieldNode], *, fragments: Fragments, variables: Mapping
 
     for node in nodes:
         walk(node, ())
-    return Selected(leaves=[p for p, leaf in seen if leaf], objects=[p for p, leaf in seen if not leaf])
+    found = list(seen)
+    return Selected(leaves=[p for p, leaf in found if leaf], objects=[p for p, leaf in found if not leaf])
 
 
 def order_leaves(entry: Mapping[str, Any], *, prefix: Path = ()) -> list[tuple[Path, str]]:
@@ -204,26 +205,25 @@ class _Builder:
     def leaf(self, resolved: Resolved, *, ops: Mapping[str, Any], at: str) -> Condition:
         """The conditions one filter input puts on a member, all of which must hold."""
         left = self.operand(resolved)
-        parts: list[Condition] = []
-        for op, value in ops.items():
-            if op == "isNull":
-                if value is not None:
-                    parts.append(Cmp(op="is" if value else "is not", left=left, right=Literal(value=None)))
-            elif value is None and op in ("eq", "ne"):
-                parts.append(Cmp(op="is" if op == "eq" else "is not", left=left, right=Literal(value=None)))
-            elif op in ("in", "notIn"):
-                right = (self.members(resolved, values=value, at=f"{at}.{op}") if isinstance(value, list)
-                         else self.slot(value, as_text=False, at=f"{at}.{op}"))
-                parts.append(Cmp(op="in" if op == "in" else "not in", left=left, right=right))
-            elif op in _PATTERNS:
-                name, negated = _PATTERNS[op]
-                match = ScalarCall(name=name, args=(left, self.slot(value, as_text=True, at=f"{at}.{op}")))
-                parts.append(UnaryOp(op="not", operand=match) if negated else match)
-            else:
-                text = _binds_as_text(resolved.member, grain=resolved.grain, value=value)
-                parts.append(Cmp(op=_COMPARISONS[op], left=left, right=self.slot(value, as_text=text,
-                                                                                 at=f"{at}.{op}")))
-        return _all(parts)
+        return _all([self._operator(resolved, left=left, op=op, value=value, at=f"{at}.{op}")
+                     for op, value in ops.items() if op != "isNull" or value is not None])
+
+    def _operator(self, resolved: Resolved, *, left: Any, op: str, value: Any, at: str) -> Condition:
+        """The condition one filter operator puts on a member."""
+        if op == "isNull":
+            return Cmp(op="is" if value else "is not", left=left, right=Literal(value=None))
+        if value is None and op in ("eq", "ne"):
+            return Cmp(op="is" if op == "eq" else "is not", left=left, right=Literal(value=None))
+        if op in ("in", "notIn"):
+            right = (self.members(resolved, values=value, at=at) if isinstance(value, list)
+                     else self.slot(value, as_text=False, at=at))
+            return Cmp(op="in" if op == "in" else "not in", left=left, right=right)
+        if op in _PATTERNS:
+            name, negated = _PATTERNS[op]
+            match = ScalarCall(name=name, args=(left, self.slot(value, as_text=True, at=at)))
+            return UnaryOp(op="not", operand=match) if negated else match
+        text = _binds_as_text(resolved.member, grain=resolved.grain, value=value)
+        return Cmp(op=_COMPARISONS[op], left=left, right=self.slot(value, as_text=text, at=at))
 
     def where(self, where: Mapping[str, Any], *, prefix: Path = (), at: str = "where") -> Condition:
         """The condition a ``where`` input sets at the relationship path ``prefix``: every entry holds."""
@@ -269,6 +269,27 @@ def _filters(condition: Condition) -> list[str] | None:
     return [canonical_metric_text(Literal(value=False) if condition is False else condition)]
 
 
+def _selected_column(
+    resolved: Resolved,
+    *,
+    text: str,
+    dimensions: list[dict[str, str]],
+    time_dimensions: list[dict[str, str]],
+    metrics: list[dict[str, str]],
+) -> str:
+    """The alias of a selected member's column, added to the query's metrics, dimensions or time dimensions."""
+    if resolved.member.kind == "metric":
+        alias = f"_m{len(metrics)}"
+        metrics.append({"metric": text, "alias": alias})
+    elif resolved.grain is None:
+        alias = f"_d{len(dimensions)}"
+        dimensions.append({"field": text, "alias": alias})
+    else:
+        alias = f"_t{len(time_dimensions)}"
+        time_dimensions.append({"field": text, "granularity": resolved.grain, "alias": alias})
+    return alias
+
+
 def translate(
     entry: DatasetEntry,
     *,
@@ -293,16 +314,8 @@ def translate(
     tie_breakers: list[str] = []
     for path in selection.leaves:
         resolved = builder.resolve(path)
-        text = builder.text(resolved)
-        if resolved.member.kind == "metric":
-            alias = f"_m{len(metrics)}"
-            metrics.append({"metric": text, "alias": alias})
-        elif resolved.grain is None:
-            alias = f"_d{len(dimensions)}"
-            dimensions.append({"field": text, "alias": alias})
-        else:
-            alias = f"_t{len(time_dimensions)}"
-            time_dimensions.append({"field": text, "granularity": resolved.grain, "alias": alias})
+        alias = _selected_column(resolved, text=builder.text(resolved), dimensions=dimensions,
+                                 time_dimensions=time_dimensions, metrics=metrics)
         key = key_by_path[path] = builder.key(resolved, names=names, path=path)
         if resolved.member.kind == "dimension" and not resolved.member.is_list:
             tie_breakers.append(key)

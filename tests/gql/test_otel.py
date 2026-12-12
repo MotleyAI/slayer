@@ -203,7 +203,8 @@ def test_the_translated_query_replays_on_rest(shop: YAMLStorage) -> None:
     assert text is not None
     assert "paid" not in text
     assert "{__slayer_w0}" in text
-    assert '"_d0"' in text and '"_m0"' in text
+    assert '"_d0"' in text
+    assert '"_m0"' in text
     rest = client.post("/query", json={**json.loads(text), "variables": {"__slayer_w0": "paid"}})
     assert rest.status_code == 200
     assert [(r["_d0"], r["_m0"]) for r in rest.json()["data"]] == [

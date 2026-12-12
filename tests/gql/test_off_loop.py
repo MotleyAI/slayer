@@ -4,6 +4,7 @@ schema build's naming, typing and type building, run on other threads."""
 from __future__ import annotations
 
 import asyncio
+import gc
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -38,7 +39,17 @@ def _spin(seconds: float) -> None:
 
 
 async def _longest_gap(work: Awaitable[T]) -> tuple[T, float]:
-    """``work``'s result, and the longest gap between wake-ups of a task that wakes every 10 ms meanwhile."""
+    """``work``'s result, and the longest gap between wake-ups of a task that wakes every 10 ms meanwhile; the heap is
+    frozen, so a full collection's pause, which stalls every thread, is not measured."""
+    gc.collect()
+    gc.freeze()
+    try:
+        return await _gap_while(work)
+    finally:
+        gc.unfreeze()
+
+
+async def _gap_while(work: Awaitable[T]) -> tuple[T, float]:
     gaps: list[float] = []
     done = asyncio.Event()
 

@@ -161,6 +161,22 @@ def parse_request(body: dict[str, Any]) -> QueryRequest | QueryListRequest:
     return QueryListRequest.model_validate(body) if "queries" in body else QueryRequest.model_validate(body)
 
 
+async def _run_built(
+    *, engine: SlayerQueryEngine, query: SlayerQuery, variables: dict[str, Any], data_source: str | None,
+    cap: int | None,
+) -> QueryRun:
+    """A built query's run; with ``cap``, a query sent without ``limit`` returns at most ``cap`` rows and says so."""
+    if cap is None:
+        return await _execute(engine=engine, query=query, variables=variables, dry_run=False, explain=False,
+                              data_source=data_source)
+    capped_query, capped = cap_leaf(query, rows=cap)
+    run = await _execute(engine=engine, query=capped_query, variables=variables, dry_run=False, explain=False,
+                         data_source=data_source)
+    if capped:
+        cap_rows(run.result, rows=cap, hint=PAGE_HINT)
+    return run
+
+
 async def run_query(
     *,
     engine: SlayerQueryEngine,
@@ -172,16 +188,9 @@ async def run_query(
     """Run one ``POST /query`` body, or a built query with its ``variables``; ``data_source`` pins dataset names, and
     ``cap`` bounds the rows of a built query sent without ``limit``, announcing a cut."""
     if isinstance(body, SlayerQuery):
-        if cap is None:
-            return await _execute(engine=engine, query=body, variables=variables or {}, dry_run=False, explain=False,
-                                  data_source=data_source)
-        query, capped = cap_leaf(body, rows=cap)
-        run = await _execute(engine=engine, query=query, variables=variables or {}, dry_run=False, explain=False,
-                             data_source=data_source)
-        if capped:
-            cap_rows(run.result, rows=cap, hint=PAGE_HINT)
-        return run
-    request = parse_request(body) if isinstance(body, dict) else body
+        return await _run_built(engine=engine, query=body, variables=variables or {}, data_source=data_source,
+                                cap=cap)
+    request =parse_request(body) if isinstance(body, dict) else body
     run_kwargs: dict[str, Any] = {}
     # Conversions made while parsing the request body; the query built from its dump carries none.
     deprecations = request.deprecated_inputs if isinstance(request, QueryRequest) else ()

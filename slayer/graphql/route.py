@@ -112,6 +112,7 @@ _OTHER_METHODS = ["GET", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS"]
 _GRAPHQL_RESPONSE = "application/graphql-response+json"
 _JSON = "application/json"
 _ERROR_LIMIT = "Too many validation errors"
+_ERROR_TYPE = "error.type"
 # graphql-core 3.3 parses ``{ }`` unless told not to; 3.2 never does.
 _PARSE_OPTIONS = {"allow_empty_selection_sets": False} if "allow_empty_selection_sets" in signature(
     parse).parameters else {}
@@ -218,7 +219,7 @@ class _Media(BaseModel):
         """``body`` encoded in a worker thread, so other requests are answered meanwhile."""
         return self.encoded(await asyncio.to_thread(encode_json, body), status=status, headers=headers)
 
-    def encoded(self, content: bytes, *, status: int, headers: dict[str, str] | None = None) -> Response:
+    def encoded(self, content: str | bytes, *, status: int, headers: dict[str, str] | None = None) -> Response:
         """An answer already encoded."""
         return Response(content=content, status_code=status, media_type=self.media_type, headers=headers)
 
@@ -227,7 +228,7 @@ class _Media(BaseModel):
         span carries the code."""
         code = errors[0]["extensions"]["code"]
         usage_reporting.mark_failed(request_failure(code))
-        probes.current().set({"error.type": code})
+        probes.current().set({_ERROR_TYPE: code})
         return await self.answer({"errors": errors}, status=self.refused_status if status is None else status)
 
 
@@ -432,6 +433,62 @@ def _wants_page(request: Request) -> bool:
     return _qualities(request.headers.get("accept", "")).get("text/html", 0.0) > 0
 
 
+def _execution_errors(errors: list[GraphQLError], *, data: Any, roots: list[Path]) -> list[dict[str, Any]]:
+    """The answer's errors; usage counts the request failed, and the request span carries the error type."""
+    request_probe = probes.current()
+    if data is None:
+        usage_reporting.mark_failed(InternalFailure())
+        request_probe.set({_ERROR_TYPE: "INTERNAL"})
+        return [execution_error(e) for e in errors] or [internal()]
+    usage_reporting.mark_failed(request_failure(_first_failure(errors, roots=roots)))
+    if any("code" not in (e.extensions or {}) for e in errors):  # a value failed to be written
+        request_probe.set({_ERROR_TYPE: "INTERNAL"})
+    return [execution_error(e) for e in once_per_field(errors)]
+
+
+def _executed(
+    built: BuiltSchema, *, prepared: _Prepared, kept: RequestRun, body: _Body, introspection: bool,
+) -> tuple[bytes, bool]:
+    """The operation executed over the kept root-field runs, and its answer encoded; whether it holds errors."""
+    document = prepared.document
+    if document is None:
+        raise TypeError("an execution needs the parsed document")
+    result = execute(built.graphql_schema, document, variable_values=body.variables,
+                     operation_name=body.operation_name, context_value=kept,
+                     **({} if introspection else HIDE_SUGGESTIONS))
+    if isawaitable(result):
+        raise TypeError("a dataset root field resolved asynchronously")
+    answer: dict[str, Any] = {"data": result.data}
+    if result.data is None or result.errors:
+        errors = _execution_errors(result.errors or [], data=result.data,
+                                   roots=[plan.path for plan in prepared.checked.plans])
+        answer["errors"] = errors if introspection or HIDE_SUGGESTIONS else _without_suggestions(errors)
+    if kept.warnings:
+        answer["extensions"] = {"warnings": kept.warnings}
+    return encode_json(answer).encode(), "errors" in answer
+
+
+async def _answered(
+    built: BuiltSchema, *, body: _Body, media: _Media, engine: SlayerQueryEngine, settings: GraphQLSettings,
+    run: QueryRunner,
+) -> Response:
+    """``body``'s answer under ``built``: refused, a cached introspection answer, or executed over its runs."""
+    prepared = await asyncio.to_thread(_prepared, built, body=body, settings=settings)
+    if prepared.errors:
+        return await media.refuse(prepared.errors)
+    key = (body.query, body.operation_name)
+    cached = built.answers.get(key) if prepared.cacheable else None
+    if cached is not None:
+        return media.encoded(cached, status=200)
+    checked = prepared.checked
+    kept = await run_fields(checked.plans, engine=engine, settings=settings, run=run, share=checked.share)
+    content, failed = await asyncio.to_thread(_executed, built, prepared=prepared, kept=kept, body=body,
+                                              introspection=settings.introspection)
+    if prepared.cacheable and not failed:
+        built.answers.put(key, content, max_bytes=settings.introspection_cache_bytes)
+    return media.encoded(content, status=200)
+
+
 def add_graphql_route(
     app: FastAPI, *, engine: SlayerQueryEngine, settings: GraphQLSettings, graphiql: bool, run: QueryRunner,
 ) -> LiveSchema:
@@ -459,52 +516,7 @@ def add_graphql_route(
             usage_reporting.mark_failed(InternalFailure())
             return await media.answer({"errors": [internal(str(error))]}, status=503,
                                       headers={"Retry-After": str(error.retry_after)})
-        return await _run(built, body=body, media=media)
-
-    async def _run(built: BuiltSchema, *, body: _Body, media: _Media) -> Response:
-        prepared = await asyncio.to_thread(_prepared, built, body=body, settings=settings)
-        if prepared.errors:
-            return await media.refuse(prepared.errors)
-        key = (body.query, body.operation_name)
-        cached = built.answers.get(key) if prepared.cacheable else None
-        if cached is not None:
-            return media.encoded(cached, status=200)
-        checked = prepared.checked
-        kept = await run_fields(checked.plans, engine=engine, settings=settings, run=run, share=checked.share)
-        content, failed = await asyncio.to_thread(_executed, built, prepared=prepared, kept=kept, body=body)
-        if prepared.cacheable and not failed:
-            built.answers.put(key, content, max_bytes=settings.introspection_cache_bytes)
-        return media.encoded(content, status=200)
-
-    def _executed(
-        built: BuiltSchema, *, prepared: _Prepared, kept: RequestRun, body: _Body,
-    ) -> tuple[bytes, bool]:
-        """The operation executed over the kept root-field runs, and its answer encoded; whether it holds errors."""
-        document = prepared.document
-        if document is None:
-            raise TypeError("an execution needs the parsed document")
-        result = execute(built.graphql_schema, document, variable_values=body.variables,
-                         operation_name=body.operation_name, context_value=kept,
-                         **({} if settings.introspection else HIDE_SUGGESTIONS))
-        if isawaitable(result):
-            raise TypeError("a dataset root field resolved asynchronously")
-        answer: dict[str, Any] = {"data": result.data}
-        request_probe = probes.current()
-        roots = [plan.path for plan in prepared.checked.plans]
-        if result.data is None:
-            usage_reporting.mark_failed(InternalFailure())
-            request_probe.set({"error.type": "INTERNAL"})
-            answer["errors"] = [execution_error(e) for e in result.errors or []] or [internal()]
-        elif result.errors:
-            usage_reporting.mark_failed(request_failure(_first_failure(result.errors, roots=roots)))
-            if any("code" not in (e.extensions or {}) for e in result.errors):  # a value failed to be written
-                request_probe.set({"error.type": "INTERNAL"})
-            answer["errors"] = [execution_error(e) for e in once_per_field(result.errors)]
-        if "errors" in answer and not settings.introspection and not HIDE_SUGGESTIONS:
-            answer["errors"] = _without_suggestions(answer["errors"])
-        if kept.warnings:
-            answer["extensions"] = {"warnings": kept.warnings}
-        return encode_json(answer).encode(), "errors" in answer
+        return await _answered(built, body=body, media=media, engine=engine, settings=settings, run=run)
 
     @app.api_route(GRAPHQL_PATH, methods=_OTHER_METHODS, include_in_schema=False)
     async def other_methods(request: Request) -> Response:

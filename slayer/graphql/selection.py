@@ -17,6 +17,7 @@ from graphql import (
     OperationDefinitionNode,
     SelectionNode,
     SelectionSetNode,
+    ValueNode,
     VariableNode,
 )
 from pydantic import BaseModel, ConfigDict
@@ -80,15 +81,19 @@ def plain_variables(values: Any) -> dict[str, Any]:
 def _flag(node: SelectionNode, *, directive: str, variables: Mapping[str, Any]) -> Any:
     """The ``if`` value of the directive ``directive`` on ``node``, or ``None``."""
     for found in node.directives or ():
-        if found.name.value != directive:
-            continue
-        for argument in found.arguments or ():
-            if argument.name.value != "if":
-                continue
-            if isinstance(argument.value, BooleanValueNode):
-                return argument.value.value
-            if isinstance(argument.value, VariableNode):
-                return variables.get(argument.value.name.value)
+        if found.name.value == directive:
+            for argument in found.arguments or ():
+                if argument.name.value == "if":
+                    return _value(argument.value, variables=variables)
+    return None
+
+
+def _value(value: ValueNode, *, variables: Mapping[str, Any]) -> Any:
+    """A directive argument's boolean, or its variable's value; ``None`` for anything else."""
+    if isinstance(value, BooleanValueNode):
+        return value.value
+    if isinstance(value, VariableNode):
+        return variables.get(value.name.value)
     return None
 
 

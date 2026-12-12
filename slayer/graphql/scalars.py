@@ -115,8 +115,11 @@ def _literal_value(node: ValueNode, *, variables: dict[str, Any] | None) -> Any:
         return node.value
     if isinstance(node, ListValueNode):
         return [_literal_value(v, variables=variables) for v in node.values]
-    kind = "an enum value" if isinstance(node, EnumValueNode) else "an object" if isinstance(
-        node, ObjectValueNode) else "this literal"
+    kind = "this literal"
+    if isinstance(node, EnumValueNode):
+        kind = "an enum value"
+    elif isinstance(node, ObjectValueNode):
+        kind = "an object"
     raise GraphQLError(f"A scalar operand cannot be {kind}.")
 
 

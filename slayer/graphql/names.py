@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import threading
 from collections.abc import Iterable, Sequence
-from typing import Literal
+from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -24,7 +24,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 # Member names the GraphQL API cannot expose (exact case).
 GRAPHQL_RESERVED_MEMBER_NAMES: frozenset[str] = frozenset({"aggregate", "and", "or", "not", "null", "true", "false"})
 
-GRAPHQL_NAME = re.compile(r"[_A-Za-z][_0-9A-Za-z]*")
+GRAPHQL_NAME = re.compile(r"[_A-Za-z]\w*", re.ASCII)
 META_FIELD = "_meta"
 # The field of a time object that holds the dimension itself.
 TIME_VALUE_FIELD = "value"
@@ -48,6 +48,10 @@ MemberKind = Literal["field", "metric", "relationship", "aggregation"]
 SkipReason = Literal["invalid name", "reserved name", "collision", "coinciding type names", "needs a variable",
                      "not a simple path", "unaddressable relationship", "failed to load", "failed to build"]
 _Key = tuple[str, str]
+_INVALID_NAME: Final = "invalid name"
+_RESERVED_NAME: Final = "reserved name"
+_COINCIDING_TYPE_NAMES: Final = "coinciding type names"
+_NEEDS_A_VARIABLE: Final = "needs a variable"
 
 
 class SkippedName(BaseModel):
@@ -95,18 +99,18 @@ def valid_graphql_name(name: str) -> bool:
 
 def adjusted_name(name: str) -> str:
     """``name`` as a GraphQL name: other characters become ``_``, a leading digit gets a ``_`` prefix."""
-    adjusted = re.sub(r"[^0-9A-Za-z_]", "_", name)
+    adjusted = re.sub(r"\W", "_", name, flags=re.ASCII)
     return f"_{adjusted}" if adjusted[:1].isdigit() else adjusted
 
 
 def name_problem(name: str, *, member: bool) -> tuple[SkipReason, str] | None:
     """Why the GraphQL API cannot give ``name`` to a member, with the detail; ``member`` adds the reserved names."""
     if GRAPHQL_NAME.fullmatch(name) is None:
-        return "invalid name", "not a valid GraphQL name"
+        return _INVALID_NAME, "not a valid GraphQL name"
     if name.startswith("__"):
-        return "invalid name", "GraphQL reserves names that start with '__'"
+        return _INVALID_NAME, "GraphQL reserves names that start with '__'"
     if member and name in GRAPHQL_RESERVED_MEMBER_NAMES:
-        return "reserved name", "the GraphQL API uses this name itself"
+        return _RESERVED_NAME, "the GraphQL API uses this name itself"
     return None
 
 
@@ -120,7 +124,7 @@ def exposed_granularities(
     for granularity in granularities:
         problem = name_problem(granularity.name, member=True)
         if problem is None and granularity.name == TIME_VALUE_FIELD:
-            problem = "reserved name", "a time object's own value field has the name"
+            problem = _RESERVED_NAME, "a time object's own value field has the name"
         if problem is None:
             exposed.append(granularity)
         else:
@@ -168,7 +172,7 @@ def unexposed_members(
                for r in dataset.relationships if r.to == dataset.name)
     for aggregation in dataset.aggregations:
         if aggregation.name.lower() == ROW_COUNT:
-            problem = "reserved name", "count under aggregate is the row count"
+            problem = _RESERVED_NAME, "count under aggregate is the row count"
         elif aggregation.name in custom_aggregations(dataset):
             problem = name_problem(aggregation.name, member=False)
         else:
@@ -224,9 +228,9 @@ def _claim(originals: list[str], *, reserved: frozenset[str]) -> tuple[dict[str,
     for original, name in wanted.items():
         rivals = sorted(r for r in claimants[name] if r != original)
         if name in reserved:
-            refused[original] = "reserved name", f"the GraphQL API uses the name {name!r} itself"
+            refused[original] = _RESERVED_NAME, f"the GraphQL API uses the name {name!r} itself"
         elif not valid_graphql_name(name):
-            refused[original] = "invalid name", f"its GraphQL name {name!r} starts with '__'"
+            refused[original] = _INVALID_NAME, f"its GraphQL name {name!r} starts with '__'"
         elif name != original and rivals:
             refused[original] = "collision", f"its GraphQL name {name!r} is also that of {', '.join(map(repr, rivals))}"
         else:
@@ -246,14 +250,14 @@ def _variable_problem(dataset: SlayerDataset) -> tuple[SkipReason, str] | None:
     """Why a GraphQL query cannot run on ``dataset``: a reserved query variable, or one the caller must supply."""
     reserved = reserved_query_variable(dataset)
     if reserved is not None:
-        return "reserved name", f"its query variable {reserved!r} starts with the reserved '__slayer_'"
+        return _RESERVED_NAME, f"its query variable {reserved!r} starts with the reserved '__slayer_'"
     required = extract_dataset_variables(dataset).required
     if not required:
         return None
     metrics = [name for name, _variables in metrics_needing_variables(dataset)]
     if metrics:
-        return "needs a variable", f"the saved metrics {', '.join(metrics)} need a variable the caller must supply"
-    return "needs a variable", f"its query needs the variable {', '.join(sorted(required))}"
+        return _NEEDS_A_VARIABLE, f"the saved metrics {', '.join(metrics)} need a variable the caller must supply"
+    return _NEEDS_A_VARIABLE, f"its query needs the variable {', '.join(sorted(required))}"
 
 
 def metrics_needing_variables(dataset: SlayerDataset) -> list[tuple[str, list[str]]]:
@@ -392,7 +396,7 @@ def _type_skips(
 ) -> dict[_Key, SkippedName]:
     """Each dataset whose type names are invalid, or meet a fixed type, a namespace type or another dataset's."""
     fixed = {namespace_type_name(n): f"the namespace type of {ds!r}" for ds, n in names.namespaces.items()}
-    fixed.update({n: "a type of the GraphQL API itself" for n in FIXED_TYPE_NAMES})
+    fixed.update(dict.fromkeys(FIXED_TYPE_NAMES, "a type of the GraphQL API itself"))
     owned: dict[_Key, list[str]] = {}
     for datasource, datasets in names.datasets.items():
         in_play = {d.name: d for d in by_datasource[datasource] if d.name in datasets}
@@ -419,14 +423,29 @@ def _type_problem(
 ) -> tuple[SkipReason, str] | None:
     # Every other type name is the stem and names the member rule already passed, so the stem decides validity.
     if not valid_graphql_name(type_names[0]):
-        return "invalid name", f"its type name {type_names[0]!r} is not a valid GraphQL name"
+        return _INVALID_NAME, f"its type name {type_names[0]!r} is not a valid GraphQL name"
     for name in type_names:
         if name in fixed:
-            return "coinciding type names", f"its type name {name!r} is {fixed[name]}"
+            return _COINCIDING_TYPE_NAMES, f"its type name {name!r} is {fixed[name]}"
         rivals = sorted(f"{ds}.{ds_name}" for ds, ds_name in owners[name] if (ds, ds_name) != key)
         if rivals:
-            return "coinciding type names", f"its type name {name!r} is also one of {', '.join(map(repr, rivals))}"
+            return _COINCIDING_TYPE_NAMES, f"its type name {name!r} is also one of {', '.join(map(repr, rivals))}"
     return None
+
+
+def _add_datasets(out: GraphQLNames, *, datasource: str, datasets: dict[str, str], decided: dict[str, Decided]) -> None:
+    """``out`` gains the adjusted names of ``datasource``'s exposed ``datasets`` and their skipped members; an
+    unaddressable pair is listed once from each end."""
+    pairs: dict[frozenset[str], SkippedName] = {}
+    for dataset_name, field in datasets.items():
+        if field != dataset_name:
+            out.adjusted.append(AdjustedName(datasource=datasource, dataset=dataset_name, original=dataset_name,
+                                             name=field))
+        out.skipped.extend(decided[dataset_name].unexposed)
+        for skip in decided[dataset_name].unaddressable:
+            pairs.setdefault(frozenset((skip.dataset or "", skip.member or "")), skip)
+    for skip in pairs.values():
+        out.skipped.extend((skip, skip.model_copy(update={"dataset": skip.member, "member": skip.dataset})))
 
 
 def graphql_names(
@@ -453,17 +472,8 @@ def graphql_names(
         if namespace != datasource:
             out.adjusted.append(AdjustedName(datasource=datasource, original=datasource, name=namespace))
         in_play = {d.name: d for d in by_datasource[datasource] if d.name in datasets}
-        decided = rules.decided_all(datasource=datasource, in_play=in_play)
-        pairs: dict[frozenset[str], SkippedName] = {}
-        for dataset_name, field in datasets.items():
-            if field != dataset_name:
-                out.adjusted.append(AdjustedName(datasource=datasource, dataset=dataset_name, original=dataset_name,
-                                                 name=field))
-            out.skipped.extend(decided[dataset_name].unexposed)
-            for skip in decided[dataset_name].unaddressable:
-                pairs.setdefault(frozenset((skip.dataset or "", skip.member or "")), skip)
-        for skip in pairs.values():
-            out.skipped.extend((skip, skip.model_copy(update={"dataset": skip.member, "member": skip.dataset})))
+        _add_datasets(out, datasource=datasource, datasets=datasets,
+                      decided=rules.decided_all(datasource=datasource, in_play=in_play))
     out.skipped.sort(key=lambda s: (s.datasource, s.dataset or "", s.kind, s.member or ""))
     return out
 
@@ -496,7 +506,7 @@ def graphql_name_warnings(
         if skip.dataset is None or kind == "datasource" or kind == "granularity" or not (
                 own or _identity(skip) not in was):
             continue
-        if skip.kind == "dataset" and skip.reason not in ("collision", "coinciding type names"):
+        if skip.kind == "dataset" and skip.reason not in ("collision", _COINCIDING_TYPE_NAMES):
             continue
         warned.append(GraphQLNameWarning(
             data_source=skip.datasource, dataset=skip.dataset, member=skip.member, member_kind=kind,
@@ -507,7 +517,7 @@ def graphql_name_warnings(
         named = "" if len(needing) == 1 else f" of the saved metrics {', '.join(n for n, _ in needing)}"
         warned.append(GraphQLNameWarning(
             data_source=saved.data_source, dataset=saved.name, member=needing[0][0], member_kind="metric",
-            reason="needs a variable",
+            reason=_NEEDS_A_VARIABLE,
             detail=f"the GraphQL API cannot pass the variable{'s' if len(variables) > 1 else ''} "
                    f"{', '.join(variables)}{named}, so it leaves the whole dataset out"))
     return warned

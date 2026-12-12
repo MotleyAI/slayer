@@ -119,27 +119,32 @@ class _WhereSize:
 
     def where(self, value: Mapping[str, Any] | None, *, spec: DatasetSpec) -> None:
         for key, inner in (value or {}).items():
-            if inner is None:
-                continue
-            if key in ("and", "or"):
-                for sub in inner:
-                    self.where(sub, spec=spec)
-            elif key == "not":
-                self.where(inner, spec=spec)
-            elif key == AGGREGATE:
-                for function, ops in inner.items():
-                    if function == COUNT:
-                        self.ops(ops, by_element=False)
-                    elif ops is not None:
-                        for field_ops in ops.values():
-                            self.ops(field_ops, by_element=False)
-            elif key in spec.hops:
-                self.where(inner, spec=self.entry.datasets[spec.hops[key].target])
-            elif spec.members[key].is_time:
-                for ops in inner.values():
-                    self.ops(ops, by_element=True)
-            else:
-                self.ops(inner, by_element=_by_element(spec.members[key]))
+            if inner is not None:
+                self.input(key, inner=inner, spec=spec)
+
+    def input(self, key: str, *, inner: Any, spec: DatasetSpec) -> None:
+        if key in ("and", "or"):
+            for sub in inner:
+                self.where(sub, spec=spec)
+        elif key == "not":
+            self.where(inner, spec=spec)
+        elif key == AGGREGATE:
+            self.aggregate(inner)
+        elif key in spec.hops:
+            self.where(inner, spec=self.entry.datasets[spec.hops[key].target])
+        elif spec.members[key].is_time:
+            for ops in inner.values():
+                self.ops(ops, by_element=True)
+        else:
+            self.ops(inner, by_element=_by_element(spec.members[key]))
+
+    def aggregate(self, value: Mapping[str, Any]) -> None:
+        for function, ops in value.items():
+            if function == COUNT:
+                self.ops(ops, by_element=False)
+            elif ops is not None:
+                for field_ops in ops.values():
+                    self.ops(field_ops, by_element=False)
 
     def ops(self, ops: Mapping[str, Any] | None, *, by_element: bool) -> None:
         for op, value in (ops or {}).items():

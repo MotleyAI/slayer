@@ -20,6 +20,18 @@ def _variable(name: str) -> str:
     return _PREFIX + name.upper()
 
 
+def _limit(name: str, *, raw: str) -> int:
+    """The limit ``raw`` sets for the setting ``name``; ``ValueError`` names the variable when it is out of range."""
+    error = ValueError(f"{_variable(name)} must be a positive integer no larger than {_MAX_SETTING}, not {raw!r}.")
+    try:
+        number = int(raw.strip())
+    except ValueError:
+        raise error from None
+    if not 1 <= number <= _MAX_SETTING:
+        raise error
+    return number
+
+
 class GraphQLSettings(BaseModel):
     """Validation limits, the row budget, root fields at a time, the rebuild back-off, the ``where`` caps, the
     introspection answer cache's bytes and the introspection switch."""
@@ -50,17 +62,8 @@ class GraphQLSettings(BaseModel):
         values: dict[str, int | bool] = {}
         for name in _LIMITS:
             raw = environ.get(_variable(name))
-            if raw is None or not raw.strip():
-                continue
-            error = ValueError(f"{_variable(name)} must be a positive integer no larger than {_MAX_SETTING}, "
-                               f"not {raw!r}.")
-            try:
-                number = int(raw.strip())
-            except ValueError:
-                raise error from None
-            if not 1 <= number <= _MAX_SETTING:
-                raise error
-            values[name] = number
+            if raw is not None and raw.strip():
+                values[name] = _limit(name, raw=raw)
         raw = environ.get(_variable("introspection"))
         if raw is not None and raw.strip():
             if raw.strip().lower() not in _SWITCH:

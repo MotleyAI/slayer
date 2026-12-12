@@ -75,6 +75,7 @@ def test_a_provider_that_raises(tmp_path: Path, caplog: pytest.LogCaptureFixture
         found = _saved(engine)
     assert _warning("note") in found
     stored = run_sync(storage.get_dataset("orders", data_source="shop"))
-    assert stored is not None and "note" in {f.name for f in stored.fields}
+    assert stored is not None
+    assert "note" in {f.name for f in stored.fields}
     assert any("the provider is broken" in r.getMessage() or (r.exc_info and "the provider is broken" in str(
         r.exc_info[1])) for r in caplog.records)

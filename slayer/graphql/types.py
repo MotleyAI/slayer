@@ -45,7 +45,7 @@ from slayer.graphql.members import COUNT, Member, ReturnedTypes
 from slayer.graphql.scalars import SCALARS
 
 logger = logging.getLogger(__name__)
-_TYPE_NAME = re.compile(r"[_A-Za-z][_0-9A-Za-z]*")
+_TYPE_NAME = re.compile(r"[_A-Za-z]\w*", re.ASCII)
 _SCALAR_BY_TYPE: dict[DataType, GraphQLScalarType] = {
     DataType.STRING: GraphQLString,
     DataType.INTEGER: SCALARS["Long"],

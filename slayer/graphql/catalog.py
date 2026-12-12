@@ -79,6 +79,15 @@ class Resolved(BaseModel):
     grain: str | None = None
 
 
+def _resolved_member(member: Member, *, rest: tuple[str, ...], tokens: tuple[str, ...]) -> Resolved | None:
+    """``member`` read through the fields ``rest`` below it: none, or a time member's value or granularity."""
+    if not member.is_time:
+        return None if rest else Resolved(member=member, tokens=tokens)
+    if len(rest) == 1 and (rest[0] == TIME_VALUE_FIELD or member.grain(rest[0]) is not None):
+        return Resolved(member=member, tokens=tokens, grain=None if rest[0] == TIME_VALUE_FIELD else rest[0])
+    return None
+
+
 class DatasetEntry(BaseModel):
     """A dataset root field: its schema path, datasource, dataset, and the datasets its relationships reach."""
 
@@ -120,11 +129,7 @@ class DatasetEntry(BaseModel):
         member = spec.members.get(path[i]) if i < len(path) else None
         if member is None or (to_many and member.kind == "dimension"):
             return None
-        if not member.is_time:
-            return None if rest else Resolved(member=member, tokens=tokens)
-        if len(rest) == 1 and (rest[0] == TIME_VALUE_FIELD or member.grain(rest[0]) is not None):
-            return Resolved(member=member, tokens=tokens, grain=None if rest[0] == TIME_VALUE_FIELD else rest[0])
-        return None
+        return _resolved_member(member, rest=rest, tokens=tokens)
 
 
 class SchemaMeta(BaseModel):

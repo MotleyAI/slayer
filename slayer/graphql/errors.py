@@ -29,7 +29,7 @@ MAX_ERRORS = 10
 MAX_LOCATIONS = 5
 INTERNAL_MESSAGE = "Internal error."
 # How graphql-core and SLayer's scalars begin the error for a value they cannot write: the type name, never the value.
-_UNWRITTEN = re.compile(r"(?:Enum ')?([_A-Za-z][_0-9A-Za-z]*)'? cannot represent ")
+_UNWRITTEN = re.compile(r"(?:Enum ')?([_A-Za-z]\w*)'? cannot represent ", re.ASCII)
 
 
 class RequestFailure(Exception):
