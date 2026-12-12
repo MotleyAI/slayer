@@ -50,8 +50,8 @@ from slayer.core.models import (
 )
 from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.core.refs import key_display
-from slayer.engine.compile.stages import _strip_redundant_partitions, _substitute_prebound
 from slayer.engine.elaborate import elaborate_query
+from slayer.engine.plan import plan_query
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.ir.elaborated import ElaboratedStage
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -880,33 +880,19 @@ def test_a_written_grain_naming_a_settled_dimension_is_pinned_without_the_marker
     assert not any(k.grain_defaulted for k in inners)
 
 
-def test_stripping_a_grain_clears_the_marker() -> None:
-    # a row-grain root with an attached input, partitioned by exactly the query grain, is what the pass strips
-    elab = _elaborated(f"sum({A} * {BY_REGION}, partition_by=[{R}, {C}])")
-    written = elab.prebound.declared_metrics[-1].bound.value_key
-    assert isinstance(written, AggregateKey)
-    assert written.partition_keys is not None
-    marked = _substitute_prebound(
-        elab.prebound, {written: _defaulted(grain=written.partition_keys, source=written.source)})
-    root = marked.declared_metrics[-1].bound.value_key
-    assert isinstance(root, AggregateKey)
-    assert root.grain_defaulted
-    stripped, _ = _strip_redundant_partitions(elab.model_copy(update={"prebound": marked}))
-    root = stripped.declared_metrics[-1].bound.value_key
-    assert isinstance(root, AggregateKey)
-    assert root.partition_keys is None
-    assert not root.grain_defaulted
-
-
 @pytest.mark.parametrize("metrics", [
     (DEFAULTED_RANK,), (DEFAULTED_RANK, AT_RC), (f"rank(max({BARE}, partition_by={R}), direction='desc')",),
     (f"max(rank({SHARE}, direction='desc'))", BARE),
 ], ids=["nested", "beside-the-written-grain", "second-order", "beside-the-ungrained"])
-def test_no_ungrained_aggregate_carries_the_marker_after_stripping(metrics: tuple[str, ...]) -> None:
-    stripped, _ = _strip_redundant_partitions(_elaborated(*metrics))
-    n = stripped.n_dims + stripped.n_time_dimensions
-    for dm in stripped.declared_metrics[n:]:
-        for key in walk_value_keys(dm.bound.value_key):
+def test_no_ungrained_aggregate_carries_the_marker_after_planning(metrics: tuple[str, ...]) -> None:
+    query = SlayerQuery.model_validate({
+        "population": "orders", "dimensions": list(RC),
+        "metrics": [_mt(expr, f"m{i}") for i, expr in enumerate(metrics)]})
+    planned = plan_query(query=query, bundle=ResolvedSourceBundle(
+        dialect="duckdb", population=city_dataset(), referenced_datasets=[]))
+    slots = [*planned.row_slots, *planned.aggregate_slots, *planned.combined_expression_slots]
+    for slot in slots:
+        for key in walk_value_keys(slot.key):
             if isinstance(key, AggregateKey) and key.partition_keys is None:
                 assert not key.grain_defaulted, key
 
