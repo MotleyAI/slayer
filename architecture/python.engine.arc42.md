@@ -161,6 +161,7 @@ elaborate→compile and `query_engine.py` orchestrates.
    `StageSchema` (its columns, grain and inherited edges), and a later stage
    reads a stage only as the dataset that schema defines, bound like any other
    dataset. [review]
+   [enforced: test:tests/test_law_stage_dataset_parity.py]
 6. **Phase and stage are properties of the value**: phase (ROW / AGGREGATE /
    POST — when the value exists relative to aggregation) is intrinsic to the
    term; stage (the relation of the emitted statement that computes the value)
