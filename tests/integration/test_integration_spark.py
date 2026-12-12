@@ -5,6 +5,7 @@ Skipped when ``testcontainers`` or impyla is missing, or Docker is unreachable.
 
 from __future__ import annotations
 
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -16,10 +17,16 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import pkcs12
 
 from slayer.core.enums import DataType
-from slayer.core.models import DatasourceConfig
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.core.query import SlayerQuery
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.database.errors import SqlClientError
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.live_schema.ingestion import ingest_datasource_idempotent
+from slayer.live_schema.schema_drift import IdempotentIngestResult, validate_datasource
+from slayer.sql.dialects.reflection import TableLocation
+from slayer.storage.yaml_storage import YAMLStorage
 from tests._tier2_connect import Pki, make_pki
 from tests.integration._tier2_smoke import assert_fails_cleanly, ingest_and_aggregate
 
@@ -44,6 +51,9 @@ _SEED = [
     "CREATE DATABASE IF NOT EXISTS slayer",
     "CREATE TABLE slayer.orders (id BIGINT, status STRING, amount DECIMAL(12,2)) USING parquet",
     "INSERT INTO slayer.orders VALUES (1, 'paid', 100.25), (2, 'paid', 200.50), (3, 'open', 50.00)",
+    "CREATE DATABASE IF NOT EXISTS INFORMATION_SCHEMA",
+    "CREATE TABLE information_schema.events (id BIGINT, kind STRING, amount DECIMAL(12,2)) USING parquet",
+    "INSERT INTO information_schema.events VALUES (1, 'click', 10.00), (2, 'view', 5.50)",
 ]
 
 
@@ -106,6 +116,119 @@ async def test_spark_runs_end_to_end(spark_server: tuple[str, int]) -> None:
     assert result.field("orders", "status").datatype is DataType.STRING
     assert result.field("orders", "amount").datatype is DataType.DECIMAL
     assert float(result.value()) == pytest.approx(350.75)
+
+
+# ---------------------------------------------------------------------------
+# Names: no system database; database and table names compare lower-cased (spec: models/ingest-scope,
+# models/table-names)
+# ---------------------------------------------------------------------------
+
+
+class _Ingested:
+    """One ingest pass: its result, the datasets by ``sql_table``, and one aggregate per queried dataset."""
+
+    def __init__(self, result: IdempotentIngestResult, datasets: dict[str, SlayerDataset], sums: dict[str, Any]):
+        self.result = result
+        self.datasets = datasets
+        self.sums = sums
+
+
+async def _ingest(ds: DatasourceConfig, *, sum_of: tuple[str, ...] = (), **scope: Any) -> _Ingested:
+    """Ingest ``ds`` with ``scope`` (``schemas`` / ``all_schemas``), then ``sum(amount)`` over each ``sum_of`` table."""
+    with tempfile.TemporaryDirectory() as tmp:
+        storage = YAMLStorage(base_dir=tmp)
+        await storage.save_datasource(ds)
+        engine = SlayerQueryEngine(storage=storage)
+        try:
+            result = await ingest_datasource_idempotent(datasource=ds, storage=storage, client=engine.client_for(ds),
+                                                        **scope)
+            stored = [d for n in await storage.list_datasets(data_source=ds.name)
+                      if (d := await storage.get_dataset(n, data_source=ds.name))]
+            datasets = {d.sql_table: d for d in stored if d.sql_table}
+            sums: dict[str, Any] = {}
+            for table in sum_of:
+                name = datasets[table].name
+                rows = (await engine.execute(query=SlayerQuery.model_validate({
+                    "population": name, "metrics": [{"metric": f"sum({name}.amount)"}]}))).data
+                ((sums[table],),) = [tuple(row.values()) for row in rows]
+        finally:
+            await engine.aclose()
+            engine.close()
+    return _Ingested(result=result, datasets=datasets, sums=sums)
+
+
+def _types(dataset: SlayerDataset) -> dict[str, DataType | None]:
+    return {f.name.lower(): f.datatype for f in dataset.fields}
+
+
+_EVENTS = "information_schema.events"
+_EVENTS_TYPES = {"id": DataType.INTEGER, "kind": DataType.STRING, "amount": DataType.DECIMAL}
+
+
+async def test_all_schemas_ingests_a_user_information_schema(spark_server: tuple[str, int]) -> None:
+    """Spec: models/ingest-scope › A Spark user database named information_schema is ingested."""
+    ingested = await _ingest(_datasource(*spark_server, schema_name="default"), all_schemas=True, sum_of=(_EVENTS,))
+    assert {_EVENTS, "slayer.orders"} <= set(ingested.datasets)
+    assert _types(ingested.datasets[_EVENTS]) == _EVENTS_TYPES
+    assert ingested.result.skipped_schemas == []
+    assert float(ingested.sums[_EVENTS]) == pytest.approx(15.50)
+
+
+@pytest.mark.parametrize("requested", ["information_schema", "INFORMATION_SCHEMA"])
+async def test_a_requested_information_schema_is_ingested(spark_server: tuple[str, int], requested: str) -> None:
+    """Spec: models/ingest-scope › A Spark user database named information_schema is ingested."""
+    ingested = await _ingest(_datasource(*spark_server, schema_name="slayer"), schemas=[requested],
+                             sum_of=(_EVENTS,))
+    assert set(ingested.datasets) == {_EVENTS}
+    assert _types(ingested.datasets[_EVENTS]) == _EVENTS_TYPES
+    assert ingested.result.skipped_schemas == []
+    assert float(ingested.sums[_EVENTS]) == pytest.approx(15.50)
+
+
+async def test_a_request_in_another_case_is_the_listed_database(spark_server: tuple[str, int]) -> None:
+    """Spec: models/table-names › A request in another case on Spark."""
+    ingested = await _ingest(_datasource(*spark_server, schema_name="default"), schemas=["SLAYER"])
+    assert set(ingested.datasets) == {"slayer.orders"}
+    assert ingested.result.skipped_schemas == []
+
+
+def _field(name: str, datatype: DataType) -> DatasetField:
+    return DatasetField(name=name, expression=name, datatype=datatype)
+
+
+async def _drift(ds: DatasourceConfig, datasets: list[SlayerDataset]) -> list[Any]:
+    client = SlayerSQLClient(datasource=ds)
+    try:
+        return await validate_datasource(datasource=ds, datasets=datasets, client=client)
+    finally:
+        await client.aclose()
+        client.close()
+
+
+async def test_the_drift_check_reads_a_default_named_information_schema(spark_server: tuple[str, int]) -> None:
+    """Spec: models/ingest-scope › The drift check reads a Spark default database named information_schema."""
+    ds = _datasource(*spark_server, schema_name="information_schema")
+    events = SlayerDataset(name="events", sql_table="events", data_source=ds.name, fields=[
+        _field("id", DataType.INTEGER), _field("kind", DataType.STRING), _field("amount", DataType.DECIMAL)])
+    ghost = SlayerDataset(name="events_ghost", sql_table="events", data_source=ds.name, fields=[
+        _field("id", DataType.INTEGER), _field("ghost", DataType.STRING)])
+    entries = await _drift(ds, [events, ghost])
+    assert [(e.dataset_name, e.tool, e.remove.fields) for e in entries] == [
+        ("events_ghost", "edit_dataset", ["ghost"])]
+
+
+async def test_a_case_differing_stored_table_name(spark_server: tuple[str, int]) -> None:
+    """Spec: models/table-names › A case-differing stored table name on Spark."""
+    ds = _datasource(*spark_server, name="spark_case", schema_name="default")
+    orders = SlayerDataset(name="orders", sql_table="SLAYER.ORDERS", data_source=ds.name, fields=[
+        _field("id", DataType.INTEGER), _field("status", DataType.STRING), _field("amount", DataType.DECIMAL)])
+    assert await _drift(ds, [orders]) == []
+    client = SlayerSQLClient(datasource=ds)
+    try:
+        with engine_factory.get_engine(ds).connect() as conn:
+            assert not client._absent(conn, TableLocation(name="ORDERS", schema_name="SLAYER"))
+    finally:
+        client.close()
 
 
 # ---------------------------------------------------------------------------

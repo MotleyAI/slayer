@@ -37,6 +37,7 @@ ALL_ASCII = NameEquality(catalogs=ASCII, schemas=ASCII, tables=ASCII)
 ALL_LOWER = NameEquality(catalogs=LOWER, schemas=LOWER, tables=LOWER)
 ALL_FOLD = NameEquality(catalogs=FOLD, schemas=FOLD, tables=FOLD)
 MYSQL_CI = NameEquality(schemas=LOWER, tables=LOWER)
+SPARK = NameEquality(schemas=LOWER, tables=LOWER)
 _NEVER = "never ingested"
 
 
@@ -98,7 +99,7 @@ class TestBigQueryDatasets:
 _DIALECTS = {type(d).__name__: d for d in (
     *(get_dialect(name) for name in SQLGLOT_NAMES), dialect_for_ds_type("mariadb"), dialect_for_ds_type("athena"),
 )}
-_STATIC = {"SqliteDialect": ALL_ASCII, "DuckdbDialect": ALL_ASCII, "TrinoDialect": ALL_LOWER}
+_STATIC = {"SqliteDialect": ALL_ASCII, "DuckdbDialect": ALL_ASCII, "TrinoDialect": ALL_LOWER, "SparkDialect": SPARK}
 
 
 @pytest.mark.parametrize("dialect_name", sorted(_DIALECTS))
@@ -246,6 +247,11 @@ class TestDenotedKeys:
         assert SchemaContext(ds_type="duckdb", current_catalog="Other", name_equality=EXACT).catalog_key(
             "OTHER") is not None
 
+    def test_spark_lower_cases_database_and_table_names(self) -> None:
+        """Spec: models/table-names › A case-differing stored table name on Spark."""
+        ctx = SchemaContext(ds_type="spark", name_equality=get_dialect("spark").name_equality)
+        assert ctx.table_identity("SLAYER.ORDERS") == ctx.table_identity("slayer.orders")
+
     def test_a_bigquery_dataset_flagged_case_insensitive(self) -> None:
         ctx = SchemaContext(ds_type="bigquery",
                             name_equality=NameEquality(case_insensitive_schemas=frozenset({"Probe_CI"})))
@@ -335,6 +341,40 @@ class TestClickhouseScope:
         scope = await _scope(_Server(ds_type="clickhouse", listed=["Shop", "shop", "default"], default="default",
                                      equality=EXACT), all_schemas=True)
         assert sorted(_in_scope(scope)) == ["Shop", "default", "shop"]
+
+
+class TestSparkScope:
+    async def test_a_request_in_another_case_is_the_listed_database(self) -> None:
+        """Spec: models/table-names › A request in another case on Spark."""
+        server = _Server(ds_type="spark", listed=["default", "slayer"], default="default",
+                         equality=get_dialect("spark").name_equality)
+        scope = await _scope(server, requested=["SLAYER"])
+        (ref,) = scope.schemas
+        assert ref.qualify("orders", dialect=get_dialect("spark")) == "slayer.orders"
+        assert scope.skipped == []
+
+
+class _SparkInspector:
+    """impyla's Inspector: Spark resolves the database in any case; ``has_table`` compares the table exactly."""
+
+    def get_table_names(self, schema: str | None = None) -> list[str]:
+        return ["orders"] if (schema or "").lower() == "slayer" else []
+
+    def has_table(self, table_name: str, schema: str | None = None) -> bool:
+        return table_name in self.get_table_names(schema=schema)
+
+
+class TestSparkTableExistence:
+    """Spec: models/table-names › A case-differing stored table name on Spark (its existence check)."""
+
+    @pytest.mark.parametrize(("location", "exists"), [
+        (TableLocation(name="ORDERS", schema_name="SLAYER"), True),
+        (TableLocation(name="orders", schema_name="slayer"), True),
+        (TableLocation(name="nope", schema_name="slayer"), False),
+    ])
+    def test_existence_compares_by_sparks_equality(self, location: TableLocation, exists: bool) -> None:
+        assert get_dialect("spark").reflect_table_exists(
+            connection=None, inspector=_SparkInspector(), location=location) is exists
 
 
 # ---------------------------------------------------------------------------

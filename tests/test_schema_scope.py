@@ -161,7 +161,7 @@ _SYSTEM_CANDIDATES: dict[str, tuple[set[str], set[str]]] = {
     "PrestoDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
     "AthenaDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
     "DatabricksDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
-    "SparkDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
+    "SparkDialect": (set(), set()),
     "BigqueryDialect": (_ANY_CASE_INFO, _ANY_CASE_INFO),
     "SqliteDialect": (set(), set()),
 }
