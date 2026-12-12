@@ -78,10 +78,8 @@ _TYPE_META: dict[int, tuple[str, int, str]] = {
     OID_TIME: ("time", 8, "D"),
 }
 
-# typname → OID, for resolving ``::regtype`` casts.
-_KNOWN_TYPE_OIDS: dict[str, int] = {
-    typname: oid for oid, (typname, _len, _cat) in _TYPE_META.items()
-}
+# typname → OID, for resolving ``'<name>'::regtype`` casts.
+_KNOWN_TYPE_OIDS: dict[str, int] = {typname: oid for oid, typname, *_rest in PG14_TYPES}
 
 
 _UDT_NAME_BY_KIND: dict[TypeKind, str] = {
@@ -301,7 +299,8 @@ def build_catalog_relations(
 
 #: The ``pg_catalog`` relations a driver reads that hold nothing here.
 _EMPTY_RELATIONS = ("pg_collation", "pg_policy", "pg_trigger", "pg_inherits", "pg_publication", "pg_publication_rel",
-                    "pg_publication_tables", "pg_partitioned_table", "pg_rewrite", "pg_extension", "pg_sequence")
+                    "pg_publication_tables", "pg_partitioned_table", "pg_rewrite", "pg_extension", "pg_sequence",
+                    "pg_range")
 
 
 def _all_tables(catalog: FacadeCatalog):
@@ -1061,20 +1060,26 @@ class _AstRewriter:
         )
 
     def _rewrite_regproc_regtype_casts(self, node: exp.Expression) -> exp.Expression:
-        """``::regproc``-family casts → ``0``; ``::regtype`` → the known ``pg_type.oid``, else ``0``."""
+        """``::regproc``-family casts → ``0``; ``::regtype`` → the type's OID; ``::regtype::text`` → its name."""
         if not isinstance(node, exp.Cast):
             return node
         target_kind = self._cast_target_kind(node)
         if target_kind in {"regproc", "regoper", "regoperator", "regprocedure"}:
             return exp.Literal.number(0)
         if target_kind == "regtype":
-            inner = node.this
-            if isinstance(inner, exp.Literal) and inner.is_string:
-                return exp.Literal.number(_KNOWN_TYPE_OIDS.get(
-                    str(inner.this).lower(), 0,
-                ))
-            return exp.Literal.number(0)
+            return self._regtype_oid(node.this)
+        inner = node.this
+        if (isinstance(inner, exp.Cast) and self._cast_target_kind(inner) == "regtype"
+                and node.to.is_type(*exp.DataType.TEXT_TYPES)):
+            return exp.Anonymous(this="_slayer_regtype_text", expressions=[self._regtype_oid(inner.this)])
         return node
+
+    @staticmethod
+    def _regtype_oid(inner: Expression) -> Expression:
+        """A ``::regtype`` operand as its OID: a type name's (``0`` when unknown); an OID as is."""
+        if isinstance(inner, exp.Literal) and inner.is_string:
+            return exp.Literal.number(_KNOWN_TYPE_OIDS.get(str(inner.this).lower(), 0))
+        return inner
 
     def _substitute_context_functions(self, node: exp.Expression) -> exp.Expression:
         substituted = (
@@ -1362,12 +1367,13 @@ def _result_column(name: str, typename: str, pg_type: str | None) -> FacadeColum
 _Columns = dict[str, str | None]
 
 
-def _output_pg_types(query: Expression, relations: dict[str, _Columns]) -> list[str | None] | None:
-    """The Postgres type of each output column of ``query`` that reads a relation's column as is, else ``None``;
-    ``None`` when its columns are not known."""
+def _output_pg_types(query: Expression | exp.Expr, relations: dict[str, _Columns],
+                     ctes: dict[str, _Columns | None] | None = None) -> list[str | None] | None:
+    """The Postgres type of each output column of ``query`` that reads a relation's column, or an expression over
+    such columns, as is, else ``None``; ``None`` when its columns are not known."""
     if not isinstance(query, exp.Select):
         return None
-    ctes = {str(cte.alias).lower() for cte in query.find_all(exp.CTE)}
+    ctes = _typed_ctes(query, relations=relations, ctes=dict(ctes or {}))
     from_ = query.args.get("from_")
     sources: dict[str, _Columns | None] = {}
     for source in [*([from_.this] if from_ else []), *(join.this for join in query.args.get("joins") or [])]:
@@ -1376,25 +1382,97 @@ def _output_pg_types(query: Expression, relations: dict[str, _Columns]) -> list[
     for projection in query.expressions:
         column = projection.unalias()
         if isinstance(column, exp.Star) or (isinstance(column, exp.Column) and isinstance(column.this, exp.Star)):
-            read = [sources.get(column.table.lower())] if isinstance(column, exp.Column) else list(sources.values())
-            if any(columns is None for columns in read):
+            starred = _star_pg_types(column, sources)
+            if starred is None:
                 return None
-            out += [kind for columns in read if columns is not None for kind in columns.values()]
-        elif isinstance(column, exp.Column):
-            out.append(_column_pg_type(column, sources))
+            out += starred
         else:
-            out.append(None)
+            out.append(_expression_pg_type(column, sources=sources, relations=relations, ctes=ctes))
     return out
 
 
-def _source_columns(source: Expression, *, relations: dict[str, _Columns], ctes: set[str]) -> _Columns | None:
-    """The columns a ``FROM`` item gives: a relation's, or a subquery's typed by its own output; ``None`` if unknown."""
+def _star_pg_types(star: Expression, sources: dict[str, _Columns | None]) -> list[str | None] | None:
+    """The types a ``*`` (or ``t.*``) expands to; ``None`` when a source it reads is not known."""
+    read = [sources.get(star.table.lower())] if isinstance(star, exp.Column) else list(sources.values())
+    if any(columns is None for columns in read):
+        return None
+    return [kind for columns in read if columns is not None for kind in columns.values()]
+
+
+def _typed_ctes(query: exp.Select, *, relations: dict[str, _Columns],
+                 ctes: dict[str, _Columns | None]) -> dict[str, _Columns | None]:
+    """``ctes`` with each CTE of ``query``'s ``WITH`` added: its columns typed by its query, a recursive one's by its
+    non-recursive term as Postgres types it; ``None`` if unknown."""
+    with_ = query.args.get("with_")
+    if with_ is None:
+        return ctes
+    for cte in with_.expressions:
+        names = _cte_names(cte)
+        body = cte.this.this if with_.args.get("recursive") and isinstance(cte.this, exp.Union) else cte.this
+        kinds = _output_pg_types(body, relations, ctes)
+        ctes[str(cte.alias).lower()] = (dict(zip(names, kinds)) if kinds is not None and "*" not in names
+                                        and len(names) == len(kinds) else None)
+    return ctes
+
+
+def _cte_names(cte: exp.CTE) -> list[str]:
+    """A CTE's output names: its column list's, else its query's."""
+    alias = cte.args.get("alias")
+    if alias is not None and alias.columns:
+        return [str(c.name) for c in alias.columns]
+    return cte.this.named_selects if isinstance(cte.this, exp.Query) else []
+
+
+def _expression_pg_type(expression: Expression, *, sources: dict[str, _Columns | None],
+                        relations: dict[str, _Columns], ctes: dict[str, _Columns | None]) -> str | None:
+    """The Postgres type of a projection that passes a typed column through, else ``None``: a column, a CASE or
+    COALESCE whose branches agree, a scalar subquery, or ``array_agg`` of one."""
+    def typed(inner: Expression) -> str | None:
+        return _expression_pg_type(inner, sources=sources, relations=relations, ctes=ctes)
+
+    if isinstance(expression, exp.Column):
+        return _column_pg_type(expression, sources)
+    if isinstance(expression, exp.Paren):
+        return typed(expression.this)
+    branches = _branches(expression)
+    if branches is not None:
+        return _agreed(branches, typed)
+    if isinstance(expression, exp.Subquery) and isinstance(expression.this, exp.Query):
+        kinds = _output_pg_types(expression.this, relations, ctes)
+        return kinds[0] if kinds is not None and len(kinds) == 1 else None
+    if isinstance(expression, exp.ArrayAgg):
+        inner = expression.this.this if isinstance(expression.this, exp.Order) else expression.this
+        element = typed(inner)
+        return f"{element}[]" if element is not None and not element.endswith("[]") else None
+    return None
+
+
+def _branches(expression: Expression) -> list[Expression] | None:
+    """The values a CASE or COALESCE may take; ``None`` for any other expression."""
+    if isinstance(expression, exp.Case):
+        default = expression.args.get("default")
+        return [*(i.args["true"] for i in expression.args.get("ifs") or []), *([default] if default else [])]
+    if isinstance(expression, exp.Coalesce):
+        return [expression.this, *expression.expressions]
+    return None
+
+
+def _agreed(branches: list[Expression], typed: Callable[[Expression], str | None]) -> str | None:
+    """The one type the non-NULL ``branches`` agree on; ``None`` when one is unknown or they differ."""
+    kinds = {typed(b) for b in branches if not isinstance(b, exp.Null)}
+    return kinds.pop() if len(kinds) == 1 and None not in kinds else None
+
+
+def _source_columns(source: Expression, *, relations: dict[str, _Columns],
+                    ctes: dict[str, _Columns | None]) -> _Columns | None:
+    """The columns a ``FROM`` item gives: a CTE's or a relation's, or a subquery's typed by its own output; ``None``
+    if unknown."""
     if isinstance(source, exp.Table) and isinstance(source.this, exp.Identifier):
         name = source.name.lower()
-        return None if name in ctes else relations.get(name)
-    if isinstance(source, exp.Subquery) and isinstance(source.this, exp.Select):
+        return ctes[name] if name in ctes else relations.get(name)
+    if isinstance(source, exp.Subquery) and isinstance(source.this, exp.Query):
         names = source.this.named_selects
-        kinds = _output_pg_types(source.this, relations)
+        kinds = _output_pg_types(source.this, relations, ctes)
         if kinds is None or "*" in names or len(names) != len(kinds):
             return None
         return dict(zip(names, kinds))
@@ -1521,6 +1599,9 @@ class CatalogSqlExecutor:
         macros = [
             "CREATE MACRO _slayer_format_type(p_oid, p_typmod) AS COALESCE("
             "    (SELECT text FROM _slayer_type_names WHERE oid = p_oid), CASE WHEN p_oid = 0 THEN '-' ELSE '???' END)",
+            # A regtype's text: its type's name, ``-`` for 0, else the OID's digits.
+            "CREATE MACRO _slayer_regtype_text(p_oid) AS CASE WHEN p_oid = 0 THEN '-' ELSE COALESCE("
+            "    (SELECT text FROM _slayer_type_names WHERE oid = p_oid), CAST(p_oid AS VARCHAR)) END",
             "CREATE MACRO _slayer_constraintdef(p_oid) AS "
             "    (SELECT text FROM _slayer_constraintdefs WHERE oid = p_oid)",
             "CREATE MACRO _slayer_indexdef(p_oid) AS "

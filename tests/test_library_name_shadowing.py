@@ -202,4 +202,5 @@ class TestSavedMetricDependencies:
     def test_a_shadowing_aggregation_reads_only_fields(self) -> None:
         [problem] = metric_dependency_problems(
             [("total", "dow(nope)")], aggregations=frozenset({"dow"}), fields=frozenset({"amount"}))
-        assert problem is not None and "not a field" in problem
+        assert problem is not None
+        assert "not a field" in problem

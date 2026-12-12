@@ -73,18 +73,18 @@ def _single(name: str, value: str | None, dtype: DataType = DataType.STRING) -> 
     )
 
 
-def _single_projection(parsed: exp.Expression) -> exp.Expression | None:
+def _projections(parsed: Expression) -> list[tuple[str | None, Expression]]:
+    """Each projection of a SELECT as (alias, body), a ``pg_catalog.`` qualifier peeled; ``[]`` for anything else."""
     if not isinstance(parsed, exp.Select):
-        return None
-    exprs = parsed.args.get("expressions") or []
-    if len(exprs) != 1:
-        return None
-    body = exprs[0]
-    if isinstance(body, exp.Alias):
-        body = body.this
-    if isinstance(body, exp.Dot) and isinstance(body.this, exp.Identifier) and body.this.name.lower() == "pg_catalog":
-        body = body.expression
-    return body
+        return []
+    out: list[tuple[str | None, Expression]] = []
+    for proj in parsed.args.get("expressions") or []:
+        alias = proj.alias if isinstance(proj, exp.Alias) else None
+        body = proj.this if isinstance(proj, exp.Alias) else proj
+        if isinstance(body, exp.Dot) and isinstance(body.this, exp.Identifier) and body.this.name.lower() == "pg_catalog":
+            body = body.expression
+        out.append((alias or None, body))
+    return out
 
 
 def _show_setting_name(parsed: exp.Expression) -> str | None:
@@ -130,12 +130,29 @@ def match_pg_probe(
         value = settings.get(key, "")
         return _single(key, value)
 
-    body = _single_projection(parsed)
-    if body is None:
+    projections = _projections(parsed)
+    if not projections or len(_set_config_calls(parsed)) > 1:
         return None
+    described: list[FacadeColumn] = []
+    row: dict[str, object] = {}
+    for alias, body in projections:
+        answer = _probe_answer(body, datasource=datasource, version_str=version_str, settings=settings,
+                               backend_pid=backend_pid)
+        if answer is None:
+            return None
+        name, dtype, value = answer
+        described.append(FacadeColumn(name=alias or name, type=dtype))
+        row[alias or name] = value
+    return RowBatch(columns=described, rows=[row])
+
+
+def _probe_answer(
+    body: Expression, *, datasource: str, version_str: str, settings: dict[str, str], backend_pid: int,
+) -> tuple[str, DataType, object] | None:
+    """One probe projection's default column name, type and value."""
     niladic = _niladic_probe(body, datasource=datasource, version_str=version_str)
     if niladic is not None:
-        return _single(*niladic)
+        return niladic[0], DataType.STRING, niladic[1]
     return _function_probe(body, settings=settings, backend_pid=backend_pid)
 
 
@@ -161,16 +178,25 @@ def _niladic_probe(body: Expression, *, datasource: str, version_str: str) -> tu
     return None
 
 
-def _function_probe(body: Expression, *, settings: dict[str, str], backend_pid: int) -> RowBatch | None:
+def _function_probe(
+    body: Expression, *, settings: dict[str, str], backend_pid: int,
+) -> tuple[str, DataType, object] | None:
+    if not isinstance(body, exp.Anonymous):
+        return None
     name = _anonymous_name(body)
     if name == "pg_backend_pid" and not body.expressions:
-        return RowBatch(columns=[FacadeColumn(name="pg_backend_pid", type=DataType.INTEGER)],
-                        rows=[{"pg_backend_pid": backend_pid}])
+        return "pg_backend_pid", DataType.INTEGER, backend_pid
     if name == "current_setting":
-        return _single("current_setting", _setting_value(body, settings))
+        return "current_setting", DataType.STRING, _setting_value(body, settings)
     if name == "set_config":
-        return _single("set_config", _set_config_value(body))
+        return "set_config", DataType.STRING, _set_config_value(body)
     return None
+
+
+def _set_config_calls(parsed: Expression) -> list[exp.Anonymous]:
+    """The ``set_config(...)`` projections of a SELECT."""
+    return [body for _alias, body in _projections(parsed)
+            if isinstance(body, exp.Anonymous) and _anonymous_name(body) == "set_config"]
 
 
 def match_pg_probe_with_mutation(
@@ -212,11 +238,10 @@ def _extract_set_config_mutation(parsed: exp.Expression) -> SetSettingOp | None:
     third argument is explicitly ``true``, return ``None`` so the
     connection still emits the row but doesn't persist the value.
     """
-    body = _single_projection(parsed)
-    if body is None:
+    calls = _set_config_calls(parsed)
+    if not calls:
         return None
-    if _anonymous_name(body) != "set_config":
-        return None
+    body = calls[0]
     name_lit = _first_literal(body, 0)
     value_lit = _first_literal(body, 1)
     if name_lit is None or value_lit is None:

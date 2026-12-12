@@ -23,6 +23,7 @@ from typing import Any, cast
 import sqlglot.expressions as exp
 from pydantic import BaseModel, ConfigDict
 from sqlglot.expressions.core import Expression
+from sqlglot.expressions.datatypes import DType
 from sqlglot.optimizer.scope import traverse_scope
 
 from slayer import otel, usage_reporting
@@ -722,15 +723,18 @@ class PgConnection:
                 catalog=self._snapshot, defaults=self._defaults())
         else:
             types = [None] * routed.parameters
+        arrays = {} if routed.data else _array_parameter_oids(routed.parsed)
         held = len(types)
         types = [*types, *[None] * (len(declared) - len(types))]
         oids = [declared[i] if i < len(declared) and declared[i]
+                else arrays[i] if i in arrays
                 else datatype_to_oid(found) if found is not None else proto.OID_TEXT
                 for i, found in enumerate(types)]
         stmt.parameters, stmt.typed_under = _Parameters(
             oids=oids,
             declared_non_text=[i < len(declared) and not is_text_oid(declared[i]) for i in range(len(types))],
-            non_text=[found is not None and datatype_to_oid(found) != proto.OID_TEXT for found in types],
+            non_text=[i in arrays or (found is not None and datatype_to_oid(found) != proto.OID_TEXT)
+                      for i, found in enumerate(types)],
             held=held,
         ), self._reading
         return stmt.parameters
@@ -1187,6 +1191,30 @@ def _check_format_codes(bind: proto.BindMessage) -> None:
         proto.validate_format_codes(bind.result_format_codes)
     except ValueError as exc:
         raise _BindError(str(exc)) from exc
+
+
+#: The Postgres type of each array element type a parameter cast names.
+_ELEMENT_PG_TYPES: dict[DType, str] = {
+    exp.DataType.Type.BIGINT: "int8", exp.DataType.Type.INT: "int4", exp.DataType.Type.SMALLINT: "int2",
+    exp.DataType.Type.TEXT: "text", exp.DataType.Type.VARCHAR: "text", exp.DataType.Type.BOOLEAN: "bool",
+    exp.DataType.Type.DOUBLE: "float8", exp.DataType.Type.FLOAT: "float4",
+    exp.DataType.Type.UINT: "oid",  # how the router spells an object-identifier array
+}
+
+
+def _array_parameter_oids(parsed: Expression | None) -> dict[int, int]:
+    """The array type of each parameter (0-based) a statement the wire answers casts to an array, as Postgres types
+    it: a client sends that parameter's value as an array."""
+    found: dict[int, int] = {}
+    for node in parsed.find_all(exp.Cast) if parsed is not None else ():
+        to = node.args.get("to")
+        if not (isinstance(node.this, exp.Parameter) and str(node.this.name).isdigit()
+                and isinstance(to, exp.DataType) and to.is_type(exp.DataType.Type.ARRAY) and to.expressions):
+            continue
+        element = _ELEMENT_PG_TYPES.get(to.expressions[0].this)
+        if element is not None:
+            found[int(node.this.name) - 1] = pg_type_oid(f"{element}[]")
+    return found
 
 
 def _setting_of(result: object) -> SetSettingOp | None:

@@ -114,6 +114,9 @@ PG14_COLUMNS: dict[str, _Columns] = {
     "pg_sequence": _columns(
         "seqrelid oid, seqtypid oid, seqstart int8, seqincrement int8, seqmax int8, seqmin int8, seqcache int8, "
         "seqcycle bool"),
+    "pg_range": _columns(
+        "rngtypid oid, rngsubtype oid, rngmultitypid oid, rngcollation oid, rngsubopc oid, rngcanonical regproc, "
+        "rngsubdiff regproc"),
 }
 
 #: Each Postgres type as the in-memory database stores it; an array type is its element's, as a list.

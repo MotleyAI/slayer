@@ -38,7 +38,7 @@ from slayer.facade.catalog_sql import (
     udt_name,
 )
 from slayer.lang import CatalogDataset, CatalogField, CatalogModel
-from slayer.facade.pg_relations import PG14_COLUMNS
+from slayer.facade.pg_relations import PG14_COLUMNS, PG14_TYPES
 from slayer.facade.rows import FacadeColumn, RowBatch
 from slayer.facade.translator import PgCatalogResult, TranslationError, translate
 from slayer.pg_facade.protocol import OID_FLOAT8, OID_INT8, OID_TEXT
@@ -1203,13 +1203,14 @@ def test_pg_attribute_oids_match_datatype() -> None:
     assert nums == list(range(1, len(nums) + 1))
 
 
-def test_pg_type_covers_six_oids() -> None:
+def test_pg_type_lists_the_pg14_types() -> None:
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
-    oids = {r["oid"] for r in relations["pg_type"].rows}
-    assert oids == {16, 20, 25, 701, 1082, 1083, 1114}
     by_oid = {r["oid"]: r for r in relations["pg_type"].rows}
+    assert set(by_oid) == {oid for oid, *_ in PG14_TYPES}
+    assert {16, 20, 25, 701, 1082, 1083, 1114} <= set(by_oid)  # every wire value type
     assert by_oid[25]["typname"] == "text"
     assert by_oid[20]["typname"] == "int8"
+    assert by_oid[1005]["typelem"] == 21  # _int2 → int2
 
 
 def test_pg_proc_is_empty() -> None:
@@ -1929,3 +1930,69 @@ def test_a_plain_catalog_column_keeps_its_postgres_type(sql: str, types: list[st
 def test_a_star_keeps_every_postgres_type() -> None:
     assert [c.pg_type for c in _run("SELECT * FROM pg_catalog.pg_index LIMIT 0").columns] == [
         kind for _, kind in PG14_COLUMNS["pg_index"]]
+
+
+# --- asyncpg's type introspection ---------------------------------------------
+
+
+def test_regtype_text_names_the_type_as_postgres_does() -> None:
+    batch = _run("SELECT typelem::regtype::text AS e, NULL::regtype::text AS n, 0::regtype::text AS z, "
+                 "99999::regtype::text AS u, 'int2'::regtype AS o, typelem::regtype AS r "
+                 "FROM pg_catalog.pg_type WHERE oid = 1005")
+    assert batch.rows == [{"e": "smallint", "n": None, "z": "-", "u": "99999", "o": 21, "r": 21}]
+
+
+def test_pg_range_is_an_empty_catalog_relation() -> None:
+    parsed = _parse("SELECT rngsubtype FROM pg_range")
+    assert is_catalog_only(parsed)
+    assert _run("SELECT rngtypid, rngsubtype FROM pg_range").rows == []
+
+
+#: The shapes of asyncpg's type-introspection query: a recursive CTE with a column list, a CASE … ELSE NULL over a
+#: scalar subquery, COALESCE and array_agg.
+_INTROSPECTION_SHAPE = """
+WITH RECURSIVE tree(oid, kind, elemdelim, range_subtype, attrtypoids, depth) AS (
+    SELECT ti.oid, ti.kind, ti.elemdelim, ti.range_subtype, ti.attrtypoids, 0
+    FROM (
+        SELECT t.oid AS oid, t.typtype AS kind, elem_t.typdelim AS elemdelim,
+            COALESCE(r.rngsubtype, m.rngsubtype) AS range_subtype,
+            (CASE WHEN t.typtype = 'c' THEN
+                (SELECT array_agg(ia.atttypid ORDER BY ia.attnum) FROM pg_attribute ia
+                 INNER JOIN pg_class c ON ia.attrelid = c.oid WHERE c.reltype = t.oid)
+             ELSE NULL END) AS attrtypoids
+        FROM pg_catalog.pg_type AS t
+        LEFT JOIN pg_type elem_t ON t.typelem = elem_t.oid
+        LEFT JOIN pg_range r ON t.oid = r.rngtypid
+        LEFT JOIN pg_range m ON t.oid = m.rngmultitypid
+    ) AS ti
+    WHERE ti.oid = 1005
+    UNION ALL
+    SELECT ti.oid, ti.kind, ti.elemdelim, ti.range_subtype, ti.attrtypoids, tt.depth + 1
+    FROM (SELECT t.oid AS oid, t.typtype AS kind, t.typdelim AS elemdelim, NULL AS range_subtype,
+                 NULL AS attrtypoids FROM pg_type t) ti, tree tt
+    WHERE ti.oid = 21 AND tt.depth = 0
+)
+SELECT DISTINCT * FROM tree ORDER BY depth DESC
+"""
+
+
+def test_a_recursive_cte_keeps_its_first_terms_postgres_types() -> None:
+    """asyncpg reads ``kind`` as a "char" and needs no introspection of ``attrtypoids`` (``oid[]``)."""
+    batch = _run(_INTROSPECTION_SHAPE)
+    assert [c.pg_type for c in batch.columns] == ["oid", "char", "char", "oid", "oid[]", None]
+    assert [r["oid"] for r in batch.rows] == [21, 1005]
+
+
+@pytest.mark.parametrize(("sql", "types"), [
+    ("SELECT CASE WHEN attnum > 0 THEN attnum ELSE NULL END FROM pg_attribute", ["int2"]),
+    ("SELECT CASE WHEN attnum > 0 THEN attnum ELSE attrelid END FROM pg_attribute", [None]),
+    ("SELECT COALESCE(attnum, NULL) FROM pg_attribute", ["int2"]),
+    ("SELECT (SELECT max(attnum) FROM pg_attribute), (SELECT attnum FROM pg_attribute LIMIT 1)", [None, "int2"]),
+    ("SELECT array_agg(attrelid) FROM pg_attribute", ["oid[]"]),
+    ("WITH a AS (SELECT attnum FROM pg_attribute) SELECT * FROM a", ["int2"]),
+    ("WITH a AS (SELECT attnum FROM pg_attribute UNION ALL SELECT attnum FROM pg_attribute) SELECT * FROM a",
+     None),
+], ids=["case", "case disagreeing", "coalesce", "scalar subquery", "array_agg", "cte", "non-recursive union cte"])
+def test_a_passed_through_catalog_column_keeps_its_postgres_type(sql: str, types: list[str | None] | None) -> None:
+    columns = _run(sql).columns
+    assert [c.pg_type for c in columns] == (types if types is not None else [None] * len(columns))

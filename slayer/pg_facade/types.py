@@ -4,8 +4,8 @@ Three concerns:
 
 1. ``DATATYPE_TO_OID`` / ``datatype_to_oid`` — SLayer ``DataType`` → Postgres
    type OID (opaque / unmapped → text); ``pg_type_oid`` — a catalog column's
-   Postgres type → its OID. Only built-in OIDs are emitted, so asyncpg never
-   has to run its ``pg_type`` introspection path.
+   Postgres type → its OID. Only built-in OIDs are emitted; ``pg_type`` lists
+   each one for a client that introspects it (asyncpg).
 2. ``value_to_text`` / ``value_to_binary`` — engine value → wire bytes for a
    ``DataRow``, in the per-column format the client requested in ``Bind``.
    Simple-query always uses text; extended-query honours the format codes.
@@ -124,12 +124,9 @@ def value_to_text(value: Any, oid: int = OID_TEXT) -> bytes | None:
     """
     if value is None:
         return None
-    if oid in _ARRAY_ELEMENTS:
-        return _array_text(value, _ARRAY_ELEMENTS[oid]).encode("utf-8")
-    if oid in _VECTOR_ELEMENTS:
-        return " ".join(str(v) for v in value).encode("utf-8")
-    if oid == OID_REGPROC and not value:
-        return b"-"
+    catalog = _catalog_text(value, oid)
+    if catalog is not None:
+        return catalog
     # OID-driven coercion runs first so a datetime in a DATE column is
     # narrowed to a date before the per-type dispatch below.
     if oid == OID_DATE and isinstance(value, _dt.datetime):
@@ -148,6 +145,17 @@ def value_to_text(value: Any, oid: int = OID_TEXT) -> bytes | None:
     if isinstance(value, _dt.datetime):
         return (_format_timestamp(value) + ("+00" if oid == OID_TIMESTAMPTZ else "")).encode("utf-8")
     return encode_text(value).encode("utf-8")
+
+
+def _catalog_text(value: Any, oid: int) -> bytes | None:
+    """The text of an array, a vector or an unset ``regproc``; ``None`` for any other value."""
+    if oid in _ARRAY_ELEMENTS:
+        return _array_text(value, _ARRAY_ELEMENTS[oid]).encode("utf-8")
+    if oid in _VECTOR_ELEMENTS:
+        return " ".join(str(v) for v in value).encode("utf-8")
+    if oid == OID_REGPROC and not value:
+        return b"-"
+    return None
 
 
 def _format_timestamp(value: _dt.datetime) -> str:
@@ -236,7 +244,7 @@ def _as_naive_datetime(value: Any) -> _dt.datetime:
 
 #: Postgres text types, and no declared type: a value of each arrives as text.
 _TEXT_OIDS = frozenset({0, OID_TEXT, 18, 19, 705, 1042, 1043})
-_INTEGER_FORMATS = {OID_INT2: ">h", OID_INT4: ">i", OID_INT8: ">q"}
+_INTEGER_FORMATS = {OID_INT2: ">h", OID_INT4: ">i", OID_INT8: ">q", OID_OID: ">I"}
 _FLOAT_FORMATS = {OID_FLOAT4: ">f", OID_FLOAT8: ">d"}
 #: Names of common types no bound value is read from.
 _UNREAD_TYPE_NAMES = {17: "bytea", 114: "json", 3802: "jsonb", 2950: "uuid", 1186: "interval", 1266: "timetz"}
@@ -273,6 +281,9 @@ def value_from_text(buf: bytes, oid: int) -> Any:
     s = buf.decode("utf-8")
     if oid in _TEXT_OIDS:
         return s
+    if oid in _ARRAY_ELEMENTS:
+        return [None if item is None else value_from_text(item.encode("utf-8"), _ARRAY_ELEMENTS[oid])
+                for item in _array_items(s)]
     if oid in _INTEGER_FORMATS:
         return int(s)
     if oid in _FLOAT_FORMATS:
@@ -291,6 +302,60 @@ def value_from_text(buf: bytes, oid: int) -> Any:
 
 
 _TRUE_TEXTS, _FALSE_TEXTS = ("t", "true", "1", "y", "yes", "on"), ("f", "false", "0", "n", "no", "off")
+
+
+def _array_items(text: str) -> list[str | None]:
+    """The elements of a one-dimensional Postgres array literal (``{1,"a b",NULL}``) as text; ``None`` for NULL."""
+    body = text.strip()
+    if not (body.startswith("{") and body.endswith("}")):
+        raise ValueError(f"invalid input for an array parameter: {text!r}")
+    items: list[str | None] = []
+    chars, at = body[1:-1], 0
+    while at < len(chars):
+        item, at = _array_item(chars, at, text=text)
+        items.append(item)
+        if at < len(chars) and chars[at] != ",":
+            raise ValueError(f"invalid input for an array parameter: {text!r}")
+        at += 1
+    return items
+
+
+def _array_item(chars: str, at: int, *, text: str) -> tuple[str | None, int]:
+    """The array element starting at ``chars[at]`` (``None`` for NULL) and the position just past it."""
+    quoted = chars[at] == '"'
+    at += quoted
+    item: list[str] = []
+    while at < len(chars) and chars[at] != ('"' if quoted else ","):
+        if chars[at] in "{}" and not quoted:
+            raise ValueError(f"a multidimensional array parameter is not supported: {text!r}")
+        at += chars[at] == "\\"
+        item.append(chars[at])
+        at += 1
+    if quoted:
+        return "".join(item), at + 1
+    word = "".join(item).strip()
+    return (None if word.upper() == "NULL" else word), at
+
+
+def _array_from_binary(buf: bytes) -> list[Any]:
+    """A one-dimensional Postgres array in binary format, each element decoded by the element type it names."""
+    dimensions, _has_nulls, element = struct.unpack_from(">iii", buf, 0)
+    if dimensions == 0:
+        return []
+    if dimensions != 1:
+        raise ValueError("a multidimensional array parameter is not supported")
+    count, _lower = struct.unpack_from(">ii", buf, 12)
+    values: list[Any] = []
+    at = 20
+    for _ in range(count):
+        (length,) = struct.unpack_from(">i", buf, at)
+        at += 4
+        if length < 0:
+            values.append(None)
+            continue
+        values.append(value_from_binary(buf[at:at + length], element))
+        at += length
+    return values
 
 
 def _boolean_from_text(text: str) -> bool:
@@ -319,6 +384,8 @@ def value_from_binary(buf: bytes, oid: int) -> Any:
     from."""
     if oid in _TEXT_OIDS:
         return buf.decode("utf-8")
+    if oid in _ARRAY_ELEMENTS:
+        return _array_from_binary(buf)
     if oid in _INTEGER_FORMATS:
         return struct.unpack(_INTEGER_FORMATS[oid], buf)[0]
     if oid in _FLOAT_FORMATS:

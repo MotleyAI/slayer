@@ -281,3 +281,47 @@ def test_a_catalog_value_in_binary(value: object, oid: int, binary: bytes) -> No
 def test_an_array_element_holding_any_postgres_whitespace_is_quoted() -> None:
     assert t.value_to_text(["a\rb", "c\vd", "e\ff", "plain"], OID_TEXT_ARRAY) == (
         b'{"a\rb","c\vd","e\ff",plain}')
+
+
+# --- array parameters ----------------------------------------------------------
+
+_OID_OID_ARRAY, _OID_INT8_ARRAY = 1028, 1016
+
+
+def _binary_array(element: int, values: list[int | None], fmt: str) -> bytes:
+    """A one-dimensional Postgres binary array, as asyncpg encodes one."""
+    out = [struct.pack(">iiiii", 1, int(None in values), element, len(values), 1)]
+    for v in values:
+        if v is None:
+            out.append(struct.pack(">i", -1))
+        else:
+            body = struct.pack(fmt, v)
+            out.append(struct.pack(">i", len(body)) + body)
+    return b"".join(out)
+
+
+def test_value_from_binary_reads_an_oid_array() -> None:
+    assert t.value_from_binary(_binary_array(26, [1034, 22], ">I"), _OID_OID_ARRAY) == [1034, 22]
+
+
+def test_value_from_binary_reads_nulls_and_an_empty_array() -> None:
+    assert t.value_from_binary(_binary_array(20, [5, None], ">q"), _OID_INT8_ARRAY) == [5, None]
+    assert t.value_from_binary(struct.pack(">iii", 0, 0, 20), _OID_INT8_ARRAY) == []
+
+
+def test_value_from_binary_refuses_a_multidimensional_array() -> None:
+    two_dimensions = struct.pack(">iiiiiii", 2, 0, 20, 1, 1, 1, 1)
+    with pytest.raises(ValueError, match="multidimensional"):
+        t.value_from_binary(two_dimensions, _OID_INT8_ARRAY)
+
+
+def test_value_from_text_reads_an_array_literal() -> None:
+    assert t.value_from_text(b"{1034,22}", _OID_OID_ARRAY) == [1034, 22]
+    assert t.value_from_text(b'{a,"b c","d\\"e",NULL,"NULL"}', OID_TEXT_ARRAY) == ["a", "b c", 'd"e', None, "NULL"]
+    assert t.value_from_text(b"{}", _OID_INT8_ARRAY) == []
+
+
+@pytest.mark.parametrize("text", [b"1,2", b"{{1},{2}}", b'{"a"b}'])
+def test_value_from_text_refuses_what_is_no_one_dimensional_array(text: bytes) -> None:
+    with pytest.raises(ValueError):
+        t.value_from_text(text, _OID_INT8_ARRAY)

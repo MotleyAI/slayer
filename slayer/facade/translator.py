@@ -20,6 +20,7 @@ import sqlglot.errors
 import sqlglot.expressions as exp
 from pydantic import BaseModel, ConfigDict
 from sqlglot.expressions.core import Expression
+from sqlglot.tokenizer_core import TokenType
 
 from slayer.facade.catalog import FacadeCatalog
 from slayer.facade.catalog_sql import executor_for, is_catalog_only
@@ -148,6 +149,24 @@ def _quote_keyword_aliases(sql: str) -> str:
     )
 
 
+def _object_identifier_arrays_as_uint(sql: str, *, dialect: str | None) -> str:
+    """``sql`` with each object-identifier array type (``oid[]``, ``regtype[]``) spelt ``UINT[]``, the unsigned 32-bit
+    integer an OID is: sqlglot reads no array of them, and no Postgres client spells ``UINT``."""
+    if "[" not in sql:
+        return sql
+    try:
+        tokens = sqlglot.Dialect.get_or_raise(dialect).tokenize(sql)
+    except sqlglot.errors.SqlglotError:
+        return sql
+    out, at = [], 0
+    for first, opening, closing in zip(tokens, tokens[1:], tokens[2:]):
+        if (first.token_type is TokenType.OBJECT_IDENTIFIER and opening.token_type is TokenType.L_BRACKET
+                and closing.token_type is TokenType.R_BRACKET):
+            out += [sql[at:first.start], "UINT[]"]
+            at = closing.end + 1
+    return "".join(out) + sql[at:]
+
+
 def _parse_with_keyword_alias_fallback(
     sql: str, *, dialect: str | None,
 ) -> Expression | None:
@@ -155,6 +174,7 @@ def _parse_with_keyword_alias_fallback(
     SQL keyword aliases auto-quoted — Metabase's table-privileges CTE
     (corpus #8) uses ``AS select`` / ``AS update`` / ``AS delete`` which
     sqlglot rejects, but Postgres accepts. ``None`` when both attempts fail."""
+    sql = _object_identifier_arrays_as_uint(sql, dialect=dialect)
     try:
         return sqlglot.parse_one(sql, dialect=dialect)  # pyright: ignore[reportReturnType] — parse_one's Expr TypeVar
     except sqlglot.errors.SqlglotError:
@@ -530,6 +550,8 @@ def parameter_node(value: Any) -> Expression:
         return exp.cast(exp.Literal.string(value.isoformat()), "DATE")
     if isinstance(value, datetime.time):
         return exp.cast(exp.Literal.string(value.isoformat()), "TIME")
+    if isinstance(value, list):
+        return exp.Array(expressions=[parameter_node(item) for item in value])
     return exp.Literal.string(str(value))
 
 

@@ -168,7 +168,7 @@ async def test_pg_class_orders_present(pg_demo_server) -> None:
         rows = await conn.fetch("SELECT * FROM pg_catalog.pg_class WHERE relname = 'orders'")
         # WHERE is now honored; only `orders` comes back.
         assert {r["relname"] for r in rows} == {"orders"}
-        assert rows[0]["relkind"] == "r"
+        assert rows[0]["relkind"] == b"r"  # asyncpg reads a "char" as bytes
     finally:
         await conn.close()
 
@@ -185,7 +185,8 @@ async def test_pg_attribute_has_orders_columns(pg_demo_server) -> None:
         # TEXT (per asyncpg's wire expectation), and asyncpg refuses to
         # encode an int through a TEXT parameter.
         rows = await conn.fetch(
-            f"SELECT * FROM pg_catalog.pg_attribute WHERE attrelid = {oid}"
+            # Not ``*``: asyncpg decodes no ``anyarray`` (``attmissingval``), from Postgres either.
+            f"SELECT attrelid, attname, atttypid, attnum FROM pg_catalog.pg_attribute WHERE attrelid = {oid}"
         )
         assert len(rows) > 0
         assert all(r["attrelid"] == oid for r in rows)
@@ -547,3 +548,33 @@ async def test_auth_wrong_password(pg_demo_server_with_token) -> None:
     host, port, _token = pg_demo_server_with_token
     with pytest.raises(asyncpg.InvalidPasswordError):
         await _connect(host, port, password="wrong")  # NOSONAR(S2068) — test credential
+
+
+# --- asyncpg type introspection ------------------------------------------------
+
+
+async def test_asyncpg_reads_catalog_vector_and_array_columns(pg_demo_server) -> None:
+    """asyncpg introspects ``int2vector`` and ``int2[]`` through ``pg_type`` before decoding them."""
+    host, port = pg_demo_server
+    conn = await _connect(host, port)
+    try:
+        indexes = await conn.fetch("SELECT indkey FROM pg_catalog.pg_index")
+        keys = await conn.fetch("SELECT conkey FROM pg_catalog.pg_constraint WHERE contype = 'p'")
+        assert indexes
+        assert keys
+        assert all(r["indkey"] for r in indexes)
+        assert all(r["conkey"] for r in keys)
+        assert {type(r["indkey"]) for r in indexes} | {type(r["conkey"]) for r in keys} == {list}
+    finally:
+        await conn.close()
+
+
+async def test_asyncpg_binds_a_list_to_an_oid_array_parameter(pg_demo_server) -> None:
+    host, port = pg_demo_server
+    conn = await _connect(host, port)
+    try:
+        rows = await conn.fetch("SELECT typname FROM pg_catalog.pg_type WHERE oid = any($1::oid[]) ORDER BY oid",
+                                [21, 25])
+        assert [r["typname"] for r in rows] == ["int2", "text"]
+    finally:
+        await conn.close()

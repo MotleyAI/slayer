@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 import pytest
+import sqlglot.expressions as exp
 from pydantic import BaseModel
 
 from slayer.core.enums import DataType
@@ -27,6 +28,8 @@ from slayer.facade.translator import (
     SetSettingOp,
     TranslationError,
     _classify_transaction_open,
+    bound,
+    parse_routed,
     translate,
 )
 from tests._dev2172_fixtures import Servers
@@ -725,3 +728,32 @@ REFUSALS = [
 @pytest.mark.parametrize(("sql", "sqlstate"), REFUSALS)
 def test_a_refused_statement_carries_its_sqlstate(servers: Servers, sql: str, sqlstate: str) -> None:
     assert pg_sqlstate(servers, sql) == sqlstate
+
+
+# --- object-identifier arrays --------------------------------------------------
+
+
+@pytest.mark.parametrize("spelling", ["$1::oid[]", "CAST($1 AS oid [])", "$1::regtype[]"])
+def test_an_object_identifier_array_cast_is_read_as_unsigned_32_bit(spelling: str) -> None:
+    """asyncpg's type introspection reads ``ti.oid = any($1::oid[])``."""
+    parsed = parse_routed(f"SELECT typname FROM pg_type WHERE oid = any({spelling})", dialect="postgres")
+    assert parsed is not None
+    cast = parsed.find(exp.Cast)
+    assert cast is not None
+    assert cast.to.is_type(exp.DataType.Type.ARRAY)
+    assert cast.to.expressions[0].this is exp.DataType.Type.UINT
+
+
+def test_an_object_identifier_array_spelling_in_a_string_stays() -> None:
+    parsed = parse_routed("SELECT 'x::oid[]' AS s", dialect="postgres")
+    literal = parsed.find(exp.Literal) if parsed is not None else None
+    assert literal is not None
+    assert literal.this == "x::oid[]"
+
+
+def test_a_bound_list_is_an_array_literal() -> None:
+    parsed = parse_routed("SELECT 1 WHERE 2 = any($1::oid[])", dialect="postgres")
+    assert parsed is not None
+    array = bound(parsed, [[1, None]]).find(exp.Array)
+    assert array is not None
+    assert [e.sql() for e in array.expressions] == ["1", "NULL"]

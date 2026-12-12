@@ -418,6 +418,11 @@ carve_outs:
   - {name: _column_row, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
   - {name: column, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
   - {name: measure_type_name, file: slayer/facade/catalog_sql.py, reason: "Ossie Layer 2's measure column"}
+  - {name: _Columns, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: _column_pg_type, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: _relation_columns, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: _source_columns, file: slayer/facade/catalog_sql.py, reason: "column of the SQL facade's tables (SQL surface)"}
+  - {name: join, file: slayer/facade/catalog_sql.py, reason: "SQL JOIN as an operation"}
   - {name: FacadeColumn, file: slayer/facade/rows.py, reason: "column of the SQL facade's tables (SQL surface)"}
   - {name: columns, file: slayer/facade/rows.py, reason: "column of the SQL facade's tables (SQL surface)"}
   - {name: SQLSTATE_AMBIGUOUS_COLUMN, file: slayer/facade/statements.py, reason: "SQL column in a SQL AST, statement or wire surface"}
