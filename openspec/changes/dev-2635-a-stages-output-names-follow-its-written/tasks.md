@@ -1,0 +1,29 @@
+## 1. Tests (pr-tests; each must fail on today's code unless noted)
+
+- [ ] 1.1 `tests/test_law_stage_output_names.py` (engine P5's test): new mixed-case `CASES` — leaf (`orders.STATUS`), mixed-case population head (`ORDERS` / `ORDERS.STATUS`), route with a mixed-case intermediate hop (`orders.CUSTOMERS.NAME`), two references differing only by case (one output column), time dimensions `orders.CREATED_AT` month + `orders.created_at` year, saved metric direct (`orders.REVENUE`) and routed (`orders.CUSTOMERS.AOV`), quoted exact leaf (`orders."status"`, passes today: guard), stage over stage (`s1.STATUS`, `max(s1.REV)`); static names (read through the new reader) equal the compiled schema's; verify the mixed-case cases fail today
+- [ ] 1.2 Same file, per-reader parity over the scenario "Static names follow the declared spelling" stage and "A stage over a stage reads that stage's compiled names": `StorageCatalog.dataset(...).fields` of a stored query-backed dataset; `StorageCatalog.stage_columns(query, stages=...)` for a stage over an earlier stage; `qualified_references._population_names` for an earlier stage read among the stages before it and for an unexpanded query-backed host; legacy `anchor_names` fields of a stage population; legacy `stage_renames(...).current` — each equals the compiled names; verify they fail today
+- [ ] 1.3 Scenario "A set query reads its first input's compiled names": a query-backed dataset whose last stage is a set query whose first input is a set query over a stage grouping by `orders.STATUS` → catalog columns and `final_stage_names` are `["status"]`; verify it fails today
+- [ ] 1.4 SLayer SQL lowering: both `stage_columns` call sites (`settle_alias` → `stage_names` before emission, `staged` after) pass the emitted stages; the stub resolver in `tests/test_slayer_sql_lowering.py` takes `stages` (mechanical); a test asserts the resolver receives the earlier stages at each site; verify it fails today
+- [ ] 1.5 Binder, scenario "Saved metric key uses the declared spelling": `orders.REVENUE` keys `orders.revenue`; `orders.REVENUE` + `orders.revenue` are one measure keyed `orders.revenue`; a stage measuring `orders.REVENUE` names its column `revenue`; verify it fails today
+- [ ] 1.6 Binder, scenario "Implicit name takes the declared spelling" plus decision 10: routed (`orders.CUSTOMERS.AOV` → `customers.aov`, stage column `customers__aov`), anchored and short-form saved-metric references in another case — result key and stage column name both declared; verify they fail today
+- [ ] 1.7 Resolver (decision 13): an unquoted mixed-case saved-metric leaf and a routed one resolve to the declared spelling; a quoted leaf matches exactly (a quoted `"REVENUE"` reaches no `revenue`); verify the metric cases fail today
+- [ ] 1.8 Existing concept-query key tests (DEV-2476, keys as written) stay unchanged and pass (guard)
+- [ ] 1.9 Mechanical import switch (decision 9) in the seven test files that import `stage_output_names` from `slayer.engine.extensions`; assertions unchanged
+- [ ] 1.10 Codex review of the tests against this plan; fold or reject each finding with the user
+
+## 2. Implementation (pr-implement)
+
+- [ ] 2.1 `stage_reading`: `StageNames(entries, outputs, grain)`, `stage_names(stage, *, among, datasets, data_source)` and `final_stage_names(queries, *, datasets, data_source)` over `_reading`, set queries via `set_stand_ins` (decisions 3, 11); unreadable entries raise `ValueError`, inference keeps catching it (decision 8); verify 1.1 and 1.3 pass
+- [ ] 2.2 `_Respeller` / `_declared_path`: leaf matches the dataset's fields and saved metrics by the identifier rule (decision 5); verify 1.7 passes
+- [ ] 2.3 `extensions`: `stage_entry_names` takes a required `respell`; `stage_output_names` / `stage_grain_names` removed from `extensions` and `__all__`; inference's `_names` reads through the new reader; verify `poetry run basedpyright` shows no caller left on the old names
+- [ ] 2.4 SLayer SQL: `StorageCatalog._fields` via `final_stage_names`; `stage_columns(query, *, stages)` through `lang/catalog.py` protocol, `facade/catalog.py`, `lang/lower.py` both call sites (decision 12); verify 1.2 catalog cases and 1.4 pass
+- [ ] 2.5 `qualified_references._population_names` reads an earlier stage among the stages before it and an unexpanded host via `final_stage_names`; verify 1.2 qualification cases pass
+- [ ] 2.6 `legacy_references`: `_stage_fields` among `queries`, `_output_names` via `final_stage_names`, `entry_renames` / `stage_renames` gain `among`, threaded through `own_renames` / `renamed_query` / `renamed_stages` (earlier rewritten stages); `derived_names_migration` unchanged (decision 6); verify 1.2 legacy cases pass
+- [ ] 2.7 Binder: `_reference_key` takes the declared leaf for a saved metric when `written_root` is `None`; `_resolve_saved_metric_ref`, `_resolve_anchored_saved_metric_ref` (`_reader_spelling`), `_locate_dotted_saved_metric` return the declared name for the stage column (decisions 1, 7, 10); update `_reference_key`'s docstring; verify 1.5, 1.6 and 1.8 pass
+- [ ] 2.8 Any existing test that pins a written-spelling key or name and flips: STOP and ask for approval to align it, naming each file and change
+
+## 3. Architecture and docs
+
+- [ ] 3.1 Add `[enforced: test:tests/test_law_stage_output_names.py]` under engine P5's existing tags in `architecture/python.engine.arc42.md`, text unchanged (user, approved wording in design decision 2); verify `poetry run la-arch-check` passes
+- [ ] 3.2 Grep `docs/` for saved-metric result-key spelling and for the SQL catalog's columns of query-backed datasets; update any page stating the written spelling (single sentences); verify pages are in `zensical.toml` nav
+- [ ] 3.3 Run the local test scope (`la-affected-tests --base main` plus the files above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline) and `poetry run la-arch-check`; all green
