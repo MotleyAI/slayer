@@ -27,6 +27,7 @@ from sqlalchemy.exc import DatabaseError
 from slayer import __version__, usage_reporting
 from slayer import otel
 from slayer.usage_reporting.payload import USAGE_KEYS
+from slayer.api.query_runner import cap_leaf, cap_rows
 from slayer.core.enums import Conformance
 from slayer.demo.jaffle_shop import DemoSetupError
 from slayer.core.errors import (
@@ -53,7 +54,7 @@ from slayer.core.query import (
 from slayer.core.recommend import render_recommendation_markdown
 from slayer.core import vocabulary
 from slayer.core.vocabulary import DATASET_KEYS, Spellings, converted_document, current_spellings, deprecated_spelling, renamed_arguments
-from slayer.core.warnings import DeprecatedInputWarning, ResponseTruncationWarning, SlayerWarning
+from slayer.core.warnings import DeprecatedInputWarning, SlayerWarning
 from slayer import async_utils
 from slayer.live_schema import ingestion as engine_ingestion
 from slayer.live_schema.ingestion import (
@@ -71,7 +72,7 @@ from slayer.live_schema.ingestion import (
 from slayer.live_schema.schema_drift import IdempotentIngestResult, IngestionError, DatasetAddition, ToDeleteEntry
 from slayer.live_schema.schema_scope import split_spelling_list, validate_scope_args
 from slayer.search.service import handle_edit_refresh
-from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine, SlayerResponse
+from slayer.engine.query_engine import ClientFactory, SaveWarningProvider, SlayerQueryEngine, SlayerResponse
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
 from slayer.database.client import SqlClient, SqlClientError
 from slayer.memories.help_seed import seed_help_memories
@@ -759,11 +760,13 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     always_load_query: bool = False,
     client_factory: ClientFactory | None = None,
     demo_setup: Callable[[], object] | None = None,
+    save_warning_providers: Sequence[SaveWarningProvider] = (),
     _seed_help: bool = True,
 ):
     _check_budget(what="MCP server instructions", text=SERVER_INSTRUCTIONS)
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)
+    engine.save_warning_providers.extend(save_warning_providers)
     # Seed conceptual-help memories (idempotent; _seed_help=False when
     # create_app already seeds). Best-effort — never abort the build on a
     # seed failure, and skip for metadata-only (non-StorageBackend) builds.
@@ -884,7 +887,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             if dry_run:
                 return _format_dry_run(result=result, fmt=fmt)
             if capped:
-                _cap_rows(result, hint=cap_hint)
+                cap_rows(result, rows=_MCP_ROW_CAP, hint=cap_hint)
             if explain:
                 output = f"SQL:\n{result.sql}\n\nQuery Plan:\n"
                 output += _format_output(result=result, fmt=fmt)
@@ -2399,29 +2402,6 @@ def _format_csv(data: list[dict[str, Any]], columns: list[str]) -> str:
     return "\n".join(lines)
 
 
-def _cap_rows(result: SlayerResponse, *, hint: str) -> None:
-    """Slice past-cap rows and append the truncation notice. No-limit paths only."""
-    if len(result.data) <= _MCP_ROW_CAP:
-        return
-    result.data = result.data[:_MCP_ROW_CAP]
-    result.warnings = [
-        *result.warnings,
-        ResponseTruncationWarning(returned_rows=_MCP_ROW_CAP, hint=hint),
-    ]
-
-
-def _cap_leaf(query: "SlayerQuery | SetQuery | dict") -> "tuple[SlayerQuery | SetQuery | dict, bool]":
-    """Push ``limit = cap + 1`` into one query object with no limit; returns
-    ``(query_or_capped, capped)`` and never mutates the caller's input."""
-    if isinstance(query, dict):
-        if query.get("limit") is not None:
-            return query, False
-        return {**query, "limit": _MCP_ROW_CAP + 1}, True
-    if query.limit is not None:
-        return query, False
-    return query.model_copy(update={"limit": _MCP_ROW_CAP + 1}), True
-
-
 def _apply_mcp_row_cap(
     query: "str | SlayerQuery | dict | Sequence[SlayerQuery | SetQuery | dict]",
 ) -> "tuple[str | SlayerQuery | SetQuery | dict | list[SlayerQuery | SetQuery | dict], bool, str]":
@@ -2435,11 +2415,11 @@ def _apply_mcp_row_cap(
     if isinstance(query, str):
         return query, True, _CAP_HINT
     if isinstance(query, (SlayerQuery, dict)):
-        capped_query, capped = _cap_leaf(query)
+        capped_query, capped = cap_leaf(query, rows=_MCP_ROW_CAP)
         return capped_query, capped, _CAP_HINT
     stages = list(query)
     if stages:
-        capped_root, capped = _cap_leaf(stages[-1])
+        capped_root, capped = cap_leaf(stages[-1], rows=_MCP_ROW_CAP)
         return [*stages[:-1], capped_root], capped, _NESTED_CAP_HINT
     return stages, False, _CAP_HINT
 

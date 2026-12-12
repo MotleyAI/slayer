@@ -1,0 +1,438 @@
+# graphql/schema Specification
+
+## Purpose
+Defines the GraphQL schema that `slayer serve` generates from the stored models: which datasources, datasets, dimensions, metrics, aggregations and relationships it exposes, under which names and types, and how it follows changes to the models.
+
+## Requirements
+
+### Requirement: One object type and one aggregate type per dataset
+The GraphQL schema SHALL be generated from the stored models. The query root SHALL have one field per datasource that has at least one exposed dataset, named by the datasource's GraphQL name (see "Names GraphQL cannot expose are skipped and announced"); each datasource field SHALL resolve to a namespace type with one root field per exposed dataset of that datasource, named by the dataset's GraphQL name. An exposed dataset is a non-hidden dataset that this capability does not skip. Each dataset SHALL have an object type and an aggregate type. The object type SHALL have one field per non-hidden field of that dataset (a dimension), one field per saved metric of that dataset, the field `aggregate`, and one field per addressable relationship to a non-hidden dataset, named by the relationship's canonical token. A relationship SHALL be addressable when the engine names it from that dataset by a canonical token, reverse hops included; a path through a hidden dataset SHALL NOT be offered. A relationship whose target is its own dataset SHALL NOT be offered, because selecting it from its own root visits the dataset twice, which `graphql/requests` "Paths that revisit a dataset are refused" refuses, and `_meta` SHALL list it as skipped with the reason `not a simple path`. The aggregate type SHALL have the same saved-metric fields, `aggregate` and relationship fields, and no dimension fields. The schema SHALL generate no other metric fields. A dataset root field SHALL return a nullable list of the dataset's object type. A dataset whose query, or one of whose saved metrics, needs a variable that the caller must supply SHALL be skipped and listed in `_meta` with the reason `needs a variable`, because `POST /query` refuses every query on such a dataset without that variable. A saved metric that needs a time dimension (a cumulative or `time_shift` metric) SHALL be offered, and its description SHALL end with a note that it needs a selected time granularity, placed as "The schema carries the model's descriptions" says. A root field that selects such a metric without a time granularity SHALL fail with `BAD_QUERY`, as `POST /query` refuses the same query. The names of member fields (dimensions, saved metrics, relationships and aggregation functions) SHALL be the models' names, unchanged.
+
+Scenario data for this capability: datasource `shop` with datasets `orders(id Integer, amount Decimal, status String, ordered_at DateTime, customer_id Integer)` and `customers(id Integer primary key, region String, signed_up Date)`, a relationship `customers` on `orders` from `customer_id` to `customers.id`, and a saved metric `revenue = sum(amount)` on `orders`.
+
+#### Scenario: Root, namespace and object fields
+- **WHEN** a client introspects the schema of the scenario data
+- **THEN** the query root has the field `shop`; its type has the fields `orders` and `customers`, each a list; the `orders` object type has exactly `id`, `amount`, `status`, `ordered_at`, `customer_id`, `revenue`, `aggregate` and the relationship field `customers`
+
+#### Scenario: Aggregate type has no dimensions
+- **WHEN** a client introspects the aggregate type of `orders`
+- **THEN** it has exactly `revenue`, `aggregate` and the relationship field `customers`
+
+#### Scenario: Hidden datasets and fields are absent
+- **WHEN** the dataset `customers` is hidden, and the field `status` of `orders` is hidden
+- **THEN** the `shop` namespace type has no field `customers`, the `orders` object type has no relationship field `customers`, and `status` is absent from the `orders` object type, its `where` and `orderBy` inputs and every function under `aggregate`
+
+#### Scenario: A metric that needs a variable
+- **WHEN** `orders` has the saved metric `above`, whose filter uses the query variable `threshold` with no default
+- **THEN** the schema has no `orders` root field, and `_meta` lists `orders` as skipped with the reason `needs a variable` and the metric `above` in `detail`, as `POST /query` refuses every query on `orders` that does not supply `threshold`
+
+#### Scenario: A dataset that needs a variable
+- **WHEN** the dataset `big_orders` of `shop` has SQL that uses the query variable `min_amount` with no default
+- **THEN** the `shop` namespace type has no field `big_orders`, and `_meta` lists `big_orders` as skipped with the reason `needs a variable`
+
+#### Scenario: A metric that needs a time dimension
+- **WHEN** `orders` has the saved metric `running = cumsum(revenue)` with no label or description, and a client selects `orders { status running }`
+- **THEN** the `running` field's description is the note that it needs a selected time granularity, and the root field is `null` with a `BAD_QUERY` error, as `POST /query` refuses the same query
+
+#### Scenario: A relationship to its own dataset
+- **WHEN** `customers` has the relationship `referrer` from `referrer_id` to `customers.id`
+- **THEN** the `customers` object type has no field `referrer`, and `_meta` lists it as skipped with the reason `not a simple path`
+
+#### Scenario: Same members as the SQL interface
+- **WHEN** the schema and the SQL-interface catalog are built from the same models
+- **THEN** each dataset's object type has a dimension field for each field and a metric field for each measure the catalog lists for that relation, with the same names, and no other dimension or metric fields, except the names `_meta` lists as skipped
+
+### Requirement: Nullability is fixed
+A dataset root field SHALL be typed as a nullable list of non-null objects (`[shop_orders!]`). The namespace fields, `_meta` and its lists, `aggregate`, each function object under it, each time object and each relationship field SHALL be non-null. Every dimension field that is not a time object, every saved-metric field, `count`, each field under a function, each granularity field and `value` SHALL be nullable, and `collect` and an `Array` field SHALL be nullable lists of nullable values. A time dimension whose value is null SHALL be an object whose `value` and granularity fields are null. A to-one relationship with no matching row SHALL be an object whose fields are null.
+
+#### Scenario: Nullability by introspection
+- **WHEN** a client introspects the schema of the scenario data
+- **THEN** the `shop` field is non-null, the `orders` field is `[shop_orders!]`, the `aggregate`, `aggregate.sum`, `ordered_at` and `customers` fields of `orders` are non-null, and `id`, `revenue`, `aggregate.count` and `aggregate.sum.amount` are nullable
+
+#### Scenario: A time dimension with no value
+- **WHEN** an order has no `ordered_at` and a client selects `orders { id ordered_at { value month } }`
+- **THEN** that order's `ordered_at` is `{"value": null, "month": null}`
+
+### Requirement: The schema shows only what the app's storage shows
+The schema, `_meta` and the save warnings of `models/save-validation` SHALL be built from the storage the app was created with. On an access-filtered storage, no type, field, description or `_meta` entry SHALL name a datasource or dataset that the storage does not show. Hiding a dataset or member SHALL remove it from the schema and SHALL NOT change what `POST /query` can read.
+
+#### Scenario: Access-filtered storage
+- **WHEN** the app is created on an access-filtered storage that does not show `customers`
+- **THEN** the schema has no `customers` root field and no `customers` relationship field on `orders`, and no `_meta` entry names `customers`
+
+#### Scenario: Hidden is not access control
+- **WHEN** `customers` is hidden and a client posts a `POST /query` body on `customers`
+- **THEN** `POST /query` returns its rows, and GraphQL has no `customers` root field
+
+### Requirement: Ad hoc aggregation under aggregate
+The `aggregate` field SHALL hold the field `count`, the number of rows (`COUNT(*)`), typed `Long`, and one field per aggregation function offered for the dataset, named by the function. A function SHALL be offered when it runs with no argument from the caller and at least one field allows it, and SHALL hold one field per non-hidden field that allows it, named by the field. A function SHALL hold a field exactly when the engine runs that aggregation of that field: the built-in and custom aggregations its `allowed_aggregations` lists when it has them, and otherwise the built-ins its data type allows (every built-in when it has no data type) and the dataset's custom aggregations. For a sole primary key, the engine runs only `count_distinct`, `count_distinct_approx`, `min`, `max` and `collect`, and no custom aggregation. The per-field `count` that the engine also allows on a primary key SHALL NOT be offered, because `count` is the row count. The schema SHALL take this rule from the check the engine applies when it runs the query. A built-in aggregation that takes a parameter SHALL be offered only when the dataset's definition of it sets every required parameter. `first` and `last` SHALL be offered only when the dataset has a default time dimension. `collect` SHALL be offered in the output only, typed as a list of the field's type, and SHALL be absent from the `where` and `orderBy` inputs. A dataset aggregation whose name equals a built-in aggregation's name, compared without case, SHALL be that built-in, offered once under the built-in's name, except one named `count` in any case, which SHALL be skipped and listed in `_meta` with the reason `reserved name`, and its save SHALL warn as `models/save-validation` says. Each function field SHALL be typed from the type of the value the query returns for that aggregation of that field (its projection cast), not from a declared or inferred data type; an aggregation the engine computes as a floating-point number SHALL be `Float`, also over a `Decimal` field. Selecting a function's field SHALL mean that aggregation of that field, at the relationship path the `aggregate` field is nested in.
+
+#### Scenario: Functions follow each field's type
+- **WHEN** a client introspects the `aggregate` field of `orders`
+- **THEN** it has `count`, `sum`, `avg`, `min`, `max` and `count_distinct`, among others; `sum` has `amount` and no `status`; `min` has `amount`, `status` and `ordered_at`; `count_distinct` has `customer_id` and `status`
+
+#### Scenario: A primary key only counts and bounds
+- **WHEN** a client introspects the `aggregate` field of `customers`
+- **THEN** `count_distinct`, `min` and `max` have `id`, and `sum` and `avg` do not
+
+#### Scenario: A primary key takes no custom aggregation
+- **WHEN** `customers` defines the custom aggregation `geomean` with no parameter
+- **THEN** no function under `aggregate` of `customers` has the field `id` except `count_distinct`, `count_distinct_approx`, `min`, `max` and `collect`, and selecting `geomean { id }` is refused at validation as an unknown field
+
+#### Scenario: A built-in name in another case
+- **WHEN** `orders` defines the aggregation `Sum` with the expression `MAX({value})`
+- **THEN** `aggregate` of `orders` has `sum` and no `Sum`, and `sum { amount }` equals `POST /query`'s `sum(amount)`
+
+#### Scenario: A dataset aggregation named count
+- **WHEN** `orders` defines the aggregation `Count` with its own expression
+- **THEN** `aggregate` of `orders` has one `count`, the row count, and `_meta` lists `Count` as skipped with the reason `reserved name`
+
+#### Scenario: Aggregation types follow the engine's result
+- **WHEN** the engine computes `sum` and `max` of the `Decimal` field `amount` as floating-point numbers
+- **THEN** the `amount` fields under `sum` and `max` are typed `Float`, and their values equal those of `POST /query`
+
+#### Scenario: A metric declared Decimal and computed as a float
+- **WHEN** on DuckDB `orders` has the saved metric `exact_rev = sum(amount)` with the data type `Decimal`, and the query casts its value to a float
+- **THEN** the `exact_rev` field is typed `Float`, and its value equals that of `POST /query`
+
+#### Scenario: A field that lists its allowed aggregations
+- **WHEN** the field `amount` of `orders` sets `allowed_aggregations` to `max` and the custom aggregation `geomean`
+- **THEN** under `aggregate` of `orders` only `max` and `geomean` hold `amount`, and both run
+
+#### Scenario: Custom aggregation without a parameter
+- **WHEN** `orders` defines the aggregation `geomean` with no parameter
+- **THEN** `aggregate` of `orders` has `geomean` with the fields it allows
+
+#### Scenario: Custom aggregation with a defaulted parameter
+- **WHEN** `orders` defines the aggregation `trimmed_mean` whose parameter `p` defaults to `0.1`
+- **THEN** `aggregate` of `orders` has `trimmed_mean` with the fields it allows, and selecting it uses `p = 0.1`
+
+#### Scenario: Built-in with a parameter the dataset sets
+- **WHEN** `orders` defines `weighted_avg` with its `weight` set to `amount`
+- **THEN** `aggregate` of `orders` has `weighted_avg` with the fields it allows; without that definition it has no `weighted_avg`
+
+#### Scenario: collect in the output only
+- **WHEN** a client introspects `aggregate` of `orders` and the `aggregate` entries of its `where` and `orderBy` inputs
+- **THEN** the output has `collect` with `status` typed as a list of `String`, and neither input has `collect`
+
+#### Scenario: Not offered
+- **WHEN** `orders` defines no `percentile`, `corr`, `covar_samp` or `covar_pop`
+- **THEN** `aggregate` of `orders` has none of them, and no per-field `count` field
+
+#### Scenario: first and last need a default time dimension
+- **WHEN** `orders` has no default time dimension, and then `ordered_at` is made its default time dimension
+- **THEN** `aggregate` of `orders` has no `first` or `last` before, and has both after
+
+### Requirement: Relationship fields follow the join direction
+A relationship field SHALL lead to the target dataset's object type when the hop is provably to-one, and to the target's aggregate type otherwise. Every relationship field of an aggregate type SHALL lead to an aggregate type. A relationship field SHALL be non-null and SHALL hold one object, never a list. The depth of nesting SHALL be bounded only by the validation rules, not by the schema.
+
+#### Scenario: To-one leads to the object type
+- **WHEN** a client introspects `orders.customers` in the scenario data
+- **THEN** its type is the `customers` object type, with `region` and `signed_up`
+
+#### Scenario: To-many leads to the aggregate type
+- **WHEN** a client introspects `customers.orders` in the scenario data
+- **THEN** its type is the `orders` aggregate type, and selecting `customers { region orders { revenue aggregate { count } } }` returns one object per region with that region's revenue and order count
+
+#### Scenario: Below an aggregate stays aggregate
+- **WHEN** a client introspects `customers.orders.customers`
+- **THEN** its type is the `customers` aggregate type
+
+#### Scenario: A four-hop path
+- **WHEN** a model has a simple relationship path of four hops from a dataset
+- **THEN** the schema lets a client nest all four relationship fields from that dataset's root field
+
+### Requirement: Field types follow the model's data types
+Each dimension field SHALL be typed from its data type: `String` as `String`, `Integer` as `Long`, `Decimal` as `Decimal`, `Float` as `Float`, `Boolean` as `Boolean`, `Date` as `Date`, `Time` as `LocalTime`, `DateTime` as `DateTime`, `DateTimeTz` as `DateTimeTz`, `Array` as a list of its element type typed the same way (`[String]` for an `Array` of `String`) and as `[Value]` when the element type is unknown, and `Opaque`, an unknown type or no data type as `Value`. A metric or aggregation field SHALL be typed the same way from the type of the value the query returns (its projection cast), not from a declared or inferred data type, and as `Value` when the query gives none. A value computed as a float SHALL be `Float` even when the metric declares `Decimal`. `Long` SHALL serialize as a JSON number, `Decimal` as a string holding the exact digits, `Date`, `LocalTime`, `DateTime` and `DateTimeTz` as ISO 8601 strings, and `Value` as the value's JSON form. A `DateTime` value SHALL carry no offset. A `DateTimeTz` value SHALL be written as `POST /query` writes it: with the offset the database returns when its root field has no `timeZone`, and as the zone's wall clock with no offset when it has one (`graphql/requests` "A root field takes a time zone"), and a granularity field of a `DateTimeTz` dimension SHALL be `DateTime`, written as `POST /query` writes it. Result values SHALL be written by functions of the value codec module that writes the REST response. `Decimal` SHALL write a float the database returned in positional notation, never with an exponent; the date and time scalars SHALL write ISO 8601 text with a `T` between date and time, whatever text the driver returned; each custom scalar SHALL refuse a value it cannot represent. `Date` SHALL write a timestamp at midnight with no offset as its date, and SHALL refuse every other timestamp. A non-finite number (NaN, Infinity, -Infinity) in a `Float`, `Decimal` or `Value` position SHALL be `null` with no error, as `POST /query` writes it. An `Array` field SHALL have no `orderBy` entry. The scalars `Date` and `LocalTime` SHALL set `specifiedByURL` to `https://www.rfc-editor.org/rfc/rfc3339#section-5.6`, `DateTimeTz` SHALL set it to the same address, and `DateTime` SHALL set it to `https://www.iso.org/iso-8601-date-and-time-format.html`; `Long`, `Decimal` and `Value` SHALL state their format in their description.
+
+#### Scenario: A DateTimeTz value under a zone
+- **WHEN** a client selects `orders(timeZone: "Asia/Tokyo") { paid_at { value } }` and the instant of one order is `2025-01-31T23:30:00+00:00`
+- **THEN** its `value` is `2025-02-01T08:30:00`, with no offset, as `POST /query` returns it with the same zone
+
+#### Scenario: Decimal keeps its digits
+- **WHEN** a query returns the `Decimal` value `12345678901234567.89` for the field `amount`
+- **THEN** the response holds the string `"12345678901234567.89"` for that field
+
+#### Scenario: Scalars name their format
+- **WHEN** a client introspects the scalars `Date`, `LocalTime`, `DateTime`, `DateTimeTz` and `Decimal`
+- **THEN** `Date`, `LocalTime` and `DateTimeTz` have the RFC 3339 `specifiedByURL`, `DateTime` has the ISO 8601 one, and `Decimal` has no `specifiedByURL` and a description that says it is a string of exact digits
+
+#### Scenario: A field with no data type
+- **WHEN** `orders` has a field `note` with no data type
+- **THEN** the `note` field is typed `Value`, and its `where` entry is a `ValueFilter`
+
+#### Scenario: Long and timestamps
+- **WHEN** a query on SQLite returns `id` 9007199254740993 and `ordered_at` 2025-01-01 03:30
+- **THEN** the response holds the JSON number `9007199254740993` and the string `"2025-01-01T03:30:00"`
+
+#### Scenario: A float in a Decimal position
+- **WHEN** the database returns the float `1.2345678901234568e16` for the `Decimal` field `amount`
+- **THEN** the response holds the string `"12345678901234568"`
+
+#### Scenario: Non-finite values are null
+- **WHEN** the `Float` field `ratio` holds NaN in one row and Infinity in another
+- **THEN** both `ratio` values are `null`, the response has no error, and `POST /query` writes the same rows with `null`
+
+#### Scenario: Zoned and zone-less timestamps
+- **WHEN** `orders` has `ordered_at` of type `DateTime` and `paid_at` of type `DateTimeTz`
+- **THEN** `ordered_at.value` is typed `DateTime` and written with no offset, and `paid_at.value` is typed `DateTimeTz` and written as `POST /query` writes it, with the offset the database returns
+
+#### Scenario: An Array field
+- **WHEN** on DuckDB `orders` has the field `tags` of type `Array` of `String`
+- **THEN** `tags` is typed `[String]`, selecting `orders { id tags }` returns each order's list, the `orderBy` input has no `tags` entry, and the `tags` filter is `StringListFilter` with only `eq`, `ne` and `isNull`
+
+### Requirement: Filter inputs offer the operators of their type
+Each filter input SHALL offer exactly these operators: `StringFilter` and `ValueFilter` offer `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `notIn`, `isNull`, `like`, `notLike` and `ilike`; the filters of `Long`, `Decimal`, `Float`, `Date`, `LocalTime`, `DateTime` and `DateTimeTz` offer `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `notIn` and `isNull`; `BooleanFilter` offers `eq`, `ne` and `isNull`; and the filter of an `Array` field offers `eq`, `ne` and `isNull`. The filter of an `Array` field SHALL be `<Element>ListFilter`, named by its element scalar (`StringListFilter`), and `ValueListFilter` when the element type is unknown; its `eq` and `ne` SHALL take a list of the element scalar and SHALL compare as `POST /query` compares two lists (`models/list-columns`). Each operator SHALL have the meaning given in `graphql/requests` "Filters bind every value as a variable".
+
+#### Scenario: Operators by type
+- **WHEN** a client introspects `StringFilter`, `LongFilter` and `BooleanFilter`
+- **THEN** `StringFilter` has `like`, `notLike` and `ilike`; `LongFilter` has `gt` and no `like`; `BooleanFilter` has `eq`, `ne` and `isNull` only
+
+### Requirement: Scalar inputs and how they are read
+A `Decimal` operand SHALL be a string or a number holding a decimal number: an optional sign, ASCII digits, an optional fraction and an optional exponent. A number, in the document or in `variables`, SHALL be read from its source text, so no digit is lost. A `Long` operand SHALL be an integer from -9,223,372,036,854,775,808 to 9,223,372,036,854,775,807. A `Value` operand SHALL be a string, a number, a boolean, or a list of them; an object or an enum literal SHALL be refused with `INVALID_QUERY`. A `Date`, `LocalTime`, `DateTime` or `DateTimeTz` operand SHALL be a string. GraphQL SHALL accept any string for these scalars and SHALL NOT read or check its text. It SHALL pass the text to the filter as a query variable, and the operand SHALL be compared as the same filter in `POST /query` compares the same text. An operand that `POST /query` refuses SHALL be answered as `graphql/requests` "Filters bind every value as a variable" states: the root field is `null` with a `BAD_QUERY` error at its path. A value that a `Date`, `LocalTime`, `DateTime` or `DateTimeTz` field returns, or that a granularity field of a time dimension returns, SHALL be compared as `POST /query` compares the same text when a client sends it back as an operand. So, as in `POST /query`, a `DateTimeTz` value sent back to `eq`, `ne`, `lt`, `lte`, `gt` or `gte` is refused, because a time literal takes no offset. On a database that stores timestamps as text, `in` and `notIn` compare the text as the database stores it, which can differ from the ISO text GraphQL writes.
+
+#### Scenario: A Decimal number keeps its digits
+- **WHEN** a client filters `amount: {eq: 12345678901234567.89}` as a document literal, and again through a JSON number variable, on a database with exact decimals that has an order with that amount
+- **THEN** both return that order
+
+#### Scenario: Time operands compare as POST /query compares them
+- **WHEN** `SLAYER_NOW` is `2025-04-15T12:00:00` and a client filters `ordered_at: {value: {eq: $v}}` with `v` set to `"2025-03"`, `"2025"`, `"last 3 years"`, `"today"` and `"2025-03-01T00:00:00"`
+- **THEN** each returns the rows that `POST /query` returns with the filter `ordered_at = '<v>'` for the same `v`
+
+#### Scenario: A malformed time operand
+- **WHEN** a client filters `ordered_at: {value: {eq: $v}}` with `v` set to `"2025-13-45"`, `""` and `"last 3 fortnights"` on a datasource with no `fortnight` granularity, and also filters the `Date` field `customers.signed_up` with `"2025-03-01T10:00:00"`
+- **THEN** each request passes validation, and each root field gets the answer `POST /query` gives the same filter with the same text bound as a variable: the same rows, or `null` with a `BAD_QUERY` error at its path when `POST /query` refuses it
+
+#### Scenario: A value received compares as POST /query compares it
+- **WHEN** `orders` also has `opens_at` of type `Time` and, on DuckDB, `paid_at` of type `DateTimeTz`, and a client reads `ordered_at.value`, `ordered_at.month`, `opens_at`, `customers.signed_up.value` and `paid_at.value` of one order from a response, filters each with `eq` set to the value it read, and sends the same filter with the same text to `POST /query`
+- **THEN** each GraphQL filter returns the rows that `POST /query` returns, except that the root field filtered on `paid_at` is `null` with a `BAD_QUERY` error, as `POST /query` refuses the same text
+
+#### Scenario: A Value operand that is an object or an enum literal
+- **WHEN** `note` has no data type and a filter is `{note: {eq: {a: 1}}}`, and another is `{note: {eq: open}}`
+- **THEN** each request is refused with `INVALID_QUERY` and no query runs
+
+#### Scenario: A Long out of range
+- **WHEN** a client filters `id: {eq: 99999999999999999999}`
+- **THEN** the request is refused at validation with `INVALID_QUERY`
+
+#### Scenario: An offset on a time operand
+- **WHEN** `orders` also has `paid_at` of type `DateTimeTz`, and a client filters `paid_at: {value: {gte: "2025-01-01T05:30:00+05:00"}}`, and the same operand on the `DateTime` field `ordered_at`
+- **THEN** both requests pass validation, and each root field gets the answer `POST /query` gives the filters `paid_at >= '2025-01-01T05:30:00+05:00'` and `ordered_at >= '2025-01-01T05:30:00+05:00'`: the same rows, or `null` with a `BAD_QUERY` error at its path when `POST /query` refuses the filter
+
+#### Scenario: A DateTimeTz operand without an offset
+- **WHEN** a client filters `paid_at: {value: {gte: "2025-01-01 00:00:00"}}`
+- **THEN** it returns the rows that `POST /query` returns with the filter `paid_at >= '2025-01-01 00:00:00'`
+
+#### Scenario: A DateTimeTz period operand
+- **WHEN** a client filters `paid_at: {value: {eq: "2025-03"}}`, then `paid_at: {value: {gte: "last month"}}` with `SLAYER_NOW` set to `2025-04-15T12:00:00`
+- **THEN** each returns the rows that `POST /query` returns with the filters `paid_at = '2025-03'` and `paid_at >= 'last month'`
+
+### Requirement: Time dimensions are objects with granularities
+A dimension of type `Date`, `DateTime` or `DateTimeTz` SHALL be an object field with `value` (the dimension itself) and one field per granularity it supports: `day`, `week`, `week_sunday`, `month`, `quarter` and `year` for every such dimension; `hour`, `minute` and `second` for `DateTime` and `DateTimeTz`; and each custom granularity of its datasource whose base the dimension supports, named by the granularity. A dimension with a stamped granularity SHALL offer only its stamped granularity and the granularities it nests into (`month` gives `month`, `quarter` and `year`). A custom granularity SHALL follow the member name rule of "Names GraphQL cannot expose are skipped and announced", and one named `value` SHALL be skipped and listed in `_meta`. A custom granularity named like a built-in one is offered under the name the datasource gives it when it loads, as `POST /query` names it. A granularity field SHALL return the value truncated to that granularity, as `POST /query` returns that time dimension. Its scalar SHALL be the scalar of `value`, except that every granularity field of a `DateTimeTz` dimension SHALL be `DateTime`, because `POST /query` returns a truncated instant as a wall-clock value with no offset. A dimension of type `Time` SHALL be a plain `LocalTime` field.
+
+#### Scenario: Month bucket
+- **WHEN** a client selects `ordered_at { month }` with `revenue` on `orders`
+- **THEN** the result has one object per calendar month, each with `ordered_at.month` the first instant of the month and `revenue` that month's sum
+
+#### Scenario: A date has no hour
+- **WHEN** a client introspects the type of `customers.signed_up`
+- **THEN** it has `value`, `day`, `week`, `week_sunday`, `month`, `quarter` and `year`, and no `hour`, `minute` or `second`
+
+#### Scenario: A stamped granularity
+- **WHEN** `orders` has the `Date` field `m` with the stamped granularity `month`
+- **THEN** the type of `m` has exactly `value`, `month`, `quarter` and `year`
+
+#### Scenario: A custom granularity
+- **WHEN** the datasource `shop` defines the custom granularity `fiscal_year` over dates
+- **THEN** `ordered_at` and `signed_up` have a `fiscal_year` field, and `orders { ordered_at { fiscal_year } revenue }` equals `POST /query` with the time dimension `ordered_at` at `fiscal_year`
+
+#### Scenario: A custom granularity named value
+- **WHEN** the datasource `shop` defines a custom granularity named `value`
+- **THEN** no time object has a second `value` field, and `_meta` lists the granularity as skipped
+
+#### Scenario: A custom granularity named like a built-in
+- **WHEN** the datasource `shop` defines a custom granularity named `month`
+- **THEN** each time object has the built-in `month` field and the field `month_granularity`, the name loading the datasource gives the custom granularity and the name `POST /query` uses for it, and `_meta` lists no granularity
+
+#### Scenario: A bucket of a zoned timestamp
+- **WHEN** on DuckDB `orders` has `paid_at` of type `DateTimeTz` and a client selects `orders { paid_at { month } }`
+- **THEN** `month` is typed `DateTime` and its text equals what `POST /query` returns for the time dimension `paid_at` at `month`, with no offset
+
+#### Scenario: A Time dimension
+- **WHEN** `orders` has the field `opens_at` of type `Time`
+- **THEN** `opens_at` is a `LocalTime` field, not an object
+
+### Requirement: Names GraphQL cannot expose are skipped and announced
+A datasource or dataset name that is not a valid GraphQL name SHALL be adjusted: each character outside `[A-Za-z0-9_]` becomes `_`, and a leading digit gets a `_` prefix; a name that then starts with `__` SHALL be skipped. When an adjusted name equals a name that needs no adjusting in the same type, the unadjusted one SHALL keep it and the adjusted one SHALL be skipped; when two adjusted names collide, both SHALL be skipped, so the result does not depend on storage order. A field, saved metric, relationship or custom aggregation SHALL be skipped, never renamed, when its name is not a valid GraphQL name or starts with `__`; a field, saved metric or relationship SHALL also be skipped when its name is exactly `aggregate`, `and`, `or`, `not`, `null`, `true` or `false`, or collides with an earlier name in the same type, where dimensions come first, then saved metrics, then relationships. Names SHALL be compared with exact case. A skipped member SHALL be absent from every type of its dataset, `where` and `orderBy` included. One failing name SHALL never fail the schema. Every generated type name SHALL be checked by the same rule; a dataset whose type name would not be a valid GraphQL name, or would start with `__`, SHALL be skipped and listed in `_meta` with the reason `invalid name`, and a built schema SHALL NOT be used unless it passes GraphQL's own schema validation. Only datasources with at least one exposed dataset, and only exposed datasets, SHALL take part in the name comparison, and `_meta` SHALL list an adjusted name only when that name is in the schema. A relationship that the engine cannot address by a canonical token, such as two unnamed relationships between the same two datasets, SHALL be listed in `_meta` with the reason and the advice to name it. A datasource whose GraphQL name is `_meta` SHALL be skipped and listed in `_meta` as a reserved name. The query root SHALL have a field `_meta` that lists every adjusted name with its original and every skipped name with its actual cause, in the shape and with the reasons that "`_meta` has a fixed shape" gives. The canonical token of a relationship SHALL be the name the rule checks. A schema build SHALL log each skipped name that the previous build did not skip, once, at warning level, with its datasource, the dataset when there is one, and the reason. The rule SHALL be the same one that decides the save warning in `models/save-validation`.
+
+#### Scenario: Adjusted datasource name
+- **WHEN** a datasource is named `sales-eu`
+- **THEN** its query-root field is `sales_eu`, and `_meta` lists `sales-eu` as adjusted to `sales_eu`
+
+#### Scenario: Adjusted name collides
+- **WHEN** datasources `sales-eu`, `sales_eu`, `eu-west` and `eu west` exist
+- **THEN** the query root has `sales_eu` for the datasource `sales_eu`, and no field for `sales-eu`, `eu-west` or `eu west`; `_meta` lists the three as skipped for the collision, and the server log has one warning for each
+
+#### Scenario: Reserved field name
+- **WHEN** `orders` has fields named `not` and `aggregate`
+- **THEN** the `orders` object type, `where` and `orderBy` have no member field for either, `aggregate` is the aggregation field and `not` the filter combinator, `_meta` lists both as skipped as reserved names, and the server log has one warning for each
+
+#### Scenario: Names compare with exact case
+- **WHEN** `orders` has a field named `Not`
+- **THEN** the `orders` object type has the field `Not`
+
+#### Scenario: Leading double underscore
+- **WHEN** `orders` defines the custom aggregation `__geo` with no parameter
+- **THEN** `aggregate` of `orders` has no `__geo` field, and `_meta` lists it as skipped
+
+#### Scenario: Colliding relationship skipped
+- **WHEN** a dataset has a field named `customers` and a relationship named `customers`
+- **THEN** the object type has the field `customers` from the field, the relationship field is absent, and `_meta` lists it as skipped for the collision
+
+#### Scenario: A type name that would start with a double underscore
+- **WHEN** datasources `shop` and `_` each have a dataset `customers`
+- **THEN** `{ __typename }` and `shop { customers { region } }` are answered, and `_meta` lists `_`'s `customers` as skipped with the reason `invalid name`, because its type name would start with `__`
+
+#### Scenario: A datasource with nothing to show
+- **WHEN** the datasource `a_b` has only the hidden dataset `secret`, and the datasource `a-b` has the dataset `orders`
+- **THEN** the query root has the field `a_b` for the datasource `a-b`, `_meta` lists `a-b` as adjusted to `a_b`, and no `_meta` entry names `secret`
+
+#### Scenario: Relationships that cannot be addressed
+- **WHEN** dataset `x` has an unnamed relationship to `y` through `y_id`, and `y` has an unnamed relationship to `x` through `x_id`
+- **THEN** neither object type has a relationship field for the other, and `_meta` lists both with a reason that advises naming them
+
+#### Scenario: A datasource named _meta
+- **WHEN** the datasource `_meta` has the dataset `orders`
+- **THEN** the query root field `_meta` is the schema's `_meta`, and it lists the datasource `_meta` as skipped with the reason `reserved name`
+
+#### Scenario: A skipped name is logged once
+- **WHEN** `orders` has a field named `not`, the schema is built, and a later save of `customers` makes the server build it again
+- **THEN** the server log has one warning for the field `not`, from the first build
+
+### Requirement: Type names do not depend on order
+Each dataset's types SHALL be named from exact names: the datasource's GraphQL name, an underscore and the dataset's GraphQL name form the stem, which names the object type; every other type of the dataset SHALL add a fixed suffix after an underscore, and a type made for one aggregation function or one time dimension SHALL also carry that function's or dimension's exact name after an underscore (`shop_orders`, `shop_orders_Aggregate`, `shop_orders_Aggregate_sum`, `shop_orders_Time_ordered_at`). A namespace type SHALL be `Namespace_` and the datasource's GraphQL name. The fixed types SHALL be `Query`, `_Meta`, `_MetaAdjusted`, `_MetaSkipped`, `SortDirection`, the scalars `Long`, `Decimal`, `Date`, `LocalTime`, `DateTime`, `DateTimeTz` and `Value`, the `<Scalar>Filter` and `<Element>ListFilter` inputs, and GraphQL's own types. Every type name SHALL be a valid GraphQL name. No type name SHALL be numbered to tell it from another. When two datasets, in one datasource or in two, would still produce the same type name, all of them SHALL be skipped, logged and listed in `_meta` with the other dataset's datasource and name, and the save that causes it SHALL warn as `models/save-validation` says. A dataset whose type name equals a namespace type name or a fixed type name SHALL be treated the same way: the dataset SHALL be skipped, logged and listed in `_meta` with the type it meets, and the namespace or fixed type SHALL keep its name. Adding a member or a dataset SHALL never change the name of a type that exists.
+
+#### Scenario: Names that differ only by underscores or case
+- **WHEN** `orders` defines the custom aggregations `foo_bar` and `fooBar` and has the time dimensions `ordered_at` and `orderedAt`, and datasource `shop` also has datasets `order_items` and `orderItems`
+- **THEN** `aggregate` of `orders` has both `foo_bar` and `fooBar`, both time dimensions are fields, the two datasets have the object types `shop_order_items` and `shop_orderItems`, and no type name is numbered to tell it from another
+
+#### Scenario: Adding a member keeps type names
+- **WHEN** a custom aggregation is added to `orders` and saved while the server runs
+- **THEN** every type name that existed before still exists, for the same function or dimension
+
+#### Scenario: Datasources that differ by an underscore or a leading digit
+- **WHEN** datasources `shop`, `_shop` and `1shop` each have a dataset `orders`
+- **THEN** the query root has `shop`, `_shop` and `_1shop`, their object types are `shop_orders`, `_shop_orders` and `_1shop_orders`, and every root field answers
+
+#### Scenario: Datasets whose type names coincide
+- **WHEN** datasource `shop` has datasets `orders` and `orders_Aggregate`
+- **THEN** neither dataset has a root field, and `_meta` lists both as skipped because their type names coincide
+
+#### Scenario: Datasets in two datasources whose type names coincide
+- **WHEN** datasource `sales` has datasets `eu_orders` and `customers`, and datasource `sales_eu` has datasets `orders` and `returns`
+- **THEN** neither `sales.eu_orders` nor `sales_eu.orders` has a root field, `_meta` lists each with the other, and `sales.customers` and `sales_eu.returns` answer
+
+#### Scenario: A dataset type name that meets a namespace type
+- **WHEN** datasource `shop` has the dataset `orders`, and datasource `Namespace` has the dataset `shop`
+- **THEN** the query root has `shop` with its type `Namespace_shop` and the root field `orders`, `Namespace.shop` has no root field, and `_meta` lists it as skipped because its type name meets the namespace type `Namespace_shop`
+
+### Requirement: The schema carries the model's descriptions
+The schema SHALL carry the description of each dataset on its object type, its aggregate type and its root field; of each field, saved metric and relationship on its field; of each custom aggregation on its function field under `aggregate`; and of each field on its field under each function. When a field or saved metric has a `label` and a description, the GraphQL description SHALL be the label, a blank line, then the description; when it has only one of them, that one. The note of a saved metric that needs a time dimension SHALL follow the label and description after a blank line, and SHALL be the whole description when the metric has neither. Any other member with neither SHALL have no description. The built-in parts SHALL also carry descriptions: the `where`, `orderBy`, `limit`, `offset` and `timeZone` arguments, each filter operator and `and`, `or` and `not`, `aggregate`, `count`, each built-in function field, a time field's `value` and granularity fields, the sort directions, and `_meta` with its fields. A built-in aggregation whose parameters the dataset sets, and to which the dataset gives no description of its own, SHALL carry the built-in's description followed by a sentence that names each parameter and the expression it is set to.
+
+#### Scenario: Dataset and field descriptions
+- **WHEN** `orders` has the description `One row per order` and its field `amount` has the label `Order amount` and the description `Net of discounts`
+- **THEN** introspection gives the `orders` object type, its aggregate type and the `orders` root field the description `One row per order`, and the `amount` field, on the object type and under `sum`, the description `Order amount`, a blank line, `Net of discounts`
+
+#### Scenario: Metric and custom aggregation descriptions
+- **WHEN** the saved metric `revenue` has the description `Gross revenue` and the custom aggregation `geomean` has the description `Geometric mean`
+- **THEN** the `revenue` field has the description `Gross revenue` and the `geomean` field under `aggregate` has `Geometric mean`
+
+#### Scenario: A built-in with a parameter the dataset sets names it
+- **WHEN** `orders` defines `weighted_avg` with its `weight` set to `customer_id` and no description
+- **THEN** the description of `weighted_avg` under `aggregate` is the built-in's description followed by a sentence naming `weight` and `customer_id`
+
+#### Scenario: Built-in parts are described
+- **WHEN** a client introspects the `orders` root field, its `where` input, `aggregate` and the `_meta` field
+- **THEN** `where`, `orderBy`, `limit`, `offset`, `gt`, `in`, `and`, `aggregate`, `count`, `sum` and `_meta` each have a non-empty description
+
+#### Scenario: No description
+- **WHEN** the field `status` has no label and no description
+- **THEN** the `status` field has no description
+
+#### Scenario: Relationship description
+- **WHEN** the relationship `customers` of `orders` has the description `The buyer`
+- **THEN** the `customers` field of the `orders` object type and of its aggregate type has the description `The buyer`
+
+#### Scenario: The time note follows the description
+- **WHEN** the saved metric `running = cumsum(revenue)` has the description `Running revenue`
+- **THEN** the `running` field's description is `Running revenue`, a blank line, then the note that it needs a selected time granularity
+
+### Requirement: The schema follows the stored models
+The first schema SHALL be built when the app starts, in the background; a failed build SHALL NOT fail startup. After a dataset or datasource is saved, changed or deleted, the first request that finds a storage fingerprint different from the one of the last schema SHALL start a build from the stored models as they are then, without a restart. That request, and every request that arrives while the build runs, SHALL be answered with the last schema built; every request that arrives after the build has finished SHALL be answered with the new one. Until a first schema exists, a request that arrives while a build runs SHALL wait for that build; a request that arrives when no build runs SHALL start one and wait for it when the fingerprint has changed or the rebuild back-off has passed, and SHALL otherwise be answered at once as `graphql/requests` says for a missing schema. When the build a request waits for fails, that request SHALL also be answered as `graphql/requests` says for a missing schema. A schema SHALL be built successfully at most once per storage fingerprint, with the fingerprint read before and after the models are loaded and the schema kept for it only when the two readings match. A build whose readings differ SHALL serve its schema, SHALL NOT record it for either fingerprint, and the next request SHALL start a new build. After a failed build, the build SHALL be tried again when the fingerprint changes or, at the latest, after the rebuild back-off. A storage that reports no fingerprint, or whose fingerprint read raises an error, SHALL be treated as a storage with an unknown fingerprint and SHALL be built again at most once per rebuild back-off. When a build fails, the server SHALL keep answering with the last schema it built, and SHALL log the failure once per run of failed builds: the first failure after a successful build, or after startup, is logged, and the next one is logged only after a build has succeeded. A stored dataset or datasource document that fails to load SHALL be skipped, logged and listed in `_meta` with the reason `failed to load`, and the rest of the schema SHALL be built. A dataset whose types fail to build SHALL be skipped, logged and listed in `_meta` with the reason `failed to build`, and the rest of the schema SHALL be built. A root field whose dataset or member does not exist when its query runs SHALL fail with `BAD_QUERY` naming the field. The answer to an introspection operation that defines no variables SHALL be computed at most once per schema, document and `operationName`; the server SHALL keep at most 32 such answers per schema and drop the least recently used one first. An introspection operation that defines variables SHALL be answered without this cache. `_meta.schemaHash` SHALL change when the printed schema changes and SHALL stay the same while it does not.
+
+#### Scenario: A saved field appears
+- **WHEN** a field is added to `orders` and saved while the server runs, a request then arrives, and the build it starts finishes
+- **THEN** the next introspection shows the field on the `orders` object type
+
+#### Scenario: A deleted dataset disappears
+- **WHEN** `customers` is deleted while the server runs, a request then arrives, and the build it starts finishes
+- **THEN** a request that selects `shop { customers { aggregate { count } } }` fails validation as an unknown field
+
+#### Scenario: A failed build keeps the last schema
+- **WHEN** the schema was built once, a model changes, and reading the stored models then fails
+- **THEN** the request is answered with the last schema built, and the server log has the failure
+
+#### Scenario: A first failed build is retried
+- **WHEN** the first build fails once because the stored models cannot be read, and the storage then recovers without any model change
+- **THEN** requests before the back-off ends answer HTTP 503 with `Retry-After`, and the first request after it is answered with a schema
+
+#### Scenario: Requests during a rebuild
+- **WHEN** a build runs after a save, and a request arrives before it finishes
+- **THEN** the request is answered with the last schema built, without waiting for the build
+
+#### Scenario: A storage with no fingerprint
+- **WHEN** the storage reports no fingerprint and 100 requests arrive within one back-off
+- **THEN** the schema is built at most once in that interval
+
+#### Scenario: Built at startup
+- **WHEN** `slayer serve` starts on readable storage, and again on storage whose models cannot be read
+- **THEN** in the first case, once startup has finished and the startup build has completed, the first request is answered without starting a build; in the second the server starts and answers `POST /query`
+
+#### Scenario: A request waits for the first build, which fails
+- **WHEN** no schema was ever built, the first build is running, a request arrives, and that build then fails
+- **THEN** the request waits for the build and then answers HTTP 503 with an `INTERNAL` error and `Retry-After`
+
+#### Scenario: A fingerprint read that raises
+- **WHEN** the schema was built once and the storage's fingerprint read then raises an error on every call while 100 requests arrive within one back-off
+- **THEN** every request is answered with the last schema built, and the schema is built at most once in that interval
+
+#### Scenario: A dataset whose types fail to build
+- **WHEN** building the types of the dataset `returns` of `shop` raises an error, and `orders` and `customers` build
+- **THEN** `shop` has the root fields `orders` and `customers`, `_meta` lists `returns` as skipped with the reason `failed to build`, and the server log has the failure
+
+#### Scenario: A document that fails to load
+- **WHEN** the stored document of the dataset `returns` of `shop` cannot be loaded, and `orders` and `customers` load
+- **THEN** `shop` has the root fields `orders` and `customers`, and `_meta` lists `returns` as skipped with the reason `failed to load`
+
+#### Scenario: An introspection operation with variables is not cached
+- **WHEN** a client sends `query($n: String!) { __type(name: $n) { name } }` with `n` set to `shop_orders`, then to `shop_customers`
+- **THEN** the first answer names `shop_orders` and the second names `shop_customers`
+
+#### Scenario: The schema hash follows the schema
+- **WHEN** a field is added to `orders` and the build finishes, and later a save leaves the printed schema the same
+- **THEN** `_meta.schemaHash` differs after the first save and is unchanged after the second
+
+### Requirement: `_meta` has a fixed shape
+The query root field `_meta` SHALL have the type `_Meta` with the fields `schemaHash: String!`, `adjusted: [_MetaAdjusted!]!` and `skipped: [_MetaSkipped!]!`. `schemaHash` SHALL be the lowercase hexadecimal SHA-256 of the schema printed by graphql-core's `print_schema`, encoded as UTF-8. `_MetaAdjusted` SHALL have `datasource: String!`, the datasource's name in the model, `dataset: String`, the dataset's name in the model or null for a datasource, `original: String!`, the name in the model that was adjusted, and `name: String!`, its name in the schema. `_MetaSkipped` SHALL have `datasource: String!`, `dataset: String`, null for a datasource, `member: String`, null for a dataset or a datasource, `kind: String!`, one of `datasource`, `dataset`, `field`, `metric`, `relationship`, `aggregation` and `granularity`, `reason: String!`, and `detail: String`. `reason` SHALL be one of `invalid name`, `reserved name`, `collision`, `coinciding type names`, `needs a variable`, `not a simple path`, `unaddressable relationship`, `failed to load` and `failed to build`. `detail` SHALL name the rival for `collision` and `coinciding type names`, name the saved metric for `needs a variable` when a metric causes it, give the advice to name the relationships for `unaddressable relationship`, and be null when the reason needs no more words. Every name in `_meta` SHALL be the name in the model, except `_MetaAdjusted.name`.
+
+#### Scenario: The shape of _meta
+- **WHEN** a client introspects `_Meta`, `_MetaAdjusted` and `_MetaSkipped`
+- **THEN** they have exactly the fields and types this requirement lists
+
+#### Scenario: A collision names its rival
+- **WHEN** `orders` has a field `customers` and a relationship `customers`, and a client selects `_meta { skipped { dataset member kind reason detail } }`
+- **THEN** one entry is `{"dataset": "orders", "member": "customers", "kind": "relationship", "reason": "collision", "detail": ...}` whose `detail` names the field `customers`
+
+#### Scenario: The hash is the SHA-256 of the printed schema
+- **WHEN** a test reads `_meta.schemaHash` and prints the schema the server serves with `print_schema`
+- **THEN** the hash is the lowercase hexadecimal SHA-256 of that text

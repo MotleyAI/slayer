@@ -372,6 +372,7 @@ carve_outs:
   - {name: measure_columns, file: slayer/engine/query_engine.py, reason: "Ossie Layer 2's measure column"}
   - {name: planned_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
   - {name: query_backed_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
+  - {name: returned_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
   - {name: _stage_columns, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: expected_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
@@ -381,6 +382,7 @@ carve_outs:
   - {name: _column, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: _projected_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: result_column_types, file: slayer/engine/response_meta.py, reason: "result-set column"}
+  - {name: returned_column_types, file: slayer/engine/response_meta.py, reason: "result-set column"}
   - {name: columns, file: slayer/engine/slayer_sql.py, reason: "result-set column"}
   - {name: model, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_metrics, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}
@@ -418,6 +420,7 @@ carve_outs:
   - {name: column, file: slayer/flight/handlers.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: columns, file: slayer/flight/handlers.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: measure, file: slayer/flight/handlers.py, reason: "Ossie Layer 2's measure column"}
+  - {name: columns, file: slayer/graphql/translate.py, reason: "result-set column"}
   - {name: column, file: slayer/importers/aggregates.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: _table_columns, file: slayer/importers/column_types.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/importers/column_types.py, reason: "physical database or result-set column"}

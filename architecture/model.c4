@@ -114,8 +114,8 @@ model {
     }
     surfaces = bucket 'User-facing surfaces' {
       metadata {
-        packages ['slayer.api', 'slayer.mcp', 'slayer.cli', 'slayer.client', 'slayer.inspect', 'slayer.demo', 'slayer.__main__']
-        specs ['mcp', 'demo']
+        packages ['slayer.api', 'slayer.graphql', 'slayer.mcp', 'slayer.cli', 'slayer.client', 'slayer.inspect', 'slayer.demo', 'slayer.__main__']
+        specs ['mcp', 'demo', 'graphql']
       }
     }
 

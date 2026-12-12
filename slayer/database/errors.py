@@ -1,6 +1,9 @@
 """The default SQL client's typed failures."""
 
 from enum import Enum
+from typing import Literal
+
+from sqlalchemy.exc import SQLAlchemyError
 
 
 class SqlClientError(Exception):
@@ -43,3 +46,22 @@ class WriteStatementRefused(SqlClientError):
 
 class StatementTimedOut(SqlClientError):
     """The client cancelled a statement at its timeout; it is not retried."""
+
+
+DatabaseFailureKind = Literal["unavailable", "authentication", "refused", "not_found", "timeout", "query_failed"]
+DATABASE_FAILURES: tuple[type[Exception], ...] = (SqlClientError, SQLAlchemyError)
+
+
+def database_failure_kind(exc: BaseException) -> DatabaseFailureKind:
+    """The class of a database failure, never its message."""
+    if isinstance(exc, DatabaseUnavailable):
+        return "unavailable"
+    if isinstance(exc, AuthenticationRefused):
+        return "authentication"
+    if isinstance(exc, (SessionStatementRefused, WriteStatementRefused)):
+        return "refused"
+    if isinstance(exc, ObjectNotFound):
+        return "not_found"
+    if isinstance(exc, StatementTimedOut):
+        return "timeout"
+    return "query_failed"

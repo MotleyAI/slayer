@@ -9,6 +9,7 @@ SLayer is a semantic layer that sits between your database and whatever consumes
 | Connect an AI agent (Claude, Cursor) to my database | **MCP Server** | [MCP Setup](mcp.md) |
 | Query from the terminal or scripts | **CLI** | [CLI Setup](cli.md) |
 | Build an app that queries data (any language) | **REST API** | [REST API Setup](rest-api.md) |
+| Build an app with a typed, introspectable API | **GraphQL** | [GraphQL API](../reference/graphql.md) |
 | Use SLayer as a Python library | **Python SDK** | [Python Setup](python.md) |
 | Connect a BI tool or any SQL client | **SQL API / Flight SQL** | [SQL Interfaces](sql-interfaces.md) |
 | Find prior context (memories) and discover datasets / fields | **All four** | [Search](../concepts/search.md) · [Memories](../concepts/memories.md) |

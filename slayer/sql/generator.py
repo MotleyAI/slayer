@@ -186,7 +186,7 @@ from slayer.sql.render.aggregates import (
 )
 from slayer.sql.render.parse import apply_ast_rewrites, parse_expression, parse_predicate, parse_table
 from slayer.sql.sql_template import SqlTemplate, SqlTemplateError, sql_template
-from slayer.sql.render.row_expr import _literal, bucket_operand, render_bucket
+from slayer.sql.render.row_expr import _literal, bucket_operand, render_bucket, slot_cast_type
 from slayer.sql.render.value_expr import (
     AliasFacilities,
     CompositeFacilities,
@@ -1244,20 +1244,12 @@ class SQLGenerator:
         """The sqlglot dialect name. Read-only — derived from"""
         return self._dialect.sqlglot_name
 
-    def _slot_cast_type(self, slot: ValueSlot) -> Optional[DataType]:
-        """The declared CAST target for ``slot`` — the single funnel for every slot cast site. Without native exact decimals (SQLite), preservation is a no-op; the dialect's declared-cast policy then suppresses temporal casts it cannot store (P2)."""
-        if slot.preserve_native_type and not self._dialect.exact_decimal_native:
-            dt = slot.model_copy(update={"preserve_native_type": False}).cast_type
-        else:
-            dt = slot.cast_type
-        return self._dialect.declared_cast_type(dt)
-
     def _typed_dimension(self, expr: Expression, *, slot: ValueSlot) -> Expression:
         """Computed dimension ``slot``'s value as grouped, displayed and joined back: cast to its type (a cast
         dimension already is its declared type, and a wide unsigned target must stay wide)."""
         if isinstance(slot.key, CastKey):
             return expr
-        return _wrap_cast_for_type(dialect=self._dialect, expr=expr, dt=self._slot_cast_type(slot))
+        return _wrap_cast_for_type(dialect=self._dialect, expr=expr, dt=slot_cast_type(slot, dialect=self._dialect))
 
     def _field_cast_type(self, col: DatasetField) -> Optional[DataType]:
         """The CAST target for derived field ``col``; none when it keeps its native type."""
@@ -2028,7 +2020,7 @@ class SQLGenerator:
             names = list(slot.public_aliases) or [slot.declared_name]
             rendered = render(slot)
             if slot.type is not None:
-                rendered = _wrap_cast_for_type(dialect=self._dialect, expr=rendered, dt=self._slot_cast_type(slot))
+                rendered = _wrap_cast_for_type(dialect=self._dialect, expr=rendered, dt=slot_cast_type(slot, dialect=self._dialect))
             # One column per declared name (C13); as_ copies its child, so the rendered node is safely reused.
             for alias in names:
                 full_alias = (result_key_from_alias(source_relation=source_relation, alias=alias) if slot.public_aliases
@@ -2572,7 +2564,7 @@ class SQLGenerator:
                     # A constant needs no GROUP BY entry (a constant one is refused or read as a position).
                     shown = _wrap_cast_for_type(
                         dialect=self._dialect, expr=_literal(key.value, dialect=self._dialect),
-                        dt=self._slot_cast_type(slot),
+                        dt=slot_cast_type(slot, dialect=self._dialect),
                     )
                     select_columns.append(shown.as_(full_alias, quoted=True))
                     _record_alias(sid, full_alias)
@@ -2616,7 +2608,7 @@ class SQLGenerator:
                 )
                 agg_expr, is_agg = self._build_agg(synth)
                 if is_agg:
-                    agg_expr = _wrap_cast_for_type(dialect=self._dialect, expr=agg_expr, dt=self._slot_cast_type(slot))
+                    agg_expr = _wrap_cast_for_type(dialect=self._dialect, expr=agg_expr, dt=slot_cast_type(slot, dialect=self._dialect))
                     has_aggregation = True
                 select_columns.append(agg_expr.copy().as_(full_alias, quoted=True))
                 _record_alias(sid, full_alias)
@@ -2657,7 +2649,7 @@ class SQLGenerator:
                 ),
             )
             if contains_aggregate(slot.key):
-                composite = _wrap_cast_for_type(dialect=self._dialect, expr=composite, dt=self._slot_cast_type(slot))
+                composite = _wrap_cast_for_type(dialect=self._dialect, expr=composite, dt=slot_cast_type(slot, dialect=self._dialect))
             elif grand_total:
                 composite = _grand_total_value(composite)
             select_columns[idx] = composite.as_(full_alias, quoted=True)
@@ -2993,7 +2985,7 @@ class SQLGenerator:
                     input_type=value_type,
                     dialect=self._dialect,
                 ),
-                dt=_ranked_value_cast_type(self._slot_cast_type(agg_slot)),
+                dt=_ranked_value_cast_type(slot_cast_type(agg_slot, dialect=self._dialect)),
             )
             grain_proj = [
                 RankedGrainProjection(
@@ -3036,7 +3028,7 @@ class SQLGenerator:
                 true=exp.Null(),
             )], default=agg_expr)
         agg_expr = _wrap_cast_for_type(
-            dialect=self._dialect, expr=agg_expr, dt=self._slot_cast_type(agg_slot),
+            dialect=self._dialect, expr=agg_expr, dt=slot_cast_type(agg_slot, dialect=self._dialect),
         )
 
         outer = exp.Select()
@@ -3395,7 +3387,7 @@ class SQLGenerator:
             dialect=self._dialect, expr=build_ranked_pick(
                 value_ref=value_ref, dialect=self._dialect, input_type=value_type,
             ),
-            dt=_ranked_value_cast_type(self._slot_cast_type(agg_slot)),
+            dt=_ranked_value_cast_type(slot_cast_type(agg_slot, dialect=self._dialect)),
         )
         return build_ranked_cte_select(
             inner=inner, grain=grain, pick=pick, agg_alias=full_agg_alias,
@@ -3841,7 +3833,7 @@ class SQLGenerator:
                 expression=spec.expression,
             )
         agg_expr, _ = self._build_agg(level2_spec)
-        agg_expr = _wrap_cast_for_type(dialect=self._dialect, expr=agg_expr, dt=self._slot_cast_type(agg_slot))
+        agg_expr = _wrap_cast_for_type(dialect=self._dialect, expr=agg_expr, dt=slot_cast_type(agg_slot, dialect=self._dialect))
         outer_cols: List[Expr] = [
             self._grouped_display(_base_col(alias), key=grain_key_of[alias]).as_(exp.to_identifier(alias, quoted=True))
             for alias in grain_aliases
@@ -3892,7 +3884,7 @@ class SQLGenerator:
         pick = _wrap_cast_for_type(
             dialect=self._dialect,
             expr=build_ranked_pick(value_ref=exp.column(value_alias), input_type=value_type, dialect=self._dialect),
-            dt=_ranked_value_cast_type(self._slot_cast_type(agg_slot)),
+            dt=_ranked_value_cast_type(slot_cast_type(agg_slot, dialect=self._dialect)),
         )
         outer = exp.Select().select(
             *(self._grouped_display(col(a), key=k).as_(exp.to_identifier(a, quoted=True))
@@ -4254,7 +4246,7 @@ class SQLGenerator:
                     ),
                 )
                 if cslot.type is not None:
-                    rendered = _wrap_cast_for_type(dialect=self._dialect, expr=rendered, dt=self._slot_cast_type(cslot))
+                    rendered = _wrap_cast_for_type(dialect=self._dialect, expr=rendered, dt=slot_cast_type(cslot, dialect=self._dialect))
                 return rendered
 
             # Cycle public_aliases per projection occurrence: emitting public_aliases[0] twice would drop the second C13

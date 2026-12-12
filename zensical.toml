@@ -146,6 +146,7 @@ nav = [
   { "Reference" = [
     { "MCP Server" = "reference/mcp.md" },
     { "REST API" = "reference/rest-api.md" },
+    { "GraphQL API" = "reference/graphql.md" },
     { "Python Client" = "reference/python-client.md" },
     { "CLI" = "reference/cli.md" },
     { "Glossary" = "concepts/terminology.md" },

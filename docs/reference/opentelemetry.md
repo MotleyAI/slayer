@@ -139,7 +139,8 @@ POST /query                   FastAPI's own span, only with FastAPI instrumentat
 
 | Span | What it covers |
 |---|---|
-| `slayer.request` | one request from the CLI (`query`, `ingest`, `datasources.create`), REST, MCP, Flight SQL or the Postgres facade |
+| `slayer.request` | one request from the CLI (`query`, `ingest`, `datasources.create`), REST, MCP, Flight SQL or the Postgres facade; a [GraphQL](graphql.md#observability) request is a REST request with operation `/graphql` |
+| `slayer.graphql.root_field` | one GraphQL root field, with `slayer.graphql.root_field.path` (its schema path, such as `jaffle_shop.orders`); its `slayer.query` is under it |
 | `slayer.query` | one query |
 | `slayer.query.normalize`, `.prepare`, `.policy`, `.run` | the phases of a query |
 | `slayer.query.cache.get`, `.put` | the result cache, which library callers can turn on |
@@ -211,6 +212,8 @@ It adds all content at once:
 - `db.query.text`, the executed SQL, on database spans.
 - An `exception` event with `exception.message` and `exception.stacktrace` on failed spans.
 - Full log records: the formatted message, the `extra` fields, and the exception message and stack trace.
+- For [GraphQL](graphql.md#observability), on the request span: the document, `graphql.document`, and the operation name, `graphql.operation.name`.
+- For GraphQL, on each `slayer.graphql.root_field` span: `slayer.graphql.root_field.alias`, the response path the client wrote, and `slayer.graphql.root_field.query`, the query body the root field ran, as JSON without its variables. You can send it to `POST /query` with the variables to run the field again.
 
 Metrics never carry content.
 
