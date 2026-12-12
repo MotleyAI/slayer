@@ -4436,8 +4436,11 @@ def _stage_rows(
     return plan, rows_on
 
 
-def _assert_total_routing(prebound: PreboundQuery, *, homes: AggregateHomes) -> None:
-    """Post-discovery total-routing invariant: every cross-dataset / partitioned aggregate leaf must be disposed; a survivor is an unrouted shape and raises."""
+def _assert_total_routing(
+    prebound: PreboundQuery, *, homes: AggregateHomes, inline: FrozenSet[ValueKey] = frozenset(),
+) -> None:
+    """Post-discovery total-routing invariant: every cross-dataset / partitioned aggregate leaf not in ``inline`` must
+    be disposed; a survivor is an unrouted shape and raises."""
     roles: Tuple[Tuple[str, List[ValueKey]], ...] = (
         ("metric", [dm.bound.value_key for dm in prebound.declared_metrics]),
         ("filter", [bf.value_key for bf in prebound.bound_filters]),
@@ -4447,7 +4450,7 @@ def _assert_total_routing(prebound: PreboundQuery, *, homes: AggregateHomes) -> 
         for vk in keys:
             for k in walk_value_keys(vk):
                 if homes.target_rooted(k) or (
-                    isinstance(k, AggregateKey) and k.partition_keys is not None
+                    isinstance(k, AggregateKey) and k.partition_keys is not None and k not in inline
                 ):
                     raise ValueError(
                         f"Aggregate {_canonical_name(k)!r} in a {role} received "
@@ -5118,14 +5121,19 @@ def _carry_attach_keys(
 
 
 class _Regrouped(BaseModel):
-    """A plan with its producer roots read as attached values: the rewritten prebound, its attaches, and the homes
-    every rebuilt aggregate carries."""
+    """A plan with its producer roots read as attached values: the rewritten prebound, its attaches, the homes
+    every rebuilt aggregate carries, and the final keys of the roots routed inline."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     prebound: PreboundQuery
     attaches: List[RegroupAttachPlan]
     homes: AggregateHomes
+    inline: FrozenSet[ValueKey] = frozenset()
+
+
+def _rebuilt_keys(keys: Iterable[ValueKey], rebuilt: Mapping[ValueKey, ValueKey]) -> FrozenSet[ValueKey]:
+    return frozenset(rebuilt.get(k, k) for k in keys)
 
 
 def _plan_regroups(
@@ -5282,18 +5290,23 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
                     f"re-aggregation {sub.original_key!r} answered by two attached values at one phase")
         return out
 
-    def _substituted(reaggs: Iterable[ValueKey]) -> Tuple[PreboundQuery, AggregateHomes, _PhasedAnswers]:
-        """The query with ``reaggs`` read through their attached values."""
+    original_inline = frozenset(d.root for d in dispositions if d.routing == "inline")
+
+    def _substituted(
+        reaggs: Iterable[ValueKey],
+    ) -> Tuple[PreboundQuery, AggregateHomes, _PhasedAnswers, FrozenSet[ValueKey]]:
+        """The query with ``reaggs`` read through their attached values, and its inline roots' keys."""
         reagg_mapping = answers.restricted(
             {d.root for d in dispositions if d.routing == "reaggregation"} & set(reaggs))
         if not (reagg_mapping.row or reagg_mapping.combined):
-            return original, original_homes, reagg_mapping
+            return original, original_homes, reagg_mapping, original_inline
         rebuilt: Dict[ValueKey, ValueKey] = {}
         out = _substitute_reaggregations(original, reagg_mapping, filter_typings=filter_typings, rebuilt=rebuilt)
-        return out, original_homes.carried(rebuilt) if rebuilt else original_homes, reagg_mapping
+        return (out, original_homes.carried(rebuilt) if rebuilt else original_homes, reagg_mapping,
+                _rebuilt_keys(original_inline, rebuilt))
 
     row_reagg_attaches = _synthesize_reaggs(reagg_routed.model_copy(update={"combined_reagg": []}))
-    prebound, homes, reagg_mapping = _substituted(reagg_routed.row_reagg)
+    prebound, homes, reagg_mapping, inline = _substituted(reagg_routed.row_reagg)
     routed = _group_routed_roots(dispositions, reagg_mapping=reagg_mapping, nests=nests)
     ctx = _LocalRegroupContext(
         prebound=prebound, bundle=bundle, scope=scope, stage_schemas=stage_schemas,
@@ -5318,7 +5331,7 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
             reagg_routed.model_copy(update={"row_reagg": []}), masks=ctx.masks_at("combined"),
             at=ctx.population_at("combined"), known={**answers.at("row"), **mapping},
         )
-        prebound, homes, reagg_mapping = _substituted([*reagg_routed.row_reagg, *reagg_routed.combined_reagg])
+        prebound, homes, reagg_mapping, inline = _substituted([*reagg_routed.row_reagg, *reagg_routed.combined_reagg])
         routed = _group_routed_roots(dispositions, reagg_mapping=reagg_mapping, nests=nests)
         ctx = ctx.model_copy(update={"prebound": prebound, "reagg_originals": reagg_mapping.originals})
     combined_units = units_of(ctx=ctx, routed=routed, homes=homes, phase="combined")
@@ -5336,7 +5349,7 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
         attaches = _one_edge_per_answer([synthesized[rank] for rank in sorted(synthesized)])
     attaches = [_lowered_coordinates(a, mapping=mapping) for a in [*attaches, *reagg_attaches]]
     if not attaches:
-        return _Regrouped(prebound=prebound, attaches=[], homes=homes)
+        return _Regrouped(prebound=prebound, attaches=[], homes=homes, inline=inline)
 
     # The ROW substitution applies ONLY to computed DIMENSIONS; a non-dim metric
     # keeps query-grain (its inners desugar to COMBINED attached values) — EXCEPT a
@@ -5357,7 +5370,8 @@ def _desugar_regroups(  # NOSONAR(S3776) — the regroup desugar body: re-aggreg
     rewritten = _rewrite_regrouped_prebound(
         prebound, mapping=mapping, combined_mapping=combined_mapping, rebuilt=rebuilt, filter_typings=filter_typings,
     )
-    return _Regrouped(prebound=rewritten, attaches=attaches, homes=homes.carried(rebuilt) if rebuilt else homes)
+    return _Regrouped(prebound=rewritten, attaches=attaches, homes=homes.carried(rebuilt) if rebuilt else homes,
+                      inline=_rebuilt_keys(inline, rebuilt))
 
 
 #: Where each kind of producer's attach sits among a plan's attaches: local row, local combined, cross-dataset
@@ -5915,7 +5929,12 @@ def _route_top_level(
     population = _population_of(dispose_population_filters(
         prebound=prebound, filter_typings=filter_typings, scope=scope, bundle=bundle,
     ))
-    stripped, homes = _strip_redundant_partitions(env)
+    homes = env.homes
+    inline = _inline_at_query_grain(env)
+
+    def nests(root: ValueKey, phase: str) -> bool:
+        return not (phase == "combined" and root in inline)
+
     if prebound.mode_policy.refuses:
         refuse_untrusted_inputs(roots=[r.key for r in consumer_roots(
             declared_metrics=prebound.declared_metrics, order_specs=prebound.order_specs,
@@ -5923,25 +5942,26 @@ def _route_top_level(
         )], host=scope.population, bundle=bundle, homes=homes,
             grain=Grain.of(dm.bound.value_key for dm in prebound.grain_declared_metrics))
     dispositions = discover_roots(
-        stripped, filter_typings=filter_typings, scope=scope, bundle=bundle, homes=homes,
+        prebound, filter_typings=filter_typings, scope=scope, bundle=bundle, homes=homes,
         transforms=TransformRouting(
             route=spine_field(scope.population, bundle=bundle) is None,
             rows_are_host_cells=_rows_are_host_cells(bundle.row_supply),
         ),
+        nests=nests,
     )
     regrouped = _plan_regroups(
-        prebound=stripped, filter_typings=filter_typings,
+        prebound=prebound, filter_typings=filter_typings,
         scope=scope, bundle=bundle, stage_schemas=dict(env.stage_schemas),
         producer_source_dataset=_producer_source_dataset(env),
         producer_registry=producer_registry,
         dispositions=dispositions,
-        nests=lambda _root, _phase: True,
+        nests=nests,
         homes=homes,
         population=population,
         evaluation=_EvaluationRows(stage=bundle.stage_anchor is not None),
     )
     check_metrics_at_query_grain(typed)
-    _assert_total_routing(regrouped.prebound, homes=regrouped.homes)
+    _assert_total_routing(regrouped.prebound, homes=regrouped.homes, inline=regrouped.inline)
     # The host's own aggregations are in measure position and its cells are supplied rows: every field mask, read
     # through its attached values.
     masks = _population_masks(regrouped.prebound, filter_typings, phase="combined")
@@ -6011,29 +6031,23 @@ def _producer_source_dataset(env: ElaboratedStage | ElaboratedProducer) -> Optio
     return None
 
 
-def _strip_redundant_partitions(env: ElaboratedStage) -> Tuple[PreboundQuery, AggregateHomes]:
-    """A LOCAL row-attach root partitioned by exactly the query grain aggregates
-    INLINE with its inputs row-attached; each stripped root keeps its home."""
+def _inline_at_query_grain(env: ElaboratedStage) -> FrozenSet[ValueKey]:
+    """LOCAL row-attach roots partitioned by exactly the query grain, computed inline with their inputs
+    row-attached; a root a row-phase producer answers is read from it at every phase."""
     prebound, scope, bundle, homes = env.prebound, env.scope, env.bundle, env.homes
     query_grain = Grain.of(dm.bound.value_key for dm in prebound.grain_declared_metrics)
-    roots = dict.fromkeys(d.root for d in discover_roots(
+    dispositions = discover_roots(
         prebound, filter_typings=env.filter_typings, scope=scope, bundle=bundle, homes=homes,
-    ))
-    strip: Dict[ValueKey, ValueKey] = {
-        r: r.ungrained()
-        for r in roots
+    )
+    row_answered = {d.root for d in dispositions if d.phase == "row" and d.routing != "inline"}
+    return frozenset(
+        r for r in dict.fromkeys(d.root for d in dispositions)
         if isinstance(r, AggregateKey) and is_row_attach_root(r)
         and not homes.target_rooted(r) and window_kwarg_of(r) is None
         and r.partition_keys is not None
         and Grain.of(r.partition_keys) == query_grain
-    }
-    if not strip:
-        return prebound, homes
-    rebuilt: Dict[ValueKey, ValueKey] = {}
-    stripped = _substitute_prebound(
-        prebound, strip, law=lambda _p: functools.partial(substitute_value_keys, rebuilt=rebuilt),
+        and r not in row_answered
     )
-    return stripped, homes.carried(rebuilt) if rebuilt else homes
 
 
 def _producer_nesting_rule(
