@@ -78,8 +78,13 @@ _TYPE_META: dict[int, tuple[str, int, str]] = {
     OID_TIME: ("time", 8, "D"),
 }
 
-# typname → OID, for resolving ``'<name>'::regtype`` casts.
-_KNOWN_TYPE_OIDS: dict[str, int] = {typname: oid for oid, typname, *_rest in PG14_TYPES}
+# Each spelling of a type → its OID, for resolving ``'<name>'::regtype`` casts: its SQL name (``integer``,
+# ``integer[]``), its ``typname`` (``int4``) and that with ``[]``.
+_KNOWN_TYPE_OIDS: dict[str, int] = {
+    **{name: oid for oid, name in FORMAT_TYPE_NAMES.items()},
+    **{typname: oid for oid, typname, *_rest in PG14_TYPES},
+    **{f"{typname}[]": array for _oid, typname, *_rest, array in PG14_TYPES if array},
+}
 
 
 _UDT_NAME_BY_KIND: dict[TypeKind, str] = {

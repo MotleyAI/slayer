@@ -1996,3 +1996,11 @@ def test_a_recursive_cte_keeps_its_first_terms_postgres_types() -> None:
 def test_a_passed_through_catalog_column_keeps_its_postgres_type(sql: str, types: list[str | None] | None) -> None:
     columns = _run(sql).columns
     assert [c.pg_type for c in columns] == (types if types is not None else [None] * len(columns))
+
+
+@pytest.mark.parametrize(("spelling", "oid"), [
+    ("integer", 23), ("int4", 23), ("integer[]", 1007), ("int4[]", 1007), ("double precision", 701),
+    ("character varying", 1043), ("oid[]", 1028),
+])
+def test_regtype_reads_each_postgres_spelling_of_a_type(spelling: str, oid: int) -> None:
+    assert _run(f"SELECT '{spelling}'::regtype AS oid").rows == [{"oid": oid}]
