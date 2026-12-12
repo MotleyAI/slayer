@@ -10,7 +10,7 @@ from slayer.core.enums import SqlConformance
 from slayer.core.query import SlayerQuery
 from slayer.core.syntax import parse_statement
 from slayer.lang import CatalogDataset, CatalogMeasure, CatalogModel, convert_statement
-from slayer.engine.extensions import stage_output_names
+from slayer.engine.population.stage_reading import stage_names
 from slayer.lang.names import result_names
 
 EMP = CatalogDataset(model="m", name="emp", data_source="ds", fields=["deptno", "sal"],
@@ -28,8 +28,8 @@ class _Catalog:
     async def extended(self, *, dataset: CatalogDataset, extension: Dict[str, Any]) -> CatalogDataset:
         return dataset
 
-    def stage_columns(self, query: Dict[str, Any]) -> List[str]:
-        return stage_output_names(SlayerQuery.model_validate(query))
+    def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]]) -> List[str]:
+        return list(stage_names(SlayerQuery.model_validate(query), among=(), datasets={}, data_source="ds").outputs)
 
     async def bare_data_source(self, name: str) -> Optional[str]:
         return None
@@ -79,3 +79,28 @@ async def test_siblings_come_from_the_relations_own_datasource() -> None:
 ], ids=["case-blind", "taken suffix", "a later name keeps its own"])
 def test_a_repeated_name_takes_the_first_free_suffix(names: List[str], want: List[str]) -> None:
     assert result_names(names) == want
+
+
+class _Recording(_Catalog):
+    """Records each ``stage_columns`` call's query and the stages it was handed."""
+
+    def __init__(self) -> None:
+        self.calls: List[tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
+
+    def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]]) -> List[str]:
+        self.calls.append((query, list(stages)))
+        return super().stage_columns(query, stages=stages)
+
+
+async def test_a_stage_over_an_earlier_stage_is_read_among_the_emitted_stages() -> None:
+    """Both reads of a subquery's columns (alias settling, the emitted stage) receive the stage it reads."""
+    catalog = _Recording()
+    conversion = await convert_statement(parse_statement(
+        "SELECT x.deptno, x.s FROM (SELECT y.deptno, sum(y.sal) AS s "
+        "FROM (SELECT deptno, sal FROM m.emp LIMIT 2) y GROUP BY y.deptno) x"),
+        resolver=catalog, conformance=SqlConformance.SLAYER)
+    emitted = {q["name"] for q in conversion.queries if "name" in q}
+    over = [(query, stages) for query, stages in catalog.calls if query["population"] in emitted]
+    assert {"name" in query for query, _ in over} == {True, False}
+    for query, stages in over:
+        assert query["population"] in {s.get("name") for s in stages}

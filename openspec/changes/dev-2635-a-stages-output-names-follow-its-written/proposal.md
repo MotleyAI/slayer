@@ -12,7 +12,7 @@ the query does not return. Separately, a saved-metric reference keeps its writte
   qualifying a later stage's references, converting legacy references, inferring a population) names them as the
   compiled schema does: whatever case the references use, and for a stage over another stage of its query list.
 - An unaliased saved-metric reference's result key and stage column name carry the metric's declared spelling
-  (`orders.REVENUE` → `orders.revenue`, `orders.CUSTOMERS.AOV` → `customers.aov`); case variants share one key.
+  (`orders.REVENUE` → `orders.revenue`, `orders.CUSTOMERS.AOV` → `orders.customers.aov`); case variants share one key.
   **BREAKING** for queries that write a saved metric in another case: their result key changes to the declared
   spelling. Concept-query keys (named as written) are unchanged.
 

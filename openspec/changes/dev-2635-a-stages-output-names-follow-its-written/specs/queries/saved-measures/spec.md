@@ -9,7 +9,7 @@ An unaliased saved-metric reference SHALL surface under the key `<anchor>.<route
 
 #### Scenario: Implicit name takes the declared spelling
 - **WHEN** a query with `population: "orders"` selects `orders.CUSTOMERS.AOV` without an alias, and a stage on `orders` selects it too
-- **THEN** the result column key is `customers.aov`, and the stage names its column `customers__aov`
+- **THEN** the result column key is `orders.customers.aov`, and the stage names its column `customers__aov`
 
 #### Scenario: Saved type is inherited
 - WHEN the target saved metric declares an explicit `datatype`

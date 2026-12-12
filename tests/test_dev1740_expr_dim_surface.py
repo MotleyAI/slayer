@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from slayer.core.query import QueryDimension, SlayerQuery
-from slayer.engine.extensions import stage_output_names
+from slayer.engine.population.stage_reading import stage_names
 
 
 def _dims(dimensions):
@@ -70,7 +70,8 @@ class TestAutoName:
 
     @staticmethod
     def _names(dimensions) -> list[str]:
-        return stage_output_names(SlayerQuery.model_validate({"population": "orders", "dimensions": dimensions}))
+        stage = SlayerQuery.model_validate({"population": "orders", "dimensions": dimensions})
+        return list(stage_names(stage, among=(), datasets={}, data_source="test").outputs)
 
     def test_unnamed_gets_a_valid_identifier(self) -> None:
         (dim,) = _dims(["round(amount)"])
