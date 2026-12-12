@@ -6,11 +6,12 @@ bind names, checked against the expected stage schema.
 """
 from __future__ import annotations
 
-from typing import List, Optional, Sequence
+from typing import List, Optional
 
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
+from slayer.core.models import SlayerDataset
 from slayer.sql.naming import STAGE_INNER_ALIAS, flat_name
 
 
@@ -133,17 +134,18 @@ def build_flat_rename_wrapper(
     inner: exp.Select,
     expected_columns: List[str],
     dialect: str,
-    aliases: Sequence[str] = (),
+    population: Optional[SlayerDataset],
 ) -> exp.Select:
     """``SELECT <inner col> AS <flat name> ... FROM (<inner>) AS _stage_inner``, with ``inner``'s WITH hoisted.
 
-    A flat name strips ``<source_relation>.`` and ``__``-flattens the rest
+    A flat name strips ``<source_relation>.`` (or a joined ``population``'s alias) and ``__``-flattens the rest
     (``orders.customers.region`` -> ``customers__region``); the produced names must
     equal ``expected_columns`` (a planner/generator divergence raises ``ValueError`` naming ``stage``).
     Names stay canonical: the statement's single finishing pass fits them for ``dialect``.
     """
     del dialect  # names are canonical here; fitting belongs to the finishing pass
     raw_names = inner.named_selects
+    aliases = population.joined_aliases if population is not None else ()
     produced = [flat_name(name, strip_relation=source_relation, aliases=aliases) for name in raw_names]
     if sorted(produced) != sorted(expected_columns):
         raise ValueError(

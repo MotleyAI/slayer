@@ -3987,6 +3987,7 @@ class SlayerQueryEngine:
             inner=rendered.statement,
             expected_columns=[c.name for c in expansion.stage_schema.fields],
             dialect=dialect,
+            population=(root_planned.stage_bundle or bundle).population,
         )
         # A flat name equals the user-authored field name, which the finishing pass exempts, so the output
         # aliases are fitted here.

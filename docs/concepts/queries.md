@@ -403,6 +403,9 @@ reads `s.m` for metric `m` of the stage's dataset, and `s.a.m` for alias `a` of 
 over the rows the stage returns: one reaching another dataset counts only the rows the stage's rows reach, while an
 aggregate written against the stage reads it like a stored table.
 
+A stage over a joined population names each column by its key without the alias (`e.ename` → `ename`), so two
+aliases' same field (`e.deptno`, `d.deptno`) need an `alias` there.
+
 Saving a query-backed dataset writes each inferred stage's dimension anchor, when it is one dataset, as its `population`, marked `population_inferred: true`: the anchor can no longer move, and the rows stay inferred. A product or linkage is inferred again at every run. `population_inferred` without `population` is refused.
 
 ---
