@@ -1431,12 +1431,14 @@ class _SelectLowering:
             lists[extra[0]].append(extra[1])
         if not any(lists.values()):
             return set()
-        return {n.casefold() for n in self.owner.resolver.stage_columns({"population": native.population, **lists})}
+        return {n.casefold() for n in self.owner.resolver.stage_columns(
+            {"population": native.population, **lists}, stages=list(self.owner.stages))}
 
     def staged(self, native: Native, *, name: Optional[str] = None) -> Tuple[str, List[str]]:
         """``native`` as a stage, and its column names in order."""
+        before = list(self.owner.stages)
         stage = self.owner.stage(native, name=name)
-        return stage, self.owner.resolver.stage_columns(native.dump(stage))
+        return stage, self.owner.resolver.stage_columns(native.dump(stage), stages=before)
 
     # ---- lowering ------------------------------------------------------------------
     def native(self, *, filters: List[Any], distinct: bool = True) -> Native:

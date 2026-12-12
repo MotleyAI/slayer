@@ -13,17 +13,17 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `stage_reading`: `StageNames(entries, outputs, grain)`, `stage_names(stage, *, among, datasets, data_source)` and `final_stage_names(queries, *, datasets, data_source)` over `_reading`, set queries via `set_stand_ins` (decisions 3, 11); unreadable entries raise `ValueError`, inference keeps catching it (decision 8); verify 1.1 and 1.3 pass
+- [x] 2.1 `stage_reading`: `StageNames(entries, outputs, grain)`, `stage_names(stage, *, among, datasets, data_source)` and `final_stage_names(queries, *, datasets, data_source)` over `_reading`, set queries via `set_stand_ins` (decisions 3, 11); unreadable entries raise `ValueError`, inference keeps catching it (decision 8); verify 1.1 and 1.3 pass
 - [ ] 2.2 `_Respeller` / `_declared_path`: leaf matches the dataset's fields and saved metrics by the identifier rule (decision 5); verify 1.7 passes
-- [ ] 2.3 `extensions`: `stage_entry_names` takes a required `respell`; `stage_output_names` / `stage_grain_names` removed from `extensions` and `__all__`; inference's `_names` reads through the new reader; verify `poetry run basedpyright` shows no caller left on the old names
-- [ ] 2.4 SLayer SQL: `StorageCatalog._fields` via `final_stage_names`; `stage_columns(query, *, stages)` through `lang/catalog.py` protocol, `facade/catalog.py`, `lang/lower.py` both call sites (decision 12); verify 1.2 catalog cases and 1.4 pass
-- [ ] 2.5 `qualified_references._population_names` reads an earlier stage among the stages before it and an unexpanded host via `final_stage_names`; verify 1.2 qualification cases pass
-- [ ] 2.6 `legacy_references`: `_stage_fields` among `queries`, `_output_names` via `final_stage_names`, `entry_renames` / `stage_renames` gain `among`, threaded through `own_renames` / `renamed_query` / `renamed_stages` (earlier rewritten stages); `derived_names_migration` unchanged (decision 6); verify 1.2 legacy cases pass
-- [ ] 2.7 Binder: `_reference_key` takes the declared leaf for a saved metric when `written_root` is `None`; `_resolve_saved_metric_ref`, `_resolve_anchored_saved_metric_ref` (`_reader_spelling`), `_locate_dotted_saved_metric` return the declared name for the stage column (decisions 1, 7, 10); update `_reference_key`'s docstring; verify 1.5, 1.6 and 1.8 pass
-- [ ] 2.8 Any existing test that pins a written-spelling key or name and flips: STOP and ask for approval to align it, naming each file and change
+- [x] 2.3 `extensions`: `stage_entry_names` takes a required `respell`; `stage_output_names` / `stage_grain_names` removed from `extensions` and `__all__`; inference's `_names` reads through the new reader; verify `poetry run basedpyright` shows no caller left on the old names
+- [x] 2.4 SLayer SQL: `StorageCatalog._fields` via `final_stage_names`; `stage_columns(query, *, stages)` through `lang/catalog.py` protocol, `facade/catalog.py`, `lang/lower.py` both call sites (decision 12); verify 1.2 catalog cases and 1.4 pass
+- [x] 2.5 `qualified_references._population_names` reads an earlier stage among the stages before it and an unexpanded host via `final_stage_names`; verify 1.2 qualification cases pass
+- [x] 2.6 `legacy_references`: `_stage_fields` among `queries`, `_output_names` via `final_stage_names`, `entry_renames` / `stage_renames` gain `among`, threaded through `own_renames` / `renamed_query` / `renamed_stages` (earlier rewritten stages); `derived_names_migration` unchanged (decision 6); verify 1.2 legacy cases pass
+- [x] 2.7 Binder: `_reference_key` takes the declared leaf for a saved metric when `written_root` is `None`; `_resolve_saved_metric_ref`, `_resolve_anchored_saved_metric_ref` (`_reader_spelling`), `_locate_dotted_saved_metric` return the declared name for the stage column (decisions 1, 7, 10); update `_reference_key`'s docstring; verify 1.5, 1.6 and 1.8 pass
+- [x] 2.8 Any existing test that pins a written-spelling key or name and flips: STOP and ask for approval to align it, naming each file and change
 
 ## 3. Architecture and docs
 
-- [ ] 3.1 Add `[enforced: test:tests/test_law_stage_output_names.py]` under engine P5's existing tags in `architecture/python.engine.arc42.md`, text unchanged (user, approved wording in design decision 2); verify `poetry run la-arch-check` passes
-- [ ] 3.2 Grep `docs/` for saved-metric result-key spelling and for the SQL catalog's columns of query-backed datasets; update any page stating the written spelling (single sentences); verify pages are in `zensical.toml` nav
+- [x] 3.1 Add `[enforced: test:tests/test_law_stage_output_names.py]` under engine P5's existing tags in `architecture/python.engine.arc42.md`, text unchanged (user, approved wording in design decision 2); verify `poetry run la-arch-check` passes
+- [x] 3.2 Grep `docs/` for saved-metric result-key spelling and for the SQL catalog's columns of query-backed datasets; update any page stating the written spelling (single sentences); verify pages are in `zensical.toml` nav
 - [ ] 3.3 Run the local test scope (`la-affected-tests --base main` plus the files above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline) and `poetry run la-arch-check`; all green

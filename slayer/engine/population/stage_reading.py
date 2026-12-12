@@ -6,24 +6,38 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import AbstractSet, Dict, FrozenSet, List, Optional, Set, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, InstanceOf
 
 from slayer.core.enums import DataType
-from slayer.core.errors import AmbiguousReferenceError
+from slayer.core.errors import AmbiguousReferenceError, DatasetNotFoundError
 from slayer.core.keys import FieldKey
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.names import match_name
-from slayer.core.query import FieldRef, SlayerQuery
+from slayer.core.query import FieldRef, SetQuery, SlayerQuery
 from slayer.core.scope import StageDisplay, StageField, StageSchema
-from slayer.engine.extensions import extension_fields, stage_grain_names, stage_output_names, stage_view
+from slayer.engine.extensions import extension_fields, respelled, stage_entry_names, stage_view
 from slayer.engine.stage_edges import inherited_edges, pass_through
-from slayer.engine.stage_ordering import set_stand_ins
+from slayer.engine.stage_ordering import set_stand_ins, stages_by_name
 from slayer.ir.source_bundle import dataset_from_stage_schema
 
-__all__ = ["SiblingStage", "read_stage", "sibling_stand_in", "with_query_backed"]
+__all__ = ["SiblingStage", "StageNames", "final_stage_names", "read_stage", "sibling_stand_in", "stage_names",
+           "with_query_backed"]
 
 #: A pass-through output: ``(output, route, field)``.
 _Pass = Tuple[str, Tuple[str, ...], str]
+#: A query-list entry as written.
+_Entry = SlayerQuery | SetQuery
+
+
+class StageNames(BaseModel):
+    """A stage's output names as its compiled schema names them: per entry (positional), deduplicated, and its
+    dimensions' and time dimensions'."""
+
+    model_config = ConfigDict(frozen=True)
+
+    entries: Tuple[str, ...] = ()
+    outputs: Tuple[str, ...] = ()
+    grain: Tuple[str, ...] = ()
 
 
 class SiblingStage(BaseModel):
@@ -42,15 +56,19 @@ class SiblingStage(BaseModel):
 
 
 class _Reading(BaseModel):
-    """A stage read: its outputs and grain (``None``: raw rows or a set query) in their declared spelling, and the
-    dataset it reads (a stored one, or its producer stage's as the builder builds it; in ``datasets``, the stage's
-    extensions applied) with the outputs passing a field of it through, for the edges it inherits."""
+    """A stage read: its entries' names, outputs, keys and grain (``None``: raw rows or a set query) in their declared
+    spelling, and the dataset it reads (a stored one, or its producer stage's as the builder builds it; in
+    ``datasets``, the stage's extensions applied) with the outputs passing a field of it through, for the edges it
+    inherits; ``failure`` when an entry, or a set query's first input, does not read."""
 
+    entries: Tuple[str, ...] = ()
     outputs: Tuple[str, ...] = ()
+    keys: Tuple[str, ...] = ()
     grain: Optional[Tuple[str, ...]] = None
-    root: Optional[SlayerDataset] = None
-    datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    root: Optional[InstanceOf[SlayerDataset]] = None
+    datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     passes: Tuple[_Pass, ...] = ()
+    failure: Optional[InstanceOf[ValueError]] = None
 
 
 def read_stage(
@@ -80,21 +98,33 @@ def _reading(
                          seen=seen | {identity})
     keyed = identity not in sibling.sets and query.distinct_dimension_values
     if population is not None and not (query.dimensions or query.time_dimensions or query.metrics):
-        # A set query's stand-in: its first input's outputs.
-        return _Reading(outputs=producer.outputs if producer is not None else (), grain=() if keyed else None,
-                        datasets=datasets)
+        return _stand_in(population, producer=producer, is_set=identity in sibling.sets, keyed=keyed,
+                         datasets=datasets)
     datasets, root = _source(query, population=population, producer=producer, sibling=sibling, datasets=datasets,
                              data_source=data_source)
     respell = _Respeller(head=sibling.displays.get(population, population), root=root, datasets=datasets) \
         if population is not None and root is not None else None
-    names = _names(query, keyed=keyed, respell=respell, sibling=sibling, datasets=datasets)
-    if names is None:
-        return _Reading(datasets=datasets)
-    outputs, grain = names
+    try:
+        entries = _entries(query, respell=respell, sibling=sibling, datasets=datasets)
+    except ValueError as failure:  # an unparseable entry is refused where it binds
+        return _Reading(datasets=datasets, failure=failure)
+    width = len(query.dimensions or []) + len(query.time_dimensions or [])
+    outputs, keys = tuple(dict.fromkeys(entries)), tuple(dict.fromkeys(entries[:width]))
+    named = _Reading(entries=entries, outputs=outputs, keys=keys, grain=keys if keyed else None, datasets=datasets)
     if respell is None or not query.dimensions:
-        return _Reading(outputs=outputs, grain=grain, datasets=datasets)
-    return _Reading(outputs=outputs, grain=grain, root=root, datasets=datasets,
-                    passes=_passes(query, outputs=outputs, respell=respell))
+        return named
+    return named.model_copy(update={"root": root, "passes": _passes(query, outputs=outputs, respell=respell)})
+
+
+def _stand_in(
+    population: str, *, producer: Optional[_Reading], is_set: bool, keyed: bool, datasets: Dict[str, SlayerDataset],
+) -> _Reading:
+    """A set query's stand-in: its first input's outputs; a set over no stage of its list fails."""
+    outputs = producer.outputs if producer is not None else ()
+    failure = None
+    if is_set:
+        failure = producer.failure if producer is not None else DatasetNotFoundError(population)
+    return _Reading(entries=outputs, outputs=outputs, grain=() if keyed else None, datasets=datasets, failure=failure)
 
 
 def _producer(
@@ -108,19 +138,12 @@ def _producer(
                     data_source=data_source, seen=seen)
 
 
-def _names(
-    query: SlayerQuery, *, keyed: bool, respell: Optional[_Respeller], sibling: SiblingStage,
-    datasets: Dict[str, SlayerDataset],
-) -> Optional[Tuple[Tuple[str, ...], Optional[Tuple[str, ...]]]]:
-    """``query``'s outputs and grain (when ``keyed``); ``None`` when an entry does not read."""
+def _entries(
+    query: SlayerQuery, *, respell: Optional[_Respeller], sibling: SiblingStage, datasets: Dict[str, SlayerDataset],
+) -> Tuple[str, ...]:
+    """Each of ``query``'s entries' output name."""
     named_query = _named_population(query, displays=sibling.displays)
-    naming = {**sibling.naming, **datasets}
-    try:
-        outputs = tuple(stage_output_names(named_query, datasets=naming, respell=respell))
-        grain = tuple(stage_grain_names(named_query, datasets=naming, respell=respell)) if keyed else None
-    except ValueError:  # an unparseable entry is refused where it binds
-        return None
-    return outputs, grain
+    return tuple(stage_entry_names(named_query, datasets={**sibling.naming, **datasets}, respell=respell))
 
 
 def _source(
@@ -153,8 +176,8 @@ class _Respeller(BaseModel):
     reaches none of them."""
 
     head: str
-    root: SlayerDataset
-    datasets: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    root: InstanceOf[SlayerDataset]
+    datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
 
     def heads(self, ref: FieldRef) -> bool:
         """Whether ``ref`` reads a field under ``head``."""
@@ -174,8 +197,8 @@ class _Respeller(BaseModel):
 def _declared_path(
     parts: Tuple[str, ...], *, quoted: Tuple[bool, ...], root: SlayerDataset, datasets: Mapping[str, SlayerDataset],
 ) -> Optional[Tuple[str, ...]]:
-    """``parts`` (headed by ``root``) followed through ``root``'s relationships to a field, each in its declared
-    spelling; ``None`` when they reach none."""
+    """``parts`` (headed by ``root``) followed through ``root``'s relationships to a field or saved metric, each in its
+    declared spelling; ``None`` when they reach none."""
     current, out = root, [parts[0]]
     for hop, exact in zip(parts[1:-1], quoted[1:-1]):
         edges = {j.name or j.to: j for j in current.relationships}
@@ -184,7 +207,8 @@ def _declared_path(
             return None
         out.append(hit)
         current = target
-    leaf = match_name(name=parts[-1], declared=[f.name for f in current.fields], quoted=quoted[-1])
+    declared = [*(f.name for f in current.fields), *(m.name for m in current.metrics if m.name)]
+    leaf = match_name(name=parts[-1], declared=declared, quoted=quoted[-1])
     return (*out, leaf) if leaf is not None else None
 
 
@@ -290,10 +314,48 @@ def _root_name(stage: SiblingStage) -> Optional[str]:
 
 def _final_stage(dataset: SlayerDataset) -> SiblingStage:
     """``dataset``'s final stage, as written."""
-    entries, sets = set_stand_ins(list(dataset.source_queries or []))
+    return _written(dataset.name, queries=list(dataset.source_queries or []))
+
+
+def _written(identity: str, *, queries: Sequence[_Entry], datasets: Sequence[str] = ()) -> SiblingStage:
+    """The final entry of ``queries`` (``identity`` when unnamed) among the entries before it, each set query read as
+    its stand-in and each population naming a stage, else one of ``datasets``, spelled as it is declared."""
+    final = queries[-1]
+    identity = final.name or identity
+    entries, sets = set_stand_ins(list(queries))
+    declared = [q.name for q in entries[:-1] if q.name]
+    entries = [respelled(q, tiers=[declared, datasets]) for q in entries]
     named = {q.name: q for q in entries[:-1] if q.name}
-    identities = {n for n in sets if n} | ({dataset.name} if None in sets else set())
-    return read_stage(dataset.name, stage=entries[-1], named=named, displays={n: n for n in named}, sets=identities)
+    identities = {n for n in sets if n and n != final.name} | ({identity} if isinstance(final, SetQuery) else set())
+    return read_stage(identity, stage=entries[-1], named=named, displays={n: n for n in named}, sets=identities)
+
+
+def stage_names(
+    stage: _Entry, *, among: Sequence[_Entry], datasets: Mapping[str, SlayerDataset], data_source: Optional[str],
+) -> StageNames:
+    """``stage``'s output names as its compiled schema names them, read over ``datasets`` and the stages ``among`` it
+    may be written over, in ``data_source`` (``None``: the one of the dataset its stages read); raises ``ValueError``
+    when it does not read."""
+    return final_stage_names([*among, stage], datasets=datasets, data_source=data_source)
+
+
+def final_stage_names(
+    queries: Sequence[_Entry], *, datasets: Mapping[str, SlayerDataset], data_source: Optional[str],
+) -> StageNames:
+    """``stage_names`` of the final entry of ``queries``, among the entries before it."""
+    stages_by_name(list(queries))
+    final = _written("", queries=queries, datasets=list(datasets))
+    reading = _read(final, datasets=dict(datasets), data_source=data_source or _read_source(final, datasets=datasets))
+    if reading.failure is not None:
+        raise reading.failure
+    return StageNames(entries=reading.entries, outputs=reading.outputs, grain=reading.keys)
+
+
+def _read_source(stage: SiblingStage, *, datasets: Mapping[str, SlayerDataset]) -> str:
+    """The datasource of the dataset ``stage``'s producer chain reads; empty when it reads none."""
+    root = _root_name(stage)
+    found = _dataset(root, datasets=datasets) if root is not None else None
+    return found.data_source if found is not None else ""
 
 
 def _query_backed(dataset: SlayerDataset, *, stage: SiblingStage, datasets: Dict[str, SlayerDataset]) -> SlayerDataset:

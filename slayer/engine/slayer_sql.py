@@ -9,12 +9,12 @@ from slayer.core.errors import AmbiguousDatasetError, SubqueryCardinalityError
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
-from slayer.core.query import DatasetExtension, SetQuery, SlayerQuery
+from slayer.core.query import DatasetExtension, SlayerQuery, query_list_entry
 from slayer.core.syntax import (
     DottedRef, bind_positionals, canonical_metric_text, parse_statement, positional_uses, unbound_positionals,
 )
-from slayer.engine.extensions import naming_datasets, stage_output_names
-from slayer.engine.stage_ordering import topologically_order_stages
+from slayer.engine.extensions import naming_datasets
+from slayer.engine.population.stage_reading import final_stage_names, stage_names
 from slayer.ir.source_bundle import apply_extension_overlay
 from slayer.lang import (
     CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver, Conversion,
@@ -121,8 +121,9 @@ class StorageCatalog:
         heads = [r.name or r.to for r in native.relationships or []]
         return overlaid.model_copy(update={"paths": [*overlaid.paths, *heads]})
 
-    def stage_columns(self, query: Dict[str, Any]) -> List[str]:
-        return stage_output_names(SlayerQuery.model_validate(query), datasets=self.datasets)
+    def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]]) -> List[str]:
+        return list(stage_names(SlayerQuery.model_validate(query), among=[query_list_entry(s) for s in stages],
+                                datasets=self.datasets, data_source=None).outputs)
 
     async def bare_data_source(self, name: str) -> Optional[str]:
         try:
@@ -172,12 +173,7 @@ def _fields(dataset: SlayerDataset, *, datasets: Mapping[str, SlayerDataset]) ->
     set query's its first input's."""
     if not dataset.source_queries:
         return [f.name for f in dataset.fields]
-    stages = topologically_order_stages(list(dataset.source_queries), expressions=False)
-    by_name = {s.name: s for s in stages if s.name is not None}
-    final = stages[-1]
-    while isinstance(final, SetQuery):
-        final = by_name[final.inputs[0]]
-    return stage_output_names(final, datasets=datasets)
+    return list(final_stage_names(dataset.source_queries, datasets=datasets, data_source=dataset.data_source).outputs)
 
 
 def _listed(field: DatasetField) -> CatalogField:

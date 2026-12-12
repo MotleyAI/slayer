@@ -63,8 +63,6 @@ __all__ = [
     "respelled_stages",
     "sibling_host",
     "stage_entry_names",
-    "stage_grain_names",
-    "stage_output_names",
     "stage_view",
     "with_own_extension",
 ]
@@ -617,28 +615,12 @@ async def naming_datasets(storage: StorageBackend, *, data_sources: Iterable[str
 Respell = Optional[Callable[[FieldRef], Tuple[str, ...]]]
 
 
-def stage_output_names(
-    query: SlayerQuery, *, datasets: Optional[Mapping[str, SlayerDataset]] = None, respell: Respell = None,
-) -> List[str]:
-    """The output column names of stage ``query`` as its compiled schema names them, read statically; references are
-    read from their anchors wherever ``datasets`` holds the stage's population, and ``respell`` gives them their
-    declared spelling."""
-    return list(dict.fromkeys(stage_entry_names(query, datasets=datasets, respell=respell)))
-
-
-def stage_grain_names(
-    query: SlayerQuery, *, datasets: Optional[Mapping[str, SlayerDataset]] = None, respell: Respell = None,
-) -> List[str]:
-    """The output column names of stage ``query``'s dimensions and time dimensions, as ``stage_output_names`` reads
-    them."""
-    grain = len(query.dimensions or []) + len(query.time_dimensions or [])
-    return list(dict.fromkeys(stage_entry_names(query, datasets=datasets, respell=respell)[:grain]))
-
-
 def stage_entry_names(
-    query: SlayerQuery, *, datasets: Optional[Mapping[str, SlayerDataset]] = None, respell: Respell = None,
+    query: SlayerQuery, *, datasets: Optional[Mapping[str, SlayerDataset]], respell: Respell,
 ) -> List[str]:
-    """Each entry's output column name (dimensions, time dimensions, metrics), as ``stage_output_names`` reads it."""
+    """Each entry's output column name (dimensions, time dimensions, metrics), read statically: references read from
+    their anchors wherever ``datasets`` holds the stage's population, ``respell`` giving them their declared
+    spelling."""
     root = query.population_name
     by_name: Mapping[str, SlayerDataset] = datasets or {}
     reader = by_name.get(root) if root is not None else None

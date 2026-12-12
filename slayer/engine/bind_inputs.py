@@ -1314,7 +1314,7 @@ def _resolve_saved_metric_ref(
     """Return ``(terminal_dataset, metric, canonical_ref)`` if ``expression`` is a
     bare/dotted saved-metric reference (binder resolution order, short-form
     auto-routing included), else None. ``canonical_ref`` is the canonical dotted
-    path when routed or respelled, else the expression text unchanged."""
+    path when routed or respelled, else the expression text, its leaf the metric's declared name."""
     if scope.population is None:
         return None
     host = scope.population
@@ -1341,7 +1341,12 @@ def _resolve_saved_metric_ref(
         return None
     terminal, canonical_ref = located
     mm = terminal.get_metric(leaf)
-    return (terminal, mm, canonical_ref) if mm is not None else None
+    return (terminal, mm, _declared_leaf_ref(canonical_ref, leaf=leaf, metric=mm)) if mm is not None else None
+
+
+def _declared_leaf_ref(ref: str, *, leaf: str, metric: DatasetMetric) -> str:
+    """``ref`` (ending in the written ``leaf``) ending in ``metric``'s declared name."""
+    return f"{ref[:len(ref) - len(leaf)]}{metric.name}"
 
 
 def _resolve_anchored_saved_metric_ref(
@@ -1361,7 +1366,8 @@ def _resolve_anchored_saved_metric_ref(
     mm = found[0].get_metric(leaf) if found is not None else None
     if found is None or mm is None:
         return None
-    return found[0], mm, _reader_spelling(parts, anchor=anchor, host=host, bundle=bundle)
+    return found[0], mm, _declared_leaf_ref(_reader_spelling(parts, anchor=anchor, host=host, bundle=bundle),
+                                            leaf=leaf, metric=mm)
 
 
 def _reader_spelling(
@@ -1965,18 +1971,20 @@ def _spellings(
 
 def _reference_key(parsed: ParsedExpr, *, value_key: ValueKey, scope: DatasetScope,
                    bundle: ResolvedSourceBundle, written_root: Optional[str] = None) -> Optional[str]:
-    """A plain reference's key: its anchor, canonical route and leaf (a saved metric's leaf as written)."""
+    """A plain reference's key: its anchor, canonical route and leaf (a saved metric's by its declared name; under
+    ``written_root``, as written)."""
     if not isinstance(parsed, DottedRef):
         return None
     found = _spellings(parsed, scope=scope, bundle=bundle, written_root=written_root)
     if not found:
         return None
     key = value_key.source if isinstance(value_key, TimeTruncKey) else value_key
-    if isinstance(key, (FieldKey, FieldSqlKey)) and (written_root is not None or not _names_saved_metric(
-            ".".join(parsed.parts), scope=scope, bundle=bundle)):
+    saved = None if written_root is not None else _resolve_saved_metric_ref(
+        scope=scope, bundle=bundle, expression=".".join(parsed.parts))
+    if isinstance(key, (FieldKey, FieldSqlKey)) and saved is None:
         leaf = _operand_leaf(key, scope=scope) or field_leaf(key)
     else:
-        leaf = parsed.parts[-1]
+        leaf = saved[1].name if saved is not None else parsed.parts[-1]
     return ".".join((*found[0][1].parts, leaf))
 
 
