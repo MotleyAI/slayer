@@ -15,6 +15,11 @@ from slayer.core.syntax import respell_path_heads, text_paths
 from slayer.core.warnings import NameCollisionWarning
 
 
+def spine_field() -> DatasetField:
+    """The spine's one field: a column of SLayer's own bucket series, so exactly spelled."""
+    return DatasetField(name=TIME_SPINE_FIELD, datatype=TIME_SPINE_FIELD_TYPE, primary_key=True).exactly_spelled()
+
+
 def spine_dataset(*, data_source: str, wired: Optional[Sequence[SlayerDataset]] = None) -> SlayerDataset:
     """The virtual ``time_spine`` dataset; never stored, its rows are rendered as a bucket series.
     With ``wired`` (the datasource's datasets) its description is the full one naming each axis;
@@ -39,7 +44,7 @@ def spine_dataset(*, data_source: str, wired: Optional[Sequence[SlayerDataset]] 
     return SlayerDataset(
         name=TIME_SPINE_DATASET, data_source=data_source, sql_table=TIME_SPINE_DATASET,
         description=status + details,
-        fields=[DatasetField(name=TIME_SPINE_FIELD, datatype=TIME_SPINE_FIELD_TYPE, primary_key=True)],
+        fields=[spine_field()],
     )
 
 

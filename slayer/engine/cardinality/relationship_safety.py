@@ -36,6 +36,7 @@ from slayer.core.keys import (
     display_token,
     unanchored_leaves,
     is_ranked,
+    is_reaggregation_key,
     SLOT_COMPOSITE_KINDS,
     AggregateKey,
     FieldKey,
@@ -176,15 +177,33 @@ def refuse_untrusted_inputs(
     if host is None:
         return
     for root in roots:
-        for k in walk_value_keys(root):
-            if isinstance(k, AggregateKey) and k in homes.by_key:
-                check_inputs_trusted(alias=key_display(k), hop=untrusted_input_hop(
-                    agg=k, host=host, bundle=bundle, homes=homes))
-                check_inputs_trusted(alias=key_display(k), hop=_carried_key_hop(
-                    k.partition_keys or (), host=host, grain=grain, bundle=bundle))
-            elif cell_keys := cell_read_keys(k):
-                check_inputs_trusted(alias=key_display(k), hop=_carried_key_hop(
-                    cell_keys, host=host, grain=grain, bundle=bundle))
+        for k, host_judged in _judged_keys(root, host_judged=True):
+            for hop in _untrusted_hops(k, host_judged=host_judged, host=host, bundle=bundle, homes=homes, grain=grain):
+                check_inputs_trusted(alias=key_display(k), hop=hop)
+
+
+def _untrusted_hops(
+    k: ValueKey, *, host_judged: bool, host: SlayerDataset, bundle: ResolvedSourceBundle, homes: AggregateHomes,
+    grain: Grain,
+) -> Iterator[Optional[Tuple[str, str]]]:
+    """``k``'s input hop, then, when the host judges its grain, its carried-key hop."""
+    if isinstance(k, AggregateKey) and k in homes.by_key:
+        yield untrusted_input_hop(agg=k, host=host, bundle=bundle, homes=homes)
+        if host_judged and not is_reaggregation_key(k):
+            yield _carried_key_hop(k.partition_keys or (), host=host, grain=grain, bundle=bundle)
+    elif host_judged and (cell_keys := cell_read_keys(k)):
+        yield _carried_key_hop(cell_keys, host=host, grain=grain, bundle=bundle)
+
+
+def _judged_keys(key: ValueKey, *, host_judged: bool) -> Iterator[Tuple[ValueKey, bool]]:
+    """``key``'s nodes, each with whether the host judges its grain: a re-aggregation's operand dataset judges its
+    own outer keys' grains."""
+    yield key, host_judged
+    outer = (key.partition_keys or ()) if is_reaggregation_key(key) else ()
+    for c in (key.ungrained() if is_reaggregation_key(key) else key).children():
+        yield from _judged_keys(c, host_judged=host_judged)
+    for p in outer:
+        yield from _judged_keys(p, host_judged=False)
 
 
 def _carried_key_hop(

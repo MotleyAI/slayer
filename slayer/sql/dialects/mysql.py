@@ -61,9 +61,13 @@ from slayer.sql.dialects.base import (
 from slayer.sql.dialects._ordered_set_split import ranked_percentiles, split_percentile_selects
 from slayer.sql.dialects.patterns import ICU, RegexFlavour
 from slayer.sql.dialects.reflection import (
+    CatalogConnection,
+    LevelEquality,
+    NameEquality,
     ResultColumnType,
     TableLocation,
     call,
+    fetch,
     info_schema_comments_query,
     result_column_type_of_name,
 )
@@ -153,6 +157,17 @@ class MysqlDialect(SqlDialect):
     system_schemas: ClassVar[frozenset[str]] = frozenset({"mysql", "sys"})
     system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema", "performance_schema"})
     nulls_clause: bool = False
+
+    def reflect_name_equality(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+    ) -> NameEquality:
+        """``lower_case_table_names`` 1 or 2: database and table names compared lower-cased; else exactly."""
+        setting = exp.select(exp.SessionParameter(this=exp.to_identifier("lower_case_table_names")))
+        rows = fetch(connection, setting, dialect=self.sqlglot_name)
+        if not rows or str(rows[0][0]).strip() not in {"1", "2"}:
+            return NameEquality()
+        lower = LevelEquality(rule="lower")
+        return NameEquality(schemas=lower, tables=lower)
     # ``AVG`` over integers keeps only ``div_precision_increment`` decimals.
     integer_avg: bool = True
     avg_input_type: str = "DOUBLE"

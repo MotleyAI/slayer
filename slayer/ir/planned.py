@@ -682,6 +682,16 @@ class PlannedSetRelation(BaseModel):
     types: List[DataType]
 
 
+class AttachedType(BaseModel):
+    """An attached value's resolved types, as the plan that minted it types its original."""
+
+    model_config = ConfigDict(frozen=True)
+
+    value: Optional[DataType] = None
+    element: Optional[DataType] = None
+    native: bool = False
+
+
 class PopulationWindow(BaseModel):
     """One query window over the population's rows, computed as ``column``."""
 
@@ -717,7 +727,7 @@ def window_field(name: str, *, datatype: Optional[DataType], zone: Optional[str]
         datatype = DataType.DATETIME
     return DatasetField.model_construct(
         name=name, hidden=True, datatype=datatype, time_zone=CIVIL if datatype is DataType.DATETIME else None,
-    ).with_native(None)
+    ).with_native(None).exactly_spelled()
 
 
 class PlannedQuery(BaseModel):
@@ -756,6 +766,8 @@ class PlannedQuery(BaseModel):
     stage_reads: List[str] = Field(default_factory=list)
     # The per-stage dataset universe this stage was planned (and renders) against.
     stage_bundle: Optional[ResolvedSourceBundle] = None
+    #: The statement's attached values' types, by attach id; every stage carries the same table.
+    attached_types: Dict[str, AttachedType] = Field(default_factory=dict)
     # Set on a spliced dataset's stages read under conflicting variables; fatal if emitted.
     splice_conflict: Optional[str] = None
     # Stale flat-name spellings bound while planning this stage.
