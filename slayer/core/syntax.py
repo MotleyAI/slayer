@@ -2523,18 +2523,18 @@ class _OntoPath:
         if isinstance(node, (Ref, DottedRef, StarSource)):
             return _reference_onto_path(node, path=self.path)
         if isinstance(node, NamedArg):
-            return node if node.name in _WORD_ARGUMENTS else node.model_copy(update={"value": self.node(node.value)})
+            return node if _is_word_argument(node.name) else node.model_copy(update={"value": self.node(node.value)})
         if isinstance(node, TransformCall):
             return node.model_copy(update={
                 "input": self.node(node.input),
-                "args": tuple(self.node(a) if isinstance(a, NamedArg) and a.name in _TRANSFORM_REFERENCE_ARGUMENTS
+                "args": tuple(self.node(a) if isinstance(a, NamedArg) and _binds_references(a.name)
                               else a for a in node.args),
-                "kwargs": self._keywords(node.kwargs, keep=lambda name: name not in _TRANSFORM_REFERENCE_ARGUMENTS),
+                "kwargs": self._keywords(node.kwargs, keep=lambda name: not _binds_references(name)),
             })
         if isinstance(node, AggCall):
             return node.model_copy(update={
                 "source": self.node(node.source), "args": self.node(node.args), "filter": self.node(node.filter),
-                "kwargs": self._keywords(node.kwargs, keep=lambda name: name in _WORD_ARGUMENTS),
+                "kwargs": self._keywords(node.kwargs, keep=_is_word_argument),
             })
         return node.model_copy(update={f: self.node(getattr(node, f)) for f in type(node).model_fields})
 
@@ -2548,6 +2548,14 @@ _TRANSFORM_REFERENCE_ARGUMENTS = frozenset({"partition_by"})
 _WORD_ARGUMENTS = frozenset({"direction"})
 
 
+def _binds_references(name: str) -> bool:
+    return name.lower() in _TRANSFORM_REFERENCE_ARGUMENTS
+
+
+def _is_word_argument(name: str) -> bool:
+    return name.lower() in _WORD_ARGUMENTS
+
+
 def _reference_children(node: Any) -> Iterator[Tuple[Any, Optional[str]]]:
     """``(child, aggregation)`` of the reference-bearing children of ``node``; ``aggregation`` names a ``*``'s call."""
     if isinstance(node, (tuple, list)):
@@ -2555,7 +2563,7 @@ def _reference_children(node: Any) -> Iterator[Tuple[Any, Optional[str]]]:
     elif isinstance(node, TransformCall):
         yield from _transform_children(node)
     elif isinstance(node, NamedArg):
-        if node.name not in _WORD_ARGUMENTS:
+        if not _is_word_argument(node.name):
             yield node.value, None
     elif isinstance(node, AggCall):
         yield from _aggregation_children(node)
@@ -2565,15 +2573,15 @@ def _reference_children(node: Any) -> Iterator[Tuple[Any, Optional[str]]]:
 
 def _transform_children(node: TransformCall) -> Iterator[Tuple[Any, Optional[str]]]:
     yield node.input, None
-    named = [a.value for a in node.args if isinstance(a, NamedArg) and a.name in _TRANSFORM_REFERENCE_ARGUMENTS]
-    keywords = [value for name, value in node.kwargs if name in _TRANSFORM_REFERENCE_ARGUMENTS]
+    named = [a.value for a in node.args if isinstance(a, NamedArg) and _binds_references(a.name)]
+    keywords = [value for name, value in node.kwargs if _binds_references(name)]
     yield from ((value, None) for value in (*named, *keywords))
 
 
 def _aggregation_children(node: AggCall) -> Iterator[Tuple[Any, Optional[str]]]:
     yield node.source, node.agg
     yield node.args, None
-    yield from ((value, None) for name, value in node.kwargs if name not in _WORD_ARGUMENTS)
+    yield from ((value, None) for name, value in node.kwargs if not _is_word_argument(name))
     yield node.filter, None
 
 

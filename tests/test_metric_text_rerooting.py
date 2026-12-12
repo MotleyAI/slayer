@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from slayer.core.syntax import canonical_metric_text, legacy_spans, metric_text_at_path, onto_path, parse_expr
+from slayer.core.syntax import (
+    canonical_metric_text,
+    legacy_spans,
+    metric_text_at_path,
+    onto_path,
+    parse_expr,
+    walk_references,
+)
 
 AT = ("customers",)
 
@@ -32,6 +39,16 @@ def test_every_reference_and_star_is_read_under_the_path(text: str, expected: st
 ])
 def test_quoting_and_qualified_references_are_kept(text: str, expected: str) -> None:
     assert metric_text_at_path(text, path=AT) == expected
+
+
+def test_an_upper_case_partition_key_is_rerooted() -> None:
+    assert metric_text_at_path("rank(sum(amount), PARTITION_BY=[status])", path=AT) == (
+        "rank(sum(customers.amount), PARTITION_BY=[customers.status])")
+
+
+def test_an_upper_case_partition_key_is_a_reference() -> None:
+    names = {ref.name for ref, _ in walk_references(parse_expr("rank(sum(amount), PARTITION_BY=[status])"))}
+    assert names == {"amount", "status"}
 
 
 def test_onto_path_reroots_a_star() -> None:
