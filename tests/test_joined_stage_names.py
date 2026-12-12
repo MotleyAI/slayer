@@ -108,7 +108,9 @@ async def test_two_aliases_same_field_are_refused_in_a_stage_read_by_name(scott:
     with pytest.raises(NameCollisionError) as raised:
         await scott.execute([stage, {"population": "s", "dimensions": ["s.deptno"]}])
     message = str(raised.value)
-    assert "e.deptno" in message and "d.deptno" in message and "alias" in message
+    assert "e.deptno" in message
+    assert "d.deptno" in message
+    assert "alias" in message
 
 
 @MODULE_LOOP

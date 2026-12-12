@@ -16,7 +16,7 @@
 
 ## 2. Static namer (pr-implement)
 
-- [ ] 2.1 In `slayer/engine/extensions.py`, replace the single `root` the static namer drops (`_flat_name`,
+- [x] 2.1 In `slayer/engine/extensions.py`, replace the single `root` the static namer drops (`_flat_name`,
   `_reference_field_name`, `_derived_field_name`, `_time_dimension_field_names`, `stage_entry_names`) with the
   population's relation names: `[population_name]` for a stored or stage population, `JoinedRelation.aliases()` for a
   joined one, none without a population; a key's first hop drops when it names one of them by the existing
@@ -25,17 +25,17 @@
 
 ## 3. Flat-rename wrapper (pr-implement)
 
-- [ ] 3.1 In `slayer/sql/stage_wrapper.py`, make `build_flat_rename_wrapper` take the stage's population
+- [x] 3.1 In `slayer/sql/stage_wrapper.py`, make `build_flat_rename_wrapper` take the stage's population
   (`SlayerDataset | None`) as a required keyword and read its `joined_aliases`; remove `aliases=` (design Decision 3).
   Verify 1.3 passes.
-- [ ] 3.2 Update the three call sites: `generator.py::_renamed_stage_entry` passes `bundle.population`; the window-aware
+- [x] 3.2 Update the three call sites: `generator.py::_renamed_stage_entry` passes `bundle.population`; the window-aware
   split producer in `generator.py` passes `population=None` explicitly; `query_engine._expand_query_backed_dataset`
   passes the root stage's own population (confirm the authoritative field, e.g. `root_planned.stage_bundle`). Verify
   1.1's save-time cases and 1.2's two saved-dataset scenarios pass, and `poetry run basedpyright` reports no new error.
 
 ## 4. Docs and gates (pr-implement)
 
-- [ ] 4.1 Add one sentence to `docs/concepts/queries.md` § Joined population: a stage over a joined population names
+- [x] 4.1 Add one sentence to `docs/concepts/queries.md` § Joined population: a stage over a joined population names
   each column by its key without the alias (`e.ename` → `ename`), and two aliases' same field need an `alias` there.
   Verify the doc-example tests still pass.
 - [ ] 4.2 Run the local test scope (`la-affected-tests --base main` plus `tests/test_law_stage_output_names.py`,

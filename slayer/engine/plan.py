@@ -737,11 +737,12 @@ class _StagePlanner:
     ) -> "Tuple[SlayerQuery, Optional[SlayerDataset], Set[str], Dict[str, Any]]":
         """A spliced stage, normalized and with its lexically layered variables
         substituted; its own source dataset with its Mode-A surfaces substituted
-        (``None`` when it reads a sibling); the placeholders that source reads; and those variables."""
+        (``None`` when it reads a sibling or a joined relation); the placeholders that source reads; and those
+        variables."""
         base_name = stage.population_name
         source = None
-        if base_name not in private and base_name not in self.bundle.query_backed \
-                and base_name not in chain:
+        if not isinstance(stage.population, JoinedRelation) and base_name not in private \
+                and base_name not in self.bundle.query_backed and base_name not in chain:
             source = self._resolve_stage_dataset(stage.population)
             source = query_host(source, query=stage) if source is not None else None
         norm = normalize_query(stage, dataset=with_own_extension(source, stage))

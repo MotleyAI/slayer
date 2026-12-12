@@ -5273,7 +5273,7 @@ class SQLGenerator:
             ]
             wrapped = build_flat_rename_wrapper(
                 stage=cte_name, source_relation=relation, inner=producer_body,
-                expected_columns=expected, dialect=self.dialect,
+                expected_columns=expected, dialect=self.dialect, population=None,
             )
             for h in producer_hoisted:
                 ctes.append(Node(
@@ -8316,7 +8316,6 @@ def _renamed_stage_entry(planned: PlannedQuery, *, relation: str, body: exp.Sele
                          dialect: "str | SqlDialect", depends_on: List[str]) -> CteEntry:
     """A stage's CTE: ``body`` renamed to the stage's flat column names."""
     assert planned.stage_schema is not None  # _stage_relation guarantees it
-    population = bundle.population
     return CteEntry(
         name=relation,
         query=build_flat_rename_wrapper(
@@ -8325,7 +8324,7 @@ def _renamed_stage_entry(planned: PlannedQuery, *, relation: str, body: exp.Sele
             inner=body,
             expected_columns=[c.name for c in planned.stage_schema.fields],
             dialect=_as_dialect(dialect).sqlglot_name,
-            aliases=population.joined_aliases if population is not None else (),
+            population=bundle.population,
         ),
         depends_on=depends_on,
     )
