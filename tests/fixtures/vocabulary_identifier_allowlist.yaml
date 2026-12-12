@@ -324,7 +324,6 @@ carve_outs:
   - {name: column, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
   - {name: portable_columns, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
-  - {name: columns, file: slayer/engine/extensions.py, reason: "physical database or result-set column"}
   - {name: _source_column_reads, file: slayer/engine/field_dependency.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/field_dependency.py, reason: "physical database or result-set column"}
   - {name: check_model_metric_filters, file: slayer/engine/field_dependency.py, reason: "Ossie's semantic model (the document)"}
@@ -341,8 +340,6 @@ carve_outs:
   - {name: _model_metric_problems, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
   - {name: model, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_metric, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
-  - {name: column, file: slayer/engine/population/inference.py, reason: "physical database or result-set column"}
-  - {name: columns, file: slayer/engine/population/inference.py, reason: "physical database or result-set column"}
   - {name: _attach_semi_join_texts, file: slayer/engine/query_engine.py, reason: "SQL JOIN as an operation"}
   - {name: _collect_semi_join_pushed_warnings, file: slayer/engine/query_engine.py, reason: "SQL JOIN as an operation"}
   - {name: _column_presence_cache, file: slayer/engine/query_engine.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
@@ -372,7 +369,6 @@ carve_outs:
   - {name: measure_columns, file: slayer/engine/query_engine.py, reason: "Ossie Layer 2's measure column"}
   - {name: planned_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
   - {name: query_backed_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
-  - {name: _stage_columns, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: expected_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: measures, file: slayer/engine/response_meta.py, reason: "deprecated twin until 3.0"}
