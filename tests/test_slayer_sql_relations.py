@@ -566,3 +566,18 @@ async def test_a_bare_name_of_several_datasources_follows_the_priority(tmp_path:
     conversion = await convert(SlayerQueryEngine(storage=storage), "SELECT sum(orders.amount) AS s FROM orders",
                                conformance="slayer", data_source=None)
     assert conversion.data_source == chosen
+
+
+async def test_a_query_backed_dataset_reads_declared_spellings_in_its_own_datasource(tmp_path: Path) -> None:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    for name, status in (("db_a", "Status"), ("db_b", "status")):
+        await storage.save_datasource(DatasourceConfig(name=name, type="sqlite", database=":memory:"))
+        await storage.save_dataset(SlayerDataset(name="orders", sql_table="orders_t", data_source=name, fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name=status, expression="status", datatype=DataType.STRING)]))
+    await storage.save_dataset(SlayerDataset(name="by_status", data_source="db_b", source_queries=[
+        SlayerQuery.model_validate({"population": "orders", "dimensions": ["orders.STATUS"]})]), _validate=False)
+    catalog = StorageCatalog(storage)
+    models = {m.data_source: m for m in await catalog.models()}
+    await catalog.dataset(model=models["db_a"], name="orders")
+    assert (await catalog.dataset(model=models["db_b"], name="by_status")).fields == ["status"]

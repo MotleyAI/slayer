@@ -9,7 +9,7 @@ import pytest
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery, query_list_entry
 from slayer.engine.legacy_references import anchor_names, stage_renames
-from slayer.engine.population.stage_reading import _declared_path, final_stage_names, stage_names
+from slayer.engine.population.stage_reading import _declared_path, _read, final_stage_names, read_stage, stage_names
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import StorageCatalog
 from slayer.storage.qualified_references import _population_names
@@ -328,6 +328,12 @@ async def test_a_set_query_reads_case_differing_input_names_as_compiled(engine: 
         SlayerDataset(name="case_set", data_source="test", source_queries=entries))
     assert [f.name for f in expanded.fields] == ["status"]
     assert list(final_stage_names(entries, datasets=DATASETS, data_source="test").outputs) == ["status"]
+
+
+def test_a_repeated_dimension_keeps_each_pass_through_on_its_own_field() -> None:
+    stage = SlayerQuery.model_validate(_orders(dimensions=["orders.STATUS", "orders.status", "orders.customer_id"]))
+    reading = _read(read_stage("s", stage=stage, named={}, displays={}), datasets=DATASETS, data_source="test")
+    assert set(reading.passes) == {("status", (), "status"), ("customer_id", (), "customer_id")}
 
 
 def test_an_empty_query_list_is_unreadable() -> None:

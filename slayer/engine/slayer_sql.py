@@ -41,10 +41,10 @@ class StorageCatalog:
     def __init__(self, storage: "StorageBackend", *, engine: Optional["SlayerQueryEngine"] = None) -> None:
         self.storage = storage
         self.engine = engine
-        #: The datasets of the datasources read so far, by name: a stage's output columns are read from their anchors
-        #: over them.
+        #: Each datasource read so far: its datasets by name, a query-backed dataset's columns read over its own.
+        self.by_source: Dict[str, Dict[str, SlayerDataset]] = {}
+        #: Every datasource's datasets read so far (the first's on a clash): a subquery's columns are read over them.
         self.datasets: Dict[str, SlayerDataset] = {}
-        self._read_sources: set[str] = set()
 
     async def models(self) -> List[CatalogModel]:
         """Each document with its datasets, plus per datasource an implicit model named like it holding the datasets no
@@ -80,20 +80,25 @@ class StorageCatalog:
     async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
         dataset = await self.storage.get_dataset(name, data_source=model.data_source)
         assert dataset is not None, f"{model.name}.{name} lists a dataset storage does not hold"
-        if model.data_source not in self._read_sources:
-            self._read_sources.add(model.data_source)
-            for peer_name, peer in (await naming_datasets(self.storage, data_sources=[model.data_source])).items():
-                self.datasets.setdefault(peer_name, peer)
+        peers = await self._source_datasets(model.data_source)
         declared = await self.storage.semantic_model_owner(name, model.data_source) is not None
         model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
                          if declared and m.semantic_model == model.name]
         targets = {r.to: await self.storage.semantic_model_owner(r.to, model.data_source) or model.data_source
                    for r in dataset.relationships or []}
         found = catalog_dataset(dataset, model=model.name, data_source=model.data_source, model_metrics=model_metrics,
-                                targets=targets, datasets=self.datasets)
+                                targets=targets, datasets=peers)
         if not dataset.source_queries:
             return found
         return found.model_copy(update=await self._final_stage(dataset, names=found.fields, stored=found.listed))
+
+    async def _source_datasets(self, data_source: str) -> Dict[str, SlayerDataset]:
+        """``data_source``'s datasets by name, read once."""
+        if data_source not in self.by_source:
+            self.by_source[data_source] = await naming_datasets(self.storage, data_sources=[data_source])
+            for name, peer in self.by_source[data_source].items():
+                self.datasets.setdefault(name, peer)
+        return self.by_source[data_source]
 
     async def _final_stage(self, dataset: SlayerDataset, *, names: List[str],
                            stored: List[CatalogField]) -> Dict[str, Any]:
@@ -117,7 +122,7 @@ class StorageCatalog:
         native = DatasetExtension.model_validate(extension)
         overlaid = catalog_dataset(apply_extension_overlay(stored, native), model=dataset.model,
                                    data_source=dataset.data_source, model_metrics=dataset.model_metrics,
-                                   datasets=self.datasets)
+                                   datasets=await self._source_datasets(dataset.data_source))
         heads = [r.name or r.to for r in native.relationships or []]
         return overlaid.model_copy(update={"paths": [*overlaid.paths, *heads]})
 

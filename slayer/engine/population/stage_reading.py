@@ -113,7 +113,7 @@ def _reading(
     named = _Reading(entries=entries, outputs=outputs, keys=keys, grain=keys if keyed else None, datasets=datasets)
     if respell is None or not query.dimensions:
         return named
-    return named.model_copy(update={"root": root, "passes": _passes(query, outputs=outputs, respell=respell)})
+    return named.model_copy(update={"root": root, "passes": _passes(query, entries=entries, respell=respell)})
 
 
 def _stand_in(
@@ -220,10 +220,11 @@ def _named_population(stage: SlayerQuery, *, displays: Mapping[str, str]) -> Sla
     return stage
 
 
-def _passes(stage: SlayerQuery, *, outputs: Sequence[str], respell: _Respeller) -> Tuple[_Pass, ...]:
-    """``stage``'s dimensions passing a field of the dataset it reads through, aliased or not."""
+def _passes(stage: SlayerQuery, *, entries: Sequence[str], respell: _Respeller) -> Tuple[_Pass, ...]:
+    """``stage``'s dimensions passing a field of the dataset it reads through, aliased or not, each named by its
+    positional entry name."""
     passes: List[_Pass] = []
-    for output, dimension in zip(outputs, stage.dimensions or []):
+    for output, dimension in zip(entries, stage.dimensions or []):
         ref = dimension.ref
         if ref is not None and respell.heads(ref):
             parts = respell(ref)
