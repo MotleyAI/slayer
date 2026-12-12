@@ -1,24 +1,24 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 New `tests/test_population_window_spelling.py`: offline `dry_run` emission (datasource type per dialect) over
+- [x] 1.1 New `tests/test_population_window_spelling.py`: offline `dry_run` emission (datasource type per dialect) over
   `tests/_dev2530_fixtures.server_datasets`, parametrised over snowflake, oracle and postgres; shapes
   `LAG(orders.amount, 1, 0) OVER (ORDER BY orders.amount)`, `RANK() OVER (PARTITION BY orders.region)`,
   `NTH_VALUE(ties.id, 2) OVER (ORDER BY ties.a)`, nested `SUM(LAG(orders.amount, 1, 0) OVER (ORDER BY orders.amount))
   OVER (ORDER BY orders.id)`; parse the SQL and assert every window column a layer defines is read by the plan with
   the same identifier (name and `quoted`). Verify: fails on the base (Snowflake/Oracle read unquoted).
-- [ ] 1.2 Same file, every-reader cases (design Decision 8), Snowflake: a grouped query ordering by a window
+- [x] 1.2 Same file, every-reader cases (design Decision 8), Snowflake: a grouped query ordering by a window
   (`_wrapped_window_orders` wrap), a window layer under a semi-join filter, a multi-stage query whose stage population
   carries a window layer — each asserting one spelling at every boundary. Verify: each fails on the base wherever a
   read is unquoted (a shape that already passes stays as a regression pin).
-- [ ] 1.3 Same file: the Snowflake SQL of every 1.1/1.2 shape passes `assert_scope_closed(dialect="snowflake")`.
+- [x] 1.3 Same file: the Snowflake SQL of every 1.1/1.2 shape passes `assert_scope_closed(dialect="snowflake")`.
   Verify: fails on the base only once 3.x's stricter validator exists (pins the backstop end to end).
-- [ ] 1.4 Field-level pin (design Decision 7): a `window_field(...)` field has `physical_quoted` true and a quoted
+- [x] 1.4 Field-level pin (design Decision 7): a `window_field(...)` field has `physical_quoted` true and a quoted
   `base_identifier`, and keeps both through `model_copy`, `PopulationWindows.extended` and `SourceBundle.rerooted`.
   Verify: fails on the base.
-- [ ] 1.5 `tests/test_scope_check.py` — the mismatch: the pre-fix Snowflake SQL (defined `"__slayer_w_0"`, read
+- [x] 1.5 `tests/test_scope_check.py` — the mismatch: the pre-fix Snowflake SQL (defined `"__slayer_w_0"`, read
   unquoted) is flagged `unprojected_column`; the quoted read is closed; the same unquoted read on postgres is closed;
   postgres `AS "Foo"` read as `t.foo` is flagged. Verify: the flagged ones fail on the base.
-- [ ] 1.6 `tests/test_scope_check.py` — star resolution (design Decision 5): a reserved name through `q.*` over a
+- [x] 1.6 `tests/test_scope_check.py` — star resolution (design Decision 5): a reserved name through `q.*` over a
   physical table flagged; through `q.*` over a derived table / CTE / set operation that projects it closed, and that
   does not project it flagged; an unqualified `*` over several sources (one derived projecting it) closed; `LATERAL`;
   `UNNEST` with a column list (flagged when absent from it) and without one (unverifiable → closed); an `n(k)` alias

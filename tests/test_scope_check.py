@@ -22,7 +22,11 @@ Pre-RLS by default; ``allow_rls_correlation=True`` whitelists the intentional
 
 from __future__ import annotations
 
+import itertools
+from typing import Callable
+
 import pytest
+import sqlglot
 
 import slayer.sql.scope_check as sc
 from slayer.sql.scope_check import (
@@ -558,3 +562,145 @@ class TestQualifierFolding:
     def test_a_qualifier_of_a_quoted_table_folds_apart_on_snowflake(self) -> None:
         result = check_scope_closed('SELECT Orders.id FROM "Orders"', dialect="snowflake")
         assert [leak.kind for leak in result.leaks] == ["unbound_table"]
+
+
+# --------------------------------------------------------------------------- #
+# A column read in another spelling than it is defined in (C2, as the database resolves names).
+# --------------------------------------------------------------------------- #
+SQL_WINDOW_LAYER = """
+SELECT orders.id AS "id", orders.{read} AS "v0"
+FROM (
+  SELECT orders.*, LAG(orders.amount, 1, 0) OVER (ORDER BY orders.amount ASC NULLS LAST) AS "__slayer_w_0"
+  FROM w_orders AS orders
+) AS orders
+""".strip()
+
+
+class TestSpellingMismatch:
+    def test_a_quoted_definition_read_unquoted_is_a_leak_on_snowflake(self) -> None:
+        result = check_scope_closed(SQL_WINDOW_LAYER.format(read="__slayer_w_0"), dialect="snowflake")
+        assert [leak.kind for leak in result.leaks] == ["unprojected_column"]
+
+    def test_a_quoted_definition_read_quoted_is_closed_on_snowflake(self) -> None:
+        assert check_scope_closed(SQL_WINDOW_LAYER.format(read='"__slayer_w_0"'), dialect="snowflake").closed
+
+    def test_a_lower_case_definition_read_unquoted_is_closed_on_postgres(self) -> None:
+        assert check_scope_closed(SQL_WINDOW_LAYER.format(read="__slayer_w_0"), dialect="postgres").closed
+
+    def test_a_mixed_case_definition_read_unquoted_is_a_leak_on_postgres(self) -> None:
+        result = check_scope_closed('SELECT t.foo FROM (SELECT 1 AS "Foo") AS t', dialect="postgres")
+        assert [(leak.kind, leak.reference) for leak in result.leaks] == [("unprojected_column", "t.foo")]
+
+
+# --------------------------------------------------------------------------- #
+# A star exports a reserved ``__slayer_`` name only through a source that projects it.
+# --------------------------------------------------------------------------- #
+W = "__slayer_w_0"
+
+
+class TestReservedNameThroughStar:
+    @pytest.mark.parametrize("sql", [
+        f"SELECT o.{W} FROM (SELECT q.* FROM orders AS q) AS o",
+        f"SELECT o.{W} FROM (SELECT * FROM orders AS q) AS o",
+        f"SELECT o.{W} FROM (SELECT s.* FROM (SELECT q.* FROM orders AS q) AS s) AS o",
+        f"SELECT o.{W} FROM (SELECT d.* FROM (SELECT 1 AS other) AS d) AS o",
+        f"WITH c AS (SELECT 1 AS other) SELECT o.{W} FROM (SELECT c.* FROM c) AS o",
+        f"SELECT o.{W} FROM (SELECT s.* FROM (SELECT 1 AS other UNION ALL SELECT 2) AS s) AS o",
+        f"SELECT o.{W} FROM (SELECT * FROM orders AS a CROSS JOIN (SELECT 1 AS other) AS b) AS o",
+        f"SELECT o.{W} FROM (SELECT l.* FROM orders AS a CROSS JOIN LATERAL (SELECT a.id AS other) AS l) AS o",
+        f"SELECT o.{W} FROM (SELECT u.* FROM UNNEST(ARRAY[1]) AS u(other)) AS o",
+        f"SELECT o.{W} FROM (SELECT d.* FROM (SELECT 1 AS x) AS d(other)) AS o",
+    ], ids=["physical", "unqualified_physical", "derived_over_physical", "derived", "cte", "set_operation",
+            "unqualified_several", "lateral", "unnest_list", "column_list"])
+    def test_a_source_not_projecting_it_is_a_leak(self, sql: str) -> None:
+        result = check_scope_closed(sql)
+        assert [(leak.kind, leak.reference) for leak in result.leaks] == [("unprojected_column", f"o.{W}")]
+
+    @pytest.mark.parametrize("sql", [
+        f"SELECT o.{W} FROM (SELECT d.* FROM (SELECT 1 AS {W}) AS d) AS o",
+        f"WITH c AS (SELECT 1 AS {W}) SELECT o.{W} FROM (SELECT c.* FROM c) AS o",
+        f"SELECT o.{W} FROM (SELECT s.* FROM (SELECT 1 AS {W} UNION ALL SELECT 2) AS s) AS o",
+        f"SELECT o.{W} FROM (SELECT s.* FROM (SELECT d.* FROM (SELECT 1 AS {W}) AS d) AS s) AS o",
+        f"SELECT o.{W} FROM (SELECT * FROM orders AS a CROSS JOIN (SELECT 1 AS {W}) AS b) AS o",
+        f"SELECT o.{W} FROM (SELECT l.* FROM orders AS a CROSS JOIN LATERAL (SELECT a.id AS {W}) AS l) AS o",
+        f"SELECT o.{W} FROM (SELECT u.* FROM UNNEST(ARRAY[1]) AS u({W})) AS o",
+        f"SELECT o.{W} FROM (SELECT u.* FROM UNNEST(ARRAY[1]) AS u) AS o",
+        f"SELECT o.{W} FROM (SELECT d.* FROM (SELECT 1 AS x) AS d({W})) AS o",
+    ], ids=["derived", "cte", "set_operation", "nested_derived", "unqualified_several", "lateral", "unnest_list",
+            "unnest_no_list", "column_list"])
+    def test_a_source_projecting_it_is_closed(self, sql: str) -> None:
+        assert check_scope_closed(sql).closed is True
+
+    def test_a_plain_name_through_a_physical_star_stays_unverifiable(self) -> None:
+        assert check_scope_closed("SELECT o.amount FROM (SELECT q.* FROM orders AS q) AS o").closed is True
+
+
+# --------------------------------------------------------------------------- #
+# Each Tier-1 database's column resolution, probed live on every form and pair of spellings below
+# (SQLite/DuckDB in-process, Postgres 17, MySQL 8.4, ClickHouse 25.8, SQL Server 2025, Trino 483, Snowflake,
+# BigQuery): each follows one rule on every form.
+# --------------------------------------------------------------------------- #
+def _spelled(s: str) -> tuple[str, bool]:
+    return s.strip('"'), s.startswith('"')
+
+
+def _insensitive(name: str, _quoted: bool) -> str:
+    return name.lower()
+
+
+def _lower(name: str, quoted: bool) -> str:
+    return name if quoted else name.lower()
+
+
+def _upper(name: str, quoted: bool) -> str:
+    return name if quoted else name.upper()
+
+
+def _exact(name: str, _quoted: bool) -> str:
+    return name
+
+
+RESOLVES: dict[str, Callable[[str, bool], str]] = {
+    "sqlite": _insensitive, "duckdb": _insensitive, "mysql": _insensitive, "tsql": _insensitive,
+    "trino": _insensitive, "bigquery": _insensitive, "postgres": _lower, "snowflake": _upper, "clickhouse": _exact,
+}
+FOO = ["Foo", '"Foo"', "foo", '"foo"', '"FOO"']
+RESERVED = ["__slayer_w_0", '"__slayer_w_0"', "__SLAYER_W_0", '"__SLAYER_W_0"', '"__Slayer_W_0"']
+ALL = list(RESOLVES)
+#: form → (DuckDB-dialect template over definition ``d`` and reference ``r``, spellings, dialects running it).
+FORMS: dict[str, tuple[str, list[str], list[str]]] = {
+    "explicit": ("SELECT q.{r} FROM (SELECT 1 AS {d}) AS q", FOO, ALL),
+    "explicit_reserved": ("SELECT q.{r} FROM (SELECT 1 AS {d}) AS q", RESERVED, ALL),
+    "column_list": ("SELECT q.{r} FROM (SELECT 1 AS x) AS q({d})", FOO,
+                    ["duckdb", "postgres", "mysql", "clickhouse", "tsql", "trino", "snowflake"]),
+    "set_operation": ("SELECT q.{r} FROM (SELECT 1 AS {d} UNION ALL SELECT 2 AS {d}) AS q", FOO, ALL),
+    "udtf_list": ("SELECT u.{r} FROM UNNEST([1]) AS u({d})", FOO, ["duckdb", "postgres", "trino", "snowflake"]),
+    "star_reserved": ("SELECT q.{r} FROM (SELECT t.* FROM (SELECT 1 AS {d}) AS t) AS q", RESERVED, ALL),
+}
+#: ``{r}`` read through a star that excludes ``{d}``: excluded iff the database resolves them alike.
+STAR_EXCEPT = "SELECT q.{r} FROM (SELECT t.* EXCLUDE ({d}) FROM (SELECT 1 AS {d}, 2 AS other) AS t) AS q"
+STAR_EXCEPT_DIALECTS = ["duckdb", "clickhouse", "snowflake", "bigquery"]
+
+
+def _alike(dialect: str, d: str, r: str) -> bool:
+    rule = RESOLVES[dialect]
+    return rule(*_spelled(d)) == rule(*_spelled(r))
+
+
+def _verdicts(template: str, spellings: list[str], dialect: str) -> dict[tuple[str, str], bool]:
+    return {(d, r): check_scope_closed(sqlglot.transpile(template.format(d=d, r=r), read="duckdb", write=dialect)[0],
+                                       dialect=dialect).closed
+            for d, r in itertools.product(spellings, repeat=2)}
+
+
+class TestDialectResolution:
+    @pytest.mark.parametrize(("form", "dialect"), [(f, d) for f, (_, _, ds) in FORMS.items() for d in ds])
+    def test_a_reference_resolves_as_the_database_resolves_it(self, form: str, dialect: str) -> None:
+        template, spellings, _ = FORMS[form]
+        want = {(d, r): _alike(dialect, d, r) for d, r in itertools.product(spellings, repeat=2)}
+        assert _verdicts(template, spellings, dialect) == want
+
+    @pytest.mark.parametrize("dialect", STAR_EXCEPT_DIALECTS)
+    def test_a_star_excludes_a_name_as_the_database_resolves_it(self, dialect: str) -> None:
+        want = {(d, r): not _alike(dialect, d, r) for d, r in itertools.product(FOO, repeat=2)}
+        assert _verdicts(STAR_EXCEPT, FOO, dialect) == want
