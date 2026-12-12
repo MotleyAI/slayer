@@ -22,6 +22,7 @@ A client implements `slayer.database.client.SqlClient`. Every method is `async` 
 | `list_schema_locations()` | `list[SchemaLocation]` | Every visible schema as `SchemaLocation(name, catalog=None)`; each part is exactly one name (a dot in it is part of the name), and `catalog` is set where the database names schemas within catalogs (DuckDB, MotherDuck). |
 | `default_schema()` | `str \| None` | The connection's default schema. |
 | `current_catalog()` | `str \| None` | The connection's current catalog (database), else `None`. |
+| `name_equality()` | `NameEquality` | How the database compares catalog, schema and table names ([How names compare](../database-support.md#how-names-compare)); a failed read reports exact comparison. Optional: a client without it compares names exactly. |
 | `list_schema_objects(location)` | `ObjectListing(tables, views, materialized_views)` | The relations of the schema at `location` by kind; `None` is the connection default. |
 | `reflect_columns(location)` | `list[ReflectedColumn]` | A table's columns in order: `name`, SLayer `type` (`DataType`), a list's `element_type`, `is_float`, `db_type` (set only where `type` is lossy: opaque, list, exact-numeric, JSON or zoned-timestamp types), `comment`, `type_name` (the database's name for the type, where known). |
 | `reflect_table_keys(location)` | `TableKeys` | Primary key, foreign keys and unique key sets (never repeating the primary key). |
