@@ -41,7 +41,7 @@
 - [x] 2.3 Replace `_fetch_rows`' reader application with one metadata-driven read step: classify each column once,
   apply the dialect's `result_readers`, then mark JSON cells and JSON list elements as `JsonText`, in that order —
   verify 1.6 passes
-- [ ] 2.4 Add one dialect hook that keeps JSON as text on an engine, installed on every engine path (factory sync
+- [x] 2.4 Add one dialect hook that keeps JSON as text on an engine, installed on every engine path (factory sync
   engines, dialect `build_engine`, the client's async builder): DuckDB replaces duckdb-engine's JSON result
   processor; Postgres covers psycopg (sync and async), psycopg2, pg8000 and asyncpg, scalar and array JSON types;
   MotherDuck's psycopg too; any other driver 1.8's probes show decoding — verify 1.3, 1.4, 1.5 pass

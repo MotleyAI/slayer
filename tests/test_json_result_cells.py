@@ -259,7 +259,7 @@ class TestMotherDuck:
         assert all(isinstance(r["doc"], JsonText) for r in rows[:4])
 
     def test_json_list_elements_are_the_endpoints_text(self, md_server: fake.FakeServer, md_run: Runner) -> None:
-        md_server.answers(_MD_SQL, columns=[("doc", _JSON_ARRAY_OID)], rows=[(b'{"{\\"b\\":2}",null,"null"}',)])
+        md_server.answers(_MD_SQL, columns=[("doc", _JSON_ARRAY_OID)], rows=[(b'{"{\\"b\\":2}",NULL,"null"}',)])
         (row,) = md_run(SlayerSQLClient(fake.datasource()), _MD_SQL).rows
         first, second, third = row["doc"]
         assert _is_json_text(first, '{"b":2}')
