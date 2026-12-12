@@ -14,6 +14,7 @@ from typing import Any
 import duckdb
 import pytest
 from fastapi.testclient import TestClient
+from graphql import GraphQLError, parse_value
 
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
@@ -278,3 +279,18 @@ def test_a_value_operand_binds_by_its_json_type_whatever_the_data_type(
 def test_a_float_is_written_without_its_non_finite_text() -> None:
     assert SCALARS["Float"].serialize(math.nan) is None
     assert SCALARS["Float"].serialize(1.5) == 1.5
+
+
+def test_an_integral_json_number_is_an_int_and_a_long(tmp_path: Path) -> None:
+    client = serving(create_app(storage=build_shop(tmp_path)))
+    document = "query($n: Int, $v: Long) { shop { orders(where: {id: {gte: $v}}, limit: $n) { id } } }"
+    body = gql(client, document, {"n": 2.0, "v": 3.0}).json()
+    assert body["data"]["shop"]["orders"] == [{"id": 3}, {"id": 4}], body
+    refused = gql(client, document, {"n": 2.5, "v": 3}).json()
+    assert refused["errors"][0]["extensions"]["code"] == "INVALID_QUERY"
+
+
+def test_a_non_finite_float_literal_is_refused() -> None:
+    assert SCALARS["Float"].parse_literal(parse_value("1.5")) == 1.5
+    with pytest.raises(GraphQLError, match="finite"):
+        SCALARS["Float"].parse_literal(parse_value("1e999"))

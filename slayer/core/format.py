@@ -302,6 +302,7 @@ def encode_text(value: object) -> str:
 # The GraphQL forms: the values GraphQL writes differently from the JSON form.
 # --------------------------------------------------------------------------- #
 TemporalKind = Literal["date", "time", "datetime"]
+_NOT_A_NUMBER = "not a number"
 
 
 def json_value(value: object) -> Any:
@@ -325,7 +326,7 @@ def finite_or_null(value: object) -> object:
 def finite_float(value: object) -> float | None:
     """A number as a float; ``None`` when it is not finite. Raises ``ValueError`` for anything else."""
     if isinstance(value, bool) or not isinstance(value, (numbers.Real, decimal.Decimal)):
-        raise ValueError("not a number")
+        raise ValueError(_NOT_A_NUMBER)
     as_float = float(value)
     return as_float if math.isfinite(as_float) else None
 
@@ -334,16 +335,16 @@ def positional_decimal(value: object) -> str | None:
     """A decimal, integer, float or numeric text as positional digits, a float with the digits of its shortest repr;
     ``None`` when it is not finite. Raises ``ValueError`` for anything else."""
     if isinstance(value, bool):
-        raise ValueError("not a number")
+        raise ValueError(_NOT_A_NUMBER)
     if isinstance(value, float):
         value = decimal.Decimal(repr(value))
     elif isinstance(value, (int, str)):
         try:
             value = decimal.Decimal(value)
         except decimal.InvalidOperation:
-            raise ValueError("not a number") from None
+            raise ValueError(_NOT_A_NUMBER) from None
     if not isinstance(value, decimal.Decimal):
-        raise ValueError("not a number")
+        raise ValueError(_NOT_A_NUMBER)
     return format(value, "f") if value.is_finite() else None
 
 
@@ -352,7 +353,7 @@ def iso_temporal(value: object, *, kind: TemporalKind) -> str:
     time; a date from a midnight timestamp. Raises ``ValueError`` for anything else."""
     if isinstance(value, str):
         parsed = dt.time.fromisoformat(value) if kind == "time" else dt.datetime.fromisoformat(value)
-        if kind != "datetime" or len(value) <= 10:
+        if kind != "datetime" or len(value) <= 10 or value[10] not in " T":
             return iso_temporal(parsed, kind=kind)
         return value[:10] + "T" + value[11:]
     if kind == "date" and isinstance(value, dt.datetime):

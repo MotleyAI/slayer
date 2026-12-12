@@ -168,7 +168,10 @@ def _type_fields(client: TestClient, name: str) -> set[str]:
 
 def test_a_relationship_to_a_dataset_with_an_adjusted_name(tmp_path: Path) -> None:
     storage = build_shop(tmp_path)
-    asyncio.run(storage.save_dataset(_order_items(relationship=_TO_ORDERS)))
+    items = _order_items(relationship=_TO_ORDERS)
+    skewed = DatasetField(name="order_id", datatype=DataType.INTEGER,
+                          expression="CASE id WHEN 1 THEN 5 WHEN 2 THEN 5 ELSE id END")  # orders 5, 3, 4 have 3, 1, 1
+    asyncio.run(storage.save_dataset(items.model_copy(update={"fields": [items.fields[0], skewed]})))
     client = serving(create_app(storage=storage))
     assert "orders" in _type_fields(client, "shop_order_items")
     assert "order_items" in _type_fields(client, "shop_orders")
@@ -176,7 +179,7 @@ def test_a_relationship_to_a_dataset_with_an_adjusted_name(tmp_path: Path) -> No
     assert "errors" not in body, body
     rest = client.post("/query", json={"population": "orders", "dimensions": ["orders.id"],
                                        "metrics": ['count(orders."order-items".*)'],
-                                       "order": [{"column": "orders.id", "direction": "asc"}]})
+                                       "order": [{"field": "orders.id", "direction": "asc"}]})
     assert rest.status_code == 200, rest.text
     got = [(o["id"], o["order_items"]["aggregate"]["count"]) for o in body["data"]["shop"]["orders"]]
     assert got == [(r["orders.id"], next(v for k, v in r.items() if k != "orders.id")) for r in rest.json()["data"]]
@@ -184,8 +187,24 @@ def test_a_relationship_to_a_dataset_with_an_adjusted_name(tmp_path: Path) -> No
                           "orderBy: [{order_items: {aggregate: {count: DESC}}}, {id: ASC}]) "
                           "{ id order_items { aggregate { count } } } } }").json()
     assert "errors" not in through, through
-    assert [(o["id"], o["order_items"]["aggregate"]["count"]) for o in through["data"]["shop"]["orders"]] == got
+    assert [(o["id"], o["order_items"]["aggregate"]["count"]) for o in through["data"]["shop"]["orders"]] == [
+        (5, 3), (3, 1), (4, 1)]
     assert not [s for s in _meta(client) if s["member"] in ("order-items", "order_items", "orders")]
+
+
+def test_a_hidden_dataset_edge_that_takes_a_relationship_token(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    asyncio.run(storage.save_dataset(SlayerDataset(
+        name="legacy_customers", sql_table="customers", data_source="shop", hidden=True,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        relationships=[DatasetRelationship(name="customers", to="orders", from_columns=["id"],
+                                           to_columns=["customer_id"])])))
+    client = serving(create_app(storage=storage))
+    assert "customers" not in _type_fields(client, "shop_orders")
+    skipped = _meta(client)
+    assert {"datasource": "shop", "dataset": "orders", "member": "customers",
+            "reason": "unaddressable relationship"} in skipped
+    assert not [s for s in skipped if "legacy_customers" in (s["dataset"], s["member"])]
 
 
 def test_a_named_relationship_with_an_invalid_name(tmp_path: Path) -> None:

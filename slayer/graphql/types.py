@@ -16,7 +16,6 @@ from graphql import (
     GraphQLField,
     GraphQLInputField,
     GraphQLInputObjectType,
-    GraphQLInt,
     GraphQLList,
     GraphQLNonNull,
     GraphQLObjectType,
@@ -267,8 +266,8 @@ def _root_field(entry: DatasetEntry, *, types: _DatasetTypes, resolve: Resolver)
         "where": GraphQLArgument(types.own[("where", False)], description=_DESCRIPTIONS["where"]),
         "orderBy": GraphQLArgument(GraphQLList(GraphQLNonNull(types.own[("order", False)])),
                                    description=_DESCRIPTIONS["orderBy"]),
-        "limit": GraphQLArgument(GraphQLInt, description=_DESCRIPTIONS["limit"]),
-        "offset": GraphQLArgument(GraphQLInt, description=_DESCRIPTIONS["offset"]),
+        "limit": GraphQLArgument(SCALARS["Int"], description=_DESCRIPTIONS["limit"]),
+        "offset": GraphQLArgument(SCALARS["Int"], description=_DESCRIPTIONS["offset"]),
         "timeZone": GraphQLArgument(GraphQLString, description=_DESCRIPTIONS["timeZone"]),
     }
 
@@ -308,16 +307,51 @@ def _meta_type() -> GraphQLObjectType:
     }, description=_DESCRIPTIONS[META_FIELD])
 
 
+def _forced(built: _DatasetTypes) -> None:
+    """Resolve the lazy fields of ``built``'s own types, so a failure belongs to its dataset."""
+    for own in built.own.values():
+        _ = own.fields
+
+
+def _dataset_types(
+    specs: dict[str, DatasetSpec], *, datasource: str, namespace: str, types: _Types, meta: SchemaMeta,
+) -> dict[str, _DatasetTypes]:
+    """The types of each dataset in ``specs``; one whose types fail to build is left out of ``specs``, logged and
+    listed, and the rest built again without it."""
+    while True:
+        by_dataset = {spec.name for spec in specs.values()}
+        for spec in specs.values():
+            spec.hops = {token: hop for token, hop in spec.hops.items() if hop.target in by_dataset}
+        all_types: dict[str, _DatasetTypes] = {}
+        failed: list[str] = []
+        for step in ("construct", "force"):
+            for field, spec in specs.items():
+                try:
+                    if step == "construct":
+                        all_types[spec.name] = _DatasetTypes(spec, stem=f"{namespace}_{field}", types=types,
+                                                             all_types=all_types)
+                    else:
+                        _forced(all_types[spec.name])
+                except Exception:
+                    logger.warning("GraphQL schema: dataset %r of %r failed to build", spec.name, datasource,
+                                   exc_info=True)
+                    failed.append(field)
+            if failed:
+                break
+        if not failed:
+            return all_types
+        for field in failed:
+            meta.skipped.append(SkippedName(datasource=datasource, dataset=specs.pop(field).name, kind="dataset",
+                                            reason="failed to build"))
+
+
 def _namespace(
     specs: dict[str, DatasetSpec], *, datasource: str, namespace: str, types: _Types, resolve: Resolver,
+    meta: SchemaMeta,
 ) -> tuple[dict[str, GraphQLField], dict[str, DatasetEntry]]:
     """The dataset root fields of one datasource and the entry of each."""
+    all_types = _dataset_types(specs, datasource=datasource, namespace=namespace, types=types, meta=meta)
     by_dataset = {spec.name: spec for spec in specs.values()}
-    for spec in specs.values():
-        spec.hops = {token: hop for token, hop in spec.hops.items() if hop.target in by_dataset}
-    all_types: dict[str, _DatasetTypes] = {}
-    for field, spec in specs.items():
-        all_types[spec.name] = _DatasetTypes(spec, stem=f"{namespace}_{field}", types=types, all_types=all_types)
     fields: dict[str, GraphQLField] = {}
     entries: dict[str, DatasetEntry] = {}
     for field, spec in specs.items():
@@ -347,17 +381,18 @@ def _assemble(
     entries: dict[str, dict[str, DatasetEntry]] = {}
     owners: dict[str, tuple[str, str]] = {}
     for datasource, namespace in names.namespaces.items():
-        offered, left_out = exposed_granularities(granularities.get(datasource, []), datasource=datasource)
+        defined = granularities.get(datasource, [])
+        offered, left_out = exposed_granularities(defined, datasource=datasource)
         meta.skipped.extend(left_out)
         specs = {field: spec for field, spec in dataset_specs(
             datasets_by_datasource[datasource], datasource=datasource, names=names, returned=returned,
-            granularities=offered, meta=meta).items() if (datasource, spec.name) not in excluded}
+            granularities=offered, defined=defined, meta=meta).items() if (datasource, spec.name) not in excluded}
         for field, spec in specs.items():
             owners.update(dict.fromkeys(dataset_type_names(
                 stem=f"{namespace}_{field}", functions=spec.functions,
                 times=[n for n, m in spec.members.items() if m.is_time]), (datasource, spec.name)))
         dataset_fields, ns_entries = _namespace(specs, datasource=datasource, namespace=namespace, types=types,
-                                                resolve=resolve)
+                                                resolve=resolve, meta=meta)
         if not dataset_fields:
             continue
         entries[namespace] = ns_entries

@@ -55,7 +55,7 @@ jobs:
 
       - name: Install the newest graphql-core 3.2
         run: |
-          poetry run pip install "graphql-core>=3.2.6,<3.3"  # NOSONAR(githubactions:S8541): the newest release of the line under test
+          poetry run pip install --upgrade "graphql-core>=3.2.6,<3.3"  # NOSONAR(githubactions:S8541): the newest release of the line under test
           poetry run python -c "import graphql; print('graphql-core', graphql.__version__)"
 
       - name: Run the GraphQL tests on graphql-core 3.2

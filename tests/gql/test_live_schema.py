@@ -3,7 +3,9 @@ last schema meanwhile, and retried after a failed build."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 import json
 import logging
 import threading
@@ -22,11 +24,13 @@ import slayer.graphql.catalog as catalog
 import slayer.graphql.route as route
 import slayer.graphql.schema as schema_module
 import slayer.graphql.types as types_module
+import slayer.storage.base as storage_base
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.graphql.catalog import ANSWERS_PER_SCHEMA
+from slayer.graphql.snapshot import StoredSnapshot
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._graphql_fixtures import GRAPHQL_RESPONSE, build_shop, gql, live_schema, on_loop, orders_dataset, rebuilt
 
@@ -221,9 +225,18 @@ def test_a_request_waits_for_the_first_build_which_fails(tmp_path: Path, builds:
     async def scenario() -> httpx.Response:
         builds.hold = asyncio.Event()
         builds.fail = True
+        acquiring = asyncio.Event()
+        real_get = live.get
+
+        async def get() -> Any:
+            acquiring.set()
+            return await real_get()
+
+        live.get = get
         live.start()
         waiting = asyncio.create_task(_request(app, "{ shop { orders(limit: 1) { id } } }"))
-        await asyncio.sleep(0.2)
+        await asyncio.wait_for(acquiring.wait(), timeout=10)
+        await asyncio.sleep(0)
         assert not waiting.done()
         builds.hold.set()
         return await waiting
@@ -321,6 +334,28 @@ def test_a_dataset_whose_types_fail_to_build(
         return spec(dataset, **kwargs)
 
     monkeypatch.setattr(catalog, "_spec", failing)
+    client = TestClient(create_app(storage=storage))
+    with caplog.at_level(logging.WARNING):
+        assert _shop_fields(client) == {"orders", "customers"}
+    assert {"datasource": "shop", "dataset": "returns", "member": None, "kind": "dataset",
+            "reason": "failed to build"} in _skipped(client)
+    assert any("'returns'" in r.getMessage() and "failed to build" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("step", ["__init__", "_fields"])
+def test_a_dataset_whose_graphql_types_fail_to_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, step: str,
+) -> None:
+    storage = _with_returns(tmp_path)
+    real = getattr(types_module._DatasetTypes, step)
+
+    def failing(self: Any, *args: Any, **kwargs: Any) -> Any:
+        spec = args[0] if step == "__init__" else self.spec
+        if spec.name == "returns":
+            raise RuntimeError("cannot build the types of returns")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(types_module._DatasetTypes, step, failing)
     client = TestClient(create_app(storage=storage))
     with caplog.at_level(logging.WARNING):
         assert _shop_fields(client) == {"orders", "customers"}
@@ -516,3 +551,31 @@ def test_an_error_that_names_no_dataset(
     rebuilt(served)
     assert _shop_fields(served) == {"orders", "customers"}
     assert "note" not in _orders_fields(served)
+
+
+def _empty(value: ast.expr | None) -> bool:
+    """Whether ``value`` is ``None``, a constant or an empty collection."""
+    return value is None or isinstance(value, ast.Constant) or (
+        isinstance(value, (ast.List, ast.Tuple, ast.Set)) and not value.elts) or (
+        isinstance(value, ast.Dict) and not value.keys)
+
+
+def _silent_default(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether a storage read answers empty by default, or when its backend lacks a kind of document."""
+    body = [s for s in function.body if not (isinstance(s, ast.Expr) and isinstance(s.value, (ast.Constant, ast.Await)))]
+    first = body[0] if body else None
+    if isinstance(first, ast.Return):
+        value = first.value
+        return len(body) == 1 and _empty(value) or (
+            isinstance(value, ast.IfExp) and "_supports_" in ast.unparse(value.test) and _empty(value.orelse))
+    return (isinstance(first, ast.If) and "_supports_" in ast.unparse(first.test) and len(first.body) == 1
+            and isinstance(first.body[0], ast.Return) and _empty(first.body[0].value))
+
+
+def test_the_snapshot_answers_no_read_with_an_empty_default() -> None:
+    tree = ast.parse(inspect.getsource(storage_base))
+    backend = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "StorageBackend")
+    silent = {f.name for f in backend.body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
+              and _silent_default(f)}
+    assert {"list_ontologies", "_list_semantic_model_identities"} <= silent  # the rule finds both shapes
+    assert sorted(silent - set(StoredSnapshot.__dict__)) == []

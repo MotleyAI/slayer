@@ -121,7 +121,8 @@ def test_an_unknown_zone(zoned: TestClient, runs: list[dict[str, Any]]) -> None:
 def test_a_field_with_no_declared_source_zone(tmp_path: Path) -> None:
     client = serving(create_app(storage=build_shop(tmp_path)))
     with pytest.warns(Warning, match="no source time zone"):
-        body = gql(client, _DAYS).json()
+        response = gql(client, _DAYS)
+    body = response.json()
     assert body["data"]["shop"]["orders"][0]["ordered_at"]["day"] == "2025-01-01T00:00:00"  # read as stored
     (warning,) = body["extensions"]["warnings"]["shop.orders"]
     assert warning["kind"] == "time_zone_undeclared"

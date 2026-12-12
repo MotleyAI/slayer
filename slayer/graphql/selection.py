@@ -52,13 +52,18 @@ class Fragments:
     def of(cls, document: DocumentNode) -> Fragments:
         return cls({d.name.value: d for d in document.definitions if isinstance(d, FragmentDefinitionNode)})
 
+    @property
+    def expanded(self) -> set[str]:
+        """The names of the fragments expanded so far."""
+        return set(self._expanded)
+
     def charge(self, cost: int) -> None:
         """Count ``cost`` units of work; raises ``WalkRefused`` past the budget."""
         self._work += cost
         if self._work > WORK_BUDGET:
             raise WalkRefused(TOO_MANY_TO_VALIDATE)
 
-    def fields(self, name: str, *, variables: Mapping[str, Any]) -> list[FieldNode]:
+    def fields(self, name: str, *, variables: Mapping[str, Any] | None) -> list[FieldNode]:
         """The fields of the fragment ``name``; an unknown fragment, or one spread inside itself, has none."""
         found = self._expanded.get(name)
         if found is None:
@@ -97,15 +102,17 @@ def _value(value: ValueNode, *, variables: Mapping[str, Any]) -> Any:
     return None
 
 
-def _included(node: SelectionNode, *, variables: Mapping[str, Any]) -> bool:
-    return (_flag(node, directive="skip", variables=variables) is not True
+def _included(node: SelectionNode, *, variables: Mapping[str, Any] | None) -> bool:
+    """Whether @skip and @include keep ``node``; with no ``variables`` every selection is kept."""
+    return variables is None or (_flag(node, directive="skip", variables=variables) is not True
             and _flag(node, directive="include", variables=variables) is not False)
 
 
 def collect(
-    selection_set: SelectionSetNode | None, *, fragments: Fragments, variables: Mapping[str, Any],
+    selection_set: SelectionSetNode | None, *, fragments: Fragments, variables: Mapping[str, Any] | None,
 ) -> list[FieldNode]:
-    """The fields of ``selection_set`` in document order, @skip and @include applied, each fragment expanded once."""
+    """The fields of ``selection_set`` in document order, @skip and @include applied unless ``variables`` is
+    ``None``, each fragment expanded once."""
     out: list[FieldNode] = []
     if selection_set is not None:
         _collect_into(out, selection_set, fragments=fragments, variables=variables, spread=set())
@@ -113,8 +120,8 @@ def collect(
 
 
 def _collect_into(
-    out: list[FieldNode], selection_set: SelectionSetNode, *, fragments: Fragments, variables: Mapping[str, Any],
-    spread: set[str],
+    out: list[FieldNode], selection_set: SelectionSetNode, *, fragments: Fragments,
+    variables: Mapping[str, Any] | None, spread: set[str],
 ) -> None:
     for selection in selection_set.selections:
         fragments.charge(1)
@@ -147,20 +154,40 @@ def walk(
 def field_count_refusal(
     operation: OperationDefinitionNode, *, fragments: Fragments, variables: Mapping[str, Any], limit: int,
 ) -> str | None:
-    """Why ``operation`` selects too many fields: more than ``limit``, or more repeated fields than graphql-core
-    3.3's overlapping-fields budget lets it validate; stops at the first."""
-    count, overlap = 0, 0
+    """Why ``operation`` selects more than ``limit`` fields, if it does."""
+    count = 0
     stack = [operation.selection_set]
     while stack:
         found = collect(stack.pop(), fragments=fragments, variables=variables)
         count += len(found)
         if count > limit:
             return f"The operation selects more than {limit} fields."
-        overlap += sum(n * (n - 1) for n in Counter(response_key(f) for f in found).values())
-        if overlap > OVERLAP_BUDGET:
-            return TOO_MANY_TO_VALIDATE
         stack.extend(f.selection_set for f in found if f.selection_set is not None)
     return None
+
+
+def _spend_overlap(roots: list[SelectionSetNode], *, fragments: Fragments, spent: int) -> int:
+    """``spent`` plus the repeated-field pairs below ``roots``, @skip and @include not applied; raises
+    ``WalkRefused`` past graphql-core 3.3's overlapping-fields budget."""
+    stack = list(roots)
+    while stack:
+        found = collect(stack.pop(), fragments=fragments, variables=None)
+        spent += sum(n * (n - 1) for n in Counter(response_key(f) for f in found).values())
+        if spent > OVERLAP_BUDGET:
+            raise WalkRefused(TOO_MANY_TO_VALIDATE)
+        stack.extend(f.selection_set for f in found if f.selection_set is not None)
+    return spent
+
+
+def check_overlap(document: DocumentNode) -> None:
+    """Refuse a ``document`` with more repeated fields than graphql-core 3.3 lets it validate: every operation, then
+    every fragment no operation spreads; raises ``WalkRefused``."""
+    fragments = Fragments.of(document)
+    spent = _spend_overlap([d.selection_set for d in document.definitions if isinstance(d, OperationDefinitionNode)],
+                           fragments=fragments, spent=0)
+    _spend_overlap([d.selection_set for d in document.definitions
+                    if isinstance(d, FragmentDefinitionNode) and d.name.value not in fragments.expanded],
+                   fragments=fragments, spent=spent)
 
 
 class RootField(BaseModel):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -133,10 +133,12 @@ def exposed_granularities(
     return exposed, skipped
 
 
-def graphql_hops(dataset: SlayerDataset, *, datasets_by_name: dict[str, SlayerDataset]) -> list[OrientedRelationship]:
-    """The relationship hops that become fields of ``dataset``'s types, reverse hops included."""
-    return [edge for edge in addressable_hops(dataset=dataset, datasets_by_name=datasets_by_name)
-            if edge.to in datasets_by_name]
+def graphql_hops(
+    dataset: SlayerDataset, *, universe: dict[str, SlayerDataset], exposed: Collection[str],
+) -> list[OrientedRelationship]:
+    """The relationship hops that become fields of ``dataset``'s types, reverse hops included: those the engine
+    addresses among every dataset of the ``universe``, to an ``exposed`` dataset."""
+    return [edge for edge in addressable_hops(dataset=dataset, datasets_by_name=universe) if edge.to in exposed]
 
 
 def hop_field_name(edge: OrientedRelationship) -> str:
@@ -146,7 +148,7 @@ def hop_field_name(edge: OrientedRelationship) -> str:
 
 
 def unexposed_members(
-    dataset: SlayerDataset, *, datasource: str, datasets_by_name: dict[str, SlayerDataset],
+    dataset: SlayerDataset, *, datasource: str, universe: dict[str, SlayerDataset], exposed: Collection[str],
 ) -> list[SkippedName]:
     """Every member of ``dataset`` left out. Within a type the first name wins: dimensions, saved metrics, then
     relationships, each listed by its token. A relationship to the dataset itself is left out too."""
@@ -156,7 +158,7 @@ def unexposed_members(
         *((f.name, f.name, "field") for f in dataset.fields if not f.hidden),
         *((m.name, m.name, "metric") for m in dataset.metrics if m.name is not None),
         *((canonical_token(e), hop_field_name(e), "relationship")
-          for e in graphql_hops(dataset, datasets_by_name=datasets_by_name)),
+          for e in graphql_hops(dataset, universe=universe, exposed=exposed)),
     ]
     for member, name, kind in named:
         problem = name_problem(name, member=True)
@@ -325,27 +327,34 @@ class MemberRules:
         self._variables_used.add(content)
         return self._variables[content]
 
-    def decided_all(self, *, datasource: str, in_play: dict[str, SlayerDataset]) -> dict[str, Decided]:
-        """The decisions for each dataset ``in_play``, by name."""
-        index = _neighbour_index(in_play)
-        return {name: self.decided(dataset, datasource=datasource, in_play=in_play, neighbours=index[name])
+    def decided_all(
+        self, *, datasource: str, in_play: dict[str, SlayerDataset], universe: dict[str, SlayerDataset],
+    ) -> dict[str, Decided]:
+        """The decisions for each dataset ``in_play``, by name, among every dataset of the ``universe``."""
+        index = _neighbour_index(universe)
+        return {name: self.decided(dataset, datasource=datasource, in_play=in_play, universe=universe,
+                                   neighbours=index[name])
                 for name, dataset in in_play.items()}
 
     def decided(
-        self, dataset: SlayerDataset, *, datasource: str, in_play: dict[str, SlayerDataset], neighbours: set[str],
+        self, dataset: SlayerDataset, *, datasource: str, in_play: dict[str, SlayerDataset],
+        universe: dict[str, SlayerDataset], neighbours: set[str],
     ) -> Decided:
-        """The decisions for ``dataset`` among the datasets ``in_play``, decided again only when its content or a
-        neighbour's changed."""
-        key = (datasource, self._content(dataset), *sorted(self._content(in_play[n]) for n in neighbours))
+        """The decisions for ``dataset`` among the datasets ``in_play`` and every dataset of the ``universe``,
+        decided again only when its content, a neighbour's, or which neighbours are in play changed."""
+        exposed = sorted(n for n in neighbours if n in in_play)
+        key = (datasource, self._content(dataset), *sorted(self._content(universe[n]) for n in neighbours), "|",
+               *exposed)
         found = self._kept.get(key)
         if found is None:
-            local = {n: in_play[n] for n in (*neighbours, dataset.name)}
-            unexposed = unexposed_members(dataset, datasource=datasource, datasets_by_name=local)
+            local = {n: universe[n] for n in neighbours} | {dataset.name: dataset}
+            shown = {*exposed, dataset.name}
+            unexposed = unexposed_members(dataset, datasource=datasource, universe=local, exposed=shown)
             left_out = {(s.kind, s.member) for s in unexposed if s.member is not None}
             found = self._kept[key] = Decided(
                 unexposed=unexposed, functions=exposed_functions(dataset, left_out=left_out),
                 times=time_fields(dataset, left_out=left_out),
-                unaddressable=_unaddressable(local, datasource=datasource, of=dataset.name))
+                unaddressable=_unaddressable(local, datasource=datasource, of=dataset.name, exposed=shown))
         self._used.add(key)
         return found
 
@@ -357,19 +366,19 @@ class MemberRules:
         self._contents = {}
 
 
-def _neighbour_index(in_play: dict[str, SlayerDataset]) -> dict[str, set[str]]:
-    """Each dataset in play with those in play it has a relationship to or from, and the time spine."""
-    index: dict[str, set[str]] = {name: set() for name in in_play}
-    for name, dataset in in_play.items():
+def _neighbour_index(universe: dict[str, SlayerDataset]) -> dict[str, set[str]]:
+    """Each dataset with those it has a relationship to or from, and the time spine."""
+    index: dict[str, set[str]] = {name: set() for name in universe}
+    for name, dataset in universe.items():
         for relationship in dataset.relationships:
-            if relationship.to in in_play and relationship.to != name:
+            if relationship.to in universe and relationship.to != name:
                 index[name].add(relationship.to)
                 index[relationship.to].add(name)
-    if TIME_SPINE_DATASET in in_play:
-        for name in in_play:
+    if TIME_SPINE_DATASET in universe:
+        for name in universe:
             if name != TIME_SPINE_DATASET:
                 index[name].add(TIME_SPINE_DATASET)
-        index[TIME_SPINE_DATASET] = set(in_play) - {TIME_SPINE_DATASET}
+        index[TIME_SPINE_DATASET] = set(universe) - {TIME_SPINE_DATASET}
     return index
 
 
@@ -392,7 +401,8 @@ def _round(by_datasource: dict[str, list[SlayerDataset]], *, excluded: set[_Key]
 
 
 def _type_skips(
-    names: _Round, *, by_datasource: dict[str, list[SlayerDataset]], rules: MemberRules,
+    names: _Round, *, by_datasource: dict[str, list[SlayerDataset]], stored: dict[str, list[SlayerDataset]],
+    rules: MemberRules,
 ) -> dict[_Key, SkippedName]:
     """Each dataset whose type names are invalid, or meet a fixed type, a namespace type or another dataset's."""
     fixed = {namespace_type_name(n): f"the namespace type of {ds!r}" for ds, n in names.namespaces.items()}
@@ -400,7 +410,8 @@ def _type_skips(
     owned: dict[_Key, list[str]] = {}
     for datasource, datasets in names.datasets.items():
         in_play = {d.name: d for d in by_datasource[datasource] if d.name in datasets}
-        decided = rules.decided_all(datasource=datasource, in_play=in_play)
+        decided = rules.decided_all(datasource=datasource, in_play=in_play,
+                                    universe={d.name: d for d in stored[datasource]})
         for dataset_name, field in datasets.items():
             owned[(datasource, dataset_name)] = dataset_type_names(
                 stem=f"{names.namespaces[datasource]}_{field}", functions=decided[dataset_name].functions,
@@ -461,7 +472,7 @@ def graphql_names(
     type_skips: dict[_Key, SkippedName] = {}
     while True:
         names = _round(by_datasource, excluded=set(type_skips))
-        found = _type_skips(names, by_datasource=by_datasource, rules=rules)
+        found = _type_skips(names, by_datasource=by_datasource, stored=datasets_by_datasource, rules=rules)
         if not found:
             break
         type_skips.update(found)
@@ -472,17 +483,20 @@ def graphql_names(
         if namespace != datasource:
             out.adjusted.append(AdjustedName(datasource=datasource, original=datasource, name=namespace))
         in_play = {d.name: d for d in by_datasource[datasource] if d.name in datasets}
-        _add_datasets(out, datasource=datasource, datasets=datasets,
-                      decided=rules.decided_all(datasource=datasource, in_play=in_play))
+        _add_datasets(out, datasource=datasource, datasets=datasets, decided=rules.decided_all(
+            datasource=datasource, in_play=in_play, universe={d.name: d for d in datasets_by_datasource[datasource]}))
     out.skipped.sort(key=lambda s: (s.datasource, s.dataset or "", s.kind, s.member or ""))
     return out
 
 
-def _unaddressable(datasets_by_name: dict[str, SlayerDataset], *, datasource: str, of: str) -> list[SkippedName]:
-    """Each pair with ``of`` joined by relationships the engine cannot address by a token, once, from its first end."""
+def _unaddressable(
+    datasets_by_name: dict[str, SlayerDataset], *, datasource: str, of: str, exposed: Collection[str],
+) -> list[SkippedName]:
+    """Each pair of ``exposed`` datasets with ``of`` joined by relationships the engine cannot address by a token,
+    once, from its first end."""
     out: list[SkippedName] = []
     for pair in unaddressable_pairs(datasets_by_name=datasets_by_name):
-        if of in (pair.source_dataset, pair.to):
+        if of in (pair.source_dataset, pair.to) and {pair.source_dataset, pair.to} <= set(exposed):
             detail = f"the relationships between {pair.source_dataset!r} and {pair.to!r} have no token of their " \
                      f"own; {_NAME_ADVICE}"
             out.append(SkippedName(datasource=datasource, dataset=pair.source_dataset, member=pair.to,

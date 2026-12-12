@@ -15,8 +15,18 @@ from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
 from slayer.core.enums import DataType, TimeGranularity
-from slayer.core.models import Aggregation, AggregationParam, DatasetField, DatasetMetric, SlayerDataset
+from slayer.core.granularity import CustomGranularity
+from slayer.core.models import (
+    Aggregation,
+    AggregationParam,
+    DatasetField,
+    DatasetMetric,
+    DatasourceConfig,
+    SlayerDataset,
+)
 from slayer.storage.yaml_storage import YAMLStorage
+from slayer.storage.base import StorageBackend
+from tests._dev2476_fixtures import concept_query, dim, flights_engine
 from tests._graphql_fixtures import build_shop, build_shop_duckdb, customers_dataset, gql, orders_dataset, serving
 
 
@@ -109,7 +119,9 @@ def test_sum_beside_a_dataset_aggregation_named_sum(tmp_path: Path) -> None:
     assert "Sum" not in names
     graphql = gql(client, "{ shop { orders { aggregate { sum { amount } } } } }").json()
     rest = client.post("/query", json={"population": "orders", "metrics": ["sum(orders.amount)"]}).json()["data"][0]
-    assert graphql["data"]["shop"]["orders"][0]["aggregate"]["sum"]["amount"] == rest["orders.amount_sum"]
+    summed = graphql["data"]["shop"]["orders"][0]["aggregate"]["sum"]["amount"]
+    assert summed == pytest.approx(1.2345678901234668e16)  # the sum, not the dataset's MAX
+    assert summed == rest["orders.amount_sum"]
 
 
 def test_a_stamped_granularity_limits_the_time_fields(tmp_path: Path) -> None:
@@ -119,6 +131,18 @@ def test_a_stamped_granularity_limits_the_time_fields(tmp_path: Path) -> None:
                      granularity=TimeGranularity.MONTH)]))
     client = serving(create_app(storage=storage))
     assert set(_field_types(client, "shop_orders_Time_m")) == {"value", "month", "quarter", "year"}
+
+
+def test_a_stamp_of_a_granularity_graphql_leaves_out_keeps_its_buckets(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    asyncio.run(storage.save_datasource(DatasourceConfig(
+        name="shop", type="sqlite", database=str(tmp_path / "shop.db"),
+        granularities=[CustomGranularity(name="año", base="day")])))  # not a GraphQL name
+    storage = _save(storage, _orders(fields=[
+        *orders_dataset().fields,
+        DatasetField(name="d", datatype=DataType.DATE, expression="DATE(ordered_at)", granularity="año")]))
+    client = serving(create_app(storage=storage))
+    assert {"value", "day", "month", "year"} <= set(_field_types(client, "shop_orders_Time_d"))
 
 
 def test_a_built_in_with_a_bound_parameter_names_it(tmp_path: Path) -> None:
@@ -166,3 +190,16 @@ def test_a_list_filter_compares_as_post_query_compares_two_lists(tags_client: Te
     assert rest.status_code == 200, rest.text
     assert graphql["data"]["shop"]["orders"] == [{"id": r["orders.id"]} for r in rest.json()["data"]]
     assert json.dumps(graphql["data"]["shop"]["orders"]) == '[{"id": 1}]'
+
+
+@pytest.mark.filterwarnings("ignore::slayer.core.warnings.SlayerOntologyMismatchWarning")
+def test_a_concept_query_dataset_is_typed_as_it_runs(tmp_path: Path) -> None:
+    async def stored() -> StorageBackend:
+        async with flights_engine("duckdb", tmp_path) as engine:
+            await engine.create_dataset_from_query(concept_query(dimensions=[
+                dim("Airport.code", "code"), dim("Airport.average_departure_delay", "d")]), name="delays")
+            return engine.storage
+
+    client = serving(create_app(storage=asyncio.run(stored())))
+    assert _field_types(client, "flights_delays_Aggregate_max") == {"code": "String", "d": "Float"}
+    assert "Value" not in _field_types(client, "flights_ROUTE_Aggregate_max").values()

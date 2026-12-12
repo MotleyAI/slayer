@@ -55,6 +55,7 @@ from slayer.graphql.selection import (
     Fragments,
     Path,
     WalkRefused,
+    check_overlap,
     dataset_root_fields,
     field_count_refusal,
     plain_variables,
@@ -284,12 +285,14 @@ def _checked(
     built: BuiltSchema, *, document: DocumentNode, operation: OperationDefinitionNode, body: _Body,
     settings: GraphQLSettings,
 ) -> _Checked:
-    """The field count first, then GraphQL validation, the variables, the usage key and the limit rules; then each
-    dataset root field translated. Every walk after coercion reads one set of fragments and one work budget."""
+    """The field count and the document's repeated fields first, then GraphQL validation, the variables, the usage
+    key and the limit rules; then each dataset root field translated. Every walk after coercion reads one set of fragments and one work budget."""
     hidden = {} if settings.introspection else HIDE_SUGGESTIONS
     try:
         refusal = field_count_refusal(operation, fragments=Fragments.of(document), variables=body.variables,
                                       limit=settings.max_fields)
+        if refusal is None:
+            check_overlap(document)
     except WalkRefused as error:
         refusal = str(error)
     if refusal:

@@ -19,6 +19,8 @@ from slayer.graphql.members import TypeCache, returned_types
 from slayer.graphql.names import MemberRules, SkippedName, graphql_names
 from slayer.graphql.snapshot import StoredSnapshot
 from slayer.graphql.types import build_schema
+from slayer.ontology.rewrite import concept_queries_in
+from slayer.ontology.use import StoredUse
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
 
@@ -26,14 +28,18 @@ logger = logging.getLogger(__name__)
 
 
 class StoredDatasets(BaseModel):
-    """What a schema is built from: the stored datasources, datasets, custom granularities, model-scoped metrics and
-    datasource priority, and the documents that failed to load."""
+    """What a schema is built from: the stored datasources, datasets, custom granularities, model-scoped metrics,
+    datasource priority, ontology names and mappings, the ontology use of each datasource with a concept query, and
+    the documents that failed to load."""
 
     datasources: dict[str, DatasourceConfig] = Field(default_factory=dict)
     datasets: dict[str, list[InstanceOf[SlayerDataset]]] = Field(default_factory=dict)
     granularities: dict[str, list[CustomGranularity]] = Field(default_factory=dict)
     model_scoped: dict[str, list[ModelScopedMetric]] = Field(default_factory=dict)
     priority: list[str] = Field(default_factory=list)
+    ontologies: list[str] = Field(default_factory=list)
+    mappings: list[tuple[str, str]] = Field(default_factory=list)
+    uses: dict[str, StoredUse] = Field(default_factory=dict)
     failed: list[SkippedName] = Field(default_factory=list)
 
     @property
@@ -58,6 +64,14 @@ async def load_stored(storage: StorageBackend) -> StoredDatasets:
         if config is not None:
             stored.datasources[datasource] = config
     stored.priority = await storage.get_datasource_priority()
+    stored.ontologies = await storage.list_ontologies()
+    stored.mappings = await storage.list_ontology_mappings()
+    for datasource, datasets in stored.datasets.items():
+        if any(concept_queries_in(d.source_queries or []) for d in datasets):
+            try:
+                stored.uses[datasource] = await storage.ontology_use(datasource)
+            except Exception:  # its concept queries then fail to plan, as they fail to run
+                logger.warning("GraphQL schema: the ontology use of %r failed to load", datasource, exc_info=True)
     stored.failed.extend(SkippedName(datasource=error.data_source, dataset=error.name, kind="dataset",
                                      reason="failed to load")
                          for error in failures.errors if error.data_source is not None)
@@ -91,7 +105,7 @@ def _from_stored(stored: StoredDatasets, *, state: _BuildState, resolve: Resolve
 async def _built_from(stored: StoredDatasets, *, state: _BuildState, resolve: Resolver) -> BuiltSchema:
     engine = SlayerQueryEngine(storage=StoredSnapshot(
         datasources=stored.datasources, datasets=stored.datasets, model_scoped=stored.model_scoped,
-        priority=stored.priority))
+        priority=stored.priority, ontologies=stored.ontologies, mappings=stored.mappings, uses=stored.uses))
     try:
         names = graphql_names(stored.datasets, rules=state.rules)
         returned = await returned_types(engine, datasets_by_datasource=stored.datasets, names=names,

@@ -18,6 +18,7 @@ from slayer.core.errors import MissingDriverError
 from slayer.core.models import DatasetField, DatasetMetric, DatasourceConfig, SlayerDataset
 from slayer.database.errors import StatementTimedOut
 from slayer.graphql.catalog import SchemaMeta
+from slayer.graphql.translate import in_graphql_terms
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._graphql_fixtures import GRAPHQL_RESPONSE, build_shop, gql, orders_dataset, serving
@@ -205,7 +206,7 @@ def test_a_text_or_boolean_value_the_type_cannot_represent(
     assert any("secret" in m for m in logged)
     for leaked in ("SECRET1", "SSN-123-45-6789"):
         assert leaked not in response.text
-        assert not [m for m in logged if leaked in m]
+        assert leaked not in caplog.text
 
 
 def test_a_server_configuration_error_is_internal(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -244,6 +245,11 @@ def test_warnings_name_a_time_bucket_as_graphql_does(client: TestClient) -> None
     assert response.status_code == 200, response.text
     [warning] = response.json()["extensions"]["warnings"]["shop.orders"]
     assert warning["dimensions"] == ["status", "ordered_at { month }"]
+
+
+def test_a_longer_name_that_starts_with_a_mapped_name_is_kept() -> None:
+    names = {"orders.id": "id", "_d0": "id"}
+    assert in_graphql_terms("orders.idle and orders.id, _d0", names=names) == "orders.idle and id, id"
 
 
 def test_one_error_per_field(tmp_path: Path) -> None:

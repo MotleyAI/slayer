@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from typing import Any, Literal
 
@@ -79,9 +80,11 @@ class Member(BaseModel):
         return next((g for g in self.grains if str(g) == name), None)
 
 
-def _grains(field: DatasetField, *, customs: list[CustomGranularity]) -> tuple[Granularity, ...]:
-    """The granularities of a time field: the built-ins and custom ones whose base its type supports; a stamped
-    field keeps those its buckets nest into, and none when its stamp is unknown."""
+def _grains(
+    field: DatasetField, *, customs: list[CustomGranularity], defined: list[CustomGranularity],
+) -> tuple[Granularity, ...]:
+    """The granularities of a time field: the built-ins and the ``customs`` whose base its type supports; a stamped
+    field keeps those its buckets nest into, and none when its stamp is not ``defined``."""
     if field.datatype not in TEMPORAL_DATATYPES:
         return ()
     date = field.datatype == DataType.DATE
@@ -89,7 +92,7 @@ def _grains(field: DatasetField, *, customs: list[CustomGranularity]) -> tuple[G
     candidates.extend(c for c in customs if not (date and is_sub_day(c)))
     if field.granularity is None:
         return tuple(candidates)
-    stamped = resolve_granularity(field.granularity, defined={granularity_key(c.name): c for c in customs})
+    stamped = resolve_granularity(field.granularity, defined={granularity_key(c.name): c for c in defined})
     if stamped is None:
         return ()
     return tuple(g for g in candidates if nests_into(stamped, g))
@@ -108,11 +111,14 @@ def _function_text(field: str, *, function: str) -> str:
     return canonical_metric_text(AggCall(source=Ref(name=field), agg=function))
 
 
-def dimensions(dataset: SlayerDataset, *, granularities: list[CustomGranularity]) -> list[Member]:
-    """Each non-hidden field, in dataset order; a time field offers ``granularities`` beside the built-ins."""
+def dimensions(
+    dataset: SlayerDataset, *, granularities: list[CustomGranularity], defined: list[CustomGranularity],
+) -> list[Member]:
+    """Each non-hidden field, in dataset order; a time field offers ``granularities`` beside the built-ins, its stamp
+    read from the ``defined`` ones."""
     return [
         Member(kind="dimension", name=f.name, expression=_ref(f.name), data_type=f.datatype,
-               element_type=f.element_type, grains=_grains(f, customs=granularities),
+               element_type=f.element_type, grains=_grains(f, customs=granularities, defined=defined),
                description=describe(label=f.label, description=f.description))
         for f in dataset.fields if not f.hidden
     ]
@@ -254,8 +260,9 @@ class TypeCache:
         self._used = set()
 
 
-def _related(datasets: list[SlayerDataset]) -> dict[str, list[SlayerDataset]]:
-    """Each dataset's connected datasets through relationships either way, itself included, in name order."""
+def _component_digests(datasets: list[SlayerDataset]) -> dict[str, str]:
+    """Each dataset's digest of the content of its connected datasets through relationships either way, itself
+    included."""
     by_name = {d.name: d for d in datasets}
     links: dict[str, set[str]] = {name: set() for name in by_name}
     for d in datasets:
@@ -263,7 +270,7 @@ def _related(datasets: list[SlayerDataset]) -> dict[str, list[SlayerDataset]]:
             if r.to in by_name:
                 links[d.name].add(r.to)
                 links[r.to].add(d.name)
-    out: dict[str, list[SlayerDataset]] = {}
+    out: dict[str, str] = {}
     for name in by_name:
         if name in out:
             continue
@@ -272,8 +279,11 @@ def _related(datasets: list[SlayerDataset]) -> dict[str, list[SlayerDataset]]:
             for linked in links[frontier.pop()] - seen:
                 seen.add(linked)
                 frontier.append(linked)
-        component = [by_name[n] for n in sorted(seen)]
-        out.update(dict.fromkeys(seen, component))
+        digest = hashlib.sha256()
+        for linked in sorted(seen):
+            digest.update(by_name[linked].model_dump_json().encode())
+            digest.update(b"\0")
+        out.update(dict.fromkeys(seen, digest.hexdigest()))
     return out
 
 
@@ -304,7 +314,7 @@ async def returned_types(
     A dataset whose inputs ``kept`` holds is not planned again."""
     out: ReturnedTypes = {}
     for datasource, by_name in names.datasets.items():
-        related = _related(datasets_by_datasource[datasource])
+        components = _component_digests(datasets_by_datasource[datasource])
         for dataset in datasets_by_datasource[datasource]:
             if dataset.name not in by_name:
                 continue
@@ -313,7 +323,7 @@ async def returned_types(
             stands_for = _representatives(dataset, functions=exposed_functions(dataset, left_out=left_out))
             calls = list(dict.fromkeys(stands_for.values()))
             key = (database_types.get(datasource, ""), dataset.name, *metrics, "|", *calls, "|",
-                   *(d.model_dump_json() for d in related[dataset.name]))
+                   components[dataset.name])
             typed = kept.get(key)
             if typed is None:
                 typed = await _dataset_types(engine, dataset=dataset, metrics=metrics, calls=calls)
@@ -328,8 +338,9 @@ async def returned_types(
 def _representatives(dataset: SlayerDataset, *, functions: dict[str, list[str]]) -> dict[str, str]:
     """Each function call to type, with the call typed in its place: the first call of the same function over a
     field of the same declared type, since the planned type follows the declared type; a field with no declared
-    type stands for itself."""
-    declared = {f.name: (f.datatype, f.element_type) for f in dataset.fields if f.datatype is not None}
+    type, or that cannot run, stands for itself."""
+    declared = {f.name: (f.datatype, f.element_type) for f in dataset.fields
+                if f.datatype is not None and f.load_warning is None}
     first: dict[tuple[str, object], str] = {}
     out: dict[str, str] = {}
     for fn, fields in functions.items():

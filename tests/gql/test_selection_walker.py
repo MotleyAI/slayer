@@ -149,6 +149,15 @@ def test_repeated_fields_under_the_validation_threshold(client: TestClient) -> N
     assert sorted(o["status"] for o in response.json()["data"]["shop"]["orders"]) == ["open", "paid", "refund"]
 
 
+@pytest.mark.parametrize("document", [
+    "query Safe { __typename } query Other { " + "__typename " * 1000 + "}",
+    "query Safe { __typename } fragment F on Query { " + "__typename " * 1000 + "}",
+    "query Safe { " + "__typename @skip(if: true) " * 900 + "__typename }",
+], ids=["another-operation", "an-unspread-fragment", "skipped-selections"])
+def test_repeated_fields_anywhere_in_the_document_are_refused(client: TestClient, document: str) -> None:
+    _refused(gql(client, document, operationName="Safe"), says="too many fields to validate")
+
+
 def test_the_walker_uses_the_budget_of_graphql_core_3_3() -> None:
     budget = getattr(overlapping_fields_can_be_merged, "MAX_COMPLEXITY_BUDGET", None)
     if budget is None:

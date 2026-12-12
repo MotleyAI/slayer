@@ -193,17 +193,18 @@ def _relationship_description(edge: OrientedRelationship, *, datasets: dict[str,
 
 def _spec(
     dataset: SlayerDataset, *, left_out: set[tuple[str, str]], datasets: dict[str, SlayerDataset],
-    returned: dict[str, ReturnedType], granularities: list[CustomGranularity],
+    universe: dict[str, SlayerDataset],
+    returned: dict[str, ReturnedType], granularities: list[CustomGranularity], defined: list[CustomGranularity],
 ) -> DatasetSpec:
     """The dataset's members, functions under ``aggregate`` and relationships, less what GraphQL leaves out."""
     spec = DatasetSpec(name=dataset.name, description=dataset.description)
-    for kind, members in (("field", dimensions(dataset, granularities=granularities)),
+    for kind, members in (("field", dimensions(dataset, granularities=granularities, defined=defined)),
                           ("metric", saved_metrics(dataset, returned=returned))):
         spec.members.update({m.name: m for m in members if (kind, m.name) not in left_out})
     for function, members in functions(dataset, left_out=left_out, returned=returned).items():
         spec.functions[function] = {m.name: m for m in members}
         spec.function_descriptions[function] = function_description(dataset, function=function)
-    for edge in graphql_hops(dataset, datasets_by_name=datasets):
+    for edge in graphql_hops(dataset, universe=universe, exposed=datasets):
         token = canonical_token(edge)
         if ("relationship", token) not in left_out:
             to_one = provably_to_one(edge=edge, target_dataset=datasets[edge.to])
@@ -214,18 +215,20 @@ def _spec(
 
 def dataset_specs(
     datasets: list[SlayerDataset], *, datasource: str, names: GraphQLNames, returned: ReturnedTypes,
-    granularities: list[CustomGranularity], meta: SchemaMeta,
+    granularities: list[CustomGranularity], defined: list[CustomGranularity], meta: SchemaMeta,
 ) -> dict[str, DatasetSpec]:
     """The spec of each exposed dataset of one datasource by its GraphQL name, its time fields offering
-    ``granularities``; one that fails to build is left out."""
+    ``granularities`` and reading stamps from the ``defined`` ones; one that fails to build is left out."""
     fields = names.datasets[datasource]
-    by_name = {d.name: d for d in datasets if d.name in fields}
+    universe = {d.name: d for d in datasets}
+    by_name = {name: d for name, d in universe.items() if name in fields}
     specs: dict[str, DatasetSpec] = {}
     for name, dataset in by_name.items():
         try:
             specs[fields[name]] = _spec(dataset, left_out=names.left_out(datasource=datasource, dataset=name),
-                                        datasets=by_name, returned=returned.get(datasource, {}).get(name, {}),
-                                        granularities=granularities)
+                                        datasets=by_name, universe=universe,
+                                        returned=returned.get(datasource, {}).get(name, {}),
+                                        granularities=granularities, defined=defined)
         except Exception:
             logger.warning("GraphQL schema: dataset %r of %r failed to build", name, datasource, exc_info=True)
             meta.skipped.append(SkippedName(datasource=datasource, dataset=name, kind="dataset",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import decimal
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -19,15 +20,18 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._graphql_fixtures import build_shop, gql, orders_dataset, serving
 
 
-def test_a_long_the_type_cannot_represent_hides_its_text(tmp_path: Path) -> None:
+def test_a_long_the_type_cannot_represent_hides_its_text(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     storage = build_shop(tmp_path)
     dataset = orders_dataset()
     code = DatasetField(name="code", datatype=DataType.INTEGER, expression="status")
     asyncio.run(storage.save_dataset(dataset.model_copy(update={"fields": [*dataset.fields, code]})))
-    body = gql(serving(create_app(storage=storage)), "{ shop { orders(where: {id: {eq: 1}}) { id code } } }").json()
+    with caplog.at_level(logging.DEBUG):
+        body = gql(serving(create_app(storage=storage)), "{ shop { orders(where: {id: {eq: 1}}) { id code } } }").json()
     assert body["data"]["shop"]["orders"] == [{"id": 1, "code": None}]
     assert body["errors"][0]["extensions"]["code"] == "INTERNAL"
     assert "paid" not in body["errors"][0]["message"]
+    assert "code" in caplog.text
+    assert "paid" not in caplog.text
 
 
 def test_long_and_timestamps_on_sqlite(tmp_path: Path) -> None:

@@ -269,7 +269,7 @@ def _filters(condition: Condition) -> list[str] | None:
     return [canonical_metric_text(Literal(value=False) if condition is False else condition)]
 
 
-def _selected_column(
+def _selected_alias(
     resolved: Resolved,
     *,
     text: str,
@@ -314,7 +314,7 @@ def translate(
     tie_breakers: list[str] = []
     for path in selection.leaves:
         resolved = builder.resolve(path)
-        alias = _selected_column(resolved, text=builder.text(resolved), dimensions=dimensions,
+        alias = _selected_alias(resolved, text=builder.text(resolved), dimensions=dimensions,
                                  time_dimensions=time_dimensions, metrics=metrics)
         key = key_by_path[path] = builder.key(resolved, names=names, path=path)
         if resolved.member.kind == "dimension" and not resolved.member.is_list:
@@ -350,7 +350,7 @@ def _pattern(names: Mapping[str, str]) -> re.Pattern[str] | None:
     if not names:
         return None
     alternatives = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
-    return re.compile(rf"(?<![\w.]){alternatives}(?!\w)")
+    return re.compile(rf"(?<![\w.])(?:{alternatives})(?!\w)")
 
 
 def in_graphql_terms(value: Any, *, names: Mapping[str, str]) -> Any:

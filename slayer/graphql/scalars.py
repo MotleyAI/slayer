@@ -12,6 +12,7 @@ from graphql import (
     FloatValueNode,
     GraphQLError,
     GraphQLFloat,
+    GraphQLInt,
     GraphQLScalarType,
     IntValueNode,
     ListValueNode,
@@ -53,9 +54,21 @@ def _long(value: Any) -> int:
 
 
 def _long_input(value: Any) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or not _LONG_MIN <= value <= _LONG_MAX:
+    """An integer; a JSON number arrives as the ``Decimal`` its source text holds."""
+    try:
+        parsed = _long(value)
+    except ValueError:
+        parsed = None
+    if parsed is None or not _LONG_MIN <= parsed <= _LONG_MAX:
         raise GraphQLError(f"Long takes an integer from {_LONG_MIN} to {_LONG_MAX}.")
-    return value
+    return parsed
+
+
+def _int_input(value: Any) -> int:
+    """GraphQL's ``Int``; a JSON number arrives as the ``Decimal`` its source text holds."""
+    if isinstance(value, decimal.Decimal) and value.is_finite() and value == value.to_integral_value():
+        value = int(value)
+    return GraphQLInt.parse_value(value)
 
 
 def _decimal_input(value: Any) -> decimal.Decimal:
@@ -134,8 +147,9 @@ def _temporal(kind: TemporalKind) -> Callable[[Any], str]:
     return lambda value: iso_temporal(value, kind=kind)
 
 
-class _StandardFloat(GraphQLScalarType):
-    """GraphQL's own ``Float`` with a serializer of SLayer's; graphql-core refuses a second type of that name."""
+class _Standard(GraphQLScalarType):
+    """A GraphQL built-in scalar with readers or writers of SLayer's; graphql-core refuses a second type of that
+    name."""
 
     reserved_types = {}
 
@@ -155,9 +169,11 @@ def _scalar(
 
 
 SCALARS: dict[str, GraphQLScalarType] = {
-    "Float": _StandardFloat(
+    "Float": _Standard(
         name="Float", description=GraphQLFloat.description, serialize=_written(name="Float", write=finite_float),
-        parse_value=_float_input, parse_literal=GraphQLFloat.parse_literal),
+        parse_value=_float_input, parse_literal=_literal(_float_input)),
+    "Int": _Standard(name="Int", description=GraphQLInt.description, serialize=GraphQLInt.serialize,
+                     parse_value=_int_input, parse_literal=GraphQLInt.parse_literal),
     "Long": _scalar("Long", description="A 64-bit integer, as a JSON number.", write=_long, parse=_long_input),
     "Decimal": _scalar("Decimal", description="An exact decimal, as a string of its digits.",
                        write=positional_decimal, parse=_decimal_input),

@@ -420,6 +420,13 @@ carve_outs:
   - {name: column, file: slayer/flight/handlers.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: columns, file: slayer/flight/handlers.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: measure, file: slayer/flight/handlers.py, reason: "Ossie Layer 2's measure column"}
+  - {name: model_scoped, file: slayer/graphql/schema.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _model_scoped, file: slayer/graphql/snapshot.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _list_semantic_model_identities, file: slayer/graphql/snapshot.py, reason: "Ossie's semantic model (the document)"}
+  - {name: list_semantic_models, file: slayer/graphql/snapshot.py, reason: "Ossie's semantic model (the document)"}
+  - {name: embedding_model_name, file: slayer/graphql/snapshot.py, reason: "embedding model"}
+  - {name: list_model_scoped_metrics, file: slayer/graphql/snapshot.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model_scoped, file: slayer/graphql/snapshot.py, reason: "Ossie's semantic model (the document)"}
   - {name: columns, file: slayer/graphql/translate.py, reason: "result-set column"}
   - {name: column, file: slayer/importers/aggregates.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: _table_columns, file: slayer/importers/column_types.py, reason: "physical database or result-set column"}

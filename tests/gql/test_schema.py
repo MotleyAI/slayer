@@ -8,7 +8,9 @@ import datetime as dt
 import hashlib
 import logging
 import os
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,6 +18,7 @@ import yaml
 from fastapi.testclient import TestClient
 from graphql import GraphQLInputObjectType, print_schema
 
+import slayer.graphql.schema as schema_module
 from slayer.api.server import create_app
 from slayer.async_utils import run_sync
 from slayer.core.enums import DataType, RelationshipCardinality
@@ -248,7 +251,7 @@ def test_adjusted_names_that_collide_are_skipped(tmp_path: Path, caplog: Any) ->
 
 
 class _NoFingerprint(YAMLStorage):
-    """YAML storage that reports no fingerprint, so every request reads the models again."""
+    """YAML storage that reports no fingerprint, so a request after the back-off reads the models again."""
 
     async def graph_fingerprint(self) -> str | None:
         await asyncio.sleep(0)
@@ -274,14 +277,28 @@ def test_a_failed_build_keeps_the_last_schema(
     assert any("schema" in r.getMessage().lower() for r in caplog.records)
 
 
-def test_skipped_names_are_logged_only_when_they_change(tmp_path: Path, caplog: Any) -> None:
+def test_skipped_names_are_logged_only_when_they_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any,
+) -> None:
     storage = _NoFingerprint(base_dir=str(build_shop(tmp_path).base_dir))
     fields = [*orders_dataset().fields, DatasetField(name="not", datatype=DataType.STRING, expression="status")]
     asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={"fields": fields})))
-    client = serving(create_app(storage=storage))
-    with caplog.at_level("WARNING"):
+    now = [time.monotonic()]
+    monkeypatch.setattr(schema_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    builds: list[int] = []
+    real = schema_module.built_schema
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        builds.append(1)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(schema_module, "built_schema", counted)
+    with TestClient(create_app(storage=storage)) as client, caplog.at_level("WARNING"):
         for _ in range(3):
             assert gql(client, "{ shop { orders(limit: 1) { id } } }").status_code == 200
+            on_loop(client, live_schema(client).wait_built)
+            now[0] += 60
+    assert len(builds) >= 3
     assert len([r for r in caplog.records if "'not' skipped" in r.getMessage()]) == 1
 
 
