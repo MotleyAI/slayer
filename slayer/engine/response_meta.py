@@ -33,6 +33,8 @@ from slayer.core.time_points import parse_time_of_day
 from slayer.core.vocabulary import RESPONSE_ATTRIBUTE_KEYS, attribute_used, renamed_input
 from slayer.ir.planned import PlannedQuery, ProjectionColumn, ValueSlot
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.sql.dialects import SqlDialect
+from slayer.sql.render.row_expr import returned_type
 from slayer.sql.naming import expression_source_leaf, slot_result_key
 
 
@@ -112,6 +114,15 @@ def _projected_columns(*, root_planned: PlannedQuery) -> List[Tuple[ValueSlot, P
 def result_column_types(*, root_planned: PlannedQuery) -> Dict[str, DataType]:
     """Each result key with its planned type."""
     return {rk: slot.type for slot, _column, rk in _projected_columns(root_planned=root_planned)}
+
+
+def returned_column_types(
+    *, root_planned: PlannedQuery, dialect: SqlDialect,
+) -> Dict[str, Tuple[DataType, Optional[DataType]]]:
+    """Each result key with the type of the value the query returns (its projection cast's), and a list's element
+    type."""
+    return {rk: (returned_type(slot, dialect=dialect), slot.element_type)
+            for slot, _column, rk in _projected_columns(root_planned=root_planned)}
 
 
 def time_of_day_columns(*, root_planned: PlannedQuery) -> List[str]:

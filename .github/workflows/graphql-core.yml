@@ -1,0 +1,73 @@
+name: GraphQL core versions
+
+# pyproject.toml allows graphql-core 3.2 and 3.3, and poetry.lock installs only one of them. The two release lines
+# differ in validation (3.3's overlapping-fields budget) and in suggestion handling, so this workflow runs the GraphQL
+# suites on the newest 3.2 and then on the newest 3.3, so neither line breaks unseen.
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    # Every base branch: stacked PRs need the same check as PRs to main.
+    branches: ['**']
+    paths:
+      - 'slayer/graphql/**'
+      - 'slayer/core/graphql_names.py'
+      - 'slayer/api/**'
+      - 'tests/gql/**'
+      - 'tests/_graphql_fixtures.py'
+      - 'tests/test_usage_reporting_graphql.py'
+      - 'pyproject.toml'
+      - 'poetry.lock'
+      - '.github/workflows/graphql-core.yml'
+      - '.github/actions/poetry-env/**'
+  push:
+    branches: [main]
+    paths:
+      - 'slayer/graphql/**'
+      - 'slayer/core/graphql_names.py'
+      - 'slayer/api/**'
+      - 'tests/gql/**'
+      - 'tests/_graphql_fixtures.py'
+      - 'tests/test_usage_reporting_graphql.py'
+      - 'pyproject.toml'
+      - 'poetry.lock'
+      - '.github/workflows/graphql-core.yml'
+      - '.github/actions/poetry-env/**'
+  workflow_dispatch:
+
+# A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  graphql-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      - name: Install the newest graphql-core 3.2
+        run: |
+          poetry run pip install "graphql-core>=3.2.6,<3.3"  # NOSONAR(githubactions:S8541): the newest release of the line under test
+          poetry run python -c "import graphql; print('graphql-core', graphql.__version__)"
+
+      - name: Run the GraphQL tests on graphql-core 3.2
+        run: poetry run pytest tests/gql tests/test_usage_reporting_graphql.py -n logical --timeout=120
+
+      # The 3.3 run goes on after a 3.2 failure, so one run reports both lines.
+      - name: Install the newest graphql-core 3.3
+        if: ${{ !cancelled() }}
+        run: |
+          poetry run pip install "graphql-core>=3.3,<3.4"  # NOSONAR(githubactions:S8541): the newest release of the line under test
+          poetry run python -c "import graphql; print('graphql-core', graphql.__version__)"
+
+      - name: Run the GraphQL tests on graphql-core 3.3
+        if: ${{ !cancelled() }}
+        run: poetry run pytest tests/gql tests/test_usage_reporting_graphql.py -n logical --timeout=120

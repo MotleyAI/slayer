@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
-from slayer.core.enums import DataType, DatePart, TimeGranularity
+from slayer.core.enums import DataType, DatePart, TimeGranularity, TypeKind
 from slayer.core.errors import CastTypeError
 from slayer.core.time_points import date_bound, parse_temporal_value
 from slayer.core.keys import (
@@ -77,9 +77,11 @@ from slayer.sql.dialects.base import (
     literal_int,
     operand_copy,
     require_library,
+    slayer_type_of,
     temporal_type_of,
     text_length,
 )
+from slayer.ir.planned import ValueSlot
 from slayer.sql.render.library import json_operands, render_library_call
 from slayer.sql.render.parse import rewrite_log_aliases as rewrite_log_alias
 from slayer.sql.render.window import render_window
@@ -314,6 +316,24 @@ def casts_to(dt: Optional[DataType], *, dialect: SqlDialect) -> bool:
         except CastTypeError:
             return False
     return True
+
+
+def slot_cast_type(slot: ValueSlot, *, dialect: SqlDialect) -> Optional[DataType]:
+    """The declared CAST target for ``slot`` — the single funnel for every slot cast site. Without native exact decimals (SQLite), preservation is a no-op; the dialect's declared-cast policy then suppresses temporal casts it cannot store (P2)."""
+    if slot.preserve_native_type and not dialect.exact_decimal_native:
+        dt = slot.model_copy(update={"preserve_native_type": False}).cast_type
+    else:
+        dt = slot.cast_type
+    return dialect.declared_cast_type(dt)
+
+
+def returned_type(slot: ValueSlot, *, dialect: SqlDialect) -> DataType:
+    """The type of the value projected ``slot`` returns: the type its projection cast reads as (a ``Decimal`` cast
+    is a ``DOUBLE``), else its planned type."""
+    cast = slot_cast_type(slot, dialect=dialect)
+    if cast is None or not casts_to(cast, dialect=dialect) or cast.kind in (TypeKind.TIMESTAMP, TypeKind.TIME):
+        return slot.type
+    return slayer_type_of(data_type_target(cast))[0]
 
 
 def _cast_to_type(expr: Expression, dt: Optional[DataType], *, dialect: SqlDialect) -> Expression:

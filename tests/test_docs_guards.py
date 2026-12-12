@@ -188,7 +188,8 @@ NAV_SECTIONS: dict[str, set[str]] = {
         "examples/16_list_fields/list_fields.md", "examples/16_list_fields/list_fields_nb.ipynb",
     },
     "Reference": {
-        "reference/mcp.md", "reference/rest-api.md", "reference/python-client.md", "reference/cli.md",
+        "reference/mcp.md", "reference/rest-api.md", "reference/graphql.md", "reference/python-client.md",
+        "reference/cli.md",
         "concepts/terminology.md", "interfaces/ossie-layer-3.md", "interfaces/slayer-sql.md",
         "interfaces/ossie-compliance.md",
     },

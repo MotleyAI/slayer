@@ -18,7 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import (
-    BaseModel, ConfigDict, Field, ModelWrapValidatorHandler, PrivateAttr, ValidationError, model_validator,
+    BaseModel, ConfigDict, Field, model_validator,
 )
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -33,28 +33,27 @@ from slayer.core.errors import (
     OssieQueryError,
     SchemaDriftError,
     UnknownConformanceError,
-    UnknownKeyError,
 )
 from slayer.core.ossie_conformance import parse_conformance
 from slayer.core.format import NumberFormat, encode_json
 from slayer.core.models import DatasourceConfig, SlayerDataset
-from slayer.core.query import (
-    DatasetExtension,
-    QueryRefinement,
-    SlayerQuery,
-    PopulationSpec,
-    check_unique_extensions,
-    broadcast_already_warned,
-    prepare_query_input,
-    warn_fresh_broadcast,
-    without_null_version,
-)
 from slayer.core.vocabulary import deprecated_spelling
-from slayer.core.warnings import DeprecatedInputWarning, SlayerWarning
+from slayer.core.warnings import SlayerWarning
 from slayer.async_utils import run_sync
 from slayer.live_schema import ingestion as engine_ingestion
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine
 from slayer.database.client import SqlClientError
+from slayer.database.errors import DATABASE_FAILURES, database_failure_kind
+from slayer.graphql.route import GRAPHQL_PATH, add_graphql_route
+from slayer.graphql.settings import GraphQLSettings
+from slayer.api.query_runner import (
+    RUN_BY_NAME_FIELDS,
+    QueryInputError,
+    QueryListRequest,
+    QueryRequest,
+    refuses_unknown_key,
+    run_query,
+)
 from slayer.live_schema.schema_scope import validate_scope_args
 from slayer.inspect.service import InspectService
 from slayer.memories.help_seed import seed_help_memories
@@ -66,99 +65,13 @@ from slayer.storage.document_loading import DocumentLoadFailures
 
 logger = logging.getLogger(__name__)
 
+__all__ = ["QueryListRequest", "QueryRequest", "create_app"]
+
 _MCP_MOUNT = "/mcp"
-
-
-class QueryRequest(BaseModel):
-    # Allow extra keys (e.g. forward-compat fields a newer client might send)
-    # to pass through to SlayerQuery's pre-validate hook.
-    model_config = ConfigDict(extra="allow")
-
-    name: str | None = None  # Run-by-name: backing query for a query-backed dataset
-    population: PopulationSpec | None = None
-    extensions: list[DatasetExtension] | None = None
-    # ``metrics`` and ``dimensions`` entries are strings or ``{"metric", "alias"}`` / ``{"field", "alias"}``,
-    # validated downstream by ``SlayerQuery``.
-    metrics: list[str | dict[str, Any]] | None = None
-    dimensions: list[str | dict[str, Any]] | None = None
-    # A string entry is the ``date_trunc('<unit>', expr)`` form, coerced downstream by
-    # ``SlayerQuery``.
-    time_dimensions: list[str | dict[str, Any]] | None = None
-    filter: str | list[str] | None = None
-    order: list[dict[str, Any]] | None = None
-    limit: int | None = None
-    offset: int | None = None
-    whole_periods_only: bool | None = None
-    # Opt out of the dim-only auto-dedup GROUP BY. Default
-    # (``None`` here) keeps the v3 SlayerQuery default (``True``). Set
-    # ``False`` to emit raw rows.
-    distinct_dimension_values: bool | None = None
-    # How aggregates resolve query dimensions unattributable from their root (associate|error).
-    to_many_handling: str | None = None
-    dry_run: bool | None = None
-    explain: bool | None = None
-    variables: dict[str, Any] | None = None
-    # Run-by-name only: clauses merged into the saved query's final stage.
-    refine: QueryRefinement | None = None
-
-    _deprecated_inputs: tuple[DeprecatedInputWarning, ...] = PrivateAttr(default=())
-
-    @model_validator(mode="wrap")
-    @classmethod
-    def _prepare_query_input(cls, data: Any, handler: ModelWrapValidatorHandler["QueryRequest"]) -> "QueryRequest":
-        payloads: list[DeprecatedInputWarning] = []
-        data = without_null_version(data)
-        fresh = isinstance(data, dict) and "version" not in data
-        if isinstance(data, dict):
-            data, payloads = prepare_query_input(data)
-        request = handler(data)
-        request._deprecated_inputs = tuple(payloads)
-        if fresh:
-            warn_fresh_broadcast(request.to_many_handling)
-        return request
-
-    @property
-    def deprecated_inputs(self) -> tuple[DeprecatedInputWarning, ...]:
-        """Deprecations of the input forms converted while building this request."""
-        return self._deprecated_inputs
-
-    @model_validator(mode="after")
-    def _one_extension_per_dataset(self) -> "QueryRequest":
-        check_unique_extensions(self.extensions)
-        return self
-
-
-_RUN_BY_NAME_FIELDS = frozenset({"name", "variables", "dry_run", "explain", "refine"})
-
-
-def _refuses_unknown_key(exc: ValueError) -> bool:
-    """Whether ``exc`` is, or is a validation error raised by, an unknown-key refusal."""
-    if isinstance(exc, UnknownKeyError):
-        return True
-    return isinstance(exc, ValidationError) and any(
-        isinstance((err.get("ctx") or {}).get("error"), UnknownKeyError) for err in exc.errors())
 
 
 def _dumped(warnings: list[SlayerWarning]) -> list[dict[str, Any]]:
     return [w.model_dump(mode="json") for w in warnings]
-
-
-class QueryListRequest(BaseModel):
-    """Body shape for multi-stage DAG queries at ``POST /query``.
-
-    ``queries`` is a non-empty list of query dicts forming a DAG —
-    same shape as ``engine.execute(query=[...])`` and the MCP ``query``
-    tool's list form. Order doesn't matter; the engine auto-sorts.
-    Top-level ``variables`` / ``dry_run`` / ``explain`` apply to the
-    whole execution.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    queries: list[dict[str, Any]]
-    variables: dict[str, Any] | None = None
-    dry_run: bool | None = None
-    explain: bool | None = None
 
 
 class FieldMetadataResponse(BaseModel):
@@ -182,6 +95,8 @@ class QueryResponse(BaseModel):
     population_inferred: bool = False
     # The datasets supplying the rows (``["unit"]`` with no dimensions).
     row_sources: list[str] = []
+    # The query's zone when one is set.
+    time_zone: str | None = None
     # Advisories about the query itself — slack-normalization
     # rewrites and filters that were dropped as unreachable. One list, each
     # entry tagged with a ``kind`` discriminator the consumer switches on.
@@ -341,7 +256,9 @@ class InspectRequest(BaseModel):
 
 
 class _UsageMiddleware:
-    """Counts each REST request by its matched route template; requests under ``mounted`` count themselves."""
+    """Counts each REST request by its matched route template; requests under ``mounted`` count themselves, and a
+    ``/graphql`` request other than ``POST`` is not counted. A failure the route marks counts in place of the status
+    class."""
 
     def __init__(self, app: ASGIApp, *, mounted: str) -> None:
         self.app = app
@@ -349,7 +266,8 @@ class _UsageMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
-        if scope["type"] != "http" or not usage_reporting.is_active() or path == self.mounted or path.startswith(f"{self.mounted}/"):
+        if (scope["type"] != "http" or not usage_reporting.is_active() or path == self.mounted
+                or path.startswith(f"{self.mounted}/") or (path == GRAPHQL_PATH and scope.get("method") != "POST")):
             await self.app(scope, receive, send)
             return
         status: list[int] = []
@@ -363,16 +281,18 @@ class _UsageMiddleware:
             try:
                 await self.app(scope, receive, capture)
             except BaseException as exc:
-                self._record(scope, error=exc, dry_run=action.dry_run)
+                self._record(scope, error=exc, action=action)
                 raise
-        error = usage_reporting.HttpError(status[0]) if status and status[0] >= 400 else None
-        self._record(scope, error=error, dry_run=action.dry_run)
+        error = action.failure or (usage_reporting.HttpError(status[0]) if status and status[0] >= 400 else None)
+        self._record(scope, error=error, action=action)
 
     @staticmethod
-    def _record(scope: Scope, *, error: BaseException | None, dry_run: bool) -> None:
+    def _record(scope: Scope, *, error: BaseException | None, action: usage_reporting.Action) -> None:
         route = scope.get("route")
         token = _REPLACEMENT_ROUTES.get(route.path, route.path) if isinstance(route, APIRoute) else "other"
-        usage_reporting.record(surface="rest", token=token, error=error, dry_run=dry_run)
+        if action.introspection:
+            token = f"{token}:introspection"
+        usage_reporting.record(surface="rest", token=token, error=error, dry_run=action.dry_run)
 
 
 #: Each pre-2.0 route template, by its replacement.
@@ -450,10 +370,12 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     always_load_query: bool = False,
     client_factory: ClientFactory | None = None,
     host: str = "127.0.0.1",
+    graphiql: bool = False,
 ) -> FastAPI:
     """The REST app with the MCP server mounted at ``/mcp``; a loopback ``host`` keeps its DNS-rebinding check."""
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)
+    graphql_settings = GraphQLSettings.from_env()
     # Every route reads datasets, and the live database, through the server's engine.
     storage = engine.storage
     # Seed conceptual-help memories once here; the embedded MCP
@@ -475,6 +397,9 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             for owned in (engine, getattr(mcp, "_slayer_engine")):
                 stack.callback(owned.close)
                 stack.push_async_callback(owned.aclose)
+            # The first GraphQL schema builds in the background; a failed build fails no startup.
+            live_schema.start()
+            stack.push_async_callback(live_schema.stop)
             yield
 
     app = FastAPI(title="SLayer", version=_slayer_version(), lifespan=lifespan)
@@ -491,6 +416,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     )
     mcp_app = mcp.sse_app(host=host)
     app.mount(_MCP_MOUNT, mcp_app)
+    live_schema = add_graphql_route(app, engine=engine, settings=graphql_settings, graphiql=graphiql, run=run_query)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -501,8 +427,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         as ``request`` validated them."""
         wrapper: dict[str, Any] = {}
         if isinstance(body, dict):
-            wrapper = {k: v for k, v in body.items() if k in _RUN_BY_NAME_FIELDS}
-            body = {k: v for k, v in body.items() if k not in _RUN_BY_NAME_FIELDS}
+            wrapper = {k: v for k, v in body.items() if k in RUN_BY_NAME_FIELDS}
+            body = {k: v for k, v in body.items() if k not in RUN_BY_NAME_FIELDS}
         flags = {"dry_run": bool(request.dry_run), "explain": bool(request.explain)}
         name = wrapper.get("name")
         if name is not None and body:
@@ -539,6 +465,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             population=result.population,
             population_inferred=result.population_inferred,
             row_sources=list(result.row_sources),
+            time_zone=result.time_zone,
         )
         if dry_run or explain:
             response.sql = result.sql
@@ -587,71 +514,9 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             if parse_conformance(conformance) is Conformance.OSSIE_L3:
                 result, flags = await _strict_query(await http_request.json(), request=request)
                 return _query_response(result, **flags)
-            # Multi-stage DAG: body is ``{"queries": [...], "variables": ...,
-            # "dry_run": ..., "explain": ...}``. Mirrors the MCP ``query``
-            # tool's list form and ``engine.execute(query=[...])``.
-            # Engine auto-sorts the list and validates DAG invariants.
-            run_kwargs: dict[str, Any] = {}
-            # Conversions made while parsing the request body; the query built from its dump carries none.
-            request_deprecations = request.deprecated_inputs if isinstance(request, QueryRequest) else ()
-            if isinstance(request, QueryListRequest):
-                if not request.queries:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="'queries' must be a non-empty list.",
-                    )
-                dry_run = bool(request.dry_run)
-                explain = bool(request.explain)
-                run_query: Any = list(request.queries)
-                variables = request.variables or {}
-            # Run-by-name: ``{"name": "<dataset>", "refine": {...}, "variables": {...}}``
-            # runs the dataset's stored backing query, ``refine`` merged into its
-            # final stage. Any other query field (even ``null``) is rejected.
-            elif request.name is not None:
-                if request.model_fields_set - _RUN_BY_NAME_FIELDS or request.model_extra or request.deprecated_inputs:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=(
-                            "When 'name' is supplied for run-by-name, put query clauses in "
-                            "'refine' (only 'variables', 'dry_run', 'explain' and 'refine' "
-                            "are allowed)."
-                        ),
-                    )
-                dry_run = bool(request.dry_run)
-                explain = bool(request.explain)
-                run_query = request.name
-                variables = request.variables or {}
-                run_kwargs["refine"] = request.refine
-            elif "refine" in request.model_fields_set:
-                raise HTTPException(
-                    status_code=400,
-                    detail="'refine' requires 'name' (a saved query-backed dataset).",
-                )
-            else:
-                # A rootless query (no name, no population) is valid —
-                # the engine infers the population. The query must still project
-                # something, which SlayerQuery validation enforces downstream.
-                # Exactly the keys sent, nulls included, so SlayerQuery sees every key it must refuse.
-                payload = request.model_dump(exclude_unset=True)
-                # ``variables`` is consumed at execute() level, not part of
-                # SlayerQuery's filter-substitution variables (those merge
-                # automatically via the kwarg path).
-                variables = payload.pop("variables", None)
-                # ``dry_run``/``explain`` are execution-mode flags only — pop
-                # them here and pass as engine kwargs so v3 SlayerQuery
-                # (extra="forbid") doesn't reject them.
-                dry_run = bool(payload.pop("dry_run", False))
-                explain = bool(payload.pop("explain", False))
-                with broadcast_already_warned():
-                    run_query = SlayerQuery.model_validate(payload)
-            if dry_run:
-                usage_reporting.mark_dry_run()
-            usage_reporting.observe_query(run_query)
-            result = await engine.execute(
-                query=run_query, variables=variables, dry_run=dry_run, explain=explain, **run_kwargs,
-            )
-            usage_reporting.observe_executed(result)
-            return _query_response(result, dry_run=dry_run, explain=explain, deprecations=request_deprecations)
+            run = await run_query(engine=engine, body=request)
+            return _query_response(run.result, dry_run=run.dry_run, explain=run.explain,
+                                   deprecations=run.deprecations)
         except OssieQueryError as refusal:
             raise HTTPException(status_code=400, detail=refusal.detail())
         except SchemaDriftError as drift:
@@ -666,9 +531,16 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                     "original": str(drift.__cause__) if drift.__cause__ else None,
                 },
             )
+        except DATABASE_FAILURES as failure:
+            logger.exception("Database failure while running a query: %s", failure)
+            raise HTTPException(
+                status_code=502, detail={"error": "database_error", "kind": database_failure_kind(failure)},
+            ) from failure
+        except QueryInputError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         except ValueError as e:
             # SlayerError subclasses ValueError; an unknown key is a malformed body (422), the rest 400.
-            raise HTTPException(status_code=422 if _refuses_unknown_key(e) else 400, detail=str(e))
+            raise HTTPException(status_code=422 if refuses_unknown_key(e) else 400, detail=str(e))
 
     @app.get("/datasets")
     async def list_datasets(

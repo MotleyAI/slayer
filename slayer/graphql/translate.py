@@ -1,0 +1,373 @@
+"""One dataset root field to one query and its rows back to nested objects; filter operands become variables, and
+the query's own names are written back as the GraphQL paths they stand for."""
+
+from __future__ import annotations
+
+import decimal
+import re
+from collections.abc import Mapping
+from typing import Any
+
+from graphql import FieldNode, GraphQLResolveInfo
+from pydantic import BaseModel
+
+from slayer.core.enums import DataType
+from slayer.core.format import finite_or_null
+from slayer.core.query import SlayerQuery
+from slayer.core.syntax import (
+    BoolOp,
+    Cmp,
+    DateTrunc,
+    Literal,
+    ParsedExpr,
+    Placeholder,
+    ScalarCall,
+    TupleLit,
+    UnaryOp,
+    canonical_metric_text,
+    metric_text_at_path,
+    parse_expr,
+)
+from slayer.core.time_zones import check_zone
+from slayer.graphql.catalog import AGGREGATE, DatasetEntry, Resolved
+from slayer.graphql.members import COUNT, Member
+from slayer.graphql.scalars import SCALARS
+from slayer.graphql.selection import Fragments, Path, collect, plain_variables
+from slayer.graphql.types import scalar_of
+
+# A filter folds to a ``core.syntax`` node, or to ``True`` / ``False`` when it is constant.
+Condition = ParsedExpr | bool
+_COMPARISONS = {"eq": "==", "ne": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
+# Each pattern operator: the query language's function, and whether it is negated.
+_PATTERNS = {"like": ("like", False), "notLike": ("like", True), "ilike": ("ilike", False)}
+_TIME_TYPES = frozenset({DataType.DATE, DataType.TIME, DataType.DATETIME, DataType.DATETIME_TZ})
+_TEXT_TYPES = _TIME_TYPES | {DataType.STRING}
+VARIABLE_PREFIX = "__slayer_w"
+
+
+class QueryRefused(ValueError):
+    """A path the root field's dataset does not have."""
+
+
+class Selected(BaseModel):
+    """What a root field selects: each leaf, and each nested object, by schema field names in first-seen order."""
+
+    leaves: list[Path]
+    objects: list[Path]
+
+
+class Translated(BaseModel):
+    """The query for one root field, its variables, the path of each result column in the result object, and the
+    GraphQL wording of each name the query uses for a field or operand."""
+
+    query: SlayerQuery
+    variables: dict[str, Any]
+    columns: dict[str, Path]
+    names: dict[str, str]
+
+
+def selected(info: GraphQLResolveInfo) -> Selected:
+    """The leaves and nested objects the root field selects, through fragments and directives."""
+    fragments = Fragments(info.fragments)
+    variables = plain_variables(info.variable_values)
+    seen: dict[tuple[Path, bool], None] = {}
+
+    def walk(field: FieldNode, prefix: Path) -> None:
+        for inner in collect(field.selection_set, fragments=fragments, variables=variables):
+            if inner.name.value.startswith("__"):
+                continue
+            path = (*prefix, inner.name.value)
+            seen[(path, inner.selection_set is None)] = None
+            walk(inner, path)
+
+    for node in info.field_nodes:
+        walk(node, ())
+    return Selected(leaves=[p for p, leaf in seen if leaf], objects=[p for p, leaf in seen if not leaf])
+
+
+def order_leaves(entry: Mapping[str, Any], *, prefix: Path = ()) -> list[tuple[Path, str]]:
+    """Every member path an ``orderBy`` entry names, with its direction."""
+    found: list[tuple[Path, str]] = []
+    for key, value in entry.items():
+        if value is None:
+            continue
+        if isinstance(value, Mapping):
+            found.extend(order_leaves(value, prefix=(*prefix, key)))
+        else:
+            found.append(((*prefix, key), value))
+    return found
+
+
+def _flat(op: str, parts: list[Condition]) -> list[Condition]:
+    """``parts`` with each nested ``op`` of the same kind spliced in."""
+    out: list[Condition] = []
+    for part in parts:
+        out.extend(part.operands if isinstance(part, BoolOp) and part.op == op else (part,))
+    return out
+
+
+def _all(parts: list[Condition]) -> Condition:
+    """The conjunction of ``parts``, folding the constants and flattening nested conjunctions."""
+    if any(p is False for p in parts):
+        return False
+    kept = _flat("and", [p for p in parts if p is not True])
+    if not kept:
+        return True
+    return kept[0] if len(kept) == 1 else BoolOp(op="and", operands=tuple(kept))
+
+
+def _any(parts: list[Condition]) -> Condition:
+    """The disjunction of ``parts``, folding the constants and flattening nested disjunctions."""
+    if any(p is True for p in parts):
+        return True
+    kept = _flat("or", [p for p in parts if p is not False])
+    if not kept:
+        return False
+    return kept[0] if len(kept) == 1 else BoolOp(op="or", operands=tuple(kept))
+
+
+def _negated(part: Condition) -> Condition:
+    """``not part``, a double negation removed."""
+    if isinstance(part, bool):
+        return not part
+    if isinstance(part, UnaryOp) and part.op == "not":
+        return part.operand
+    return UnaryOp(op="not", operand=part)
+
+
+def _binds_as_text(member: Member, *, grain: str | None, value: Any) -> bool:
+    """Whether an operand binds in a text slot: a ``Value`` operand by its JSON type, any other by its scalar."""
+    if grain is not None:
+        return True
+    if scalar_of(member) is SCALARS["Value"]:
+        return isinstance(value, str)
+    return member.data_type in _TEXT_TYPES
+
+
+def _bound(value: Any) -> Any:
+    """``value`` as a query variable holds it: a decimal as its exact digits."""
+    if isinstance(value, list):
+        return [_bound(v) for v in value]
+    return str(value) if isinstance(value, decimal.Decimal) else value
+
+
+def wording(path: Path, *, grain: str | None) -> str:
+    """How a GraphQL client names the member at ``path``: dotted, with a granularity in braces."""
+    return f"{'.'.join(path[:-1])} {{ {path[-1]} }}" if grain is not None else ".".join(path)
+
+
+class _Builder:
+    """Builds one root field's references and filter nodes, collecting each operand as a variable named by its path."""
+
+    def __init__(self, entry: DatasetEntry) -> None:
+        self.entry = entry
+        self.variables: dict[str, Any] = {}
+        self.operands: dict[str, str] = {}
+
+    def resolve(self, path: Path) -> Resolved:
+        found = self.entry.resolve(path)
+        if found is None:
+            raise QueryRefused(f"{'.'.join(path)!r} is not a field of {self.entry.dataset}.")
+        return found
+
+    def text(self, resolved: Resolved) -> str:
+        """The member's qualified text: read from the root dataset along its relationship path."""
+        return metric_text_at_path(resolved.member.expression, path=(self.entry.dataset, *resolved.tokens))
+
+    def operand(self, resolved: Resolved) -> ParsedExpr:
+        node = parse_expr(self.text(resolved))
+        return node if resolved.grain is None else DateTrunc(unit=resolved.grain, value=node)
+
+    def slot(self, value: Any, *, as_text: bool, at: str) -> Any:
+        """A variable holding ``value``: a text slot, or a number, boolean or list slot."""
+        name = f"{VARIABLE_PREFIX}{len(self.variables)}"
+        self.variables[name] = _bound(value)
+        self.operands[name] = at
+        return Literal(value=f"{{{name}}}") if as_text else Placeholder(name=name)
+
+    def members(self, resolved: Resolved, *, values: list[Any], at: str) -> Any:
+        """The right side of ``in`` / ``notIn``: a parenthesized list of text slots on a time member, else one list
+        slot."""
+        if resolved.grain is None and resolved.member.data_type not in _TIME_TYPES:
+            return self.slot(values, as_text=False, at=at)
+        return TupleLit(elements=tuple(self.slot(v, as_text=True, at=f"{at}.{i}") for i, v in enumerate(values)))
+
+    def leaf(self, resolved: Resolved, *, ops: Mapping[str, Any], at: str) -> Condition:
+        """The conditions one filter input puts on a member, all of which must hold."""
+        left = self.operand(resolved)
+        parts: list[Condition] = []
+        for op, value in ops.items():
+            if op == "isNull":
+                if value is not None:
+                    parts.append(Cmp(op="is" if value else "is not", left=left, right=Literal(value=None)))
+            elif value is None and op in ("eq", "ne"):
+                parts.append(Cmp(op="is" if op == "eq" else "is not", left=left, right=Literal(value=None)))
+            elif op in ("in", "notIn"):
+                right = (self.members(resolved, values=value, at=f"{at}.{op}") if isinstance(value, list)
+                         else self.slot(value, as_text=False, at=f"{at}.{op}"))
+                parts.append(Cmp(op="in" if op == "in" else "not in", left=left, right=right))
+            elif op in _PATTERNS:
+                name, negated = _PATTERNS[op]
+                match = ScalarCall(name=name, args=(left, self.slot(value, as_text=True, at=f"{at}.{op}")))
+                parts.append(UnaryOp(op="not", operand=match) if negated else match)
+            else:
+                text = _binds_as_text(resolved.member, grain=resolved.grain, value=value)
+                parts.append(Cmp(op=_COMPARISONS[op], left=left, right=self.slot(value, as_text=text,
+                                                                                 at=f"{at}.{op}")))
+        return _all(parts)
+
+    def where(self, where: Mapping[str, Any], *, prefix: Path = (), at: str = "where") -> Condition:
+        """The condition a ``where`` input sets at the relationship path ``prefix``: every entry holds."""
+        spec = self.entry.spec_at(prefix)
+        parts: list[Condition] = []
+        for key, value in where.items():
+            if value is None:
+                continue
+            here = f"{at}.{key}"
+            if key == "and":
+                parts.append(_all([self.where(sub, prefix=prefix, at=f"{here}.{i}") for i, sub in enumerate(value)]))
+            elif key == "or":
+                parts.append(_any([self.where(sub, prefix=prefix, at=f"{here}.{i}") for i, sub in enumerate(value)]))
+            elif key == "not":
+                parts.append(_negated(self.where(value, prefix=prefix, at=here)))
+            elif key == AGGREGATE:
+                parts.append(self._aggregate(value, prefix=prefix, at=here))
+            elif key in spec.hops:
+                parts.append(self.where(value, prefix=(*prefix, key), at=here))
+            elif spec.members[key].is_time:
+                parts.append(_all([self.leaf(self.resolve((*prefix, key, grain)), ops=ops, at=f"{here}.{grain}")
+                                   for grain, ops in value.items() if ops is not None]))
+            else:
+                parts.append(self.leaf(self.resolve((*prefix, key)), ops=value, at=here))
+        return _all(parts)
+
+    def _aggregate(self, where: Mapping[str, Any], *, prefix: Path, at: str) -> Condition:
+        parts: list[Condition] = []
+        for function, value in where.items():
+            if value is None:
+                continue
+            tails = [((COUNT,), value)] if function == COUNT else [
+                ((function, field), ops) for field, ops in value.items() if ops is not None]
+            parts.extend(self.leaf(self.resolve((*prefix, AGGREGATE, *tail)), ops=ops, at=".".join((at, *tail)))
+                         for tail, ops in tails)
+        return _all(parts)
+
+
+def _filters(condition: Condition) -> list[str] | None:
+    """The query's filter list for a folded condition: none when it always holds."""
+    if condition is True:
+        return None
+    return [canonical_metric_text(Literal(value=False) if condition is False else condition)]
+
+
+def translate(
+    entry: DatasetEntry,
+    *,
+    selection: Selected,
+    where: Mapping[str, Any] | None,
+    order_by: list[Mapping[str, Any]] | None,
+    limit: int | None,
+    offset: int | None,
+    time_zone: str | None = None,
+) -> Translated:
+    """The query a root field of ``entry`` runs, columns aliased to their paths. With ``orderBy``, the selected
+    dimensions that are not lists follow its entries, in document order, to break ties. An unknown ``time_zone``
+    raises the query's own ``TimeZoneError``."""
+    check_zone(time_zone, owner="a query")
+    builder = _Builder(entry)
+    dimensions: list[dict[str, str]] = []
+    time_dimensions: list[dict[str, str]] = []
+    metrics: list[dict[str, str]] = []
+    columns: dict[str, Path] = {}
+    names: dict[str, str] = {}
+    alias_by_path: dict[Path, str] = {}
+    tie_breakers: list[str] = []
+    for path in selection.leaves:
+        resolved = builder.resolve(path)
+        text = builder.text(resolved)
+        if resolved.member.kind == "metric":
+            alias = f"_m{len(metrics)}"
+            metrics.append({"metric": text, "alias": alias})
+        elif resolved.grain is None:
+            alias = f"_d{len(dimensions)}"
+            dimensions.append({"field": text, "alias": alias})
+        else:
+            alias = f"_t{len(time_dimensions)}"
+            time_dimensions.append({"field": text, "granularity": resolved.grain, "alias": alias})
+        if resolved.member.kind == "dimension" and not resolved.member.is_list:
+            tie_breakers.append(alias)
+        columns[alias] = path
+        names[alias] = wording(path, grain=resolved.grain)
+        alias_by_path[path] = alias
+    if not dimensions and not time_dimensions and not metrics:
+        metrics.append({"metric": metric_text_at_path(f"{COUNT}(*)", path=(entry.dataset,)), "alias": "_m0"})
+    order: list[dict[str, str]] = []
+    for item in order_by or []:
+        ((path, direction),) = order_leaves(item)
+        key = alias_by_path.get(path)
+        if key is None:
+            resolved = builder.resolve(path)
+            key = canonical_metric_text(builder.operand(resolved))
+            names[key] = wording(path, grain=resolved.grain)
+        order.append({"field": key, "direction": direction})
+    if order:
+        named = {o["field"] for o in order}
+        order.extend({"field": alias, "direction": "asc"} for alias in tie_breakers if alias not in named)
+    query = SlayerQuery.model_validate({
+        "population": entry.dataset,
+        "dimensions": dimensions or None,
+        "time_dimensions": time_dimensions or None,
+        "metrics": metrics,
+        "filter": _filters(builder.where(where or {})),
+        "order": order or None,
+        "limit": limit,
+        "offset": offset,
+        "time_zone": time_zone,
+    })
+    return Translated(query=query, variables=builder.variables, columns=columns,
+                      names={**names, **builder.operands})
+
+
+def _pattern(names: Mapping[str, str]) -> re.Pattern[str] | None:
+    if not names:
+        return None
+    alternatives = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    return re.compile(rf"(?<![\w.]){alternatives}(?!\w)")
+
+
+def in_graphql_terms(value: Any, *, names: Mapping[str, str]) -> Any:
+    """``value`` (text, or a warning's lists and objects) with each name of the query written as the GraphQL path it
+    stands for."""
+    pattern = _pattern(names)
+    if pattern is None:
+        return value
+
+    def rewrite(item: Any) -> Any:
+        if isinstance(item, str):
+            return pattern.sub(lambda m: names[m.group(0)], item)
+        if isinstance(item, list):
+            return [rewrite(v) for v in item]
+        if isinstance(item, dict):
+            return {k: rewrite(v) for k, v in item.items()}
+        return item
+
+    return rewrite(value)
+
+
+def shape(rows: list[dict[str, Any]], *, columns: dict[str, Path], objects: list[Path]) -> list[dict[str, Any]]:
+    """Flat result rows as nested objects keyed by schema field names; each selected object is present, if empty.
+    A row without one of ``columns`` raises ``KeyError``."""
+    shaped: list[dict[str, Any]] = []
+    for row in rows:
+        out: dict[str, Any] = {}
+        for path in objects:
+            node = out
+            for segment in path:
+                node = node.setdefault(segment, {})
+        for alias, path in columns.items():
+            node = out
+            for segment in path[:-1]:
+                node = node.setdefault(segment, {})
+            node[path[-1]] = finite_or_null(row[alias])
+        shaped.append(out)
+    return shaped

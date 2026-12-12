@@ -1,0 +1,150 @@
+"""The one name rule: adjusted and skipped datasource, dataset and member names, and type names that never depend on
+order."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from slayer.api.server import create_app
+from slayer.core.enums import DataType
+from slayer.core.graphql_names import graphql_names
+from slayer.core.models import Aggregation, DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
+from slayer.storage.yaml_storage import YAMLStorage
+from tests._graphql_fixtures import build_shop, customers_dataset, gql, orders_dataset, serving
+
+
+def _meta(client: TestClient) -> list[dict[str, Any]]:
+    response = gql(client, "{ _meta { skipped { datasource dataset member reason } } }")
+    return response.json()["data"]["_meta"]["skipped"]
+
+
+def _with_datasource(storage: YAMLStorage, *, base: Path, name: str, datasets: list[SlayerDataset]) -> None:
+    async def save() -> None:
+        await storage.save_datasource(DatasourceConfig(name=name, type="sqlite", database=str(base / "shop.db")))
+        for dataset in datasets:
+            await storage.save_dataset(dataset.model_copy(update={"data_source": name}))
+
+    asyncio.run(save())
+
+
+def test_a_type_name_that_would_start_with_a_double_underscore(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    _with_datasource(storage, base=tmp_path, name="_", datasets=[customers_dataset()])
+    client = serving(create_app(storage=storage))
+    assert gql(client, "{ __typename }").json()["data"] == {"__typename": "Query"}
+    body = gql(client, "{ shop { customers { region } } }").json()
+    assert "errors" not in body
+    assert body["data"]["shop"]["customers"]
+    assert {"datasource": "_", "dataset": "customers", "member": None, "reason": "invalid name"} in _meta(client)
+    assert not [s for s in _meta(client) if s["datasource"] == "_" and s["dataset"] is None]
+
+
+def test_a_datasource_with_nothing_to_show(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    secret = customers_dataset().model_copy(update={"name": "secret", "hidden": True})
+    _with_datasource(storage, base=tmp_path, name="a_b", datasets=[secret])
+    _with_datasource(storage, base=tmp_path, name="a-b", datasets=[orders_dataset().model_copy(
+        update={"relationships": []})])
+    client = serving(create_app(storage=storage))
+    body = gql(client, "{ a_b { orders { aggregate { count } } } _meta { adjusted { original name } } }").json()
+    assert "errors" not in body, body
+    assert {"original": "a-b", "name": "a_b"} in body["data"]["_meta"]["adjusted"]
+    assert not [s for s in _meta(client) if "secret" in (s["dataset"], s["member"]) or s["datasource"] == "a_b"]
+
+
+def _pair(*, x_to_y: str, y_to_x: str) -> dict[str, list[SlayerDataset]]:
+    def dataset(name: str, *, key: str, to: str) -> SlayerDataset:
+        return SlayerDataset(name=name, sql_table=name, data_source="d", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name=key, datatype=DataType.INTEGER)],
+            relationships=[DatasetRelationship(to=to, from_columns=[key], to_columns=["id"])])
+
+    return {"d": [dataset("x", key=x_to_y, to="y"), dataset("y", key=y_to_x, to="x")]}
+
+
+def test_relationships_that_cannot_be_addressed() -> None:
+    names = graphql_names(_pair(x_to_y="y_id", y_to_x="x_id"))
+    entries = [s for s in names.skipped if s.reason == "unaddressable relationship"]
+    assert {(s.dataset, s.member, s.kind) for s in entries} == {("x", "y", "relationship"), ("y", "x", "relationship")}
+    assert all("name the relationships" in (s.detail or "") for s in entries)
+
+
+def test_a_dataset_aggregation_named_count(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={
+        "aggregations": [Aggregation(name="Count", expression="SUM({value}) * 2")]})))
+    client = serving(create_app(storage=storage))
+    container = gql(client, '{ __type(name: "shop_orders_AggregateFunctions") { fields { name type { name } } } }')
+    fields = {f["name"]: f["type"]["name"] for f in container.json()["data"]["__type"]["fields"]}
+    assert fields["count"] == "Long"
+    assert "Count" not in fields
+    assert {"datasource": "shop", "dataset": "orders", "member": "Count", "reason": "reserved name"} in _meta(client)
+    body = gql(client, "{ shop { orders { aggregate { count } } } }").json()
+    assert body["data"]["shop"]["orders"] == [{"aggregate": {"count": 5}}]
+
+
+def test_names_that_differ_only_by_underscores_or_case(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={
+        "fields": [*orders_dataset().fields, DatasetField(name="orderedAt", datatype=DataType.DATETIME,
+                                                          expression="ordered_at")],
+        "aggregations": [Aggregation(name="foo_bar", expression="MAX({value})"),
+                         Aggregation(name="fooBar", expression="MIN({value})")]})))
+    client = serving(create_app(storage=storage))
+    types = {t["name"] for t in gql(client, "{ __schema { types { name } } }").json()["data"]["__schema"]["types"]}
+    assert {"shop_orders_Aggregate_foo_bar", "shop_orders_Aggregate_fooBar", "shop_orders_Time_ordered_at",
+            "shop_orders_Time_orderedAt"} <= types
+    assert not [n for n in types if n.startswith("shop") and n[-1].isdigit()]
+
+
+def test_datasets_in_two_datasources_whose_type_names_coincide(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    plain = orders_dataset().model_copy(update={"relationships": []})
+    _with_datasource(storage, base=tmp_path, name="sales",
+                     datasets=[plain.model_copy(update={"name": "eu_orders"}), customers_dataset()])
+    _with_datasource(storage, base=tmp_path, name="sales_eu",
+                     datasets=[plain, plain.model_copy(update={"name": "returns"})])
+    client = serving(create_app(storage=storage))
+    coinciding = {(s["datasource"], s["dataset"]) for s in _meta(client) if s["reason"] == "coinciding type names"}
+    assert coinciding == {("sales", "eu_orders"), ("sales_eu", "orders")}
+    body = gql(client, "{ sales { customers { aggregate { count } } } sales_eu { returns { aggregate { count } } } }")
+    assert "errors" not in body.json(), body.text
+    for document in ("{ sales { eu_orders { id } } }", "{ sales_eu { orders { id } } }"):
+        assert gql(client, document).status_code == 400
+
+
+def test_a_coincidence_names_its_rival() -> None:
+    names = graphql_names({"shop": [orders_dataset(), orders_dataset().model_copy(
+        update={"name": "orders_Aggregate", "relationships": []})]})
+    details = {s.dataset: s.detail for s in names.skipped if s.reason == "coinciding type names"}
+    assert "'shop.orders_Aggregate'" in (details["orders"] or "")
+    assert "'shop.orders'" in (details["orders_Aggregate"] or "")
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_the_result_does_not_depend_on_storage_order(order: int) -> None:
+    datasources = {name: [customers_dataset(data_source=name)] for name in ("sales-eu", "sales_eu", "eu-west", "eu west")}
+    names = graphql_names(dict(list(datasources.items())[::order]))
+    assert names.namespaces == {"sales_eu": "sales_eu"}
+    assert {s.datasource for s in names.skipped if s.kind == "datasource"} == {"sales-eu", "eu-west", "eu west"}
+    assert {s.reason for s in names.skipped} == {"collision"}
+
+
+def test_a_dataset_name_holding_a_newline_is_adjusted_and_logged_on_one_line(tmp_path: Path, caplog: Any) -> None:
+    names = graphql_names({"shop": [customers_dataset().model_copy(update={"name": "a\nb"})]})
+    assert names.datasets == {"shop": {"a\nb": "a_b"}}
+    storage = build_shop(tmp_path)
+    clash = customers_dataset().model_copy(update={"name": "a\nb"})
+    asyncio.run(storage.save_dataset(clash))
+    asyncio.run(storage.save_dataset(clash.model_copy(update={"name": "a b"})))
+    with caplog.at_level("WARNING", logger="slayer.graphql.schema"):
+        assert gql(serving(create_app(storage=storage)), "{ __typename }").status_code == 200
+    lines = [r.getMessage() for r in caplog.records if "a\\nb" in r.getMessage()]
+    assert lines
+    assert all("\n" not in line for line in lines)
+

@@ -57,7 +57,19 @@ Response:
 
 The response also carries `population` (the named population, else the inferred dimension anchor), `population_inferred`
 (whether the rows were inferred) and `row_sources`, the datasets whose rows supplied the result (`["unit"]` with no dimensions) — see
-[Population](../concepts/queries.md#population).
+[Population](../concepts/queries.md#population). `time_zone` is the query's zone, or `null`. `attributes` holds the
+label and format of each column, split into `dimensions` and `metrics`. `sql` is present only with `dry_run` or `explain`.
+
+`POST /query` passes a negative `limit` or `offset` to the database unchanged, so the database decides the answer.
+
+Status codes:
+
+| Status | When |
+| -- | -- |
+| 200 | The query ran, or a `dry_run` / `explain` succeeded. |
+| 400 | The query is refused, for example an unknown reference or an ambiguous dataset name. `detail` is the message. |
+| 422 | The body names a key that the query does not read (`UnknownKeyError`), or a stored dataset no longer matches the database: `{"detail": {"error": "schema_drift", ...}}` (see [Schema Drift](../concepts/schema-drift.md)). |
+| 502 | The database failed: `{"detail": {"error": "database_error", "kind": ...}}`, where `kind` is `unavailable`, `authentication`, `refused`, `not_found` or `query_failed`. The body carries no database message; the server log has it. |
 
 Cell values use SLayer's one JSON encoding: a list is a JSON array, a decimal a number with its exact digits, a
 UUID its string, bytes `\x` + lowercase hex, an interval an ISO-8601 duration and NaN / ±Infinity `null`;
@@ -92,6 +104,15 @@ curl -X POST http://localhost:5143/query \
 `POST /query?conformance=ossie-l3` runs the body under the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md): the body is the query, beside the wrappers `variables`, `dry_run`, `explain`, `name` and `refine`, and a refusal answers 400 with `detail.code`.
 
 Multi-stage DAG bodies use `{"queries": [...]}` — each stage in the list honours its own `distinct_dimension_values`.
+
+### GraphQL
+
+```
+POST /graphql
+```
+
+The server also answers read-only GraphQL queries over the same models. See
+[GraphQL API](graphql.md).
 
 ### Datasets
 
@@ -130,7 +151,7 @@ curl -X POST http://localhost:5143/datasets \
   }'
 ```
 
-`POST /datasets` and `PUT /datasets/{name}` return `{"status": "created" | "updated", "name": ..., "warnings": [...]}`; `warnings` holds the same `kind`-tagged entries as a query response, here `deprecated_input`, `deprecated_spelling` and `narrowed_access` (the saved dataset reads tagged datasets whose access tags do not cover its own: `data_source`, `dataset`, `narrowed_by`).
+`POST /datasets` and `PUT /datasets/{name}` return `{"status": "created" | "updated", "name": ..., "warnings": [...]}`; `warnings` holds the same `kind`-tagged entries as a query response, here `deprecated_input`, `deprecated_spelling`, `narrowed_access` (the saved dataset reads tagged datasets whose access tags do not cover its own: `data_source`, `dataset`, `narrowed_by`) and `graphql_name` (a dataset or member the [GraphQL API](graphql.md) leaves out: `data_source`, `dataset`, `member` (`null` for a dataset), `member_kind`, `reason` and `detail`) and `builtin_aggregation_case` (a custom aggregation whose name differs from a built-in's only in case, which every surface runs as the built-in: `dataset`, `aggregation`, `builtin`).
 
 A query-backed dataset's `fields` are generated at save, so supplying them returns 400.
 

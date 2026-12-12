@@ -48,7 +48,13 @@ from slayer.core.names import NAME_PATTERN, folded_collisions, match_name
 from slayer.core import vocabulary
 from slayer.core.stored_rewrites import stored_input_rewritten
 from slayer.core.vocabulary import SOURCE_ORIGIN_KEYS, Spellings, attribute_used, converted_document, converted_input, method_twin, name_twins, old_keywords, renamed_input, same_ignoring_deprecations
-from slayer.core.warnings import DeprecatedInputWarning, NameCollisionWarning, SlayerUnknownStoredKeyWarning, UnknownStoredKeyWarning
+from slayer.core.warnings import (
+    BuiltinAggregationCaseWarning,
+    DeprecatedInputWarning,
+    NameCollisionWarning,
+    SlayerUnknownStoredKeyWarning,
+    UnknownStoredKeyWarning,
+)
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, GranularitySpec, definition_error, granularity_key
 from slayer.core.keys import RESERVED_SCALAR_NAMES
@@ -109,6 +115,15 @@ def _reject_reserved_prefix(name: str, label: str) -> None:
             f"{label} '{name}' must not start with {_RESERVED_NAME_PREFIX!r}; "
             f"that prefix is reserved for SLayer-internal identifiers."
         )
+
+
+def reserved_query_variable(dataset: "SlayerDataset") -> Optional[str]:
+    """The first of ``dataset``'s query variables, declared or referenced as ``{name}``, that starts with the reserved
+    ``__slayer_`` prefix, else ``None``; only a save asks, so a stored dataset with one still loads."""
+    from slayer.core.query import extract_dataset_variables  # ALLOW(import-not-top): circular — slayer.core.query imports SlayerDataset from this module
+    referenced = extract_dataset_variables(dataset)
+    names = sorted({*dataset.query_variables, *referenced.required, *referenced.optional})
+    return next((name for name in names if name.startswith(_RESERVED_NAME_PREFIX)), None)
 
 
 _NO_DOT = _SubstringRule(
@@ -966,6 +981,12 @@ def aggregation_definition(*, owner: "SlayerDataset | None", agg: str) -> Aggreg
     except AmbiguousReferenceError as e:
         raise AmbiguousAggregationError(dataset=owner.name, call=agg, candidates=e.candidates) from None
     return None if name is None else next(a for a in declared if a.name == name)
+
+
+def builtin_case_warnings(dataset: "SlayerDataset") -> list[BuiltinAggregationCaseWarning]:
+    """One warning per aggregation of ``dataset`` whose name equals a built-in's only without case."""
+    return [BuiltinAggregationCaseWarning(dataset=dataset.name, aggregation=a.name, builtin=a.name.lower())
+            for a in dataset.aggregations if a.name.lower() in BUILTIN_AGGREGATIONS and a.name != a.name.lower()]
 
 
 def shadows_library_function(aggregation: Aggregation) -> bool:

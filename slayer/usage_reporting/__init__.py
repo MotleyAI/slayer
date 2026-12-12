@@ -1,12 +1,15 @@
 """Anonymous usage reporting for processes started by the ``slayer`` CLI."""
 
 from slayer.usage_reporting.recorder import (
+    Action,
     HttpError,
     action,
     counting,
     flush,
     is_active,
     mark_dry_run,
+    mark_failed,
+    mark_introspection,
     observe_datasources,
     observe_executed,
     observe_mcp_client,
@@ -20,12 +23,15 @@ from slayer.usage_reporting.recorder import (
 )
 
 __all__ = [
+    "Action",
     "HttpError",
     "action",
     "counting",
     "flush",
     "is_active",
     "mark_dry_run",
+    "mark_failed",
+    "mark_introspection",
     "observe_datasources",
     "observe_executed",
     "observe_mcp_client",

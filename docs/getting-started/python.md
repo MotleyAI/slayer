@@ -208,6 +208,8 @@ See [Search](../concepts/search.md), [Memories](../concepts/memories.md), and th
 
 ## Embedded REST / MCP servers
 
+`create_app` also serves [GraphQL](../reference/graphql.md) at `/graphql`; pass `graphiql=True` to serve the GraphiQL page too.
+
 If you're mounting SLayer's REST or MCP surface inside your own process and want datasets freshly ingested by the time the server starts handling requests, pass `ingest_on_startup=True` to the constructor:
 
 ```python

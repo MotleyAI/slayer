@@ -26,5 +26,6 @@ Features available in at least one API but missing in at least one other.
 | Ingest: filter by schema | Y | Y | Y | All three support this (included for completeness of ingest row) |
 | Health check endpoint | Y | — | — | `GET /health` |
 | Start REST server | — | Y | — | `slayer serve` |
+| GraphQL queries | Y | — | — | `POST /graphql`; typed fields per dataset, no transforms or saved-query fields |
 | Start MCP server | — | Y | — | `slayer mcp` |
 | Conceptual help | Y | Y | Y | Seeded `memory:help.*` memories (from `slayer/memories/help_content/*.md`); read via `inspect(entity_type="memory")` / `slayer inspect memory:help.intro --type memory`, or `search` |
