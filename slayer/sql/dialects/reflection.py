@@ -455,9 +455,12 @@ def _list_inner(text: str) -> str | None:
     upper = text.upper()
     if upper == "ARRAY":
         return ""
-    bracket = re.fullmatch(r"(.+?)\s*\[[0-9]*\]", text, flags=re.DOTALL)
-    if bracket is not None:
-        return bracket.group(1)
+    if text.endswith("]"):
+        open_at = text.rfind("[")
+        element = text[:open_at].rstrip() if open_at >= 0 else ""
+        size = text[open_at + 1:-1]
+        if element and (not size or (size.isascii() and size.isdigit())):
+            return element
     if upper.startswith(("LIST(", "ARRAY(", "ARRAY<")) and upper.endswith((")", ">")):
         return text[min(i for i in (text.find("("), text.find("<")) if i >= 0) + 1:-1].strip()
     return None
@@ -476,13 +479,13 @@ def _type_name_kind(name: str | None, *, json_types: frozenset[str]) -> ResultCe
     return ResultCellKind.JSON if head in json_types and head != "ARRAY" else ResultCellKind.OTHER
 
 
-def result_cell_kind(column: ResultColumnType | None, *, json_types: frozenset[str]) -> ResultCellKind:
-    """``column``'s cell kind; a JSON type is one of ``json_types`` in any case or wrapper, Snowflake's ``ARRAY``
-    a list."""
-    if column is None:
+def result_cell_kind(result_type: ResultColumnType | None, *, json_types: frozenset[str]) -> ResultCellKind:
+    """``result_type``'s cell kind; a JSON type is one of ``json_types`` in any case or wrapper, Snowflake's
+    ``ARRAY`` a list."""
+    if result_type is None:
         return ResultCellKind.OTHER
-    kind = _type_name_kind(column.db_type, json_types=json_types)
-    return ResultCellKind.LIST if kind is ResultCellKind.OTHER and column.type.is_list else kind
+    kind = _type_name_kind(result_type.db_type, json_types=json_types)
+    return ResultCellKind.LIST if kind is ResultCellKind.OTHER and result_type.type.is_list else kind
 
 
 def result_column_type_of_name(
