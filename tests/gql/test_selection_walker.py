@@ -7,6 +7,7 @@ import threading
 from typing import Any
 
 import pytest
+from graphql import parse
 from graphql.validation.rules import overlapping_fields_can_be_merged
 from fastapi.testclient import TestClient
 
@@ -153,8 +154,12 @@ def test_repeated_fields_under_the_validation_threshold(client: TestClient) -> N
     "query Safe { __typename } query Other { " + "__typename " * 1000 + "}",
     "query Safe { __typename } fragment F on Query { " + "__typename " * 1000 + "}",
     "query Safe { " + "__typename @skip(if: true) " * 900 + "__typename }",
-], ids=["another-operation", "an-unspread-fragment", "skipped-selections"])
+    "query Safe { ...F } fragment F on Query { " + "__typename " * 1000 + "} fragment F on Query { __typename }",
+], ids=["another-operation", "an-unspread-fragment", "skipped-selections", "a-shadowed-fragment"])
 def test_repeated_fields_anywhere_in_the_document_are_refused(client: TestClient, document: str) -> None:
+    parsed = parse(document)
+    with pytest.raises(selection.WalkRefused):  # before validation, whose own budget graphql-core 3.2 lacks
+        selection.check_overlap(parsed)
     _refused(gql(client, document, operationName="Safe"), says="too many fields to validate")
 
 

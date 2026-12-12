@@ -53,9 +53,9 @@ class Fragments:
         return cls({d.name.value: d for d in document.definitions if isinstance(d, FragmentDefinitionNode)})
 
     @property
-    def expanded(self) -> set[str]:
-        """The names of the fragments expanded so far."""
-        return set(self._expanded)
+    def expanded(self) -> list[FragmentDefinitionNode]:
+        """The fragment definitions expanded so far; one shadowed by a later one of its name never is."""
+        return [self._definitions[name] for name in self._expanded]
 
     def charge(self, cost: int) -> None:
         """Count ``cost`` units of work; raises ``WalkRefused`` past the budget."""
@@ -181,12 +181,13 @@ def _spend_overlap(roots: list[SelectionSetNode], *, fragments: Fragments, spent
 
 def check_overlap(document: DocumentNode) -> None:
     """Refuse a ``document`` with more repeated fields than graphql-core 3.3 lets it validate: every operation, then
-    every fragment no operation spreads; raises ``WalkRefused``."""
+    every fragment definition no operation spreads; raises ``WalkRefused``."""
     fragments = Fragments.of(document)
     spent = _spend_overlap([d.selection_set for d in document.definitions if isinstance(d, OperationDefinitionNode)],
                            fragments=fragments, spent=0)
+    expanded = {id(d) for d in fragments.expanded}
     _spend_overlap([d.selection_set for d in document.definitions
-                    if isinstance(d, FragmentDefinitionNode) and d.name.value not in fragments.expanded],
+                    if isinstance(d, FragmentDefinitionNode) and id(d) not in expanded],
                    fragments=fragments, spent=spent)
 
 
