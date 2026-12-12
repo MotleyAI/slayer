@@ -14,6 +14,7 @@ from slayer.sql import connection_policy
 from slayer.sql.dialects import ca_files
 from slayer.sql.dialects.base import TIER2_LIBRARY, TIER2_NATIVE_FUNCTIONS, NativeFn, SqlDialect
 from slayer.sql.dialects.connection import refusal, require, require_choice, unverified_tls, url_flag
+from slayer.sql.dialects.reflection import CatalogConnection, LevelEquality, NameEquality, TableLocation
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -63,7 +64,10 @@ class SparkDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = False
     sqlglot_name: str = "spark"
     database_name: ClassVar[str] = "Spark"
-    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema"})
+    #: The Hive metastore stores database and table names lower-cased; Spark reserves no system database name.
+    name_equality: ClassVar[NameEquality] = NameEquality(
+        schemas=LevelEquality(rule="lower"), tables=LevelEquality(rule="lower"),
+    )
     library_functions: ClassVar[frozenset[str]] = TIER2_LIBRARY
     native_functions: ClassVar[frozenset[NativeFn]] = TIER2_NATIVE_FUNCTIONS
     ilike_native: ClassVar[bool] = True
@@ -131,6 +135,16 @@ class SparkDialect(SqlDialect):
             return engine
 
         return ca_files.built_with_ca(pem, build)
+
+    def reflect_table_exists(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+        location: TableLocation,
+    ) -> bool:
+        """Whether ``location`` is listed, compared by Spark's name equality (impyla's ``has_table`` is exact)."""
+        schema = self.inspector_schema(location.schema_location)
+        key = self.name_equality.table_key(location.name, schema=schema)
+        return any(self.name_equality.table_key(name, schema=schema) == key
+                   for name in inspector.get_table_names(schema=schema) or [])
 
     def credentials_rejected(self, exc: BaseException) -> bool:
         return _REJECTED_LOGIN in str(exc)

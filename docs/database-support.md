@@ -154,6 +154,7 @@ SLayer compares catalog, schema and table names the way the connected database d
 | SQLite, DuckDB | ignoring the case of ASCII letters (`Shop` = `shop`, `Äpfel` ≠ `äpfel`) |
 | MySQL | exactly with `lower_case_table_names=0`; database and table names lower-cased with `1` or `2` |
 | Trino | lower-cased |
+| Spark | database and table names lower-cased |
 | SQL Server | database names by the server's collation, schema and table names by the current database's catalog collation (a contained database's own): ignoring case and accents where the collation does (kana type and width compare exactly) |
 | Snowflake | exactly; case-folded when the session has `QUOTED_IDENTIFIERS_IGNORE_CASE` on |
 | BigQuery | exactly, except a dataset created with `is_case_insensitive=TRUE`, whose own and tables' names are case-folded |
