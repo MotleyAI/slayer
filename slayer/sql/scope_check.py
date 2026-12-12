@@ -287,10 +287,24 @@ class _Columns(BaseModel):
             star = _star_of(projection)
             if star is None:
                 explicit.add(self.key(projection.alias_or_name))
-            elif wanted not in {self.key(_identifier_name(x)) for x in (star.args.get("except_") or [])} and (
-                    self._star_exports(select, projection, name)):
+            elif self._star_projects(select=select, projection=projection, star=star, name=name):
                 return True
         return wanted in explicit
+
+    def _star_projects(self, select: exp.Expr, projection: exp.Expr, star: exp.Star, name: str) -> bool:
+        """Whether ``star`` exports ``name`` after its ``EXCEPT`` and ``RENAME`` lists."""
+        wanted = self.key(name)
+        excluded = {self.key(_identifier_name(x)) for x in (star.args.get("except_") or [])}
+        if wanted in excluded:
+            return False
+        renames = {self.key(r.alias): _identifier_name(r.this) for r in (star.args.get("rename") or [])}
+        if wanted in renames:
+            source = renames[wanted]
+            return self.key(source) not in excluded and self._star_exports(
+                select=select, projection=projection, name=source)
+        if wanted in {self.key(source) for source in renames.values()}:
+            return False
+        return self._star_exports(select=select, projection=projection, name=name)
 
     def _star_exports(self, select: exp.Expr, projection: exp.Expr, name: str) -> bool:
         """Whether star ``projection`` of ``select`` exports ``name``: any plain name (unverifiable without a schema);
