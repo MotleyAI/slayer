@@ -44,7 +44,7 @@ from slayer.graphql.errors import (
     formatted,
     internal,
     invalid,
-    once_per_field,
+    log_once_per_field,
     request_failure,
 )
 from slayer.graphql.resolver import FieldPlan, QueryRunner, RequestRun, planned_field, resolve_field, run_fields
@@ -446,6 +446,7 @@ def _wants_page(request: Request) -> bool:
 def _execution_errors(errors: list[GraphQLError], *, data: Any, roots: list[Path]) -> list[dict[str, Any]]:
     """The answer's errors; usage counts the request failed, and the request span carries the error type."""
     request_probe = probes.current()
+    log_once_per_field(errors)
     if data is None:
         usage_reporting.mark_failed(InternalFailure())
         request_probe.set({_ERROR_TYPE: "INTERNAL"})
@@ -453,7 +454,7 @@ def _execution_errors(errors: list[GraphQLError], *, data: Any, roots: list[Path
     usage_reporting.mark_failed(request_failure(_first_failure(errors, roots=roots)))
     if any("code" not in (e.extensions or {}) for e in errors):  # a value failed to be written
         request_probe.set({_ERROR_TYPE: "INTERNAL"})
-    return [execution_error(e) for e in once_per_field(errors)]
+    return [execution_error(e) for e in errors]
 
 
 def _executed(

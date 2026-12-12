@@ -252,15 +252,28 @@ def test_a_longer_name_that_starts_with_a_mapped_name_is_kept() -> None:
     assert in_graphql_terms("orders.idle and orders.id, _d0", names=names) == "orders.idle and id, id"
 
 
-def test_one_error_per_field(tmp_path: Path) -> None:
+def test_one_error_per_position_one_log_line_per_field(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     storage = build_shop(tmp_path)
     _save_orders(storage, fields=(DatasetField(name="ratio", datatype=DataType.FLOAT, expression="status"),))
-    response = gql(serving(create_app(storage=storage)), "{ shop { orders(orderBy: [{id: ASC}]) { id ratio } } }")
+    client = serving(create_app(storage=storage))
+    with caplog.at_level(logging.ERROR, logger="slayer.graphql"):
+        response = gql(client, "{ shop { orders(orderBy: [{id: ASC}]) { id ratio } } }")
     body = response.json()
     assert [r["ratio"] for r in body["data"]["shop"]["orders"]] == [None] * 5
-    [error] = body["errors"]
-    assert (error["extensions"]["code"], error["path"]) == ("INTERNAL", ["shop", "orders", 0, "ratio"])
-    assert "paid" not in error["message"]
+    assert [(e["extensions"]["code"], e["path"]) for e in body["errors"]] == [
+        ("INTERNAL", ["shop", "orders", i, "ratio"]) for i in range(5)]
+    assert not any("paid" in e["message"] for e in body["errors"])
+    assert len([r for r in caplog.records if "cannot represent" in r.getMessage()]) == 1
+
+
+def test_aliases_of_one_field_log_one_line(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    storage = build_shop(tmp_path)
+    _save_orders(storage, fields=(DatasetField(name="ratio", datatype=DataType.FLOAT, expression="status"),))
+    client = serving(create_app(storage=storage))
+    with caplog.at_level(logging.ERROR, logger="slayer.graphql"):
+        response = gql(client, "{ shop { orders(orderBy: [{id: ASC}]) { id a: ratio b: ratio } } }")
+    assert len(response.json()["errors"]) == 10
+    assert len([r for r in caplog.records if "cannot represent" in r.getMessage()]) == 1
 
 
 @pytest.mark.parametrize(("accept", "status", "media_type"), [

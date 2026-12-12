@@ -69,7 +69,7 @@ The response media type SHALL be chosen from `application/graphql-response+json`
 
 #### Scenario: One error per field
 - **WHEN** a `Float` field of one root field holds a value it cannot represent in 100 rows
-- **THEN** `errors` holds one error for that field, at the first row's path, and the request counts as failed
+- **THEN** `errors` holds 100 `INTERNAL` errors, one at each row's path, the server log holds one line for that field, and the request counts as failed
 
 #### Scenario: A where nested too deeply explains itself
 - **WHEN** a client sends a `where` whose written filter is nested past the query language's nesting limit

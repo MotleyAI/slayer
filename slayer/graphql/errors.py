@@ -8,7 +8,7 @@ import re
 from collections.abc import Callable
 from typing import Any, Literal
 
-from graphql import GraphQLError
+from graphql import FieldNode, GraphQLError
 
 from slayer.core.errors import (
     DatasourceFieldError,
@@ -113,30 +113,36 @@ def formatted(error: GraphQLError, *, default: ErrorCode) -> dict[str, Any]:
 
 
 def execution_error(error: GraphQLError) -> dict[str, Any]:
-    """A run error as the response lists it; one without a code is ``INTERNAL``, its text only in the server log, and
-    for a value its type cannot represent, only the type's name."""
+    """A run error as the response lists it; one without a code is ``INTERNAL``, its text only in the server log."""
     if error.extensions and "code" in error.extensions:
         return formatted(error, default="INTERNAL")
-    unwritten = _UNWRITTEN.match(error.message)
-    if unwritten is not None:
-        logger.error("GraphQL field %s: a value its type %s cannot represent", error.path, unwritten.group(1))
-    elif " cannot represent " in error.message:
-        logger.error("GraphQL field %s: a value its type cannot represent", error.path)
-    else:
-        logger.error("GraphQL field %s failed: %s", error.path, error.message)
     out = internal()
     out.update({key: value for key, value in error.formatted.items() if key in ("locations", "path")})
     return out
 
 
-def once_per_field(errors: list[GraphQLError]) -> list[GraphQLError]:
-    """``errors`` with one error per schema field of each root field, the first; list indexes do not count."""
+def _field_key(error: GraphQLError) -> tuple[str, ...]:
+    """``error``'s path without list indexes, its last key the schema field's name rather than an alias."""
+    key = tuple(str(p) for p in error.path or () if isinstance(p, str))
+    node = error.nodes[0] if error.nodes else None
+    return (*key[:-1], node.name.value) if key and isinstance(node, FieldNode) else key
+
+
+def log_once_per_field(errors: list[GraphQLError]) -> None:
+    """Log each run error without a code once per schema field of its root field (list indexes do not count); for a
+    value its type cannot represent, only the type's name."""
     seen: set[tuple[str, ...]] = set()
-    kept: list[GraphQLError] = []
     for error in errors:
-        key = tuple(str(p) for p in error.path or () if isinstance(p, str))
+        if error.extensions and "code" in error.extensions:
+            continue
+        key = _field_key(error)
         if key and key in seen:
             continue
         seen.add(key)
-        kept.append(error)
-    return kept
+        unwritten = _UNWRITTEN.match(error.message)
+        if unwritten is not None:
+            logger.error("GraphQL field %s: a value its type %s cannot represent", error.path, unwritten.group(1))
+        elif " cannot represent " in error.message:
+            logger.error("GraphQL field %s: a value its type cannot represent", error.path)
+        else:
+            logger.error("GraphQL field %s failed: %s", error.path, error.message)
