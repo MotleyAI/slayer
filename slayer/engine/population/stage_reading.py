@@ -48,11 +48,11 @@ class SiblingStage(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     identity: str
-    stage: Optional[SlayerQuery] = None
-    named: Dict[str, SlayerQuery] = Field(default_factory=dict)
+    stage: Optional[InstanceOf[SlayerQuery]] = None
+    named: Dict[str, InstanceOf[SlayerQuery]] = Field(default_factory=dict)
     displays: Dict[str, str] = Field(default_factory=dict)
     sets: FrozenSet[str] = frozenset()
-    naming: Dict[str, SlayerDataset] = Field(default_factory=dict)
+    naming: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
 
 
 class _Reading(BaseModel):
