@@ -8,7 +8,7 @@
 
 ## 2. Implementation (pr-implement stage)
 
-- [ ] 2.1 `slayer/sql/dialects/spark.py`: drop the `system_schemas_any_case` override; declare `name_equality` with schemas and tables `lower`, catalogs exact — verify 1.1, 1.2, 1.3
-- [ ] 2.2 `SparkDialect.reflect_table_exists`: list the schema's tables through the Inspector and compare by `name_equality`'s table key — verify 1.4
-- [ ] 2.3 `docs/database-support.md` "How names compare": Spark row (database and table names lower-cased) — verify no new page, nav unchanged
-- [ ] 2.4 Run the Spark integration suite locally and the local test scope (`la-affected-tests`) — verify 1.5 and every affected test pass; `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline) and `poetry run la-arch-check` clean
+- [x] 2.1 `slayer/sql/dialects/spark.py`: drop the `system_schemas_any_case` override; declare `name_equality` with schemas and tables `lower`, catalogs exact — verify 1.1, 1.2, 1.3
+- [x] 2.2 `SparkDialect.reflect_table_exists`: list the schema's tables through the Inspector and compare by `name_equality`'s table key — verify 1.4
+- [x] 2.3 `docs/database-support.md` "How names compare": Spark row (database and table names lower-cased) — verify no new page, nav unchanged
+- [x] 2.4 Run the Spark integration suite locally and the local test scope (`la-affected-tests`) — verify 1.5 and every affected test pass; `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline) and `poetry run la-arch-check` clean
