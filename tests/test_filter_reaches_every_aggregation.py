@@ -107,8 +107,9 @@ async def test_a_filtered_term_equals_its_formula_filtered_at_every_depth(local:
     f"(ROW_NUMBER() OVER (ORDER BY orders.amount)){F}",
 ], ids=["row_level_aggregate_window", "row_level_ranking"])
 async def test_a_row_level_window_is_refused(local: SlayerQueryEngine, term: str) -> None:
+    query = SlayerQuery.model_validate(_q("orders.region", term))
     with pytest.raises(AggregationFilterError, match="holds none"):
-        await local.execute(SlayerQuery.model_validate(_q("orders.region", term)), dry_run=True)
+        await local.execute(query, dry_run=True)
 
 
 @MODULE_LOOP

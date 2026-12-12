@@ -2274,18 +2274,24 @@ class _FilterDistribution(BaseModel):
 
     def visit(self, key: ValueKey) -> ValueKey:
         if isinstance(key, AggregateKey):
+            visited = self._aggregate_children(key)
             if is_attached_source(key.source):
-                return key.model_copy(update={"source": self.visit(key.source)})
-            # Its aggregate-valued parameters are aggregates the term reads too.
-            update = {"source": self.visit(key.source), "args": tuple(self._parameter(a) for a in key.args),
-                      "kwargs": tuple((k, self._parameter(v)) for k, v in key.kwargs)}
+                return visited
             self.applied += 1
-            return self._conditioned(key.model_copy(update=update))
-        if isinstance(key, TransformKey):
-            return key.model_copy(update={"input": self.visit(key.input)})
-        if isinstance(key, (AttachedKey, WindowKey)) or not isinstance(key, VALUE_KEY_TYPES):
+            return self._conditioned(visited)
+        if isinstance(key, AttachedKey) or not isinstance(key, VALUE_KEY_TYPES):
             return key
         return key.map_children(self.visit)
+
+    def _aggregate_children(self, key: AggregateKey) -> AggregateKey:
+        """``key`` with every semantic child visited; never its own ``FILTER``, a row-level condition."""
+        update: Dict[str, Any] = {"source": self.visit(key.source), "args": tuple(self._parameter(a) for a in key.args),
+                                  "kwargs": tuple((k, self._parameter(v)) for k, v in key.kwargs)}
+        if key.partition_keys is not None:
+            partition = tuple(self.visit(p) for p in key.partition_keys)
+            if any(a is not b for a, b in zip(partition, key.partition_keys)):
+                update["partition_keys"] = Grain.of(partition)
+        return key.model_copy(update=update)
 
     def _parameter(self, value: Any) -> Any:
         return self.visit(value) if isinstance(value, VALUE_KEY_TYPES) else value

@@ -7,7 +7,10 @@ Customers 1 → 3 orders, 2 → 1 order, 3 → none; credits 10 / 20 / 40 (total
 from __future__ import annotations
 
 import contextlib
+import os
+import shutil
 import sqlite3
+import tempfile
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -104,15 +107,17 @@ BY_CONE = "sum(customers.credit, partition_by=customers.cone)"
 @MODULE_LOOP
 @pytest.mark.parametrize("dimension", ["orders.status", "orders.one", "orders.kst", "orders.slabel", "orders.ccred"])
 async def test_error_refuses_a_to_many_dimension(shop: _Seeded, dimension: str) -> None:
+    query = _q(CREDIT, dimension, mode="error")
     with pytest.raises(AssociationError):
-        await shop.engine.execute(_q(CREDIT, dimension, mode="error"))
+        await shop.engine.execute(query)
 
 
 @MODULE_LOOP
 @pytest.mark.parametrize("dimensions", [(), ("orders.one",)], ids=["no_dimension", "as_dimension"])
 async def test_error_refuses_a_to_many_constant_partition_key(shop: _Seeded, dimensions: tuple[str, ...]) -> None:
+    query = _q(BY_ONE, *dimensions, mode="error")
     with pytest.raises(PartitionKeyError):
-        await shop.engine.execute(_q(BY_ONE, *dimensions, mode="error"))
+        await shop.engine.execute(query)
 
 
 @MODULE_LOOP
@@ -137,8 +142,9 @@ async def test_a_field_reading_back_into_the_population(shop: _Seeded) -> None:
 
 @MODULE_LOOP
 async def test_associate_refuses_a_to_many_constant_partition_key_without_its_dimension(shop: _Seeded) -> None:
+    query = _q(BY_ONE, mode="associate")
     with pytest.raises(PartitionKeyError):
-        await shop.engine.execute(_q(BY_ONE, mode="associate"))
+        await shop.engine.execute(query)
 
 
 # --------------------------------------------------------------------------- #
@@ -164,8 +170,11 @@ async def test_a_derived_partition_key_over_a_grain_member_is_determined(shop: _
 # --------------------------------------------------------------------------- #
 def _runs(db_path: str, sql: str) -> list[tuple[Any, ...]]:
     connect = duckdb.connect if db_path.endswith(".duckdb") else sqlite3.connect
-    with contextlib.closing(connect(db_path)) as con:
-        return list(con.execute(sql).fetchall())
+    # A copy: DuckDB refuses a second in-process connection to the engine's file under another configuration.
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = shutil.copy(db_path, os.path.join(tmp, os.path.basename(db_path)))
+        with contextlib.closing(connect(copy)) as con:
+            return list(con.execute(sql).fetchall())
 
 
 @MODULE_LOOP

@@ -32,8 +32,8 @@ month gives NULL rather than comparing with an older one, and they read the buck
 before the query's date range. `lag` / `lead` shift by result row: NULL at the edges
 and blind to gaps. Prefer `change_pct` for growth and `time_shift` for custom
 arithmetic or a different grain (`time_shift(x, -1, 'year')` on months is
-year-over-year; `time_shift(cumsum(x), -1, 'year')` is the prior year-to-date, the shifted
-year's running total from its first month).
+year-over-year; `time_shift(cumsum(x), -1, 'year')` is the running total over the query's
+range moved back a year — the prior year-to-date under a year-to-date range).
 
 `consecutive_periods` takes a predicate (`sum(orders.amount) > 0`) or a value (true when
 non-NULL and non-zero); a false or missing bucket resets the run to 0.

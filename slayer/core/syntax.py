@@ -2330,7 +2330,15 @@ def _metric_refs(node: Any, *, scope: _MetricScope) -> Tuple[set, Optional[str]]
     if isinstance(node, AggCall):
         known = normalize_aggregation_name(node.agg) in BUILTIN_AGGREGATIONS or node.agg in scope.aggregations
         return set(), _aggregation_input_problem(node, scope=scope) if known else f"unknown aggregation {node.agg!r}"
-    children = [node.input] if isinstance(node, TransformCall) else _operands(node)
+    if isinstance(node, Filtered):
+        refs, problem = _metric_refs(node.operand, scope=scope)
+        return refs, problem or _inputs_problem([node.condition], reader="FILTER", scope=scope)
+    if isinstance(node, TransformCall):
+        children = [node.input]
+    elif isinstance(node, WindowCall):
+        children = [node.function]
+    else:
+        children = _operands(node)
     refs: set = set()
     for child in children:
         found, problem = _metric_refs(child, scope=scope)
@@ -2342,14 +2350,25 @@ def _metric_refs(node: Any, *, scope: _MetricScope) -> Tuple[set, Optional[str]]
 
 def _aggregation_input_problem(node: AggCall, *, scope: _MetricScope) -> Optional[str]:
     """The first name an aggregation reads that is neither a field nor a relationship path; unchecked without fields."""
+    inputs = [node.source, node.filter, *node.args, *(v for _, v in node.kwargs)]
+    return _inputs_problem(inputs, reader=f"aggregation {node.agg!r}", scope=scope)
+
+
+def _inputs_problem(inputs: List[Any], *, reader: str, scope: _MetricScope) -> Optional[str]:
+    """The first name ``inputs`` read, nested aggregations' included, that is neither a field nor a relationship path;
+    unchecked without fields."""
     if scope.fields is None:
         return None
-    inputs = [node.source, node.filter, *node.args, *(v for _, v in node.kwargs)]
     for leaf in (ref for value in inputs if value is not None for ref in walk_parsed_refs(value)):
-        if isinstance(leaf, Ref) and leaf.name not in scope.fields:
-            return f"aggregation {node.agg!r} reads {leaf.name!r}, which is not a field of the dataset"
-        if isinstance(leaf, DottedRef) and not (scope.relationship_path is not None and scope.relationship_path(tuple(leaf.parts))):
-            return f"aggregation {node.agg!r} reads {'.'.join(leaf.parts)!r}, which no relationship path reaches"
+        if isinstance(leaf, AggCall):
+            problem = _aggregation_input_problem(leaf, scope=scope)
+            if problem is not None:
+                return problem
+        elif isinstance(leaf, Ref) and leaf.name not in scope.fields:
+            return f"{reader} reads {leaf.name!r}, which is not a field of the dataset"
+        elif isinstance(leaf, DottedRef) and not (
+                scope.relationship_path is not None and scope.relationship_path(tuple(leaf.parts))):
+            return f"{reader} reads {'.'.join(leaf.parts)!r}, which no relationship path reaches"
     return None
 
 
@@ -2366,8 +2385,15 @@ def walk_parsed_refs(
 
     ``AggCall`` is yielded whole (args/kwargs/filter opaque); ``TransformCall``
     descends ``input`` only; a ``Filtered`` term's condition only under ``conditions``;
-    every other composite descends its operands.
+    every other composite descends its operands. A shared node is visited once.
     """
+    yield from _walk_parsed_refs(parsed, conditions=conditions, seen=set())
+
+
+def _walk_parsed_refs(parsed: Any, *, conditions: bool, seen: set) -> Iterator[Ref | DottedRef | AggCall]:
+    if id(parsed) in seen:
+        return
+    seen.add(id(parsed))
     if isinstance(parsed, (Ref, DottedRef, AggCall)):
         yield parsed
         return
@@ -2380,7 +2406,7 @@ def walk_parsed_refs(
     else:
         children = _operands(parsed)
     for child in children:
-        yield from walk_parsed_refs(child, conditions=conditions)
+        yield from _walk_parsed_refs(child, conditions=conditions, seen=seen)
 
 
 # ---------------------------------------------------------------------------
@@ -2464,46 +2490,52 @@ def _reject_bare_star_args(
         )
 
 
-def _onto_path(node: Any, *, path: Tuple[str, ...], memo: Optional[Dict[int, Any]] = None) -> Any:
-    """``node`` with every field leaf (and ``*``) read under the relationship ``path``; ``memo`` rewrites a node shared by
-    ``args`` and ``written_args`` once."""
-    memo = {} if memo is None else memo
-    if id(node) in memo:
-        return memo[id(node)]
-    memo[id(node)] = _onto_path_node(node, path=path, memo=memo)
-    return memo[id(node)]
-
-
-def _onto_path_node(node: Any, *, path: Tuple[str, ...], memo: Dict[int, Any]) -> Any:
+def _reference_onto_path(node: Ref | DottedRef | StarSource, *, path: Tuple[str, ...]) -> DottedRef:
     unquoted = (False,) * len(path)
-    if isinstance(node, Ref):
-        return DottedRef(parts=(*path, node.name), quoted=node.quoted, quoted_parts=(*unquoted, node.quoted),
-                         evaluated=node.evaluated)
-    if isinstance(node, DottedRef):
-        own = tuple(node.quoted_at(i) for i in range(len(node.parts)))
-        return DottedRef(parts=(*path, *node.parts), quoted=node.quoted, quoted_parts=(*unquoted, *own),
-                         evaluated=node.evaluated)
     if isinstance(node, StarSource):
         return DottedRef(parts=(*path, "*"))
-    if isinstance(node, ScalarCall):
-        args = tuple(_onto_path(a, path=path, memo=memo) for a in node.args)
-        written = None if node.written_args is None else tuple(_onto_path(a, path=path, memo=memo) for a in node.written_args)
-        return node.model_copy(update={"args": args, "written_args": written})
-    if isinstance(node, Cast):
-        written = None if node.written_args is None else tuple(_onto_path(a, path=path, memo=memo) for a in node.written_args)
-        return node.model_copy(update={"source": _onto_path(node.source, path=path, memo=memo), "written_args": written})
-    if isinstance(node, (DateTrunc, NamedArg)):
-        return node.model_copy(update={"value": _onto_path(node.value, path=path, memo=memo)})
-    if isinstance(node, (Arith, Cmp)):
-        return node.model_copy(update={"left": _onto_path(node.left, path=path, memo=memo), "right": _onto_path(node.right, path=path, memo=memo)})
-    if isinstance(node, UnaryOp):
-        return node.model_copy(update={"operand": _onto_path(node.operand, path=path, memo=memo)})
-    if isinstance(node, BoolOp):
-        return node.model_copy(update={"operands": tuple(_onto_path(o, path=path, memo=memo) for o in node.operands)})
-    if isinstance(node, Filtered):
-        return node.model_copy(update={"operand": _onto_path(node.operand, path=path, memo=memo),
-                                       "condition": _onto_path(node.condition, path=path, memo=memo)})
-    return node
+    own = dotted_quoting(node)
+    parts = (node.name,) if isinstance(node, Ref) else node.parts
+    return DottedRef(parts=(*path, *parts), quoted=node.quoted, quoted_parts=(*unquoted, *own), evaluated=node.evaluated)
+
+
+class _OntoPath:
+    """Rewrites every reference position (``walk_references``'s) under a relationship path; a shared node once."""
+
+    def __init__(self, path: Tuple[str, ...]) -> None:
+        self.path = path
+        self.memo: Dict[int, Any] = {}
+
+    def node(self, node: Any) -> Any:
+        if isinstance(node, tuple):
+            return tuple(self.node(item) for item in node)
+        if not isinstance(node, _BaseNode):
+            return node
+        if id(node) not in self.memo:
+            self.memo[id(node)] = self._rewritten(node)
+        return self.memo[id(node)]
+
+    def _rewritten(self, node: Any) -> Any:
+        if isinstance(node, (Ref, DottedRef, StarSource)):
+            return _reference_onto_path(node, path=self.path)
+        if isinstance(node, NamedArg):
+            return node if node.name in _WORD_ARGUMENTS else node.model_copy(update={"value": self.node(node.value)})
+        if isinstance(node, TransformCall):
+            return node.model_copy(update={
+                "input": self.node(node.input),
+                "args": tuple(self.node(a) if isinstance(a, NamedArg) and a.name in _TRANSFORM_REFERENCE_ARGUMENTS
+                              else a for a in node.args),
+                "kwargs": self._keywords(node.kwargs, keep=lambda name: name not in _TRANSFORM_REFERENCE_ARGUMENTS),
+            })
+        if isinstance(node, AggCall):
+            return node.model_copy(update={
+                "source": self.node(node.source), "args": self.node(node.args), "filter": self.node(node.filter),
+                "kwargs": self._keywords(node.kwargs, keep=lambda name: name in _WORD_ARGUMENTS),
+            })
+        return node.model_copy(update={f: self.node(getattr(node, f)) for f in type(node).model_fields})
+
+    def _keywords(self, kwargs: Tuple[Tuple[str, Any], ...], *, keep: Callable[[str], bool]) -> Tuple[Tuple[str, Any], ...]:
+        return tuple((name, value if keep(name) else self.node(value)) for name, value in kwargs)
 
 
 #: A transform argument that binds references; its others are scalars.
@@ -2580,8 +2612,8 @@ def map_refs(node: Any, fn: Callable[[Ref | DottedRef], Any]) -> Any:
 
 
 def onto_path(node: Any, path: Sequence[str]) -> Any:
-    """``node`` with every reference read under the relationship ``path``."""
-    return map_refs(node, lambda ref: _onto_path_node(ref, path=tuple(path), memo={})) if path else node
+    """``node`` with every reference and ``*``, at any depth, read under the relationship ``path``."""
+    return _OntoPath(tuple(path)).node(node) if path else node
 
 
 def _is_literal_arg(node: Any) -> bool:
@@ -2618,7 +2650,7 @@ def _method_call(
     original = _STATE.text
     if name.lower() in RESERVED_SCALAR_NAMES:
         args, kwargs = _keyword_args(args, kwargs)
-    twin_args: Tuple[Any, ...] = (_onto_path(args[0], path=path), *args[1:]) if args else ()
+    twin_args: Tuple[Any, ...] = (onto_path(args[0], path), *args[1:]) if args else ()
     reason = _method_call_refusal(name, args=args, kwargs=kwargs)
     message = (
         f"Invalid Mode-B expression {original!r}: the method call {'.'.join(path)}.{name}(...) "
@@ -3087,18 +3119,24 @@ def _interval_as_date_add(*, op: str, left: Any, right: Any) -> Optional[ScalarC
 
 
 def walk_parsed(node: Any) -> Iterator[Any]:
-    """Every node of a parsed tree, including call args, kwargs, agg sources and filters."""
+    """Every node of a parsed tree once (a shared node, as under ``BETWEEN``, too), including call args, kwargs, agg
+    sources and filters."""
+    yield from _walk_parsed(node, seen=set())
+
+
+def _walk_parsed(node: Any, *, seen: set) -> Iterator[Any]:
     if isinstance(node, tuple):
         for item in node:
-            yield from walk_parsed(item)
+            yield from _walk_parsed(item, seen=seen)
         return
-    if not isinstance(node, _BaseNode):
+    if not isinstance(node, _BaseNode) or id(node) in seen:
         return
+    seen.add(id(node))
     yield node
     for field in type(node).model_fields:
         # ``written_args`` records a spelling as written; ``args`` is the tree.
         if field != "written_args":
-            yield from walk_parsed(getattr(node, field))
+            yield from _walk_parsed(getattr(node, field), seen=seen)
 
 
 # ---------------------------------------------------------------------------
@@ -3261,8 +3299,7 @@ def respell_references(text: str, *, respell: Callable[[Any], Optional[Any]]) ->
     replaced: Dict[Tuple[int, int], str] = {}
     for node in walk_parsed(parsed):
         span = spans.get(id(node))
-        # ``BETWEEN`` shares one node between two comparisons: one span, one edit.
-        if span is None or span in replaced or (new := respell(node)) is None:
+        if span is None or (new := respell(node)) is None:
             continue
         written = canonical_metric_text(new)
         if not isinstance(new, (Ref, DottedRef, StarSource)):
@@ -3682,12 +3719,9 @@ def split_entity_agg_ref(raw: str) -> Tuple[str, Optional[str]]:
 
 
 def metric_text_at_path(expression: str, *, path: Sequence[str]) -> str:
-    """``expression`` read from the dataset at the relationship ``path``, as canonical text: an aggregation's source re-rooted
-    (``count(*)`` → ``count(customers.*)``), any other reference prefixed."""
-    node = parse_expr(expression)
-    if isinstance(node, AggCall):
-        return canonical_metric_text(node.model_copy(update={"source": _onto_path(node.source, path=tuple(path))}))
-    return canonical_metric_text(_onto_path(node, path=tuple(path)))
+    """``expression`` read from the dataset at the relationship ``path``, as canonical text (``count(*)`` →
+    ``count(customers.*)``)."""
+    return canonical_metric_text(onto_path(parse_expr(expression), path))
 
 
 # ---------------------------------------------------------------------------
