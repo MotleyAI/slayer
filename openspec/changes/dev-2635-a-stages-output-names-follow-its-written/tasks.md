@@ -6,7 +6,7 @@
 - [x] 1.4 SLayer SQL lowering: both `stage_columns` call sites (`settle_alias` → `stage_names` before emission, `staged` after) pass the emitted stages; the stub resolver in `tests/test_slayer_sql_lowering.py` takes `stages` (mechanical); a test asserts the resolver receives the earlier stages at each site; verify it fails today
 - [x] 1.5 Binder, scenario "Saved metric key uses the declared spelling": `orders.REVENUE` keys `orders.revenue`; `orders.REVENUE` + `orders.revenue` are one measure keyed `orders.revenue`; a stage measuring `orders.REVENUE` names its column `revenue`; verify it fails today
 - [x] 1.6 Binder, scenario "Implicit name takes the declared spelling" plus decision 10: routed (`orders.CUSTOMERS.AOV` → `orders.customers.aov`, stage column `customers__aov`), anchored and short-form saved-metric references in another case — result key and stage column name both declared; verify they fail today
-- [x] 1.7 Resolver (decision 13): an unquoted mixed-case saved-metric leaf and a routed one resolve to the declared spelling; a quoted leaf matches exactly (a quoted `"REVENUE"` reaches no `revenue`); verify the metric cases fail today
+- [x] 1.7 Resolver (decision 13): an unquoted mixed-case saved-metric leaf and a routed one resolve to the declared spelling; a quoted leaf matches exactly (a quoted `"Revenue"` reaches no `revenue`); verify the metric cases fail today
 - [x] 1.8 Existing concept-query key tests (DEV-2476, keys as written) stay unchanged and pass (guard)
 - [x] 1.9 Mechanical import switch (decision 9) in the seven test files that import `stage_output_names` from `slayer.engine.extensions`; assertions unchanged
 - [x] 1.10 Codex review of the tests against this plan; fold or reject each finding with the user
@@ -14,7 +14,7 @@
 ## 2. Implementation (pr-implement)
 
 - [x] 2.1 `stage_reading`: `StageNames(entries, outputs, grain)`, `stage_names(stage, *, among, datasets, data_source)` and `final_stage_names(queries, *, datasets, data_source)` over `_reading`, set queries via `set_stand_ins` (decisions 3, 11); unreadable entries raise `ValueError`, inference keeps catching it (decision 8); verify 1.1 and 1.3 pass
-- [ ] 2.2 `_Respeller` / `_declared_path`: leaf matches the dataset's fields and saved metrics by the identifier rule (decision 5); verify 1.7 passes
+- [x] 2.2 `_Respeller` / `_declared_path`: leaf matches the dataset's fields and saved metrics by the identifier rule (decision 5); verify 1.7 passes
 - [x] 2.3 `extensions`: `stage_entry_names` takes a required `respell`; `stage_output_names` / `stage_grain_names` removed from `extensions` and `__all__`; inference's `_names` reads through the new reader; verify `poetry run basedpyright` shows no caller left on the old names
 - [x] 2.4 SLayer SQL: `StorageCatalog._fields` via `final_stage_names`; `stage_columns(query, *, stages)` through `lang/catalog.py` protocol, `facade/catalog.py`, `lang/lower.py` both call sites (decision 12); verify 1.2 catalog cases and 1.4 pass
 - [x] 2.5 `qualified_references._population_names` reads an earlier stage among the stages before it and an unexpanded host via `final_stage_names`; verify 1.2 qualification cases pass

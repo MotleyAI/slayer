@@ -306,7 +306,7 @@ def test_legacy_renames_read_a_stage_over_a_stage_by_its_compiled_names() -> Non
     (("orders", "REVENUE"), (False, False), ("orders", "revenue")),
     (("orders", "CUSTOMERS", "AOV"), (False, False, False), ("orders", "customers", "aov")),
     (("orders", "revenue"), (False, True), ("orders", "revenue")),
-    (("orders", "REVENUE"), (False, True), None),
+    (("orders", "Revenue"), (False, True), None),
 ], ids=["unquoted-metric", "routed-metric", "quoted-exact-metric", "quoted-other-case"])
 def test_the_resolver_reaches_saved_metrics_in_their_declared_spelling(
         parts: tuple[str, ...], quoted: tuple[bool, ...], expected: tuple[str, ...] | None) -> None:

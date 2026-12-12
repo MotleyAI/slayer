@@ -71,8 +71,8 @@ declared/measured — no model edit).
 4. **The reader lives in `engine.population.stage_reading`.** `extensions` cannot import it (`stage_reading` imports
    `extensions`: a cycle); moving the reading machinery to another node is an arch-cleanup change. (default)
 5. **The resolver matches fields and saved metrics.** `_declared_path`'s leaf matches the dataset's fields and saved
-   metrics, by the identifier rule (unquoted case-insensitive, quoted exact); the save-time case-collision refusal
-   keeps them from clashing. (default)
+   metrics, by the identifier rule (unquoted case-insensitive; quoted exact, else by Ossie's normalized form); the
+   save-time case-collision refusal keeps them from clashing. (default)
 6. **Stored-document migration keeps written names** — no datasets there. (default)
 7. **Concept-query keys stay as written** (DEV-2476). (default)
 8. **Unreadable entries raise `ValueError` as before**; population inference keeps reading that as unreadable.
