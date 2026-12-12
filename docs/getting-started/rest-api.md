@@ -163,7 +163,7 @@ Each hit in the response carries a `kind` discriminator (`"memory"` for prior no
 
 ## Using from other languages
 
-SLayer is just HTTP + JSON — use any HTTP client:
+SLayer is just HTTP + JSON — use any HTTP client. The same server also answers typed GraphQL queries at `/graphql`; see [GraphQL API](../reference/graphql.md).
 
 **JavaScript:**
 ```javascript

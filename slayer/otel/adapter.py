@@ -41,8 +41,14 @@ STANDARD_KEYS = frozenset({
     "gen_ai.operation.name",
     "gen_ai.tool.name",
     "http.response.status_code",
+    "graphql.operation.type",
+    "graphql.operation.name",
+    "graphql.document",
 })
-_CONTENT_KEYS = frozenset({"db.query.text"})
+_CONTENT_KEYS = frozenset({
+    "db.query.text", "graphql.operation.name", "graphql.document", "graphql.root_field.query",
+    "graphql.root_field.alias",
+})
 
 # SLayer datasource types with an OTel db.system.name value; every other type is "other_sql".
 DB_SYSTEMS: dict[str, str] = {

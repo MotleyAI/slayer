@@ -45,6 +45,7 @@ from slayer.core.granularity import GranularitySpec, granularity_key
 from slayer.core.models import (
     DatasetMetric,
     DatasetRelationship,
+    RESERVED_NAME_PREFIX,
     MetricBase,
     SlayerDataset,
     _validate_dataset_name,
@@ -571,6 +572,13 @@ def extract_dataset_variables(dataset: SlayerDataset) -> DatasetVariables:
     return DatasetVariables(
         required=sorted(required), optional=sorted(optional)
     )
+
+
+def reserved_query_variable(dataset: SlayerDataset) -> str | None:
+    """The first of ``dataset``'s query variables, declared or referenced, that starts with ``__slayer_``."""
+    referenced = extract_dataset_variables(dataset)
+    names = sorted({*dataset.query_variables, *referenced.required, *referenced.optional})
+    return next((name for name in names if name.startswith(RESERVED_NAME_PREFIX)), None)
 
 
 def declared_variable_specs(dataset: SlayerDataset) -> dict[str, dict]:
