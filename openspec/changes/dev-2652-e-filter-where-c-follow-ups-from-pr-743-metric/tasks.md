@@ -4,20 +4,20 @@ orders fixture of `tests/_dev2420_fixtures.py`.
 
 ## 1. Tests (pr-tests stage; each must fail on the current code, except the "unchanged" guards)
 
-- [ ] 1.1 Item 1: `metric_dependency_problems` cases (filtered cycle, `AGG(a)` filtered cycle, unknown filtered metric,
+- [x] 1.1 Item 1: `metric_dependency_problems` cases (filtered cycle, `AGG(a)` filtered cycle, unknown filtered metric,
   condition non-field with `fields`, window function input) — verify they fail before the fix
-- [ ] 1.2 Item 2: `filtered_spans`, stored `AGG(…) FILTER (…) BETWEEN 1 AND 2` save + value, `respell_references`,
+- [x] 1.2 Item 2: `filtered_spans`, stored `AGG(…) FILTER (…) BETWEEN 1 AND 2` save + value, `respell_references`,
   usage-feature count, OSI exporter `_with_agg`, `literal_comparisons`, `walk_parsed_refs(conditions=False)` over a
   shared `BETWEEN` node
-- [ ] 1.3 Items 3/4: `weighted_avg` / `corr` with aggregate-valued parameters, `orders.tot FILTER`, inline window
+- [x] 1.3 Items 3/4: `weighted_avg` / `corr` with aggregate-valued parameters, `orders.tot FILTER`, inline window
   `FILTER`, row-level window refusal, aggregate-valued aggregation / window / transform keys, nested
   `(E FILTER d) FILTER c`, joined-dataset conditions — each equal to its written-out form
-- [ ] 1.4 Item 5: `error` and `associate` cases for `orders.one`, `orders.kst`, a related-only derived field, and
+- [x] 1.4 Item 5: `error` and `associate` cases for `orders.one`, `orders.kst`, a related-only derived field, and
   `partition_by=orders.one` with and without the dimension; unchanged guards (host constant, grain-member derived
   field, cyclic derived field)
-- [ ] 1.5 Item 5b: constant `partition_by=customers.cone` with no dimensions (both modes, dry-run SQL), beside
+- [x] 1.5 Item 5b: constant `partition_by=customers.cone` with no dimensions (both modes, dry-run SQL), beside
   `customers.customer_key`, and as the dimension
-- [ ] 1.6 Item 7: `metric_text_at_path` cases at `customers` (filtered, parenthesised, transform, window, method-call
+- [x] 1.6 Item 7: `metric_text_at_path` cases at `customers` (filtered, parenthesised, transform, window, method-call
   twin); `tests/test_canonical_text_quoting.py` stays green
 
 ## 2. Parse-tree walkers (item 2)

@@ -387,6 +387,15 @@ async def test_model_scoped_reference_to_a_dataset_metric_uses_agg(tmp_path: Pat
                     "AGG(orders.revenue) / COUNT(DISTINCT customers.id)")
 
 
+async def test_a_dataset_metric_reference_under_between_is_written_agg_once(tmp_path: Path) -> None:
+    measures = [slayer_metric("revenue", "sum(amount)"), slayer_metric(
+        "banded", "CASE WHEN revenue BETWEEN 1 AND 2 THEN count_distinct(customers.id) ELSE 0 END")]
+    doc = await export_standalone(tmp_path, customers(), orders(metrics=measures))
+    sql = sql_of(metric_of(doc, "banded"))
+    assert "AGG(orders.revenue)" in sql
+    assert "SUM(" not in sql.upper()
+
+
 async def test_percentile_on_sqlite(tmp_path: Path) -> None:
     """Percentile on SQLite."""
     doc = await export_standalone(tmp_path, customers(), orders(metrics=[slayer_metric("p90", "percentile(amount, 0.9)")]),

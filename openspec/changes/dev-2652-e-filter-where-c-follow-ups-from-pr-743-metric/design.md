@@ -66,8 +66,8 @@ Acceptance (orders fixture, by region):
 - An aggregate-valued aggregation partition key, an aggregate-valued window `PARTITION BY` / `ORDER BY` key and an
   aggregate-valued transform partition key inside `E` each take the condition, equal to the written-out form.
 - `(E FILTER (WHERE d)) FILTER (WHERE c)` equals `E FILTER (WHERE d AND c)` with a parameter that is an aggregate.
-- A condition on a dataset joined one-to-one to the aggregated rows is accepted, one on a fanning dataset refused, as
-  for the written-out form.
+- A condition on a dataset joined one-to-one to the aggregated rows is accepted, and one on a fanning dataset is
+  judged as the written-out form is (today: accepted as a filter on which aggregated rows qualify).
 
 ### 5. A constant derived dimension slips the to-many grain check
 
