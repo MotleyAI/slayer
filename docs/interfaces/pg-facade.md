@@ -219,8 +219,9 @@ settings. A value a setting does not take, and any other `slayer.` name, is refu
   relationship that pairs exactly the key of the dataset its one side references is also a foreign key
   `<relationship>_fkey`, held by its many side: the source of a `MANY_TO_ONE` (or unstated) or `ONE_TO_ONE`
   relationship, the target of a `ONE_TO_MANY` one; a `MANY_TO_MANY` relationship is none. Both are listed in
-  `pg_constraint`, `pg_index`, `information_schema.table_constraints`, `key_column_usage`, `referential_constraints`
-  and `constraint_column_usage`, so BI tools offer the relationship as an implicit join.
+  `pg_constraint`, `information_schema.table_constraints`, `key_column_usage` and `constraint_column_usage`, a primary
+  key's index also in `pg_index`, a foreign key also in `referential_constraints`, so BI tools offer the relationship
+  as an implicit join.
 * **`pg_catalog` is Postgres 14's.** Its relations have Postgres 14's columns and types, array columns (`conkey`,
   `indkey`, …) read with subscripts, `unnest` and `= ANY(…)`; `format_type`, `pg_get_constraintdef`,
   `pg_get_indexdef` and `information_schema._pg_expandarray` answer as Postgres does.

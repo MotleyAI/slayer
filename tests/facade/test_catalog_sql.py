@@ -38,6 +38,7 @@ from slayer.facade.catalog_sql import (
     udt_name,
 )
 from slayer.lang import CatalogDataset, CatalogField, CatalogModel
+from slayer.facade.pg_relations import PG14_COLUMNS
 from slayer.facade.rows import FacadeColumn, RowBatch
 from slayer.facade.translator import PgCatalogResult, TranslationError, translate
 from slayer.pg_facade.protocol import OID_FLOAT8, OID_INT8, OID_TEXT
@@ -912,9 +913,9 @@ def test_format_type_known_oid_returns_typname() -> None:
     assert batch.rows == [{"t": "text"}]
 
 
-def test_format_type_unknown_oid_is_null() -> None:
-    batch = _run("SELECT format_type(99999, NULL) AS t")
-    assert batch.rows == [{"t": None}]
+def test_format_type_of_an_unknown_oid_and_of_oid_0() -> None:
+    batch = _run("SELECT format_type(99999, NULL) AS t, format_type(0, -1) AS z")
+    assert batch.rows == [{"t": "???", "z": "-"}]
 
 
 def test_obj_description_returns_table_description() -> None:
@@ -1861,3 +1862,70 @@ class TestPR213ReviewFixes:
         )
         # Executes cleanly, returns empty rows with the odd column name.
         assert batch.rows == []
+
+
+# --- Postgres fidelity of the catalog relations ------------------------------
+
+
+def _keyed_catalog(*key: str) -> FacadeCatalog:
+    """One table ``t`` whose primary key is ``key``, then a plain column ``v``."""
+    fields = [DatasetField(name=c, datatype=DataType.INTEGER, primary_key=True) for c in key]
+    table = SlayerDataset(name="t", data_source="jaffle", sql_table="t",
+                          fields=[*fields, DatasetField(name="v", datatype=DataType.STRING)])
+    return build_catalog(datasets_by_datasource={"jaffle": [table]})
+
+
+def test_a_primary_key_column_is_not_nullable() -> None:
+    batch = _run("SELECT column_name, is_nullable FROM information_schema.columns WHERE table_name = 'orders'")
+    assert {r["column_name"]: r["is_nullable"] for r in batch.rows} == {
+        "id": "NO", "revenue": "YES", "status": "YES", "ordered_at": "YES", "aov": "YES"}
+
+
+@pytest.mark.parametrize(("call", "text"), [
+    ("json_build_object('a', 1, 'b', 'x')", '{"a" : 1, "b" : "x"}'),
+    ("json_build_object(7, 'x')", '{"7" : "x"}'),
+    ("json_build_object('a', NULL)", '{"a" : null}'),
+    ("json_build_object(true, false)", '{"true" : false}'),
+], ids=["text", "a number key", "a null value", "a boolean key"])
+def test_json_build_object_gives_postgres_text(call: str, text: str) -> None:
+    batch = _run(f"SELECT {call}::text AS j FROM pg_catalog.pg_namespace WHERE nspname = 'pg_catalog'")
+    assert batch.rows == [{"j": text}]
+
+
+def test_a_primary_keys_index_has_its_key_columns_as_attributes() -> None:
+    ex = _executor(_keyed_catalog("b", "a"))
+    batch = _run("SELECT c.relname, a.attnum, a.attname, a.atttypid, a.attnotnull FROM pg_catalog.pg_index i "
+                 "JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid "
+                 "JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indexrelid ORDER BY a.attnum", executor=ex)
+    assert [tuple(r.values()) for r in batch.rows] == [("t_pkey", 1, "b", OID_INT8, False),
+                                                      ("t_pkey", 2, "a", OID_INT8, False)]
+
+
+@pytest.mark.parametrize(("column", "written"), [
+    ("window", '"window"'), ("lateral", '"lateral"'), ("fetch", '"fetch"'), ("analyse", '"analyse"'),
+    ("verbose", '"verbose"'), ("between", '"between"'), ("a$b", '"a$b"'), ("name", "name"), ("id", "id"),
+])
+def test_pg_get_constraintdef_quotes_as_quote_ident(column: str, written: str) -> None:
+    batch = _run("SELECT pg_get_constraintdef(oid) AS d FROM pg_catalog.pg_constraint WHERE conname = 't_pkey'",
+                 executor=_executor(_keyed_catalog(column)))
+    assert batch.rows == [{"d": f"PRIMARY KEY ({written})"}]
+
+
+@pytest.mark.parametrize(("sql", "types"), [
+    ("SELECT attnum, attrelid, attname FROM pg_catalog.pg_attribute", ["int2", "oid", "name"]),
+    ("SELECT a.attnum AS n, c.relkind, c.reltuples FROM pg_catalog.pg_attribute a "
+     "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid", ["int2", "char", "float4"]),
+    ("SELECT indkey, indclass, conkey FROM pg_index, pg_constraint", ["int2vector", "oidvector", "int2[]"]),
+    ("SELECT x.attnum FROM (SELECT attnum FROM pg_catalog.pg_attribute) x", ["int2"]),
+    ("SELECT attnum + 1, max(attnum), 'x' AS attname FROM pg_catalog.pg_attribute GROUP BY attnum",
+     [None, None, None]),
+    ("SELECT table_name FROM information_schema.tables", [None]),
+    ("SELECT attnum FROM pg_attribute UNION ALL SELECT attnum FROM pg_attribute", [None]),
+], ids=["plain", "aliased and joined", "arrays", "through a subquery", "computed", "information_schema", "union"])
+def test_a_plain_catalog_column_keeps_its_postgres_type(sql: str, types: list[str | None]) -> None:
+    assert [c.pg_type for c in _run(sql).columns] == types
+
+
+def test_a_star_keeps_every_postgres_type() -> None:
+    assert [c.pg_type for c in _run("SELECT * FROM pg_catalog.pg_index LIMIT 0").columns] == [
+        kind for _, kind in PG14_COLUMNS["pg_index"]]

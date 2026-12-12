@@ -14,7 +14,7 @@
 ## 3. The pg_catalog emulation
 
 - [x] 3.1 Every served `pg_catalog` relation gets Postgres 14's columns, types and order; `int2vector` / `oidvector` / array columns become DuckDB arrays with 1-based subscripts, `unnest`, `generate_subscripts`, `= ANY`, `array_length`; relations drivers read and SLayer does not serve (`pg_sequence` and any the corpora read) are added empty; remove `_rewrite_pg_any_array`. Verify: `facade/discovery` › The catalog relations are Postgres's (Array columns).
-- [x] 3.2 `format_type(oid, typmod)` from an OID → Postgres name table (NULL for unknown oids); `json_build_object`, `pg_get_serial_sequence`, `pg_get_expr`, `pg_get_constraintdef`, `pg_get_indexdef`, `information_schema._pg_expandarray` as Postgres. Verify: › format_type; › SQLAlchemy reflects a table; › pgjdbc's key queries; the Metabase corpus golden stays green.
+- [x] 3.2 `format_type(oid, typmod)` from an OID → Postgres name table (`'???'` for unknown oids, `'-'` for 0); `json_build_object`, `pg_get_serial_sequence`, `pg_get_expr`, `pg_get_constraintdef`, `pg_get_indexdef`, `information_schema._pg_expandarray` as Postgres. Verify: › format_type; › SQLAlchemy reflects a table; › pgjdbc's key queries; the Metabase corpus golden stays green.
 
 ## 4. Keys
 

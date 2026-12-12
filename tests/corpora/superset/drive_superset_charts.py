@@ -28,6 +28,8 @@ tok = call("POST", "/api/v1/security/login",
 s.headers["Authorization"] = f"Bearer {tok}"
 s.headers["X-CSRFToken"] = call("GET", "/api/v1/security/csrf_token/")[1]["result"]
 s.headers["Referer"] = BASE
+# The database drive_superset.py registered.
+DB_ID = call("GET", "/api/v1/database/?q=(filters:!((col:database_name,opr:eq,value:slayer)))")[1]["result"][0]["id"]
 
 
 def agg(f: str, c: str) -> dict[str, Any]:
@@ -102,7 +104,7 @@ chart("sort by metric not selected", ORDERS, {
 
 # Virtual dataset: a join, then charts over it (Superset wraps it as a subquery).
 code, body = call("POST", "/api/v1/dataset/", json={
-    "database": 1, "schema": "jaffle_shop", "table_name": "orders_with_customers",
+    "database": DB_ID, "schema": "jaffle_shop", "table_name": "orders_with_customers",
     "sql": "SELECT o.id, o.status, o.order_total, o.ordered_at, c.name AS customer_name, c.loyalty_tier\n"
            "FROM jaffle_shop.orders AS o JOIN jaffle_shop.customers AS c ON o.customer_id = c.id"})
 print("virtual dataset", code, str(body)[:300])
@@ -121,7 +123,7 @@ for sql in ("SELECT status, COUNT(*) FROM jaffle_shop.orders GROUP BY status",
             "SELECT * FROM jaffle_shop.customers",
             "SELECT AGG(total_revenue) FROM jaffle_shop.orders"):
     code, body = call("POST", "/api/v1/sqllab/execute/", json={
-        "database_id": 1, "sql": sql, "schema": "jaffle_shop", "runAsync": False, "queryLimit": 100,
+        "database_id": DB_ID, "sql": sql, "schema": "jaffle_shop", "runAsync": False, "queryLimit": 100,
         "client_id": uuid.uuid4().hex[:10]})
     print(("OK  " if code == 200 else "ERR ") + "sqllab " + sql, code, str(body)[:300])
 for col in ("status", "ordered_at"):

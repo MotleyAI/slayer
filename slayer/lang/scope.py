@@ -157,10 +157,17 @@ def _resolve_joined(source: Source, names: Tuple[SqlName, ...], *, written: str)
         rest = names[len(qualifier):]
         if len(rest) > 1:
             return Resolved(rest=tuple(rest), alias=own[0].alias if own else None, qualified=True)
-        column = next((c for c in own if same_name(names[-1], c.name)), None)
-        if column is None:
+        found = [c for c in own if same_name(names[-1], c.name)]
+        found = [c for c in found if not c.outer] or found
+        exact = [c for c in found if c.name == names[-1].name]
+        found = exact if len(found) > 1 and len(exact) == 1 else found
+        if len(found) > 1:
+            raise SlayerSqlColumnError(name=written, candidates=[c.name for c in own], ambiguous=True,
+                                       reason=f"the column {written!r} is ambiguous: the relation has {len(found)} "
+                                              "of that name")
+        if not found:
             raise unknown_column(source, written)
-        return Resolved(column=column)
+        return Resolved(column=found[0])
     hidden = next((h for c in source.columns for h in c.hidden if _prefixed(names, h)), None)
     if hidden is not None:
         raise unknown_column(source, written, reason=f"{written_name(hidden)!r} is named by its alias here")

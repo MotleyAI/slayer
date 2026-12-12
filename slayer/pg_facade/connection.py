@@ -73,6 +73,7 @@ from slayer.pg_facade.types import (
     datatype_to_oid,
     is_text_oid,
     oid_to_datatype,
+    pg_type_oid,
     value_from_binary,
     value_from_text,
     value_to_binary,
@@ -1196,10 +1197,12 @@ def _setting_of(result: object) -> SetSettingOp | None:
 
 
 def _batch_fields(batch: RowBatch, result_formats: list[int] | None) -> list[proto.FieldDescription]:
-    """The row description of an answer the wire gives itself: a catalog array column as a typed array."""
+    """The row description of an answer the wire gives itself: a catalog column under its Postgres type, a catalog
+    array column as a typed array."""
     formats = proto.parse_result_format_codes(result_formats or [], len(batch.columns))
-    return [proto.FieldDescription(name=c.name, type_oid=datatype_to_oid(c.type, c.element), format_code=formats[i])
-            for i, c in enumerate(batch.columns)]
+    return [proto.FieldDescription(
+        name=c.name, type_oid=pg_type_oid(c.pg_type) if c.pg_type else datatype_to_oid(c.type, c.element),
+        format_code=formats[i]) for i, c in enumerate(batch.columns)]
 
 
 def _fields(columns: Sequence[tuple[str, DataType | None]],

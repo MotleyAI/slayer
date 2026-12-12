@@ -3,9 +3,9 @@
 Three concerns:
 
 1. ``DATATYPE_TO_OID`` / ``datatype_to_oid`` — SLayer ``DataType`` → Postgres
-   type OID. Only the six built-in OIDs are ever emitted (opaque / unmapped
-   → text), so
-   asyncpg never has to run its ``pg_type`` introspection path.
+   type OID (opaque / unmapped → text); ``pg_type_oid`` — a catalog column's
+   Postgres type → its OID. Only built-in OIDs are emitted, so asyncpg never
+   has to run its ``pg_type`` introspection path.
 2. ``value_to_text`` / ``value_to_binary`` — engine value → wire bytes for a
    ``DataRow``, in the per-column format the client requested in ``Bind``.
    Simple-query always uses text; extended-query honours the format codes.
@@ -70,8 +70,30 @@ def datatype_to_oid(dt: DataType | None, element: DataType | None = None) -> int
     return DATATYPE_TO_OID.get(dt, OID_TEXT)
 
 
-#: Each typed array's element OID.
-_ARRAY_ELEMENTS: dict[int, int] = {OID_INT8_ARRAY: OID_INT8, OID_TEXT_ARRAY: OID_TEXT}
+OID_INT2, OID_INT4, OID_FLOAT4, OID_TIMESTAMPTZ = 21, 23, 700, 1184
+OID_CHAR, OID_NAME, OID_INT2VECTOR, OID_REGPROC, OID_OID, OID_XID, OID_OIDVECTOR = 18, 19, 22, 24, 26, 28, 30
+#: Each Postgres type a catalog column has: its OID and its array's.
+_PG_TYPES: dict[str, tuple[int, int]] = {
+    "bool": (OID_BOOL, 1000), "bytea": (17, 1001), "char": (OID_CHAR, 1002), "name": (OID_NAME, 1003),
+    "int8": (OID_INT8, OID_INT8_ARRAY), "int2": (OID_INT2, 1005), "int2vector": (OID_INT2VECTOR, 1006),
+    "int4": (OID_INT4, 1007), "regproc": (OID_REGPROC, 1008), "text": (OID_TEXT, OID_TEXT_ARRAY),
+    "oid": (OID_OID, 1028), "xid": (OID_XID, 1011), "oidvector": (OID_OIDVECTOR, 1013), "pg_node_tree": (194, 0),
+    "float4": (OID_FLOAT4, 1021), "float8": (OID_FLOAT8, 1022), "aclitem": (1033, 1034),
+    "timestamptz": (OID_TIMESTAMPTZ, 1185), "anyarray": (2277, 0),
+}
+
+
+def pg_type_oid(pg_type: str) -> int:
+    """The OID of Postgres type ``pg_type`` (``[]`` marking an array); an unknown one is text."""
+    element, array = _PG_TYPES.get(pg_type.removesuffix("[]"), (OID_TEXT, OID_TEXT_ARRAY))
+    return array if pg_type.endswith("[]") else element
+
+
+#: Each array's element OID; a vector's lower bound is 0.
+_ARRAY_ELEMENTS: dict[int, int] = {array: element for element, array in _PG_TYPES.values() if array}
+_VECTOR_ELEMENTS: dict[int, int] = {OID_INT2VECTOR: OID_INT2, OID_OIDVECTOR: OID_OID}
+#: What an array element is quoted for: Postgres's delimiters, quotes and whitespace.
+_ARRAY_SPECIAL = frozenset('{},"\\ \t\n\r\v\f')
 
 
 def _array_text(values: Any, element: int) -> str:
@@ -82,7 +104,7 @@ def _array_text(values: Any, element: int) -> str:
             parts.append("NULL")
             continue
         text = (value_to_text(value, element) or b"").decode("utf-8")
-        plain = text and text.upper() != "NULL" and not any(c in text for c in '{},"\\ \t\n')
+        plain = text and text.upper() != "NULL" and not _ARRAY_SPECIAL.intersection(text)
         parts.append(text if plain else '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"')
     return "{" + ",".join(parts) + "}"
 
@@ -104,6 +126,10 @@ def value_to_text(value: Any, oid: int = OID_TEXT) -> bytes | None:
         return None
     if oid in _ARRAY_ELEMENTS:
         return _array_text(value, _ARRAY_ELEMENTS[oid]).encode("utf-8")
+    if oid in _VECTOR_ELEMENTS:
+        return " ".join(str(v) for v in value).encode("utf-8")
+    if oid == OID_REGPROC and not value:
+        return b"-"
     # OID-driven coercion runs first so a datetime in a DATE column is
     # narrowed to a date before the per-type dispatch below.
     if oid == OID_DATE and isinstance(value, _dt.datetime):
@@ -120,7 +146,7 @@ def value_to_text(value: Any, oid: int = OID_TEXT) -> bytes | None:
     if isinstance(value, bool) and oid != OID_TEXT:
         return b"t" if value else b"f"
     if isinstance(value, _dt.datetime):
-        return _format_timestamp(value).encode("utf-8")
+        return (_format_timestamp(value) + ("+00" if oid == OID_TIMESTAMPTZ else "")).encode("utf-8")
     return encode_text(value).encode("utf-8")
 
 
@@ -141,10 +167,16 @@ def value_to_binary(value: Any, oid: int) -> bytes | None:
         return None
     if oid in _ARRAY_ELEMENTS:
         return _array_binary(value, _ARRAY_ELEMENTS[oid])
+    if oid in _VECTOR_ELEMENTS:
+        return _array_binary(value, _VECTOR_ELEMENTS[oid], lower=0)
+    if oid in _BINARY_FORMATS:
+        return struct.pack(_BINARY_FORMATS[oid], value)
     if oid == OID_INT8:
         return struct.pack(">q", int(value))
     if oid == OID_FLOAT8:
         return struct.pack(">d", float(value))
+    if oid == OID_TIMESTAMPTZ:
+        return value_to_binary(value, OID_TIMESTAMP)
     if oid == OID_BOOL:
         return b"\x01" if value else b"\x00"
     if oid == OID_DATE:
@@ -160,10 +192,14 @@ def value_to_binary(value: Any, oid: int) -> bytes | None:
     return text if text is not None else b""
 
 
-def _array_binary(values: Any, element: int) -> bytes:
+#: The binary form of each fixed-size catalog type.
+_BINARY_FORMATS = {OID_INT2: ">h", OID_INT4: ">i", OID_OID: ">I", OID_XID: ">I", OID_REGPROC: ">I", OID_FLOAT4: ">f"}
+
+
+def _array_binary(values: Any, element: int, *, lower: int = 1) -> bytes:
     """A one-dimensional Postgres array in binary format: its header, then each element's length and bytes."""
     items = list(values)
-    out = [struct.pack(">iiiii", 1, int(any(v is None for v in items)), element, len(items), 1)]
+    out = [struct.pack(">iiiii", 1, int(any(v is None for v in items)), element, len(items), lower)]
     for value in items:
         encoded = value_to_binary(value, element)
         out.append(struct.pack(">i", -1) if encoded is None else struct.pack(">i", len(encoded)) + encoded)
@@ -198,7 +234,6 @@ def _as_naive_datetime(value: Any) -> _dt.datetime:
 
 # --- parameter decoding (Bind) ----------------------------------------------
 
-OID_INT2, OID_INT4, OID_FLOAT4, OID_TIMESTAMPTZ = 21, 23, 700, 1184
 #: Postgres text types, and no declared type: a value of each arrives as text.
 _TEXT_OIDS = frozenset({0, OID_TEXT, 18, 19, 705, 1042, 1043})
 _INTEGER_FORMATS = {OID_INT2: ">h", OID_INT4: ">i", OID_INT8: ">q"}

@@ -2481,6 +2481,14 @@ class TestClickHouseTimeZones:
         assert resp.sql is not None
         assert _TZ_LITERAL in resp.sql, resp.sql
 
+    async def test_epoch_reads_the_query_zone_wall_clock(self, clickhouse_tz_env: SlayerQueryEngine) -> None:
+        resp = await clickhouse_tz_env.execute(SlayerQuery.model_validate({
+            "population": "orders", "time_zone": TZ_NY,
+            "dimensions": ["orders.id", {"field": "date_part('epoch', orders.ordered_at)", "alias": "e"}],
+        }))
+        got = {int(r["orders.id"]): float(r["e"]) for r in resp.data}
+        assert got == {i: (tz_local(i, TZ_NY) - datetime(1970, 1, 1)).total_seconds() for i in TZ_ROWS}, resp.sql
+
     async def test_a_converted_value_meets_a_civil_one_as_wall_clocks(self, clickhouse_tz_env: SlayerQueryEngine) -> None:
         resp = await clickhouse_tz_env.execute(SlayerQuery.model_validate({
             "population": "orders", "time_zone": TZ_NY,

@@ -49,7 +49,8 @@ WK = TableSpec(
 )
 EP = TableSpec(
     name="ep", columns=[("id", "INT"), ("d", "DATE"), ("ts", "TIMESTAMP")],
-    rows=[(1, "1970-01-02", "2024-01-01 00:00:01.5"), (2, None, None)],
+    rows=[(1, "1970-01-02", "2024-01-01 00:00:01.5"), (2, None, None),
+          (3, None, "1970-01-01 00:00:00.999999"), (4, "1969-12-31", "1969-12-31 23:59:59.9999")],
 )
 TABLES = [FN, WK, EP]
 
@@ -143,8 +144,10 @@ class TestEpoch:
     async def test_epoch_seconds(self, engine: SlayerQueryEngine) -> None:
         dates = await _values(engine, "ep", "date_part('epoch', ep.d)")
         stamps = await _values(engine, "ep", "date_part('epoch', ep.ts)")
-        assert {k: None if v is None else float(v) for k, v in dates.items()} == {1: 86400.0, 2: None}
-        assert {k: None if v is None else float(v) for k, v in stamps.items()} == {1: 1704067201.5, 2: None}
+        assert {k: None if v is None else float(v) for k, v in dates.items()} == {
+            1: 86400.0, 2: None, 3: None, 4: -86400.0}
+        assert {k: None if v is None else float(v) for k, v in stamps.items()} == {
+            1: 1704067201.5, 2: None, 3: 0.999999, 4: pytest.approx(-0.0001, abs=1e-9)}
 
     async def test_epoch_keeps_the_fraction(self, engine: SlayerQueryEngine) -> None:
         value = (await _values(engine, "ep", "date_part('epoch', ep.ts)"))[1]

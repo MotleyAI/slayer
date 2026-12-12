@@ -270,8 +270,11 @@ def _foreign_key(
     key = referenced.primary_key
     if not key or len(pairs) != len(key) or sorted(by_key) != sorted(key):
         return None
+    columns = [by_key[k] for k in key]
+    if not set(columns) <= {c.name for c in holder.columns if not c.measure}:
+        return None  # a hidden or withheld holder column has no wire column to key
     return holder, FacadeForeignKey(
-        name=foreign_key_name(edge.name), columns=[by_key[k] for k in key], target_schema=referenced_schema,
+        name=foreign_key_name(edge.name), columns=columns, target_schema=referenced_schema,
         target_table=referenced.name, target_columns=list(key))
 
 

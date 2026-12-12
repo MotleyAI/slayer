@@ -1544,9 +1544,10 @@ class _SelectLowering:
         out = Native(population=stage, distinct=self.select.distinct)
         for item in self.items:
             field = item.tree if item in row_constants else DottedRef(parts=(stage, names[_position(native, item)]))
-            carried = _Item(name=item.name, text=item.text, alias=item.alias, tree=field, kind="value", key=item.key)
+            carried = _Item(name=item.name, text=item.text, alias=item.alias, tree=field, kind="value", key=item.key,
+                            native=item.native)
             self.add_entry(out, carried, metric=False)
-            item.tree, item.entry, item.index = field, carried.entry, carried.index
+            item.tree, item.entry, item.index, item.native = field, carried.entry, carried.index, carried.native
         for alias, _outer in self.correlated:
             out.dimensions.append({"field": text_of(DottedRef(parts=(stage, alias))), "alias": alias})
         return out

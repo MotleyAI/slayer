@@ -19,7 +19,7 @@ import pytest
 
 from slayer.async_utils import run_sync
 from slayer.core.models import SlayerDataset
-from tests.facade._bi_corpus import dataset_views
+from tests.facade._bi_corpus import dataset_views, rows_hold, same_rows
 from tests.integration._pg_serve_helpers import DEMO_DATASOURCE
 from tests.integration.conftest_superset import SupersetClient, SupersetE2EEnv
 
@@ -124,21 +124,17 @@ def direct_rows(oracle: str, sql: str) -> list[tuple[Any, ...]]:
 
 
 def assert_answered(oracle: str, entry: dict[str, Any], rows: Sequence[Sequence[Any]]) -> None:
-    """``rows`` are the entry's oracle's: its pinned rows, or what the database returns for it; a ``LIMIT`` that cuts
-    rows of no total order holds when the count matches and every row is one of the uncut result's."""
-    got = normal_rows(rows)
+    """``rows`` are the entry's oracle's: its pinned rows (``same_rows``), or what the database returns for it
+    (``rows_hold``)."""
+    sql, got = entry["sql"], normal_rows(rows)
     if entry["oracle"] == "pinned":
-        assert got == normal_rows(entry["rows"])
+        assert same_rows(sql, got=got, want=normal_rows(entry["rows"])), f"got {got[:5]}, pinned {entry['rows'][:5]}"
         return
     assert entry["oracle"] == "differential", entry
-    want = normal_rows(direct_rows(oracle, entry["sql"]))
-    cut = LIMIT.search(entry["sql"])
-    if cut is None or len(want) != int(cut.group(1)):
-        assert got == want
-        return
-    uncut = set(normal_rows(direct_rows(oracle, LIMIT.sub("", entry["sql"]))))
-    assert len(got) == len(want)
-    assert [row for row in got if row not in uncut] == []
+    want = normal_rows(direct_rows(oracle, sql))
+    cut = LIMIT.search(sql)
+    uncut = normal_rows(direct_rows(oracle, LIMIT.sub("", sql))) if cut and len(want) == int(cut.group(1)) else None
+    assert rows_hold(sql, got=got, want=want, uncut=uncut), f"got {got[:5]}, want {want[:5]}"
 
 
 def _epoch_ms(value: datetime.date) -> float:
@@ -162,7 +158,7 @@ def normal(value: Any) -> Any:
 
 
 def normal_rows(rows: Sequence[Sequence[Any]]) -> list[tuple[Any, ...]]:
-    return sorted((tuple(normal(v) for v in row) for row in rows), key=repr)
+    return [tuple(normal(v) for v in row) for row in rows]
 
 
 def _pg_rows(env: SupersetE2EEnv, sql: str) -> list[tuple[Any, ...]]:
@@ -328,5 +324,5 @@ def test_sql_lab_runs_a_statement(client: SupersetClient, db_id: int, oracle: st
         "client_id": uuid.uuid4().hex[:10]})
     assert body["status"] == "success", body
     names = [c["column_name"] for c in body["columns"]]
-    assert normal_rows([tuple(row[n] for n in names) for row in body["data"]]) == normal_rows(
-        direct_rows(oracle, SQL_LAB))
+    assert same_rows(SQL_LAB, got=normal_rows([tuple(row[n] for n in names) for row in body["data"]]),
+                     want=normal_rows(direct_rows(oracle, SQL_LAB)))

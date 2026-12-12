@@ -75,6 +75,16 @@ async def test_aliases_that_are_no_identifiers(scott: SlayerQueryEngine, backend
 
 
 @MODULE_LOOP
+async def test_a_dotted_alias_under_distinct(scott: SlayerQueryEngine) -> None:
+    text = 'SELECT DISTINCT SUM(sal) AS "Total.salary" FROM scott_model.emp GROUP BY deptno'
+    response = await run(scott, text)
+    assert response.columns == ["Total.salary"]
+    assert sorted(float(r["Total.salary"]) for r in response.data) == [8750.0, 9400.0, 10875.0]
+    ordered = await run(scott, f'{text} ORDER BY "Total.salary"')
+    assert [float(r["Total.salary"]) for r in ordered.data] == [8750.0, 9400.0, 10875.0]
+
+
+@MODULE_LOOP
 async def test_two_quoted_aliases_that_repeat(scott: SlayerQueryEngine) -> None:
     response = await run(scott, 'SELECT job AS "x(y)", ename AS "X(Y)" FROM scott_model.emp')
     assert response.columns == ["x(y)", "X(Y)_1"]

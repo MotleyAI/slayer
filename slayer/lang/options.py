@@ -108,8 +108,10 @@ def session_option(key: str, text: str) -> SqlOption:
 
 def with_defaults(query: SqlQuery, defaults: Mapping[str, str]) -> SqlQuery:
     """``query`` read as though its settings carried each setting ``defaults`` gives a text for (``session_option``)
-    that they do not carry themselves."""
-    own = query.settings.entries if query.settings is not None else ()
+    that they do not carry themselves; an empty ``WITH ()`` is kept, to be refused."""
+    if query.settings is not None and not query.settings.entries:
+        return query
+    own =query.settings.entries if query.settings is not None else ()
     options = [session_option(key, text) for key, text in defaults.items()]
     held = {option_key(e) for e in own}
     added = tuple(d for d in options if option_key(d) not in held)

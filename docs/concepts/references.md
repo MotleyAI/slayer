@@ -314,7 +314,7 @@ case-insensitively):
 * **`interval` spelling.** `ts + interval(n, unit)`, `interval(n, unit) + ts` and
   `ts - interval(n, unit)` are exactly `date_add` (chains apply left to right), an `INTERVAL '…'`
   literal included. An interval times a number (`7 * INTERVAL '1 day'`, `INTERVAL '1 day' * n`) is
-  `interval(7 * 1, 'day')` in those positions; `interval` anywhere else is rejected.
+  `interval(7 * 1, 'day')` / `interval(n * 1, 'day')` in those positions; `interval` anywhere else is rejected.
 * **Typed operands.** Date operands must be DATE / TIMESTAMP: a field declared with that
   `datatype`, `min`/`max`/`first`/`last` of one, a date function, the clock, an ISO literal, a
   `DATE '…'` / `TIMESTAMP '…'` literal, a `CAST(… AS DATE)` / `CAST(… AS TIMESTAMP)`, or

@@ -31,7 +31,7 @@ from slayer.core.enums import DataType, TypeKind
 from slayer.facade.catalog import CATALOG_NAME, FacadeCatalog, FacadeField, FacadeTable, primary_key_name
 from slayer.facade.errors import SQLSTATE_UNDEFINED_TABLE, TranslationError
 from slayer.facade.pg_relations import (
-    BTREE_AM_OID, FORMAT_TYPE_NAMES, PG14_COLUMNS, default_value, logical_type, stored_type,
+    BTREE_AM_OID, FORMAT_TYPE_NAMES, PG14_COLUMNS, PG14_TYPES, default_value, logical_type, stored_type,
 )
 from slayer.facade.rows import FacadeColumn, RowBatch
 from slayer.pg_facade.identity import PG_SERVER_VERSION, PG_SERVER_VERSION_NUM
@@ -189,15 +189,22 @@ class _Key(BaseModel):
         return exp.Create(this=index, kind="INDEX", unique=True).sql(dialect="postgres")
 
 
-_UNQUOTED = re.compile(r"[a-z_][a-z0-9_$]*")
-#: Words ``quote_ident`` quotes although they read as identifiers.
-_RESERVED_WORDS = frozenset({
-    "all", "and", "any", "array", "as", "asc", "both", "case", "cast", "check", "collate", "column", "constraint",
-    "create", "default", "desc", "distinct", "do", "else", "end", "false", "for", "foreign", "from", "grant", "group",
-    "having", "in", "into", "is", "join", "leading", "limit", "not", "null", "offset", "on", "only", "or", "order",
-    "primary", "references", "select", "table", "then", "to", "true", "union", "unique", "user", "using", "when",
-    "where", "with",
-})
+_UNQUOTED = re.compile(r"[a-z_][a-z0-9_]*")
+#: Postgres 14's reserved, column-name and type-or-function-name keywords (``kwlist.h``): ``quote_ident`` quotes each.
+_RESERVED_WORDS = frozenset("""
+    all analyse analyze and any array as asc asymmetric both case cast check collate column constraint create
+    current_catalog current_date current_role current_time current_timestamp current_user default deferrable desc
+    distinct do else end except false fetch for foreign from grant group having in initially intersect into lateral
+    leading limit localtime localtimestamp not null offset on only or order placing primary references returning
+    select session_user some symmetric table then to trailing true union unique user using variadic when where window
+    with
+    between bigint bit boolean char character coalesce dec decimal exists extract float greatest grouping inout int
+    integer interval least national nchar none normalize nullif numeric out overlay position precision real row setof
+    smallint substring time timestamp treat trim values varchar xmlattributes xmlconcat xmlelement xmlexists xmlforest
+    xmlnamespaces xmlparse xmlpi xmlroot xmlserialize xmltable
+    authorization binary collation concurrently cross current_schema freeze full ilike inner is isnull join left like
+    natural notnull outer overlaps right similar tablesample verbose
+""".split())
 
 
 def _identifier(name: str) -> exp.Identifier:
@@ -260,7 +267,7 @@ def build_catalog_relations(
     out: list[CatalogRelation] = [
         _build_pg_namespace(catalog),
         _build_pg_class(catalog, keys),
-        _build_pg_attribute(catalog),
+        _build_pg_attribute(catalog, keys),
         _build_pg_type(),
         _pg_relation("pg_proc"),
         _build_pg_settings(),
@@ -361,7 +368,8 @@ def _build_pg_class(catalog: FacadeCatalog, keys: list[_Key]) -> CatalogRelation
 _ALIGN = {1: "c", 2: "s", 4: "i", 8: "d"}
 
 
-def _build_pg_attribute(catalog: FacadeCatalog) -> CatalogRelation:
+def _build_pg_attribute(catalog: FacadeCatalog, keys: list[_Key]) -> CatalogRelation:
+    """One row per column, and one per column of each primary key's index, numbered in the key."""
     rows = []
     for ds, tbl in _all_tables(catalog):
         attrelid = _table_oid(ds, tbl)
@@ -377,16 +385,19 @@ def _build_pg_attribute(catalog: FacadeCatalog) -> CatalogRelation:
                 # 0 = default collation: psql's ``\d`` collation sub-select yields NULL.
                 "attcollation": 0,
             })
+    columns = {(row["attrelid"], row["attname"]): row for row in rows}
+    rows += [{**columns[(key.table_oid, column)], "attrelid": key.index_oid, "attnum": attnum, "attnotnull": False}
+             for key in keys if key.kind == "p" for attnum, column in enumerate(key.columns, start=1)]
     return _pg_relation("pg_attribute", rows)
 
 
 def _build_pg_type() -> CatalogRelation:
     rows = [{
         "oid": oid, "typname": typname, "typnamespace": PG_CATALOG_NAMESPACE_OID, "typowner": DEFAULT_OWNER_OID,
-        "typlen": typlen, "typbyval": typlen > 0, "typtype": "b", "typcategory": typcategory, "typisdefined": True,
-        "typdelim": ",", "typalign": _ALIGN.get(typlen, "i"), "typstorage": "p" if typlen > 0 else "x",
+        "typlen": typlen, "typbyval": typbyval, "typtype": typtype, "typcategory": typcategory, "typisdefined": True,
+        "typdelim": ",", "typelem": typelem, "typarray": typarray, "typalign": typalign, "typstorage": typstorage,
         "typtypmod": -1,
-    } for oid, (typname, typlen, typcategory) in _TYPE_META.items()]
+    } for oid, typname, typlen, typbyval, typtype, typcategory, typalign, typstorage, typelem, typarray in PG14_TYPES]
     return _pg_relation("pg_type", rows)
 
 
@@ -489,10 +500,11 @@ def _build_pg_database(datasource: str) -> CatalogRelation:
     }])
 
 
-def _column_row(column: FacadeField, *, position: int, type_names: TypeNames) -> dict[str, Any]:
+def _column_row(column: FacadeField, *, position: int, keyed: bool, type_names: TypeNames) -> dict[str, Any]:
     base = type_names(column.data_type)
     return {
-        "column_name": column.name, "ordinal_position": position, "column_default": None, "is_nullable": "YES",
+        "column_name": column.name, "ordinal_position": position, "column_default": None,
+        "is_nullable": "NO" if keyed else "YES",
         "data_type": measure_type_name(base) if column.measure else base,
         "udt_schema": "pg_catalog", "udt_name": udt_name(column.data_type),
         "is_identity": "NO", "is_generated": "NEVER",
@@ -521,7 +533,7 @@ def _build_is_columns(catalog: FacadeCatalog, datasource: str, type_names: TypeN
         FacadeColumn(name="label", type=DataType.STRING),
     ]
     rows = [{"table_catalog": datasource, "table_schema": schema, "table_name": tbl.name,
-             **_column_row(column, position=position, type_names=type_names)}
+             **_column_row(column, position=position, keyed=column.name in tbl.primary_key, type_names=type_names)}
             for schema, tbl in _all_tables(catalog) for position, column in enumerate(tbl.columns, start=1)]
     return CatalogRelation(name="_is_columns", columns=columns, rows=rows)
 
@@ -1197,7 +1209,9 @@ class _AstRewriter:
         for i in range(0, len(items), 2):
             if i:
                 parts.append(exp.Literal.string(", "))
-            parts += [text(items[i]), exp.Literal.string(" : "), text(items[i + 1])]
+            # A key is its text; a NULL value is ``null``.
+            parts += [text(exp.cast(items[i], to="VARCHAR")), exp.Literal.string(" : "),
+                      exp.Coalesce(this=text(items[i + 1]), expressions=[exp.Literal.string("null")])]
         parts.append(exp.Literal.string("}"))
         return exp.Anonymous(this="concat", expressions=parts)
 
@@ -1336,12 +1350,66 @@ _DUCKDB_TO_DATATYPE: dict[str, DataType] = {
 }
 
 
-def _result_column(name: str, typename: str) -> FacadeColumn:
+def _result_column(name: str, typename: str, pg_type: str | None) -> FacadeColumn:
     """A catalog answer's column of DuckDB type ``typename``; a list one is a typed array of its element's type."""
     if typename.strip().endswith("[]"):
         return FacadeColumn(name=name, type=DataType.ARRAY,
-                            element=_duckdb_typename_to_datatype(typename.strip()[:-2]))
-    return FacadeColumn(name=name, type=_duckdb_typename_to_datatype(typename))
+                            element=_duckdb_typename_to_datatype(typename.strip()[:-2]), pg_type=pg_type)
+    return FacadeColumn(name=name, type=_duckdb_typename_to_datatype(typename), pg_type=pg_type)
+
+
+#: Each relation's columns, in order, with the Postgres type of each a catalog relation types.
+_Columns = dict[str, str | None]
+
+
+def _output_pg_types(query: Expression, relations: dict[str, _Columns]) -> list[str | None] | None:
+    """The Postgres type of each output column of ``query`` that reads a relation's column as is, else ``None``;
+    ``None`` when its columns are not known."""
+    if not isinstance(query, exp.Select):
+        return None
+    ctes = {str(cte.alias).lower() for cte in query.find_all(exp.CTE)}
+    from_ = query.args.get("from_")
+    sources: dict[str, _Columns | None] = {}
+    for source in [*([from_.this] if from_ else []), *(join.this for join in query.args.get("joins") or [])]:
+        sources[source.alias_or_name.lower()] = _source_columns(source, relations=relations, ctes=ctes)
+    out: list[str | None] = []
+    for projection in query.expressions:
+        column = projection.unalias()
+        if isinstance(column, exp.Star) or (isinstance(column, exp.Column) and isinstance(column.this, exp.Star)):
+            read = [sources.get(column.table.lower())] if isinstance(column, exp.Column) else list(sources.values())
+            if any(columns is None for columns in read):
+                return None
+            out += [kind for columns in read if columns is not None for kind in columns.values()]
+        elif isinstance(column, exp.Column):
+            out.append(_column_pg_type(column, sources))
+        else:
+            out.append(None)
+    return out
+
+
+def _source_columns(source: Expression, *, relations: dict[str, _Columns], ctes: set[str]) -> _Columns | None:
+    """The columns a ``FROM`` item gives: a relation's, or a subquery's typed by its own output; ``None`` if unknown."""
+    if isinstance(source, exp.Table) and isinstance(source.this, exp.Identifier):
+        name = source.name.lower()
+        return None if name in ctes else relations.get(name)
+    if isinstance(source, exp.Subquery) and isinstance(source.this, exp.Select):
+        names = source.this.named_selects
+        kinds = _output_pg_types(source.this, relations)
+        if kinds is None or "*" in names or len(names) != len(kinds):
+            return None
+        return dict(zip(names, kinds))
+    return None
+
+
+def _column_pg_type(column: exp.Column, sources: dict[str, _Columns | None]) -> str | None:
+    """The Postgres type of the source column ``column`` names; ``None`` when no single known source holds it."""
+    if column.table:
+        held = sources.get(column.table.lower())
+        return held.get(column.name) if held else None
+    if any(columns is None for columns in sources.values()):
+        return None
+    holders = [columns for columns in sources.values() if columns is not None and column.name in columns]
+    return holders[0][column.name] if len(holders) == 1 else None
 
 
 def _duckdb_typename_to_datatype(typename: str) -> DataType:
@@ -1403,6 +1471,7 @@ class CatalogSqlExecutor:
             catalog, datasource, extra_relations=extra_relations, type_names=type_names,
         )
         self._registered_tables: set[str] = set()
+        self._relation_columns: dict[str, _Columns] = {}
         for relation in relations:
             self._register_relation(relation)
         self._register_definitions(catalog_keys(catalog))
@@ -1422,6 +1491,8 @@ class CatalogSqlExecutor:
         create = exp.Create(this=exp.Schema(this=table, expressions=column_defs), kind="TABLE")
         self._conn.execute(create.sql(dialect="duckdb"))
         self._registered_tables.add(relation.name.lower())
+        self._relation_columns[relation.name.lower()] = {
+            c.name: c.pg_type if isinstance(c, CatalogColumn) else None for c in relation.columns}
         if not relation.rows:
             return
         col_names = [c.name for c in relation.columns]
@@ -1448,8 +1519,8 @@ class CatalogSqlExecutor:
 
     def _register_stubs(self) -> None:
         macros = [
-            "CREATE MACRO _slayer_format_type(p_oid, p_typmod) AS "
-            "    (SELECT text FROM _slayer_type_names WHERE oid = p_oid)",
+            "CREATE MACRO _slayer_format_type(p_oid, p_typmod) AS COALESCE("
+            "    (SELECT text FROM _slayer_type_names WHERE oid = p_oid), CASE WHEN p_oid = 0 THEN '-' ELSE '???' END)",
             "CREATE MACRO _slayer_constraintdef(p_oid) AS "
             "    (SELECT text FROM _slayer_constraintdefs WHERE oid = p_oid)",
             "CREATE MACRO _slayer_indexdef(p_oid) AS "
@@ -1591,10 +1662,13 @@ class CatalogSqlExecutor:
             raise TranslationError(str(exc)) from exc
         if description is None:
             return RowBatch(columns=[], rows=[])
+        pg_types = _output_pg_types(rewritten, self._relation_columns)
+        if pg_types is None or len(pg_types) != len(description):
+            pg_types = [None] * len(description)
         columns: list[FacadeColumn] = []
         col_keys: list[str] = []
         seen_keys: dict[str, int] = {}
-        for col in description:
+        for col, pg_type in zip(description, pg_types):
             name = col[0]
             typename = col[1] if len(col) > 1 else "VARCHAR"
             # Duplicate output names keep their wire name; dict keys get ``__<n>`` suffixes.
@@ -1602,7 +1676,7 @@ class CatalogSqlExecutor:
             n = seen_keys.get(base_key, 0)
             seen_keys[base_key] = n + 1
             key = base_key if n == 0 else f"{base_key}__{n + 1}"
-            columns.append(_result_column(name, str(typename)))
+            columns.append(_result_column(name, str(typename), pg_type))
             col_keys.append(key)
         rows = [
             {col_keys[i]: value for i, value in enumerate(row)}

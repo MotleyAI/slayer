@@ -156,10 +156,60 @@ def default_value(pg_type: str) -> Any:
 
 #: The OID of the ``btree`` access method, every primary key's index's.
 BTREE_AM_OID = 403
-#: ``format_type``'s name for each type OID it names.
-FORMAT_TYPE_NAMES: dict[int, str] = {
+_SCALAR_TYPE_NAMES: dict[int, str] = {
     16: "boolean", 17: "bytea", 18: '"char"', 19: "name", 20: "bigint", 21: "smallint", 23: "integer", 25: "text",
     26: "oid", 114: "json", 700: "real", 701: "double precision", 1042: "character", 1043: "character varying",
     1082: "date", 1083: "time without time zone", 1114: "timestamp without time zone",
-    1184: "timestamp with time zone", 1700: "numeric", 3802: "jsonb",
+    1184: "timestamp with time zone", 1700: "numeric", 3802: "jsonb", 22: "int2vector", 24: "regproc", 28: "xid",
+    30: "oidvector", 194: "pg_node_tree", 1033: "aclitem", 2277: "anyarray",
 }
+#: Postgres 14's ``pg_type`` rows for every type the wire reports: ``(oid, typname, typlen, typbyval, typtype,
+#: typcategory, typalign, typstorage, typelem, typarray)``.
+PG14_TYPES: tuple[tuple[int, str, int, bool, str, str, str, str, int, int], ...] = (
+    (16, 'bool', 1, True, 'b', 'B', 'c', 'p', 0, 1000),
+    (1000, '_bool', -1, False, 'b', 'A', 'i', 'x', 16, 0),
+    (17, 'bytea', -1, False, 'b', 'U', 'i', 'x', 0, 1001),
+    (1001, '_bytea', -1, False, 'b', 'A', 'i', 'x', 17, 0),
+    (18, 'char', 1, True, 'b', 'S', 'c', 'p', 0, 1002),
+    (1002, '_char', -1, False, 'b', 'A', 'i', 'x', 18, 0),
+    (19, 'name', 64, False, 'b', 'S', 'c', 'p', 18, 1003),
+    (1003, '_name', -1, False, 'b', 'A', 'i', 'x', 19, 0),
+    (20, 'int8', 8, True, 'b', 'N', 'd', 'p', 0, 1016),
+    (1016, '_int8', -1, False, 'b', 'A', 'd', 'x', 20, 0),
+    (21, 'int2', 2, True, 'b', 'N', 's', 'p', 0, 1005),
+    (1005, '_int2', -1, False, 'b', 'A', 'i', 'x', 21, 0),
+    (22, 'int2vector', -1, False, 'b', 'A', 'i', 'p', 21, 1006),
+    (1006, '_int2vector', -1, False, 'b', 'A', 'i', 'x', 22, 0),
+    (23, 'int4', 4, True, 'b', 'N', 'i', 'p', 0, 1007),
+    (1007, '_int4', -1, False, 'b', 'A', 'i', 'x', 23, 0),
+    (24, 'regproc', 4, True, 'b', 'N', 'i', 'p', 0, 1008),
+    (1008, '_regproc', -1, False, 'b', 'A', 'i', 'x', 24, 0),
+    (25, 'text', -1, False, 'b', 'S', 'i', 'x', 0, 1009),
+    (1009, '_text', -1, False, 'b', 'A', 'i', 'x', 25, 0),
+    (26, 'oid', 4, True, 'b', 'N', 'i', 'p', 0, 1028),
+    (1028, '_oid', -1, False, 'b', 'A', 'i', 'x', 26, 0),
+    (28, 'xid', 4, True, 'b', 'U', 'i', 'p', 0, 1011),
+    (1011, '_xid', -1, False, 'b', 'A', 'i', 'x', 28, 0),
+    (30, 'oidvector', -1, False, 'b', 'A', 'i', 'p', 26, 1013),
+    (1013, '_oidvector', -1, False, 'b', 'A', 'i', 'x', 30, 0),
+    (194, 'pg_node_tree', -1, False, 'b', 'S', 'i', 'x', 0, 0),
+    (700, 'float4', 4, True, 'b', 'N', 'i', 'p', 0, 1021),
+    (1021, '_float4', -1, False, 'b', 'A', 'i', 'x', 700, 0),
+    (701, 'float8', 8, True, 'b', 'N', 'd', 'p', 0, 1022),
+    (1022, '_float8', -1, False, 'b', 'A', 'd', 'x', 701, 0),
+    (1033, 'aclitem', 12, False, 'b', 'U', 'i', 'p', 0, 1034),
+    (1034, '_aclitem', -1, False, 'b', 'A', 'i', 'x', 1033, 0),
+    (1082, 'date', 4, True, 'b', 'D', 'i', 'p', 0, 1182),
+    (1182, '_date', -1, False, 'b', 'A', 'i', 'x', 1082, 0),
+    (1083, 'time', 8, True, 'b', 'D', 'd', 'p', 0, 1183),
+    (1183, '_time', -1, False, 'b', 'A', 'd', 'x', 1083, 0),
+    (1114, 'timestamp', 8, True, 'b', 'D', 'd', 'p', 0, 1115),
+    (1115, '_timestamp', -1, False, 'b', 'A', 'd', 'x', 1114, 0),
+    (1184, 'timestamptz', 8, True, 'b', 'D', 'd', 'p', 0, 1185),
+    (1185, '_timestamptz', -1, False, 'b', 'A', 'd', 'x', 1184, 0),
+    (2277, 'anyarray', -1, False, 'p', 'P', 'd', 'x', 0, 0),
+)
+#: ``format_type``'s name for each type OID it names; an array is its element's name and ``[]``.
+FORMAT_TYPE_NAMES: dict[int, str] = {**_SCALAR_TYPE_NAMES, **{
+    oid: f"{_SCALAR_TYPE_NAMES[elem]}[]" for oid, _name, _len, _byval, _type, category, _align, _storage, elem, _array
+    in PG14_TYPES if category == "A" and oid not in _SCALAR_TYPE_NAMES}}

@@ -845,12 +845,10 @@ class ClickhouseDialect(SqlDialect):
         return exp.Anonymous(this="now")
 
     def epoch_part(self, expr: Expression) -> Expression:
-        """Microseconds from the epoch's wall clock to ``expr``'s, both in the server zone, in seconds."""
-        def micro(value: Expression) -> Expression:
-            return exp.Anonymous(this="toDateTime64", expressions=[value, exp.Literal.number(6)])
-        gap = exp.Anonymous(this="dateDiff", expressions=[
-            exp.Literal.string("microsecond"), micro(exp.Literal.string("1970-01-01 00:00:00")), micro(expr)])
-        return exp.Div(this=gap, expression=exp.Literal.number("1000000.0"))
+        """``expr``'s wall clock read as UTC, in epoch seconds: an instant difference would shift by DST and zone."""
+        wall = anon("toString", anon("toDateTime64", expr, lit(6)))
+        micros = anon("toUnixTimestamp64Micro", anon("toDateTime64", wall, lit(6), exp.Literal.string("UTC")))
+        return exp.Div(this=micros, expression=exp.Literal.number("1000000.0"))
 
     def _date_part(self, part: DatePart, expr: Expression) -> Expression:
         """``to<Part>`` functions; ``toDayOfWeek`` is ISO (Monday=1) in its default mode."""

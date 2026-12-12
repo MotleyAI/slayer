@@ -1311,10 +1311,11 @@ class SqliteDialect(SqlDialect):
         return _strftime_int(_STRFTIME_PARTS[part], expr)
 
     def epoch_part(self, expr: Expression) -> Expression:
-        """Whole seconds by ``%s``, plus the ``.ffffff`` fraction of the microsecond text."""
-        fraction = exp.Cast(this=exp.Substring(this=_timestamp_text(expr.copy()), start=lit(20), length=lit(7)),
-                            to=exp.DataType.build("REAL"))
-        return exp.Add(this=exp.Cast(this=_strftime("%s", expr), to=exp.DataType.build("REAL")), expression=fraction)
+        """Whole seconds by ``%s`` of the fraction-free text (``%s`` rounds), plus the ``.ffffff`` fraction."""
+        text = _timestamp_text(expr.copy())
+        fraction = exp.Cast(this=exp.Substring(this=text, start=lit(20), length=lit(7)), to=exp.DataType.build("REAL"))
+        seconds = _strftime("%s", exp.Substring(this=text.copy(), start=lit(1), length=lit(19)))
+        return exp.Add(this=exp.Cast(this=seconds, to=exp.DataType.build("REAL")), expression=fraction)
 
     def _day_gap(self, *, start: Expression, end: Expression) -> Expression:
         def julian(e: Expression) -> Expression:

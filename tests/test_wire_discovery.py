@@ -17,7 +17,9 @@ from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.flight import _flight_sql_pb2 as fsql_pb
+from slayer.facade.pg_relations import PG14_COLUMNS
 from slayer.pg_facade import protocol as proto
+from slayer.pg_facade.types import pg_type_oid
 from slayer.storage.access_filtered import AccessFilteredStorage
 from tests._dev2172_fixtures import FacadeStore, Servers, serve
 from tests._dev2243_fixtures import dataset, document_text, field, metric, store_document
@@ -454,7 +456,8 @@ def _rel(name: str, to: str, pairs: list[tuple[str, str]],
                                cardinality=cardinality)
 
 
-#: ``a`` → ``b`` in each cardinality; ``shipments`` → a composite key, a partial key, no key and a hidden key.
+#: ``a`` → ``b`` in each cardinality; ``shipments`` → a composite key, a partial key, no key and a hidden key;
+#: ``stash`` → ``b`` over a hidden column.
 KEYS_DATASETS = [
     _plain("a", KEYS, _int("id", primary_key=True), _int("b_id"), relationships=[
         _rel("a_b_many", "b", [("b_id", "id")], RelationshipCardinality.MANY_TO_ONE),
@@ -471,6 +474,8 @@ KEYS_DATASETS = [
                _rel("ship_line_partial", "lines", [("line_no", "line_no")]),
                _rel("ship_note", "notes", [("note_id", "id")]),
                _rel("ship_secret", "secret", [("secret_id", "id")])]),
+    _plain("stash", KEYS, _int("id", primary_key=True), _int("b_id", hidden=True), relationships=[
+        _rel("stash_b", "b", [("b_id", "id")])]),
 ]
 
 
@@ -595,6 +600,12 @@ class TestPrimaryAndForeignKeys:
         assert {"ship_line_partial", "ship_note", "ship_secret", "ship_line"} <= relationships
         assert _flight_keys(keyed, "CommandGetPrimaryKeys", db_schema=KEYS, table="secret") == []
 
+    def test_a_hidden_holder_column_is_no_foreign_key(self, keyed: Servers) -> None:
+        keys = _pg_keys(keyed, KEYS)
+        assert "stash_b_fkey" not in keys
+        assert keys["stash_pkey"]["columns"] == ["id"]
+        assert "stash_b" in {r["constraint_name"] for r in _constraints(keyed) if r["table_schema"] == KEYS}
+
 
 # --------------------------------------------------------------------------- #
 # The catalog relations are Postgres's
@@ -614,8 +625,25 @@ class TestTheCatalogRelationsArePostgres:
 
     def test_format_type(self, servers: Servers) -> None:
         assert pg_run(servers.pg_port, "SELECT format_type(20, -1), format_type(701, -1), format_type(1114, -1), "
-                                       "format_type(99999, -1)").rows == [
-            ("bigint", "double precision", "timestamp without time zone", None)]
+                                       "format_type(99999, -1), format_type(0, -1)").rows == [
+            ("bigint", "double precision", "timestamp without time zone", "???", "-")]
+
+    def test_a_catalog_column_has_its_postgres_type(self, servers: Servers) -> None:
+        result = pg_run(servers.pg_port, "SELECT attnum, attrelid, attname FROM pg_catalog.pg_attribute LIMIT 1")
+        assert result.type_codes == [21, 26, 19]
+        result = pg_run(servers.pg_port, "SELECT i.indkey, c.conkey, c.contype FROM pg_catalog.pg_index i "
+                                         "JOIN pg_catalog.pg_constraint c ON c.conindid = i.indexrelid "
+                                         "WHERE c.conname = 'bonus_pkey'")
+        assert result.type_codes == [22, 1005, 18]
+        assert result.rows == [("1 2 3 4", [1, 2, 3, 4], "p")]
+
+    def test_every_reported_catalog_type_is_listed_in_pg_type(self, servers: Servers) -> None:
+        reported = {pg_type_oid(kind) for columns in PG14_COLUMNS.values() for _name, kind in columns}
+        listed = {row[0] for row in pg_run(servers.pg_port, "SELECT oid FROM pg_catalog.pg_type").rows}
+        assert reported - listed == set()
+        named = pg_run(servers.pg_port, "SELECT format_type(1005, -1), format_type(1003, -1), format_type(22, -1), "
+                                        "t.typelem FROM pg_catalog.pg_type t WHERE t.typname = '_int2'").rows
+        assert named == [("smallint[]", "name[]", "int2vector", 21)]
 
     def test_format_type_names_every_listed_type(self, servers: Servers) -> None:
         sql = ("SELECT format_type(16, -1), format_type(25, -1), format_type(1082, -1), format_type(1083, -1), "
@@ -646,6 +674,9 @@ class TestTheCatalogRelationsArePostgres:
         assert pg_run(servers.pg_port, "SELECT json_build_object('a', 1, 'b', 'x')::text FROM pg_catalog.pg_namespace "
                                        "WHERE nspname = 'pg_catalog'").rows == [
             ('{"a" : 1, "b" : "x"}',)]
+        assert pg_run(servers.pg_port, "SELECT json_build_object(7, 'x')::text, json_build_object('a', NULL)::text "
+                                       "FROM pg_catalog.pg_namespace WHERE nspname = 'pg_catalog'").rows == [
+            ('{"7" : "x"}', '{"a" : null}')]
         assert pg_run(servers.pg_port, f"SELECT pg_get_serial_sequence('{MODEL}.emp', 'empno') FROM pg_catalog.pg_namespace "
                                        "WHERE nspname = 'pg_catalog'").rows == [(None,)]
         assert pg_run(servers.pg_port, "SELECT pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint "

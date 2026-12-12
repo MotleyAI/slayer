@@ -116,7 +116,7 @@ def test_a_flag_takes_postgres_boolean_spellings(servers: Servers, flag: str) ->
 
 @pytest.mark.parametrize("statement", [
     "SET slayer.whole_periods_only = 'maybe'", "SET slayer.variables = 'a = '", "SET slayer.name = 'q'",
-    "SET slayer.nope = 1",
+    "SET slayer.nope = 1", pytest.param(f"SET slayer.variables = 'a = {'[' * 3000}1{']' * 3000}'", id="deep"),
 ])
 def test_refused_values_and_names(servers: Servers, statement: str) -> None:
     with pg_connect(servers.pg_port, options="-c slayer.whole_periods_only=on") as connection:
@@ -126,6 +126,15 @@ def test_refused_values_and_names(servers: Servers, statement: str) -> None:
         for setting in SETTINGS:
             assert setting in str(refusal), str(refusal)
         assert (_shown(connection, "whole_periods_only"), _shown(connection, "variables")) == ("on", "d = 10")
+
+
+def test_an_empty_with_is_refused_beside_a_default(servers: Servers) -> None:
+    statement = "SELECT COUNT(*) AS n FROM scott_model.emp WITH ()"
+    with pg_connect(servers.pg_port) as connection:
+        bare = str(_error(connection, statement))
+    with pg_connect(servers.pg_port, options="-c slayer.time_zone=UTC") as connection:
+        assert str(_error(connection, statement)) == bare
+    assert "WITH (…) takes at least one key" in bare
 
 
 def test_a_refused_startup_value(servers: Servers) -> None:

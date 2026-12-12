@@ -3,6 +3,7 @@ their parameter binding, and the one-workflow-at-a-time rule."""
 
 from __future__ import annotations
 
+import asyncio
 import concurrent.futures
 import threading
 import time
@@ -16,6 +17,8 @@ import pytest
 from google.protobuf.any_pb2 import Any as PbAny
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.enums import DataType
+from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.database import engine_factory
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.flight import _flight_sql_pb2 as fsql_pb
@@ -31,6 +34,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._arrow_types import ArrowSchema, ArrowTable
 from tests._dev2172_fixtures import FacadeStore
 from tests._slayer_sql_fixtures import seal_database
+from tests.facade._served_catalog import add_datasets
 from tests._wire_fixtures import (
     MODEL,
     SCOTT_TABLES,
@@ -145,6 +149,90 @@ def test_keys_handlers_list_a_foreign_key_with_a_consistent_schema(handlers: Fli
                             r["pk_column_name"]) for r in tbl.to_pylist()}
         assert "pk_table_name" in tbl.schema.names
         assert "fk_column_name" in tbl.schema.names
+
+
+#: The Flight SQL spec's key schemas: (name, nullable) in order.
+PRIMARY_KEY_FIELDS = [("catalog_name", True), ("db_schema_name", True), ("table_name", False), ("column_name", False),
+                      ("key_name", True), ("key_sequence", False)]
+FOREIGN_KEY_FIELDS = [
+    ("pk_catalog_name", True), ("pk_db_schema_name", True), ("pk_table_name", False), ("pk_column_name", False),
+    ("fk_catalog_name", True), ("fk_db_schema_name", True), ("fk_table_name", False), ("fk_column_name", False),
+    ("key_sequence", False), ("fk_key_name", True), ("pk_key_name", True), ("update_rule", False),
+    ("delete_rule", False)]
+
+
+def test_key_schemas_follow_the_spec(handlers: FlightHandlers) -> None:
+    primary = handlers.handle_get_primary_keys(_command("CommandGetPrimaryKeys", db_schema=MODEL, table="emp")).schema
+    assert [(f.name, f.nullable) for f in primary] == PRIMARY_KEY_FIELDS
+    for tbl in (
+        handlers.handle_get_exported_keys(_command("CommandGetExportedKeys", db_schema=MODEL, table="dept")),
+        handlers.handle_get_imported_keys(_command("CommandGetImportedKeys", db_schema=MODEL, table="emp")),
+        handlers.handle_get_cross_reference(_command("CommandGetCrossReference", pk_db_schema=MODEL, pk_table="dept",
+                                                     fk_db_schema=MODEL, fk_table="emp")),
+    ):
+        assert [(f.name, f.nullable) for f in tbl.schema] == FOREIGN_KEY_FIELDS
+
+
+KEYS = "keys"
+
+
+def _int(name: str, **extra: Any) -> DatasetField:
+    return DatasetField(name=name, datatype=DataType.INTEGER, **extra)
+
+
+def _to_lines(name: str, order: str, line: str) -> DatasetRelationship:
+    return DatasetRelationship(name=name, to="lines", from_columns=[line, order], to_columns=["line_no", "order_id"])
+
+
+#: ``shipments`` holds two foreign keys onto ``lines``' composite key, the later name declared first.
+KEYS_DATASETS = [
+    SlayerDataset(name="lines", data_source=KEYS, sql_table="lines",
+                  fields=[_int("order_id", primary_key=True), _int("line_no", primary_key=True)]),
+    SlayerDataset(name="shipments", data_source=KEYS, sql_table="shipments",
+                  fields=[_int("id", primary_key=True), _int("order_id"), _int("line_no"), _int("ret_order_id"),
+                          _int("ret_line_no")],
+                  relationships=[_to_lines("ship_return", "ret_order_id", "ret_line_no"),
+                                 _to_lines("ship_line", "order_id", "line_no")]),
+]
+
+
+@pytest.fixture(scope="module")
+def keyed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[FlightHandlers]:
+    """Handlers over scott and the datasource ``keys``."""
+    base = tmp_path_factory.mktemp("flight_keys")
+    held = scott_store(base)
+    asyncio.run(add_datasets(held.storage, base, {KEYS: KEYS_DATASETS}))
+    engine = SlayerQueryEngine(storage=held.storage)
+    try:
+        yield FlightHandlers(engine=engine)
+    finally:
+        engine.close()
+        engine_factory.invalidate_engine(held.datasource)
+
+
+def _key_rows(table: ArrowTable) -> list[tuple[object, object, object]]:
+    return [(r["fk_key_name"], r["key_sequence"], r["fk_column_name"]) for r in table.to_pylist()]
+
+
+#: Grouped per foreign key, by ``fk_key_name`` then ``key_sequence``.
+BY_FOREIGN_KEY = [("ship_line_fkey", 1, "order_id"), ("ship_line_fkey", 2, "line_no"),
+                  ("ship_return_fkey", 1, "ret_order_id"), ("ship_return_fkey", 2, "ret_line_no")]
+#: Both keys reference ``lines_pkey``: by ``pk_key_name`` then ``key_sequence``.
+BY_PRIMARY_KEY = [("ship_line_fkey", 1, "order_id"), ("ship_return_fkey", 1, "ret_order_id"),
+                  ("ship_line_fkey", 2, "line_no"), ("ship_return_fkey", 2, "ret_line_no")]
+
+
+def test_key_rows_are_in_spec_order(keyed: FlightHandlers) -> None:
+    assert _key_rows(keyed.handle_get_exported_keys(
+        _command("CommandGetExportedKeys", db_schema=KEYS, table="lines"))) == BY_FOREIGN_KEY
+    assert _key_rows(keyed.handle_get_imported_keys(
+        _command("CommandGetImportedKeys", db_schema=KEYS, table="shipments"))) == BY_PRIMARY_KEY
+    assert _key_rows(keyed.handle_get_cross_reference(_command(
+        "CommandGetCrossReference", pk_db_schema=KEYS, pk_table="lines", fk_db_schema=KEYS,
+        fk_table="shipments"))) == BY_PRIMARY_KEY
+    primary = keyed.handle_get_primary_keys(_command("CommandGetPrimaryKeys", db_schema=KEYS, table="lines"))
+    assert [(r["key_name"], r["key_sequence"], r["column_name"]) for r in primary.to_pylist()] == [
+        ("lines_pkey", 1, "order_id"), ("lines_pkey", 2, "line_no")]
 
 
 def test_get_xdbc_type_info_lists_arrow_types(handlers: FlightHandlers) -> None:

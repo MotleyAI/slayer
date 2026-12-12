@@ -222,11 +222,12 @@ _SCHEMA_GET_TABLE_TYPES = pa.schema([pa.field("table_type", pa.utf8())])
 _SCHEMA_GET_PRIMARY_KEYS = pa.schema([
     pa.field("catalog_name", pa.utf8()),
     pa.field("db_schema_name", pa.utf8()),
-    pa.field("table_name", pa.utf8()),
-    pa.field("column_name", pa.utf8()),
-    pa.field("key_sequence", pa.int32()),
+    pa.field("table_name", pa.utf8(), nullable=False),
+    pa.field("column_name", pa.utf8(), nullable=False),
     pa.field("key_name", pa.utf8()),
+    pa.field("key_sequence", pa.int32(), nullable=False),
 ])
+_PRIMARY_KEY_ORDER = ("catalog_name", "db_schema_name", "table_name", "key_name", "key_sequence")
 
 #: Flight SQL's ``NO_ACTION`` update and delete rule.
 _NO_ACTION = 3
@@ -256,18 +257,30 @@ def _named(row: dict[str, Any], side: str, where: Any) -> bool:
 _SCHEMA_GET_KEYS = pa.schema([
     pa.field("pk_catalog_name", pa.utf8()),
     pa.field("pk_db_schema_name", pa.utf8()),
-    pa.field("pk_table_name", pa.utf8()),
-    pa.field("pk_column_name", pa.utf8()),
+    pa.field("pk_table_name", pa.utf8(), nullable=False),
+    pa.field("pk_column_name", pa.utf8(), nullable=False),
     pa.field("fk_catalog_name", pa.utf8()),
     pa.field("fk_db_schema_name", pa.utf8()),
-    pa.field("fk_table_name", pa.utf8()),
-    pa.field("fk_column_name", pa.utf8()),
-    pa.field("key_sequence", pa.int32()),
+    pa.field("fk_table_name", pa.utf8(), nullable=False),
+    pa.field("fk_column_name", pa.utf8(), nullable=False),
+    pa.field("key_sequence", pa.int32(), nullable=False),
     pa.field("fk_key_name", pa.utf8()),
     pa.field("pk_key_name", pa.utf8()),
-    pa.field("update_rule", pa.uint8()),
-    pa.field("delete_rule", pa.uint8()),
+    pa.field("update_rule", pa.uint8(), nullable=False),
+    pa.field("delete_rule", pa.uint8(), nullable=False),
 ])
+#: Spec row orders: exported keys by the foreign key, imported keys and cross references by the referenced key (the
+#: other side's names only break ties).
+_FK_SIDE = ("fk_catalog_name", "fk_db_schema_name", "fk_table_name", "fk_key_name")
+_PK_SIDE = ("pk_catalog_name", "pk_db_schema_name", "pk_table_name", "pk_key_name")
+_EXPORTED_KEY_ORDER = (*_FK_SIDE, "key_sequence", *_PK_SIDE)
+_IMPORTED_KEY_ORDER = (*_PK_SIDE, "key_sequence", *_FK_SIDE)
+
+
+def _ordered(rows: list[dict[str, Any]], *, by: tuple[str, ...]) -> list[dict[str, Any]]:
+    """``rows`` sorted by the columns ``by``, a NULL first."""
+    return sorted(rows, key=lambda r: tuple((r[c] is not None, r[c]) for c in by))
+
 
 #: The dense union Flight SQL defines for a ``GetSqlInfo`` value.
 _SQL_INFO_VALUE = pa.dense_union([
@@ -351,21 +364,21 @@ class FlightHandlers:
                  "column_name": column, "key_sequence": position, "key_name": primary_key_name(table.name)}
                 for schema, table in self._tables(cmd)
                 if table.name == cmd.table for position, column in enumerate(table.primary_key, start=1)]
-        return pa.Table.from_pylist(rows, schema=_SCHEMA_GET_PRIMARY_KEYS)
+        return pa.Table.from_pylist(_ordered(rows, by=_PRIMARY_KEY_ORDER), schema=_SCHEMA_GET_PRIMARY_KEYS)
 
     def handle_get_exported_keys(self, cmd: "fsql_pb.CommandGetExportedKeys") -> pa.Table:  # pyright: ignore[reportAttributeAccessIssue] — generated protobuf class, no stubs
         """The foreign keys referencing table ``cmd.table``."""
-        return self._keys(lambda row: _named(row, "pk", cmd))
+        return self._keys(lambda row: _named(row, "pk", cmd), order=_EXPORTED_KEY_ORDER)
 
     def handle_get_imported_keys(self, cmd: "fsql_pb.CommandGetImportedKeys") -> pa.Table:  # pyright: ignore[reportAttributeAccessIssue] — generated protobuf class, no stubs
         """The foreign keys table ``cmd.table`` holds."""
-        return self._keys(lambda row: _named(row, "fk", cmd))
+        return self._keys(lambda row: _named(row, "fk", cmd), order=_IMPORTED_KEY_ORDER)
 
     def handle_get_cross_reference(self, cmd: "fsql_pb.CommandGetCrossReference") -> pa.Table:  # pyright: ignore[reportAttributeAccessIssue] — generated protobuf class, no stubs
         """The foreign keys table ``cmd.fk_table`` holds referencing table ``cmd.pk_table``."""
         pk = _KeyFilter(catalog=_optional(cmd, "pk_catalog"), db_schema=_optional(cmd, "pk_db_schema"), table=cmd.pk_table)
         fk = _KeyFilter(catalog=_optional(cmd, "fk_catalog"), db_schema=_optional(cmd, "fk_db_schema"), table=cmd.fk_table)
-        return self._keys(lambda row: _named(row, "pk", pk) and _named(row, "fk", fk))
+        return self._keys(lambda row: _named(row, "pk", pk) and _named(row, "fk", fk), order=_IMPORTED_KEY_ORDER)
 
     def _tables(self, cmd: Any) -> list[tuple[str, FacadeTable]]:
         """The listed tables of the schema ``cmd`` names, every one when it names none."""
@@ -374,8 +387,8 @@ class FlightHandlers:
         schema = _optional(cmd, "db_schema")
         return [(s.name, t) for s in self._read().catalog.schemas if schema in (None, s.name) for t in s.tables]
 
-    def _keys(self, keep: Callable[[dict[str, Any]], bool]) -> pa.Table:
-        """Each foreign key's rows ``keep`` keeps, a row per column pair in key order."""
+    def _keys(self, keep: Callable[[dict[str, Any]], bool], *, order: tuple[str, ...]) -> pa.Table:
+        """Each foreign key's rows ``keep`` keeps, a row per column pair, sorted by ``order``."""
         rows = []
         for schema in self._read().catalog.schemas:
             for table in schema.tables:
@@ -389,7 +402,7 @@ class FlightHandlers:
                             "fk_key_name": key.name, "pk_key_name": key.target_key,
                             "update_rule": _NO_ACTION, "delete_rule": _NO_ACTION,
                         })
-        return pa.Table.from_pylist([r for r in rows if keep(r)], schema=_SCHEMA_GET_KEYS)
+        return pa.Table.from_pylist(_ordered([r for r in rows if keep(r)], by=order), schema=_SCHEMA_GET_KEYS)
 
     def handle_get_xdbc_type_info(self) -> pa.Table:
         rows = [

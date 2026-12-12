@@ -113,7 +113,8 @@ def _pg_attribute(served: Served) -> list[Listed]:
     kinds = _kinds(served)
     rows = _pg(served, "SELECT c.relname, a.attname, a.atttypid FROM pg_attribute a "
                        "JOIN pg_class c ON a.attrelid = c.oid JOIN pg_namespace n ON c.relnamespace = n.oid "
-                       f"WHERE a.attnum > 0 AND n.nspname = '{served.schema_name}' ORDER BY c.relname, a.attnum").rows
+                       f"WHERE a.attnum > 0 AND c.relkind <> 'i' AND n.nspname = '{served.schema_name}' "
+                       "ORDER BY c.relname, a.attnum").rows
     return [Listed(table=t, column=c, type=oid, measure=kinds[(t, c)][1] == "MEASURE") for t, c, oid in rows]
 
 

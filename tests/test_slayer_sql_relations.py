@@ -210,6 +210,15 @@ async def test_two_subquery_columns_of_one_name_make_a_reference_ambiguous(scott
     assert refusal.name == "deptno"
 
 
+@MODULE_LOOP
+async def test_a_qualified_reference_to_a_repeated_joined_subquery_column_is_ambiguous(
+        scott: SlayerQueryEngine) -> None:
+    refusal = await refused(scott, "SELECT q.x FROM (SELECT e.empno AS x, d.deptno AS x FROM scott_model.emp e "
+                                   "JOIN scott_model.dept d ON e.deptno = d.deptno) q", COLUMN_ERROR)
+    assert refusal.name == "q.x"
+    assert "ambiguous" in str(refusal)
+
+
 ORDERS = Table(name="orders", columns=(("id", "INT"), ("quantity", "INT")), rows=((1, 2), (2, 3)))
 ORDERS_MODEL = document_text(name="a1_model", datasets=[dataset(
     "orders", primary_key=["id"], fields=[field("id", datatype="Integer"), field("quantity", datatype="Integer")],

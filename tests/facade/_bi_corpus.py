@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import types
+from collections import Counter
 from collections.abc import Generator, Iterable, Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -283,15 +284,96 @@ def is_ordered(sql: str) -> bool:
     return tree is not None and tree.args.get("order") is not None
 
 
+def _identifier_name(identifier: exp.Expr | None) -> str | None:
+    """Postgres's name for ``identifier``: unquoted folds to lower case."""
+    if not isinstance(identifier, exp.Identifier):
+        return None
+    return identifier.name if identifier.quoted else identifier.name.lower()
+
+
+def _output_name(projection: exp.Expr) -> str | None:
+    if isinstance(projection, exp.Alias):
+        return _identifier_name(projection.args.get("alias"))
+    if isinstance(projection, exp.Column):
+        return _identifier_name(projection.this)
+    return None
+
+
+def sort_columns(sql: str) -> list[int] | None:
+    """The output column of each outermost ``ORDER BY`` key (``[]`` when unordered); ``None`` when one is no single
+    output column."""
+    tree = _parsed(sql)
+    if not isinstance(tree, exp.Query):
+        return None
+    order = tree.args.get("order")
+    if order is None:
+        return []
+    projections = tree.selects
+    if any(isinstance(p, exp.Star) or isinstance(p.this, exp.Star) for p in projections):
+        return None
+    names = [_output_name(p) for p in projections]
+    columns = []
+    for ordered in order.expressions:
+        key = ordered.this
+        if isinstance(key, exp.Literal) and key.is_int:
+            index = int(key.name) - 1
+            if not 0 <= index < len(projections):
+                return None
+        elif isinstance(key, exp.Column) and not key.table and (name := _identifier_name(key.this)) is not None \
+                and names.count(name) == 1:
+            index = names.index(name)
+        else:
+            return None
+        columns.append(index)
+    return columns
+
+
+def _key_runs(rows: Sequence[Sequence[Any]], columns: Sequence[int]) -> list[tuple[tuple[Any, ...], list[Any]]]:
+    """``rows`` as consecutive runs of one sort key, each run's rows sorted."""
+    runs: list[tuple[tuple[Any, ...], list[Any]]] = []
+    for row in rows:
+        key = tuple(row[c] for c in columns)
+        if runs and runs[-1][0] == key:
+            runs[-1][1].append(tuple(row))
+        else:
+            runs.append((key, [tuple(row)]))
+    return [(key, sorted(run, key=_row_key)) for key, run in runs]
+
+
+def same_rows(sql: str, *, got: Sequence[Sequence[Any]], want: Sequence[Sequence[Any]]) -> bool:
+    """``got`` is ``want`` up to the order ``sql`` leaves free: any when unordered, else that of rows of one sort key;
+    exact when a key is no single output column."""
+    if not is_ordered(sql):
+        return sorted(map(tuple, got), key=_row_key) == sorted(map(tuple, want), key=_row_key)
+    columns = sort_columns(sql)
+    if columns is None:
+        return [tuple(r) for r in got] == [tuple(r) for r in want]
+    return _key_runs(got, columns) == _key_runs(want, columns)
+
+
+def rows_hold(sql: str, *, got: Sequence[Sequence[Any]], want: Sequence[Sequence[Any]],
+              uncut: Sequence[Sequence[Any]] | None) -> bool:
+    """``got`` holds ``sql``'s result ``want``. Uncut (``uncut`` None): the same rows, in order when ordered. A ``LIMIT``
+    cut: as many rows, each as often in the result without the ``LIMIT`` (``uncut``), and, when ordered, ``want``'s
+    sort-key sequence (exact when a key is no single output column)."""
+    got_rows, want_rows = [tuple(r) for r in got], [tuple(r) for r in want]
+    if uncut is None:
+        if is_ordered(sql):
+            return got_rows == want_rows
+        return sorted(got_rows, key=_row_key) == sorted(want_rows, key=_row_key)
+    if len(got_rows) != len(want_rows) or Counter(got_rows) - Counter(tuple(r) for r in uncut):
+        return False
+    if not is_ordered(sql):
+        return True
+    columns = sort_columns(sql)
+    if columns is None:
+        return got_rows == want_rows
+    return [tuple(r[c] for c in columns) for r in got_rows] == [tuple(r[c] for c in columns) for r in want_rows]
+
+
 def same_pinned(entry: Entry, text: list[list[str | None]]) -> bool:
     assert entry.rows is not None
-    if is_ordered(entry.sql):
-        return text == entry.rows
-    return sorted(text, key=_text_key) == sorted(entry.rows, key=_text_key)
-
-
-def _text_key(row: Sequence[str | None]) -> tuple[tuple[bool, str], ...]:
-    return tuple((value is None, value or "") for value in row)
+    return same_rows(entry.sql, got=text, want=entry.rows)
 
 
 def normalized(value: Any) -> Any:
@@ -324,18 +406,18 @@ def differential_rows(database: str, sql: str) -> list[tuple[Any, ...]]:
 
 
 def differential_holds(database: str, sql: str, wire: Sequence[Sequence[Any]]) -> tuple[bool, str]:
-    """Whether ``wire`` holds the rows ``sql`` returns on the demo database. A ``LIMIT`` that cuts rows of no total
-    order holds when the count matches and every row is one of the uncut result's."""
+    """Whether ``wire`` holds the rows ``sql`` returns on the demo database (``rows_hold``)."""
     got = [tuple(normalized(v) for v in row) for row in wire]
     want = differential_rows(database, sql)
     cut = _LIMIT.search(sql)
     if cut and len(want) == int(cut.group(1)):
-        uncut = set(differential_rows(database, _LIMIT.sub("", sql)))
-        missing = [row for row in got if row not in uncut]
-        return len(got) == len(want) and not missing, f"{len(got)} rows vs {len(want)}; not in the uncut result: {missing[:3]}"
-    same = got == want if is_ordered(sql) else sorted(got, key=_row_key) == sorted(want, key=_row_key)
-    return same, f"wire-only {sorted(set(got) - set(want), key=_row_key)[:3]}, " \
-                 f"duckdb-only {sorted(set(want) - set(got), key=_row_key)[:3]}"
+        uncut = differential_rows(database, _LIMIT.sub("", sql))
+        extra = list((Counter(got) - Counter(uncut)).elements())
+        return rows_hold(sql, got=got, want=want, uncut=uncut), \
+            f"{len(got)} rows vs {len(want)}; beyond the uncut result: {extra[:3]}; got {got[:5]}, want {want[:5]}"
+    return rows_hold(sql, got=got, want=want, uncut=None), \
+        f"wire-only {sorted(set(got) - set(want), key=_row_key)[:3]}, " \
+        f"duckdb-only {sorted(set(want) - set(got), key=_row_key)[:3]}"
 
 
 def reads_measure(sql: str, *, measures: Iterable[str], relations_with_measures: Iterable[str]) -> bool:

@@ -61,7 +61,7 @@ gives it, with every `int2vector`, `oidvector` and array column an array whose e
 has one. A `pg_catalog` relation a driver reads that holds nothing here (`pg_sequence` among them) SHALL be answered
 empty with its Postgres columns. `format_type(oid, typmod)` SHALL return Postgres's name for every type the catalog
 lists (`bigint`, `double precision`, `boolean`, `text`, `date`, `timestamp without time zone`, `time without time
-zone`) and NULL for an unknown oid, and `json_build_object`, `pg_get_serial_sequence`, `pg_get_expr`,
+zone`), `'???'` for an unknown oid and `'-'` for oid 0, and `json_build_object`, `pg_get_serial_sequence`, `pg_get_expr`,
 `pg_get_constraintdef` and `information_schema._pg_expandarray` SHALL return what Postgres returns over the same rows,
 and `pg_get_indexdef` the index's `CREATE UNIQUE INDEX` statement as SLayer writes Postgres SQL.
 
@@ -78,5 +78,5 @@ and `pg_get_indexdef` the index's `CREATE UNIQUE INDEX` statement as SLayer writ
 - **THEN** the first returns `(1, 1)` and the second `id`
 
 #### Scenario: format_type
-- **WHEN** a client runs `SELECT format_type(20, -1), format_type(701, -1), format_type(1114, -1), format_type(99999, -1)`
-- **THEN** it returns `bigint`, `double precision`, `timestamp without time zone` and NULL
+- **WHEN** a client runs `SELECT format_type(20, -1), format_type(701, -1), format_type(1114, -1), format_type(99999, -1), format_type(0, -1)`
+- **THEN** it returns `bigint`, `double precision`, `timestamp without time zone`, `'???'` and `'-'`

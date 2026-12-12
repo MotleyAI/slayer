@@ -2316,6 +2316,11 @@ def _resolution_problem(
 
 def _metric_refs(node: Any, *, scope: _MetricScope) -> Tuple[set, Optional[str]]:
     """The peer metrics ``node`` reads outside aggregations, and the first problem found."""
+    declared = {a.casefold() for a in scope.aggregations}
+    if isinstance(node, (ScalarCall, Cast)):
+        reading = aggregation_reading(node)
+        if reading is not None and reading.agg.casefold() in declared:
+            return _metric_refs(reading, scope=scope)
     if isinstance(node, Ref):
         if node.name in scope.names:
             return {node.name}, None
@@ -2329,7 +2334,7 @@ def _metric_refs(node: Any, *, scope: _MetricScope) -> Tuple[set, Optional[str]]
         dotted = ".".join(node.parts)
         return set(), f"Cross-dataset metric '{dotted}' must include an aggregation (e.g., 'sum({dotted})')."
     if isinstance(node, AggCall):
-        known = normalize_aggregation_name(node.agg) in BUILTIN_AGGREGATIONS or node.agg in scope.aggregations
+        known = normalize_aggregation_name(node.agg) in BUILTIN_AGGREGATIONS or node.agg.casefold() in declared
         return set(), _aggregation_input_problem(node, scope=scope) if known else f"unknown aggregation {node.agg!r}"
     children = [node.input] if isinstance(node, TransformCall) else _operands(node)
     refs: set = set()
@@ -5324,6 +5329,8 @@ def parse_option_value(text: str) -> Any:
         return value
     except _StatementSyntax as problem:
         raise SlayerSqlSyntaxError(detail=problem.detail, position=problem.position) from None
+    except RecursionError:
+        raise SlayerSqlSyntaxError(detail="the value nests too deeply to read", position=0) from None
 
 
 # ---------------------------------------------------------------------------

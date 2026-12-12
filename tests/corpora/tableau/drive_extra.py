@@ -9,6 +9,8 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
+from urllib.parse import quote
+from xml.sax.saxutils import quoteattr
 
 SERVER, USER, PW, PG_PORT, TDS, WB_NAME = sys.argv[1:7]
 API = "3.19"
@@ -40,7 +42,7 @@ def show(label, st, body):
 
 # 1. publish live data source
 tds = Path(TDS)
-payload = (f'<tsRequest><datasource name="{tds.stem}"><connectionCredentials name="probe" password="capture-token" '
+payload = (f'<tsRequest><datasource name={quoteattr(tds.stem)}><connectionCredentials name="probe" password="capture-token" '
            f'embed="true" /><project id="{PROJECT}" /></datasource></tsRequest>')
 b = uuid.uuid4().hex
 parts = (f"--{b}\r\nContent-Disposition: name=\"request_payload\"\r\nContent-Type: text/xml\r\n\r\n{payload}\r\n"
@@ -65,7 +67,7 @@ if ds_id:
         show("update-datasource-connection", st, body)
 
 # 2. workbook: connection update + refresh
-st, body = req("GET", f"{BASE}/sites/{SITE}/workbooks?filter=name:eq:{WB_NAME}", headers=H)
+st, body = req("GET", f"{BASE}/sites/{SITE}/workbooks?filter=name:eq:{quote(WB_NAME, safe='')}", headers=H)
 wb = json.loads(body)["workbooks"]["workbook"][0]["id"]
 st, body = req("GET", f"{BASE}/sites/{SITE}/workbooks/{wb}/connections", headers=H)
 show("workbook-connections", st, body)
