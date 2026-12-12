@@ -26,4 +26,4 @@
 
 - [x] 3.1 Add `[enforced: test:tests/test_law_stage_output_names.py]` under engine P5's existing tags in `architecture/python.engine.arc42.md`, text unchanged (user, approved wording in design decision 2); verify `poetry run la-arch-check` passes
 - [x] 3.2 Grep `docs/` for saved-metric result-key spelling and for the SQL catalog's columns of query-backed datasets; update any page stating the written spelling (single sentences); verify pages are in `zensical.toml` nav
-- [ ] 3.3 Run the local test scope (`la-affected-tests --base main` plus the files above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline) and `poetry run la-arch-check`; all green
+- [x] 3.3 Run the local test scope (`la-affected-tests --base main` plus the files above), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline) and `poetry run la-arch-check`; all green
