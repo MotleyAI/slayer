@@ -2316,14 +2316,7 @@ def _resolution_problem(
 def _metric_refs(node: Any, *, scope: _MetricScope) -> Tuple[set, Optional[str]]:
     """The peer metrics ``node`` reads outside aggregations, and the first problem found."""
     if isinstance(node, Ref):
-        if node.name in scope.names:
-            return {node.name}, None
-        match = difflib.get_close_matches(word=node.name, possibilities=sorted(scope.names), n=1)
-        hint = f" Did you mean '{match[0]}'?" if match else ""
-        return set(), (
-            f"'{node.name}' is not a saved metric.{hint} Reference a saved metric by its bare name, or "
-            f"aggregate a field (e.g., 'sum({node.name})'). For COUNT(*), use 'count(*)'."
-        )
+        return ({node.name}, None) if node.name in scope.names else (set(), _not_a_metric(node.name, scope=scope))
     if isinstance(node, DottedRef):
         dotted = ".".join(node.parts)
         return set(), f"Cross-dataset metric '{dotted}' must include an aggregation (e.g., 'sum({dotted})')."
@@ -2333,19 +2326,30 @@ def _metric_refs(node: Any, *, scope: _MetricScope) -> Tuple[set, Optional[str]]
     if isinstance(node, Filtered):
         refs, problem = _metric_refs(node.operand, scope=scope)
         return refs, problem or _inputs_problem([node.condition], reader="FILTER", scope=scope)
-    if isinstance(node, TransformCall):
-        children = [node.input]
-    elif isinstance(node, WindowCall):
-        children = [node.function]
-    else:
-        children = _operands(node)
     refs: set = set()
-    for child in children:
+    for child in _metric_children(node):
         found, problem = _metric_refs(child, scope=scope)
         if problem is not None:
             return refs, problem
         refs |= found
     return refs, None
+
+
+def _not_a_metric(name: str, *, scope: _MetricScope) -> str:
+    match = difflib.get_close_matches(word=name, possibilities=sorted(scope.names), n=1)
+    hint = f" Did you mean '{match[0]}'?" if match else ""
+    return (
+        f"'{name}' is not a saved metric.{hint} Reference a saved metric by its bare name, or "
+        f"aggregate a field (e.g., 'sum({name})'). For COUNT(*), use 'count(*)'."
+    )
+
+
+def _metric_children(node: Any) -> List[Any]:
+    if isinstance(node, TransformCall):
+        return [node.input]
+    if isinstance(node, WindowCall):
+        return [node.function]
+    return list(_operands(node))
 
 
 def _aggregation_input_problem(node: AggCall, *, scope: _MetricScope) -> Optional[str]:
