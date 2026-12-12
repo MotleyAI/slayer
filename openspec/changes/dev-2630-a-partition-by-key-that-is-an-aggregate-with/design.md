@@ -42,10 +42,13 @@ the identity spine). No harness edits.
    `default_nested_grains`); make the strip a routing disposition (D1). Taken: D1 — one mechanism, no identity-changing
    rewrite, the invalid form cannot arise. Both D1 and M were prototyped: same values, no golden SQL drift.
 2. **Inline set.** `_strip_redundant_partitions` becomes `_inline_at_query_grain(env) -> FrozenSet[ValueKey]` with the
-   same eligibility (aggregate, row-attach root, not target-rooted, no `window=`, grain equal to the query grain), minus
-   roots a row-phase disposition already answers: such a root is read from that producer at every phase (engine P4);
-   without the exclusion, `K` and `sum(orders.amount, partition_by=K)` in one query leave `K` undisposed. (default,
-   found by probe)
+   strip's eligibility (aggregate, row-attach root, not target-rooted, grain equal to the query grain), minus roots that
+   need their own producer: kernel-requiring (ranked or windowed) or row-restricted (a FILTERed custom aggregation). A
+   producer at its own grain keeps exactly these roots nested, and both read one shared predicate (coderabbit, found by
+   probe: inlined, `first(…, partition_by=<query grain>)` and a filtered custom aggregation fail where `main` computes
+   them). The set also drops roots a row-phase disposition already answers: such a root is read from that producer at
+   every phase (engine P4); without the exclusion, `K` and `sum(orders.amount, partition_by=K)` in one query leave `K`
+   undisposed. (default, found by probe)
 3. **Top-level nesting rule.** `_route_top_level` passes `nests(root, phase) = not (phase == "combined" and root in
    inline)` to both `discover_roots` and `_plan_regroups`, replacing `lambda _root, _phase: True`. (default, follows
    from 1)

@@ -6043,11 +6043,16 @@ def _inline_at_query_grain(env: ElaboratedStage) -> FrozenSet[ValueKey]:
     return frozenset(
         r for r in dict.fromkeys(d.root for d in dispositions)
         if isinstance(r, AggregateKey) and is_row_attach_root(r)
-        and not homes.target_rooted(r) and window_kwarg_of(r) is None
+        and not homes.target_rooted(r) and not _needs_own_producer(r)
         and r.partition_keys is not None
         and Grain.of(r.partition_keys) == query_grain
         and r not in row_answered
     )
+
+
+def _needs_own_producer(root: ValueKey, *, kernel_answer: Optional[ValueKey] = None) -> bool:
+    """A root its enclosing grain cannot compute inline: row-restricted, or kernel-requiring and not ``kernel_answer``."""
+    return restricts_own_rows(root) or (is_kernel_requiring(root) and root != kernel_answer)
 
 
 def _producer_nesting_rule(
@@ -6076,9 +6081,7 @@ def _producer_nesting_rule(
         )
         if not grain.is_subgrain_of(context.enclosing_grain):
             return root not in answers
-        return grain != context.enclosing_grain or restricts_own_rows(root) or (
-            is_kernel_requiring(root) and root != context.kernel_answer
-        )
+        return grain != context.enclosing_grain or _needs_own_producer(root, kernel_answer=context.kernel_answer)
 
     return nests
 

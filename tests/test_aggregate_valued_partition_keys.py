@@ -21,6 +21,7 @@ from slayer.core.errors import (
     UnsafeRelationshipInputError,
 )
 from slayer.core.keys import AggregateKey
+from slayer.core.models import Aggregation, AggregationParam
 from slayer.core.query import SlayerQuery
 from slayer.engine.plan import plan_query
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -41,6 +42,15 @@ SHARED = pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACK
 async def local(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
     """``_dev2420_fixtures`` orders: (region, status, amount) North ok 45/20/20, North new 20, South new 25, ok 25/60."""
     async with checked(orders_engine(request.param)) as engine:
+        yield engine
+
+
+@SHARED
+async def custom(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
+    """``local`` with the custom aggregation ``wsum(value, weight=amount) = SUM(value * weight)``."""
+    wsum = Aggregation(name="wsum", expression="SUM({value} * {weight})",
+                       params=[AggregationParam(name="weight", sql="amount")])
+    async with checked(orders_engine(request.param, aggregations=[wsum])) as engine:
         yield engine
 
 
@@ -456,6 +466,25 @@ async def test_key_aggregate_alone_sql_unchanged() -> None:
     async with orders_engine("duckdb") as engine:
         o = await outcome(engine, _q(dimensions=REGION, metric=K))
     assert o.sql == K_ALONE_SQL
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("grain", [", partition_by=orders.region", ""], ids=["query_grain", "ungrained"])
+async def test_ranked_root_at_the_query_grain(local: SlayerQueryEngine, grain: str) -> None:
+    """Each region's earliest order times its status total: North 45 * 170, South 25 * 45."""
+    o = await outcome(local, _q(dimensions=REGION, metric=(
+        f"first(orders.amount * sum(orders.amount, partition_by=orders.status), orders.created_at{grain})")))
+    assert _values(o, "orders.region") == {"North": 7650, "South": 1125}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("grain", [", partition_by=orders.region", ""], ids=["query_grain", "ungrained"])
+async def test_filtered_custom_root_at_the_query_grain(custom: SlayerQueryEngine, grain: str) -> None:
+    """Over the ok orders, amount times its city total: North 45*45 + 2*20*60, South 25*50 + 60*60."""
+    o = await outcome(custom, _q(dimensions=REGION, metric=(
+        f"wsum(orders.amount, weight=sum(orders.amount, partition_by=orders.city){grain}) "
+        "FILTER (WHERE orders.status = 'ok')")))
+    assert _values(o, "orders.region") == {"North": 4425, "South": 4850}
 
 
 @MODULE_LOOP
