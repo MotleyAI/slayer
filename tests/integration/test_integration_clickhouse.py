@@ -117,6 +117,7 @@ from tests._dev2000_fixtures import (
     orders_dataset as tz_orders_dataset,
     orders_naive_instant_dataset,
     row_values,
+    to_zone as tz_to_zone,
 )
 from tests._engine_helpers import disposable_engine
 from tests._dotted_schema import TABLE_COMMENT, DottedSchemaChecks, Seed
@@ -2404,13 +2405,27 @@ def _ch_value(value: Any) -> str:
     return repr(value) if isinstance(value, float) else f"'{value}'"
 
 
+#: A New York daylight-time order, whose UTC offset differs from the 1970 origin's.
+_TZ_SUMMER_ROWS = {5: (50.0, "2025-07-15 16:00:00", "2025-07-15 09:00:00", "2025-07-15")}
+
+
 @pytest.fixture
 def clickhouse_tz_env(clickhouse_container, tmp_path) -> Generator[SlayerQueryEngine]:
+    yield from _clickhouse_tz_env(clickhouse_container, tmp_path, rows=TZ_ROWS)
+
+
+@pytest.fixture
+def clickhouse_tz_summer_env(clickhouse_container, tmp_path) -> Generator[SlayerQueryEngine]:
+    yield from _clickhouse_tz_env(clickhouse_container, tmp_path, rows=_TZ_SUMMER_ROWS)
+
+
+def _clickhouse_tz_env(clickhouse_container, tmp_path, *, rows: dict[int, tuple[float, str, str, str]]
+                       ) -> Generator[SlayerQueryEngine]:
     db_name = _create_module_db(clickhouse_container)
-    rows = ", ".join(
+    values = ", ".join(
         "(" + ", ".join([str(i), _ch_value(a), _ch_value(ts), _ch_value(ts), _ch_value(slot), _ch_value(d),
                          _ch_value(ts)]) + ")"
-        for i, (a, ts, slot, d) in TZ_ROWS.items()
+        for i, (a, ts, slot, d) in rows.items()
     )
     marks = ", ".join(f"('{at}', '{label}')" for at, label in TZ_MARKS.items())
     try:
@@ -2421,7 +2436,7 @@ def clickhouse_tz_env(clickhouse_container, tmp_path) -> Generator[SlayerQueryEn
                     "paid_at DateTime64(6, 'UTC'), local_slot DateTime64(6), order_day Date, "
                     "created_raw DateTime64(6)) ENGINE = MergeTree() ORDER BY id"
                 ))
-                conn.execute(sa.text(f"INSERT INTO orders VALUES {rows}"))
+                conn.execute(sa.text(f"INSERT INTO orders VALUES {values}"))
                 conn.execute(sa.text(
                     "CREATE TABLE marks (marked_at DateTime64(6), label String) ENGINE = MergeTree() ORDER BY marked_at"
                 ))
@@ -2488,6 +2503,16 @@ class TestClickHouseTimeZones:
         }))
         got = {int(r["orders.id"]): float(r["e"]) for r in resp.data}
         assert got == {i: (tz_local(i, TZ_NY) - datetime(1970, 1, 1)).total_seconds() for i in TZ_ROWS}, resp.sql
+
+    async def test_epoch_reads_a_daylight_time_wall_clock(self, clickhouse_tz_summer_env: SlayerQueryEngine) -> None:
+        """16:00 UTC on 15 July is 12:00 EDT: the epoch is of 12:00, though the 1970 origin is EST."""
+        resp = await clickhouse_tz_summer_env.execute(SlayerQuery.model_validate({
+            "population": "orders", "time_zone": TZ_NY,
+            "dimensions": ["orders.id", {"field": "date_part('epoch', orders.ordered_at)", "alias": "e"}],
+        }))
+        wall = tz_to_zone(datetime.fromisoformat(_TZ_SUMMER_ROWS[5][1]), TZ_NY)
+        assert wall == datetime(2025, 7, 15, 12, 0)
+        assert [float(r["e"]) for r in resp.data] == [(wall - datetime(1970, 1, 1)).total_seconds()], resp.sql
 
     async def test_a_converted_value_meets_a_civil_one_as_wall_clocks(self, clickhouse_tz_env: SlayerQueryEngine) -> None:
         resp = await clickhouse_tz_env.execute(SlayerQuery.model_validate({

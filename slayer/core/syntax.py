@@ -2321,6 +2321,21 @@ def _metric_refs(node: Any, *, scope: _MetricScope) -> Tuple[set, Optional[str]]
         reading = aggregation_reading(node)
         if reading is not None and reading.agg.casefold() in declared:
             return _metric_refs(reading, scope=scope)
+    if isinstance(node, (Ref, DottedRef, AggCall)):
+        return _leaf_metric_refs(node, scope=scope, declared=declared)
+    children = [node.input] if isinstance(node, TransformCall) else _operands(node)
+    refs: set = set()
+    for child in children:
+        found, problem = _metric_refs(child, scope=scope)
+        if problem is not None:
+            return refs, problem
+        refs |= found
+    return refs, None
+
+
+def _leaf_metric_refs(node: Ref | DottedRef | AggCall, *, scope: _MetricScope,
+                      declared: set[str]) -> Tuple[set, Optional[str]]:
+    """The peer metric a name reads, or the problem with a name or an aggregation in a saved metric."""
     if isinstance(node, Ref):
         if node.name in scope.names:
             return {node.name}, None
@@ -2333,17 +2348,8 @@ def _metric_refs(node: Any, *, scope: _MetricScope) -> Tuple[set, Optional[str]]
     if isinstance(node, DottedRef):
         dotted = ".".join(node.parts)
         return set(), f"Cross-dataset metric '{dotted}' must include an aggregation (e.g., 'sum({dotted})')."
-    if isinstance(node, AggCall):
-        known = normalize_aggregation_name(node.agg) in BUILTIN_AGGREGATIONS or node.agg.casefold() in declared
-        return set(), _aggregation_input_problem(node, scope=scope) if known else f"unknown aggregation {node.agg!r}"
-    children = [node.input] if isinstance(node, TransformCall) else _operands(node)
-    refs: set = set()
-    for child in children:
-        found, problem = _metric_refs(child, scope=scope)
-        if problem is not None:
-            return refs, problem
-        refs |= found
-    return refs, None
+    known = normalize_aggregation_name(node.agg) in BUILTIN_AGGREGATIONS or node.agg.casefold() in declared
+    return set(), _aggregation_input_problem(node, scope=scope) if known else f"unknown aggregation {node.agg!r}"
 
 
 def _aggregation_input_problem(node: AggCall, *, scope: _MetricScope) -> Optional[str]:
