@@ -26,7 +26,7 @@
   `_assert_total_routing` accept a grained aggregate only when it is in that set (design Decision 4); verify
   `tests/test_aggregate_valued_partition_keys.py::test_producer_leaving_an_off_grain_aggregate_inline_raises` and the
   `tests/test_dev1903_producer_flag.py` total-routing tests still pass.
-- [ ] 2.4 Verify no golden SQL baseline changes (`tests/golden/*_sql_baseline.json` loaders) and every local-scope test
+- [x] 2.4 Verify no golden SQL baseline changes (`tests/golden/*_sql_baseline.json` loaders) and every local-scope test
   passes (`la-affected-tests --base main` plus the strip-relevant suites).
 
 ## 3. Gates
