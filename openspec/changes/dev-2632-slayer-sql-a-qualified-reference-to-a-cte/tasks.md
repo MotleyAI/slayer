@@ -38,7 +38,7 @@
 - [x] 4.1 Add one sentence to `docs/concepts/queries.md` § Joined population: a stage over a joined population names
   each column by its key without the alias (`e.ename` → `ename`), and two aliases' same field need an `alias` there.
   Verify the doc-example tests still pass.
-- [ ] 4.2 Run the local test scope (`la-affected-tests --base main` plus `tests/test_law_stage_output_names.py`,
+- [x] 4.2 Run the local test scope (`la-affected-tests --base main` plus `tests/test_law_stage_output_names.py`,
   `tests/test_joined_stage_names.py`, the SLayer SQL suites `tests/test_slayer_sql_*.py`, `tests/test_dev2501_joined_relations.py`
   and the goldens under `tests/golden/`), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` and
   `poetry run la-arch-check`; verify all green.
