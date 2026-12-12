@@ -31,9 +31,10 @@ from slayer.live_schema.ingestion import (
     ingest_datasource_idempotent,
 )
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.live_schema.schema_drift import EditDatasetDelete, validate_datasource
+from slayer.live_schema.schema_drift import EditDatasetDelete, WholeDatasetDelete, validate_datasource
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient, SqlClient
+from slayer.sql.dialects.bigquery import BigqueryDialect
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cast_fixtures import check_author_casts, check_try_cast_targets
 from tests._dev2120_fixtures import (
@@ -635,3 +636,71 @@ def bq_windows_storage(bq_dataset, tmp_path_factory):
                          ids=lambda c: c.__name__)
 async def test_window_frames(bq_windows_storage, check) -> None:
     await check(SlayerQueryEngine(storage=bq_windows_storage))
+
+
+# ---------------------------------------------------------------------------
+# Case-insensitive datasets (spec: models/table-names, models/schema-drift)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def bq_case_datasets():
+    """Datasets ``…_CI`` (created ``is_case_insensitive``) and ``…_CS`` (ordinary), each holding ``Orders``."""
+    if not _PROJECT:
+        pytest.skip("GCP_PROJECT_ID not set — live BigQuery tests need a billing project")
+    try:
+        client = bigquery.Client(project=_PROJECT)
+    except DefaultCredentialsError as exc:
+        pytest.skip(f"No Google Application Default Credentials: {exc}")
+    stem = f"{TEST_DATASET_PREFIX}{uuid.uuid4().hex[:12]}"
+    ids = {"ci": f"{stem}_CI", "cs": f"{stem}_CS"}
+    try:
+        for kind, dataset_id in ids.items():
+            dataset = bigquery.Dataset(f"{_PROJECT}.{dataset_id}")
+            dataset.is_case_insensitive = kind == "ci"
+            client.create_dataset(dataset)
+            client.create_table(bigquery.Table(f"{_PROJECT}.{dataset_id}.Orders", schema=[
+                bigquery.SchemaField("id", "INTEGER"), bigquery.SchemaField("amount", "INTEGER")]))
+        yield ids
+    finally:
+        for dataset_id in ids.values():
+            client.delete_dataset(f"{_PROJECT}.{dataset_id}", delete_contents=True, not_found_ok=True)
+        client.close()
+
+
+def _lower_orders(dataset_id: str) -> SlayerDataset:
+    """``Orders`` of ``dataset_id`` spelled all lower-case."""
+    return SlayerDataset(name="orders", sql_table=f"{dataset_id.lower()}.orders", data_source="bqtest", fields=[
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+        DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
+    ])
+
+
+async def _bq_deletes(ds: DatasourceConfig, datasets: list[SlayerDataset]) -> list[str]:
+    sql_client = SlayerSQLClient(datasource=ds)
+    try:
+        entries = await validate_datasource(datasource=ds, datasets=datasets, client=sql_client)
+    finally:
+        await sql_client.aclose()
+        sql_client.close()
+    return [e.dataset_name for e in entries if isinstance(e, WholeDatasetDelete)]
+
+
+class TestBigQueryCaseInsensitiveDatasets:
+    @pytest.mark.parametrize(("kind", "deleted"), [("ci", []), ("cs", ["orders"])])
+    async def test_a_flagged_dataset_folds_its_names(self, bq_case_datasets: dict[str, str], kind: str,
+                                                     deleted: list[str]) -> None:
+        """Spec: models/schema-drift › A case-insensitive BigQuery dataset."""
+        ds = _ds_config(bq_case_datasets["cs"])
+        assert await _bq_deletes(ds, [_lower_orders(bq_case_datasets[kind])]) == deleted
+
+    async def test_an_unreadable_flag_compares_exactly(self, bq_case_datasets: dict[str, str],
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+        """Spec: models/schema-drift › BigQuery's case-insensitive datasets cannot be read."""
+
+        def unreadable(self: Any, *, connection: Any, inspector: Any) -> Any:
+            raise BadRequest("INFORMATION_SCHEMA.SCHEMATA_OPTIONS needs a region qualifier")
+
+        monkeypatch.setattr(BigqueryDialect, "reflect_name_equality", unreadable)
+        ds = _ds_config(bq_case_datasets["cs"])
+        assert await _bq_deletes(ds, [_lower_orders(bq_case_datasets["ci"])]) == ["orders"]

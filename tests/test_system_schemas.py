@@ -17,7 +17,7 @@ from slayer.core.models import DatasourceConfig
 from slayer.database.client import DelegatingSqlClient, SlayerSQLClient
 from slayer.live_schema.schema_scope import IngestScope, live_key, resolve_ingest_scope, sql_table_location
 from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, dialect_for_ds_type, get_dialect
-from slayer.sql.dialects.reflection import ObjectListing, SchemaLocation
+from slayer.sql.dialects.reflection import NameEquality, ObjectListing, SchemaLocation
 
 _NEVER = "never ingested"
 
@@ -40,6 +40,9 @@ class _Listing(DelegatingSqlClient):
 
     async def current_catalog(self) -> str | None:
         return None
+
+    async def name_equality(self) -> NameEquality:
+        return dialect_for_ds_type(self.datasource.type).name_equality
 
 
 async def _scope(client: _Listing, *, requested: list[str] | None = None, all_schemas: bool = False,
@@ -343,9 +346,9 @@ class TestOracleExistence:
     ])
     def test_existence_reads_every_user(self, name: str, exists: bool) -> None:
         connection = _AllUsersConnection()
-        assert _oracle_client()._schema_listed(
+        assert (_oracle_client()._listed_location(
             connection,  # pyright: ignore[reportArgumentType]  # a fake catalog connection
-            SchemaLocation(name=name)) is exists
+            SchemaLocation(name=name)) is not None) is exists
 
     def test_a_maintained_users_objects_are_listed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(type(get_dialect("oracle")), "reflect_schema_objects",

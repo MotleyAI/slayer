@@ -47,6 +47,7 @@ from slayer.sql.dialects.connection import file_database_url
 from slayer.sql.dialects.patterns import RE2, RegexFlavour
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
+    NameEquality,
     ObjectListing,
     ReflectedColumn,
     ReflectedForeignKey,
@@ -171,6 +172,7 @@ class DuckdbDialect(SqlDialect):
     catalog_qualified_schema_tokens: bool = True
     system_catalogs: ClassVar[frozenset[str]] = frozenset({"system", "temp"})
     system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema", "pg_catalog"})
+    name_equality: ClassVar[NameEquality] = NameEquality.uniform("ascii")
     regex_flavour: ClassVar[Optional[RegexFlavour]] = RE2
     database_name: ClassVar[str] = "DuckDB"
     native_lists: ClassVar[bool] = True

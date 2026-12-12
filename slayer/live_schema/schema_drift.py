@@ -48,7 +48,6 @@ from slayer.live_schema.schema_scope import (
     SchemaIdentity,
     SchemaRef,
     TableIdentity,
-    is_system_location,
     listed_schema_locations,
     live_key,
     read_sql_table,
@@ -78,7 +77,6 @@ from slayer.database.client import SqlClient, render_type_probe
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.dialects.reflection import ResultColumnType, SchemaLocation
 from slayer.database.engine_factory import ClientCacheKey, client_cache_key
-from slayer.sql.naming import denoted_live_name
 from slayer.sql.dialects.schema_names import persisted_schema_location
 
 if TYPE_CHECKING:
@@ -1789,11 +1787,11 @@ async def _live_schema_refs(
         named.append(ctx.read_spelling(datasource.schema_name).location)
     refs: dict[SchemaIdentity, SchemaRef] = {}
     default_location = ctx.default_location()
-    if default_location is None or not is_system_location(default_location, dialect=ctx.dialect):
+    if default_location is None or not ctx.is_system_location(default_location):
         refs[ctx.identity(None)] = SchemaRef(location=default_location, is_default=True)
     for location in named:
         identity = ctx.identity(location)
-        if (identity in refs or is_system_location(location, dialect=ctx.dialect)
+        if (identity in refs or ctx.is_system_location(location)
                 or not _reachable(location, ctx=ctx, listed=listed)):
             continue
         refs[identity] = SchemaRef(location=by_identity.get(identity, ctx.readable(location)))
@@ -1859,10 +1857,9 @@ async def _introspect_live_object(
 
 def _live_object_keys(*, ref: SchemaRef, obj_name: str, single: bool, ctx: SchemaContext) -> list[TableIdentity]:
     """The identities one listed object answers to; a lone listed schema also answers bare ``sql_table``s."""
-    name = denoted_live_name(obj_name, dialect=ctx.dialect)
-    keys = [(ctx.identity(ref.location), name)]
+    keys = [(ctx.identity(ref.location), ctx.object_key(obj_name, location=ref.location))]
     if single:
-        keys.append((ctx.identity(None), name))
+        keys.append((ctx.identity(None), ctx.object_key(obj_name, location=None)))
     return keys
 
 
