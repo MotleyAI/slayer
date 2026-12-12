@@ -1,8 +1,8 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Write one SQLite + DuckDB execution test per scenario of `queries/measure-naming` › "A field never blocks an aggregate named after it", in a new test module. The `orders` / `customers` fixtures carry the same-named fields (`amount_sum`, `_count`, `credit_sum`) as expressions over other columns. Every value is compared with the same query over the datasets without those fields. Verify: each fails on main with `CanonicalAliasShadowsFieldError`, except the unaliased, field-read and unknown-name scenarios, which already pass and pin current behaviour.
-- [ ] 1.2 Test the scenario "The retired shadowing error resolves with one deprecation" (`compatibility/removal-tripwire`): canonical import, 1.x import, module-attribute access, `isinstance`, `except` under either name, and exactly one `FutureWarning` per lookup. Verify: it fails on main, where the canonical name doesn't warn.
-- [ ] 1.3 Align the existing tests the plan contradicts, with approval per file:
+- [x] 1.1 Write one SQLite + DuckDB execution test per scenario of `queries/measure-naming` › "A field never blocks an aggregate named after it", in a new test module. The `orders` / `customers` fixtures carry the same-named fields (`amount_sum`, `_count`, `credit_sum`) as expressions over other columns. Every value is compared with the same query over the datasets without those fields. Verify: each fails on main with `CanonicalAliasShadowsFieldError`, except the unaliased, field-read and unknown-name scenarios, which already pass and pin current behaviour.
+- [x] 1.2 Test the scenario "The retired shadowing error resolves with one deprecation" (`compatibility/removal-tripwire`): canonical import, 1.x import, module-attribute access, `isinstance`, `except` under either name, and exactly one `FutureWarning` per lookup. Verify: it fails on main, where the canonical name doesn't warn.
+- [x] 1.3 Align the existing tests the plan contradicts, with approval per file:
   - `tests/test_value_registry.py::test_canonical_alias_shadowing_raises`: remove it; the registry takes no `canonical_alias`.
   - `tests/test_dev1894_query_type_errors.py`: drop the `canonical-alias-shadows` case.
   - `tests/test_dev2461_importer_fidelity.py::test_an_exact_saved_metric_beats_a_field_in_another_spelling`: assert the saved metric's value instead of the refusal.

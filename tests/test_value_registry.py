@@ -13,10 +13,7 @@ from decimal import Decimal
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.errors import (
-    CanonicalAliasShadowsFieldError,
-    DuplicateMetricNameError,
-)
+from slayer.core.errors import DuplicateMetricNameError
 from slayer.core.keys import (
     AggregateKey,
     FieldKey,
@@ -183,21 +180,6 @@ class TestAliasCollisions:
                 key=key,
                 declared_name="rev",
                 public_name="rev",
-                phase=Phase.AGGREGATE,
-            )
-
-    def test_canonical_alias_shadowing_raises(self):
-        # `sum(revenue)` canonicalises to `revenue_sum`. If the dataset has
-        # a source field literally named `revenue_sum`, the canonical
-        # alias collides — reject.
-        r = ValueRegistry(typing=SHOP_TYPING, source_field_names=frozenset({"revenue_sum"}))
-        key = AggregateKey(source=FieldKey(path=(), leaf="revenue"), agg="sum")
-        with pytest.raises(CanonicalAliasShadowsFieldError):
-            r.intern(
-                key=key,
-                declared_name="revenue_sum",
-                public_name=None,
-                canonical_alias="revenue_sum",
                 phase=Phase.AGGREGATE,
             )
 
