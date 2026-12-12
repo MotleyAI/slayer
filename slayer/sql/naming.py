@@ -344,6 +344,26 @@ def windowed_column(field: str) -> str:
     return fit_identifier(f"__slayer_w_{field}", limit=_WINDOWED_COLUMN_BYTES)
 
 
+def layer_window_column(i: int) -> str:
+    """The ``i``-th query window's column in the layer beneath its plan."""
+    return f"__slayer_w_{i}"
+
+
+def nested_window_column(i: int) -> str:
+    """The ``i``-th nested query window's column in that layer."""
+    return f"__slayer_wn_{i}"
+
+
+def producer_identity_name(i: int) -> str:
+    """The ``i``-th identity column of a window producer."""
+    return f"__slayer_id_{i}"
+
+
+def producer_window_name(i: int) -> str:
+    """The ``i``-th window column of a window producer."""
+    return f"__slayer_w_{i}"
+
+
 def with_row_identity(dataset: SlayerDataset) -> SlayerDataset:
     """``dataset`` keyed by its per-query row number, which the relation door mints."""
     row_id = DatasetField.model_construct(name=ROW_IDENTITY_FIELD, datatype=DataType.INTEGER, primary_key=True)

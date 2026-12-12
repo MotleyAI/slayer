@@ -31,20 +31,20 @@
 
 ## 2. Window column spelling
 
-- [ ] 2.1 `slayer/sql/naming.py`: helpers minting the window-layer column (`__slayer_w_{i}`), the nested window column
+- [x] 2.1 `slayer/sql/naming.py`: helpers minting the window-layer column (`__slayer_w_{i}`), the nested window column
   (`__slayer_wn_{i}`) and the window producer's identity / window names (`__slayer_id_{i}` / `__slayer_w_{i}`);
   `stages._route_anchor_windows`, `stages._window_producer` and `generator._population_window_layers` use them.
   Verify: no `f"__slayer_w` / `f"__slayer_wn` / `f"__slayer_id` literal remains outside `naming.py`.
-- [ ] 2.2 `slayer/ir/planned.py` `window_field` returns an exactly spelled field. Verify: 1.4 passes.
-- [ ] 2.3 `generator._population_window_layers` aliases each window column with `base_identifier` of the field its
+- [x] 2.2 `slayer/ir/planned.py` `window_field` returns an exactly spelled field. Verify: 1.4 passes.
+- [x] 2.3 `generator._population_window_layers` aliases each window column with `base_identifier` of the field its
   plan reads (from the extended dataset) instead of `quoted=True`. Verify: 1.1 and 1.2 pass.
 
 ## 3. Validator backstop
 
-- [ ] 3.1 `slayer/sql/scope_check.py` C2: compare projected names as the database resolves column names (exact after
+- [x] 3.1 `slayer/sql/scope_check.py` C2: compare projected names as the database resolves column names (exact after
   `normalize_identifiers`, with the database-rule override where sqlglot disagrees); drop `casefold` from `_projects`,
   `_udtf_alias_names`, `_selects_project`. Verify: 1.5 and 1.7 pass.
-- [ ] 3.2 Star source resolution for reserved names per design Decision 5. Verify: 1.6 and 1.3 pass.
+- [x] 3.2 Star source resolution for reserved names per design Decision 5. Verify: 1.6 and 1.3 pass.
 - [ ] 3.3 Fallout: run the local test scope with `SLAYER_VALIDATE_SCOPES` on (the test harness default); any other
   flagged SQL is STOPPED on and raised to the user (in-scope fix or separate gap) — never xfailed or narrowed.
 

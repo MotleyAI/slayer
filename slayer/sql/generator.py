@@ -134,6 +134,7 @@ from slayer.sql.naming import (
     flat_name,
     key_identifier,
     maybe_quote_ident,
+    nested_window_column,
     internal_result_key,
     next_slot_result_key,
     result_key_from_alias,
@@ -6387,7 +6388,7 @@ class SQLGenerator:
         columns = {w.key: w.column for w in layer.windows}
         nested = [k for w in layer.windows for k in walk_value_keys(w.key) if is_query_window(k) and k not in columns]
         for i, k in enumerate(dict.fromkeys(reversed(nested))):
-            columns[k] = f"__slayer_wn_{i}"
+            columns[k] = nested_window_column(i)
         depth: Dict[ValueKey, int] = {}
         for k in sorted(columns, key=lambda w: len(list(walk_value_keys(w)))):
             depth[k] = 1 + max((depth[c] for c in walk_value_keys(k) if c is not k and c in columns), default=0)
@@ -6404,7 +6405,7 @@ class SQLGenerator:
                 read: Dict[ValueKey, ValueKey] = {k: FieldKey(leaf=c) for k, c in columns.items() if depth[k] < level}
                 select = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(alias)), *(
                     render_value_key(key=k.map_children(lambda child, read=read: substitute_value_keys(child, read)),
-                                     ctx=ctx).as_(c, quoted=True)
+                                     ctx=ctx).as_(base_identifier(extended.get_field(c), name=c))
                     for k, c in columns.items() if depth[k] == level))
                 conditions: List[Expression] = []
                 if level == 1:
