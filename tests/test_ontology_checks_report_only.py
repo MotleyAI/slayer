@@ -59,5 +59,5 @@ async def test_validation_changes_nothing(tmp_path: Path, cardinality: Relations
         await with_relationship(engine, aircraft_relationship(cardinality))
         before = await snapshot(engine)
         found = ontology_findings(await validate(engine))
-        assert {"identifier", "multiplicity", "constraint", "required_link", "not_checked"} <= {f.check for f in found}
+        assert {"identifier", "multiplicity", "constraint", "required_link", "rule"} <= {f.check for f in found}
         assert await snapshot(engine) == before

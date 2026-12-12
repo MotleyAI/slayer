@@ -85,9 +85,13 @@ values restricts groups after it, and one typed as neither fails with the native
 Under `slayer`, an expression in any clause SHALL be accepted wherever a native query accepts the same
 expression in the position it lowers to, with the native meaning: transforms, aggregations with keyword
 arguments, relationship paths, datasets reached from the relation, `count(<dataset>.*)`, select aliases and
-model-scoped metrics by bare name, `{var}` placeholders, window functions, and an ordinary aggregate's `FILTER
-(WHERE …)` included. An aggregate with `partition_by=` SHALL be read as a per-row value, so it MAY stand in a grouping
-key or a dimension as a native computed dimension does. One a native query refuses SHALL fail with the native error.
+model-scoped metrics by bare name, `{var}` placeholders, window functions, an ordinary aggregate's `FILTER
+(WHERE …)`, and `FILTER (WHERE …)` on a measure — `AGG(m)`, a bare measure, an expression over them — included. A
+`FILTER` on a measure SHALL mean the measure's definition with the condition on every aggregation that reads rows
+(`aggregations/functional-form` › FILTER applies to every aggregate-valued term), a dataset measure and one a subquery
+defines with `METRIC` alike. An aggregate with `partition_by=` SHALL be read as a per-row value, so it MAY stand in a
+grouping key or a dimension as a native computed dimension does. One a native query refuses SHALL fail with the native
+error.
 
 #### Scenario: A relationship path
 - **WHEN** `SELECT dept.dname, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY dept.dname ORDER BY dept.dname` runs under `slayer`
@@ -100,6 +104,14 @@ key or a dimension as a native computed dimension does. One a native query refus
 #### Scenario: An ordinary aggregate with FILTER, and a window function
 - **WHEN** `SELECT deptno, SUM(sal) FILTER (WHERE job = 'CLERK') AS s FROM scott_model.emp GROUP BY deptno ORDER BY deptno` and `SELECT ename, RANK() OVER (ORDER BY sal DESC) AS r FROM scott_model.emp ORDER BY r, ename LIMIT 3` run under `slayer`
 - **THEN** the first returns `(10, 1300.00)`, `(20, 1900.00)`, `(30, 950.00)`, and the second `(KING, 1)`, `(FORD, 2)`, `(SCOTT, 2)`
+
+#### Scenario: FILTER on a dataset measure
+- **WHEN** `SELECT deptno, AGG(sum_sal) FILTER (WHERE job = 'CLERK') AS s FROM scott_model.emp GROUP BY deptno ORDER BY deptno` runs under `slayer`
+- **THEN** it returns `(10, 1300.00)`, `(20, 1900.00)`, `(30, 950.00)`, the rows of `SUM(sal) FILTER (WHERE job = 'CLERK')`
+
+#### Scenario: FILTER on a measure a subquery defines
+- **WHEN** `WITH v AS (SELECT deptno, job, METRIC(AGG(sum_sal) / AGG(emp_count)) AS avg_pay FROM scott_model.emp) SELECT deptno, AGG(avg_pay) FILTER (WHERE job = 'CLERK') AS p FROM v GROUP BY deptno ORDER BY deptno` runs under `slayer`
+- **THEN** it returns `(10, 1300.00)`, `(20, 950.00)`, `(30, 950.00)`, each department's average clerk pay
 
 #### Scenario: A partition-by aggregate as a grouping key
 - **WHEN** `SELECT iif(sum(emp.sal, partition_by=emp.deptno) > 9000, 'high', 'low') AS band, AGG(emp.emp_count) AS n FROM scott_model.emp GROUP BY 1 ORDER BY 1` runs under `slayer`
@@ -122,6 +134,8 @@ database is read:
   included (§13.1);
 - `DISTINCT` over an unevaluated measure (§7.8);
 - `<expr> TO MEASURE AS name` (apache/ossie#774), with the hint to write `METRIC(<expr>) AS name`;
+- `FILTER (WHERE …)` on a measure, on `AGG` or on an expression over measures — a measure whose input set is modified,
+  which Layer 2 leaves to a later extension (§6, Argument);
 - a model-scoped metric by bare name, a select alias outside `GROUP BY` and `ORDER BY`, a relationship path, a dataset
   reached from the relation, `count(<dataset>.*)`, a `{var}` placeholder, a transform, a keyword argument, and any
   function or operator Layer 1 does not define with SLayer's meaning;
@@ -132,7 +146,7 @@ The refusals of `lang/measures`, `lang/statements` and `lang/subqueries` SHALL h
 
 #### Scenario: Each default reading is refused
 - **WHEN** each `slayer` statement in the scenarios of the six requirements above runs under `ossie-l2`, the constant scenario excepted
-- **THEN** each fails with the typed error naming its construct and clause: the bare `sum_sal`, the ungrouped `deptno`, the top-level `*`, `DISTINCT`, `emp_count` in `WHERE`, `AGG` in `WHERE`, `dept.dname`, `{d}`
+- **THEN** each fails with the typed error naming its construct and clause: the bare `sum_sal`, the ungrouped `deptno`, the top-level `*`, `DISTINCT`, `emp_count` in `WHERE`, `AGG` in `WHERE`, `dept.dname`, `{d}`, and `FILTER` on `AGG(sum_sal)` and on `AGG(avg_pay)`
 
 #### Scenario: A constant passes
 - **WHEN** the constant scenario above runs under `ossie-l2`

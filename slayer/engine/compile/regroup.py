@@ -11,7 +11,7 @@ from typing import Callable, Dict, Hashable, List, Mapping, Optional, Sequence, 
 from slayer.core.keys import AggregateKey, AttachedKey, ValueKey, substitute_value_keys, walk_value_keys
 from slayer.engine.key_metadata import AttachedTyping, SlotTyping
 from slayer.ir.bound import BoundFilter
-from slayer.ir.planned import PlannedQuery, RegroupAttachPlan, SlotId
+from slayer.ir.planned import AttachedType, PlannedQuery, RegroupAttachPlan, SlotId
 from slayer.sql.naming import canonical_aggregate_alias
 
 __all__ = [
@@ -62,6 +62,13 @@ class AttachTable:
                 self._templates[key.attach] = attach
                 self.typings[key.attach] = AttachedTyping(original=sub.original_key, typing=typing)
         return attach
+
+    def resolved(self) -> Dict[str, AttachedType]:
+        """Every attached value's types, resolved by its minting plan's typing."""
+        return {
+            attach: AttachedType(value=t.value(), element=t.element(), native=t.native())
+            for attach, t in self.typings.items()
+        }
 
     def template(self, key: AttachedKey) -> RegroupAttachPlan:
         found = self._templates.get(key.attach)

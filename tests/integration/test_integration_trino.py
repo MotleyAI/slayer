@@ -29,6 +29,7 @@ from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationsh
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import ingest_datasource_idempotent
+from slayer.live_schema.schema_drift import validate_datasource
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient, get_result_column_types_sync, render_type_probe
@@ -1513,3 +1514,26 @@ def dotted_ds(trino_container) -> Generator[DatasourceConfig]:
 @pytest.mark.integration
 class TestTrinoDottedSchema(DottedSchemaChecks):
     seed = Seed(keys=False, table_comment=False)
+
+
+# ---------------------------------------------------------------------------
+# Names compare after lower-casing (spec: models/table-names, models/schema-drift)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+async def test_a_case_differing_spelling_is_the_same_table(trino_container) -> None:
+    """Spec: models/schema-drift › A case-differing spelling on Trino."""
+    with _seeded_schema(trino_container, ["CREATE TABLE orders (id INTEGER, amount INTEGER)"]) as schema:
+        ds = _ds_config(trino_container, schema)
+        model = SlayerDataset(name="orders", sql_table=f"{schema.capitalize()}.Orders", data_source=ds.name, fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+            DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
+        ])
+        client = SlayerSQLClient(datasource=ds)
+        try:
+            entries = await validate_datasource(datasource=ds, datasets=[model], client=client)
+        finally:
+            await client.aclose()
+            client.close()
+    assert entries == []

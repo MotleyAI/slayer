@@ -326,12 +326,13 @@ carve_outs:
   - {name: portable_columns, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
   - {name: _source_column_reads, file: slayer/engine/field_dependency.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/field_dependency.py, reason: "physical database or result-set column"}
+  - {name: check_model_metric_filters, file: slayer/engine/field_dependency.py, reason: "Ossie's semantic model (the document)"}
   - {name: _carried_columns, file: slayer/engine/joined.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/engine/joined.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/joined.py, reason: "physical database or result-set column"}
   - {name: model_metrics, file: slayer/engine/legacy_references.py, reason: "Ossie's semantic model (the document)"}
   - {name: names_model_metric, file: slayer/engine/legacy_references.py, reason: "Ossie's semantic model (the document)"}
-  - {name: ModelScope, file: slayer/engine/model_scoped.py, reason: "Ossie's semantic model (the document)"}
+  - {name: ModelScope, file: slayer/engine/model_scope_tree.py, reason: "Ossie's semantic model (the document)"}
   - {name: expand_model_scoped, file: slayer/engine/model_scoped.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_scope, file: slayer/engine/model_scoped.py, reason: "Ossie's semantic model (the document)"}
   - {name: _Model, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
@@ -600,6 +601,7 @@ carve_outs:
   - {name: _join_alias_resolver, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _join_key, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _joined_in_semi_join, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
+  - {name: _joins_in_dependency_order, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _joins_plan_rows, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _list_join, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _prune_window_columns, file: slayer/sql/generator.py, reason: "SQL column in a SQL AST, statement or wire surface"}

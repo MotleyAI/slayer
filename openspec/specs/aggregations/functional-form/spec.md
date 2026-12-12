@@ -226,9 +226,9 @@ values than declared parameters — any positional value at all on an aggregatio
 that declares none — SHALL fail with a clear error naming the rule. Ranked
 `first`/`last` declare no parameters — they take at most one positional value,
 their ranking key (resolved per › Default ranking key when omitted), which, when
-given, SHALL be a row-level expression — a column being the one-leaf case — never a
-literal-only expression or one carrying an aggregate, transform or attached value. After binding an
-attached (aggregate- or transform-valued) parameter is therefore always a named
+given, SHALL be determined by the aggregation's home per › An expression ranking key is
+judged by its leaves — never a literal-only expression. The ranking key is not a parameter:
+after binding, an attached (aggregate- or transform-valued) parameter is always a named
 parameter.
 
 #### Scenario: Positional percentile equals named
@@ -256,8 +256,8 @@ parameter.
   takes no parameters — never an executed value
 
 #### Scenario: Invalid first/last ranking key errors
-- **WHEN** `last(amount, sum(amount, partition_by=region))`, `last(amount, 1)` or
-  `last(amount, id, amount)` is submitted
+- **WHEN** `last(amount, 1)`, `last(sum(amount), 1)` or `last(amount, id, amount)` is
+  submitted
 - **THEN** each fails at bind with a clear error naming the ranking-key rule
 
 #### Scenario: Expression ranking key
@@ -464,7 +464,11 @@ existing ranking-key resolution error. The query is the one the aggregation is a
 measure of — each stage its own — whatever the aggregation's `partition_by=`,
 `window=`, `time_shift` or nesting inside another aggregation. A cross-model
 aggregation SHALL read each candidate in its home's coordinates, skipping one its home
-does not determine, and fall back to its home model's default time dimension. A ranked
+does not determine, and fall back to its home model's default time dimension. A default
+candidate whose value contains the ranked aggregation itself, at any depth, is no
+candidate — it would rank the aggregation by its own value — and the next one is tried;
+an explicit ranking key stays governed by › Positional parameters fold onto declared
+parameter order. A ranked
 aggregation over an aggregate operand without an explicit ranking key SHALL rank the
 operand's cells by the query's active time bucket (each stage its own); when that bucket
 is not a member of the operand's grain, or the query has no time dimension, it SHALL
@@ -581,6 +585,66 @@ key).
 - **WHEN** the same query selects `last(sum(balance, partition_by=customer_id))`, and a
   query by `customer_id` with no time dimension selects `last(sum(balance))`
 - **THEN** each fails at plan time with a `TimeAxisError`, never a value
+
+#### Scenario: A ranked aggregation is no default candidate for its own ranking key
+- **WHEN** on `customer` ← `orders` ← `lineitem` with declared foreign keys (`orders.order_date` the only
+  temporal column, `lineitem.revenue = sum(extended_price * (1 - discount))`), a query on `orders` has
+  the year time dimension `first(orders.order_date, partition_by=orders.customer_key)` and the measure
+  `lineitem.revenue`, and separately the computed dimension
+  `date_trunc('year', first(orders.order_date, partition_by=orders.customer_key))`
+- **THEN** the time dimension's source, the `first` itself, is skipped and `first` ranks by the default
+  time dimension `order_date`: each query returns the rows of the same query with `min` in place of
+  `first`, by executed values on SQLite and DuckDB
+
+#### Scenario: A last cohort equals the max cohort
+- **WHEN** a query on `orders` has the month time dimension
+  `last(orders.ordered_at, partition_by=orders.customer_id)` and the measure `sum(orders.amount)`
+- **THEN** it returns the rows of the same query with `max` in place of `last`, by executed values on
+  SQLite and DuckDB
+
+#### Scenario: A ranked aggregation nested in the time dimension is skipped
+- **WHEN** the month time dimension is
+  `max(first(orders.ordered_at, partition_by=orders.customer_id), partition_by=orders.customer_id)`, and
+  separately `date_add(first(orders.ordered_at, partition_by=orders.customer_id), 1, 'day')`, with the
+  measure `sum(orders.amount)`
+- **THEN** each candidate contains the inner `first`, which ranks by the default time dimension: each
+  query returns the rows of the same query with `min` in place of `first`, by executed values on SQLite
+  and DuckDB
+
+#### Scenario: A ranked cohort ranks another ranked aggregation
+- **WHEN** a query on `orders` has the month time dimension
+  `first(orders.ordered_at, partition_by=orders.customer_id)` and the measure `last(orders.amount)`
+- **THEN** the cohort `first` ranks by the default time dimension and `last(orders.amount)` ranks by the
+  cohort value: the rows equal those of the same query with `min` in place of `first`, by executed values
+  on SQLite and DuckDB
+
+#### Scenario: A target-rooted ranked cohort
+- **WHEN** `lineitem` also carries the date `ship_date` and is its only temporal column, and a query on
+  `orders` has the year time dimension `first(lineitem.ship_date, partition_by=orders.customer_key)` and
+  the measure `lineitem.revenue`
+- **THEN** the `first`, homed on `lineitem`, ranks by `lineitem`'s default time dimension `ship_date`:
+  the rows equal those of the same query with `min` in place of `first`, by executed values on SQLite
+  and DuckDB
+
+#### Scenario: An earlier candidate still wins over the skipped one
+- **WHEN** a query on `orders` groups by `orders.ordered_at` and has the month time dimension
+  `first(orders.ordered_at, partition_by=orders.customer_id)` with the measure `sum(orders.amount)`
+- **THEN** the `first` ranks by the query dimension `orders.ordered_at`, and each (order timestamp,
+  cohort month) row equals the same query's with `min` in place of `first`, by executed values on SQLite
+  and DuckDB
+
+#### Scenario: No candidate left after the skip
+- **WHEN** a dataset has two temporal columns and no declared default time dimension, and a query on it
+  has the month time dimension `first(<one of them>, partition_by=<a key>)`
+- **THEN** it fails at plan time with the existing ranking-key resolution error, never a
+  `NotImplementedError`
+
+#### Scenario: A ranked aggregate operand as its own time axis
+- **WHEN** a query on `orders` has the month time dimension
+  `last(max(orders.ordered_at, partition_by=[orders.customer_id, orders.ordered_at]), partition_by=orders.customer_id)`
+  and the measure `sum(orders.amount)`
+- **THEN** it fails at plan time with a `TimeAxisError` — the defaulted key, the active time bucket, is
+  not in the operand's grain — never a `NotImplementedError`
 
 ### Requirement: An expression ranking key is judged by its leaves
 An explicit or defaulted ranking key SHALL be determined by the aggregation's home
@@ -738,3 +802,58 @@ A ranked `first` / `last` aggregation (plain, partitioned, windowed, cross-model
   `orders.ordered_at`, a customer without orders (spend 55) falling in the NULL bucket
   beside monthly sums 100, 150, 100, 110 for 2024-01 to 2024-04
 - **THEN** every row reads 110 on SQLite and DuckDB, never 55
+
+### Requirement: FILTER applies to every aggregate-valued term
+`E FILTER (WHERE c)` SHALL be accepted on every term `E` whose value is an aggregate — a dataset metric reference (`d.m`, or a bare metric name wherever a bare name names a metric), `AGG(d.m)`, a model-scoped metric, a query alias of another metric entry, a parenthesised expression and a transform call — in every position such a term is accepted: a metric, a filter, an order key, an aggregation source, an aggregation parameter, and a dimension where an aggregate is accepted. It SHALL mean `E` with `c` conjoined to the condition of every aggregation inside `E` that reads rows, each then evaluated as `agg(…) FILTER (WHERE c)` (› An aggregation accepts a FILTER clause). An aggregation whose source has a row-level leaf — plain, with `partition_by=`, with `window=`, or a `first` / `last` ranking rows — reads rows; an aggregation with no row-level leaf — a second-order aggregation, a `first` / `last` over an aggregate — reads cells, SHALL take no condition, and its operand SHALL be treated by this rule in turn; the aggregations of every metric `E` reads, at any depth, SHALL be treated by this rule too. An aggregation that already has the condition `d` SHALL read the rows where `d AND c` holds, and `(E FILTER (WHERE d)) FILTER (WHERE c)` SHALL equal `E FILTER (WHERE d AND c)`. `c` SHALL be read in the frame where the clause is written — the query, or the stored definition holding it — and each aggregation SHALL accept or refuse it by the rules of an aggregation's own `FILTER`, so `E FILTER (WHERE c)` SHALL return the rows and values of `E` written out with `FILTER (WHERE c)` on each aggregation that reads rows, or fail with the same typed error. The restriction SHALL apply per source row: a cell with rows but none passing `c` SHALL keep its place in every transform domain and windowed bucket and take the aggregation's empty value. A term with no aggregation that reads rows — a field, a literal — SHALL be refused with a typed error naming the `FILTER` clause. Inside a dataset metric's expression, where a bare name is a field, a metric of the dataset SHALL be filtered as `AGG(m) FILTER (WHERE c)`. A stored definition SHALL be checked at save exactly as a query reading it is. An unnamed term with the clause SHALL take its result key from its full text by the existing expression-naming rule, and SHALL never share a result key or a value with the same term unfiltered or filtered by another condition.
+
+#### Scenario: A filtered metric equals its expression filtered
+- **WHEN** `orders` has the metric `revenue` defined as `sum(amount)`, and three queries on `orders` by `region` have the measures `orders.revenue FILTER (WHERE status = 'paid')`, `AGG(orders.revenue) FILTER (WHERE status = 'paid')` and `sum(amount) FILTER (WHERE status = 'paid')`
+- **THEN** all three return the same values
+
+#### Scenario: A derived metric is filtered in every aggregation
+- **WHEN** `orders` has the metric `aov` defined as `sum(amount) / count(*)`, and queries by `region` have the measures `orders.aov FILTER (WHERE status = 'paid')`, `(sum(amount) / count(*)) FILTER (WHERE status = 'paid')` and `sum(amount) FILTER (WHERE status = 'paid') / count(*) FILTER (WHERE status = 'paid')`
+- **THEN** all three return the same values
+
+#### Scenario: A metric's own condition is conjoined
+- **WHEN** `orders` has the metric `paid_revenue` defined as `sum(amount) FILTER (WHERE status = 'paid')`, and a query by `region` has the measure `orders.paid_revenue FILTER (WHERE amount > 10)`
+- **THEN** it returns the values of `sum(amount) FILTER (WHERE status = 'paid' AND amount > 10)`
+
+#### Scenario: A second-order aggregation filters its inner rows only
+- **WHEN** a query by `region` has the measure `(avg(sum(amount, partition_by=customer_id))) FILTER (WHERE status = 'paid')`
+- **THEN** it returns the values of `avg(sum(amount, partition_by=customer_id) FILTER (WHERE status = 'paid'))`
+
+#### Scenario: A ranked pick over a filtered metric
+- **WHEN** a query by month has the measure `(orders.revenue / first(orders.revenue)) FILTER (WHERE status = 'paid')`
+- **THEN** it returns the values of `sum(amount) FILTER (WHERE status = 'paid') / first(sum(amount) FILTER (WHERE status = 'paid'))`
+
+#### Scenario: A transform over a filtered metric keeps every bucket
+- **WHEN** a query by month, where one month has orders but none paid, has the measure `cumsum(orders.revenue) FILTER (WHERE status = 'paid')`
+- **THEN** it returns, month for month and that month included, the values of `cumsum(sum(amount) FILTER (WHERE status = 'paid'))`
+
+#### Scenario: A windowed metric reads only the passing interval rows
+- **WHEN** `orders` has the metric `trailing` defined as `sum(amount, window='3m')`, and a query by month has the measure `orders.trailing FILTER (WHERE status = 'paid')`
+- **THEN** it returns the values of `sum(amount, window='3m') FILTER (WHERE status = 'paid')`
+
+#### Scenario: Components homed apart are each filtered
+- **WHEN** a query by `customers.region` has the measure `(sum(orders.amount) / count(customers.*)) FILTER (WHERE c)`, once with `c` = `customers.region = 'EAST'` and once with `c` = `orders.status = 'paid'`
+- **THEN** each gives the outcome of `sum(orders.amount) FILTER (WHERE c) / count(customers.*) FILTER (WHERE c)`: the same rows and values, or the same typed error
+
+#### Scenario: Every position
+- **WHEN** a query by `region` uses `orders.revenue FILTER (WHERE status = 'paid')` as a filter (`> 100`), as an order key, as an aggregation source (`max(…)` by a coarser grain) and as an aggregation parameter, and another query uses `sum(amount) FILTER (WHERE status = 'paid')` in its place
+- **THEN** each pair gives the same outcome: the same rows and values, or the same typed error
+
+#### Scenario: A field is refused
+- **WHEN** a query has the measure `orders.amount FILTER (WHERE status = 'paid')` where `amount` is a field
+- **THEN** it fails with the typed error naming the `FILTER` clause, before any SQL is generated
+
+#### Scenario: Filtered and unfiltered stay apart
+- **WHEN** a query by `region` has the unnamed measures `orders.revenue FILTER (WHERE status = 'paid')` and `orders.revenue`
+- **THEN** each has its own result key and its own values
+
+#### Scenario: A stored metric filters a metric
+- **WHEN** a dataset tool adds to `orders` the metric `paid` with expression `AGG(revenue) FILTER (WHERE status = 'paid')`, and a query by `region` asks for `orders.paid`
+- **THEN** the save succeeds and the query returns the values of `sum(amount) FILTER (WHERE status = 'paid')`
+
+#### Scenario: A stored metric's condition is checked at save
+- **WHEN** a dataset tool adds to `orders` the metric `bad` with expression `AGG(revenue) FILTER (WHERE amount > avg(amount))`
+- **THEN** the save fails with the typed error naming the `FILTER` clause

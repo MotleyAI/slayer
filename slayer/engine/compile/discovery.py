@@ -3,7 +3,7 @@ its phase (from the consumer position) and routing (from its resolved home)."""
 
 from __future__ import annotations
 
-from typing import Callable, Dict, Iterator, List, Literal, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterator, List, Literal, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -12,6 +12,8 @@ from slayer.core.models import SlayerDataset
 from slayer.core.keys import (
     AggregateKey,
     AttachedKey,
+    EdgeRole,
+    child_edges,
     CastKey,
     ConsumerNode,
     FieldKey,
@@ -63,6 +65,8 @@ Routing = Literal[
     "inline", "local_producer", "target_rooted", "reaggregation",
     "reaggregation_constituent", "shifted",
 ]
+#: Whether a ``(root, phase)`` nests as its own producer.
+Nests = Callable[[ValueKey, str], bool]
 
 
 class RootDisposition(BaseModel):
@@ -185,8 +189,11 @@ class _Walker:
              names: Tuple[str, ...] = (), declared_type: Optional[DataType] = None) -> None:
         d = RootDisposition(root=root, phase=phase, routing=routing,
                             consumer_public_names=names, declared_type=declared_type)
-        if d not in self.out:
-            self.out.append(d)
+        if d in self.out:
+            return
+        self.out.append(d)
+        if routing != "inline":
+            self.carried_keys(root)
 
     def local_broadcasts(self, k: ValueKey) -> bool:
         """A local aggregate (plain, ranked or windowed) whose grain member — explicit key or query dimension — or
@@ -277,7 +284,8 @@ class _Walker:
         if self.routes(n.key) and not n.dim_key and self.classes.combined_admits(n, position=position, root=root):
             self.emit_named(n.key, "combined", "local_producer", top=top, name=name, declared=declared)
             return
-        if isinstance(n.key, TransformKey):
+        if isinstance(n.key, (TransformKey, AttachedKey)):
+            # Never emitted as a producer root, yet reads its keys at the plan's cells.
             self.carried_keys(n.key)
         if _routes_reaggregation(n.key):
             if self.classes.combined_admits(n, position=position, root=root):
@@ -304,16 +312,14 @@ class _Walker:
             return
         if admitted:
             self._emit_admitted_combined(k, local=kind == "local", names=names, declared=declared)
-            self.carried_keys(k)
         if _is_bare_own_rows_local(k, homes=self.homes) or self.crossing(k):
             self.emit(k, "combined", "local_producer", names=names)
 
     def carried_keys(self, k: ValueKey) -> None:
-        """A partition key no dimension names is read at the plan's cells as a dimension value is (Axiom 13)."""
-        if isinstance(k, (AggregateKey, TransformKey)):
-            for pk in k.partition_keys or ():
-                if pk not in self.classes.dim_keys:
-                    self.dimension(pk, name=None, declared=None)
+        """A coordinate no dimension names is read at the plan's cells as a dimension value is (Axiom 13)."""
+        for c, role in child_edges(k):
+            if role is EdgeRole.COORDINATE and c not in self.classes.dim_keys:
+                self.dimension(c, name=None, declared=None)
 
     def _emit_admitted_combined(
         self, k: ValueKey, *, local: bool, names: Tuple[str, ...], declared: Optional[DataType],
@@ -323,17 +329,24 @@ class _Walker:
         else:
             self.emit(k, "combined", "target_rooted", names=names, declared_type=declared)
 
-    def inline_row_attach_roots(self) -> None:
-        """Emit each row-attach root no producer disposition routes, with its inputs."""
-        routed = {d.root for d in self.out if d.routing != "inline"}
-        for root, names in self.row_attach_names.items():
-            if root in routed:
-                continue
-            ns = tuple(names)
-            self.emit(root, "combined", "inline", names=ns)
-            for d in row_attach_inputs(root, names=ns, homes=self.homes):
-                routing = "target_rooted" if self.local_broadcasts(d.root) else d.routing
-                self.emit(d.root, d.phase, routing, names=d.consumer_public_names)
+    def inline_row_attach_roots(self, *, nests: Nests) -> None:
+        """Emit each row-attach root no nesting producer disposition routes, with its inputs; emitting an input
+        carries its keys, which can register further roots."""
+        done: Set[ValueKey] = set()
+        while pending := [r for r in self.row_attach_names if r not in done]:
+            for root in pending:
+                done.add(root)
+                if any(
+                    d.root == root and d.routing != "inline"
+                    and ((d.routing, d.phase) != ("local_producer", "combined") or nests(root, "combined"))
+                    for d in self.out
+                ):
+                    continue
+                ns = tuple(self.row_attach_names[root])
+                self.emit(root, "combined", "inline", names=ns)
+                for d in row_attach_inputs(root, names=ns, homes=self.homes):
+                    routing = "target_rooted" if self.local_broadcasts(d.root) else d.routing
+                    self.emit(d.root, d.phase, routing, names=d.consumer_public_names)
 
 
 def _produced_root(
@@ -348,10 +361,11 @@ def _produced_root(
 def discover_roots(
     prebound: PreboundQuery, *, filter_typings: Sequence[ConjunctTyping],
     scope: DatasetScope, bundle: ResolvedSourceBundle, homes: AggregateHomes,
-    transforms: TransformRouting = TransformRouting(route=False),
+    transforms: TransformRouting = TransformRouting(route=False), nests: Nests = lambda _root, _phase: True,
 ) -> List[RootDisposition]:
     """Every producer root of ``prebound``, one disposition per consumer occurrence, routed by its home; a field
-    filter's attached constituents route at row phase like a computed dimension's."""
+    filter's attached constituents route at row phase like a computed dimension's; a row-attach root whose producer
+    ``nests`` rejects is inline."""
     attached = frozenset(attached_filter_keys(prebound.bound_filters, filter_typings))
     w = _Walker(prebound=prebound, scope=scope, bundle=bundle, homes=homes, transforms=transforms,
                 attached_filters=list(attached))
@@ -374,5 +388,5 @@ def discover_roots(
             w.dimension(c, name=None, declared=None)
         w.consumer(key, position=r.position, name=name, declared=declared,
                    containing=(name,) if r.position == "metric" and name else ())
-    w.inline_row_attach_roots()
+    w.inline_row_attach_roots(nests=nests)
     return w.out

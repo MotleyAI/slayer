@@ -117,19 +117,8 @@ A concept query SHALL read the ontology through every mapping of its datasource 
 - **WHEN** `Person.earns >` is read
 - **THEN** it does not read, and the rule holding it is not evaluated for the reason `unparseable`
 
-### Requirement: Reading requires through the formula reader changes no check
-Every `requires` entry SHALL be classified as it was before this change: the plain value-type subset, a single required path, or other. The checks `validate_datasets` runs, the domains `inspect` shows and the not-checked list (`ontologies/ontology-use`) SHALL be the same for every stored ontology.
-
-#### Scenario: Flights and SAP are unchanged
-- **WHEN** `validate_datasets` runs and every field is inspected for the flights and the SAP business-partner examples
-- **THEN** the findings, the domains and the not-checked entries equal those before this change
-
-#### Scenario: The classification matrix
-- **WHEN** a bare variable comparison, a two-part path, a three-part path, `X <> 1`, `X = 1`, `X IN (1, 2)`, `X NOT IN (1, 2)`, `X >= -5`, `-X > 0`, `LENGTH(X) <= 10`, a quoted variable and a two-variable comparison are classified
-- **THEN** each is plain, path or other exactly as before this change
-
 ### Requirement: Row rules derive a relationship
-A `derived_by` entry of a relationship SHALL be evaluated as a row rule when it is a condition on the first role in which every other role is bound: by `Role == <expression>`, by `path(Role)`, or, for the last role, as the value of the entry itself. Roles SHALL be named by their effective names. A condition SHALL combine comparisons of expressions, paths and facts read as existence tests, `EXISTS`, `AND`, `OR` and `NOT`; a variable bound by `variable == <expression>` SHALL stand for that expression. Every path SHALL start from the first role, and every hop of it SHALL be declared `ManyToOne` or `OneToOne` in the direction walked, save the last hop of a path read only as an existence test. The rule SHALL derive one link per object of the first role for which the condition holds and every bound role is not NULL.
+A `derived_by` entry of a relationship SHALL be evaluated as a row rule when it is a condition on the first role in which every other role is bound: by `Role == <expression>`, by `path(Role)`, or, for the last role, as the value of the entry itself. Roles SHALL be named by their effective names. A condition SHALL combine comparisons of expressions, paths and facts read as existence tests, `EXISTS`, `AND`, `OR` and `NOT`; a variable bound by `variable == <expression>` SHALL stand for that expression, and a path from a bound role's variable SHALL continue from the path that role is bound to. Two paths reaching an entity SHALL compare, with `==`, `=`, `!=` or `<>`, as their objects do: equal when every identifying value is equal. A fact whose argument reaches an entity SHALL hold when its path reaches that object. Every path SHALL start from the first role or from a bound role, and every hop of it SHALL be declared `ManyToOne` or `OneToOne` in the direction walked, save the last hop of a path read only as an existence test. The rule SHALL derive one link per object of the first role for which the condition holds and every bound role is not NULL.
 
 #### Scenario: A rate from conditions
 - **WHEN** `Person.taxed_at` is derived by `Person.files_single AND Person.earns <= 11925 AND TaxRate == 10.0` and a concept query has dimensions `Person.nr` and `Person.taxed_at`
@@ -142,6 +131,14 @@ A `derived_by` entry of a relationship SHALL be evaluated as a row rule when it 
 #### Scenario: The last role as the entry's value
 - **WHEN** `Person.annual_income` is derived by `Person.monthly_income * 12`
 - **THEN** it reads as in the scenario above
+
+#### Scenario: An entity comparison
+- **WHEN** unary `Person.own_parent` is derived by `Person.child_of == Person`, and unary `Person.own_child` by `Person.child_of(Person)`
+- **THEN** each links exactly the persons recorded as their own parent
+
+#### Scenario: A path from a bound role
+- **WHEN** `Person.rich_parent`, with role `Person` named `rich_parent` and declared `ManyToOne`, is derived by `rich_parent == Person.child_of AND rich_parent.earns > 10000`
+- **THEN** each person is linked to their parent exactly when that parent earns more than 10000
 
 ### Requirement: Aggregate rules derive a relationship
 A `derived_by` entry of a relationship SHALL be evaluated as an aggregate rule when it is `Role == AGG[ e WHERE F GROUP BY g, … ]`, the same with its sides exchanged, or the aggregate alone, where `Role` is the last role, the grouped variables are exactly the other roles, every path of `e` and `F` starts from one further variable (the anchor), `F` binds each grouped variable to a path from the anchor by `g == path` or `path(g)`, and every hop is declared `ManyToOne` or `OneToOne` in the direction walked. The rule SHALL derive, for each combination of grouped objects that at least one anchor object reaches, one link holding the aggregate of `e` over those anchor objects, each counted once; a combination no anchor object reaches SHALL have no link.
@@ -281,3 +278,18 @@ A saved query or query-backed dataset holding a concept query SHALL be stored as
 #### Scenario: A statement and back
 - **WHEN** the concept query of the first scenario of this capability is printed as SLayer SQL and the statement is run
 - **THEN** the statement carries `WITH (ontology = 'Flights', native_names = TRUE)` and returns the query's rows
+
+### Requirement: Conditions are two-valued
+Every condition of a rule, `derived_by` and `requires` alike, SHALL be read as Ossie reads a formula: an atom — a comparison, `IN`, a fact or an existence test — SHALL be true or false, never unknown. An atom SHALL be false when a path it reads reaches no link, or when an operand has no value (a function or arithmetic over present values that yields none, a division by zero the database does not refuse). `NOT`, `AND` and `OR` SHALL combine atoms as two-valued logic does.
+
+#### Scenario: NOT over a missing link
+- **WHEN** `Person.modest` is derived by `NOT (Person.monthly_income > 500)` and a person has no `monthly_income` link
+- **THEN** that person is `modest`
+
+#### Scenario: OR over a missing link
+- **WHEN** `Person.flagged` is derived by `Person.monthly_income > 500 OR Person.files_single` and a single filer has no `monthly_income` link
+- **THEN** that person is `flagged`
+
+#### Scenario: An operand without a value
+- **WHEN** `Person.odd` is derived by `NOT (NULLIF(Person.earns, 4000) > 0)` and a person earns `4000`
+- **THEN** that person is `odd`

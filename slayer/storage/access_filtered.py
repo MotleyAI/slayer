@@ -32,7 +32,8 @@ from slayer.memories.models import MEMORY_CANONICAL_PREFIX, Memory
 from slayer.ontology.mapping import entry_reads
 from slayer.ontology.names import identifier_key
 from slayer.storage.base import (
-    DatasetSaveFailure, StorageBackend, _find_case_colliding_id, check_relationship_target_spellings, report_save_warnings,
+    DatasetSaveFailure, StorageBackend, _find_case_colliding_id, check_relationship_target_spellings,
+    every_dataset_listed, report_save_warnings,
 )
 from slayer.storage.document_loading import DocumentLoadFailures, Loaded
 from slayer.storage.document_mapping import as_expression, document_payload, with_document_payload
@@ -219,7 +220,8 @@ class AccessFilteredStorage(StorageBackend):
             before = await self._inner_fingerprint()
             if self._memo is not None and before is not None and before == self._memo_fingerprint:
                 return self._memo
-            view = await self._build_view()
+            with every_dataset_listed():  # the view may first be built inside a standalone-only listing
+                view = await self._build_view()
             # Load-time migration write-back may change the store mid-pass: memoize only a stable pass.
             after = await self._inner_fingerprint()
             self._memo, self._memo_fingerprint = view, (after if after == before else None)

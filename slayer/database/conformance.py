@@ -10,7 +10,7 @@ from slayer.core.enums import DataType
 from slayer.database.client import ObjectNotFound, SqlClient, SqlClientError
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import ServerProfile
-from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
+from slayer.sql.dialects.reflection import NameEquality, SchemaLocation, TableLocation
 
 _ORDERS, _CUSTOMERS, _PAID, _TOTALS = "conf_orders", "conf_customers", "conf_paid", "conf_totals"
 _MISSING = "conf_no_such_table"
@@ -151,6 +151,10 @@ def _checks(client: SqlClient, caps: Capabilities) -> list[tuple[str, bool, Call
     async def current_catalog() -> None:
         _expect(isinstance(await client.current_catalog(), str), "no current catalog")
 
+    async def name_equality() -> None:
+        equality = await client.name_equality()
+        _expect(isinstance(equality, NameEquality), f"name equality {equality!r}")
+
     async def list_schema_objects() -> None:
         default = await client.default_schema()
         for location in (None, SchemaLocation(name=default) if default else None):
@@ -213,6 +217,7 @@ def _checks(client: SqlClient, caps: Capabilities) -> list[tuple[str, bool, Call
         ("list_schema_locations", True, list_schema_locations),
         ("default_schema_listed", True, default_schema_listed),
         ("current_catalog", caps.catalogs, current_catalog),
+        ("name_equality", True, name_equality),
         ("list_schema_objects", True, list_schema_objects),
         ("list_materialized_views", caps.materialized_views, list_materialized_views),
         ("reflect_columns", True, reflect_columns),

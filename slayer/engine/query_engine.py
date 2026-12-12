@@ -46,6 +46,7 @@ from slayer.core.errors import (
     AssociatedGrainWarning,
     BroadcastGrainWarning,
     CircularRelationshipPathError,
+    ConceptQueryReason,
     DerivedFieldCircularError,
     ForcedFilterError,
     NoRowSourceError,
@@ -153,6 +154,7 @@ from slayer.core.recommend import (
     ItemPath,
     PopulationRecommendation,
 )
+from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.syntax import AggCall, Ref, StarSource, metric_dependency_problems, parse_expr, split_entity_agg_ref
 from slayer.engine.cache import (
     CacheConfig,
@@ -189,6 +191,7 @@ from slayer.engine.dataset_reads import narrowing_datasets
 from slayer.live_schema.schema_scope import IngestScopeArgs
 from slayer.sql.dialects.schema_names import persisted_schema_location
 from slayer.live_schema.type_refinement import live_table_location
+from slayer.live_schema.schema_scope import SchemaContext
 from slayer.engine.unknown_types import UnknownTypes
 from slayer.engine.response_meta import (
     FieldMetadata as FieldMetadata,  # re-export for slayer_client / tests
@@ -247,7 +250,7 @@ from slayer.sql.render.library import check_library_support
 from slayer.sql.naming import key_identifier
 from slayer.sql.render.parse import parse_table
 from slayer.sql.sql_template import SqlTemplateError, sql_template
-from slayer.sql.dialects.reflection import TableLocation
+from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
 from slayer.database.engine_factory import ClientCacheKey, _sql_client_cache_key, client_cache_key
 from slayer.sql.zoned_reads import collect_zone_warnings
 from slayer.core.time_zones import CIVIL
@@ -262,8 +265,8 @@ from slayer.sql.physical_tables import physical_tables
 from slayer.sql.session_policy import HasColumn, ScopedTable, apply_session_policy, policy_column_checks
 from slayer.sql.stage_wrapper import build_flat_rename_wrapper
 from slayer.ontology.findings import OntologyFinding
+from slayer.ontology.checks import ontology_checks
 from slayer.ontology.readings import rule_findings
-from slayer.ontology.use import ontology_checks
 from slayer.storage.base import StorageBackend, one_upgrade_pass, report_save_warnings, with_canonical_spellings
 from slayer.storage.engine_view import EngineStorage
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -376,6 +379,19 @@ def _emit_recommend_path(
         return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
     core = ".".join((root.spelling, *hops, item.leaf))
     return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
+
+
+def _bare_metrics_recommendation(scoped: Dict[str, ModelScopedMetric]) -> PopulationRecommendation:
+    """Every item a model-scoped metric: each reads its own datasets, so no population is needed."""
+    sources = sorted({m.data_source for m in scoped.values()})
+    if len(sources) > 1:
+        raise ValueError(f"items span multiple datasources {sources}; pass items from a single datasource "
+                         f"(optionally set data_source=...).")
+    return PopulationRecommendation(
+        data_source=sources[0], population=None, reachable=True,
+        item_paths=[ItemPath(input_item=raw, path=m.name, attachment=True) for raw, m in scoped.items()],
+        message="Every item is a model-scoped metric, which reads its own datasets: no population is needed.",
+    )
 
 
 def _resolve_root_hint(
@@ -1420,6 +1436,20 @@ class SlayerQueryEngine:
         if reason is not None:
             raise SlayerError(f"{lead} {reason} Alternatively, restructure the filter.")
 
+    async def _own_catalog(self, datasource: DatasourceConfig, *, catalog: str) -> tuple[bool, str | None]:
+        """Whether ``catalog`` is the connection's own (read, else the configured ``database``), by the database's
+        name equality (unreadable: no), and its spelling as reads take it."""
+        try:
+            ctx = await SchemaContext.read(self.client_for(datasource))
+        except Exception:  # noqa: BLE001 — unknown: fail closed
+            logger.debug("Reading the connection's catalog failed", exc_info=True)
+            return False, None
+        if ctx.current_catalog is None:
+            ctx = ctx.model_copy(update={"current_catalog": datasource.database})
+        if ctx.current_catalog is None or ctx.catalog_key(catalog) is not None:
+            return False, None
+        return True, ctx.readable(SchemaLocation(name="", catalog=catalog)).catalog
+
     async def _column_present(
         self,
         *,
@@ -1432,17 +1462,16 @@ class SlayerQueryEngine:
             datasource.schema_name, dialect=dialect_for_ds_type(datasource.type), catalog=datasource.database,
         )
         schema = scoped_table.schema_name or (default.name if default is not None else None)
-        # Cross-catalog refs can't be confirmed (introspection takes no catalog
-        # argument) — fail closed rather than risk an under-filter.
-        if scoped_table.catalog and (
-            not datasource.database
-            or scoped_table.catalog.casefold() != datasource.database.casefold()
-        ):
-            return None
+        catalog = scoped_table.catalog
+        if catalog:
+            # Another catalog's refs can't be confirmed — fail closed rather than risk an under-filter.
+            own, catalog = await self._own_catalog(datasource, catalog=catalog)
+            if not own:
+                return None
         # Catalog in the key so BigQuery-style catalog twins never share a fact.
         key = (
             _sql_client_cache_key(datasource),
-            scoped_table.catalog,
+            catalog,
             schema,
             scoped_table.name,
             column,
@@ -1452,7 +1481,7 @@ class SlayerQueryEngine:
         try:
             # Carry the catalog so a same-named twin in another catalog never unions in.
             cols = await self.client_for(datasource).reflect_columns(
-                TableLocation(name=scoped_table.name, schema_name=schema, catalog=scoped_table.catalog),
+                TableLocation(name=scoped_table.name, schema_name=schema, catalog=catalog),
             )
         except Exception as exc:  # introspection failed -> cannot confirm
             logger.warning(
@@ -3182,6 +3211,14 @@ class SlayerQueryEngine:
         scope = await model_scope(self.storage, [], data_source=data_source)
         scoped = {raw: m for raw in dict.fromkeys(i.strip() for i in items)
                   if raw and (m := scope.bare(raw, aliases=())) is not None}
+        if scoped and all(not i.strip() or i.strip() in scoped for i in items):
+            rec = _bare_metrics_recommendation(scoped)
+            if root_hint is None:
+                return rec
+            names = sorted(d.name for d in await _all_datasets_in_datasource(self.storage, rec.data_source))
+            hint = _resolve_root_hint(root_hint, data_source=rec.data_source, all_names=names)
+            return rec if hint is None else rec.model_copy(update={
+                "population": hint[0], "message": f"Every item is a model-scoped metric; '{hint[0]}' as requested."})
         resolved, base_warnings = await self._recommend_resolve_items(
             items=[i for i in items if i.strip() not in scoped], data_source=data_source
         )
@@ -3797,11 +3834,12 @@ class SlayerQueryEngine:
         for plan in plans:
             try:
                 count = await self.execute(query=plan.count, data_source=data_source)
-                sample = await self.execute(query=plan.sample, data_source=data_source)
+                sample = await self.execute(query=plan.sample, data_source=data_source) if plan.sample else None
             except Exception as exc:  # noqa: BLE001  # a check the engine or the database refuses is listed, not fatal
-                findings.append(plan.finding.model_copy(update={"check": "not_checked", "reason": str(exc)}))
+                findings.append(plan.finding.model_copy(update={
+                    "check": "not_checked", "reason": ConceptQueryReason.QUERY_FAILED.value, "detail": str(exc)}))
                 continue
-            rows = [[row.get(f"s{i}") for i in range(plan.width)] for row in sample.data]
+            rows = [[row.get(f"s{i}") for i in range(plan.width)] for row in (sample.data if sample else [])]
             findings.append(plan.finding.model_copy(update={
                 "violations": int(count.data[0]["n"]) if count.data else 0,
                 "samples": [r[0] if plan.width == 1 else r for r in rows]}))

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import re
+import string
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping
-from typing import Annotated, Any, Protocol, TypeVar
+from typing import Annotated, Any, Literal, Protocol, TypeVar
 
 import sqlalchemy as sa
 import sqlalchemy.dialects.mssql as _sqla_mssql
@@ -59,6 +61,66 @@ class SchemaLocation(BaseModel):
             return {"name_quoted": _quote_flag(data.get("name")),
                     "catalog_quoted": _quote_flag(data.get("catalog")), **data}
         return data
+
+
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+class LevelEquality(BaseModel):
+    """How a database compares one level's names: exactly, ignoring the case of ASCII letters, after Unicode
+    lower-casing, or by full case folding; ``ignore_accents`` also drops combining marks."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rule: Literal["exact", "ascii", "lower", "fold"] = "exact"
+    ignore_accents: bool = False
+
+    def key(self, name: str) -> str:
+        """``name``'s comparison key: two names are one exactly when their keys are equal."""
+        text = str(name)
+        if self.rule == "ascii":
+            text = text.translate(_ASCII_LOWER)
+        elif self.rule == "lower":
+            text = text.lower()
+        elif self.rule == "fold":
+            text = text.casefold()
+        if self.ignore_accents:
+            text = "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
+        return text
+
+
+_FOLD = LevelEquality(rule="fold")
+
+
+class NameEquality(BaseModel):
+    """How a database compares catalog, schema and table names (denoted names); a schema in
+    ``case_insensitive_schemas`` (a BigQuery dataset) folds its own and its tables' names."""
+
+    model_config = ConfigDict(frozen=True)
+
+    catalogs: LevelEquality = LevelEquality()
+    schemas: LevelEquality = LevelEquality()
+    tables: LevelEquality = LevelEquality()
+    case_insensitive_schemas: frozenset[str] = frozenset()
+
+    @classmethod
+    def uniform(cls, rule: Literal["exact", "ascii", "lower", "fold"]) -> NameEquality:
+        """Every level compared by ``rule``."""
+        level = LevelEquality(rule=rule)
+        return cls(catalogs=level, schemas=level, tables=level)
+
+    def _flagged(self, schema: str | None) -> bool:
+        return schema is not None and _FOLD.key(schema) in {_FOLD.key(s) for s in self.case_insensitive_schemas}
+
+    def catalog_key(self, name: str) -> str:
+        return self.catalogs.key(name)
+
+    def schema_key(self, name: str) -> str:
+        return _FOLD.key(name) if self._flagged(name) else self.schemas.key(name)
+
+    def table_key(self, name: str, *, schema: str | None) -> str:
+        """``name``'s key as a table of ``schema`` (``None``: the connection default)."""
+        return _FOLD.key(name) if self._flagged(schema) else self.tables.key(name)
 
 
 class TableLocation(BaseModel):
@@ -135,7 +197,7 @@ class ResultColumnType(BaseModel):
 class ReflectedForeignKey(BaseModel):
     columns: list[str]
     referred_schema: str | None = None
-    referred_table: str
+    referred_table: LiveName
     referred_columns: list[str]
 
 

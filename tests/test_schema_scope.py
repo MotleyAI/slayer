@@ -26,7 +26,6 @@ from slayer.live_schema.schema_scope import (
 )
 from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, dialect_for_ds_type, get_dialect
 from slayer.sql.dialects.reflection import TableLocation
-from slayer.sql.dialects.schema_names import same_live_name
 
 DUCKDB = get_dialect("duckdb")
 
@@ -270,15 +269,6 @@ class TestQuotedSchemaName:
         ctx = SchemaContext(ds_type="snowflake", current_catalog="SHOP")
         ref = ctx.spelled_ref("shop.s", explicit=True)
         assert ref.qualify("t", dialect=get_dialect("snowflake")) == "shop.s.t"
-
-    @pytest.mark.parametrize(("found", "wanted", "same"), [
-        ("foo", quoted_name("foo", True), False),  # Snowflake's FOO is not "foo"
-        (quoted_name("foo", True), quoted_name("foo", True), True),
-        ("foo", "FOO", True),
-        ("Sales", "sales", True),  # never flagged: compared without case
-    ])
-    def test_live_names_compare_by_their_quote_flags(self, found: str, wanted: str, same: bool) -> None:
-        assert same_live_name(found, wanted, dialect=get_dialect("snowflake")) is same
 
     def test_a_quoted_default_schema_keeps_its_identity(self) -> None:
         ctx = SchemaContext(ds_type="snowflake", default_schema=quoted_name("lower_schema", True))
