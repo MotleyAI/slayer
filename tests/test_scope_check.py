@@ -637,8 +637,8 @@ class TestReservedNameThroughStar:
 
 # --------------------------------------------------------------------------- #
 # Each Tier-1 database's column resolution, probed live on every form and pair of spellings below
-# (SQLite/DuckDB in-process, Postgres 17, MySQL 8.4, ClickHouse 25.8, SQL Server 2025, Trino 483, Snowflake,
-# BigQuery): each follows one rule on every form.
+# (SQLite/DuckDB in-process, Postgres 17, MySQL 8.4, ClickHouse 25.8, SQL Server 2025, Trino 483, Oracle 23,
+# Snowflake, BigQuery): each follows one rule on every form. Oracle rejects an unquoted name starting with ``_``.
 # --------------------------------------------------------------------------- #
 def _spelled(s: str) -> tuple[str, bool]:
     return s.strip('"'), s.startswith('"')
@@ -662,7 +662,8 @@ def _exact(name: str, _quoted: bool) -> str:
 
 RESOLVES: dict[str, Callable[[str, bool], str]] = {
     "sqlite": _insensitive, "duckdb": _insensitive, "mysql": _insensitive, "tsql": _insensitive,
-    "trino": _insensitive, "bigquery": _insensitive, "postgres": _lower, "snowflake": _upper, "clickhouse": _exact,
+    "trino": _insensitive, "bigquery": _insensitive, "postgres": _lower, "snowflake": _upper, "oracle": _upper,
+    "clickhouse": _exact,
 }
 FOO = ["Foo", '"Foo"', "foo", '"foo"', '"FOO"']
 RESERVED = ["__slayer_w_0", '"__slayer_w_0"', "__SLAYER_W_0", '"__SLAYER_W_0"', '"__Slayer_W_0"']
@@ -682,6 +683,11 @@ STAR_EXCEPT = "SELECT q.{r} FROM (SELECT t.* EXCLUDE ({d}) FROM (SELECT 1 AS {d}
 STAR_EXCEPT_DIALECTS = ["duckdb", "clickhouse", "snowflake", "bigquery"]
 
 
+def _pairs(spellings: list[str], dialect: str) -> list[tuple[str, str]]:
+    legal = [s for s in spellings if dialect != "oracle" or s.startswith('"') or not s.startswith("_")]
+    return list(itertools.product(legal, legal))
+
+
 def _alike(dialect: str, d: str, r: str) -> bool:
     rule = RESOLVES[dialect]
     return rule(*_spelled(d)) == rule(*_spelled(r))
@@ -690,17 +696,17 @@ def _alike(dialect: str, d: str, r: str) -> bool:
 def _verdicts(template: str, spellings: list[str], dialect: str) -> dict[tuple[str, str], bool]:
     return {(d, r): check_scope_closed(sqlglot.transpile(template.format(d=d, r=r), read="duckdb", write=dialect)[0],
                                        dialect=dialect).closed
-            for d, r in itertools.product(spellings, repeat=2)}
+            for d, r in _pairs(spellings, dialect)}
 
 
 class TestDialectResolution:
     @pytest.mark.parametrize(("form", "dialect"), [(f, d) for f, (_, _, ds) in FORMS.items() for d in ds])
     def test_a_reference_resolves_as_the_database_resolves_it(self, form: str, dialect: str) -> None:
         template, spellings, _ = FORMS[form]
-        want = {(d, r): _alike(dialect, d, r) for d, r in itertools.product(spellings, repeat=2)}
+        want = {(d, r): _alike(dialect, d, r) for d, r in _pairs(spellings, dialect)}
         assert _verdicts(template, spellings, dialect) == want
 
     @pytest.mark.parametrize("dialect", STAR_EXCEPT_DIALECTS)
     def test_a_star_excludes_a_name_as_the_database_resolves_it(self, dialect: str) -> None:
-        want = {(d, r): not _alike(dialect, d, r) for d, r in itertools.product(FOO, repeat=2)}
+        want = {(d, r): not _alike(dialect, d, r) for d, r in _pairs(FOO, dialect)}
         assert _verdicts(STAR_EXCEPT, FOO, dialect) == want

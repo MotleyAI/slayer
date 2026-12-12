@@ -23,7 +23,7 @@
   does not project it flagged; an unqualified `*` over several sources (one derived projecting it) closed; `LATERAL`;
   `UNNEST` with a column list (flagged when absent from it) and without one (unverifiable → closed); an `n(k)` alias
   list; a non-reserved name through a physical star stays closed.
-- [ ] 1.7 `tests/test_scope_check.py` — dialect matrix (design Decision 6) over the Tier-1 dialects: quoted / unquoted
+- [x] 1.7 `tests/test_scope_check.py` — dialect matrix (design Decision 6) over the Tier-1 dialects: quoted / unquoted
   mixed-case aliases read through an explicit projection, an `n(k)` list, `EXCEPT`, a set operation and a UDTF list.
   Each expectation is the database's actual resolution — probe it live via testcontainers (MySQL, ClickHouse, SQL
   Server, Trino, Oracle) or in-process (SQLite, DuckDB, Postgres via pytest-postgresql) BEFORE writing it; never
