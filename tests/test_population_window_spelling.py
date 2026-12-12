@@ -15,6 +15,8 @@ from slayer.core.enums import DataType
 from slayer.core.keys import WindowKey
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.core.spine_names import TIME_SPINE_FIELD
+from slayer.core.time_spine import spine_dataset, spine_field
 from slayer.ir.planned import PopulationWindow, PopulationWindows, window_field
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.naming import base_identifier
@@ -154,3 +156,21 @@ def test_a_rerooted_bundle_keeps_the_exact_spelling(datatype: Optional[DataType]
     assert rerooted.population is not None
     _assert_exact(_window_column(rerooted.population))
     _assert_exact(_window_column(rerooted.datasets_by_name["orders"]))
+
+
+# --------------------------------------------------------------------------- #
+# The time spine's field carries its exact spelling too
+# --------------------------------------------------------------------------- #
+def _assert_exact_spine(field: Optional[DatasetField]) -> None:
+    assert field is not None
+    assert field.physical_quoted is True
+    ident = base_identifier(field, name=TIME_SPINE_FIELD)
+    assert (ident.name, ident.quoted) == (TIME_SPINE_FIELD, True)
+
+
+def test_the_spine_field_is_exactly_spelled() -> None:
+    _assert_exact_spine(spine_field())
+
+
+def test_the_spine_dataset_reads_its_exactly_spelled_field() -> None:
+    _assert_exact_spine(spine_dataset(data_source="test").get_field(TIME_SPINE_FIELD))

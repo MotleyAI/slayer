@@ -28,6 +28,10 @@
   Each expectation is the database's actual resolution — probe it live via testcontainers (MySQL, ClickHouse, SQL
   Server, Trino, Oracle) or in-process (SQLite, DuckDB, Postgres via pytest-postgresql) BEFORE writing it; never
   guess; record the probe outcome on the tracker issue.
+- [x] 1.8 Spine fallout (design Decision 12): the Snowflake time-spine SQL defines and reads `timestamp` with one
+  spelling — pinned by the existing `test_dev2018_bucket_emission`, `test_dev2000_zone_emission[spine-snowflake]`,
+  `test_dev2015_spine_emission`, `test_dev2189_statement_consumers` and `test_dev2189_rls_parity` Snowflake spine cases,
+  which fail under 3.1–3.2; plus a field-level pin that `spine_field()` is exactly spelled. Verify: fail on the base.
 
 ## 2. Window column spelling
 
@@ -38,6 +42,9 @@
 - [x] 2.2 `slayer/ir/planned.py` `window_field` returns an exactly spelled field. Verify: 1.4 passes.
 - [x] 2.3 `generator._population_window_layers` aliases each window column with `base_identifier` of the field its
   plan reads (from the extended dataset) instead of `quoted=True`. Verify: 1.1 and 1.2 pass.
+- [x] 2.4 `slayer/core/time_spine.py` `spine_field()` (exactly spelled) builds the spine dataset's field;
+  `generator._spine_relation` aliases its column with `base_identifier(spine_field(), name=TIME_SPINE_FIELD)`.
+  Verify: 1.8 passes.
 
 ## 3. Validator backstop
 
@@ -45,13 +52,13 @@
   `normalize_identifiers`, with the database-rule override where sqlglot disagrees); drop `casefold` from `_projects`,
   `_udtf_alias_names`, `_selects_project`. Verify: 1.5 and 1.7 pass.
 - [x] 3.2 Star source resolution for reserved names per design Decision 5. Verify: 1.6 and 1.3 pass.
-- [ ] 3.3 Fallout: run the local test scope with `SLAYER_VALIDATE_SCOPES` on (the test harness default); any other
+- [x] 3.3 Fallout: run the local test scope with `SLAYER_VALIDATE_SCOPES` on (the test harness default); any other
   flagged SQL is STOPPED on and raised to the user (in-scope fix or separate gap) — never xfailed or narrowed.
 
 ## 4. Gates
 
-- [ ] 4.1 Local test scope (`la-affected-tests`) green; `poetry run ruff check slayer/ tests/`, `poetry run
+- [x] 4.1 Local test scope (`la-affected-tests`) green; `poetry run ruff check slayer/ tests/`, `poetry run
   basedpyright` (no new errors vs baseline), `poetry run la-arch-check` clean.
-- [ ] 4.2 CI `snowflake-integration` passes `test_window_offset_functions[*]` and
+- [x] 4.2 CI `snowflake-integration` passes `test_window_offset_functions[*]` and
   `test_window_frames[check_snowflake_value_functions | check_peer_groups_share_a_value | check_orderless_peers]`
   (trigger it on the PR if its path gate does not).

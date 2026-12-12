@@ -68,6 +68,9 @@ existing engine → sql and sql → ir edges are used; ir imports nothing new. N
    the user as an in-scope fix or a separate gap; never xfailed or narrowed unasked. (default)
 10. **Other minted columns keep their spelling** — consistent today (Non-Goals). (default)
 11. **`skip_specs: true`** — a bug fix restoring behaviour `queries/window-functions` already requires. (default)
+12. **The time spine's column follows Decisions 1–2** (user, validator fallout per Decision 9): `time_spine.spine_field()`
+    is exactly spelled and builds the spine dataset's field; `generator._spine_relation` aliases the series column with
+    `base_identifier(spine_field(), name=TIME_SPINE_FIELD)` instead of a hard-coded `quoted=True`.
 
 ## Risks / Trade-offs
 
