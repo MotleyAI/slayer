@@ -54,6 +54,7 @@ from slayer.sql.dialects.connection import DEFAULT_CONNECT_TIMEOUT
 from slayer.sql.dialects.drivers import load_driver, plugin_errors
 from slayer.sql.dialects.schema_names import location_of_legacy_token
 from slayer.sql.dialects.reflection import (
+    NameEquality,
     ObjectListing,
     ReflectedColumn,
     ResultColumnType,
@@ -230,6 +231,12 @@ async def schema_locations_of(client: Any) -> list[SchemaLocation]:
     _warn_string_schema_methods(f"{type(client).__name__} lists schemas by list_schemas() only")
     dialect = dialect_for_ds_type(client.datasource.type)
     return [location_of_legacy_token(t, dialect=dialect) for t in await client.list_schemas()]
+
+
+async def name_equality_of(client: Any) -> NameEquality:
+    """``client``'s name equality; a client predating ``name_equality()`` compares names exactly."""
+    reported = _implemented(client, "name_equality")
+    return NameEquality() if reported is None else await reported()
 
 
 async def schema_objects_of(client: Any, location: SchemaLocation | None) -> ObjectListing:
@@ -744,6 +751,8 @@ class SqlClient(Protocol):
 
     async def current_catalog(self) -> str | None: ...
 
+    async def name_equality(self) -> NameEquality: ...
+
     async def list_schema_objects(self, location: SchemaLocation | None) -> ObjectListing: ...
 
     async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]: ...
@@ -1206,6 +1215,9 @@ class SlayerSQLClient:
     async def current_catalog(self) -> str | None:
         return await self._metadata(self._current_catalog_sync)
 
+    async def name_equality(self) -> NameEquality:
+        return await self._metadata(self._name_equality_sync)
+
     async def list_schema_objects(self, location: SchemaLocation | None) -> ObjectListing:
         return await self._metadata(functools.partial(self._list_schema_objects_sync, location=location))
 
@@ -1246,18 +1258,34 @@ class SlayerSQLClient:
         value = row[0] if row else None
         return value if isinstance(value, str) and value else None
 
-    def _schema_listed(self, conn: sa.Connection, location: SchemaLocation) -> bool:
-        """Whether ``location`` exists; unreadable → ``True``."""
+    def _name_equality_sync(self, conn: sa.Connection) -> NameEquality:
+        """The database's name equality; a failed read (other than an unreachable database) compares exactly."""
         try:
-            return self._dialect.reflect_schema_exists(connection=conn, inspector=_LazyInspector(conn),
-                                                       location=location)
-        except Exception:  # noqa: BLE001 — unknown listing never claims absence
+            return self._dialect.reflect_name_equality(connection=conn, inspector=_LazyInspector(conn))
+        except Exception as exc:  # noqa: BLE001 — an unknown equality is exact
+            if _typed_failure(exc) is not None:
+                raise
+            logger.debug("Reading the name equality failed", exc_info=True)
             recover(conn)
-            return True
+            return NameEquality()
+
+    def _listed_location(self, conn: sa.Connection, location: SchemaLocation) -> SchemaLocation | None:
+        """``location`` as the database lists it; ``None`` when absent; unreadable → as given."""
+        try:
+            return self._dialect.reflect_listed_location(connection=conn, inspector=_LazyInspector(conn),
+                                                         location=location, equality=self._name_equality_sync(conn))
+        except Exception as exc:  # noqa: BLE001 — unknown listing never claims absence
+            if _typed_failure(exc) is not None:
+                raise
+            recover(conn)
+            return location
 
     def _list_schema_objects_sync(self, conn: sa.Connection, *, location: SchemaLocation | None) -> ObjectListing:
-        if location is not None and not self._schema_listed(conn, location):
-            raise ObjectNotFound(f"schema {location.name!r} not found")
+        if location is not None:
+            listed = self._listed_location(conn, location)
+            if listed is None:
+                raise ObjectNotFound(f"schema {location.name!r} not found")
+            location = listed
         return self._dialect.reflect_schema_objects(connection=conn, inspector=_LazyInspector(conn), location=location)
 
     def _reflect_columns_sync(self, conn: sa.Connection, *, location: TableLocation) -> list[ReflectedColumn]:
@@ -1936,6 +1964,9 @@ class DelegatingSqlClient:
 
     async def current_catalog(self) -> str | None:
         return await self.inner.current_catalog()
+
+    async def name_equality(self) -> NameEquality:
+        return await name_equality_of(self.inner)
 
     async def list_schema_objects(self, location: SchemaLocation | None) -> ObjectListing:
         """The wrapped client's; a subclass overriding only ``list_objects(schema)`` lists by tokens, deprecated."""

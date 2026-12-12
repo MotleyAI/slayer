@@ -99,4 +99,4 @@ def test_a_quoted_schema_is_not_its_folded_twin(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(type(dialect), "reflect_schema_locations",
                         lambda _self, **_kw: [SchemaLocation(name="foo")])
     client = SlayerSQLClient(datasource=DatasourceConfig(name="sf", type="snowflake", host="acct"))
-    assert client._schema_listed(cast(Any, None), SchemaLocation(name=wanted)) is listed
+    assert (client._listed_location(cast(Any, None), SchemaLocation(name=wanted)) is not None) is listed

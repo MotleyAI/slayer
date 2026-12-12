@@ -18,10 +18,22 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from slayer.core.models import DatasourceConfig
-from slayer.database.client import AuthenticationRefused, DatabaseUnavailable, SqlClient, schema_locations_of
+from slayer.database.client import (
+    AuthenticationRefused,
+    DatabaseUnavailable,
+    SqlClient,
+    name_equality_of,
+    schema_locations_of,
+)
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
-from slayer.sql.dialects.reflection import LiveName, SchemaLocation, TableLocation
-from slayer.sql.dialects.schema_names import SpelledSchema, read_schema_location, schema_spelling
+from slayer.sql.dialects.reflection import LiveName, NameEquality, SchemaLocation, TableLocation
+from slayer.sql.dialects.schema_names import (
+    SpelledSchema,
+    catalog_name_key,
+    read_schema_location,
+    schema_name_key,
+    schema_spelling,
+)
 from slayer.sql.naming import denoted_live_name, render_table_name
 from slayer.sql.render.parse import parse_table
 
@@ -48,22 +60,33 @@ def live_name(name: str, *, quoted: bool) -> str:
     return quoted_name(name, True) if quoted else name
 
 
-def is_system_schema(name: str, *, dialect: SqlDialect) -> bool:
-    """Whether live name ``name`` is one of the database's own schemas, matched as the database resolves it."""
+def is_system_schema(name: str, *, dialect: SqlDialect, equality: Optional[NameEquality] = None) -> bool:
+    """Whether live name ``name`` is one of the database's own schemas, matched as the database resolves it
+    (``equality``; default: the dialect's static one)."""
     if str(name).lower() in dialect.system_schemas_any_case:
         return True
-    denoted = denoted_live_name(name, dialect=dialect)
-    return denoted in dialect.system_schemas or denoted.startswith(dialect.system_schema_prefixes)
+    equality = equality if equality is not None else dialect.name_equality
+    key = schema_name_key(name, dialect=dialect, equality=equality)
+    if key in {equality.schema_key(system) for system in dialect.system_schemas}:
+        return True
+    return denoted_live_name(name, dialect=dialect).startswith(dialect.system_schema_prefixes)
 
 
-def is_system_catalog(catalog: Optional[str], *, dialect: SqlDialect) -> bool:
-    """Whether ``catalog`` is one of the database's own catalogs."""
-    return catalog is not None and catalog.lower() in dialect.system_catalogs
+def is_system_catalog(catalog: Optional[str], *, dialect: SqlDialect, equality: Optional[NameEquality] = None) -> bool:
+    """Whether ``catalog`` is one of the database's own catalogs, matched by ``equality``."""
+    if catalog is None:
+        return False
+    equality = equality if equality is not None else dialect.name_equality
+    key = catalog_name_key(catalog, dialect=dialect, equality=equality)
+    return key in {equality.catalog_key(system) for system in dialect.system_catalogs}
 
 
-def is_system_location(location: SchemaLocation, *, dialect: SqlDialect) -> bool:
+def is_system_location(
+    location: SchemaLocation, *, dialect: SqlDialect, equality: Optional[NameEquality] = None,
+) -> bool:
     """Whether ``location`` is one of the database's own schemas: in a system catalog, or system-named."""
-    return is_system_catalog(location.catalog, dialect=dialect) or is_system_schema(location.name, dialect=dialect)
+    return (is_system_catalog(location.catalog, dialect=dialect, equality=equality)
+            or is_system_schema(location.name, dialect=dialect, equality=equality))
 
 
 class SchemaRef(BaseModel, frozen=True):
@@ -99,19 +122,6 @@ class SkippedSchema(BaseModel):
     reason: str
 
 
-class IngestScope(BaseModel):
-    """The resolved set of schemas to ingest, plus hints and skips."""
-
-    schemas: list[SchemaRef]
-    #: Own-catalog schemas present but NOT in scope, as read-back spellings — the "new schema available" hint.
-    #: Populated only when exactly one schema is in scope and ``all_schemas`` is off.
-    other_schemas: list[str] = []
-    #: Foreign-catalog / system schemas explicitly dropped, never silently.
-    skipped: list[SkippedSchema] = []
-    #: Every own-catalog non-system schema enumerated; ``None`` when the list could not be read.
-    own_schemas: Optional[list[SchemaRef]] = None
-
-
 def table_live_parts(table: exp.Table) -> list[str]:
     """``table``'s ``[[catalog,] schema,] object`` names in SQLAlchemy's spelling, a quoted part flagged quoted."""
     return [live_name(p.name, quoted=p.quoted)
@@ -145,50 +155,66 @@ def read_sql_table(sql_table: str, *, dialect: SqlDialect) -> Optional[TableLoca
     return sql_table_location(sql_table, dialect=dialect)
 
 
-#: A schema's identity: the denoted names of its catalog (``None``: the connection's own) and of its name.
+#: A schema's identity: the name-equality keys of its catalog (``None``: the connection's own) and of its name.
 SchemaIdentity = tuple[Optional[str], Optional[str]]
-#: A table's identity: its schema's and its own denoted name.
+#: A table's identity: its schema's and its own key.
 TableIdentity = tuple[SchemaIdentity, str]
 
 
 class SchemaContext(BaseModel, frozen=True):
-    """What resolving a schema spelling or identity reads off one connection."""
+    """What resolving a schema spelling or identity reads off one connection; every live name is compared by
+    ``name_equality``."""
 
     ds_type: Optional[str] = None
     current_catalog: Optional[str] = None
     default_schema: Optional[LiveName] = None
+    name_equality: NameEquality = NameEquality()
 
     @classmethod
     async def read(cls, client: SqlClient) -> SchemaContext:
         return cls(ds_type=client.datasource.type, current_catalog=await _current_catalog(client),
-                   default_schema=await client.default_schema())
+                   default_schema=await client.default_schema(), name_equality=await _name_equality(client))
 
     @property
     def dialect(self) -> SqlDialect:
         return dialect_for_ds_type(self.ds_type)
 
+    def _denoted(self, name: str) -> str:
+        return denoted_live_name(name, dialect=self.dialect)
+
     def catalog_key(self, catalog: Optional[str]) -> Optional[str]:
-        """``catalog``'s denoted name; ``None`` for the connection's own (or none)."""
+        """``catalog``'s key; ``None`` for the connection's own (or none)."""
         if catalog is None:
             return None
-        named = denoted_live_name(catalog, dialect=self.dialect)
-        return None if named == self.current_catalog else named
+        key = catalog_name_key(catalog, dialect=self.dialect, equality=self.name_equality)
+        current = None if self.current_catalog is None else self.name_equality.catalog_key(self.current_catalog)
+        return None if key == current else key
+
+    def schema_key(self, name: str) -> str:
+        """Live schema name ``name``'s key."""
+        return schema_name_key(name, dialect=self.dialect, equality=self.name_equality)
 
     def identity(self, location: Optional[SchemaLocation]) -> SchemaIdentity:
         """``location``'s identity: the own catalog dropped, no location the connection default."""
         if location is None:
-            return None, self._name_key(self.default_schema)
-        return self.catalog_key(location.catalog), self._name_key(location.name)
+            return None, None if self.default_schema is None else self.schema_key(self.default_schema)
+        return self.catalog_key(location.catalog), self.schema_key(location.name)
 
-    def _name_key(self, name: Optional[str]) -> Optional[str]:
-        return None if name is None else denoted_live_name(name, dialect=self.dialect)
+    def object_key(self, name: str, *, location: Optional[SchemaLocation]) -> str:
+        """Live table name ``name``'s key in ``location`` (``None``: the connection default)."""
+        schema = location.name if location is not None else self.default_schema
+        return self.name_equality.table_key(self._denoted(name),
+                                            schema=None if schema is None else self._denoted(schema))
 
     def table_identity(self, sql_table: str) -> Optional[TableIdentity]:
         """The table a persisted ``sql_table`` names; ``None`` when it does not read as one."""
         at = read_sql_table(sql_table, dialect=self.dialect)
         if at is None:
             return None
-        return self.identity(at.schema_location), denoted_live_name(at.name, dialect=self.dialect)
+        return self.identity(at.schema_location), self.object_key(at.name, location=at.schema_location)
+
+    def is_system_location(self, location: SchemaLocation) -> bool:
+        return is_system_location(location, dialect=self.dialect, equality=self.name_equality)
 
     def is_default(self, location: Optional[SchemaLocation]) -> bool:
         return self.identity(location) == self.identity(None)
@@ -213,7 +239,8 @@ class SchemaContext(BaseModel, frozen=True):
 
     def read_spelling(self, text: str) -> SpelledSchema:
         """A typed or persisted schema spelling by SLayer's identifier rule, resolved against this connection."""
-        return read_schema_location(text, dialect=self.dialect, current_catalog=self.current_catalog)
+        return read_schema_location(text, dialect=self.dialect, current_catalog=self.current_catalog,
+                                    equality=self.name_equality)
 
     def spelled_ref(self, text: str, *, explicit: bool) -> SchemaRef:
         """The ref a typed or persisted spelling names (unresolved against the listing)."""
@@ -221,6 +248,21 @@ class SchemaContext(BaseModel, frozen=True):
         location = self.readable(spelled.location)
         return SchemaRef(location=location, explicit=explicit, is_default=self.is_default(location),
                          typed_catalog=spelled.typed_catalog if explicit else None)
+
+
+class IngestScope(BaseModel):
+    """The resolved set of schemas to ingest, plus hints and skips."""
+
+    schemas: list[SchemaRef]
+    #: Own-catalog schemas present but NOT in scope, as read-back spellings — the "new schema available" hint.
+    #: Populated only when exactly one schema is in scope and ``all_schemas`` is off.
+    other_schemas: list[str] = []
+    #: Foreign-catalog / system schemas explicitly dropped, never silently.
+    skipped: list[SkippedSchema] = []
+    #: Every own-catalog non-system schema enumerated; ``None`` when the list could not be read.
+    own_schemas: Optional[list[SchemaRef]] = None
+    #: The connection the scope was resolved against.
+    ctx: SchemaContext = SchemaContext()
 
 
 async def _current_catalog(client: SqlClient) -> Optional[str]:
@@ -234,6 +276,17 @@ async def _current_catalog(client: SqlClient) -> Optional[str]:
         return None
 
 
+async def _name_equality(client: SqlClient) -> NameEquality:
+    """The database's name equality; exact where unknown (an unreachable database raises)."""
+    try:
+        return await name_equality_of(client)
+    except UNREACHABLE:
+        raise
+    except Exception:  # noqa: BLE001 — unknown: names compare exactly
+        logger.debug("Reading the name equality failed", exc_info=True)
+        return NameEquality()
+
+
 def requested_schema_ref(name: Optional[str]) -> Optional[SchemaRef]:
     """The ref of one schema a user named (a live name), or ``None`` (the connection default) when absent."""
     if not name:
@@ -245,7 +298,7 @@ async def persisted_schema_ref(datasource: DatasourceConfig, client: SqlClient) 
     """The persisted ``schema_name`` read by SLayer's identifier rule; ``None`` without one."""
     if not datasource.schema_name:
         return None
-    ctx = SchemaContext(ds_type=datasource.type, current_catalog=await _current_catalog(client))
+    ctx = await SchemaContext.read(client)
     return ctx.spelled_ref(datasource.schema_name, explicit=True)
 
 
@@ -255,7 +308,7 @@ async def table_schema_ref(*, catalog: Optional[str], schema: Optional[str], cli
         return None
     location = SchemaLocation(name=schema, catalog=catalog or None)
     if catalog:
-        ctx = SchemaContext(ds_type=client.datasource.type, current_catalog=await _current_catalog(client))
+        ctx = await SchemaContext.read(client)
         if ctx.catalog_key(catalog) is not None and not ctx.dialect.catalog_qualified_schema_tokens:
             raise ValueError(f"catalog {catalog!r} is not reachable over this connection")
         location = ctx.readable(location)
@@ -356,11 +409,11 @@ def _out_of_scope_reason(location: SchemaLocation, *, ctx: SchemaContext, reques
     what = "requested schema" if requested else "schema"
     catalog = ctx.catalog_key(location.catalog)
     if catalog is not None:
-        if is_system_catalog(location.catalog, dialect=ctx.dialect):
+        if is_system_catalog(location.catalog, dialect=ctx.dialect, equality=ctx.name_equality):
             return "system catalog is never ingested"
         return (f"{what} belongs to catalog {location.catalog!r}; point a separate datasource at "
                 f"{location.catalog!r} to ingest it")
-    if is_system_schema(location.name, dialect=ctx.dialect):
+    if is_system_schema(location.name, dialect=ctx.dialect, equality=ctx.name_equality):
         return "system / bookkeeping schema is never ingested"
     return None
 
@@ -372,7 +425,7 @@ def _enumerate_own_schemas(
     own_refs: list[SchemaRef] = []
     skipped: list[SkippedSchema] = []
     for location in locations:
-        if is_system_catalog(location.catalog, dialect=ctx.dialect):
+        if is_system_catalog(location.catalog, dialect=ctx.dialect, equality=ctx.name_equality):
             continue
         reason = _out_of_scope_reason(location, ctx=ctx, requested=False)
         if reason is None:
@@ -430,7 +483,7 @@ async def resolve_ingest_scope(
                 "refusing to report an empty scope, which would look like an "
                 "empty datasource."
             )
-        return IngestScope(schemas=list(own_refs), other_schemas=[], skipped=skipped, own_schemas=own_refs)
+        return IngestScope(schemas=list(own_refs), other_schemas=[], skipped=skipped, own_schemas=own_refs, ctx=ctx)
 
     def resolve(text: str, *, explicit: bool) -> SchemaRef:
         ref = ctx.spelled_ref(text, explicit=explicit)
@@ -449,7 +502,7 @@ async def resolve_ingest_scope(
     schemas = _drop_out_of_scope_refs(schemas, ctx=ctx, skipped=skipped)
     other = _hint_schemas(own_refs, schemas, ctx=ctx) if len(schemas) == 1 else []
     return IngestScope(schemas=schemas, other_schemas=other, skipped=skipped,
-                       own_schemas=own_refs if listed is not None else None)
+                       own_schemas=own_refs if listed is not None else None, ctx=ctx)
 
 
 def _hint_schemas(own_refs: list[SchemaRef], in_scope: list[SchemaRef], *, ctx: SchemaContext) -> list[str]:

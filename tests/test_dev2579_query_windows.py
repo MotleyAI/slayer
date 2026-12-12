@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import WindowFunctionError
@@ -195,6 +196,19 @@ async def test_a_window_inside_a_window_keeps_its_type():
     sql = await emit(SlayerQuery.model_validate(body), dialect="tsql", datasets=datasets)
     (avg,) = sqlglot.parse_one(sql, dialect="tsql").find_all(exp.Avg)
     assert not isinstance(avg.this, exp.Cast), sql
+
+
+@pytest.mark.parametrize("dialect", ["snowflake", "oracle", "postgres"])
+async def test_a_window_column_is_read_as_it_is_named(dialect: str):
+    """Snowflake and Oracle fold unquoted names upper: the plan reads each window column by its alias's spelling."""
+    body = raw("orders", "LAG(LAG(orders.amount) OVER (ORDER BY orders.id)) OVER (ORDER BY orders.id)",
+               filter=["orders.id > 1"])
+    sql = await emit(SlayerQuery.model_validate(body), dialect=dialect, datasets=window_datasets())
+    tree = normalize_identifiers(sqlglot.parse_one(sql, dialect=dialect), dialect=dialect)
+    named = {a.alias for a in tree.find_all(exp.Alias) if a.alias.lower().startswith("__slayer_w")}
+    read = {c.name for c in tree.find_all(exp.Column) if c.name.lower().startswith("__slayer_w")}
+    assert read, sql
+    assert read <= named, sql
 
 
 def _stored(column: int) -> Callable[[int], datetime]:

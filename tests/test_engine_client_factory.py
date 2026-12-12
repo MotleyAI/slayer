@@ -193,7 +193,7 @@ class ProfileClient:
         raise AssertionError("no metadata read expected")
 
     ping = list_schemas = default_schema = current_catalog = list_objects = _no_metadata
-    list_schema_locations = list_schema_objects = _no_metadata
+    list_schema_locations = list_schema_objects = name_equality = _no_metadata
     reflect_columns = reflect_table_keys = table_comment = schema_description = _no_metadata
 
     async def aclose(self) -> None:

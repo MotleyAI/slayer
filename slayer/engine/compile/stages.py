@@ -86,7 +86,8 @@ from slayer.core.query import (
     SlayerQuery,
 )
 from slayer.sql.naming import (
-    ROW_IDENTITY_FIELD, canonical_aggregate_alias, flat_name, identified_datasets, slot_result_key,
+    ROW_IDENTITY_FIELD, canonical_aggregate_alias, flat_name, identified_datasets, layer_window_column,
+    producer_identity_name, producer_window_name, slot_result_key,
 )
 from slayer.sql.dialects.base import LIST_POSITION
 from slayer.core.time_bounds import is_frame_bound, strip_frame_bounds
@@ -5751,7 +5752,7 @@ def _route_anchor_windows(
         return mapping, None
     typing = _typing(scope=env.scope, bundle=env.bundle, producer_registry=producer_registry)
     layer = PopulationWindows(
-        windows=tuple(PopulationWindow(key=w, column=f"__slayer_w_{i}", datatype=typing.value_type(w))
+        windows=tuple(PopulationWindow(key=w, column=layer_window_column(i), datatype=typing.value_type(w))
                       for i, w in enumerate(layered)),
         conjuncts=tuple(rows.inherited), semi_joins=tuple(rows.semi_joins),
     )
@@ -5832,7 +5833,7 @@ def _window_producer(
     identity = _identity_keys(home, bundle=home_bundle)
     local = [reroot_value_key(w.model_copy(update={"anchor": ()}), target_path=anchor) for w in windows]
     typing = _typing(scope=DatasetScope(population=home), bundle=home_bundle, producer_registry=producer_registry)
-    names = [f"__slayer_id_{i}" for i in range(len(identity))] + [f"__slayer_w_{i}" for i in range(len(local))]
+    names = [*map(producer_identity_name, range(len(identity))), *map(producer_window_name, range(len(local)))]
     producer_prebound = PreboundQuery(
         declared_metrics=[
             DeclaredMetric(bound=BoundExpr(value_key=k), declared_name=n, public_name=n, datatype=typing.value_type(k),

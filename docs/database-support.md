@@ -144,6 +144,23 @@ On ClickHouse it needs server 25.6 or later: from 25.12 the query runs as writte
 
 MariaDB behaves as MySQL; Redshift and Oracle keep the `TIME` cast for the literal and the cast, and every Tier-2 database refuses `current_time()` and the parts of a time of day.
 
+## How names compare
+
+SLayer compares catalog, schema and table names the way the connected database does, so a spelling the database resolves to an existing table never reads as drift:
+
+| Database | Names compared |
+|---|---|
+| Postgres, Oracle, ClickHouse | exactly |
+| SQLite, DuckDB | ignoring the case of ASCII letters (`Shop` = `shop`, `Äpfel` ≠ `äpfel`) |
+| MySQL | exactly with `lower_case_table_names=0`; database and table names lower-cased with `1` or `2` |
+| Trino | lower-cased |
+| SQL Server | database names by the server's collation, schema and table names by the current database's catalog collation (a contained database's own): ignoring case and accents where the collation does (kana type and width compare exactly) |
+| Snowflake | exactly; case-folded when the session has `QUOTED_IDENTIFIERS_IGNORE_CASE` on |
+| BigQuery | exactly, except a dataset created with `is_case_insensitive=TRUE`, whose own and tables' names are case-folded |
+| every other database | exactly |
+
+The setting is read from the connection on each ingest and drift check; where it cannot be read, names compare exactly.
+
 ## Identifier length limits
 
 Some databases cap identifier length (Postgres is the tightest at 63 bytes, and

@@ -19,7 +19,7 @@ Ingestion SHALL NOT ingest a database's own system schemas, whether `all_schemas
 - Trino, Presto, Athena, Databricks, Spark and BigQuery: `information_schema`
 - SQLite: none
 
-A schema SHALL be taken for a system schema only when the database itself resolves its name to one: by its exact stored name, except that a name the database reserves in every case (`information_schema` and `performance_schema` on MySQL and MariaDB; every system schema on SQL Server, DuckDB, Trino, Presto, Athena, Databricks, Spark and BigQuery) matches in any case. A user schema named like another database's system schema, or like a system schema of its own database in a case the database keeps distinct, SHALL be ingested.
+A schema SHALL be taken for a system schema only when the database itself resolves its name to one: when the database's own name equality (see `models/table-names`) compares its name equal to a system schema's, except that a name the database reserves in every case (`information_schema` and `performance_schema` on MySQL and MariaDB; every system schema on SQL Server, DuckDB, Trino, Presto, Athena, Databricks, Spark and BigQuery) matches in any case. A catalog SHALL be taken for a system catalog by the same equality. A user schema named like another database's system schema, or like a system schema of its own database in a case the database keeps distinct, SHALL be ingested.
 
 #### Scenario: All schemas on ClickHouse leaves out the server's own databases
 - **WHEN** a ClickHouse datasource is ingested with `all_schemas=True`
@@ -46,8 +46,12 @@ A schema SHALL be taken for a system schema only when the database itself resolv
 - **THEN** no dataset is created from it, and the result lists it among the skipped schemas
 
 #### Scenario: A MySQL user database differing in case from a system one is ingested
-- **WHEN** a MySQL server on a case-sensitive file system holds a user database `SYS` with a table, and the datasource is ingested with `all_schemas=True`
+- **WHEN** a MySQL server with `lower_case_table_names=0` holds a user database `SYS` with a table, and the datasource is ingested with `all_schemas=True`
 - **THEN** that table is ingested, and nothing is ingested from `sys`, `mysql`, `information_schema` or `performance_schema`
+
+#### Scenario: A MySQL system schema in another case on a case-insensitive server is skipped
+- **WHEN** a MySQL server with `lower_case_table_names=1` is ingested with `schemas=['SYS']`, or with `schemas=['MYSQL']`
+- **THEN** no dataset is created from it, and the result lists it among the skipped schemas with the reason that a system schema is never ingested
 
 #### Scenario: A SQL Server system schema is skipped in any case
 - **WHEN** a SQL Server datasource is ingested with `schemas=['Sys']`
@@ -56,6 +60,10 @@ A schema SHALL be taken for a system schema only when the database itself resolv
 #### Scenario: The drift check never reads a system default schema
 - **WHEN** a datasource's persisted `schema_name` is a system schema of its database (`system` on ClickHouse) and `validate_datasets` runs
 - **THEN** no table of that schema is read, while a model whose `sql_table` names a user schema `"system.x"` is still checked
+
+#### Scenario: A system schema name in an attached user catalog on DuckDB
+- **WHEN** a DuckDB connection has user catalog `Other` attached, with a user schema `sys` holding a table, and is ingested with `all_schemas=True`
+- **THEN** that table is ingested, while no schema of DuckDB's `system` or `temp` catalogs is
 
 ### Requirement: Oracle's maintained users are never listed for ingestion
 

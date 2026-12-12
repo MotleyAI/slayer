@@ -24,7 +24,7 @@ from slayer.sql.dialects.base import (
 )
 from slayer.sql.dialects.connection import refusal, require, require_one, unverified_tls, url_option
 from slayer.sql.dialects.drivers import import_driver
-from slayer.sql.dialects.reflection import CatalogConnection, SchemaLocation, col, fetch, recover, relation
+from slayer.sql.dialects.reflection import CatalogConnection, NameEquality, SchemaLocation, col, fetch, recover, relation
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -211,9 +211,11 @@ class OracleDialect(SqlDialect):
 
     def reflect_schema_exists(
         self, *, connection: CatalogConnection | None, inspector: Any, location: SchemaLocation,
+        equality: NameEquality,
     ) -> bool:
         """Any user, maintained ones included: the listing leaves those out, yet they exist."""
-        return listing_has(self._users(connection=connection, inspector=inspector), location, dialect=self)
+        return listing_has(self._users(connection=connection, inspector=inspector), location, dialect=self,
+                           equality=equality)
 
     def _users(
         self, *, connection: CatalogConnection | None, inspector: Any, where: exp.Condition | None = None,

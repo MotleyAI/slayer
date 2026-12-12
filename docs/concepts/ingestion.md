@@ -123,6 +123,11 @@ schemas, pass their names or ask for all of them:
   catalog. The default schema stays bare; every other schema is qualified.
   Each database's own system schemas (`information_schema`, ClickHouse's `system`, Postgres's `pg_catalog`, …)
   are never ingested, nor read by the drift check; a user schema named like another database's is ingested.
+  A name matches a system schema as the database compares names, so `--schema SYS` on a MySQL server with
+  `lower_case_table_names=1` is skipped.
+- A requested or persisted spelling the database compares equal to a listed schema
+  ([How names compare](../database-support.md#how-names-compare)) is that schema: `--schema Shop` on a server that
+  lists `shop` ingests `shop.orders`.
 - A schema is spelled by SLayer's identifier rule on every database: one part
   names a schema of the connection's current catalog, two parts a catalog and a
   schema (`memory."sales.v1"`). Quote a name holding a dot or a comma —

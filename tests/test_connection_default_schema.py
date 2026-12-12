@@ -30,7 +30,13 @@ from slayer.live_schema.schema_scope import (
 from slayer.database.client import DelegatingSqlClient, ObjectListing, ObjectNotFound, SlayerSQLClient
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.database import engine_factory
-from slayer.sql.dialects.reflection import ReflectedColumn, ReflectedForeignKey, TableKeys, TableLocation
+from slayer.sql.dialects.reflection import (
+    NameEquality,
+    ReflectedColumn,
+    ReflectedForeignKey,
+    TableKeys,
+    TableLocation,
+)
 from slayer.database.engine_factory import client_cache_key
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import disposable_engine
@@ -83,6 +89,9 @@ class _LayoutClient(DelegatingSqlClient):
 
     async def current_catalog(self) -> str | None:
         return None
+
+    async def name_equality(self) -> NameEquality:
+        return NameEquality()
 
     async def list_objects(self, schema: str | None) -> ObjectListing:
         return ObjectListing(tables=list(self._tables(schema)))

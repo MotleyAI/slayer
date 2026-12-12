@@ -61,7 +61,17 @@ from slayer.sql.dialects._ordered_set_split import (
 )
 from slayer.sql.dialects.patterns import RE2, RegexFlavour
 from slayer.sql.dialects.drivers import import_driver
-from slayer.sql.dialects.reflection import TableLocation, clean_comment, col, eq_literal, relation
+from slayer.sql.dialects.reflection import (
+    CatalogConnection,
+    NameEquality,
+    TableLocation,
+    all_of,
+    clean_comment,
+    col,
+    eq_literal,
+    fetch,
+    relation,
+)
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -453,6 +463,34 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         """The connection URL's dataset (the driver reports no ``default_schema_name``); no SQL runs."""
         dataset = getattr(getattr(connection, "dialect", None), "dataset_id", None)
         return dataset if isinstance(dataset, str) and dataset else None
+
+    def reflect_name_equality(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+    ) -> NameEquality:
+        """Exact, except datasets created ``is_case_insensitive``, read in one statement from the default
+        dataset's region (unknown: BigQuery's default region)."""
+        region = self._default_region(connection)
+        options = exp.Table(
+            this=exp.to_identifier("INFORMATION_SCHEMA.SCHEMATA_OPTIONS", quoted=True),
+            db=exp.to_identifier(f"region-{region}", quoted=True) if region else None,
+            alias=exp.TableAlias(this=exp.to_identifier("SCHEMATA_OPTIONS")),
+        )
+        flagged = exp.select(col("schema_name")).from_(options).where(all_of([
+            eq_literal(col("option_name"), "is_case_insensitive"), eq_literal(col("option_value"), "true"),
+        ]))
+        rows = fetch(connection, flagged, dialect=self.sqlglot_name)
+        return NameEquality(case_insensitive_schemas=frozenset(str(name) for (name,) in rows if name))
+
+    def _default_region(self, connection: Any) -> str | None:
+        """The driver client's location, else the default dataset's; ``None`` when unknown."""
+        try:
+            # Private handle sqlalchemy-bigquery itself uses; no public accessor.
+            client = connection.connection._client
+            dataset = self.reflect_default_schema(connection=connection, inspector=None)
+            location = client.location or (client.get_dataset(dataset).location if dataset else None)
+        except Exception:  # noqa: BLE001 — unknown region: BigQuery's default
+            return None
+        return str(location).lower() if location else None
 
     def reflect_schema_description(
         self, *, connection: sa.Connection, schema: str | None, configured_schema: str | None,

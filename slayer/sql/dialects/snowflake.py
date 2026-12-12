@@ -37,10 +37,13 @@ from slayer.sql.dialects._ordered_set_split import marked_ranked, ranked_unless_
 from slayer.sql.dialects.patterns import POSIX, RegexFlavour
 from slayer.sql.dialects.drivers import import_driver
 from slayer.sql.dialects.reflection import (
+    CatalogConnection,
+    NameEquality,
     ResultColumnType,
     SchemaLocation,
     TableLocation,
     call,
+    fetch,
     info_schema_comments_query,
     recover,
     result_column_type_of_name,
@@ -290,8 +293,18 @@ class SnowflakeDialect(SqlDialect):
         return exp.Cast(this=exp.Literal.string(f"{iso_text(value)}+00:00"),
                         to=exp.DataType.build("TIMESTAMP_TZ", dialect="snowflake"))
 
-    def normalize_reflected_name(self, name: str) -> str:
-        return name.lower() if name == name.upper() else name
+    def reflect_name_equality(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+    ) -> NameEquality:
+        """Full case folding where the session's ``QUOTED_IDENTIFIERS_IGNORE_CASE`` is on, read by its effect: a
+        quoted ``"q"`` then names column ``Q``."""
+        probe = exp.select(exp.JSONKeys(this=exp.StarMap(this=exp.Star()))).from_(exp.Subquery(
+            this=exp.select(exp.alias_(exp.Literal.number(1), exp.to_identifier("q", quoted=True)))))
+        rows = fetch(connection, probe, dialect=self.sqlglot_name)
+        keys = rows[0][0] if rows else None
+        if isinstance(keys, str):
+            keys = json.loads(keys)
+        return NameEquality.uniform("fold") if keys == ["Q"] else NameEquality()
 
     def current_catalog_sql(self) -> str | None:
         return "SELECT CURRENT_DATABASE()"

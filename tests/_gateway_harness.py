@@ -130,8 +130,9 @@ class ClientCall(BaseModel):
     kwargs: dict[str, Any] = Field(default_factory=dict)
 
 
-class RecordingClient:
-    """Implements the client contract by forwarding to ``inner``; extends no SLayer class."""
+class PredatingClient:
+    """Implements the client contract as it was before ``name_equality()``, forwarding to ``inner``; extends no
+    SLayer class."""
 
     def __init__(self, *, inner: Any, datasource: DatasourceConfig, delay: float = 0.0) -> None:
         self.inner = inner
@@ -213,6 +214,13 @@ class RecordingClient:
             elif call.op in ("execute", "get_result_column_types"):
                 out.append(call.args[0] if call.args else call.kwargs["sql"])
         return out
+
+
+class RecordingClient(PredatingClient):
+    """Implements the client contract by forwarding to ``inner``; extends no SLayer class."""
+
+    async def name_equality(self, *args: Any, **kwargs: Any) -> Any:
+        return await self._forward("name_equality", *args, **kwargs)
 
 
 class GatewayFactory:

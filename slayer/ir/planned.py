@@ -727,7 +727,7 @@ def window_field(name: str, *, datatype: Optional[DataType], zone: Optional[str]
         datatype = DataType.DATETIME
     return DatasetField.model_construct(
         name=name, hidden=True, datatype=datatype, time_zone=CIVIL if datatype is DataType.DATETIME else None,
-    ).with_native(None)
+    ).with_native(None).exactly_spelled()
 
 
 class PlannedQuery(BaseModel):

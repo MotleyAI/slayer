@@ -86,6 +86,8 @@ from slayer.core.models import (
 )
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.live_schema import ingestion
+from slayer.live_schema.schema_drift import WholeDatasetDelete, validate_datasource
+from slayer.live_schema.schema_scope import resolve_ingest_scope
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
@@ -2195,3 +2197,95 @@ class TestSQLServerBracketInDottedSchema(DottedSchemaChecks):
     def dotted_ds(self, sqlserver_container) -> Iterator[DatasourceConfig]:
         with _dotted_db(sqlserver_container, self.seed.schema_name) as ds:
             yield ds
+
+
+# ---------------------------------------------------------------------------
+# Names compare by the server's and the database's collations (spec: models/table-names, models/schema-drift)
+# ---------------------------------------------------------------------------
+
+_CI_AS, _CS_AS, _CI_AI = "SQL_Latin1_General_CP1_CI_AS", "Latin1_General_CS_AS", "Latin1_General_CI_AI"
+
+
+@contextlib.contextmanager
+def _collated_db(sqlserver_container, *, collation: str, schema: str,
+                 contained: bool = False) -> Generator[DatasourceConfig]:
+    """A database of ``collation`` (on the server's ``SQL_Latin1_General_CP1_CI_AS``) holding ``schema``.Orders."""
+    db_name = f"test_{uuid.uuid4().hex[:12]}"
+    with disposable_engine(_admin_url(sqlserver_container), isolation_level="AUTOCOMMIT") as engine:
+        with engine.connect() as conn:
+            if contained:
+                conn.execute(sa.text("EXEC sp_configure 'contained database authentication', 1; RECONFIGURE"))
+            containment = " CONTAINMENT = PARTIAL" if contained else ""
+            conn.execute(sa.text(f"CREATE DATABASE [{db_name}]{containment} COLLATE {collation}"))
+    try:
+        with disposable_engine(_db_url(sqlserver_container, db_name), isolation_level="AUTOCOMMIT") as engine:
+            with engine.connect() as conn:
+                conn.execute(sa.text(f"CREATE SCHEMA [{schema}]"))
+                conn.execute(sa.text(f"CREATE TABLE [{schema}].[Orders] (id INT, amount INT)"))
+        yield _ds_config(sqlserver_container, db_name)
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+def _collated_orders(sql_table: str) -> SlayerDataset:
+    return SlayerDataset(name="orders", sql_table=sql_table, data_source="testmssql", fields=[
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+        DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
+    ])
+
+
+async def _collated_client_run(ds: DatasourceConfig, run: Any) -> Any:
+    client = SlayerSQLClient(datasource=ds)
+    try:
+        return await run(client)
+    finally:
+        await client.aclose()
+        client.close()
+
+
+@pytest.mark.integration
+class TestSQLServerCollatedNames:
+    @pytest.mark.parametrize(("collation", "schema", "sql_table", "deleted"), [
+        (_CI_AS, "Shop", "shop.orders", False),
+        (_CS_AS, "Shop", "shop.orders", True),
+        (_CI_AI, "Äpfel", "Apfel.orders", False),
+    ], ids=["ci_as", "cs_as", "ci_ai"])
+    async def test_drift_follows_the_databases_collation(
+        self, sqlserver_container, collation: str, schema: str, sql_table: str, deleted: bool,
+    ) -> None:
+        """Spec: models/schema-drift › SQL Server follows the database's collation; › SQL Server ignores accents
+        under an accent-insensitive collation."""
+        with _collated_db(sqlserver_container, collation=collation, schema=schema) as ds:
+            entries = await _collated_client_run(ds, lambda client: validate_datasource(
+                datasource=ds, datasets=[_collated_orders(sql_table)], client=client))
+        assert [e.dataset_name for e in entries if isinstance(e, WholeDatasetDelete)] == (["orders"] if deleted else [])
+        if not deleted:
+            assert entries == []
+
+    async def test_the_name_equality_is_reported_per_level(self, sqlserver_container) -> None:
+        """Spec: database/client-contract › A SQL Server collation is reported per level."""
+        with _collated_db(sqlserver_container, collation=_CS_AS, schema="Shop") as ds:
+            equality = await _collated_client_run(ds, lambda client: client.name_equality())
+        assert equality.catalog_key("CI_DB") == equality.catalog_key("ci_db")
+        assert equality.schema_key("Shop") != equality.schema_key("shop")
+        assert equality.table_key("Orders", schema="Shop") != equality.table_key("orders", schema="Shop")
+
+    async def test_an_accent_insensitive_database_reports_it(self, sqlserver_container) -> None:
+        with _collated_db(sqlserver_container, collation=_CI_AI, schema="Äpfel") as ds:
+            equality = await _collated_client_run(ds, lambda client: client.name_equality())
+        assert equality.schema_key("Apfel") == equality.schema_key("Äpfel")
+
+    async def test_a_contained_database_compares_by_its_catalog_collation(self, sqlserver_container) -> None:
+        """A contained ``Latin1_General_CI_AI`` database names its objects by an accent-sensitive collation."""
+        with _collated_db(sqlserver_container, collation=_CI_AI, schema="Sáles", contained=True) as ds:
+            equality = await _collated_client_run(ds, lambda client: client.name_equality())
+        assert equality.schema_key("Sales") != equality.schema_key("Sáles")
+
+    async def test_a_case_differing_current_catalog(self, sqlserver_container) -> None:
+        """Spec: models/table-names › A case-differing current catalog on SQL Server."""
+        with _collated_db(sqlserver_container, collation=_CI_AS, schema="Shop") as ds:
+            scope = await _collated_client_run(ds, lambda client: resolve_ingest_scope(
+                client=client, requested=[f"{str(ds.database).upper()}.dbo"], all_schemas=False,
+                datasource_schema=None))
+        assert [str(ref.location.name) for ref in scope.schemas if ref.location is not None] == ["dbo"]
+        assert scope.skipped == []

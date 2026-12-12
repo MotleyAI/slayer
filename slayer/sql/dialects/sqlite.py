@@ -59,6 +59,7 @@ from slayer.sql.column_sources import ColumnSource
 from slayer.sql.dialects.patterns import PYTHON, RegexFlavour, like_text
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
+    NameEquality,
     KeyReadFailure,
     ReflectedColumn,
     ReflectedForeignKey,
@@ -909,6 +910,7 @@ _PLAIN_TIMESTAMP_CASTS = frozenset({
 
 class SqliteDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = True
+    name_equality: ClassVar[NameEquality] = NameEquality.uniform("ascii")
     sqlglot_name: str = "sqlite"
     database_name: ClassVar[str] = "SQLite"
     type_probe_rows: ClassVar[int] = 1

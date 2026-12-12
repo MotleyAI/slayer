@@ -50,6 +50,7 @@ from slayer.core.policy import JoinFilterRule, JoinFilterRuleset, SessionPolicy
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.core.warnings import SlayerStatementTimeoutSkippedWarning, StatementTimeoutSkippedWarning
 from slayer.live_schema import ingestion
+from slayer.live_schema.schema_drift import WholeDatasetDelete, validate_datasource
 from slayer.live_schema.schema_scope import sql_table_location
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine
 from slayer.database import engine_factory
@@ -2800,3 +2801,53 @@ class TestClickHouseSystemDatabases:
         report = await _system_named_report(system_named_ds, schemas=['"System"'])
         assert _ingested(report) == {("System", "t_upper")}
         assert not {schema for schema, _ in _ingested(report)} & _SERVER_OWN
+
+
+# ---------------------------------------------------------------------------
+# Names compare exactly (spec: models/table-names, models/schema-drift)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def case_named_ds(clickhouse_container) -> Generator[DatasourceConfig]:
+    # Its own user sees its database and user databases ``Shop`` and ``shop``.
+    db_name = _create_module_db(clickhouse_container)
+    _run_admin(clickhouse_container, [
+        "CREATE DATABASE `Shop`",
+        "CREATE TABLE `Shop`.`Orders` (id Int32, amount Int32) ENGINE = MergeTree ORDER BY id",
+        "CREATE DATABASE `shop`",
+        "CREATE TABLE `shop`.t_lower (id Int32) ENGINE = MergeTree ORDER BY id",
+        "CREATE USER casenamed IDENTIFIED WITH plaintext_password BY 'pw'",
+        f"GRANT SELECT ON {db_name}.* TO casenamed",
+        "GRANT SELECT ON `Shop`.* TO casenamed",
+        "GRANT SELECT ON `shop`.* TO casenamed",
+    ])
+    try:
+        yield _ds_config(clickhouse_container, db_name).model_copy(update={"username": "casenamed", "password": "pw"})
+    finally:
+        engine_factory.reset_cache()
+        _drop_module_db(clickhouse_container, db_name)
+        _run_admin(clickhouse_container, [
+            "DROP DATABASE IF EXISTS `Shop`", "DROP DATABASE IF EXISTS `shop`", "DROP USER IF EXISTS casenamed"])
+
+
+@pytest.mark.integration
+class TestClickHouseExactNames:
+    async def test_case_differing_databases_are_both_ingested(self, case_named_ds: DatasourceConfig) -> None:
+        """Spec: models/table-names › A database comparing names exactly keeps case-differing schemas apart."""
+        report = await _system_named_report(case_named_ds, all_schemas=True)
+        assert {("Shop", "Orders"), ("shop", "t_lower")} <= _ingested(report)
+
+    async def test_a_case_differing_spelling_is_drift(self, case_named_ds: DatasourceConfig) -> None:
+        """Spec: models/schema-drift › A case-differing spelling on a database comparing names exactly is drift."""
+        model = SlayerDataset(name="orders", sql_table="shop.orders", data_source=case_named_ds.name, fields=[
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+            DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
+        ])
+        client = SlayerSQLClient(datasource=case_named_ds)
+        try:
+            entries = await validate_datasource(datasource=case_named_ds, datasets=[model], client=client)
+        finally:
+            await client.aclose()
+            client.close()
+        assert [e.dataset_name for e in entries if isinstance(e, WholeDatasetDelete)] == ["orders"]
