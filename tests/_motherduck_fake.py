@@ -11,7 +11,8 @@ from typing import Any
 
 import psycopg
 import pytest
-from psycopg.pq import TransactionStatus
+from psycopg.adapt import AdaptersMap
+from psycopg.pq import Format, TransactionStatus
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.models import DatasourceConfig
@@ -84,7 +85,8 @@ class FakeCursor:
     def execute(self, sql: Any, params: Any = None, **_kwargs: Any) -> FakeCursor:
         answer = self._connection.run(str(sql))
         self.description = [(name, oid, None, None, None, None, None) for name, oid in answer.columns]
-        self._rows = list(answer.rows)
+        oids = [oid for _, oid in answer.columns]
+        self._rows = [tuple(self._connection.load(oid, cell) for oid, cell in zip(oids, row)) for row in answer.rows]
         self.rowcount = len(self._rows)
         return self
 
@@ -113,9 +115,10 @@ class FakeConnection:
     """One connection: psycopg's transaction attributes, ``cancel`` as another thread may call it, and a socket
     another thread may shut down."""
 
-    def __init__(self, server: FakeServer, number: int) -> None:
+    def __init__(self, server: FakeServer, number: int, *, context: Any = None) -> None:
         self._server = server
         self.number = number
+        self.adapters = AdaptersMap(context.adapters if context is not None else psycopg.adapters)
         self.autocommit = False
         self.read_only: bool | None = None
         self.isolation_level: Any = None
@@ -131,6 +134,13 @@ class FakeConnection:
 
     def fileno(self) -> int:
         return self._socket.fileno()
+
+    def load(self, oid: int, cell: Any) -> Any:
+        """A wire-text (``bytes``) cell read by this connection's loader for ``oid``, as psycopg reads it."""
+        if not isinstance(cell, bytes):
+            return cell
+        loader = self.adapters.get_loader(oid, Format.TEXT)
+        return cell.decode() if loader is None else loader(oid, self.adapters).load(cell)
 
     def _transport_down(self) -> bool:
         readable, _, _ = select.select([self._socket], [], [], 0)
@@ -216,12 +226,13 @@ class FakeServer:
         self.connects.append(kwargs)
         if self.connect_error is not None:
             raise self.connect_error
-        connection = FakeConnection(self, len(self.connections))
+        connection = FakeConnection(self, len(self.connections), context=kwargs.get("context"))
         self.connections.append(connection)
         return connection
 
     def answers(self, containing: str, *, columns: Sequence[tuple[str, int]], rows: Sequence[tuple[Any, ...]]) -> None:
-        """A statement containing ``containing`` returns ``rows`` under ``columns`` (name, type OID)."""
+        """A statement containing ``containing`` returns ``rows`` under ``columns`` (name, type OID); a ``bytes``
+        cell is wire text."""
         self._answers.append((containing, _Answer(columns=list(columns), rows=list(rows))))
 
     def takes(self, containing: str, *, seconds: float) -> None:

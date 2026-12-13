@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
-from slayer.core.format import encode_json, encode_text
+from slayer.core.format import JsonText, encode_json, encode_text
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.mcp.server import create_mcp_server
@@ -106,6 +106,32 @@ CASES: list[Case] = [
     Case(id="text", value="plain", json_form="plain", text="plain", wire=True),
     Case(id="integer", value=7, json_form=7, text="7"),
     Case(id="boolean", value=True, json_form=True),
+    Case(id="json-object", value=JsonText('{"a":[1,"x"]}'), json_form={"a": [1, "x"]}, text='{"a":[1,"x"]}',
+         raw='{"a":[1,"x"]}', wire=True),
+    Case(id="json-object-spaced", value=JsonText('{ "a" : 1 }'), json_form={"a": 1}, text='{ "a" : 1 }',
+         raw='{ "a" : 1 }', wire=True),
+    Case(id="json-array", value=JsonText('[1, "x", null]'), json_form=[1, "x", None], text='[1, "x", null]',
+         raw='[1, "x", null]', wire=True),
+    Case(id="json-string", value=JsonText('"abc"'), json_form="abc", text='"abc"', wire=True),
+    Case(id="json-number", value=JsonText(str(BIG)), json_form=BIG, text=str(BIG), raw=str(BIG), wire=True),
+    Case(id="json-number-trailing-zero", value=JsonText("1.50"), json_form=Decimal("1.50"), text="1.50", raw="1.50",
+         wire=True),
+    Case(id="json-true", value=JsonText("true"), json_form=True, text="true", wire=True),
+    Case(id="json-null", value=JsonText("null"), json_form=None, text="null", wire=True),
+    Case(id="json-duplicate-keys", value=JsonText('{"a":1,"a":2}'), json_form={"a": 2}, text='{"a":1,"a":2}',
+         raw='{"a":1,"a":2}', wire=True),
+    Case(id="json-nan", value=JsonText("NaN"), json_form="NaN", text="NaN", wire=True),
+    Case(id="json-infinity", value=JsonText("Infinity"), json_form="Infinity", text="Infinity", wire=True),
+    Case(id="json-negative-infinity", value=JsonText("-Infinity"), json_form="-Infinity", text="-Infinity",
+         wire=True),
+    Case(id="json-nested-nan", value=JsonText("[1, NaN]"), json_form="[1, NaN]", text="[1, NaN]", wire=True),
+    Case(id="json-invalid", value=JsonText("{a:1}"), json_form="{a:1}", text="{a:1}", wire=True),
+    Case(id="json-trailing-comma", value=JsonText("[1,]"), json_form="[1,]", text="[1,]", wire=True),
+    Case(id="list-of-json", value=[JsonText('{"b":2}'), JsonText("null"), None],
+         json_form=[{"b": 2}, None, None], read_text=strict_json, raw='{"b":2}', wire=True),
+    Case(id="list-of-invalid-json", value=[JsonText("NaN")], json_form=["NaN"], read_text=strict_json, wire=True),
+    Case(id="dict-holding-json", value={"k": JsonText('[1,{"c":null}]')}, json_form={"k": [1, {"c": None}]},
+         read_text=strict_json, raw='[1,{"c":null}]', wire=True),
 ]
 WIRE_CASES = [c for c in CASES if c.wire]
 
@@ -176,6 +202,13 @@ async def mcp_csv(server: Any) -> str:
     header, row = list(csv.reader(io.StringIO(body)))[:2]
     assert header == [COL]
     return row[0]
+
+
+async def _mcp_csv_data_line(server: Any) -> str:
+    """The one data line of a one-column, one-row MCP csv output, unparsed."""
+    body = [line for line in (await _mcp(server, "csv")).split("\n") if not line.startswith("#")]
+    assert body[0] == COL
+    return body[1]
 
 
 async def mcp_markdown(server: Any) -> str:
@@ -386,7 +419,72 @@ class TestScenarios:
         assert body["row_count"] == 1
         assert body["columns"] == [COL]
 
+    @pytest.mark.parametrize("path", TEXT_PATHS)
+    async def test_json_null_and_sql_null_differ_in_text_outputs(
+        self, path: str, serve: Callable[[Any], None], mcp_server: Any, store_dir: str, flight_port: int,
+    ) -> None:
+        texts = {}
+        for value in (JsonText("null"), None):
+            serve(value)
+            if path == "mcp-csv":  # csv.reader drops a lone empty cell's blank line
+                texts[value] = await _mcp_csv_data_line(mcp_server)
+            else:
+                texts[value] = await _text_output(path, value, mcp_server=mcp_server, store_dir=store_dir,
+                                                  flight_port=flight_port)
+        assert texts[JsonText("null")] == "null"
+        assert texts[None].strip() == ""
+
+    def test_json_null_and_sql_null_differ_on_the_wire(self, flight_port: int) -> None:
+        assert value_to_text(JsonText("null"), proto.OID_TEXT) == b"null"
+        assert value_to_binary(JsonText("null"), proto.OID_TEXT) == b"null"
+        assert flight_cell(flight_port, JsonText("null")) == "null"
+        assert value_to_text(None, proto.OID_TEXT) is None
+        assert flight_cell(flight_port, None) is None
+
     def test_rest_openapi_still_declares_query_response(self, rest_client: TestClient) -> None:
         schema = rest_client.get("/openapi.json").json()
         ok = schema["paths"]["/query"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
         assert ok == {"$ref": "#/components/schemas/QueryResponse"}
+
+
+# --------------------------------------------------------------------------- #
+# JSON text (a JSON-typed cell)
+# --------------------------------------------------------------------------- #
+class TestJsonText:
+    def test_is_a_str_holding_the_text(self) -> None:
+        value = JsonText('{"a":1}')
+        assert isinstance(value, str)
+        assert value == '{"a":1}'
+
+    @pytest.mark.parametrize("text", ['{"a":1}', "[1,2]", '"abc"', "1.50", "null", "true"])
+    def test_json_form_is_the_text_verbatim(self, text: str) -> None:
+        assert encode_json(JsonText(text)) == text
+        assert encode_json(JsonText(text), indent=2) == text
+
+    @pytest.mark.parametrize("text", ["NaN", "Infinity", "-Infinity", "", "  ", "\n", "{a:1}", "[1,]", "'x'",
+                                      '"a\nb"', "[1, NaN]", '{"a":1} x'])
+    def test_text_not_strictly_valid_json_is_a_json_string(self, text: str) -> None:
+        written = encode_json(JsonText(text))
+        assert strict_json(written) == text
+        assert encode_text(JsonText(text)) == text
+
+    def test_verbatim_at_any_depth(self) -> None:
+        payload = {"x": [JsonText('{"b":2}'), {"y": JsonText("null")}], "z": JsonText("NaN")}
+        assert encode_json(payload) == '{"x": [{"b":2}, {"y": null}], "z": "NaN"}'
+
+    def test_deep_nesting_stays_verbatim(self) -> None:
+        deep = "[" * 3000 + "]" * 3000
+        assert encode_json(JsonText(deep)) == deep
+        assert encode_json([JsonText(deep)]) == f"[{deep}]"
+
+    def test_text_form_is_verbatim(self) -> None:
+        assert encode_text(JsonText('{ "a" : 1 }')) == '{ "a" : 1 }'
+        assert encode_text([JsonText('{"a":1}'), JsonText("null")]) == '[{"a":1}, null]'
+
+    def test_a_plain_string_holding_json_stays_a_json_string(self) -> None:
+        assert encode_json('{"a":1}') == '"{\\"a\\":1}"'
+        assert encode_json(["null"]) == '["null"]'
+
+    def test_a_plain_dict_keeps_its_encoding(self) -> None:
+        assert encode_json({"a": [1, "x"]}) == '{"a": [1, "x"]}'
+        assert encode_text({"a": None}) == '{"a": null}'
