@@ -742,6 +742,8 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         lenient = isinstance(key, AggregateKey) or key in _reagg_operand_keys or key in _dimension_transforms
         new_pks = []
         for pk in key.partition_keys or ():
+            if _witness(pk, Grain.EMPTY) is None:
+                continue  # constant on the population: it adds no partition (semantics Axiom 5)
             check_partition_rows_keyed(label=label, pk=pk, dataset=_rows_dataset(pk, scope=scope, bundle=bundle))
             # An unattributable aggregate key resolves at the mode gate; a transform's keys
             # are determined by its operand grain, a re-aggregation outer's are judged against its operand.

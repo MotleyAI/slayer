@@ -917,7 +917,8 @@ def undetermined_witness(
     if isinstance(key, FieldSqlKey) and key not in _visiting:
         if anchor_dataset is None:
             return key
-        operands = definition_refs(key=key, anchor_dataset=anchor_dataset, bundle=bundle)
+        operands = _own_row_operands(
+            key, refs=definition_refs(key=key, anchor_dataset=anchor_dataset, bundle=bundle))
         visiting = _visiting | {key}
     else:
         operands = _determination_operands(key)
@@ -931,6 +932,14 @@ def undetermined_witness(
         if witness is not None:
             return witness
     return None
+
+
+def _own_row_operands(key: FieldSqlKey, *, refs: Optional[List[ValueKey]]) -> Optional[List[ValueKey]]:
+    """A derived field's definition operands, plus its own dataset's row (a ``*`` at its path) when off the anchor and
+    reading no column of its own dataset: the field's row stays in its closure (engine P10)."""
+    if refs is None or not key.path or any(getattr(r, "path", None) == key.path for r in refs):
+        return refs
+    return [*refs, StarKey(path=key.path)]
 
 
 def _determination_operands(key: ValueKey) -> Optional[Iterable[ValueKey]]:
