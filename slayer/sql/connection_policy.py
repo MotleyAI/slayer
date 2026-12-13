@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import weakref
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 import sqlalchemy.event as sa_event
+from sqlalchemy import util as sa_util
 from sqlalchemy.dialects import plugins
-from sqlalchemy.engine import CreateEnginePlugin
+from sqlalchemy.engine import CreateEnginePlugin, Dialect
 from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, DisconnectionError
 from sqlalchemy.pool import StaticPool
+
+from slayer.core.format import JsonText
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -28,6 +32,9 @@ TIMEOUT_IN_FORCE = "slayer_statement_timeout"
 # The ``create_engine`` plugin installing ``_install`` on every engine built with ``engine_kwargs``.
 _PLUGIN = "slayer_connection_policy"
 _DIALECT_KWARG = "slayer_dialect"
+_JSON_DESERIALIZER = "json_deserializer"
+# The SQLAlchemy dialects of the engines the plugin built: their JSON-typed cells arrive as text.
+_JSON_TEXT_DIALECTS: weakref.WeakSet[Dialect] = weakref.WeakSet()
 
 _POOLER_TYPES = frozenset({"postgres", "postgresql"})
 _POOLER_BACKEND = "postgresql"
@@ -121,7 +128,8 @@ def _install(engine: sa.Engine, *, dialect: SqlDialect) -> None:
 
 
 class _PolicyPlugin(CreateEnginePlugin):
-    """Applies ``_install`` to the engine ``create_engine`` builds from ``engine_kwargs``."""
+    """Applies ``_install`` to the engine ``create_engine`` builds from ``engine_kwargs``, and keeps its JSON-typed
+    cells as their text."""
 
     def __init__(self, url: URL, kwargs: dict[str, Any]) -> None:
         super().__init__(url, kwargs)
@@ -130,8 +138,20 @@ class _PolicyPlugin(CreateEnginePlugin):
     def update_url(self, url: URL) -> URL:
         return url
 
+    def handle_dialect_kwargs(self, dialect_cls: type[Dialect], dialect_args: dict[str, Any]) -> None:
+        """A SQLAlchemy dialect that decodes JSON gets JSON text instead."""
+        if _JSON_DESERIALIZER in sa_util.get_cls_kwargs(dialect_cls):
+            dialect_args[_JSON_DESERIALIZER] = JsonText.of
+
     def engine_created(self, engine: sa.Engine) -> None:
         _install(engine, dialect=self._dialect)
+        self._dialect.keep_json_text(engine)
+        _JSON_TEXT_DIALECTS.add(engine.dialect)
 
 
 plugins.register(_PLUGIN, __name__, "_PolicyPlugin")
+
+
+def keeps_json_text(sa_dialect: Dialect) -> bool:
+    """Whether ``sa_dialect`` is that of an engine SLayer built, whose JSON-typed cells arrive as text."""
+    return sa_dialect in _JSON_TEXT_DIALECTS

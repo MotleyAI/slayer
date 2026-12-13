@@ -58,6 +58,7 @@ from tests._sql_mode_retype_fixtures import (
     stale_sql_dataset,
 )
 from tests.integration._bigquery_sweep import TEST_DATASET_PREFIX, stale_test_datasets
+from tests.integration._json_cells import check_json_cells
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
 from tests.integration import _dev2458_matrix as dev2458
 from tests import _dev2530_fixtures as dev2530
@@ -704,3 +705,11 @@ class TestBigQueryCaseInsensitiveDatasets:
         monkeypatch.setattr(BigqueryDialect, "reflect_name_equality", unreadable)
         ds = _ds_config(bq_case_datasets["cs"])
         assert await _bq_deletes(ds, [_lower_orders(bq_case_datasets["ci"])]) == ["orders"]
+
+
+def test_json_column_cells_are_the_servers_json_text(bq_dataset) -> None:
+    _client, dataset_id = bq_dataset
+    check_json_cells(
+        _ds_config(dataset_id),
+        "SELECT JSON '{\"a\":1}' AS o, JSON 'null' AS jn, CAST(NULL AS JSON) AS sn",
+    )

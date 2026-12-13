@@ -58,6 +58,7 @@ from slayer.database.client import DelegatingSqlClient, ExecutionResult, SlayerS
 from slayer.sql.dialects import get_dialect
 from slayer.sql.dialects.base import ServerProfile
 from slayer.storage.yaml_storage import YAMLStorage
+from tests.integration._json_cells import check_json_cells
 from tests.integration._live_env import skip_unavailable
 from tests.integration._dev2015_server import (
     check_all,
@@ -2851,3 +2852,17 @@ class TestClickHouseExactNames:
             await client.aclose()
             client.close()
         assert [e.dataset_name for e in entries if isinstance(e, WholeDatasetDelete)] == ["orders"]
+
+
+@pytest.mark.integration
+def test_json_column_cells_are_the_servers_json_text(clickhouse_container) -> None:
+    """ClickHouse's JSON holds objects only and is never Nullable: no JSON null, no SQL NULL."""
+    db_name = _create_module_db(clickhouse_container)
+    try:
+        check_json_cells(
+            _ds_config(clickhouse_container, db_name),
+            "SELECT CAST('{\"a\":1}' AS JSON) AS o SETTINGS allow_experimental_json_type = 1",
+            json_null=False, sql_null=False,
+        )
+    finally:
+        _drop_module_db(clickhouse_container, db_name)
