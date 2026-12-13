@@ -50,18 +50,17 @@ from slayer.core.enums import (
     BUILTIN_AGGREGATIONS,
     BUILTIN_AGGREGATION_PARAM_ORDER,
     DATE_PART_ALIASES,
-    DEFAULT_AGGREGATIONS_BY_TYPE,
     DataType,
     GRANULARITY_NAMES,
     NUMERIC_DATATYPES,
     NUMERIC_ONLY_AGGREGATIONS,
-    PRIMARY_KEY_AGGREGATIONS,
     RANKED_AGGREGATIONS,
     RESERVED_NAMES,
     TEMPORAL_DATATYPES,
     OBSERVED_VALUE_AGGREGATIONS,
     normalize_aggregation_name,
 )
+from slayer.core.aggregation_eligibility import AggregationEligibility
 from slayer.core.direction import rank_direction, with_direction_kwarg
 from slayer.core.enums import RANK_FAMILY_TRANSFORMS, TRANSFORM_POSITIONAL_KWARGS
 from slayer.core.granularity import CustomGranularity, Granularity, resolve_granularity, unknown_granularity_message
@@ -88,7 +87,6 @@ from slayer.core.models import (
     SlayerDataset,
     aggregation_definition,
     builtin_semantics,
-    is_identifier,
     reserved_value_param_message,
     shadows_library_function,
     source_reader,
@@ -247,7 +245,6 @@ def collect_bind_records() -> Generator[BindRecords, None, None]:
 
 
 _RANGE_READ: ContextVar[bool] = ContextVar("slayer_range_read", default=False)
-_RANGE_AGGREGATIONS = frozenset({"min", "max"})
 
 
 @contextmanager
@@ -2511,6 +2508,14 @@ def _record_shadow(*, owner: SlayerDataset, definition: Aggregation, written: st
         )
 
 
+def _gates(dataset: SlayerDataset, *, bundle: ResolvedSourceBundle) -> AggregationEligibility:
+    """``dataset``'s aggregation gates, built once per bundle."""
+    kept = bundle.aggregation_gates.get(id(dataset))
+    if kept is None or kept[0] is not dataset:
+        kept = bundle.aggregation_gates[id(dataset)] = (dataset, AggregationEligibility.of(dataset))
+    return kept[1]
+
+
 def _resolve_agg_owner(
     source: ValueKey, bundle: ResolvedSourceBundle,
 ) -> "tuple[Optional[SlayerDataset], Optional[str]]":
@@ -2694,20 +2699,21 @@ def _validate_agg_eligibility(
     effective = definition.name if definition is not None else normalize_aggregation_name(agg)
     # Gate 0: unknown-name-first (precedence over PK / whitelist / type).
     _known_aggregation(effective, BUILTIN_AGGREGATIONS | custom_names, bundle=bundle)
-    col = None if leaf is None else next((c for c in owner_dataset.fields if c.name == leaf), None)
-    if col is None:
+    if leaf is None:
         return effective
-    reason = _field_agg_refusal(
-        col=col, fields=owner_dataset.fields, agg=effective, custom=effective in custom_names,
-    )
-    if reason is not None and col.datatype is DataType.ARRAY:
+    eligibility = _gates(owner_dataset, bundle=bundle)
+    gate = eligibility.fields.get(leaf)
+    if gate is None:
+        return effective
+    reason = eligibility.refusal(field=leaf, agg=effective, range_read=_RANGE_READ.get())
+    if reason is not None and gate.datatype is DataType.ARRAY:
         raise ListTypeError(
-            summary=f"`{col.name}` is a list: an aggregation over a list is only count or count_distinct; {effective}() "
+            summary=f"`{leaf}` is a list: an aggregation over a list is only count or count_distinct; {effective}() "
             f"cannot take it.",
-            suggestion=f"Aggregate its elements: {effective}({col.name}.value).",
+            suggestion=f"Aggregate its elements: {effective}({leaf}.value).",
         )
     if reason is not None:
-        raise AggregationNotAllowedError(field=col.name, agg=effective, reason=reason)
+        raise AggregationNotAllowedError(field=leaf, agg=effective, reason=reason)
     return effective
 
 
@@ -2715,34 +2721,6 @@ def _known_aggregation(name: str, known, *, bundle: ResolvedSourceBundle) -> str
     if name not in known:
         raise _unknown_function_error(name, aggregations=known, bundle=bundle)
     return name
-
-
-def _field_agg_refusal(*, col: DatasetField, fields, agg: str, custom: bool) -> Optional[str]:
-    """Why gates 1-3 refuse ``agg`` on ``col``, else ``None``."""
-    leaf = col.name
-    if is_identifier(field=col, fields=fields):
-        if agg in PRIMARY_KEY_AGGREGATIONS:
-            return None
-        return f"primary-key field {leaf!r} restricted to {sorted(PRIMARY_KEY_AGGREGATIONS)}; got {agg!r}."
-    if col.allowed_aggregations is not None:
-        if agg in col.allowed_aggregations or (agg in _RANGE_AGGREGATIONS and _RANGE_READ.get()):
-            return None
-        return (f"field {leaf!r} restricts allowed_aggregations to "
-                f"{sorted(col.allowed_aggregations)}; got {agg!r}.")
-    # Dataset-custom aggregations, and fields of a type still unknown, are exempt from the type-default gate.
-    if col.datatype is None:
-        return None
-    allowed = DEFAULT_AGGREGATIONS_BY_TYPE.get(col.datatype, frozenset())
-    if custom or agg in allowed:
-        return None
-    remedy = (
-        f" For numbers stored as text, convert them: {agg}(TRY_CAST({leaf} AS DOUBLE))."
-        if col.datatype is DataType.STRING and agg in NUMERIC_ONLY_AGGREGATIONS else ""
-    )
-    if col.datatype is DataType.ARRAY:
-        remedy = f" {leaf!r} is a list; aggregate its elements: {agg}({leaf}.value)."
-    return (f"aggregation {agg!r} is not applicable to {col.datatype} field {leaf!r}; "
-            f"default aggregations are {sorted(allowed)}.{remedy}")
 
 
 def _bind_quoted_arg(

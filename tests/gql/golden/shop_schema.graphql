@@ -1,0 +1,1183 @@
+type Query {
+  shop: Namespace_shop!
+
+  """The names the schema adjusted or skipped, and why."""
+  _meta: _Meta!
+}
+
+type Namespace_shop {
+  customers(
+    """
+    Keeps rows whose members pass every condition; a condition on a metric or under aggregate keeps aggregated rows, and every value is bound as a literal.
+    """
+    where: shop_customers_Where
+
+    """
+    Sort keys, first one first; each entry names one member with ASC or DESC.
+    """
+    orderBy: [shop_customers_Order!]
+
+    """The most objects to return."""
+    limit: Int
+
+    """The number of objects to skip before the first one returned."""
+    offset: Int
+
+    """
+    An IANA time zone such as America/New_York. Time buckets, comparisons, relative operands such as "today" and returned timestamps use its wall clock; without it, timestamps are read as stored.
+    """
+    timeZone: String
+  ): [shop_customers!]
+  orders(
+    """
+    Keeps rows whose members pass every condition; a condition on a metric or under aggregate keeps aggregated rows, and every value is bound as a literal.
+    """
+    where: shop_orders_Where
+
+    """
+    Sort keys, first one first; each entry names one member with ASC or DESC.
+    """
+    orderBy: [shop_orders_Order!]
+
+    """The most objects to return."""
+    limit: Int
+
+    """The number of objects to skip before the first one returned."""
+    offset: Int
+
+    """
+    An IANA time zone such as America/New_York. Time buckets, comparisons, relative operands such as "today" and returned timestamps use its wall clock; without it, timestamps are read as stored.
+    """
+    timeZone: String
+  ): [shop_orders!]
+}
+
+type shop_customers {
+  id: Long
+  region: String
+  signed_up: shop_customers_Time_signed_up!
+
+  """
+  Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+  """
+  aggregate: shop_customers_AggregateFunctions!
+  orders: shop_orders_Aggregate!
+}
+
+"""A 64-bit integer, as a JSON number."""
+scalar Long
+
+type shop_customers_Time_signed_up {
+  """The value as stored."""
+  value: Date
+
+  """The value truncated to its day."""
+  day: Date
+
+  """The value truncated to its week."""
+  week: Date
+
+  """The value truncated to its week_sunday."""
+  week_sunday: Date
+
+  """The value truncated to its month."""
+  month: Date
+
+  """The value truncated to its quarter."""
+  quarter: Date
+
+  """The value truncated to its year."""
+  year: Date
+}
+
+"""A date, as YYYY-MM-DD."""
+scalar Date @specifiedBy(url: "https://www.rfc-editor.org/rfc/rfc3339#section-5.6")
+
+"""
+Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+"""
+type shop_customers_AggregateFunctions {
+  """The number of rows."""
+  count: Long
+
+  """
+  The distinct values in each group, sorted, as a list; needs a database with native lists.
+  """
+  collect: shop_customers_Aggregate_collect!
+
+  """The number of distinct non-null values."""
+  count_distinct: shop_customers_Aggregate_count_distinct!
+
+  """The approximate number of distinct non-null values."""
+  count_distinct_approx: shop_customers_Aggregate_count_distinct_approx!
+
+  """The largest value."""
+  max: shop_customers_Aggregate_max!
+
+  """The smallest value."""
+  min: shop_customers_Aggregate_min!
+}
+
+type shop_customers_Aggregate_collect {
+  id: [Long]
+  region: [String]
+  signed_up: [Date]
+}
+
+type shop_customers_Aggregate_count_distinct {
+  id: Long
+  region: Long
+  signed_up: Long
+}
+
+type shop_customers_Aggregate_count_distinct_approx {
+  id: Long
+  region: Long
+  signed_up: Long
+}
+
+type shop_customers_Aggregate_max {
+  id: Long
+  region: String
+  signed_up: Date
+}
+
+type shop_customers_Aggregate_min {
+  id: Long
+  region: String
+  signed_up: Date
+}
+
+type shop_orders_Aggregate {
+  revenue: Float
+
+  """
+  Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+  """
+  aggregate: shop_orders_AggregateFunctions!
+  customers: shop_customers_Aggregate!
+}
+
+"""
+Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+"""
+type shop_orders_AggregateFunctions {
+  """The number of rows."""
+  count: Long
+
+  """The average of the values."""
+  avg: shop_orders_Aggregate_avg!
+
+  """The average of the distinct values."""
+  avg_distinct: shop_orders_Aggregate_avg_distinct!
+
+  """
+  The distinct values in each group, sorted, as a list; needs a database with native lists.
+  """
+  collect: shop_orders_Aggregate_collect!
+
+  """The number of distinct non-null values."""
+  count_distinct: shop_orders_Aggregate_count_distinct!
+
+  """The approximate number of distinct non-null values."""
+  count_distinct_approx: shop_orders_Aggregate_count_distinct_approx!
+
+  """The largest value."""
+  max: shop_orders_Aggregate_max!
+
+  """The median of the values."""
+  median: shop_orders_Aggregate_median!
+
+  """The smallest value."""
+  min: shop_orders_Aggregate_min!
+
+  """The population standard deviation of the values."""
+  stddev_pop: shop_orders_Aggregate_stddev_pop!
+
+  """The sample standard deviation of the values."""
+  stddev_samp: shop_orders_Aggregate_stddev_samp!
+
+  """The sum of the values."""
+  sum: shop_orders_Aggregate_sum!
+
+  """The sum of the distinct values."""
+  sum_distinct: shop_orders_Aggregate_sum_distinct!
+
+  """The population variance of the values."""
+  var_pop: shop_orders_Aggregate_var_pop!
+
+  """The sample variance of the values."""
+  var_samp: shop_orders_Aggregate_var_samp!
+}
+
+type shop_orders_Aggregate_avg {
+  amount: Float
+  customer_id: Float
+}
+
+type shop_orders_Aggregate_avg_distinct {
+  amount: Float
+  customer_id: Float
+}
+
+type shop_orders_Aggregate_collect {
+  id: [Long]
+  amount: [Decimal]
+  status: [String]
+  ordered_at: [DateTime]
+  customer_id: [Long]
+}
+
+"""An exact decimal, as a string of its digits."""
+scalar Decimal
+
+"""An ISO 8601 timestamp with no offset."""
+scalar DateTime @specifiedBy(url: "https://www.iso.org/iso-8601-date-and-time-format.html")
+
+type shop_orders_Aggregate_count_distinct {
+  id: Long
+  amount: Long
+  status: Long
+  ordered_at: Long
+  customer_id: Long
+}
+
+type shop_orders_Aggregate_count_distinct_approx {
+  id: Long
+  amount: Long
+  status: Long
+  ordered_at: Long
+  customer_id: Long
+}
+
+type shop_orders_Aggregate_max {
+  id: Long
+  amount: Float
+  status: String
+  ordered_at: DateTime
+  customer_id: Long
+}
+
+type shop_orders_Aggregate_median {
+  amount: Float
+  customer_id: Float
+}
+
+type shop_orders_Aggregate_min {
+  id: Long
+  amount: Float
+  status: String
+  ordered_at: DateTime
+  customer_id: Long
+}
+
+type shop_orders_Aggregate_stddev_pop {
+  amount: Float
+  customer_id: Float
+}
+
+type shop_orders_Aggregate_stddev_samp {
+  amount: Float
+  customer_id: Float
+}
+
+type shop_orders_Aggregate_sum {
+  amount: Float
+  customer_id: Long
+}
+
+type shop_orders_Aggregate_sum_distinct {
+  amount: Float
+  customer_id: Long
+}
+
+type shop_orders_Aggregate_var_pop {
+  amount: Float
+  customer_id: Float
+}
+
+type shop_orders_Aggregate_var_samp {
+  amount: Float
+  customer_id: Float
+}
+
+type shop_customers_Aggregate {
+  """
+  Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+  """
+  aggregate: shop_customers_AggregateFunctions!
+  orders: shop_orders_Aggregate!
+}
+
+input shop_customers_Where {
+  id: LongFilter
+  region: StringFilter
+  signed_up: shop_customers_TimeWhere_signed_up
+
+  """
+  Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+  """
+  aggregate: shop_customers_AggregateFunctionsWhere
+  orders: shop_orders_AggregateWhere
+
+  """Every condition in the list holds."""
+  and: [shop_customers_Where!]
+
+  """At least one condition in the list holds."""
+  or: [shop_customers_Where!]
+
+  """The condition does not hold."""
+  not: shop_customers_Where
+}
+
+"""Conditions on one Long value; all must hold."""
+input LongFilter {
+  """Equal to the value."""
+  eq: Long
+
+  """Not equal to the value."""
+  ne: Long
+
+  """Greater than the value."""
+  gt: Long
+
+  """Greater than or equal to the value."""
+  gte: Long
+
+  """Less than the value."""
+  lt: Long
+
+  """Less than or equal to the value."""
+  lte: Long
+
+  """Equal to one of the values."""
+  in: [Long]
+
+  """Equal to none of the values."""
+  notIn: [Long]
+
+  """true: the value is null; false: it is not."""
+  isNull: Boolean
+}
+
+"""Conditions on one String value; all must hold."""
+input StringFilter {
+  """Equal to the value."""
+  eq: String
+
+  """Not equal to the value."""
+  ne: String
+
+  """Greater than the value."""
+  gt: String
+
+  """Greater than or equal to the value."""
+  gte: String
+
+  """Less than the value."""
+  lt: String
+
+  """Less than or equal to the value."""
+  lte: String
+
+  """Equal to one of the values."""
+  in: [String]
+
+  """Equal to none of the values."""
+  notIn: [String]
+
+  """true: the value is null; false: it is not."""
+  isNull: Boolean
+
+  """Matches the SQL LIKE pattern: % is any text, _ is one character."""
+  like: String
+
+  """Does not match the SQL LIKE pattern."""
+  notLike: String
+
+  """Matches the SQL LIKE pattern, ignoring case."""
+  ilike: String
+}
+
+input shop_customers_TimeWhere_signed_up {
+  """The value as stored."""
+  value: DateFilter
+
+  """The value truncated to its day."""
+  day: DateFilter
+
+  """The value truncated to its week."""
+  week: DateFilter
+
+  """The value truncated to its week_sunday."""
+  week_sunday: DateFilter
+
+  """The value truncated to its month."""
+  month: DateFilter
+
+  """The value truncated to its quarter."""
+  quarter: DateFilter
+
+  """The value truncated to its year."""
+  year: DateFilter
+}
+
+"""Conditions on one Date value; all must hold."""
+input DateFilter {
+  """Equal to the value."""
+  eq: Date
+
+  """Not equal to the value."""
+  ne: Date
+
+  """Greater than the value."""
+  gt: Date
+
+  """Greater than or equal to the value."""
+  gte: Date
+
+  """Less than the value."""
+  lt: Date
+
+  """Less than or equal to the value."""
+  lte: Date
+
+  """Equal to one of the values."""
+  in: [Date]
+
+  """Equal to none of the values."""
+  notIn: [Date]
+
+  """true: the value is null; false: it is not."""
+  isNull: Boolean
+}
+
+"""
+Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+"""
+input shop_customers_AggregateFunctionsWhere {
+  """The number of rows."""
+  count: LongFilter
+
+  """The number of distinct non-null values."""
+  count_distinct: shop_customers_AggregateWhere_count_distinct
+
+  """The approximate number of distinct non-null values."""
+  count_distinct_approx: shop_customers_AggregateWhere_count_distinct_approx
+
+  """The largest value."""
+  max: shop_customers_AggregateWhere_max
+
+  """The smallest value."""
+  min: shop_customers_AggregateWhere_min
+}
+
+input shop_customers_AggregateWhere_count_distinct {
+  id: LongFilter
+  region: LongFilter
+  signed_up: LongFilter
+}
+
+input shop_customers_AggregateWhere_count_distinct_approx {
+  id: LongFilter
+  region: LongFilter
+  signed_up: LongFilter
+}
+
+input shop_customers_AggregateWhere_max {
+  id: LongFilter
+  region: StringFilter
+  signed_up: DateFilter
+}
+
+input shop_customers_AggregateWhere_min {
+  id: LongFilter
+  region: StringFilter
+  signed_up: DateFilter
+}
+
+input shop_orders_AggregateWhere {
+  revenue: FloatFilter
+
+  """
+  Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+  """
+  aggregate: shop_orders_AggregateFunctionsWhere
+  customers: shop_customers_AggregateWhere
+
+  """Every condition in the list holds."""
+  and: [shop_orders_AggregateWhere!]
+
+  """At least one condition in the list holds."""
+  or: [shop_orders_AggregateWhere!]
+
+  """The condition does not hold."""
+  not: shop_orders_AggregateWhere
+}
+
+"""Conditions on one Float value; all must hold."""
+input FloatFilter {
+  """Equal to the value."""
+  eq: Float
+
+  """Not equal to the value."""
+  ne: Float
+
+  """Greater than the value."""
+  gt: Float
+
+  """Greater than or equal to the value."""
+  gte: Float
+
+  """Less than the value."""
+  lt: Float
+
+  """Less than or equal to the value."""
+  lte: Float
+
+  """Equal to one of the values."""
+  in: [Float]
+
+  """Equal to none of the values."""
+  notIn: [Float]
+
+  """true: the value is null; false: it is not."""
+  isNull: Boolean
+}
+
+"""
+Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+"""
+input shop_orders_AggregateFunctionsWhere {
+  """The number of rows."""
+  count: LongFilter
+
+  """The average of the values."""
+  avg: shop_orders_AggregateWhere_avg
+
+  """The average of the distinct values."""
+  avg_distinct: shop_orders_AggregateWhere_avg_distinct
+
+  """The number of distinct non-null values."""
+  count_distinct: shop_orders_AggregateWhere_count_distinct
+
+  """The approximate number of distinct non-null values."""
+  count_distinct_approx: shop_orders_AggregateWhere_count_distinct_approx
+
+  """The largest value."""
+  max: shop_orders_AggregateWhere_max
+
+  """The median of the values."""
+  median: shop_orders_AggregateWhere_median
+
+  """The smallest value."""
+  min: shop_orders_AggregateWhere_min
+
+  """The population standard deviation of the values."""
+  stddev_pop: shop_orders_AggregateWhere_stddev_pop
+
+  """The sample standard deviation of the values."""
+  stddev_samp: shop_orders_AggregateWhere_stddev_samp
+
+  """The sum of the values."""
+  sum: shop_orders_AggregateWhere_sum
+
+  """The sum of the distinct values."""
+  sum_distinct: shop_orders_AggregateWhere_sum_distinct
+
+  """The population variance of the values."""
+  var_pop: shop_orders_AggregateWhere_var_pop
+
+  """The sample variance of the values."""
+  var_samp: shop_orders_AggregateWhere_var_samp
+}
+
+input shop_orders_AggregateWhere_avg {
+  amount: FloatFilter
+  customer_id: FloatFilter
+}
+
+input shop_orders_AggregateWhere_avg_distinct {
+  amount: FloatFilter
+  customer_id: FloatFilter
+}
+
+input shop_orders_AggregateWhere_count_distinct {
+  id: LongFilter
+  amount: LongFilter
+  status: LongFilter
+  ordered_at: LongFilter
+  customer_id: LongFilter
+}
+
+input shop_orders_AggregateWhere_count_distinct_approx {
+  id: LongFilter
+  amount: LongFilter
+  status: LongFilter
+  ordered_at: LongFilter
+  customer_id: LongFilter
+}
+
+input shop_orders_AggregateWhere_max {
+  id: LongFilter
+  amount: FloatFilter
+  status: StringFilter
+  ordered_at: DateTimeFilter
+  customer_id: LongFilter
+}
+
+"""Conditions on one DateTime value; all must hold."""
+input DateTimeFilter {
+  """Equal to the value."""
+  eq: DateTime
+
+  """Not equal to the value."""
+  ne: DateTime
+
+  """Greater than the value."""
+  gt: DateTime
+
+  """Greater than or equal to the value."""
+  gte: DateTime
+
+  """Less than the value."""
+  lt: DateTime
+
+  """Less than or equal to the value."""
+  lte: DateTime
+
+  """Equal to one of the values."""
+  in: [DateTime]
+
+  """Equal to none of the values."""
+  notIn: [DateTime]
+
+  """true: the value is null; false: it is not."""
+  isNull: Boolean
+}
+
+input shop_orders_AggregateWhere_median {
+  amount: FloatFilter
+  customer_id: FloatFilter
+}
+
+input shop_orders_AggregateWhere_min {
+  id: LongFilter
+  amount: FloatFilter
+  status: StringFilter
+  ordered_at: DateTimeFilter
+  customer_id: LongFilter
+}
+
+input shop_orders_AggregateWhere_stddev_pop {
+  amount: FloatFilter
+  customer_id: FloatFilter
+}
+
+input shop_orders_AggregateWhere_stddev_samp {
+  amount: FloatFilter
+  customer_id: FloatFilter
+}
+
+input shop_orders_AggregateWhere_sum {
+  amount: FloatFilter
+  customer_id: LongFilter
+}
+
+input shop_orders_AggregateWhere_sum_distinct {
+  amount: FloatFilter
+  customer_id: LongFilter
+}
+
+input shop_orders_AggregateWhere_var_pop {
+  amount: FloatFilter
+  customer_id: FloatFilter
+}
+
+input shop_orders_AggregateWhere_var_samp {
+  amount: FloatFilter
+  customer_id: FloatFilter
+}
+
+input shop_customers_AggregateWhere {
+  """
+  Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+  """
+  aggregate: shop_customers_AggregateFunctionsWhere
+  orders: shop_orders_AggregateWhere
+
+  """Every condition in the list holds."""
+  and: [shop_customers_AggregateWhere!]
+
+  """At least one condition in the list holds."""
+  or: [shop_customers_AggregateWhere!]
+
+  """The condition does not hold."""
+  not: shop_customers_AggregateWhere
+}
+
+input shop_customers_Order {
+  id: SortDirection
+  region: SortDirection
+  signed_up: shop_customers_TimeOrder_signed_up
+
+  """
+  Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+  """
+  aggregate: shop_customers_AggregateFunctionsOrder
+  orders: shop_orders_AggregateOrder
+}
+
+"""The direction of one sort key."""
+enum SortDirection {
+  """Smallest first."""
+  ASC
+
+  """Largest first."""
+  DESC
+}
+
+input shop_customers_TimeOrder_signed_up {
+  """The value as stored."""
+  value: SortDirection
+
+  """The value truncated to its day."""
+  day: SortDirection
+
+  """The value truncated to its week."""
+  week: SortDirection
+
+  """The value truncated to its week_sunday."""
+  week_sunday: SortDirection
+
+  """The value truncated to its month."""
+  month: SortDirection
+
+  """The value truncated to its quarter."""
+  quarter: SortDirection
+
+  """The value truncated to its year."""
+  year: SortDirection
+}
+
+"""
+Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+"""
+input shop_customers_AggregateFunctionsOrder {
+  """The number of rows."""
+  count: SortDirection
+
+  """The number of distinct non-null values."""
+  count_distinct: shop_customers_AggregateOrder_count_distinct
+
+  """The approximate number of distinct non-null values."""
+  count_distinct_approx: shop_customers_AggregateOrder_count_distinct_approx
+
+  """The largest value."""
+  max: shop_customers_AggregateOrder_max
+
+  """The smallest value."""
+  min: shop_customers_AggregateOrder_min
+}
+
+input shop_customers_AggregateOrder_count_distinct {
+  id: SortDirection
+  region: SortDirection
+  signed_up: SortDirection
+}
+
+input shop_customers_AggregateOrder_count_distinct_approx {
+  id: SortDirection
+  region: SortDirection
+  signed_up: SortDirection
+}
+
+input shop_customers_AggregateOrder_max {
+  id: SortDirection
+  region: SortDirection
+  signed_up: SortDirection
+}
+
+input shop_customers_AggregateOrder_min {
+  id: SortDirection
+  region: SortDirection
+  signed_up: SortDirection
+}
+
+input shop_orders_AggregateOrder {
+  revenue: SortDirection
+
+  """
+  Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+  """
+  aggregate: shop_orders_AggregateFunctionsOrder
+  customers: shop_customers_AggregateOrder
+}
+
+"""
+Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+"""
+input shop_orders_AggregateFunctionsOrder {
+  """The number of rows."""
+  count: SortDirection
+
+  """The average of the values."""
+  avg: shop_orders_AggregateOrder_avg
+
+  """The average of the distinct values."""
+  avg_distinct: shop_orders_AggregateOrder_avg_distinct
+
+  """The number of distinct non-null values."""
+  count_distinct: shop_orders_AggregateOrder_count_distinct
+
+  """The approximate number of distinct non-null values."""
+  count_distinct_approx: shop_orders_AggregateOrder_count_distinct_approx
+
+  """The largest value."""
+  max: shop_orders_AggregateOrder_max
+
+  """The median of the values."""
+  median: shop_orders_AggregateOrder_median
+
+  """The smallest value."""
+  min: shop_orders_AggregateOrder_min
+
+  """The population standard deviation of the values."""
+  stddev_pop: shop_orders_AggregateOrder_stddev_pop
+
+  """The sample standard deviation of the values."""
+  stddev_samp: shop_orders_AggregateOrder_stddev_samp
+
+  """The sum of the values."""
+  sum: shop_orders_AggregateOrder_sum
+
+  """The sum of the distinct values."""
+  sum_distinct: shop_orders_AggregateOrder_sum_distinct
+
+  """The population variance of the values."""
+  var_pop: shop_orders_AggregateOrder_var_pop
+
+  """The sample variance of the values."""
+  var_samp: shop_orders_AggregateOrder_var_samp
+}
+
+input shop_orders_AggregateOrder_avg {
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_avg_distinct {
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_count_distinct {
+  id: SortDirection
+  amount: SortDirection
+  status: SortDirection
+  ordered_at: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_count_distinct_approx {
+  id: SortDirection
+  amount: SortDirection
+  status: SortDirection
+  ordered_at: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_max {
+  id: SortDirection
+  amount: SortDirection
+  status: SortDirection
+  ordered_at: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_median {
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_min {
+  id: SortDirection
+  amount: SortDirection
+  status: SortDirection
+  ordered_at: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_stddev_pop {
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_stddev_samp {
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_sum {
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_sum_distinct {
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_var_pop {
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_orders_AggregateOrder_var_samp {
+  amount: SortDirection
+  customer_id: SortDirection
+}
+
+input shop_customers_AggregateOrder {
+  """
+  Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+  """
+  aggregate: shop_customers_AggregateFunctionsOrder
+  orders: shop_orders_AggregateOrder
+}
+
+type shop_orders {
+  id: Long
+  amount: Decimal
+  status: String
+  ordered_at: shop_orders_Time_ordered_at!
+  customer_id: Long
+  revenue: Float
+
+  """
+  Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+  """
+  aggregate: shop_orders_AggregateFunctions!
+  customers: shop_customers!
+}
+
+type shop_orders_Time_ordered_at {
+  """The value as stored."""
+  value: DateTime
+
+  """The value truncated to its hour."""
+  hour: DateTime
+
+  """The value truncated to its minute."""
+  minute: DateTime
+
+  """The value truncated to its second."""
+  second: DateTime
+
+  """The value truncated to its day."""
+  day: DateTime
+
+  """The value truncated to its week."""
+  week: DateTime
+
+  """The value truncated to its week_sunday."""
+  week_sunday: DateTime
+
+  """The value truncated to its month."""
+  month: DateTime
+
+  """The value truncated to its quarter."""
+  quarter: DateTime
+
+  """The value truncated to its year."""
+  year: DateTime
+}
+
+input shop_orders_Where {
+  id: LongFilter
+  amount: DecimalFilter
+  status: StringFilter
+  ordered_at: shop_orders_TimeWhere_ordered_at
+  customer_id: LongFilter
+  revenue: FloatFilter
+
+  """
+  Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+  """
+  aggregate: shop_orders_AggregateFunctionsWhere
+  customers: shop_customers_Where
+
+  """Every condition in the list holds."""
+  and: [shop_orders_Where!]
+
+  """At least one condition in the list holds."""
+  or: [shop_orders_Where!]
+
+  """The condition does not hold."""
+  not: shop_orders_Where
+}
+
+"""Conditions on one Decimal value; all must hold."""
+input DecimalFilter {
+  """Equal to the value."""
+  eq: Decimal
+
+  """Not equal to the value."""
+  ne: Decimal
+
+  """Greater than the value."""
+  gt: Decimal
+
+  """Greater than or equal to the value."""
+  gte: Decimal
+
+  """Less than the value."""
+  lt: Decimal
+
+  """Less than or equal to the value."""
+  lte: Decimal
+
+  """Equal to one of the values."""
+  in: [Decimal]
+
+  """Equal to none of the values."""
+  notIn: [Decimal]
+
+  """true: the value is null; false: it is not."""
+  isNull: Boolean
+}
+
+input shop_orders_TimeWhere_ordered_at {
+  """The value as stored."""
+  value: DateTimeFilter
+
+  """The value truncated to its hour."""
+  hour: DateTimeFilter
+
+  """The value truncated to its minute."""
+  minute: DateTimeFilter
+
+  """The value truncated to its second."""
+  second: DateTimeFilter
+
+  """The value truncated to its day."""
+  day: DateTimeFilter
+
+  """The value truncated to its week."""
+  week: DateTimeFilter
+
+  """The value truncated to its week_sunday."""
+  week_sunday: DateTimeFilter
+
+  """The value truncated to its month."""
+  month: DateTimeFilter
+
+  """The value truncated to its quarter."""
+  quarter: DateTimeFilter
+
+  """The value truncated to its year."""
+  year: DateTimeFilter
+}
+
+input shop_orders_Order {
+  id: SortDirection
+  amount: SortDirection
+  status: SortDirection
+  ordered_at: shop_orders_TimeOrder_ordered_at
+  customer_id: SortDirection
+  revenue: SortDirection
+
+  """
+  Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
+  """
+  aggregate: shop_orders_AggregateFunctionsOrder
+  customers: shop_customers_Order
+}
+
+input shop_orders_TimeOrder_ordered_at {
+  """The value as stored."""
+  value: SortDirection
+
+  """The value truncated to its hour."""
+  hour: SortDirection
+
+  """The value truncated to its minute."""
+  minute: SortDirection
+
+  """The value truncated to its second."""
+  second: SortDirection
+
+  """The value truncated to its day."""
+  day: SortDirection
+
+  """The value truncated to its week."""
+  week: SortDirection
+
+  """The value truncated to its week_sunday."""
+  week_sunday: SortDirection
+
+  """The value truncated to its month."""
+  month: SortDirection
+
+  """The value truncated to its quarter."""
+  quarter: SortDirection
+
+  """The value truncated to its year."""
+  year: SortDirection
+}
+
+"""The names the schema adjusted or skipped, and why."""
+type _Meta {
+  """
+  The lowercase hexadecimal SHA-256 of the printed schema; it changes when the schema changes.
+  """
+  schemaHash: String!
+
+  """Names changed into valid GraphQL names."""
+  adjusted: [_MetaAdjusted!]!
+
+  """Names left out, with the reason."""
+  skipped: [_MetaSkipped!]!
+}
+
+"""A datasource or dataset name changed into a valid GraphQL name."""
+type _MetaAdjusted {
+  """The datasource's name in the model."""
+  datasource: String!
+
+  """The dataset's name in the model; null for a datasource."""
+  dataset: String
+
+  """The adjusted name in the model."""
+  original: String!
+
+  """The name in this schema."""
+  name: String!
+}
+
+"""A name this schema leaves out; REST and SLayer SQL still reach it."""
+type _MetaSkipped {
+  """The datasource."""
+  datasource: String!
+
+  """The dataset; null for a datasource."""
+  dataset: String
+
+  """The member; null for a dataset or a datasource."""
+  member: String
+
+  """
+  What is left out: datasource, dataset, field, metric, relationship, aggregation or granularity.
+  """
+  kind: String!
+
+  """
+  Why: invalid name, reserved name, collision, coinciding type names, needs a variable, not a simple path, unaddressable relationship, failed to load or failed to build.
+  """
+  reason: String!
+
+  """
+  The rival of a collision or coincidence, or advice; null when the reason says it all.
+  """
+  detail: String
+}
