@@ -21,18 +21,18 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `slayer/sql/field_expansion.py`: `_resolve_qualifiers` drops at most one leading hop naming the declaring
+- [x] 2.1 `slayer/sql/field_expansion.py`: `_resolve_qualifiers` drops at most one leading hop naming the declaring
   dataset's own spelling and never the owner's query alias; remove its `owner_alias` parameter and the argument in
   `_process_reference_site`. Verify 1.2 and 1.3 pass.
-- [ ] 2.2 `slayer/sql/scope.py`: remove the raw pre-scan in the Mode-A door (`_enter`) and its comment; drop
+- [x] 2.2 `slayer/sql/scope.py`: remove the raw pre-scan in the Mode-A door (`_enter`) and its comment; drop
   `_register_relationship_paths`'s owner parameters (only `materialize_for` remains as caller). Verify
   `tests/test_dev1745_mode_a_door.py` and `tests/test_dev1752_subquery_scope.py` pass.
-- [ ] 2.3 Run the local test scope (`la-affected-tests --base main` plus the golden SQL modules, the expansion /
+- [x] 2.3 Run the local test scope (`la-affected-tests --base main` plus the golden SQL modules, the expansion /
   reference / scope modules listed in design.md's probe, and `tests/test_dev2074_frame_local_revisit.py`); goldens
   must stay byte-identical (an ordering-only re-bless needs review). Verify green.
 - [ ] 2.4 DEV-2652 coordination: after merging `origin/main`, if
   `tests/test_constant_derived_dimension_grain.py::test_a_field_reading_back_into_the_population` exists with its
   strict xfail, drop the marker here and verify it passes; if this PR merges first, message the DEV-2652 session to
   drop it (never edit its worktree).
-- [ ] 2.5 Lint and type check: `poetry run ruff check slayer/ tests/`, `la-typecheck` (no new errors vs baseline),
+- [x] 2.5 Lint and type check: `poetry run ruff check slayer/ tests/`, `la-typecheck` (no new errors vs baseline),
   `poetry run la-arch-check`. Verify all clean.

@@ -105,6 +105,13 @@ async def test_a_definition_reads_back_into_the_population(shop: _Seeded, metric
     assert await _rows(shop.engine, _q(metric, "orders.ccred")) == _sorted(rows)
 
 
+def _joined_table(join: exp.Join) -> str | None:
+    src = join.this
+    if isinstance(src, exp.Subquery):
+        src = src.this.find(exp.Table)
+    return src.name if isinstance(src, exp.Table) else None
+
+
 @MODULE_LOOP
 async def test_reading_back_joins_the_population_dataset_again(shop: _Seeded) -> None:
     planned = await shop.engine.execute(_q(CREDIT, "orders.ccred"), dry_run=True)
@@ -112,9 +119,10 @@ async def test_reading_back_joins_the_population_dataset_again(shop: _Seeded) ->
     tree = sqlglot.parse_one(planned.sql, dialect=dialect_for_ds_type(shop.dialect).sqlglot_name)
     table_of = {t.alias_or_name: t.name for t in tree.find_all(exp.Table)}
     credits = [c for c in tree.find_all(exp.Column) if c.name == "credit" and c.table]
-    assert credits and all(table_of.get(c.table) == "customers" for c in credits), planned.sql
+    assert credits, planned.sql
+    assert all(table_of.get(c.table) == "customers" for c in credits), planned.sql
     for select in tree.find_all(exp.Select):
-        joined = [j.this.name for j in select.args.get("joins") or [] if isinstance(j.this, exp.Table)]
+        joined = [_joined_table(j) for j in select.args.get("joins") or []]
         if "orders" in joined:
             assert "customers" in joined[joined.index("orders") + 1:], planned.sql
 
@@ -122,8 +130,9 @@ async def test_reading_back_joins_the_population_dataset_again(shop: _Seeded) ->
 @MODULE_LOOP
 @pytest.mark.parametrize("metric", [CREDIT, COUNT])
 async def test_reading_back_stays_refused_under_error(shop: _Seeded, metric: str) -> None:
+    query = _q(metric, "orders.ccred", mode="error")
     with pytest.raises(AssociationError):
-        await shop.engine.execute(_q(metric, "orders.ccred", mode="error"))
+        await shop.engine.execute(query)
 
 
 @MODULE_LOOP
