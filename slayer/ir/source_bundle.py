@@ -9,6 +9,7 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequ
 
 from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
+from slayer.core.aggregation_eligibility import AggregationEligibility
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.granularity import CustomGranularity
 from slayer.core.relationship_edges import EdgeMerge
@@ -194,6 +195,9 @@ class ResolvedSourceBundle(BaseModel):
     # The row supply of the stage being planned (its producers inherit it), and its anchor when its metrics plan it.
     row_supply: Optional[RowSupply] = None
     stage_anchor: Optional[StageAnchor] = None
+    # Each dataset's aggregation gates once built, by the dataset's identity; shared by this bundle's copies.
+    aggregation_gates: Dict[int, Tuple[InstanceOf[SlayerDataset], InstanceOf[AggregationEligibility]]] = Field(
+        default_factory=dict, exclude=True, repr=False)
 
     def definition_view(self) -> "ResolvedSourceBundle":
         """This bundle as stored definitions see it: without anything a query extension added."""

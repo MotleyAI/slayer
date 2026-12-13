@@ -106,11 +106,12 @@ Two live names — a catalog, schema or table name read from a stored `sql_table
 - SQLite and DuckDB: catalog, schema and table names compared ignoring the case of ASCII letters only
 - MySQL: with `lower_case_table_names` 0, exact; with 1 or 2, database and table names compared after Unicode lower-casing
 - Trino: catalog, schema and table names compared after Unicode lower-casing
+- Spark: database and table names compared after Unicode lower-casing
 - SQL Server: database names by the server's collation, schema and table names by the current database's catalog collation (a contained database's own catalog collation, else the database's collation) — by full case folding where the collation ignores case, and ignoring accents where it ignores accents; kana type and width compared exactly
 - BigQuery: exact, except that a dataset created with `is_case_insensitive=TRUE` has its own name and its tables' names compared by full case folding
 - every other database: exact
 
-Where the database's name equality cannot be read, names SHALL compare exactly. Every reader comparing live names — the ingest scope (requests, the other-schemas hint, the de-duplication of requested schemas), the system-schema and system-catalog checks, the schema-drift check and query-time drift attribution, re-ingest matching of stored datasets, foreign-key binding and schema existence checks — SHALL compare by this equality. When a requested or persisted schema spelling equals a listed schema by this equality, that schema SHALL be ingested under its listed name, and its tables' `sql_table`s SHALL name the listed spelling.
+Where the database's name equality cannot be read, names SHALL compare exactly. Every reader comparing live names — the ingest scope (requests, the other-schemas hint, the de-duplication of requested schemas), the system-schema and system-catalog checks, the schema-drift check and query-time drift attribution, re-ingest matching of stored datasets, foreign-key binding and schema and table existence checks — SHALL compare by this equality. When a requested or persisted schema spelling equals a listed schema by this equality, that schema SHALL be ingested under its listed name, and its tables' `sql_table`s SHALL name the listed spelling.
 
 #### Scenario: A request in another case on a case-insensitive MySQL server
 - **WHEN** a MySQL server with `lower_case_table_names=1` holds database `shop` (created as `Shop`) with a table `orders`, and a datasource on another database is ingested with `schemas=['Shop']`
@@ -147,3 +148,11 @@ Where the database's name equality cannot be read, names SHALL compare exactly. 
 #### Scenario: Foreign keys bind across a case-differing reflected name
 - **WHEN** on a database that compares names without case a reflected foreign key names its referred table or schema in a case different from the listing
 - **THEN** the foreign key binds to the ingested table it refers to, and a self-referencing one spelled in another case is still skipped as a self-reference
+
+#### Scenario: A request in another case on Spark
+- **WHEN** a Spark server holds database `slayer` with a table `orders`, and a datasource is ingested with `schemas=['SLAYER']`
+- **THEN** the table's dataset has `sql_table` `slayer.orders` and the result lists no skipped schema
+
+#### Scenario: A case-differing stored table name on Spark
+- **WHEN** on Spark a model's `sql_table` is `SLAYER.ORDERS` with the columns of table `orders` in database `slayer`
+- **THEN** `validate_datasets` reports no drift for it, and the table's existence check finds it

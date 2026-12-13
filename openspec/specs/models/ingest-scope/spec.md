@@ -16,10 +16,10 @@ Ingestion SHALL NOT ingest a database's own system schemas, whether `all_schemas
 - Snowflake: `INFORMATION_SCHEMA`
 - Oracle: `SYS`, `SYSTEM`
 - DuckDB: `information_schema`, `pg_catalog`, and every schema of its `system` and `temp` catalogs
-- Trino, Presto, Athena, Databricks, Spark and BigQuery: `information_schema`
-- SQLite: none
+- Trino, Presto, Athena, Databricks and BigQuery: `information_schema`
+- SQLite and Spark: none
 
-A schema SHALL be taken for a system schema only when the database itself resolves its name to one: when the database's own name equality (see `models/table-names`) compares its name equal to a system schema's, except that a name the database reserves in every case (`information_schema` and `performance_schema` on MySQL and MariaDB; every system schema on SQL Server, DuckDB, Trino, Presto, Athena, Databricks, Spark and BigQuery) matches in any case. A catalog SHALL be taken for a system catalog by the same equality. A user schema named like another database's system schema, or like a system schema of its own database in a case the database keeps distinct, SHALL be ingested.
+A schema SHALL be taken for a system schema only when the database itself resolves its name to one: when the database's own name equality (see `models/table-names`) compares its name equal to a system schema's, except that a name the database reserves in every case (`information_schema` and `performance_schema` on MySQL and MariaDB; every system schema on SQL Server, DuckDB, Trino, Presto, Athena, Databricks and BigQuery) matches in any case. A catalog SHALL be taken for a system catalog by the same equality. A user schema named like another database's system schema, or like a system schema of its own database in a case the database keeps distinct, SHALL be ingested.
 
 #### Scenario: All schemas on ClickHouse leaves out the server's own databases
 - **WHEN** a ClickHouse datasource is ingested with `all_schemas=True`
@@ -64,6 +64,14 @@ A schema SHALL be taken for a system schema only when the database itself resolv
 #### Scenario: A system schema name in an attached user catalog on DuckDB
 - **WHEN** a DuckDB connection has user catalog `Other` attached, with a user schema `sys` holding a table, and is ingested with `all_schemas=True`
 - **THEN** that table is ingested, while no schema of DuckDB's `system` or `temp` catalogs is
+
+#### Scenario: A Spark user database named information_schema is ingested
+- **WHEN** a Spark server holds user databases `slayer` and `information_schema` (created as `INFORMATION_SCHEMA`), each with a table, and the datasource is ingested with `all_schemas=True`, then with `schemas=['information_schema']`, then with `schemas=['INFORMATION_SCHEMA']`
+- **THEN** each ingest creates a dataset from the `information_schema` table with `sql_table` `information_schema.<table>`, its columns and their types; the result lists no skipped schema; and a query on that dataset returns the table's rows
+
+#### Scenario: The drift check reads a Spark default database named information_schema
+- **WHEN** a Spark datasource's persisted `schema_name` is `information_schema`, a user database holding a table with a dataset's columns, and `validate_datasets` runs
+- **THEN** that table is read and no drift is reported for the dataset
 
 ### Requirement: Oracle's maintained users are never listed for ingestion
 
