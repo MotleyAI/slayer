@@ -29,6 +29,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.engine.url import make_url
+from tests.integration._json_cells import check_json_cells
 from tests.integration._live_env import skip_unavailable
 from tests._dev1737_fixtures import (
     DateCase,
@@ -2665,3 +2666,15 @@ class TestMySQLCaseSensitiveNames:
         """Spec: models/schema-drift › A case-differing spelling on a database comparing names exactly is drift."""
         entries = await _mysql_validate(cs_shop, [_shop_orders("shop.orders")])
         assert [e.dataset_name for e in entries if isinstance(e, WholeDatasetDelete)] == ["orders"]
+
+
+@pytest.mark.integration
+def test_json_column_cells_are_the_servers_json_text(mysql_container) -> None:
+    db_name = _create_module_db(mysql_container)
+    try:
+        check_json_cells(
+            _ds_config(mysql_container, db_name),
+            "SELECT CAST('{\"a\":1}' AS JSON) AS o, CAST('null' AS JSON) AS jn, CAST(NULL AS JSON) AS sn",
+        )
+    finally:
+        _drop_module_db(mysql_container, db_name)

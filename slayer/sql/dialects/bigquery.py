@@ -6,9 +6,13 @@ BigQuery rejects ``.`` in column names, so dotted aliases are mangled to ``___``
 
 from __future__ import annotations
 
+import contextlib
+import importlib
 import json
 import re
-from collections.abc import Sequence
+import threading
+from collections.abc import Generator, Sequence
+from contextvars import ContextVar
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
@@ -175,6 +179,44 @@ def _percentile_columns(node: exp.WithinGroup) -> Optional[PercentileColumns]:
     return _analytic(kind) if kind in (exp.PercentileCont, exp.PercentileDisc) else None
 
 
+#: Set while SLayer's client executes and fetches: the library's JSON cells stay the server's text.
+_JSON_AS_TEXT: ContextVar[bool] = ContextVar("slayer_bigquery_json_as_text", default=False)
+_KEEPS_JSON_TEXT = "_slayer_keeps_json_text"
+_PARSER_LOCK = threading.Lock()
+
+
+def _keep_json_text_in_slayer_reads() -> None:
+    """Wrap the library's cell parser, once: a top-level JSON cell is the server's text under ``_JSON_AS_TEXT``; a
+    JSON field inside a record stays decoded."""
+    parser = importlib.import_module("google.cloud.bigquery._helpers").CellDataParser
+    with _PARSER_LOCK:
+        parse, parse_record = parser.json_to_py, parser.record_to_py
+        if getattr(parse, _KEEPS_JSON_TEXT, False):
+            return
+
+        def json_to_py(self: Any, value: Any, field: Any) -> Any:
+            return value if _JSON_AS_TEXT.get() else parse(self, value, field)
+
+        def record_to_py(self: Any, value: Any, field: Any) -> Any:
+            token = _JSON_AS_TEXT.set(False)
+            try:
+                return parse_record(self, value, field)
+            finally:
+                _JSON_AS_TEXT.reset(token)
+
+        setattr(json_to_py, _KEEPS_JSON_TEXT, True)
+        parser.json_to_py, parser.record_to_py = json_to_py, record_to_py
+
+
+@contextlib.contextmanager
+def _json_as_text() -> Generator[None, None, None]:
+    token = _JSON_AS_TEXT.set(True)
+    try:
+        yield
+    finally:
+        _JSON_AS_TEXT.reset(token)
+
+
 #: Ranking (but ``ROW_NUMBER``), offset and value functions: BigQuery refuses them with no ``ORDER BY``.
 _NEEDS_ORDER = frozenset({
     "rank", "dense_rank", "percent_rank", "cume_dist", "ntile", "lag", "lead", "first_value", "last_value", "nth_value",
@@ -212,6 +254,14 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     def emulates_full_join(self, *, equality: bool) -> bool:
         """BigQuery refuses a ``FULL JOIN`` whose condition holds no equality of both sides."""
         return not equality
+
+    def keep_json_text(self, engine: sa.Engine) -> None:
+        """The client library parses JSON in one process-wide parser: it keeps the text only in SLayer's reads."""
+        _keep_json_text_in_slayer_reads()
+
+    def reading_results(self) -> contextlib.AbstractContextManager[None]:
+        return _json_as_text()
+
     json_db_types: ClassVar[frozenset[str]] = frozenset({"JSON"})
     session_null_order: ClassVar[bool] = False
 

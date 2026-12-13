@@ -25,6 +25,10 @@ class SlayerError(ValueError):
     ``(SlayerError, ValueError)`` classes remain valid (redundant but harmless)."""
 
 
+class ReservedQueryVariableError(SlayerError):
+    """A saved dataset's query variable starts with the reserved ``__slayer_`` prefix."""
+
+
 class AmbiguousDatasetError(SlayerError):
     """A bare dataset name resolves to ≥2 datasources with no priority winner; the surface-neutral message lets each surface append its own remediation."""
 
@@ -104,7 +108,8 @@ class MemoryNotFoundError(SlayerError):
 
 class SchemaDriftError(SlayerError):
     """A query failed and schema drift in the datasets it read explains it; carries the drifted datasets, their
-    ``to_delete`` entries, the report-only ``findings`` and the DBAPI cause (as ``__cause__``)."""
+    ``to_delete`` entries, the report-only ``findings``, a ``summary`` without the cause, and the DBAPI cause (as
+    ``__cause__``)."""
 
     def __init__(
         self,
@@ -117,11 +122,12 @@ class SchemaDriftError(SlayerError):
         self.to_delete = list(to_delete)
         self.findings = list(findings or [])
         notes = "".join(f" {getattr(f, 'summary', f)}" for f in self.findings)
-        super().__init__(
+        self.summary = (
             f"Schema drift detected on datasets {sorted(self.datasets)}. "
             f"Run validate_datasets to inspect the {len(self.to_delete)} "
-            f"pending delete(s).{notes} Original error: {original}"
+            f"pending delete(s).{notes}"
         )
+        super().__init__(f"{self.summary} Original error: {original}")
         self.__cause__ = original
 
 
@@ -808,8 +814,8 @@ class DuplicateMetricNameError(NameCollisionError):
         )
 
 
-class CanonicalAliasShadowsFieldError(NameCollisionError):
-    """An expression's canonical alias (``amount_sum`` for ``sum(amount)``) shadows a source field."""
+class _RetiredCanonicalAliasShadowsFieldError(NameCollisionError):
+    """Retired: nothing raises it; reached as ``CanonicalAliasShadowsFieldError`` and its 1.x name."""
 
     def __init__(self, expression: str, canonical: str, dataset: str) -> None:
         self.expression = expression
@@ -2049,7 +2055,6 @@ class QueryBackedCycleError(SlayerError, ValueError):
 _RENAMED_CLASSES = {
     "AmbiguousJoinPathError": "AmbiguousRelationshipPathError",
     "AmbiguousModelError": "AmbiguousDatasetError",
-    "CanonicalAliasShadowsColumnError": "CanonicalAliasShadowsFieldError",
     "CircularJoinPathError": "CircularRelationshipPathError",
     "ColumnCycleError": "DatasetFieldCycleError",
     "ColumnSqlStatementError": "FieldSqlStatementError",
@@ -2080,8 +2085,11 @@ if TYPE_CHECKING:
     @deprecated("AmbiguousModelError is deprecated; use AmbiguousDatasetError", category=None)
     class AmbiguousModelError(AmbiguousDatasetError): ...
 
-    @deprecated("CanonicalAliasShadowsColumnError is deprecated; use CanonicalAliasShadowsFieldError", category=None)
-    class CanonicalAliasShadowsColumnError(CanonicalAliasShadowsFieldError): ...
+    @deprecated("CanonicalAliasShadowsFieldError is retired and never raised", category=None)
+    class CanonicalAliasShadowsFieldError(_RetiredCanonicalAliasShadowsFieldError): ...
+
+    @deprecated("CanonicalAliasShadowsColumnError is retired and never raised", category=None)
+    class CanonicalAliasShadowsColumnError(_RetiredCanonicalAliasShadowsFieldError): ...
 
     @deprecated("CircularJoinPathError is deprecated; use CircularRelationshipPathError", category=None)
     class CircularJoinPathError(CircularRelationshipPathError): ...
@@ -2149,8 +2157,15 @@ if TYPE_CHECKING:
     class UnsafeJoinInputError(UnsafeRelationshipInputError): ...
 
 
-from slayer.core import vocabulary  # noqa: E402  # ALLOW(import-not-top): circular — vocabulary imports errors
+from slayer.core import deprecation, vocabulary  # noqa: E402  # ALLOW(import-not-top): circular — vocabulary imports errors
+
+
+_RETIRED_CLASSES = frozenset({"CanonicalAliasShadowsFieldError", "CanonicalAliasShadowsColumnError"})
 
 
 def __getattr__(name: str) -> Any:
+    if name in _RETIRED_CLASSES:
+        deprecation.warn_deprecated(
+            f"slayer.core.errors.{name} is retired and never raised; it is removed in SLayer 3.0.", removal="3.0")
+        return _RetiredCanonicalAliasShadowsFieldError
     return vocabulary.renamed_name(name, namespace=globals(), renames=_RENAMED_CLASSES)

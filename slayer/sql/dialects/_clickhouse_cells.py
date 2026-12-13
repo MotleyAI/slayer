@@ -41,7 +41,7 @@ def _scalar_reader(type_code: str) -> Optional[Callable[[str], Any]]:
         return date.fromisoformat
     if base.startswith("DateTime"):
         return datetime.fromisoformat
-    if base.startswith(("String", "FixedString", "Enum", "UUID")):
+    if base.startswith(("String", "FixedString", "Enum", "UUID", "Object(")) or base == "JSON":
         return str
     return None
 

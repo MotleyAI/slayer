@@ -600,27 +600,35 @@ def stage_output_names(query: SlayerQuery, *, datasets: Optional[Mapping[str, Sl
 def stage_entry_names(query: SlayerQuery, *, datasets: Optional[Mapping[str, SlayerDataset]] = None) -> List[str]:
     """Each entry's output column name (dimensions, time dimensions, metrics), as ``stage_output_names`` reads it."""
     root = query.population_name
+    relations = _relation_names(query.population)
     by_name: Mapping[str, SlayerDataset] = datasets or {}
     reader = by_name.get(root) if root is not None else None
     aliases: Dict[str, object] = {}
 
     def derived(template: str) -> str:
-        return _derived_field_name(template, root=root, reader=reader, datasets_by_name=by_name, aliases=aliases)
-
+        return _derived_field_name(template, relations=relations, reader=reader, datasets_by_name=by_name,
+                                   aliases=aliases)
 
     names: List[str] = []
     for d in query.dimensions or []:
-        name = d.alias or _reference_field_name(d.field, root=root) or derived(d.template)
+        name = d.alias or _reference_field_name(d.field, relations=relations) or derived(d.template)
         _named_alias(aliases, name=name, text=_alias_text(d.template) if d.is_computed else None)
         names.append(name)
-    td_names = _time_dimension_field_names(query.time_dimensions or [], root=root, derived=derived)
+    td_names = _time_dimension_field_names(query.time_dimensions or [], relations=relations, derived=derived)
     for td, name in zip(query.time_dimensions or [], td_names):
         named = td.alias is not None or td.field_ref is None
         _named_alias(aliases, name=name, text=_alias_text(td.template, str(td.granularity)) if named else None)
     names.extend(td_names)
-    names.extend(m.alias or _reference_field_name(m.metric, root=root) or derived(m.template)
+    names.extend(m.alias or _reference_field_name(m.metric, relations=relations) or derived(m.template)
                  for m in query.metrics or [])
     return names
+
+
+def _relation_names(population: Any) -> Tuple[str, ...]:
+    """The relation names a stage's column key drops: the population's name, or every alias of a joined one."""
+    if isinstance(population, JoinedRelation):
+        return tuple(population.aliases())
+    return (population,) if isinstance(population, str) else ()
 
 
 def declared_names(*sources: Any, datasets: Optional[Mapping[str, SlayerDataset]] = None) -> List[str]:
@@ -666,16 +674,16 @@ def _named_alias(aliases: Dict[str, object], *, name: str, text: Optional[object
 
 
 def _derived_field_name(
-    template: str, *, root: Optional[str], reader: Optional[SlayerDataset],
+    template: str, *, relations: Sequence[str], reader: Optional[SlayerDataset],
     datasets_by_name: Mapping[str, SlayerDataset], aliases: Mapping[str, object],
 ) -> str:
-    """An unnamed entry's field name: its derived key, root qualifier dropped, flattened."""
+    """An unnamed entry's field name: its derived key, relation qualifier dropped, flattened."""
     try:
         prefix, name = derived_template_parts(template, reader=reader, datasets_by_name=datasets_by_name,
                                               aliases=aliases)
     except ValueError:  # an unparseable text is reported where it binds
         prefix, name = (), name_of_text(template)
-    return _flat_name(derived_key(prefix=prefix, name=name).split("."), root=root)
+    return _flat_name(derived_key(prefix=prefix, name=name).split("."), relations=relations)
 
 
 def _alias_text(template: str, granularity: Optional[str] = None) -> Optional[object]:
@@ -688,10 +696,10 @@ def _alias_text(template: str, granularity: Optional[str] = None) -> Optional[ob
 
 
 def _time_dimension_field_names(
-    tds: Sequence[TimeDimension], *, root: Optional[str], derived: Callable[[str], str],
+    tds: Sequence[TimeDimension], *, relations: Sequence[str], derived: Callable[[str], str],
 ) -> List[str]:
     """Time-dimension field names; an unaliased one whose source another one shares takes its granularity suffix."""
-    sources = [("ref", f) if (f := _reference_field_name(td.field, root=root)) else ("expr", td.template)
+    sources = [("ref", f) if (f := _reference_field_name(td.field, relations=relations)) else ("expr", td.template)
                for td in tds]
     shared = Counter(sources)
     out: List[str] = []
@@ -701,14 +709,18 @@ def _time_dimension_field_names(
     return out
 
 
-def _flat_name(key: Sequence[str], *, root: Optional[str], head_quoted: bool = False) -> str:
-    """A result key's field name: its root qualifier dropped, flattened."""
-    return "__".join(drop_root_hop(key, root, head_quoted=head_quoted))
+def _flat_name(key: Sequence[str], *, relations: Sequence[str], head_quoted: bool = False) -> str:
+    """A result key's field name: a leading hop naming one of ``relations`` dropped, flattened."""
+    key = tuple(key)
+    if len(key) > 1 and match_name(name=key[0], declared=relations, quoted=head_quoted) is not None:
+        key = key[1:]
+    return "__".join(key)
 
 
-def _reference_field_name(text: str, *, root: Optional[str]) -> Optional[str]:
+def _reference_field_name(text: str, *, relations: Sequence[str]) -> Optional[str]:
     ref = field_ref_of(text)
-    return None if ref is None else _flat_name(ref.parts, root=root, head_quoted=bool(ref.quoted and ref.quoted[0]))
+    return None if ref is None else _flat_name(ref.parts, relations=relations,
+                                               head_quoted=bool(ref.quoted and ref.quoted[0]))
 
 
 def _extended(

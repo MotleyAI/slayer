@@ -75,6 +75,26 @@ subquery's rows before the enclosing statement filters them.
 - **WHEN** `SELECT job FROM (SELECT ename AS job, job AS title FROM scott_model.emp WHERE job = 'PRESIDENT') t` runs
 - **THEN** it returns `KING`: the inner `WHERE` reads the field, the outer select the alias
 
+#### Scenario: A CTE over a join read through its name
+- **WHEN** `WITH x AS (SELECT e.ename, d.dname FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno) SELECT x.dname FROM x WHERE x.ename = 'KING'` runs
+- **THEN** it returns `ACCOUNTING`
+
+#### Scenario: A CTE over a join read through an alias
+- **WHEN** `WITH x AS (SELECT e.ename, d.dname FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno) SELECT y.ename, y.dname FROM x y WHERE y.dname = 'ACCOUNTING' ORDER BY y.ename` runs
+- **THEN** it returns `(CLARK, ACCOUNTING)`, `(KING, ACCOUNTING)`, `(MILLER, ACCOUNTING)`
+
+#### Scenario: A CTE over a join read bare
+- **WHEN** `WITH x AS (SELECT e.ename, d.dname FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno) SELECT dname FROM x WHERE ename = 'SMITH'` runs
+- **THEN** it returns `RESEARCH`
+
+#### Scenario: A grouped CTE over a join
+- **WHEN** `WITH x AS (SELECT d.dname, COUNT(*) AS n FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno GROUP BY d.dname) SELECT x.dname, x.n FROM x ORDER BY x.dname` runs
+- **THEN** it returns `(ACCOUNTING, 3)`, `(RESEARCH, 5)`, `(SALES, 6)`
+
+#### Scenario: Two aliases' same-named field in a CTE
+- **WHEN** `WITH x AS (SELECT e.deptno, d.deptno FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno) SELECT * FROM x ORDER BY 1 LIMIT 1` runs
+- **THEN** it returns the columns `deptno` and `deptno_1` and the row `(10, 10)`, as a CTE selecting one field twice over one relation does
+
 ### Requirement: Ordering, limit and offset follow SQL, with NULL as the largest value
 `ORDER BY` SHALL order the returned rows by its keys, each a select alias, an ordinal, or any expression the
 statement could select, whether selected or not; `ASC` SHALL be the default. A name that two select items computing
