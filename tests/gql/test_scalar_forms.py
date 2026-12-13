@@ -18,6 +18,7 @@ from graphql import GraphQLError, parse_value
 
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
+from slayer.core.format import JsonText
 from slayer.core.models import DatasetField
 from slayer.graphql.scalars import SCALARS
 from slayer.storage.sqlite_conn import transaction
@@ -279,6 +280,20 @@ def test_a_value_operand_binds_by_its_json_type_whatever_the_data_type(
 def test_a_float_is_written_without_its_non_finite_text() -> None:
     assert SCALARS["Float"].serialize(math.nan) is None
     assert SCALARS["Float"].serialize(1.5) == 1.5
+
+
+@pytest.mark.parametrize(("text", "written"), [
+    pytest.param('{"a": [1, "x"]}', {"a": [1, "x"]}, id="object"),
+    pytest.param("null", None, id="json-null"),
+    pytest.param('"abc"', "abc", id="json-string"),
+    pytest.param("NaN", "NaN", id="not-strict-json"),
+])
+def test_a_json_text_cell_is_written_as_its_json_value(text: str, written: Any) -> None:
+    assert SCALARS["Value"].serialize(JsonText.of(text)) == written
+
+
+def test_a_plain_string_value_stays_a_string() -> None:
+    assert SCALARS["Value"].serialize('{"a": 1}') == '{"a": 1}'
 
 
 def test_an_integral_json_number_is_an_int_and_a_long(tmp_path: Path) -> None:
