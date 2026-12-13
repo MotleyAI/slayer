@@ -45,7 +45,7 @@ No arc42 or LikeC4 edit is needed, and no import edge changes.
    - The alternative was deleting it, as DEV-2217 did with `MetricNameCollidesWithFieldError` before the 2.0 release. That would break `import` and `except` lines in integrator code in a 2.x minor release, which contradicts the owner's rule that warnings accompany deprecations, not breaks.
    - This supersedes the DEV-2217 Ruling 1 and DEV-2081 "stays" rulings, because this issue leaves no case that raises the error.
    - (default; surfaced to the user, who approved the plan)
-4. **Remove the plumbing that only the check used:** `check_canonical_alias_shadows_field`, `ValueRegistry._validate_alias_collisions`, the `source_field_names` / `host_dataset_name` parameters of `ValueRegistry` and `ProjectionPlanner.plan`, `stages._source_field_names`, `core.scope.host_dataset_name`, and the raise-ledger row. (default)
+4. **Remove the plumbing that only the check used:** `check_canonical_alias_shadows_field`, `ValueRegistry._validate_alias_collisions`, the `source_field_names` / `host_dataset_name` parameters of `ValueRegistry` and `ProjectionPlanner.plan`, `stages._source_field_names`, and the raise-ledger row. `core.scope.host_dataset_name` stays, because filter reachability still reads it. (default)
 5. **Mechanism for the retired class.** (codex)
    - The class moves to a private backing name, so the module global no longer exists and lookups go through `__getattr__`.
    - Both `CanonicalAliasShadowsFieldError` and the 1.x `CanonicalAliasShadowsColumnError` resolve through the module `__getattr__` to that one class object, so `isinstance` and `except` treat them alike.

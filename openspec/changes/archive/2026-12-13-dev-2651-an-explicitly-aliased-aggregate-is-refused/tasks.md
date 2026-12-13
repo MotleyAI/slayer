@@ -16,7 +16,7 @@
 
 - [x] 2.1 Remove `DeclaredMetric.canonical_alias` (`slayer/ir/bound.py`), `_MetricNaming.canonical` and `_saved_aggregate_alias` (`slayer/engine/bind_inputs.py`), and the `canonical_alias` argument at the `DeclaredMetric` build site. Verify: no reference to `canonical_alias` as a `DeclaredMetric` attribute remains (LSP references); the 1.1 tests pass.
 - [x] 2.2 In `slayer/engine/compile/projection.py`, remove `ValueRegistry.intern(canonical_alias=)`, `_validate_alias_collisions`, the `source_field_names` / `host_dataset_name` parameters of `ValueRegistry` and `ProjectionPlanner.plan`, and `m.canonical_alias` from `reserve_public_names`. Verify: the 1.1 hidden, transform, cross-dataset and later-stage scenarios pass.
-- [x] 2.3 Remove `check_canonical_alias_shadows_field` (`slayer/engine/elaborate_env.py`), `_source_field_names` and its call in `slayer/engine/compile/stages.py`, and `host_dataset_name` (`slayer/core/scope.py`) once LSP shows no other references. Verify: `poetry run la-arch-check` passes; ruff is clean.
+- [x] 2.3 Remove `check_canonical_alias_shadows_field` (`slayer/engine/elaborate_env.py`), `_source_field_names` and its call in `slayer/engine/compile/stages.py`, and `host_dataset_name` (`slayer/core/scope.py`) once LSP shows no other references (it has one, filter reachability, so it stays). Verify: `poetry run la-arch-check` passes; ruff is clean.
 
 ## 3. Retire the error class
 
