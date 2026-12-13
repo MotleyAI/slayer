@@ -92,7 +92,7 @@ Read more on how to get started with [MCP](https://docs.motley.ai/slayer/getting
 
 ## Interfaces and integrations
 
-Agents, apps and humans can talk to SLayer via [MCP](https://docs.motley.ai/slayer/reference/mcp/), [REST API](https://docs.motley.ai/slayer/reference/rest-api/), [CLI](https://docs.motley.ai/slayer/reference/cli/), [Python](https://docs.motley.ai/slayer/reference/python-client/), [Flight SQL](https://docs.motley.ai/slayer/interfaces/flight-sql/), or Postgres-based [SQL API](https://docs.motley.ai/slayer/interfaces/pg-facade/). SLayer runs as a standalone server or as a Python library inside your app.
+Agents, apps and humans can talk to SLayer via [MCP](https://docs.motley.ai/slayer/reference/mcp/), [REST API](https://docs.motley.ai/slayer/reference/rest-api/), [GraphQL](https://docs.motley.ai/slayer/reference/graphql/), [CLI](https://docs.motley.ai/slayer/reference/cli/), [Python](https://docs.motley.ai/slayer/reference/python-client/), [Flight SQL](https://docs.motley.ai/slayer/interfaces/flight-sql/), or Postgres-based [SQL API](https://docs.motley.ai/slayer/interfaces/pg-facade/). SLayer runs as a standalone server or as a Python library inside your app.
 
 SLayer [supports](https://docs.motley.ai/slayer/configuration/datasources/#supported-database-types) most popular databases. SLayer fits next to your existing data stack. It also provides importers for [dbt](https://docs.motley.ai/slayer/dbt/dbt_import/) and [Cube](https://docs.motley.ai/slayer/cube/cube_import/) configs, and loads [Ossie](https://docs.motley.ai/slayer/osi/osi_import/) documents natively.
 

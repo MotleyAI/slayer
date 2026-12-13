@@ -258,7 +258,7 @@ class SemiJoinPushedWarningPayload(SlayerWarning):
 
 
 class ResponseTruncationWarning(SlayerWarning):
-    """A response sliced to a row cap; ``hint`` tells the caller how to get more rows. Emitted by the MCP layer only, never by the engine."""
+    """A response sliced to a row cap, with a ``hint`` on getting more rows; MCP and GraphQL emit it, the engine never does."""
 
     kind: Literal["truncated"] = "truncated"
     returned_rows: int
@@ -536,6 +536,41 @@ class NameCollisionWarning(SlayerWarning):
         self.dataset = value
 
 
+class GraphQLNameWarning(SlayerWarning):
+    """Dataset ``data_source``.``dataset``, or its ``member_kind`` ``member``, is left out of the GraphQL API for
+    ``reason``; ``detail`` says what differs per case."""
+
+    kind: Literal["graphql_name"] = "graphql_name"
+    data_source: str
+    dataset: str
+    member: Optional[str] = None
+    member_kind: Literal["dataset", "field", "metric", "relationship", "aggregation"]
+    reason: str
+    detail: Optional[str] = None
+
+    def human_message(self) -> str:
+        what = f"dataset {self.dataset!r}" if self.member is None else \
+            f"dataset {self.dataset!r}: the {self.member_kind} {self.member!r}"
+        because = self.reason if self.detail is None else f"{self.reason}: {self.detail}"
+        return (f"{what} is left out of the GraphQL API ({because}); only the GraphQL API leaves it out, and every "
+                f"other surface reads it as usual")
+
+
+class BuiltinAggregationCaseWarning(SlayerWarning):
+    """Dataset ``dataset``'s aggregation ``aggregation`` differs from the built-in ``builtin`` only in case, so every
+    surface runs the built-in under that name."""
+
+    kind: Literal["builtin_aggregation_case"] = "builtin_aggregation_case"
+    dataset: str
+    aggregation: str
+    builtin: str
+
+    def human_message(self) -> str:
+        return (f"dataset {self.dataset!r}: the aggregation {self.aggregation!r} differs from the built-in "
+                f"{self.builtin!r} only in case, so every surface runs the built-in {self.builtin!r} under that name, "
+                f"never this definition; rename it to use it")
+
+
 class SpineRelationshipDroppedWarning(SlayerWarning):
     """A stored relationship of ``dataset`` into the built-in spine (``relationship``, its name or target) was dropped on load."""
 
@@ -731,6 +766,8 @@ AnySlayerWarning = Annotated[
         DeprecatedInputWarning,
         DeprecatedSpellingWarning,
         NameCollisionWarning,
+        GraphQLNameWarning,
+        BuiltinAggregationCaseWarning,
         SpineRelationshipDroppedWarning,
         UnknownStoredKeyWarning,
         DateOnlyMidnightWarning,
@@ -926,6 +963,28 @@ class SlayerOntologyMismatchWarning(UserWarning):
     on both channels."""
 
     def __init__(self, payload: OntologyMismatchWarning | RuleNotEvaluatedWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerGraphQLNameWarning(UserWarning):
+    """Carrier ``UserWarning`` for a ``GraphQLNameWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: GraphQLNameWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerBuiltinAggregationCaseWarning(UserWarning):
+    """Carrier ``UserWarning`` for a ``BuiltinAggregationCaseWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: BuiltinAggregationCaseWarning) -> None:
         super().__init__(payload)
         self.payload = payload
 

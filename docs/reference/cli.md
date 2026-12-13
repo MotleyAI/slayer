@@ -36,6 +36,7 @@ slayer serve --ingest-on-startup     # run idempotent ingest over every configur
 | `--demo` | off | Generate and ingest the bundled Jaffle Shop demo before starting (idempotent). |
 | `--ingest-on-startup` | off | Walk every configured datasource and run idempotent auto-ingestion before the port opens. Per-datasource errors are logged to stderr and never abort startup. Also enabled by `SLAYER_INGEST_ON_STARTUP=1`. |
 | `--always-load-query` | off | Mark the MCP `query` tool with Claude Code's `anthropic/alwaysLoad` flag so it is never deferred behind tool search. Also enabled by `SLAYER_MCP_ALWAYS_LOAD_QUERY=1`. |
+| `--graphiql` | off | Also serve the GraphiQL page at `GET /graphql`. See [GraphQL API](graphql.md). |
 
 ### `slayer mcp`
 
