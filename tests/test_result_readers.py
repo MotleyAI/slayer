@@ -38,20 +38,20 @@ class _Result:
 @pytest.mark.parametrize("type_code", ["Bool", "Nullable(Bool)"])
 def test_clickhouse_bool_text_reads_as_a_boolean(type_code: str) -> None:
     result = _Result(["b", "n"], [type_code, "UInt8"], [("true", 1), ("false", 0), (None, None)])
-    rows = _fetch_rows(result, dialect=get_dialect("clickhouse"))
+    rows = _fetch_rows(result, dialect=get_dialect("clickhouse"), json_text=False)
     assert [r["b"] for r in rows] == [True, False, None]
     assert [r["n"] for r in rows] == [1, 0, None]
 
 
 def test_snowflake_array_text_reads_as_a_list() -> None:
     result = _Result(["l", "t"], [10, 2], [('["go", null]', '["x"]'), (None, "y")])
-    rows = _fetch_rows(result, dialect=get_dialect("snowflake"))
+    rows = _fetch_rows(result, dialect=get_dialect("snowflake"), json_text=False)
     assert rows == [{"l": ["go", None], "t": '["x"]'}, {"l": None, "t": "y"}]
 
 
 def test_a_driver_tuple_reads_as_a_list() -> None:
     result = _Result(["l"], [None], [(("go", "sql"),)])
-    assert _fetch_rows(result, dialect=get_dialect("duckdb")) == [{"l": ["go", "sql"]}]
+    assert _fetch_rows(result, dialect=get_dialect("duckdb"), json_text=False) == [{"l": ["go", "sql"]}]
 
 
 @pytest.mark.parametrize(("type_code", "text", "expected"), [
@@ -66,12 +66,12 @@ def test_a_driver_tuple_reads_as_a_list() -> None:
 ])
 def test_clickhouse_array_text_reads_as_a_typed_list(type_code: str, text: str, expected: list[Any]) -> None:
     result = _Result(["l"], [type_code], [(text,)])
-    assert _fetch_rows(result, dialect=get_dialect("clickhouse")) == [{"l": expected}]
+    assert _fetch_rows(result, dialect=get_dialect("clickhouse"), json_text=False) == [{"l": expected}]
 
 
 def test_clickhouse_nested_arrays_stay_text() -> None:
     result = _Result(["l"], ["Array(Array(Int64))"], [("[[1],[2]]",)])
-    assert _fetch_rows(result, dialect=get_dialect("clickhouse")) == [{"l": "[[1],[2]]"}]
+    assert _fetch_rows(result, dialect=get_dialect("clickhouse"), json_text=False) == [{"l": "[[1],[2]]"}]
 
 
 def test_an_untyped_cursor_column_holding_lists_is_a_list() -> None:
