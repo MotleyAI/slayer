@@ -376,7 +376,8 @@ _NOT_A_NUMBER = "not a number"
 
 def json_value(value: object) -> Any:
     """A result value as the JSON form writes it, as a Python value; a non-finite number is ``None``."""
-    if value is None or isinstance(value, (str, bool, int)) or (isinstance(value, float) and math.isfinite(value)):
+    plain_str = isinstance(value, str) and not isinstance(value, JsonText)
+    if value is None or plain_str or isinstance(value, (bool, int)) or (isinstance(value, float) and math.isfinite(value)):
         return value
     return json.loads(encode_json(value))
 
