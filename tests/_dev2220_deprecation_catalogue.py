@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.client.slayer_client import SlayerClient
 from slayer.core.enums import DataType
+from slayer.core.errors import NameCollisionError
 from slayer.core.models import (
     Aggregation, DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset,
     SourceDatasetOrigin,
@@ -63,6 +64,7 @@ BROADCAST = ("slayer/core/query.py", "broadcast")
 MIDNIGHT = ("slayer/engine/elaborate_env.py", "midnight")
 BEFORE_2_0 = ("slayer/engine/binding.py", "before 2.0")
 READ_PATH = ("slayer/engine/population/home_reading.py", "it used to read it along")
+RETIRED_ERROR = ("slayer/core/errors.py", "never raised")
 SPELLINGS = "slayer/core/legacy_spellings.py"
 
 Surface = Literal[
@@ -742,9 +744,20 @@ PYTHON_NAMES: tuple[Case, ...] = (
     _function_case("slayer.search.render", old="collect_model_entity_pairs", new="collect_dataset_entity_pairs"),
 )
 
-ERRORS: tuple[Case, ...] = tuple(_name_case("slayer.core.errors", old=old, new=new, surface="error") for old, new in (
+async def _retired_error(_ctx: Ctx, *, name: str) -> Observed:
+    assert issubclass(getattr(importlib.import_module("slayer.core.errors"), name), NameCollisionError)
+    return Observed()
+
+
+RETIRED_ERRORS: tuple[Case, ...] = tuple(
+    Case(id=f"error:slayer.core.errors.{name}", pinned=RETIRED_ERROR, surface="error", kind="deprecated_spelling",
+         check=partial(_retired_error, name=name))
+    for name in ("CanonicalAliasShadowsFieldError", "CanonicalAliasShadowsColumnError")
+)
+
+ERRORS: tuple[Case, ...] = RETIRED_ERRORS + tuple(
+    _name_case("slayer.core.errors", old=old, new=new, surface="error") for old, new in (
     ("AmbiguousJoinPathError", "AmbiguousRelationshipPathError"), ("AmbiguousModelError", "AmbiguousDatasetError"),
-    ("CanonicalAliasShadowsColumnError", "CanonicalAliasShadowsFieldError"),
     ("CircularJoinPathError", "CircularRelationshipPathError"), ("ColumnCycleError", "DatasetFieldCycleError"),
     ("ColumnSqlStatementError", "FieldSqlStatementError"), ("DerivedColumnAmbiguousError", "DerivedFieldAmbiguousError"),
     ("DerivedColumnCircularError", "DerivedFieldCircularError"),
