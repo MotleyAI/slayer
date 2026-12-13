@@ -213,8 +213,7 @@ class TestModeAQualifiersAreCanonical:
         M = _mbn()
         assert field_expansion._resolve_qualifiers(  # noqa: SLF001
             qualifiers=("customers", "regions"), leaf="rname",
-            source_dataset=M["orders"], owner_alias="orders",
-            datasets_by_name=M) == ("customers", "hr")
+            source_dataset=M["orders"], datasets_by_name=M) == ("customers", "hr")
 
     @pytest.mark.parametrize("quals", [
         ("customers", "regions"), ("customers", "hr"),

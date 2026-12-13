@@ -184,7 +184,9 @@ definition — a derived column's `sql` or `filter`, a model filter, a saved mea
 declaring model. Composing a definition onto a path SHALL never be a revisit: each occurrence of a model on
 a composed path is a dataset of its own, identified by its path from the query root, and SHALL keep its own
 join, type, format, home and time-dimension ownership. A path typed in one frame that revisits a model SHALL
-still be refused with the circular error.
+still be refused with the circular error. A definition's references SHALL be read from its declaring model
+whatever the spelling of the path it is composed onto, including a path whose last hop is spelled like a
+relationship the definition names.
 
 #### Scenario: A derived column composes across a cycle
 - **WHEN** `orders` joins `customers` by the many-to-one edge `customer`, `customers` joins `orders` by the
@@ -209,6 +211,44 @@ still be refused with the circular error.
   dimensions `amount`, `customer.first_amount` and `customer.last_amount`
 - **THEN** the root, `customer.first_order` and `customer.last_order` are three occurrences of `orders`,
   each with its own join, and each value is read from its own occurrence
+
+#### Scenario: A definition reads back into the population over the reverse hop
+- **WHEN** `orders` joins `customers` by the many-to-one edge `customer`, customers `1`, `2` and `3` have
+  credits `10`, `20` and `40`, customer `1` has three orders, customer `2` one and customer `3` none,
+  `orders.ccred` is defined as `customer.credit`, and a query of population `customers` with
+  `to_many_handling` `associate` aggregates `sum(customers.credit)` and, separately, `count(customers.*)` by
+  `orders.ccred`
+- **THEN** the sums are `(10, 10)`, `(20, 20)` and `(NULL, 40)`, the counts `(10, 1)`, `(20, 1)` and
+  `(NULL, 1)`, and `customers` is joined a second time as its own occurrence behind the `orders` occurrence
+
+#### Scenario: Reading back stays refused under error
+- **WHEN** the same query sets `to_many_handling` to `error`
+- **THEN** it fails with the association error, as before
+
+#### Scenario: A same-named column of the owner is never read instead
+- **WHEN** both datasets have a column `tier` — customers `gold`, `silver`, `bronze`, every order `o` — and
+  `orders.ctier` is defined as `customer.tier`, and the query counts `count(customers.*)` by `orders.ctier`
+  under `associate`
+- **THEN** the rows are `(gold, 1)`, `(silver, 1)` and `(NULL, 1)`, never a row for `o`
+
+#### Scenario: A derived field read back expands at its own occurrence
+- **WHEN** `customers.utier` is defined as `upper(tier)`, `orders.cutier` as `customer.utier`, and the query
+  counts `count(customers.*)` by `orders.cutier` under `associate`
+- **THEN** the rows are `(GOLD, 1)`, `(SILVER, 1)` and `(NULL, 1)`
+
+#### Scenario: A field filter reads back into the population
+- **WHEN** `orders.rich` is the column `status` (every order `ok`) with the filter `customer.credit >= 20`, and
+  the query counts `count(customers.*)` by `orders.rich` under `associate`
+- **THEN** the rows are `(ok, 1)` and `(NULL, 2)`
+
+#### Scenario: A definition naming its own dataset still reads its own row
+- **WHEN** `orders.ustatus` is defined as `upper(orders.status)` and the query counts `count(customers.*)` by
+  `orders.ustatus` under `associate`
+- **THEN** the rows are `(OK, 2)` and `(NULL, 1)`
+
+#### Scenario: The same field from its own dataset is unchanged
+- **WHEN** a query of population `orders` counts `count(*)` by `ccred`
+- **THEN** the rows are `(10, 3)` and `(20, 1)`
 
 ### Requirement: An ambiguous hop in a definition is rejected at save time
 When a model is saved through the storage backend or through the engine, a reference in its own derived

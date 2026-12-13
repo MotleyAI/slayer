@@ -17,7 +17,6 @@ from typing import Any
 import duckdb
 import pytest
 import pytest_asyncio
-from sqlalchemy.exc import DBAPIError
 
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import AssociationError, PartitionKeyError
@@ -133,8 +132,6 @@ async def test_associate_counts_each_customer_once(shop: _Seeded, metric: str, d
 
 
 @MODULE_LOOP
-@pytest.mark.xfail(strict=True, raises=DBAPIError,
-                   reason="DEV-2656: a field whose relationship leads back to the population fails in the database")
 async def test_a_field_reading_back_into_the_population(shop: _Seeded) -> None:
     rows = await _rows(shop.engine, _q(CREDIT, "orders.ccred", mode="associate"))
     assert rows == sorted([(10.0, 10.0), (20.0, 20.0), (None, 40.0)], key=repr)
