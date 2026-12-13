@@ -30,7 +30,7 @@
 - [x] 2.3 Run the local test scope (`la-affected-tests --base main` plus the golden SQL modules, the expansion /
   reference / scope modules listed in design.md's probe, and `tests/test_dev2074_frame_local_revisit.py`); goldens
   must stay byte-identical (an ordering-only re-bless needs review). Verify green.
-- [ ] 2.4 DEV-2652 coordination: after merging `origin/main`, if
+- [x] 2.4 DEV-2652 coordination: after merging `origin/main`, if
   `tests/test_constant_derived_dimension_grain.py::test_a_field_reading_back_into_the_population` exists with its
   strict xfail, drop the marker here and verify it passes; if this PR merges first, message the DEV-2652 session to
   drop it (never edit its worktree).
