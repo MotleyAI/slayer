@@ -20,7 +20,6 @@ import pytest
 from slayer.core.errors import (
     AggregationNotAllowedError,
     AmbiguousReferenceError,
-    CanonicalAliasShadowsFieldError,
     DuplicateMetricNameError,
     IllegalScopeReferenceError,
     IllegalWindowInFilterError,
@@ -44,7 +43,7 @@ class TestInheritance:
         IllegalScopeReferenceError, IllegalWindowInFilterError,
         AggregationNotAllowedError, UnknownFunctionError,
         MetricRecursionLimitError, MetricCycleError,
-        DuplicateMetricNameError, CanonicalAliasShadowsFieldError,
+        DuplicateMetricNameError,
     ])
     def test_subclasses_slayer_error(self, cls):
         assert issubclass(cls, SlayerError)
@@ -270,20 +269,6 @@ class TestDuplicateMeasureNameError:
             "DuplicateMetricNameError: The metric name is declared more than once.\n"
             "  at metric 'rev'\n"
             "  occurrences: ['measures[0]', 'measures[3]']"
-        )
-
-
-class TestCanonicalAliasShadowsColumnError:
-    def test_basic(self):
-        e = CanonicalAliasShadowsFieldError(
-            expression="count(status)",
-            canonical="status_count",
-            dataset="orders",
-        )
-        assert str(e) == (
-            "CanonicalAliasShadowsFieldError: The canonical alias 'status_count' "
-            "shadows a source field on dataset 'orders'.\n"
-            "  at metric 'count(status)'"
         )
 
 

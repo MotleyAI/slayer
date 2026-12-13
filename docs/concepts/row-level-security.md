@@ -17,6 +17,9 @@ A policy carries exactly one **ruleset**, one of two kinds:
   `whitelist` names the shared tables that need no filtering. Any table that is
   neither the anchor, a join target, nor whitelisted **fails closed**.
 
+A policy is set on an engine you build in Python. `slayer serve` runs its REST, GraphQL and MCP surfaces on an engine
+without a policy, so they are for trusted callers.
+
 For a runnable walkthrough on the Jaffle Shop demo, see the
 [Row-Level Security notebook](../examples/10_row_level_security/row_level_security_nb.ipynb).
 

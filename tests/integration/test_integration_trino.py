@@ -36,6 +36,7 @@ from slayer.database.client import SlayerSQLClient, get_result_column_types_sync
 from slayer.sql.dialects import TrinoDialect, dialect_for_ds_type
 from slayer.sql.dialects import trino as trino_dialect_module
 from slayer.storage.yaml_storage import YAMLStorage
+from tests.integration._json_cells import check_json_cells
 from tests.integration._live_env import skip_unavailable
 from tests._dev1737_fixtures import (
     DateCase,
@@ -1537,3 +1538,12 @@ async def test_a_case_differing_spelling_is_the_same_table(trino_container) -> N
             await client.aclose()
             client.close()
     assert entries == []
+
+
+@pytest.mark.integration
+def test_json_column_cells_are_the_servers_json_text(trino_container) -> None:
+    with _seeded_schema(trino_container, []) as schema:
+        check_json_cells(
+            _ds_config(trino_container, schema),
+            "SELECT JSON '{\"a\":1}' AS o, JSON 'null' AS jn, CAST(NULL AS JSON) AS sn",
+        )

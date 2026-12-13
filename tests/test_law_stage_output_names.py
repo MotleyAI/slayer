@@ -29,6 +29,16 @@ def _orders(**body: Any) -> dict[str, Any]:
     return {"population": "orders", **body}
 
 
+def _oc(**body: Any) -> dict[str, Any]:
+    """A stage over ``orders`` aliased ``o`` inner-joined to ``customers`` aliased ``c``."""
+    return {"population": {"dataset": "orders", "alias": "o", "joins": [
+        {"type": "inner", "dataset": "customers", "alias": "c", "on": "o.customer_id = c.id"}]}, **body}
+
+
+_OC_NESTED = {"dataset": "orders", "alias": "o", "joins": [{
+    "type": "inner", "on": "o.customer_id = c.id", "relation": {"dataset": "customers", "alias": "c", "joins": [
+        {"type": "inner", "dataset": "orders", "alias": "o2", "on": "o2.customer_id = c.id"}]}}]}
+
 S1 = {"name": "s1", "population": "orders", "dimensions": ["orders.status"], "metrics": [m("sum(orders.amount)", "rev")]}
 
 #: case → the stages of a query-backed dataset; the law reads its last stage.
@@ -64,6 +74,16 @@ CASES: dict[str, list[dict[str, Any]]] = {
                                                       metrics=["sum(orders.amount * 2, partition_by=orders.status)"])],
     "filtered-aggregate-over-expression": [_orders(dimensions=["orders.status"], metrics=[
         "sum(orders.amount * 2) FILTER (WHERE orders.status = 'x')"])],
+    "joined-references": [_oc(dimensions=["o.status", "c.name"])],
+    "joined-computed-dimension": [_oc(dimensions=["upper(c.name)"], metrics=["sum(o.amount)"])],
+    "joined-unnamed-metrics": [_oc(dimensions=["o.status"], metrics=["sum(o.amount)", "max(c.score)"])],
+    "joined-time-dimension": [_oc(time_dimensions=[{"field": "o.created_at", "granularity": "month"}],
+                                  metrics=["sum(o.amount)"])],
+    "joined-aliased-entries": [_oc(dimensions=[{"field": "c.name", "alias": "cust"}, "o.status"],
+                                   metrics=[m("sum(o.amount)", "rev")])],
+    "joined-nested": [{"population": _OC_NESTED, "dimensions": ["o.status", "c.name"], "metrics": ["sum(o2.amount)"]}],
+    "joined-case-variant-alias": [_oc(dimensions=["O.status", "C.name"])],
+    "joined-quoted-alias": [_oc(dimensions=['"o".status', "c.name"])],
 }
 
 

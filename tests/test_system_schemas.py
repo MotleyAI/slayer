@@ -84,7 +84,7 @@ _FACTS: dict[str, tuple[set[str], set[str], set[str]]] = {
     "PrestoDialect": _INFO_ANY_CASE,
     "AthenaDialect": _INFO_ANY_CASE,
     "DatabricksDialect": _INFO_ANY_CASE,
-    "SparkDialect": _INFO_ANY_CASE,
+    "SparkDialect": (set(), set(), set()),
     "BigqueryDialect": _INFO_ANY_CASE,
     "SqliteDialect": (set(), set(), set()),
 }
@@ -217,6 +217,31 @@ class TestOtherDatabasesScope:
         assert _in_scope(scope) == {"public"}
 
 
+_SPARK_LISTED = ["default", "information_schema", "slayer"]
+
+
+class TestSparkScope:
+    """Spec: models/ingest-scope › A Spark user database named information_schema is ingested."""
+
+    async def test_all_schemas_keeps_information_schema(self) -> None:
+        scope = await _scope(_Listing(ds_type="spark", listed=_SPARK_LISTED, default="default"), all_schemas=True)
+        assert _in_scope(scope) == set(_SPARK_LISTED)
+        assert scope.skipped == []
+
+    @pytest.mark.parametrize("requested", ["information_schema", "INFORMATION_SCHEMA"])
+    async def test_a_requested_information_schema_is_the_listed_database(self, requested: str) -> None:
+        scope = await _scope(_Listing(ds_type="spark", listed=_SPARK_LISTED, default="default"),
+                             requested=[requested])
+        assert _in_scope(scope) == {"information_schema"}
+        assert scope.skipped == []
+
+    async def test_a_persisted_information_schema_is_ingested(self) -> None:
+        scope = await _scope(_Listing(ds_type="spark", listed=_SPARK_LISTED, default="information_schema",
+                                      schema_name="information_schema"), datasource_schema="information_schema")
+        assert _in_scope(scope) == {"information_schema"}
+        assert scope.skipped == []
+
+
 # ---------------------------------------------------------------------------
 # Drift scope
 # ---------------------------------------------------------------------------
@@ -243,6 +268,16 @@ class TestDriftScope:
         scope = await schema_drift._live_schema_refs(client=client, datasource=client.datasource,
                                                      locations=[_clickhouse_location("system.t")])
         assert {str(ref.location.name) for ref in scope.refs if ref.location is not None} == {"default"}
+
+    async def test_a_spark_default_named_information_schema_is_read(self) -> None:
+        """Spec: models/ingest-scope › The drift check reads a Spark default database named information_schema."""
+        client = _Listing(ds_type="spark", listed=_SPARK_LISTED, default="information_schema",
+                          schema_name="information_schema")
+        named = sql_table_location("slayer.orders", dialect=get_dialect("spark")).schema_location
+        assert named is not None
+        scope = await schema_drift._live_schema_refs(client=client, datasource=client.datasource, locations=[named])
+        assert {str(ref.location.name) for ref in scope.refs if ref.location is not None} == {
+            "information_schema", "slayer"}
 
     async def test_duckdb_system_catalogs_are_never_read(self) -> None:
         client = _DuckdbListing()

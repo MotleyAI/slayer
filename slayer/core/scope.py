@@ -257,7 +257,7 @@ def is_anchored(scope: DatasetScope) -> bool:
 
 
 def host_dataset_name(scope: DatasetScope) -> str:
-    """The host relation's display name for alias-collision reporting."""
+    """The host relation's name."""
     return root_spelling(scope) or "(stage)"
 
 
