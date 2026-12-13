@@ -24,7 +24,7 @@ import pytest
 from pydantic import BaseModel
 
 from slayer.core.enums import DataType, RelationshipCardinality
-from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
+from slayer.core.models import Aggregation, DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev1836_fixtures import _seed_duckdb as _seed_1836_duckdb
@@ -172,7 +172,8 @@ DIMENSION_POSITIONS: dict[str, Callable[[Frame, str, str], Query]] = {
 }
 
 
-def orders_dataset(*, metrics: Sequence[DatasetMetric] = ORDERS_METRICS) -> SlayerDataset:
+def orders_dataset(*, metrics: Sequence[DatasetMetric] = ORDERS_METRICS,
+                   aggregations: Sequence[Aggregation] = ()) -> SlayerDataset:
     return SlayerDataset(
         name="orders", data_source="test", sql_table="orders", default_time_dimension="created_at",
         fields=[
@@ -184,6 +185,7 @@ def orders_dataset(*, metrics: Sequence[DatasetMetric] = ORDERS_METRICS) -> Slay
             DatasetField(name="created_at", datatype=DataType.DATETIME),
         ],
         metrics=list(metrics),
+        aggregations=list(aggregations),
     )
 
 
@@ -196,12 +198,12 @@ def _seed_orders(db_path: str) -> None:
 
 @asynccontextmanager
 async def orders_engine(dialect: str, *, metrics: Sequence[DatasetMetric] = ORDERS_METRICS,
-                        ) -> AsyncGenerator[SlayerQueryEngine]:
+                        aggregations: Sequence[Aggregation] = ()) -> AsyncGenerator[SlayerQueryEngine]:
     """An executing engine over the ``orders`` table."""
     if dialect == "duckdb":
         pytest.importorskip("duckdb")
     async with seeded_exec_engine(dialect=dialect, seed=_seed_orders,
-                                  datasets=[orders_dataset(metrics=metrics)]) as (engine, _db):
+                                  datasets=[orders_dataset(metrics=metrics, aggregations=aggregations)]) as (engine, _db):
         yield engine
 
 

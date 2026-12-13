@@ -15,7 +15,6 @@ import pytest
 from slayer.core.errors import (
     AggregationNotAllowedError,
     AmbiguousReferenceError,
-    CanonicalAliasShadowsFieldError,
     CircularRelationshipPathError,
     DatasetFieldCycleError,
     DerivedFieldCircularError,
@@ -35,7 +34,6 @@ from slayer.core.errors import (
 _VALUE_ERROR_BINDING_ERRORS = [
     AggregationNotAllowedError,
     AmbiguousReferenceError,
-    CanonicalAliasShadowsFieldError,
     CircularRelationshipPathError,
     DatasetFieldCycleError,
     DerivedFieldCircularError,
