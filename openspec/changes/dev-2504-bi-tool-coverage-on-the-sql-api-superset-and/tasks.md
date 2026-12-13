@@ -42,7 +42,7 @@
 
 - [x] 8.1 `tests/integration/test_superset_e2e.py` (markers `integration`, `superset_e2e`) and its fixture: Superset 6.1.0 + psycopg2 image (from `tests/corpora/superset/Dockerfile`), host network, in-process token-protected `pg-serve` on the jaffle demo with "today" frozen; connection test, dataset creation for every jaffle dataset with columns, types, PK and FK, the fixed chart set with rows equal to the corpus pins, and a SQL Lab query. Register the marker; exclude it from the CI integration invocations as `metabase_e2e` is. Verify: `facade/bi-corpora` › Live Superset, run locally (Docker).
 - [x] 8.2 `.github/workflows/superset-e2e.yml` modelled on `pg-facade-e2e.yml` (tested-tree gate, image cache, `SLAYER_REQUIRE_LIVE_ENV`), path-gated on `slayer/pg_facade/**`, `slayer/facade/**`, `slayer/lang/**`, `slayer/core/syntax.py`, `slayer/core/enums.py`, `slayer/core/errors.py`, `slayer/engine/slayer_sql.py`, the corpus fixtures, its tests and the workflow; document it in `.github/workflows/README.md`. Verify: `actionlint` (or the repo's workflow check) passes.
-- [ ] 8.3 Metabase e2e case: `orders.customer_id` synced as an FK to `customers.id`, and an MBQL question grouping `orders` by `customers.name` through it returns the rows of the equivalent SLayer SQL join. Verify: `facade/bi-corpora` › An implicit join in Metabase, run locally (Docker).
+- [x] 8.3 Metabase e2e case: `orders.customer_id` synced as an FK to `customers.id`, and an MBQL question grouping `orders` by `customers.name` through it returns the rows of the equivalent SLayer SQL join. Verify: `facade/bi-corpora` › An implicit join in Metabase, run locally (Docker).
 
 ## 9. Existing tests aligned with the plan (approved)
 
@@ -60,4 +60,4 @@
 
 ## 11. Gates
 
-- [ ] 11.1 Local test scope (`la-affected-tests --base main` plus the corpus goldens, the Metabase corpus golden, both e2e suites locally) green; `poetry run ruff check slayer/ tests/`; `poetry run basedpyright` (no new errors vs baseline); `poetry run la-arch-check`; `npx likec4 validate`.
+- [x] 11.1 Local test scope (`la-affected-tests --base main` plus the corpus goldens, the Metabase corpus golden, both e2e suites locally) green; `poetry run ruff check slayer/ tests/`; `poetry run basedpyright` (no new errors vs baseline); `poetry run la-arch-check`; `npx likec4 validate`.
