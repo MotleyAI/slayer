@@ -48,7 +48,13 @@ from slayer.core.names import NAME_PATTERN, folded_collisions, match_name
 from slayer.core import vocabulary
 from slayer.core.stored_rewrites import stored_input_rewritten
 from slayer.core.vocabulary import SOURCE_ORIGIN_KEYS, Spellings, attribute_used, converted_document, converted_input, method_twin, name_twins, old_keywords, renamed_input, same_ignoring_deprecations
-from slayer.core.warnings import DeprecatedInputWarning, NameCollisionWarning, SlayerUnknownStoredKeyWarning, UnknownStoredKeyWarning
+from slayer.core.warnings import (
+    BuiltinAggregationCaseWarning,
+    DeprecatedInputWarning,
+    NameCollisionWarning,
+    SlayerUnknownStoredKeyWarning,
+    UnknownStoredKeyWarning,
+)
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, GranularitySpec, definition_error, granularity_key
 from slayer.core.keys import RESERVED_SCALAR_NAMES
@@ -99,14 +105,14 @@ class _SubstringRule:
 
 # ``__`` is allowed in names; only the internal ``__slayer_`` prefix
 # is reserved, so user input cannot spoof the parser's placeholder identifiers.
-_RESERVED_NAME_PREFIX = "__slayer_"
+RESERVED_NAME_PREFIX = "__slayer_"
 
 
 def _reject_reserved_prefix(name: str, label: str) -> None:
     """Reject the SLayer-internal ``__slayer_`` name prefix (P3)."""
-    if name.startswith(_RESERVED_NAME_PREFIX):
+    if name.startswith(RESERVED_NAME_PREFIX):
         raise ValueError(
-            f"{label} '{name}' must not start with {_RESERVED_NAME_PREFIX!r}; "
+            f"{label} '{name}' must not start with {RESERVED_NAME_PREFIX!r}; "
             f"that prefix is reserved for SLayer-internal identifiers."
         )
 
@@ -966,6 +972,12 @@ def aggregation_definition(*, owner: "SlayerDataset | None", agg: str) -> Aggreg
     except AmbiguousReferenceError as e:
         raise AmbiguousAggregationError(dataset=owner.name, call=agg, candidates=e.candidates) from None
     return None if name is None else next(a for a in declared if a.name == name)
+
+
+def builtin_case_warnings(dataset: "SlayerDataset") -> list[BuiltinAggregationCaseWarning]:
+    """One warning per aggregation of ``dataset`` whose name equals a built-in's only without case."""
+    return [BuiltinAggregationCaseWarning(dataset=dataset.name, aggregation=a.name, builtin=a.name.lower())
+            for a in dataset.aggregations if a.name.lower() in BUILTIN_AGGREGATIONS and a.name != a.name.lower()]
 
 
 def shadows_library_function(aggregation: Aggregation) -> bool:

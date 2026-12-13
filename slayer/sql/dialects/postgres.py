@@ -7,6 +7,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
+import sqlalchemy as sa
+import sqlalchemy.event as sa_event
 from pydantic import Field
 from sqlalchemy.engine.url import URL
 from sqlglot import exp
@@ -61,6 +63,8 @@ if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
 
 _NUMERIC_OID = 1700
+_TEXT_ARRAY_OID = 1009
+_JSON_ARRAY_OIDS = (199, 3807)  # json[], jsonb[]
 
 # Every transaction read-only from connection start: libpq's ``options``, else a settings argument per driver.
 _READ_ONLY_OPTION = "-c default_transaction_read_only=on"
@@ -243,6 +247,17 @@ class PostgresDialect(SqlDialect):
 
     def describe_cursor_column(self, description_row: Sequence[Any]) -> ResultColumnType | None:
         return describe_pg_cursor_column(description_row)
+
+    def keep_json_text(self, engine: sa.Engine) -> None:
+        """pg8000 decodes ``json[]`` / ``jsonb[]`` past SQLAlchemy's JSON hook: it reads them as text arrays."""
+        if engine.dialect.driver != "pg8000":
+            return
+
+        @sa_event.listens_for(engine, "connect")
+        def _slayer_json_arrays_as_text(dbapi_connection: Any, _record: Any) -> None:
+            text_array = dbapi_connection.pg_types[_TEXT_ARRAY_OID]
+            for oid in _JSON_ARRAY_OIDS:
+                dbapi_connection.register_in_adapter(oid, text_array)
 
     def read_only_engine_args(
         self, *, url: URL, datasource: DatasourceConfig, connect_args: Mapping[str, Any],

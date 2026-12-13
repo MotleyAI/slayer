@@ -241,7 +241,9 @@ storage = YAMLStorage(base_dir="./slayer_data")
 engine = SlayerQueryEngine(storage=storage)
 
 result = engine.execute(query=query)
-# result.data      — list of row dicts
+# result.data      — list of row dicts; a JSON column's cell is a str holding the database's JSON text
+#                    (JSON null is the text "null"; parse it with json.loads); on an engine you pass as
+#                    sa_engine, cells are what its driver returns
 # result.columns   — list of column names
 # result.attributes — ResponseAttributes with .dimensions and .metrics dicts (column → FieldMetadata)
 #

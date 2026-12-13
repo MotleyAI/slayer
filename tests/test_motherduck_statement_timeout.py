@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import time
 import warnings
@@ -236,17 +237,38 @@ def test_a_cancel_that_hangs_still_fails_the_call(
 # ---------------------------------------------------------------------------
 
 
+async def _until_dispatched(task: asyncio.Task[Any], server: fake.FakeServer) -> None:
+    """Until the server receives ``SLOW``, within ``_PROMPT``; a task that ends first is awaited, raising its error."""
+    ends = time.monotonic() + _PROMPT
+    while not server.of(SLOW):
+        if task.done():
+            await task
+            pytest.fail("the statement finished before the server received it")
+        assert time.monotonic() < ends, "the server never received the statement"
+        await asyncio.sleep(0.005)
+
+
+async def _settled(task: asyncio.Task[Any]) -> None:
+    """Await ``task`` to its end, whatever it ends with."""
+    if not task.done():
+        task.cancel()
+    with contextlib.suppress(Exception, asyncio.CancelledError):
+        await task
+
+
 async def test_an_abandoned_statement_is_still_cancelled_at_its_timeout(server: fake.FakeServer) -> None:
     server.takes(SLOW, seconds=_FOREVER)
     client = SlayerSQLClient(datasource())
     timeout = 0.3
     task = asyncio.create_task(client.execute(SLOW, timeout_seconds=timeout))  # pyright: ignore[reportArgumentType]
-    while not server.of(SLOW):
-        await asyncio.sleep(0.005)
-    abandoned = time.monotonic()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    try:
+        await _until_dispatched(task, server)
+        abandoned = time.monotonic()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        await _settled(task)
     assert time.monotonic() - abandoned < timeout / 2
     assert server.cancels == []
     while not server.cancels:
@@ -260,6 +282,24 @@ async def test_an_abandoned_statement_is_still_cancelled_at_its_timeout(server: 
         assert time.monotonic() - abandoned < 2 * _PROMPT
         await asyncio.sleep(0.005)
     assert len(server.of(SLOW)) == 1
+
+
+async def test_the_dispatch_wait_raises_an_early_failure_at_once(
+    server: fake.FakeServer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _fails(_self: SlayerSQLClient, **_kwargs: Any) -> ExecutionResult:
+        raise RuntimeError("failed before dispatch")
+
+    monkeypatch.setattr(SlayerSQLClient, "_execute", _fails)
+    task = asyncio.create_task(SlayerSQLClient(datasource()).execute(SLOW))
+    started = time.monotonic()
+    try:
+        with pytest.raises(RuntimeError, match="failed before dispatch"):
+            await _until_dispatched(task, server)
+    finally:
+        await _settled(task)
+    assert time.monotonic() - started < _PROMPT
+    assert server.of(SLOW) == []
 
 
 # ---------------------------------------------------------------------------

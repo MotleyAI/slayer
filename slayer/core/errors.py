@@ -25,6 +25,10 @@ class SlayerError(ValueError):
     ``(SlayerError, ValueError)`` classes remain valid (redundant but harmless)."""
 
 
+class ReservedQueryVariableError(SlayerError):
+    """A saved dataset's query variable starts with the reserved ``__slayer_`` prefix."""
+
+
 class AmbiguousDatasetError(SlayerError):
     """A bare dataset name resolves to ≥2 datasources with no priority winner; the surface-neutral message lets each surface append its own remediation."""
 
@@ -104,7 +108,8 @@ class MemoryNotFoundError(SlayerError):
 
 class SchemaDriftError(SlayerError):
     """A query failed and schema drift in the datasets it read explains it; carries the drifted datasets, their
-    ``to_delete`` entries, the report-only ``findings`` and the DBAPI cause (as ``__cause__``)."""
+    ``to_delete`` entries, the report-only ``findings``, a ``summary`` without the cause, and the DBAPI cause (as
+    ``__cause__``)."""
 
     def __init__(
         self,
@@ -117,11 +122,12 @@ class SchemaDriftError(SlayerError):
         self.to_delete = list(to_delete)
         self.findings = list(findings or [])
         notes = "".join(f" {getattr(f, 'summary', f)}" for f in self.findings)
-        super().__init__(
+        self.summary = (
             f"Schema drift detected on datasets {sorted(self.datasets)}. "
             f"Run validate_datasets to inspect the {len(self.to_delete)} "
-            f"pending delete(s).{notes} Original error: {original}"
+            f"pending delete(s).{notes}"
         )
+        super().__init__(f"{self.summary} Original error: {original}")
         self.__cause__ = original
 
 
