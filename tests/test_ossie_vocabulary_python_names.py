@@ -62,7 +62,6 @@ from tests._stored_upgrade_fixtures import DS
 _ERRORS = {
     "AmbiguousJoinPathError": "AmbiguousRelationshipPathError",
     "AmbiguousModelError": "AmbiguousDatasetError",
-    "CanonicalAliasShadowsColumnError": "CanonicalAliasShadowsFieldError",
     "CircularJoinPathError": "CircularRelationshipPathError",
     "ColumnCycleError": "DatasetFieldCycleError",
     "ColumnSqlStatementError": "FieldSqlStatementError",

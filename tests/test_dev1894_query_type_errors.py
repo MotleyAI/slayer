@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 from slayer.api.server import create_app
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.errors import (
-    CanonicalAliasShadowsFieldError,
     ComputedDimensionError,
     DimensionTypeError,
     DistinctDimensionValuesError,
@@ -209,10 +208,6 @@ async def test_family_error_layout(
 
 
 @pytest.mark.parametrize(("case", "cls", "location"), [
-    pytest.param(lambda: (SlayerQuery(
-        population="orders", dimensions=[QueryDimension(field="orders.status")], metrics=[_m("sum(orders.amount)", "rev2")],
-    ), [_orders(extra_fields=(DatasetField(name="amount_sum", datatype=DataType.FLOAT),))]),
-        CanonicalAliasShadowsFieldError, "metric 'rev2'", id="canonical-alias-shadows"),
     pytest.param(lambda: (SlayerQuery(
         population="orders", dimensions=[QueryDimension(field="orders.status")],
         metrics=[_m("sum(orders.revenue)", "profit_avg"), _m("avg(orders.profit)", "profit_avg")],

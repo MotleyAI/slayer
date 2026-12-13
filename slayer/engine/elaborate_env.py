@@ -34,7 +34,6 @@ from slayer.core.errors import (
     AmbiguousRelationshipPathError,
     AmbiguousReferenceError,
     AssociationError,
-    CanonicalAliasShadowsFieldError,
     CircularRelationshipPathError,
     ComputedDimensionError,
     DateOperandTypeError,
@@ -819,16 +818,6 @@ def check_coerced_expression_reference(*, expression: str, aliases: List[str]) -
             summary=f"{expression!r} is listed by {', '.join(repr(a) for a in aliases)} with different datatypes, so "
             f"its text names none of those columns.",
             suggestion="Refer to the column by its alias.",
-        )
-
-
-def check_canonical_alias_shadows_field(
-    *, expression: str, canonical: Optional[str], dataset: str,
-) -> None:
-    """A renamed metric's canonical alias shadowing a source field raises."""
-    if canonical is not None:
-        raise CanonicalAliasShadowsFieldError(
-            expression=expression, canonical=canonical, dataset=dataset,
         )
 
 
