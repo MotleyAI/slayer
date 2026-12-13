@@ -5,6 +5,9 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 
+from sqlglot.dialects.postgres import Postgres
+from sqlglot.tokenizer_core import TokenType
+
 from slayer.core.enums import SqlConformance
 from slayer.core.errors import (
     SetOperationError, SlayerError, SlayerSqlColumnError, SlayerSqlOptionError, SlayerSqlRelationError, SlayerSqlSyntaxError,
@@ -242,6 +245,42 @@ def spaced_placeholders(sql: str) -> str:
             out += [sql[at:i], " ", sql[i:j], " "]
             at = j
     return "".join(out) + sql[at:]
+
+
+#: The object-identifier type names (``oid``, ``regtype``, …), as sqlglot's Postgres tokeniser knows them.
+_OBJECT_IDENTIFIER_TYPES = frozenset(
+    word.lower() for word, kind in Postgres.Tokenizer.KEYWORDS.items() if kind is TokenType.OBJECT_IDENTIFIER)
+
+
+def object_identifier_arrays_as_uint(sql: str) -> str:
+    """``sql`` with each object-identifier array type of its code (``oid[]``, ``regtype[]``) spelt ``UINT[]``, the
+    unsigned 32-bit integer an OID is: sqlglot, which only routes, reads no array of them, and no Postgres client
+    spells ``UINT``. A data statement is handed on as the client wrote it."""
+    out, at = [], 0
+    for i in _code(sql):
+        span = _object_identifier_array(sql, i) if sql[i] == "[" and i >= at else None
+        if span is not None:
+            out += [sql[at:span[0]], "UINT[]"]
+            at = span[1]
+    return "".join(out) + sql[at:]
+
+
+def _object_identifier_array(sql: str, bracket: int) -> tuple[int, int] | None:
+    """The span of the object-identifier array type whose ``[`` is at ``bracket``; ``None`` for any other ``[``."""
+    close = bracket + 1
+    while close < len(sql) and sql[close].isspace():
+        close += 1
+    if sql[close:close + 1] != "]":
+        return None
+    end = bracket
+    while end > 0 and sql[end - 1].isspace():
+        end -= 1
+    start = end
+    while start > 0 and (sql[start - 1].isalnum() or sql[start - 1] in "_$"):
+        start -= 1
+    if sql[start:end].lower() not in _OBJECT_IDENTIFIER_TYPES or sql[start - 1:start] == '"':
+        return None
+    return start, close + 1
 
 
 #: The schema the Postgres wire advertised for a datasource without ``postgres_schema``.

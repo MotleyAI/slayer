@@ -32,6 +32,7 @@ from slayer.facade.translator import (
     parse_routed,
     translate,
 )
+from slayer.facade.statements import object_identifier_arrays_as_uint
 from tests._dev2172_fixtures import Servers
 from tests._wire_fixtures import flight_run, pg_run
 from tests.facade._wire import JAFFLE, ORDERS, jaffle_fixture, pg_sqlstate
@@ -757,3 +758,19 @@ def test_a_bound_list_is_an_array_literal() -> None:
     array = bound(parsed, [[1, None]]).find(exp.Array)
     assert array is not None
     assert [e.sql() for e in array.expressions] == ["1", "NULL"]
+
+
+@pytest.mark.parametrize(("sql", "respelled"), [
+    ("SELECT x::oid[], y::REGTYPE [ ]", "SELECT x::UINT[], y::UINT[]"),
+    ("SELECT 'x::oid[]', $$oid[]$$ -- oid[]\n", "SELECT 'x::oid[]', $$oid[]$$ -- oid[]\n"),
+    ('SELECT "oid"[], a[1], b::int[]', 'SELECT "oid"[], a[1], b::int[]'),
+], ids=["respelled", "strings and comments", "quoted name, subscript, other array"])
+def test_only_an_object_identifier_array_of_the_code_is_respelled(sql: str, respelled: str) -> None:
+    assert object_identifier_arrays_as_uint(sql) == respelled
+
+
+def test_a_statement_sqlglot_reads_is_not_respelled() -> None:
+    """Respelling is the parse-failure retry only: ``pg_catalog.oid[]`` already parses."""
+    parsed = parse_routed("SELECT x::pg_catalog.oid[] FROM t", dialect="postgres")
+    assert parsed is not None
+    assert "UINT" not in parsed.sql(dialect="postgres").upper()

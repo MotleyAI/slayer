@@ -20,14 +20,13 @@ import sqlglot.errors
 import sqlglot.expressions as exp
 from pydantic import BaseModel, ConfigDict
 from sqlglot.expressions.core import Expression
-from sqlglot.tokenizer_core import TokenType
 
 from slayer.facade.catalog import FacadeCatalog
 from slayer.facade.catalog_sql import executor_for, is_catalog_only
 from slayer.facade.errors import READ_ONLY_MESSAGE, SQLSTATE_READ_ONLY, TranslationError
 from slayer.facade.probe_queries import match_probe
 from slayer.facade.rows import RowBatch
-from slayer.facade.statements import spaced_placeholders
+from slayer.facade.statements import object_identifier_arrays_as_uint, spaced_placeholders
 
 logger = logging.getLogger(__name__)
 
@@ -149,42 +148,24 @@ def _quote_keyword_aliases(sql: str) -> str:
     )
 
 
-def _object_identifier_arrays_as_uint(sql: str, *, dialect: str | None) -> str:
-    """``sql`` with each object-identifier array type (``oid[]``, ``regtype[]``) spelt ``UINT[]``, the unsigned 32-bit
-    integer an OID is: sqlglot reads no array of them, and no Postgres client spells ``UINT``."""
-    if "[" not in sql:
-        return sql
-    try:
-        tokens = sqlglot.Dialect.get_or_raise(dialect).tokenize(sql)
-    except sqlglot.errors.SqlglotError:
-        return sql
-    out, at = [], 0
-    for first, opening, closing in zip(tokens, tokens[1:], tokens[2:]):
-        if (first.token_type is TokenType.OBJECT_IDENTIFIER and opening.token_type is TokenType.L_BRACKET
-                and closing.token_type is TokenType.R_BRACKET):
-            out += [sql[at:first.start], "UINT[]"]
-            at = closing.end + 1
-    return "".join(out) + sql[at:]
-
-
 def _parse_with_keyword_alias_fallback(
     sql: str, *, dialect: str | None,
 ) -> Expression | None:
-    """Parse ``sql`` with sqlglot. On failure, retry once with unquoted
-    SQL keyword aliases auto-quoted — Metabase's table-privileges CTE
-    (corpus #8) uses ``AS select`` / ``AS update`` / ``AS delete`` which
-    sqlglot rejects, but Postgres accepts. ``None`` when both attempts fail."""
-    sql = _object_identifier_arrays_as_uint(sql, dialect=dialect)
+    """Parse ``sql`` with sqlglot. On failure, retry with the spellings sqlglot rejects but Postgres accepts
+    respelled: object-identifier arrays (asyncpg's ``$1::oid[]``), then also unquoted SQL keyword aliases (Metabase's
+    table-privileges CTE, corpus #8: ``AS select`` / ``AS update``). ``None`` when every attempt fails."""
     try:
         return sqlglot.parse_one(sql, dialect=dialect)  # pyright: ignore[reportReturnType] — parse_one's Expr TypeVar
     except sqlglot.errors.SqlglotError:
-        retry_sql = _quote_keyword_aliases(sql)
-        if retry_sql == sql:
-            return None
-        try:
-            return sqlglot.parse_one(retry_sql, dialect=dialect)  # pyright: ignore[reportReturnType] — parse_one's Expr TypeVar
-        except sqlglot.errors.SqlglotError:
-            return None
+        respelled = object_identifier_arrays_as_uint(sql)
+        for retry_sql in dict.fromkeys((respelled, _quote_keyword_aliases(respelled))):
+            if retry_sql == sql:
+                continue
+            try:
+                return sqlglot.parse_one(retry_sql, dialect=dialect)  # pyright: ignore[reportReturnType] — parse_one's Expr TypeVar
+            except sqlglot.errors.SqlglotError:
+                continue
+        return None
 
 
 # --- main entry point --------------------------------------------------------
