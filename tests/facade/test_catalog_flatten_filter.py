@@ -96,7 +96,7 @@ def test_pg_attribute_lists_own_columns_only(catalog: ServedCatalog) -> None:
 
 
 def test_pg_class_relnatts_matches_the_column_count(catalog: ServedCatalog) -> None:
-    rows = catalog.pg("SELECT relname, relnatts FROM pg_catalog.pg_class")
+    rows = catalog.pg("SELECT relname, relnatts FROM pg_catalog.pg_class WHERE relkind <> 'i'")
     assert {r["relname"]: r["relnatts"] for r in rows} == {t: len(names) for t, names in OWN.items()}
 
 

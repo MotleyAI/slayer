@@ -679,3 +679,16 @@ def test_the_snapshot_answers_no_read_with_an_empty_default() -> None:
               and _silent_default(f)}
     assert {"list_ontologies", "_list_semantic_model_identities"} <= silent  # the rule finds both shapes
     assert sorted(silent - set(StoredSnapshot.__dict__)) == []
+
+
+def test_retry_after_is_the_back_off_where_float_addition_rounds_up(
+    tmp_path: Path, builds: _Builds, clock: list[float], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Just below a power of two, ``(t + 10) - t`` exceeds 10 by a bit; the header still says 10."""
+    monkeypatch.setenv("SLAYER_GRAPHQL_REBUILD_BACKOFF_SECONDS", "10")
+    clock[0] = 2047.123456789123
+    builds.fail = True
+    client = TestClient(create_app(storage=build_shop(tmp_path)))
+    response = gql(client, "{ shop { orders(limit: 1) { id } } }")
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "10"

@@ -1,0 +1,306 @@
+<?xml version='1.0' encoding='utf-8' ?>
+
+<!-- build 20231.24.1212.0335                               -->
+<workbook source-build='2023.1.20 (20231.24.1212.0335)' source-platform='win' version='18.1' xmlns:user='http://www.tableausoftware.com/xml/user'>
+  <document-format-change-manifest>
+    <_.fcp.ObjectModelEncapsulateLegacy.true...ObjectModelEncapsulateLegacy />
+    <_.fcp.ObjectModelTableType.true...ObjectModelTableType />
+    <_.fcp.SchemaViewerObjectModel.true...SchemaViewerObjectModel />
+  </document-format-change-manifest>
+  <preferences>
+    <preference name='ui.encoding.shelf.height' value='24' />
+    <preference name='ui.shelf.height' value='26' />
+  </preferences>
+  <datasources>
+    <datasource caption='orders' inline='true' name='federated.wb06orders' version='18.1'>
+      <connection class='federated'>
+        <named-connections>
+          <named-connection caption='127.0.0.1' name='postgres.slayerconn0001'>
+            <connection authentication='username-password' class='postgres' dbname='jaffle_shop' odbc-native-protocol='' one-time-sql='' port='42747' server='127.0.0.1' sslmode='' username='probe' />
+          </named-connection>
+        </named-connections>
+        <relation connection='postgres.slayerconn0001' name='orders' table='[jaffle_shop].[orders]' type='table' />
+        
+      </connection>
+      <aliases enabled='yes' />
+      
+      <layout dim-ordering='alphabetic' measure-ordering='alphabetic' show-structure='true' />
+      
+    </datasource>
+  </datasources>
+  <worksheets>
+    <worksheet name='agg_ctd_customer_id'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb06orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb06orders'>
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='string' name='[customer_id]' role='dimension' type='nominal' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[customer_id]' derivation='CountD' name='[ctd:customer_id:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Bar' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb06orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb06orders].[ctd:customer_id:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-540733352125}' />
+    </worksheet>
+    <worksheet name='agg_avg_order_total'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb06orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb06orders'>
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Avg' name='[avg:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Bar' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb06orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb06orders].[avg:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-729343898740}' />
+    </worksheet>
+    <worksheet name='agg_min_order_total'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb06orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb06orders'>
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Min' name='[min:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Bar' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb06orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb06orders].[min:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-987640934145}' />
+    </worksheet>
+    <worksheet name='agg_max_order_total'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb06orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb06orders'>
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Max' name='[max:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Bar' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb06orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb06orders].[max:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-437378225169}' />
+    </worksheet>
+    <worksheet name='agg_med_order_total'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb06orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb06orders'>
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Median' name='[med:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Bar' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb06orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb06orders].[med:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-744405492515}' />
+    </worksheet>
+    <worksheet name='agg_cnt_id'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb06orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb06orders'>
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='string' name='[id]' role='dimension' type='nominal' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[id]' derivation='Count' name='[cnt:id:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Bar' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb06orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb06orders].[cnt:id:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-269660703272}' />
+    </worksheet>
+    <worksheet name='agg_stv_order_total'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb06orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb06orders'>
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Stdev' name='[stv:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Bar' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb06orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb06orders].[stv:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-313237240515}' />
+    </worksheet>
+    <worksheet name='agg_var_order_total'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb06orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb06orders'>
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Var' name='[var:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Bar' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb06orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb06orders].[var:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-313944648274}' />
+    </worksheet>
+    <worksheet name='agg_multi'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb06orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb06orders'>
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='string' name='[customer_id]' role='dimension' type='nominal' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Avg' name='[avg:order_total:qk]' pivot='key' type='quantitative' /><column-instance column='[order_total]' derivation='Min' name='[min:order_total:qk]' pivot='key' type='quantitative' /><column-instance column='[order_total]' derivation='Max' name='[max:order_total:qk]' pivot='key' type='quantitative' /><column-instance column='[customer_id]' derivation='CountD' name='[ctd:customer_id:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb06orders].[none:store_id:nk]</rows>
+        <cols>([federated.wb06orders].[avg:order_total:qk] + [federated.wb06orders].[min:order_total:qk] + [federated.wb06orders].[max:order_total:qk] + [federated.wb06orders].[ctd:customer_id:qk])</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-854262196169}' />
+    </worksheet>
+  </worksheets>
+  <windows source-height='30'>
+    <window class='worksheet' name='agg_ctd_customer_id'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='agg_avg_order_total'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='agg_min_order_total'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='agg_max_order_total'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='agg_med_order_total'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='agg_cnt_id'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='agg_stv_order_total'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='agg_var_order_total'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='agg_multi'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+  </windows>
+</workbook>

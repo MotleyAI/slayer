@@ -36,6 +36,7 @@ Exceptions, all accepted:
 | `integration-sqlserver.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
 | `integration-trino.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
 | `pg-facade-e2e.yml` | PR and push to `main` (path-gated) | `tested-tree`, `metabase-e2e`, `record-tested-tree` | key gate, tier = the file name |
+| `superset-e2e.yml` | PR and push to `main` (path-gated: the wire, `lang`, the SLayer SQL grammar, the BI corpora) | `tested-tree`, `superset-e2e`, `record-tested-tree` | key gate, tier = the file name |
 | `integration-snowflake.yml` | PR and push to `main` (Snowflake paths); nightly; by hand | `snowflake-gate`, `snowflake-integration` | `expensive-job-gate.yml`; its push and nightly runs are deliberate, no key |
 | `integration-athena.yml` | by hand | `athena-gate`, `athena-integration` | `expensive-job-gate.yml` |
 | `integration-databricks.yml` | by hand | `databricks-gate`, `databricks-integration` | `expensive-job-gate.yml` |
