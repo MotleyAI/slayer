@@ -370,7 +370,6 @@ carve_outs:
   - {name: planned_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
   - {name: query_backed_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
   - {name: returned_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
-  - {name: _stage_columns, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: expected_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: measures, file: slayer/engine/response_meta.py, reason: "deprecated twin until 3.0"}
