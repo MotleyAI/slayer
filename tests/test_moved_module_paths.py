@@ -31,7 +31,7 @@ MOVED_MODULES: dict[str, str] = {
     "slayer.storage.type_refinement": "slayer.live_schema.type_refinement",
     "slayer.engine.home": "slayer.engine.population.home",
     "slayer.engine.dimension_routing": "slayer.engine.population.dimension_routing",
-    "slayer.engine.filter_reachability": "slayer.engine.population.filter_reachability",
+    "slayer.engine.filter_reachability": "slayer.engine.reference_closure",
     "slayer.engine.join_safety": "slayer.engine.cardinality.relationship_safety",
     "slayer.engine.unrelated": "slayer.engine.cardinality.unrelated",
     "slayer.osi.expression": "slayer.importers.aggregates",
