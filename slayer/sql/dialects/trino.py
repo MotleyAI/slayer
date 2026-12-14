@@ -288,6 +288,11 @@ class TrinoDialect(PrestoFamilyDialect):
     def current_catalog_sql(self) -> str | None:
         return "SELECT current_catalog"
 
+    def epoch_part(self, expr: Expression) -> Expression:
+        """``to_unixtime`` of the wall clock read as UTC: microseconds kept (``date_diff`` stops at milliseconds)."""
+        wall = exp.Cast(this=expr, to=exp.DataType.build("TIMESTAMP(6)", dialect="trino"))
+        return anon("to_unixtime", exp.Anonymous(this="with_timezone", expressions=[wall, exp.Literal.string("UTC")]))
+
     def build_time_text(self, value: Expression) -> Expression:
         return trimmed_fraction(as_text(exp.Cast(this=value, to=self.time_of_day_type())))
 
