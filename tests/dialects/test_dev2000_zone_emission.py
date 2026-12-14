@@ -1,4 +1,4 @@
-"""Zone conversion renders on every Tier-1 dialect, once per read, with literals in the converted type
+"""Zone conversion renders on every Tier-1 dialect and on Spark, once per read, with literals in the converted type
 (spec: queries/time-zones › Zone conversion renders on every Tier-1 dialect)."""
 
 from __future__ import annotations
@@ -152,6 +152,13 @@ async def test_tier2_renders_without_a_conversion(dialect: str) -> None:
     assert "local_slot" in sql, sql
 
 
+async def test_databricks_names_itself_when_a_conversion_is_needed() -> None:
+    """Spec: queries/time-zones › Databricks fails when converting."""
+    query = zoned_query(zone="UTC", **_queries("ordered_at")["bucket"])
+    with pytest.raises(TimeZoneError, match="Databricks.*convert"):
+        await render("databricks", query)
+
+
 @pytest.mark.parametrize("name", ["ordered_at", "paid_at"])
 async def test_trino_conversions_keep_microseconds(name: str) -> None:
     sql = await render("trino", zoned_query(**_queries(name)["projection"]))
@@ -231,3 +238,44 @@ async def test_zoned_shapes_render_on_every_dialect(dialect: str, shape: str) ->
         tree = parse(sql, dialect)
         if shape != "spine":
             assert any(conversions_above(c) for c in reads(tree, name)), sql
+
+
+# ---------------------------------------------------------------------------
+# Spark: a converted value is a TIMESTAMP_NTZ
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("shape", ["bucket", "extract", "window", "projection", "aggregate"])
+@pytest.mark.parametrize("name", ["ordered_at", "paid_at"])
+async def test_spark_converts_every_read_alike(name: str, shape: str) -> None:
+    """Spec: queries/time-zones › Emission per dialect."""
+    sql = await render("spark", zoned_query(**_queries(name)[shape]))
+    found = reads(parse(sql, "spark"), name)
+    assert found, sql
+    depths = {conversions_above(c) for c in found}
+    assert len(depths) == 1 and min(depths) >= 1, f"{sorted(depths)} conversions per read\n{sql}"
+
+
+async def test_spark_without_a_zone_nothing_converts() -> None:
+    for name in FIELDS:
+        sql = await render("spark", zoned_query(zone=None, **_queries(name)["bucket"]))
+        assert all(conversions_above(c) == 0 for c in reads(parse(sql, "spark"), name)), sql
+
+
+@pytest.mark.parametrize("shape", ["filter", "date_range", "origin", "window", "spine"])
+@pytest.mark.parametrize("name", ["ordered_at", "paid_at"])
+async def test_spark_literals_are_naive_timestamps(name: str, shape: str) -> None:
+    """Spec: queries/time-zones › Zone conversion renders on every Tier-1 dialect (Spark ``TIMESTAMP_NTZ``)."""
+    sql = await render("spark", zoned_query(**_literal_queries(name)[shape]))
+    tree = parse(sql, "spark")
+    contexts = [c for p in _LITERAL_PREFIXES[shape] for c in literal_contexts(tree, p, dialect="spark")]
+    assert contexts, sql
+    assert all("TIMESTAMP_NTZ" in c for c in contexts), "\n".join(contexts)
+    if shape != "spine":
+        assert any(conversions_above(c) for c in reads(tree, name)), sql
+
+
+@pytest.mark.parametrize("name", ["ordered_at", "paid_at"])
+async def test_a_spark_conversion_yields_a_naive_timestamp(name: str) -> None:
+    """Spec: queries/time-zones › A Spark TIMESTAMP column is an instant."""
+    sql = await render("spark", zoned_query(**_queries(name)["projection"]))
+    assert "TIMESTAMP_NTZ" in sql, sql

@@ -1,4 +1,4 @@
-"""Shared server seed SQL: existing backends stay byte-identical; Trino gets typed temporal literals."""
+"""Shared server seed SQL: existing backends stay byte-identical; Trino, BigQuery and Spark get typed literals."""
 
 from __future__ import annotations
 
@@ -7,7 +7,15 @@ from datetime import date
 
 import pytest
 
-from tests._dev1737_fixtures import DT, server_seed_statements, server_table_statements
+from tests import _dev2000_fixtures as zones
+from tests import _dev2018_fixtures as logical_types
+from tests import _dev2101_fixtures as grammar
+from tests import _dev2120_fixtures as library
+from tests import _dev2457_fixtures as windows
+from tests._dev1737_fixtures import DT, server_seed_statements, server_table_statements, sql_literal
+from tests._dev2137_fixtures import assignments_statements
+from tests._list_mixed_numbers import mixed_numbers_statements
+from tests.integration import _dev2458_matrix as percentiles
 from tests.integration._consecutive_periods_calendar import seed_statements as calendar_statements
 from tests.integration._dev2015_server import server_statements
 
@@ -53,6 +61,167 @@ def test_time_spine_seed_unchanged(backend: str, digest: str) -> None:
 ])
 def test_calendar_seed_unchanged(kwargs: dict, digest: str) -> None:
     assert _digest(calendar_statements(**kwargs)) == digest
+
+
+#: group → (statements for a backend, backend → digest of the seed SQL before Spark seeding was added).
+_UNCHANGED = {
+    "date_matrix": (lambda b: server_seed_statements(b, today=_TODAY), {
+        "trino": "d563fa3a097fd70b3bae236f4c19c479306e69708cd3ff62e6470f4a59b544c0",
+        "snowflake": "c3f13371282fae5ced04260bb471b6d46b4ecf53d1cba50b8be4afb3b986e5fb",
+        "bigquery": "17e2b773a7391212d94ced2f33ab41bf53fcf8f11ace82d51782c8a2a0c8d5af",
+    }),
+    "time_spine": (server_statements, {
+        "trino": "62374df6bedbec6d057f9983278bc950261ccd1fdde2c26d12c6ad8c95f1b4fd",
+        "snowflake": "3109eaed07abe4e5bd4a484c7a226a6ecdcd31631836aab43a408bdb4154e046",
+        "bigquery": "031a2dbc901eb0a12cacb3e915b95a9595f05feb1b18a14d048553cb870d1866",
+    }),
+    "logical_types": (logical_types.server_statements, {
+        "postgres": "772732dce326604565e63ffbb899474a4a4109b37b7becaf734b7bd65c33c7cd",
+        "mysql": "046cfeb8ec563e5c0da9156e2aab2b6d0bb2af35c238fbbf23a953a405029e03",
+        "clickhouse": "c90188e96675f084d8c007dd2f7d776d6db0b1d91136eba1017f83b90b89bef6",
+        "tsql": "8cb31f392f909e4e33a77f773ce52b267fd92782c631c2013a12216982199513",
+        "trino": "f816dc5969055ae9af4f9c79c3a5e65dc3e473f0a559d9a322e8c9d5550ab533",
+        "snowflake": "9f6852a702827d9d3f5acb3e1fddcb31f3191e010c0ad78116b684111a035076",
+        "bigquery": "ecf8bb07bc004221f08cbe8da40f1d0c537c5a208692e6e435ee2e794a6cfd36",
+    }),
+    "windows": (windows.server_statements, {
+        "postgres": "57c4d8d8c3c55ff961b5be4305306fc8086d1e1cb4bd51152f5173a9ab5e7bb2",
+        "mysql": "6d65e84bcc66a0b69fbf84675e14b3fc5447432e764e7b801d37e5628cfafb70",
+        "clickhouse": "702474f43b4f88bb7ade3f1f990ecaafb1c84c9babdd87267681fdad9603648d",
+        "tsql": "9312d39351988ae4d4e05e7b203ee77ea4d167ef7fd30c6d9ceb93814bd5721f",
+        "trino": "f172f5d75e6e797a3850ff5c5e6250ec3cee5c05bdeb26adf1ff9cc5f0e30735",
+        "snowflake": "a86f32f24bdbb5778892b16317ed6a819eff31d2b25c2b4d0859dc4dd720577b",
+        "bigquery": "f01aab868294296111307d1acd2040998d237764350f29aba315294b99e67f0f",
+    }),
+    "percentiles": (lambda b: percentiles.statements(dialect=b), {
+        "postgres": "1be8acb52c757c02341406f6c7b94a08d48b9092c614d790fbf7ae9365dc741c",
+        "mysql": "1be8acb52c757c02341406f6c7b94a08d48b9092c614d790fbf7ae9365dc741c",
+        "clickhouse": "101482b9f3491867f62d8a7f4d7861ab64385d3e20ceee4aee6d3c03b886de7c",
+        "tsql": "72d4f0f2212e6a1228ecade1b279b9a652d35c1bb8f4b49ac47e9a91bc300425",
+        "trino": "09a54ce2399c3e3d40cfaf15432d5d7f9fb247370f3aba896953b013d98dcfd5",
+        "snowflake": "e8a5cb2edb4c0120b99e7fd3078c6c41b53e94902d07b70dbb6da9d2ec3a104a",
+        "bigquery": "549f0c9def956e0c51de13efad2bd35f5c1d1f3cca98462425e30dfcc5541d3b",
+    }),
+    "library": (lambda b: library.server_table_statements(library.LIB, dialect=b), {
+        "postgres": "529f6f83cdf53d3ff8ab7ed2890800987a5a9ea6a7c0aa86d9f32e43907fdc1b",
+        "mysql": "9fd870464a276a2ff536f6346059b7ab8a501d5259500263709a12f04879a9cd",
+        "clickhouse": "44ca584c399b761c8b620bd4bfddb648fd58b6b9d1304c2c01c7c76c628a63f7",
+        "tsql": "77e1b9e15d626231747f281e0cb386dad8184fba68c53a0659d0682d7304a060",
+        "trino": "20b788f65c13e31d72cde52a24a5d6eced840d712a9c46a16e1592a7c1f19775",
+        "snowflake": "8924276c4450c6682bc16293f6c2ed1c1fe8ed13497a093057fe961368d8040b",
+        "bigquery": "d5a124d53b59358c3ca2071e77caef785c0778e2766be2f998ee49e60f8db972",
+    }),
+    "contractors": (lambda b: library.contractors_statements(dialect=b), {
+        "postgres": "aa9bc8b3c9006fef4b7c57de20dbf07441d9c3c94ba98c123d26b6e0fb18c704",
+        "trino": "0a84d088c56bb39e52a4581973af70e6ee00079abc548c6d2a71729987d57103",
+        "clickhouse": "4e973ff6b21c4dd768d059593aec8a30625ded63b55c35177f6a972b0707ed4d",
+        "bigquery": "898be6d6c9b50a80712d2ee2394954ccc1f246be38480b73e2d90b93b4cf61e8",
+        "snowflake": "6e3d94df7f57434fcfde75657c29495039f1335f958685668890b70f821a1c80",
+    }),
+    "mixed_numbers": (lambda b: mixed_numbers_statements(dialect=b), {
+        "postgres": "7de9f515ade3150a252b2c87f85395e8afdf104b7ce585c96c3e0b3f6304f8be",
+        "trino": "21d2671fc72d2ab8cf859ddea4a2beddc1dfc21381964405f4802e27ac896c03",
+        "clickhouse": "5c9ea55f991c0d19188c74d894cdca339d8246d6ecfef9adb5e7f7a924e975fb",
+        "bigquery": "3de3dff6d3c99b9ea64924d4a60dc889a9c349e470064d61a5feed0659fdb082",
+        "snowflake": "a1e0d2d9850b2b0f24334becb6e57356f66e40437d74eb3727d1af5e87d80a5a",
+    }),
+    "assignments": (lambda b: assignments_statements(dialect=b), {
+        "postgres": "9c4737175efd4ed54857425716dbcfd116df37536e0d9b7317e6454a9734956d",
+        "trino": "9c4737175efd4ed54857425716dbcfd116df37536e0d9b7317e6454a9734956d",
+        "clickhouse": "4bfff3d45376c475ae04f2090942a179413bc4009e308eb65efe1aeaf49d4373",
+        "bigquery": "2e260ee5c4844b7a460313a810070ece6432376ec7e36043e6dbc30b90201867",
+        "snowflake": "007906d359ffdb500eada212e3b581f7c02fa82eedd48d6dad63cf1be783f5bd",
+    }),
+    "grammar_ddl": (grammar.ddl, {
+        "sqlite": "3a48c6c0061dd3c50c244a2e46e892df81916e306124a94e35be367cdcc63d17",
+        "duckdb": "1e013b925bb285ed9fc904ccab9eb90629cfdbab404a6ac68a5a30c0eda082e6",
+        "postgres": "f45dead8d17d22b2c07729f035331a292f08941b16a46caaabdb2c15786d43bb",
+        "tsql": "66c5f89fffab7e7df72cc32377609bc2882763517c82877fca4f371b5330d10c",
+        "mysql": "5c57041ca96ee234b8dac9fe555afb78538eab414c818a3bd768f833bf003835",
+    }),
+}
+
+
+@pytest.mark.parametrize("group,backend", [(g, b) for g, (_, digests) in _UNCHANGED.items() for b in digests])
+def test_seed_unchanged_by_spark_seeding(group: str, backend: str) -> None:
+    statements, digests = _UNCHANGED[group]
+    assert _digest(statements(backend)) == digests[backend]
+
+
+def test_default_literal_still_doubles_quotes() -> None:
+    assert sql_literal("O'Brien") == "'O''Brien'"
+    assert sql_literal("C:\\x") == "'C:\\x'"
+
+
+def test_spark_seed_uses_spark_types_and_typed_temporals() -> None:
+    create, insert = server_table_statements(DT, backend="spark")
+    assert create == (
+        "CREATE TABLE dt (id INT, d1 DATE, d2 DATE, t1 TIMESTAMP_NTZ, t2 TIMESTAMP_NTZ, n DOUBLE) USING parquet"
+    )
+    assert insert.startswith(
+        "INSERT INTO dt VALUES (1, DATE '2024-01-31', DATE '2024-02-01', "
+        "TIMESTAMP_NTZ '2024-01-31 23:59:00', TIMESTAMP_NTZ '2024-02-01 00:01:00', 2.7)"
+    )
+
+
+def test_spark_literals_escape_with_backslashes() -> None:
+    """``''`` reads as one quote on Spark 4.1+ and as nothing on Spark 3.5; ``\\'`` is a quote on both."""
+    assert sql_literal("O'Brien", backslashes=True) == "'O\\'Brien'"
+    assert sql_literal("C:\\x", backslashes=True) == "'C:\\\\x'"
+    orders = next(s for s in grammar.spark_statements() if s.startswith("INSERT INTO orders"))
+    assert "'O\\'Brien'" in orders
+    assert "''" not in orders
+    assert "'C:\\\\temp'" in orders
+    lib = library.server_table_statements(library.LIB, dialect="spark")[1]
+    assert "'paid\\nlate'" in lib
+    assert "'c:\\\\x1'" in lib
+
+
+def test_spark_grammar_seed_has_no_keys_and_typed_temporals() -> None:
+    statements = grammar.spark_statements()
+    creates = [s for s in statements if s.startswith("CREATE TABLE")]
+    assert len(creates) == 3
+    assert all(s.endswith(" USING parquet") and "PRIMARY KEY" not in s for s in creates)
+    assert "created_at TIMESTAMP_NTZ, order_date DATE" in creates[0]
+    assert "`Region` STRING" in creates[1]
+    orders = next(s for s in statements if s.startswith("INSERT INTO orders"))
+    assert "TIMESTAMP_NTZ '2024-01-05 10:00:00', DATE '2024-01-05', '2024-12-25'" in orders
+
+
+def test_spark_list_seeds_cast_array_constructors() -> None:
+    create, insert = library.contractors_statements(dialect="spark")
+    assert "skills ARRAY<STRING>" in create
+    assert "scores ARRAY<INT>" in create
+    assert create.endswith(" USING parquet")
+    assert "CAST(ARRAY('sql', NULL) AS ARRAY<STRING>)" in insert
+    assert "CAST(ARRAY() AS ARRAY<INT>)" in insert
+    create, insert = mixed_numbers_statements(dialect="spark")
+    assert create == "CREATE TABLE mixed (id INT, scores ARRAY<INT>, prices ARRAY<DOUBLE>) USING parquet"
+    assert "(1, CAST(ARRAY(2, 3) AS ARRAY<INT>), CAST(ARRAY(2.0) AS ARRAY<DOUBLE>))" in insert
+    assert assignments_statements(dialect="spark")[0].endswith(" USING parquet")
+
+
+def test_spark_percentile_seed_types_dates() -> None:
+    create, insert, *_ = percentiles.statements(dialect="spark")
+    assert create == ("CREATE TABLE pq (id INT, grp STRING, grp2 STRING, amount INT, price DECIMAL(10,2), "
+                      "label STRING, sold_on DATE) USING parquet")
+    assert "(1, 'a', 'x', 10, 10.00, 'pear', DATE '2024-01-05')" in insert
+
+
+def test_spark_zone_seed_stores_instants_as_utc() -> None:
+    create, insert, marks_create, marks_insert = zones.spark_statements()
+    assert create == (
+        "CREATE TABLE orders (id INT, amount DOUBLE, ordered_at TIMESTAMP_NTZ, paid_at TIMESTAMP, "
+        "local_slot TIMESTAMP_NTZ, order_day DATE, created_raw TIMESTAMP_NTZ) USING parquet"
+    )
+    assert insert.startswith(
+        "INSERT INTO orders VALUES (1, 10.0, TIMESTAMP_NTZ '2025-01-01 03:30:00', "
+        "TIMESTAMP '2025-01-01 03:30:00+00:00', TIMESTAMP_NTZ '2025-01-01 09:00:00', DATE '2025-01-01', "
+        "TIMESTAMP_NTZ '2025-01-01 03:30:00')"
+    )
+    assert insert == zones.spark_orders_insert(zones.ROWS)
+    assert marks_create == "CREATE TABLE marks (marked_at TIMESTAMP_NTZ, label STRING) USING parquet"
+    assert "(TIMESTAMP_NTZ '2025-01-01 03:30:00', 'first')" in marks_insert
 
 
 def test_trino_seed_uses_trino_types_and_typed_temporals() -> None:
