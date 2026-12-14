@@ -219,10 +219,24 @@ def test_a_skip_the_datasource_name_causes_does_not_warn(tmp_path: Path) -> None
 def test_a_metric_that_needs_a_variable_at_save(tmp_path: Path) -> None:
     client = TestClient(create_app(storage=build_shop(tmp_path)))
     above = DatasetMetric(name="above", expression="sum(case when amount > {threshold} then 1 else 0 end)")
+    assert _put(client, orders_dataset().model_copy(update={"metrics": [*orders_dataset().metrics, above]})) == []
+    above = DatasetMetric(name="above", expression="sum(case when amount > {__threshold} then 1 else 0 end)")
     found = _put(client, orders_dataset().model_copy(update={"metrics": [*orders_dataset().metrics, above]}))
     assert [(w["member"], w["member_kind"], w["reason"]) for w in found] == [("above", "metric", "needs a variable")]
-    assert "cannot pass the variable threshold" in found[0]["detail"]
+    assert "cannot pass the variable __threshold" in found[0]["detail"]
     assert "leaves the whole dataset out" in found[0]["detail"]
+
+
+def test_a_field_with_the_name_of_a_parameter_at_save(tmp_path: Path) -> None:
+    client = TestClient(create_app(storage=build_shop(tmp_path)))
+    dataset = orders_dataset()
+    found = _put(client, dataset.model_copy(update={
+        "fields": [*dataset.fields, DatasetField(name="weight", datatype=DataType.INTEGER, expression="customer_id")]}))
+    assert [(w["member"], w["member_kind"], w["reason"]) for w in found] == [("weight", "field", "collision")]
+    detail = found[0]["detail"]
+    assert "the parameter 'weight' of weighted_avg" in detail
+    assert "where and orderBy" in detail
+    assert "stays selectable" in detail
 
 
 def test_a_relationship_to_its_own_dataset_at_save(tmp_path: Path) -> None:
@@ -239,8 +253,8 @@ def test_a_relationship_to_its_own_dataset_at_save(tmp_path: Path) -> None:
 
 def test_two_metrics_that_need_a_variable(tmp_path: Path) -> None:
     client = TestClient(create_app(storage=build_shop(tmp_path)))
-    above = DatasetMetric(name="above", expression="sum(case when amount > {high} then 1 else 0 end)")
-    below = DatasetMetric(name="below", expression="sum(case when amount < {low} then 1 else 0 end)")
+    above = DatasetMetric(name="above", expression="sum(case when amount > {__high} then 1 else 0 end)")
+    below = DatasetMetric(name="below", expression="sum(case when amount < {__low} then 1 else 0 end)")
     found = _put(client, orders_dataset().model_copy(update={"metrics": [*orders_dataset().metrics, above, below]}))
     [warning] = [w for w in found if w["reason"] == "needs a variable"]
     text = f"{warning.get('member')} {warning.get('detail')}"

@@ -82,40 +82,55 @@ def _same_scalars(a: Any, b: Any) -> bool:
         return str(a) == str(b)
 
 
-_TYPES = "{ __schema { types { name fields { name type { ofType { name } } } } } }"
+_TYPES = ("{ __schema { types { name enumValues { name } fields { name type { ofType { name } } "
+          "args { name type { kind ofType { name } } } } } } }")
 
 
-def _sampled_pairs(client: TestClient) -> dict[str, list[tuple[str, str]]]:
-    """Every function the demo offers, once: on the first field of the dataset with the fewest rows that offers it."""
-    types = {t["name"]: t["fields"] or [] for t in gql(client, _TYPES).json()["data"]["__schema"]["types"]}
+def _required_arguments(fn: dict[str, Any], *, enums: dict[str, list[str]]) -> dict[str, Any]:
+    """A value for each non-null argument of a function field: ``0.5`` for a number, the first value of an enum."""
+    return {a["name"]: 0.5 if a["type"]["ofType"]["name"] == "Float" else enums[a["type"]["ofType"]["name"]][0]
+            for a in fn["args"] if a["type"]["kind"] == "NON_NULL"}
+
+
+def _sampled_pairs(client: TestClient) -> dict[str, list[tuple[str, str, dict[str, Any]]]]:
+    """Every function the demo offers, once: on the first field of the dataset with the fewest rows that offers it,
+    with a value for each argument it requires."""
+    listed = gql(client, _TYPES).json()["data"]["__schema"]["types"]
+    types = {t["name"]: t["fields"] or [] for t in listed}
+    enums = {t["name"]: [v["name"] for v in t["enumValues"]] for t in listed if t["enumValues"]}
     datasets = [f["name"] for f in types["Namespace_jaffle_shop"]]
     counts = gql(client, "{ jaffle_shop { %s } }" % " ".join(f"{d} {{ aggregate {{ count }} }}" for d in datasets))
     rows = {d: r[0]["aggregate"]["count"] for d, r in counts.json()["data"]["jaffle_shop"].items()}
-    pairs: dict[str, list[tuple[str, str]]] = {}
+    pairs: dict[str, list[tuple[str, str, dict[str, Any]]]] = {}
     covered: set[str] = set()
     for dataset in sorted(datasets, key=lambda d: (rows[d], d)):
         for fn in types[f"jaffle_shop_{dataset}_AggregateFunctions"]:
             if fn["name"] != "count" and fn["name"] not in covered:
                 covered.add(fn["name"])
-                pairs.setdefault(dataset, []).append((fn["name"], types[fn["type"]["ofType"]["name"]][0]["name"]))
+                pairs.setdefault(dataset, []).append((fn["name"], types[fn["type"]["ofType"]["name"]][0]["name"],
+                                                      _required_arguments(fn, enums=enums)))
     return pairs
 
 
 def test_every_offered_aggregation_runs_as_rest_runs_it(demo_client: TestClient) -> None:
     for dataset, pairs in _sampled_pairs(demo_client).items():
-        selection = " ".join(f"{fn} {{ {field} }}" for fn, field in pairs)
+        selection = " ".join(
+            f"{fn}{'(' + ', '.join(f'{k}: {v}' for k, v in given.items()) + ')' if given else ''} {{ {field} }}"
+            for fn, field, given in pairs)
         graphql = gql(demo_client, f"{{ jaffle_shop {{ {dataset} {{ aggregate {{ {selection} }} }} }} }}")
         assert "errors" not in graphql.json(), graphql.text
         got = graphql.json()["data"]["jaffle_shop"][dataset][0]["aggregate"]
         rest = demo_client.post("/query", json={
             "population": dataset,
             "metrics": [
-                {"formula": f"{fn}({dataset}.{field})", "alias": f"m{i}"} for i, (fn, field) in enumerate(pairs)
+                {"formula": f"{fn}({dataset}.{field}" + "".join(
+                    f", {k}={v if isinstance(v, float) else f'{dataset}.{v}'}" for k, v in given.items()) + ")",
+                 "alias": f"m{i}"} for i, (fn, field, given) in enumerate(pairs)
             ],
         })
         assert rest.status_code == 200, rest.text
         row = rest.json()["data"][0]
-        for i, (fn, field) in enumerate(pairs):
+        for i, (fn, field, _given) in enumerate(pairs):
             want = next(v for k, v in row.items() if k.split(".")[-1] == f"m{i}")
             if fn in ("first", "last"):  # the demo's default time dimension is a date, so many rows tie
                 continue

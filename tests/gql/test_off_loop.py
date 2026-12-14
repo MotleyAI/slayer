@@ -22,7 +22,7 @@ import slayer.graphql.translate as translate
 from slayer.api.server import create_app
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.graphql.scalars import SCALARS
-from tests._graphql_fixtures import GRAPHQL_RESPONSE, build_shop
+from tests._graphql_fixtures import GRAPHQL_RESPONSE, build_parameter_shop, build_shop, variable_orders
 
 T = TypeVar("T")
 # graphql-core 3.3 completes a leaf with ``coerce_output_value``; 3.2 with ``serialize``.
@@ -150,6 +150,26 @@ def test_request_steps_run_off_the_event_loop(tmp_path: Path, monkeypatch: pytes
     assert response.status_code == 200, response.text
     assert "errors" not in response.json(), response.text
     assert set(threads.by_step) == {"parse", "validate", "translate", "shape", "encode"}
+    assert {step: loop_thread in ran for step, ran in threads.by_step.items()} == dict.fromkeys(threads.by_step, False)
+
+
+def test_arguments_are_read_off_the_event_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = create_app(storage=build_parameter_shop(tmp_path, orders=variable_orders()))
+    threads = _Threads()
+
+    async def scenario() -> tuple[httpx.Response, int]:
+        await app.state.graphql_schema.get()
+        monkeypatch.setattr(translate, "_segment", threads.spy("arguments", translate._segment))
+        monkeypatch.setattr(translate._Builder, "_arguments", threads.spy("call", translate._Builder._arguments))
+        response = await _post(app, '{ shop { orders(variables: {max_amount: 1000, wanted: "paid"}) '
+                                    "{ big_orders aggregate { trimmed_mean(high: 100) { amount } } } } }")
+        return response, threading.get_ident()
+
+    response, loop_thread = asyncio.run(scenario())
+    assert response.status_code == 200, response.text
+    assert response.json() == {"data": {"shop": {"orders": [
+        {"big_orders": 4, "aggregate": {"trimmed_mean": {"amount": 25.0}}}]}}}
+    assert set(threads.by_step) == {"arguments", "call"}
     assert {step: loop_thread in ran for step, ran in threads.by_step.items()} == dict.fromkeys(threads.by_step, False)
 
 

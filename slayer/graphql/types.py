@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -28,6 +29,7 @@ from graphql import (
 )
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.aggregation_eligibility import AggregationParameter
 from slayer.core.enums import DataType
 from slayer.core.granularity import CustomGranularity, bucket_type
 from slayer.core.models import SlayerDataset
@@ -40,7 +42,17 @@ from slayer.graphql.names import (
     exposed_granularities,
     namespace_type_name,
 )
-from slayer.graphql.catalog import AGGREGATE, BuiltSchema, DatasetEntry, DatasetSpec, Resolver, SchemaMeta, dataset_specs
+from slayer.graphql.catalog import (
+    AGGREGATE,
+    BuiltSchema,
+    DatasetEntry,
+    DatasetSpec,
+    Resolver,
+    RootVariable,
+    SchemaMeta,
+    call_segment,
+    dataset_specs,
+)
 from slayer.graphql.members import COUNT, Member, ReturnedTypes
 from slayer.graphql.scalars import SCALARS
 
@@ -81,6 +93,7 @@ _DESCRIPTIONS = {
     "where": "Keeps rows whose members pass every condition; a condition on a metric or under aggregate keeps "
              "aggregated rows, and every value is bound as a literal.",
     "orderBy": "Sort keys, first one first; each entry names one member with ASC or DESC.",
+    "variables": "The values of the query variables, by name; a variable left out takes its default.",
     "limit": "The most objects to return.",
     "offset": "The number of objects to skip before the first one returned.",
     "timeZone": "An IANA time zone such as America/New_York. Time buckets, comparisons, relative operands such as "
@@ -201,6 +214,8 @@ class _DatasetTypes:
         self._all = all_types
         self._types = types
         self._stem = stem
+        self.stem = stem
+        self._enums: dict[str, GraphQLEnumType] = {}
         self.time = {name: self._time_types(name, member=member)
                      for name, member in spec.members.items() if member.is_time}
         self.functions = {kind: self._function_type(kind) for kind in _KINDS}
@@ -229,16 +244,61 @@ class _DatasetTypes:
             for kind in _KINDS}
         return _TimeTypes(output=types["output"], where=types["where"], order=types["order"])
 
+    def _field_enum(self, kind: str) -> GraphQLEnumType:
+        """The enum of the fields a field parameter takes, made on first use: every exposed field, or the numeric
+        ones."""
+        found = self._enums.get(kind)
+        if found is None:
+            numeric = kind == "numeric_field"
+            members = self.spec.members
+            found = self._enums[kind] = GraphQLEnumType(
+                f"{self._stem}_{'NumericField' if numeric else 'Field'}",
+                {f: GraphQLEnumValue(f, description=members[f].description if f in members else None)
+                 for f in self.spec.parameter_fields[kind]},
+                description=("A numeric field of the dataset, as the value of an aggregation parameter." if numeric
+                             else "A field of the dataset, as the value of an aggregation parameter."))
+        return found
+
+    def _parameter_type(self, parameter: AggregationParameter) -> Any:
+        """The type of a parameter as an argument or an input key: a ``Float`` or a field enum, non-null when the
+        dataset gives no default."""
+        of = SCALARS["Float"] if parameter.kind == "number" else self._field_enum(parameter.kind)
+        return GraphQLNonNull(of) if parameter.required else of
+
+    def _function_field(self, kind: Kind, *, fn: str, of: Any) -> Any:
+        """The field of one function under ``aggregate``; in the output it takes the function's parameters as
+        arguments and answers the object of the call those arguments name."""
+        description = self.spec.function_descriptions.get(fn)
+        parameters = self.spec.parameters.get(fn, [])
+        if kind != "output" or not parameters:
+            return _field(kind, of=_present(kind, of), description=description)
+        about = self.spec.parameter_descriptions[fn]
+        args = {p.name: GraphQLArgument(self._parameter_type(p), description=about[p.name]) for p in parameters}
+
+        def resolve_call(source: Any, _info: Any, **arguments: Any) -> Any:
+            return source.get(call_segment(fn, arguments=arguments))
+
+        return GraphQLField(GraphQLNonNull(of), args=args, resolve=resolve_call, description=description)
+
     def _function_type(self, kind: Kind) -> Any:
-        """The type of the ``aggregate`` container: the row count, then one field per function."""
+        """The type of the ``aggregate`` container: the row count, then one field per function. In ``where`` and
+        ``orderBy`` a function's input has a key per parameter beside its field keys, less the fields of a
+        parameter's name."""
         spec, leaf = self.spec, self._types.leaf
         fields = {COUNT: _field(kind, of=leaf(spec.count, kind=kind), description=_DESCRIPTIONS[COUNT])}
         for fn, members in spec.functions.items():
             if kind != "output" and not _comparable(members):
                 continue
-            of = _type(kind, name=f"{self._stem}_Aggregate{_SUFFIX[kind]}_{fn}", fields={
-                f: _field(kind, of=leaf(m, kind=kind), description=m.description) for f, m in members.items()})
-            fields[fn] = _field(kind, of=_present(kind, of), description=spec.function_descriptions.get(fn))
+            inner: dict[str, Any] = {}
+            if kind != "output":
+                about = spec.parameter_descriptions.get(fn, {})
+                inner = {p.name: GraphQLInputField(self._parameter_type(p), description=about[p.name])
+                         for p in spec.parameters.get(fn, [])}
+            hidden = spec.shadowed.get(fn, set()) if kind != "output" else set()
+            inner.update({f: _field(kind, of=leaf(m, kind=kind), description=m.description)
+                          for f, m in members.items() if f not in hidden})
+            of = _type(kind, name=f"{self._stem}_Aggregate{_SUFFIX[kind]}_{fn}", fields=inner)
+            fields[fn] = self._function_field(kind, fn=fn, of=of)
         return _type(kind, name=f"{self._stem}_AggregateFunctions{_SUFFIX[kind]}", fields=fields,
                      description=_DESCRIPTIONS[AGGREGATE])
 
@@ -262,6 +322,39 @@ class _DatasetTypes:
         return fields
 
 
+def _variable_description(variable: RootVariable, *, root: str) -> str:
+    """The description of one field of a variables input: the datasets that read the variable when the root dataset
+    is not the only one, its default, and which datasets need a value."""
+    others = [d for d in variable.datasets if d != root]
+    readers = f" of {', '.join(variable.datasets)}" if others else ""
+    about = f"The query variable {variable.name}{readers}."
+    if variable.default is not None:
+        about += f" Without a value, the default applies: {json.dumps(variable.default)}."
+    if variable.required:
+        about += " The dataset sets no default, so a value is required."
+    needing = [d for d in variable.undefaulted if d != root]
+    if needing:
+        about += (f" {', '.join(needing)} {'sets' if len(needing) == 1 else 'set'} no default, so a query that reads "
+                  f"{'it' if len(needing) == 1 else 'one of them'} needs the value.")
+    return about
+
+
+def _variables_argument(entry: DatasetEntry, *, stem: str) -> GraphQLArgument | None:
+    """The ``variables`` argument of a dataset root field, or ``None`` when its input has no field: one ``Value``
+    field per variable, non-null where the root dataset gives no default, which makes the argument non-null."""
+    variables = entry.variables()
+    if not variables:
+        return None
+    value = SCALARS["Value"]
+    fields = {v.name: GraphQLInputField(GraphQLNonNull(value) if v.required else value,
+                                        description=_variable_description(v, root=entry.dataset))
+              for v in variables}
+    of = GraphQLInputObjectType(f"{stem}_Variables", fields,
+                                description="The values of the query variables a root field passes to its query.")
+    required = any(v.required for v in variables)
+    return GraphQLArgument(GraphQLNonNull(of) if required else of, description=_DESCRIPTIONS["variables"])
+
+
 def _root_field(entry: DatasetEntry, *, types: _DatasetTypes, resolve: Resolver) -> GraphQLField:
     args: dict[str, GraphQLArgument] = {
         "where": GraphQLArgument(types.own[("where", False)], description=_DESCRIPTIONS["where"]),
@@ -271,6 +364,9 @@ def _root_field(entry: DatasetEntry, *, types: _DatasetTypes, resolve: Resolver)
         "offset": GraphQLArgument(SCALARS["Int"], description=_DESCRIPTIONS["offset"]),
         "timeZone": GraphQLArgument(GraphQLString, description=_DESCRIPTIONS["timeZone"]),
     }
+    variables = _variables_argument(entry, stem=types.stem)
+    if variables is not None:
+        args["variables"] = variables
 
     def resolve_dataset(_root: Any, info: Any, **kwargs: Any) -> Any:
         return resolve(entry, info=info, arguments=kwargs)

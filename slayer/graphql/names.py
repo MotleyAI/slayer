@@ -9,7 +9,7 @@ from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from slayer.core.aggregation_eligibility import custom_aggregations, offered_aggregations
+from slayer.core.aggregation_eligibility import aggregation_parameters, custom_aggregations, offered_aggregations
 from slayer.core.enums import TEMPORAL_DATATYPES
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import SlayerDataset
@@ -38,7 +38,8 @@ FIXED_TYPE_NAMES = frozenset({
       for suffix in ("", "Filter", "ListFilter")),
 })
 _DATASET_TYPE_SUFFIXES = ("", "_Aggregate", "_Where", "_AggregateWhere", "_Order", "_AggregateOrder",
-                          "_AggregateFunctions", "_AggregateFunctionsWhere", "_AggregateFunctionsOrder")
+                          "_AggregateFunctions", "_AggregateFunctionsWhere", "_AggregateFunctionsOrder",
+                          "_NumericField", "_Field", "_Variables")
 _FUNCTION_TYPE_KINDS = ("Aggregate", "AggregateWhere", "AggregateOrder")
 _TIME_TYPE_KINDS = ("Time", "TimeWhere", "TimeOrder")
 _NAME_ADVICE = "name the relationships so that each has a token of its own"
@@ -66,6 +67,8 @@ class SkippedName(BaseModel):
     kind: SkipKind
     reason: SkipReason
     detail: str | None = None
+    # The functions whose ``where`` and ``orderBy`` inputs alone leave the member out; none: every type does.
+    functions: tuple[str, ...] = ()
 
 
 class AdjustedName(BaseModel):
@@ -90,7 +93,17 @@ class GraphQLNames(BaseModel):
     def left_out(self, *, datasource: str, dataset: str) -> set[tuple[str, str]]:
         """The ``(kind, name)`` of each member of a dataset that is left out."""
         return {(s.kind, s.member) for s in self.skipped
-                if s.datasource == datasource and s.dataset == dataset and s.member is not None}
+                if s.datasource == datasource and s.dataset == dataset and s.member is not None and not s.functions}
+
+    def shadowed(self, *, datasource: str, dataset: str) -> dict[str, set[str]]:
+        """Each function of a dataset with the fields its ``where`` and ``orderBy`` inputs leave out for a
+        parameter of their name."""
+        out: dict[str, set[str]] = {}
+        for s in self.skipped:
+            if s.datasource == datasource and s.dataset == dataset and s.member is not None:
+                for function in s.functions:
+                    out.setdefault(function, set()).add(s.member)
+        return out
 
 
 def valid_graphql_name(name: str) -> bool:
@@ -200,6 +213,25 @@ def exposed_functions(dataset: SlayerDataset, *, left_out: set[tuple[str, str]])
     return {n: by_function[n] for n in order}
 
 
+def parameter_collisions(
+    dataset: SlayerDataset, *, datasource: str, functions: dict[str, list[str]],
+) -> list[SkippedName]:
+    """Each exposed field that has the name of a parameter of a function taking it, once, with those functions: the
+    parameter keeps the name in the function's ``where`` and ``orderBy`` inputs."""
+    by_field: dict[str, list[str]] = {}
+    for function, fields in functions.items():
+        parameters = {p.name for p in aggregation_parameters(dataset, agg=function)}
+        for field in fields:
+            if field in parameters:
+                by_field.setdefault(field, []).append(function)
+    return [SkippedName(
+        datasource=datasource, dataset=dataset.name, member=field, kind="field", reason="collision",
+        detail=f"the parameter {field!r} of {', '.join(found)} has the name, so the where and orderBy inputs of "
+               f"{'that function leave' if len(found) == 1 else 'those functions leave'} the field out; it stays "
+               "selectable",
+        functions=tuple(found)) for field, found in by_field.items()]
+
+
 def time_fields(dataset: SlayerDataset, *, left_out: set[tuple[str, str]]) -> list[str]:
     """The exposed fields that are time objects: a date or a timestamp."""
     return [f.name for f in dataset.fields
@@ -249,26 +281,35 @@ class _Round(BaseModel):
     skipped: list[SkippedName] = Field(default_factory=list)
 
 
+def nameable_variable(name: str) -> bool:
+    """Whether a GraphQL client can give the query variable ``name``: GraphQL keeps names that start with ``__``."""
+    return not name.startswith("__")
+
+
 def _variable_problem(dataset: SlayerDataset) -> tuple[SkipReason, str] | None:
-    """Why a GraphQL query cannot run on ``dataset``: a reserved query variable, or one the caller must supply."""
+    """Why a GraphQL query cannot run on ``dataset``: a reserved query variable, or one with no default that a
+    GraphQL client cannot name."""
     reserved = reserved_query_variable(dataset)
     if reserved is not None:
         return _RESERVED_NAME, f"its query variable {reserved!r} starts with the reserved '__slayer_'"
-    required = extract_dataset_variables(dataset).required
+    required = [name for name in extract_dataset_variables(dataset).required if not nameable_variable(name)]
     if not required:
         return None
     metrics = [name for name, _variables in metrics_needing_variables(dataset)]
     if metrics:
-        return _NEEDS_A_VARIABLE, f"the saved metrics {', '.join(metrics)} need a variable the caller must supply"
-    return _NEEDS_A_VARIABLE, f"its query needs the variable {', '.join(sorted(required))}"
+        return _NEEDS_A_VARIABLE, (f"the saved metrics {', '.join(metrics)} need the variable "
+                                   f"{', '.join(sorted(required))}, which a GraphQL client cannot name")
+    return _NEEDS_A_VARIABLE, (f"its query needs the variable {', '.join(sorted(required))}, which a GraphQL client "
+                               "cannot name")
 
 
 def metrics_needing_variables(dataset: SlayerDataset) -> list[tuple[str, list[str]]]:
-    """Each named saved metric, in model order, with the variables it needs that the dataset gives no default."""
+    """Each named saved metric, in model order, with the variables it needs that the dataset gives no default and
+    that a GraphQL client cannot name."""
     defaults = set(dataset.query_variables or {})
     out: list[tuple[str, list[str]]] = []
     for metric in dataset.metrics:
-        needed = sorted(set(variable_names(metric.text)) - defaults)
+        needed = sorted(v for v in set(variable_names(metric.text)) - defaults if not nameable_variable(v))
         if needed and metric.name is not None:
             out.append((metric.name, needed))
     return out
@@ -277,7 +318,8 @@ def metrics_needing_variables(dataset: SlayerDataset) -> list[tuple[str, list[st
 def _queryable(
     datasets: list[SlayerDataset], *, datasource: str, skipped: list[SkippedName], rules: MemberRules,
 ) -> list[SlayerDataset]:
-    """The non-hidden datasets a GraphQL query can run on; one with a reserved or required variable is left out."""
+    """The non-hidden datasets a GraphQL query can run on; one with a reserved variable, or with a variable that has
+    no default and that a GraphQL client cannot name, is left out."""
     out: list[SlayerDataset] = []
     for dataset in datasets:
         if dataset.hidden:
@@ -301,7 +343,7 @@ class Decided(BaseModel):
 
     @property
     def left_out(self) -> set[tuple[str, str]]:
-        return {(s.kind, s.member) for s in self.unexposed if s.member is not None}
+        return {(s.kind, s.member) for s in self.unexposed if s.member is not None and not s.functions}
 
 
 class MemberRules:
@@ -352,8 +394,10 @@ class MemberRules:
             shown = {*exposed, dataset.name}
             unexposed = unexposed_members(dataset, datasource=datasource, universe=local, exposed=shown)
             left_out = {(s.kind, s.member) for s in unexposed if s.member is not None}
+            functions = exposed_functions(dataset, left_out=left_out)
+            unexposed = [*unexposed, *parameter_collisions(dataset, datasource=datasource, functions=functions)]
             found = self._kept[key] = Decided(
-                unexposed=unexposed, functions=exposed_functions(dataset, left_out=left_out),
+                unexposed=unexposed, functions=functions,
                 times=time_fields(dataset, left_out=left_out),
                 unaddressable=_unaddressable(local, datasource=datasource, of=dataset.name, exposed=shown))
         self._used.add(key)
@@ -534,7 +578,8 @@ def graphql_name_warnings(
             data_source=saved.data_source, dataset=saved.name, member=needing[0][0], member_kind="metric",
             reason=_NEEDS_A_VARIABLE,
             detail=f"the GraphQL API cannot pass the variable{'s' if len(variables) > 1 else ''} "
-                   f"{', '.join(variables)}{named}, so it leaves the whole dataset out"))
+                   f"{', '.join(variables)}{named}: a GraphQL name cannot start with '__', and the dataset sets no "
+                   "default, so it leaves the whole dataset out"))
     return warned
 
 
@@ -560,6 +605,6 @@ def register_name_warnings(engine: SlayerQueryEngine) -> None:
     engine.save_warning_providers.append(NameWarnings())
 
 
-def _identity(skip: SkippedName) -> tuple[str, str | None, str | None, str, str]:
+def _identity(skip: SkippedName) -> tuple[str, str | None, str | None, str, str, tuple[str, ...]]:
     """A skip without its detail, which names rivals that a save can add to."""
-    return skip.datasource, skip.dataset, skip.member, skip.kind, skip.reason
+    return skip.datasource, skip.dataset, skip.member, skip.kind, skip.reason, skip.functions

@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from graphql import GraphQLSchema
 from pydantic import BaseModel, ConfigDict, Field
 
+from slayer.core.aggregation_eligibility import AggregationParameter, aggregation_parameters, parameter_fields
 from slayer.core.granularity import CustomGranularity
+from slayer.core.query import extract_dataset_variables
 from slayer.graphql.names import (
     TIME_VALUE_FIELD,
     AdjustedName,
@@ -19,6 +22,7 @@ from slayer.graphql.names import (
     SkippedName,
     graphql_hops,
     hop_field_name,
+    nameable_variable,
 )
 from slayer.core.models import SlayerDataset
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token, provably_to_one
@@ -30,6 +34,7 @@ from slayer.graphql.members import (
     dimensions,
     function_description,
     functions,
+    parameter_description,
     row_count,
     saved_metrics,
 )
@@ -40,6 +45,62 @@ AGGREGATE = "aggregate"
 ANSWERS_PER_SCHEMA = 32
 # Answers a dataset root field during execution, which runs no query.
 Resolver = Callable[..., Any]
+
+
+def call_segment(function: str, *, arguments: Mapping[str, Any]) -> str:
+    """The key of one call of ``function`` in a shaped row: its name alone without arguments, else its name with
+    the arguments in a fixed form, which no field name can be. Equal argument sets give equal keys: a null argument
+    is no argument, and a number is read as a float."""
+    given = {name: float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else value
+             for name, value in sorted(arguments.items()) if value is not None}
+    return f"{function}({json.dumps(given)})" if given else function
+
+
+def function_input(
+    value: Mapping[str, Any], *, parameters: list[AggregationParameter],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A function's ``where`` or ``orderBy`` input split into its parameter keys and its field keys; a key with the
+    name of a parameter is the parameter."""
+    names = {p.name for p in parameters}
+    return ({k: v for k, v in value.items() if k in names}, {k: v for k, v in value.items() if k not in names})
+
+
+def split_segment(segment: str) -> tuple[str, dict[str, Any]]:
+    """The function and arguments of a key ``call_segment`` wrote; any other path segment has no arguments."""
+    function, called, rest = segment.partition("(")
+    return function, json.loads(rest[:-1]) if called else {}
+
+
+class Variable(BaseModel):
+    """A query variable of one dataset as a GraphQL client gives it: whether the dataset requires it, its default,
+    and whether the dataset's SQL or a filter reads it, which a query through a relationship reaches."""
+
+    name: str
+    required: bool
+    default: Any = None
+    in_sql: bool = False
+
+
+class RootVariable(BaseModel):
+    """A field of a root field's variables input: the datasets that read the variable, the root dataset first, and
+    those among them that give it no default."""
+
+    name: str
+    required: bool
+    default: Any = None
+    datasets: list[str]
+    undefaulted: list[str] = Field(default_factory=list)
+
+
+def dataset_variables(dataset: SlayerDataset) -> dict[str, Variable]:
+    """The query variables of ``dataset`` a GraphQL client can name, declared ones first, then by name."""
+    referenced = extract_dataset_variables(dataset)
+    in_sql = extract_dataset_variables(dataset.model_copy(update={"metrics": []}))
+    read_by_sql = {*in_sql.required, *in_sql.optional}
+    names = dict.fromkeys([*dataset.query_variables, *sorted({*referenced.required, *referenced.optional})])
+    return {name: Variable(name=name, required=name in referenced.required,
+                           default=dataset.query_variables.get(name), in_sql=name in read_by_sql)
+            for name in names if nameable_variable(name)}
 
 
 class Hop(BaseModel):
@@ -59,6 +120,14 @@ class DatasetSpec(BaseModel):
     members: dict[str, Member] = Field(default_factory=dict)
     functions: dict[str, dict[str, Member]] = Field(default_factory=dict)
     function_descriptions: dict[str, str | None] = Field(default_factory=dict)
+    # Each function's parameters a caller sets, in argument order.
+    parameters: dict[str, list[AggregationParameter]] = Field(default_factory=dict)
+    # The values of each field enum the parameters use, by parameter kind.
+    parameter_fields: dict[str, list[str]] = Field(default_factory=dict)
+    # Each function's fields that its ``where`` and ``orderBy`` inputs leave out for a parameter of their name.
+    shadowed: dict[str, set[str]] = Field(default_factory=dict)
+    variables: dict[str, Variable] = Field(default_factory=dict)
+    parameter_descriptions: dict[str, dict[str, str]] = Field(default_factory=dict)
     hops: dict[str, Hop] = Field(default_factory=dict)
     count: Member = Field(default_factory=row_count)
 
@@ -77,6 +146,13 @@ class Resolved(BaseModel):
     member: Member
     tokens: tuple[str, ...]
     grain: str | None = None
+    # For a field under a function: the function, the field, the function's parameters, the arguments of this call
+    # by parameter name, and the GraphQL path of the function, which names an argument in an error.
+    function: str | None = None
+    field: str | None = None
+    parameters: list[AggregationParameter] = Field(default_factory=list)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    site: str = ""
 
 
 def _resolved_member(member: Member, *, rest: tuple[str, ...], tokens: tuple[str, ...]) -> Resolved | None:
@@ -106,6 +182,29 @@ class DatasetEntry(BaseModel):
     def root(self) -> DatasetSpec:
         return self.datasets[self.dataset]
 
+    def variables(self) -> list[RootVariable]:
+        """The fields of the root field's variables input: each variable of the root dataset, then each variable
+        that the SQL or a filter of a dataset reached through relationship fields reads; one name is one field.
+        A field is required only when the root dataset gives its variable no default."""
+        found: dict[str, RootVariable] = {}
+        seen, frontier = {self.dataset}, [self.root]
+        while frontier:
+            spec = frontier.pop(0)
+            for variable in spec.variables.values():
+                own = spec.name == self.dataset
+                if not own and not variable.in_sql:
+                    continue
+                field = found.setdefault(variable.name, RootVariable(
+                    name=variable.name, required=own and variable.required, default=variable.default, datasets=[]))
+                field.datasets.append(spec.name)
+                if variable.default is None:
+                    field.undefaulted.append(spec.name)
+            for hop in spec.hops.values():
+                if hop.target not in seen and hop.target in self.datasets:
+                    seen.add(hop.target)
+                    frontier.append(self.datasets[hop.target])
+        return list(found.values())
+
     def spec_at(self, fields: tuple[str, ...]) -> DatasetSpec:
         """The dataset the relationship ``fields`` lead to from the root."""
         spec = self.root
@@ -125,7 +224,10 @@ class DatasetEntry(BaseModel):
         rest = path[i + 1:]
         if i < len(path) and path[i] == AGGREGATE:
             aggregation = spec.aggregation(rest)
-            return None if aggregation is None else Resolved(member=aggregation, tokens=tokens)
+            if aggregation is None or len(rest) != 2:
+                return None if aggregation is None else Resolved(member=aggregation, tokens=tokens)
+            return Resolved(member=aggregation, tokens=tokens, function=rest[0], field=rest[1],
+                            parameters=spec.parameters.get(rest[0], []))
         member = spec.members.get(path[i]) if i < len(path) else None
         if member is None or (to_many and member.kind == "dimension"):
             return None
@@ -191,19 +293,41 @@ def _relationship_description(edge: OrientedRelationship, *, datasets: dict[str,
     return found[0].description if len(found) == 1 else None
 
 
+def _parameters(spec: DatasetSpec, *, dataset: SlayerDataset, left_out: set[tuple[str, str]]) -> None:
+    """``spec`` gains each function's parameters and the field enums they use. A parameter with a default whose
+    enum would be empty is no argument, and a function that requires one is left out."""
+    fields = {kind: [f for f in parameter_fields(dataset, kind=kind) if ("field", f) not in left_out]
+              for kind in ("numeric_field", "field")}
+    for function in list(spec.functions):
+        found = aggregation_parameters(dataset, agg=function)
+        usable = [p for p in found if p.kind == "number" or fields[p.kind]]
+        if any(p.required for p in found if p not in usable):
+            del spec.functions[function], spec.function_descriptions[function]
+            continue
+        if usable:
+            spec.parameters[function] = usable
+            spec.parameter_descriptions[function] = {
+                p.name: parameter_description(dataset, function=function, parameter=p) for p in usable}
+        for parameter in usable:
+            if parameter.kind != "number":
+                spec.parameter_fields[parameter.kind] = fields[parameter.kind]
+
+
 def _spec(
-    dataset: SlayerDataset, *, left_out: set[tuple[str, str]], datasets: dict[str, SlayerDataset],
-    universe: dict[str, SlayerDataset],
+    dataset: SlayerDataset, *, left_out: set[tuple[str, str]], shadowed: dict[str, set[str]],
+    datasets: dict[str, SlayerDataset], universe: dict[str, SlayerDataset],
     returned: dict[str, ReturnedType], granularities: list[CustomGranularity], defined: list[CustomGranularity],
 ) -> DatasetSpec:
     """The dataset's members, functions under ``aggregate`` and relationships, less what GraphQL leaves out."""
-    spec = DatasetSpec(name=dataset.name, description=dataset.description)
+    spec = DatasetSpec(name=dataset.name, description=dataset.description, variables=dataset_variables(dataset))
     for kind, members in (("field", dimensions(dataset, granularities=granularities, defined=defined)),
                           ("metric", saved_metrics(dataset, returned=returned))):
         spec.members.update({m.name: m for m in members if (kind, m.name) not in left_out})
     for function, members in functions(dataset, left_out=left_out, returned=returned).items():
         spec.functions[function] = {m.name: m for m in members}
         spec.function_descriptions[function] = function_description(dataset, function=function)
+    _parameters(spec, dataset=dataset, left_out=left_out)
+    spec.shadowed = {fn: fields for fn, fields in shadowed.items() if fn in spec.functions}
     for edge in graphql_hops(dataset, universe=universe, exposed=datasets):
         token = canonical_token(edge)
         if ("relationship", token) not in left_out:
@@ -226,6 +350,7 @@ def dataset_specs(
     for name, dataset in by_name.items():
         try:
             specs[fields[name]] = _spec(dataset, left_out=names.left_out(datasource=datasource, dataset=name),
+                                        shadowed=names.shadowed(datasource=datasource, dataset=name),
                                         datasets=by_name, universe=universe,
                                         returned=returned.get(datasource, {}).get(name, {}),
                                         granularities=granularities, defined=defined)

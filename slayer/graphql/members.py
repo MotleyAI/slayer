@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from slayer.core.aggregation_eligibility import AggregationParameter, aggregation_parameters, parameter_fields
 from slayer.core.enums import (
     BUILTIN_AGGREGATION_DESCRIPTIONS,
     LIST_AGGREGATIONS,
+    PERCENTILE_AGGREGATIONS,
     TEMPORAL_DATATYPES,
     TIME_TRANSFORMS,
     DataType,
@@ -28,6 +31,7 @@ from slayer.graphql.names import ROW_COUNT, GraphQLNames, exposed_functions
 from slayer.core.models import DatasetField, SlayerDataset, builtin_semantics
 from slayer.core.syntax import (
     AggCall,
+    Literal as SyntaxLiteral,
     Ref,
     TransformCall,
     canonical_metric_text,
@@ -107,8 +111,28 @@ def _ref(name: str) -> str:
     return canonical_metric_text(Ref(name=name))
 
 
-def _function_text(field: str, *, function: str) -> str:
-    return canonical_metric_text(AggCall(source=Ref(name=field), agg=function))
+def function_text(field: str, *, function: str, arguments: tuple[tuple[str, Any], ...] = ()) -> str:
+    """The call of ``function`` on ``field`` with ``arguments``, each a syntax node by parameter name."""
+    return canonical_metric_text(AggCall(source=Ref(name=field), agg=function, kwargs=arguments))
+
+
+def _stand_ins(
+    dataset: SlayerDataset, *, function: str, left_out: set[tuple[str, str]],
+) -> tuple[tuple[str, Any], ...]:
+    """A value for each parameter of ``function`` that has no default, so that its call plans: ``0.5`` for a
+    percentile's fraction, ``0`` for any other number, and the first field a field parameter takes."""
+    out: list[tuple[str, Any]] = []
+    for parameter in aggregation_parameters(dataset, agg=function):
+        if not parameter.required:
+            continue
+        if parameter.kind == "number":
+            fraction = function in PERCENTILE_AGGREGATIONS
+            out.append((parameter.name, SyntaxLiteral(value=Decimal("0.5") if fraction else Decimal(0))))
+            continue
+        fields = [f for f in parameter_fields(dataset, kind=parameter.kind) if ("field", f) not in left_out]
+        if fields:
+            out.append((parameter.name, Ref(name=fields[0])))
+    return tuple(out)
 
 
 def dimensions(
@@ -175,11 +199,28 @@ def _function_member(field: DatasetField, *, function: str, returned: dict[str, 
     """One field under a function: a list function is a list of the field's type, any other is typed by the value
     its query returns."""
     description = describe(label=field.label, description=field.description)
-    expression = _function_text(field.name, function=function)
+    expression = function_text(field.name, function=function)
     if function in LIST_AGGREGATIONS:
         return Member(kind="metric", name=field.name, expression=expression, data_type=DataType.ARRAY,
                       element_type=field.datatype, description=description)
     return _metric(name=field.name, expression=expression, returned=returned, description=description)
+
+
+_PARAMETER_MEANINGS = {
+    "p": "The fraction of the ordered values at or below the result, from 0 to 1.",
+    "weight": "The field that weighs each value.",
+    "other": "The second field of the pair.",
+}
+
+
+def parameter_description(dataset: SlayerDataset, *, function: str, parameter: AggregationParameter) -> str:
+    """The description of one parameter: what a built-in's parameter is, and the default the dataset gives it."""
+    definition = next((a for a in dataset.aggregations if a.name == function), None)
+    builtin = function in BUILTIN_AGGREGATION_DESCRIPTIONS and builtin_semantics(definition)
+    about = _PARAMETER_MEANINGS[parameter.name] if builtin else f"The parameter {parameter.name} of {function}."
+    if parameter.default is None:
+        return f"{about} The dataset sets no default, so a value is required."
+    return f"{about} Without a value, the dataset's default applies: {parameter.default}."
 
 
 def function_description(dataset: SlayerDataset, *, function: str) -> str | None:
@@ -326,7 +367,8 @@ async def returned_types(
                 continue
             left_out = names.left_out(datasource=datasource, dataset=dataset.name)
             metrics = [m.name for m in dataset.metrics if m.name is not None and ("metric", m.name) not in left_out]
-            stands_for = _representatives(dataset, functions=exposed_functions(dataset, left_out=left_out))
+            stands_for = _representatives(dataset, functions=exposed_functions(dataset, left_out=left_out),
+                                          left_out=left_out)
             calls = list(dict.fromkeys(stands_for.values()))
             key = (database_types.get(datasource, ""), dataset.name, *metrics, "|", *calls, "|",
                    components[dataset.name])
@@ -341,10 +383,13 @@ async def returned_types(
     return out
 
 
-def _representatives(dataset: SlayerDataset, *, functions: dict[str, list[str]]) -> dict[str, str]:
+def _representatives(
+    dataset: SlayerDataset, *, functions: dict[str, list[str]], left_out: set[tuple[str, str]],
+) -> dict[str, str]:
     """Each function call to type, with the call typed in its place: the first call of the same function over a
     field of the same declared type, since the planned type follows the declared type; a field with no declared
-    type, or that cannot run, stands for itself."""
+    type, or that cannot run, stands for itself. The call typed gives each parameter without a default a stand-in
+    value, which no request's query ever holds."""
     declared = {f.name: (f.datatype, f.element_type) for f in dataset.fields
                 if f.datatype is not None and f.load_warning is None}
     first: dict[tuple[str, object], str] = {}
@@ -352,8 +397,9 @@ def _representatives(dataset: SlayerDataset, *, functions: dict[str, list[str]])
     for fn, fields in functions.items():
         if fn in LIST_AGGREGATIONS:
             continue
+        arguments = _stand_ins(dataset, function=fn, left_out=left_out)
         for field in fields:
-            call = _function_text(field, function=fn)
             key = (fn, declared.get(field, field))
-            out[call] = first.setdefault(key, call)
+            out[function_text(field, function=fn)] = first.setdefault(
+                key, function_text(field, function=fn, arguments=arguments))
     return out

@@ -207,7 +207,7 @@ async def test_a_rest_model_save_returns_the_spelling_warning(storage: StorageBa
     with recorded_warnings():
         resp = client.post("/datasets", json=body.model_dump(mode="json"))
     assert resp.status_code == 200, resp.text
-    kinds = [(w["kind"], w.get("canonical")) for w in resp.json()["warnings"]]
+    kinds = [(w["kind"], w.get("canonical")) for w in resp.json()["warnings"] if w["kind"] != "graphql_name"]
     assert sorted(kinds) == [("deprecated_spelling", "="), ("deprecated_spelling", "IS NOT NULL")]
 
 

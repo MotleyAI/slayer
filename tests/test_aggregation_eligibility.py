@@ -1,4 +1,4 @@
-"""The aggregations a dataset offers with no argument from the caller are exactly ones the engine binds."""
+"""The aggregations a dataset offers are exactly ones the engine binds, given a value for each required parameter."""
 
 from __future__ import annotations
 
@@ -8,7 +8,13 @@ import pytest
 import yaml
 
 from slayer.async_utils import run_sync
-from slayer.core.aggregation_eligibility import AggregationEligibility, custom_aggregations, offered_aggregations
+from slayer.core.aggregation_eligibility import (
+    AggregationEligibility,
+    aggregation_parameters,
+    custom_aggregations,
+    offered_aggregations,
+    parameter_fields,
+)
 from slayer.core.enums import DataType
 from slayer.core.models import Aggregation, AggregationParam, DatasetField, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -36,9 +42,18 @@ def _with_custom_aggregations(tmp_path: Path) -> YAMLStorage:
     return storage
 
 
-def _pairs(storage: StorageBackend) -> list[tuple[str, str, str]]:
+def _call(dataset: SlayerDataset, *, agg: str, field: str) -> str:
+    """``agg`` of ``field`` with a value for each parameter the dataset gives no default."""
+    given = "".join(
+        f", {p.name}=0.5" if p.kind == "number" else f", {p.name}={dataset.name}.{parameter_fields(dataset, kind=p.kind)[0]}"
+        for p in aggregation_parameters(dataset, agg=agg) if p.required)
+    return f"{agg}({dataset.name}.{field}{given})"
+
+
+def _pairs(storage: StorageBackend) -> list[tuple[str, str]]:
     datasets, _ = run_sync(storage.load_datasets())
-    return [(d.name, agg, field) for d in datasets for field, aggs in offered_aggregations(d).items() for agg in aggs]
+    return [(d.name, _call(d, agg=agg, field=field))
+            for d in datasets for field, aggs in offered_aggregations(d).items() for agg in aggs]
 
 
 @pytest.mark.parametrize("source", ["demo", "custom"])
@@ -47,10 +62,9 @@ def test_every_offered_pair_binds(source: str, doc_demo_storage: YAMLStorage, tm
     engine = SlayerQueryEngine(storage=storage)
     pairs = _pairs(storage)
     assert pairs
-    for dataset, agg, field in pairs:
-        response = run_sync(engine.execute(
-            {"population": dataset, "metrics": [f"{agg}({dataset}.{field})"]}, dry_run=True))
-        assert response.sql, (dataset, agg, field)
+    for dataset, call in pairs:
+        response = run_sync(engine.execute({"population": dataset, "metrics": [call]}, dry_run=True))
+        assert response.sql, (dataset, call)
 
 
 def test_custom_aggregations_follow_the_gates(tmp_path: Path) -> None:
@@ -61,7 +75,7 @@ def test_custom_aggregations_follow_the_gates(tmp_path: Path) -> None:
     assert offered["id"] == ["collect", "count_distinct", "count_distinct_approx", "max", "min"]
     assert {"first", "last"} <= set(offered["note"])
     assert "count" not in {agg for aggs in offered.values() for agg in aggs}
-    assert not {"percentile", "corr", "covar_samp", "covar_pop"} & set(offered["amount"])
+    assert {"percentile", "corr", "covar_samp", "covar_pop"} <= set(offered["amount"])
 
 
 def test_a_field_allows_an_aggregation_its_dataset_declares(tmp_path: Path) -> None:

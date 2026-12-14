@@ -67,16 +67,16 @@ it lists the fields that the function suits:
   and `collect`, and no custom aggregation.
 - If the field has `allowed_aggregations`, only those functions offer it.
 - `first` and `last` appear only when the dataset has a default time dimension.
-- Each custom aggregation of the dataset is one more function. Its parameters use their defaults.
-- A built-in aggregation that takes a parameter, such as `weighted_avg`, appears only when the dataset's definition of
-  it sets that parameter.
+- Each custom aggregation of the dataset is one more function.
+- An aggregation with parameters takes them as arguments on the function field. See
+  [Aggregation arguments](#aggregation-arguments).
+- `weighted_avg`, `corr`, `covar_samp` and `covar_pop` take a field of the dataset as an argument, so they appear only
+  when the dataset has a numeric field to pass.
 - `collect` returns, for each group, the list of the field's values in that group, for example `collect { status }`.
   It works only on a database with native lists, as in REST, and you cannot filter or sort by it.
 
-GraphQL does not offer an aggregation that still needs an argument from you, such as `percentile` with a chosen `p`,
-`corr` or `covar_samp`, and it does not offer the count of non-null values of one field. Use REST or SLayer SQL for
-those, or save the aggregation as a metric of the dataset. Support for these aggregations is planned as a later
-change, with the argument on the function field, as in `p90: percentile(p: 0.9) { amount }`.
+GraphQL does not offer the count of non-null values of one field. Use REST or SLayer SQL for that, or save it as a
+metric of the dataset.
 
 A relationship field holds one object, never a list:
 
@@ -203,9 +203,9 @@ REST, MCP and SLayer SQL still read a left-out name. You learn about it in three
   | -- | -- |
   | `invalid name` | The name is not a valid GraphQL name, or it starts with `__`. |
   | `reserved name` | GraphQL uses the name itself: a member named `aggregate`, `and`, `or`, `not`, `null`, `true` or `false`, a custom aggregation named `count`, a custom granularity named `value`, a datasource named `_meta`, or a dataset with a query variable that starts with `__slayer_`. |
-  | `collision` | Another name of the same type, or another adjusted datasource or dataset name, is the same. |
+  | `collision` | Another name of the same type, or another adjusted datasource or dataset name, is the same. A field with the name of an aggregation parameter is also listed with this reason: it is left out of the `where` and `orderBy` inputs of that function only (see [Aggregation arguments](#aggregation-arguments)). |
   | `coinciding type names` | Two datasets, or a dataset and a fixed type, would get the same type name. |
-  | `needs a variable` | The dataset, or one of its saved metrics, needs a variable that a GraphQL request cannot pass. |
+  | `needs a variable` | The dataset, or one of its saved metrics, needs a variable that has no default and whose name starts with `__`, which a GraphQL request cannot pass. |
   | `not a simple path` | The relationship leads back to its own dataset. |
   | `unaddressable relationship` | The relationships between two datasets have no name of their own to tell them apart. |
   | `failed to load` | The stored document of the datasource, dataset, semantic model, relationship or model-scoped metric cannot be loaded. A semantic model that fails lists each dataset it holds, or itself as `semantic_model` when those cannot be read. |
@@ -216,13 +216,16 @@ with the datasource's GraphQL name, an underscore and the dataset's name, as in 
 `jaffle_shop_orders_Aggregate`. An aggregation function's type and a time dimension's type also carry their exact name,
 as in `jaffle_shop_orders_Aggregate_sum` and `jaffle_shop_orders_Time_ordered_at`. A datasource's own type is
 `Namespace_jaffle_shop`. Adding a member never changes an existing type name. If two datasets would still produce the
-same type name, for example `orders` and `orders_Aggregate`, both are left out and `_meta` lists them.
+same type name, for example `orders` and `orders_Aggregate`, both are left out and `_meta` lists them. The suffixes
+`_NumericField`, `_Field` and `_Variables` are taken the same way, for the types of
+[aggregation arguments](#aggregation-arguments) and [query variables](#query-variables).
 
-A dataset whose query needs a variable that the caller must supply, such as a `{region}` in its SQL with no default,
-is left out, because a GraphQL request has no way to pass it. `_meta` lists it. Query it with REST and `variables`.
-A saved metric that needs such a variable makes REST refuse every query on its dataset, so that dataset is left out
-the same way; `_meta` and the save warning name every such metric. A dataset stored with a query variable that
-starts with `__slayer_`, which GraphQL uses for its own filter values, is left out as a reserved name.
+A dataset whose query uses a variable, such as a `{region}` in its SQL or a `{floor}` in a saved metric, takes the
+value in the `variables` argument of its field. See [Query variables](#query-variables). A GraphQL name cannot start
+with `__`, so a request cannot pass a variable with such a name. If that variable has a default, the default applies.
+If it has none, the dataset is left out, and `_meta` and the save warning name every saved metric that needs it. Query
+that dataset with REST and `variables`. A dataset stored with a query variable that starts with `__slayer_`, which
+GraphQL uses for its own filter and argument values, is left out as a reserved name.
 
 The schema follows the stored models, and you do not have to restart the server. The first schema is built in the
 background when the server starts. After you save, change or delete a dataset, the next request starts a new build
@@ -296,7 +299,7 @@ GraphQL leaves these to `POST /query`:
 
 ### Arguments
 
-A dataset field takes five arguments:
+A dataset field takes these arguments:
 
 | Argument | Description |
 | -- | -- |
@@ -305,10 +308,109 @@ A dataset field takes five arguments:
 | `limit` | The row limit. The default is 10,000 and the maximum is 100,000. `limit: 0` returns no rows, and `limit: null` is the same as no `limit`. If a field without `limit` has more rows than its limit, its list stops there and `extensions.warnings` has a `truncated` warning for that field: `{"kind": "truncated", "returned_rows": 10000, "hint": "pass limit and offset to page through the rest"}`. A field without `limit` can get less than the default when the request has several dataset fields (see [Limits](#limits)). `POST /query` has no default row limit, and the MCP `query` tool stops at 20 rows. |
 | `offset` | The number of rows to skip. The default is 0. |
 | `timeZone` | An IANA time zone name, such as `America/New_York`. See [Time zone](#time-zone). |
+| `variables` | The values of the dataset's query variables. A dataset field has this argument only when there is a variable to pass. See [Query variables](#query-variables). |
 
 A negative `limit` or `offset`, a value above the maximum limit, and a `limit` or `offset` variable of another type
 are refused with `INVALID_QUERY` before any query runs. `POST /query` passes a negative `limit` or `offset` to the
 database instead.
+
+### Aggregation arguments
+
+An aggregation with parameters takes them as arguments on its function field under `aggregate`. The arguments apply
+to every field you select under that function. Use aliases to get several values of one function:
+
+```graphql
+{
+  jaffle_shop {
+    orders {
+      aggregate {
+        median: percentile(p: 0.5) { order_total }
+        p90: percentile(p: 0.9) { order_total }
+        weighted_avg(weight: subtotal) { order_total }
+      }
+    }
+  }
+}
+```
+
+Each call is one metric of the query, with the meaning of the same call on `POST /query`, such as
+`percentile(orders.order_total, p=0.9)`.
+
+- An argument is optional when the dataset gives the parameter a default, and required when it gives none. If you
+  leave out an optional argument, or pass `null`, the default applies. The description of each argument names its
+  default.
+- A parameter is a number or a field of the dataset, and its definition decides which. It never takes text.
+
+  | Parameter | Type |
+  | -- | -- |
+  | `p` of `percentile`, `percentile_disc` and `percentile_approx` | `Float` |
+  | `weight` of `weighted_avg`, `other` of `corr`, `covar_samp` and `covar_pop` | A numeric field of the dataset, from the enum `<dataset type>_NumericField` |
+  | A parameter of a custom aggregation whose default is a field of the dataset | A field of the dataset, from the enum `<dataset type>_Field` |
+  | Every other parameter of a custom aggregation | `Float` |
+
+- A parameter of a custom aggregation that you want to give as a number in one query and as a field in another stays
+  on REST.
+- The type of a function's value is planned once, when the schema is built. For a custom aggregation with a field
+  parameter it is the type with the default field. If another field can change the type, declare `datatype` on the
+  aggregation.
+- SLayer refuses a missing required argument, an unknown argument and a value of the wrong type with `INVALID_QUERY`
+  before any query runs. A value that only the engine can judge, such as `p: 1.5`, fails its dataset field with
+  `BAD_QUERY` and the text of `POST /query`.
+
+In `where` and `orderBy`, the parameters are keys of the function's object, next to its field keys. They apply to
+every field key of that object:
+
+```graphql
+{
+  jaffle_shop {
+    orders(
+      where: {aggregate: {percentile: {p: 0.9, order_total: {gt: 0}}}}
+      orderBy: [{aggregate: {percentile: {p: 0.5, order_total: DESC}}}]
+      limit: 3
+    ) {
+      store_id
+      aggregate { percentile(p: 0.5) { order_total } }
+    }
+  }
+}
+```
+
+A parameter key is not a field to sort by, so an `orderBy` entry still names exactly one field, and it is not a
+condition of the [limit](#limits) on `where`. If a field of the dataset has the name of a parameter of a function,
+the key means the parameter. You can still select that field under the function, and filter or sort by it under every
+other function, but not under that one. `_meta` lists the field with the reason `collision`, and saving the dataset
+warns.
+
+### Query variables
+
+A dataset can use query variables: a `{floor}` in a saved metric, or a `{region}` in its SQL or a filter. The dataset
+field passes their values in `variables`, an object with one key for each variable:
+
+```
+{
+  shop {
+    orders(variables: {floor: 100, wanted: "paid"}) {
+      status
+      big_orders
+    }
+  }
+}
+```
+
+The values are the `variables` of the `POST /query` body, and a value keeps its JSON type: text, a number, a boolean
+or a list of those. To send two values of one variable in one request, select the dataset field twice under aliases.
+
+- A variable with a default is optional. If you leave it out, or pass `null`, the default applies.
+- A variable of the dataset with no default is required, and then `variables` itself is required. SLayer refuses a
+  request without the value with `INVALID_QUERY`. For a variable in the dataset's SQL or a filter, `POST /query` does
+  not refuse that query: it compares the placeholder as text and returns no rows, or a database error.
+- The object also has a key for each variable in the SQL or a filter of a dataset that you can reach through
+  relationship fields. Such a key is always optional, and its description names the dataset. If that dataset gives the
+  variable no default and you read the dataset without a value, you get the answer of `POST /query` for the same body,
+  which can hold `null` where you expect values.
+- A saved metric that uses a variable gets no value when you read it through a relationship. `POST /query` has the
+  same limit, and the dataset field fails with its error. Read such a metric from its own dataset.
+- A list in `variables` holds at most `SLAYER_GRAPHQL_MAX_LIST_VALUES` values.
 
 ### Time zone
 
@@ -478,7 +580,7 @@ before you start the server:
 | `SLAYER_GRAPHQL_MAX_ROWS` | `100000` | Rows of all dataset fields of one request together |
 | `SLAYER_GRAPHQL_MAX_CONCURRENT_FIELDS` | `4` | Dataset fields of one request that run at the same time |
 | `SLAYER_GRAPHQL_REBUILD_BACKOFF_SECONDS` | `10` | Seconds before a failed schema build is tried again with unchanged models |
-| `SLAYER_GRAPHQL_MAX_LIST_VALUES` | `1000` | Values in one `in`, `notIn`, or list `eq` or `ne` operand of a dataset field's `where` |
+| `SLAYER_GRAPHQL_MAX_LIST_VALUES` | `1000` | Values in one `in`, `notIn`, or list `eq` or `ne` operand of a dataset field's `where`, and in one list of its `variables` |
 | `SLAYER_GRAPHQL_MAX_WHERE_CONDITIONS` | `100` | Conditions in a dataset field's `where`: one per operator on a member, one per value of an `in` or `notIn` on a time field or a granularity |
 | `SLAYER_GRAPHQL_INTROSPECTION_CACHE_BYTES` | `67108864` | Bytes of encoded introspection answers kept per schema, at most 32 answers; the least recently used goes first, and a larger answer is not kept |
 | `SLAYER_GRAPHQL_INTROSPECTION` | `on` | `off` refuses introspection queries and `_meta`, and errors then suggest no names; `on`/`off` and `1`/`0`/`true`/`false` in any case |
@@ -526,5 +628,5 @@ span, also when it fails before a query runs. The operation name (`graphql.opera
 (`graphql.document`, recorded only when it is within the size limit) are sent only with
 `SLAYER_OTEL_CAPTURE_CONTENT=on`. With the same setting, each root-field span also carries
 `slayer.graphql.root_field.alias`, the alias the client gave the field when it has one, and `slayer.graphql.root_field.query`, the
-`POST /query` body that the field ran, as JSON. Filter values are not in it. They stay `{__slayer_w0}`-style variables,
-so to run the body again on `POST /query`, add a `variables` object.
+`POST /query` body that the field ran, as JSON. Filter values and the number arguments of aggregations are not in
+it. They stay `{__slayer_w0}`-style variables, so to run the body again on `POST /query`, add a `variables` object.
