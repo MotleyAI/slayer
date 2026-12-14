@@ -46,5 +46,5 @@ duckdb==2.0.1`, then `PYTHONPATH=<scratch>/d201 poetry run pytest …` (check wi
   no `<2.0` duckdb hint left in the repo.
 - [x] 2.6 Local test scope (per `/la:pr`) on 1.5.2, plus the files from 1.1–1.4 and 2.4 on 2.0.1; lint; basedpyright
   ratchet; `la-arch-check`. Verify: all green.
-- [ ] 2.7 On the PR, `latest-deps` is green on DuckDB 2.x, Python 3.11 and 3.14, all four shards; any 2.x failure it
+- [x] 2.7 On the PR, `latest-deps` is green on DuckDB 2.x, Python 3.11 and 3.14, all four shards; any 2.x failure it
   finds is fixed in this change. Verify: the workflow run.
