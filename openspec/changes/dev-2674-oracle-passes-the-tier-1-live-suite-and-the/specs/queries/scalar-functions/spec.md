@@ -1,0 +1,90 @@
+## MODIFIED Requirements
+
+### Requirement: One meaning on every Tier-1 dialect
+
+Every Mode-B scalar function SHALL return the same value for the same inputs on every Tier-1 dialect, save the values "Oracle has no empty string" gives on Oracle. Where the databases disagree on an edge case — NULL arguments, out-of-range positions, empty strings, negative counts — the meaning SHALL be the value Postgres returns. Every function in the library SHALL be verified by execution on every Tier-1 dialect, on each release of a database the live suite runs.
+
+#### Scenario: Every library function is covered on every dialect
+
+- **WHEN** a scalar function is in the Mode-B library
+- **THEN** the per-dialect test matrix holds executed cases for it on every Tier-1 dialect, and a function without cases fails the test suite
+
+#### Scenario: Postgres edge case is the meaning
+
+- **WHEN** a dimension is `left(code, -2)` over a row holding `'ABCDE'`
+- **THEN** it yields `'ABC'` on every Tier-1 dialect
+
+#### Scenario: Unicode code points on Oracle
+
+- **WHEN** dimensions are `ascii(name)` over a row holding `'€é'` and `chr(128512)` on Oracle 18c, 21c and 23ai
+- **THEN** they yield `8364` and the one character U+1F600, as on Postgres
+
+### Requirement: Every dialect translates a library function or refuses it
+
+Each dialect SHALL run a portable library function — the string, math, `greatest` / `least`, `split_part`, `LIKE` / `ILIKE`, `json_value` and regex functions, their operator and alias spellings, and `TRY_CAST` with the text-to-number coercion that reads through it — only where SLayer holds a translation written for that dialect. On any other dialect the query SHALL fail at plan time, before SQL reaches the database, with a typed error naming the function and the database, on execution and dry run alike; SQL written for another database SHALL never be emitted. Tier-1 dialects translate the whole library (subject to version gates, the MariaDB refusals, and the refusal of `regexp_count`, which MySQL has no translation for and which Oracle has none for over a pattern that can match the empty string). Presto and Athena translate what Trino does except functions Presto lacks. Redshift, Databricks and Spark translate `like`, `ilike`, `trim`, `ltrim`, `rtrim`, `replace`, `instr` / `strpos`, `greatest` and `least`, and refuse every other library function and `TRY_CAST`. `docs/database-support.md` SHALL list, per dialect, the functions it translates, and SHALL agree with the code.
+
+#### Scenario: Refused on a Tier-2 database
+
+- **WHEN** a query on a Redshift datasource has the dimension `json_value(payload, '$.a')`
+- **THEN** it fails at plan time with a typed error naming `json_value` and Redshift, and no SQL is emitted
+
+#### Scenario: Translated on a Tier-2 database
+
+- **WHEN** a query on a Databricks datasource filters `code LIKE 'a\_%'`
+- **THEN** the SQL is Databricks SQL and keeps `'a_1'` but not `'ab1'`
+
+#### Scenario: Spellings share the decision
+
+- **WHEN** a query on a Spark datasource filters `notes ~ 'paid'`, or has the dimension `payload ->> 'a'`
+- **THEN** it fails at plan time naming the regex or JSON function and Spark, as `regexp_like` and `json_value` do
+
+#### Scenario: Coercion needs TRY_CAST
+
+- **WHEN** a query on a Spark datasource filters `amount_txt > 100` with `amount_txt` a TEXT column
+- **THEN** it fails at plan time with a typed error naming the text-to-number comparison and Spark
+
+#### Scenario: Presto gets Presto SQL
+
+- **WHEN** a query on a Presto or Athena datasource has the dimension `regexp_extract(notes, 'paid(.*)late', 1)` and the dimension `json_value(payload, '$.a.b')`
+- **THEN** the SQL uses Presto's own regex and JSON functions, contains no Postgres-only function, and its pattern makes `.` match newlines
+
+#### Scenario: Every dialect and function is decided
+
+- **WHEN** any registered dialect meets any library function
+- **THEN** the dialect either emits its own SQL for it or refuses it with the typed error, and the test suite fails on any other outcome
+
+#### Scenario: regexp_count on MySQL
+
+- **WHEN** a query on a MySQL datasource has the dimension `regexp_count(code, 'a')`
+- **THEN** it fails at plan time with a typed error naming `regexp_count` and MySQL, on execution and dry run alike
+
+#### Scenario: Oracle runs the library
+
+- **WHEN** a query on an Oracle datasource has the dimensions `regexp_extract(notes, 'paid(.*)late', 1)`, `json_value(payload, '$.a.b')`, `split_part(path, '/', 2)` and `TRY_CAST(code AS INT)`, on Oracle 18c, 21c and 23ai
+- **THEN** each yields the value it yields on Postgres
+
+## ADDED Requirements
+
+### Requirement: Oracle has no empty string
+
+Oracle stores and computes no empty text value: it reads `''` as NULL. On Oracle a `''` input SHALL be NULL, and a function or operator whose Postgres value is `''` SHALL yield NULL; every other value SHALL be the value Postgres returns for the same inputs, each `''` input read as NULL. `||` SHALL yield NULL when either operand is NULL, `concat` and `concat_ws` SHALL skip NULL arguments, and comparisons with `''` SHALL follow NULL's three-valued logic. `docs/database-support.md` SHALL state this rule.
+
+#### Scenario: Concatenation
+
+- **WHEN** dimensions are `'a' || NULL`, `concat('a', NULL, 'b')` and `concat_ws('-', 'a', NULL, 'b')` on Oracle
+- **THEN** they yield NULL, `'ab'` and `'a-b'`, as on Postgres
+
+#### Scenario: An empty result is NULL
+
+- **WHEN** dimensions are `replace('aaa', 'a', '')`, `split_part('a/b', '/', 9)` and `length(replace('aaa', 'a', ''))` on Oracle
+- **THEN** each yields NULL, where Postgres yields `''`, `''` and 0
+
+#### Scenario: Empty and NULL group together
+
+- **WHEN** a query groups by `code` on Oracle over rows whose `code` was written as `''`, as NULL and as `'x'`
+- **THEN** it returns two groups: NULL with two rows and `'x'` with one
+
+#### Scenario: Comparing with the empty string
+
+- **WHEN** a query on Oracle filters `code = ''`
+- **THEN** it returns no row
