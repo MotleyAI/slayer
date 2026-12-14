@@ -45,12 +45,12 @@ def _cast(text: str, precision: int, scale: int, *, try_: bool = False) -> Expre
     ("12.5", 5, 0, "13"),
 ])
 def test_exponent_text_keeps_every_digit(text: str, precision: int, scale: int, value: str) -> None:
-    assert duckdb.sql(f"SELECT {_cast(text, precision, scale).sql(dialect='duckdb')}").fetchone() == (Decimal(value),)
+    assert duckdb.execute(f"SELECT {_cast(text, precision, scale).sql(dialect='duckdb')}").fetchone() == (Decimal(value),)
 
 
 @pytest.mark.parametrize("text", ["abc", "1e", "1ex", "e1", ".e1", "+e1", "1.2.3e1", "+-1e1", "--1e1", "1-2e1"])
 def test_try_cast_of_text_that_is_no_number_is_null(text: str) -> None:
-    assert duckdb.sql(f"SELECT {_cast(text, 10, 2, try_=True).sql(dialect='duckdb')}").fetchone() == (None,)
+    assert duckdb.execute(f"SELECT {_cast(text, 10, 2, try_=True).sql(dialect='duckdb')}").fetchone() == (None,)
 
 
 class _EmptyIntIsZero(_NoTextExponent):
@@ -67,14 +67,13 @@ class _EmptyIntIsZero(_NoTextExponent):
 def test_an_exponent_without_digits_is_null_where_empty_text_reads_as_zero(text: str) -> None:
     cast = _EmptyIntIsZero().build_decimal_cast(exp.Literal.string(text), exp.DataType.build("DECIMAL(10, 2)"),
                                                 precision=10, scale=2, source=None, try_=True)
-    assert duckdb.sql(f"SELECT {cast.sql(dialect='duckdb')}").fetchone() == (None,)
+    assert duckdb.execute(f"SELECT {cast.sql(dialect='duckdb')}").fetchone() == (None,)
 
 
 @pytest.mark.parametrize("text", ["e1", "1.2.3e1", "+-1e1"])
 def test_cast_of_an_exponent_without_a_number_fails(text: str) -> None:
-    relation = duckdb.sql(f"SELECT {_cast(text, 10, 2).sql(dialect='duckdb')}")
     with pytest.raises(duckdb.ConversionException):
-        relation.fetchone()
+        duckdb.execute(f"SELECT {_cast(text, 10, 2).sql(dialect='duckdb')}")
 
 
 @pytest.mark.parametrize("dialect", [TrinoDialect(), TsqlDialect()], ids=["trino", "tsql"])

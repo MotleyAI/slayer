@@ -4,21 +4,23 @@ duckdb==2.0.1`, then `PYTHONPATH=<scratch>/d201 poetry run pytest …` (check wi
 
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 New engine tests on DuckDB over DECIMAL(10,1) columns (seeded via `tests/_engine_helpers.seed_tables` /
+- [x] 1.1 New engine tests on DuckDB over DECIMAL(10,1) columns (seeded via `tests/_engine_helpers.seed_tables` /
   `seeded_exec_engine`; `x` holds 10.0, 20.0, 30.0, 40.0, 55.5, 71.3; `y` holds 1.0, 2.1): `percentile(x, 0.47)` = 33.5,
   `percentile(x, 0.61)` = 40.775, `median(x)` = 35.0, `median(y)` = 1.55 — aggregated, windowed (`window=` /
   `partition_by=`), Mode B `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)`, re-aggregation (an outer percentile / median
   over staged cells), a percentile computed in one stage and consumed by the next, and a SLayer SQL statement with
   `PERCENTILE_CONT … WITHIN GROUP` (plus its windowed form if the SQL front end admits it). Verify: each fails today
-  (truncated values: 33.4, 40.7, 1.5) and is not marked `integration`.
-- [ ] 1.2 `tests/test_duckdb_dependency_pin.py` pins `>=1.1,<3.0`: admitted 1.1.0, 1.5.2, 1.9.9, 2.0.0, 2.0.1, 2.9.9;
+  (truncated values: 33.4, 40.7, 1.5) except `median(x)` (35.0 either way) and re-aggregation, which passes today
+  as a regression guard (SLayer casts every inner aggregate to DOUBLE, so the outer percentile never reads a
+  DECIMAL); none is marked `integration`.
+- [x] 1.2 `tests/test_duckdb_dependency_pin.py` pins `>=1.1,<3.0`: admitted 1.1.0, 1.5.2, 1.9.9, 2.0.0, 2.0.1, 2.9.9;
   excluded 1.0.0, 3.0.0; module docstring and test names describe the new range (e.g.
   `test_the_tested_lines_are_admitted`). Verify: fails against today's `<2.0` cap.
-- [ ] 1.3 `tests/dialects/test_ordered_set_split.py::test_a_descending_order_keeps_its_direction` compares against
+- [x] 1.3 `tests/dialects/test_ordered_set_split.py::test_a_descending_order_keeps_its_direction` compares against
   `_DESCENDING` = {"0.25": {("a", 32.5, 4), ("b", 6.5, 3), ("c", None, 1), ("d", 9.0, 1)}, "0.9": {("a", 13.0, 4),
   ("b", 5.2, 3), ("c", None, 1), ("d", 9.0, 1)}} with a one-line comment that native DuckDB truncates a DECIMAL
   interpolation (approved alignment). Verify: passes on 1.5.2 and 2.0.1.
-- [ ] 1.4 `tests/dialects/test_exponent_decimal_text.py`: `duckdb.sql(...).fetchone()` → `duckdb.execute(...).fetchone()`;
+- [x] 1.4 `tests/dialects/test_exponent_decimal_text.py`: `duckdb.sql(...).fetchone()` → `duckdb.execute(...).fetchone()`;
   `test_cast_of_an_exponent_without_a_number_fails` asserts `duckdb.ConversionException` from `duckdb.execute(...)`
   inside `pytest.raises`. Verify: the file passes on 1.5.2 and 2.0.1.
 
