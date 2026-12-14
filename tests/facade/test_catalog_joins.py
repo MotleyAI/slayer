@@ -87,4 +87,6 @@ def test_a_relationship_is_listed_on_its_source_only(tmp_path: Path) -> None:
                                          to_columns=["id"]))
     with served(tmp_path, {"ds1": [orders, _stores()]}) as catalog:
         assert [r["table_name"] for r in _relationships(catalog)] == ["orders"]
-        assert catalog.pg("SELECT conname FROM pg_catalog.pg_constraint") == []
+        keys = catalog.pg("SELECT conname, contype FROM pg_catalog.pg_constraint")
+        assert sorted((r["conname"], r["contype"]) for r in keys) == [
+            ("order_store_fkey", "f"), ("orders_pkey", "p"), ("stores_pkey", "p")]

@@ -7,8 +7,10 @@ import struct
 from decimal import Decimal
 
 import pytest
+from psycopg.postgres import types as psycopg_types
 
 from slayer.core.enums import DataType
+from slayer.facade.pg_relations import PG14_COLUMNS
 from slayer.pg_facade import types as t
 from slayer.pg_facade.protocol import (
     OID_BOOL,
@@ -16,6 +18,7 @@ from slayer.pg_facade.protocol import (
     OID_FLOAT8,
     OID_INT8,
     OID_TEXT,
+    OID_TEXT_ARRAY,
     OID_TIMESTAMP,
 )
 
@@ -229,3 +232,96 @@ def test_value_from_text_reads_each_boolean_spelling(text: bytes, value: bool) -
 def test_value_from_text_refuses_text_that_is_no_boolean() -> None:
     with pytest.raises(ValueError, match="maybe"):
         t.value_from_text(b"maybe", OID_BOOL)
+
+
+# --- catalog column types ------------------------------------------------------
+
+#: Catalog column types psycopg's registry does not hold, with Postgres's OIDs.
+_UNREGISTERED = {"pg_node_tree": 194, "anyarray": 2277}
+
+
+def _registered_oid(pg_type: str) -> int:
+    base = pg_type.removesuffix("[]")
+    if base in _UNREGISTERED:
+        return _UNREGISTERED[base]
+    info = psycopg_types.get('"char"' if base == "char" else base)
+    assert info is not None, pg_type
+    return info.array_oid if pg_type.endswith("[]") else info.oid
+
+
+@pytest.mark.parametrize("pg_type", sorted({kind for columns in PG14_COLUMNS.values() for _, kind in columns}))
+def test_each_catalog_column_type_has_its_postgres_oid(pg_type: str) -> None:
+    assert t.pg_type_oid(pg_type) == _registered_oid(pg_type)
+
+
+@pytest.mark.parametrize(("value", "oid", "text"), [
+    ([1, 2], 22, b"1 2"), ([], 30, b""), ([3], 30, b"3"), (0, 24, b"-"), (7, 21, b"7"), (7, 26, b"7"),
+    ([1, 2], 1005, b"{1,2}"), (["r", "v"], 1002, b"{r,v}"), ("i", 18, b"i"),
+], ids=["int2vector", "an empty oidvector", "oidvector", "regproc 0", "int2", "oid", "int2[]", "char[]", "char"])
+def test_a_catalog_value_in_text(value: object, oid: int, text: bytes) -> None:
+    assert t.value_to_text(value, oid) == text
+
+
+def _vector(element: int, values: list[int], fmt: str, *, lower: int) -> bytes:
+    size = struct.calcsize(fmt)
+    return struct.pack(">iiiii", 1, 0, element, len(values), lower) + b"".join(
+        struct.pack(">i", size) + struct.pack(fmt, v) for v in values)
+
+
+@pytest.mark.parametrize(("value", "oid", "binary"), [
+    (7, 21, struct.pack(">h", 7)), (7, 23, struct.pack(">i", 7)), (3_000_000_000, 26, struct.pack(">I", 3_000_000_000)),
+    (5, 28, struct.pack(">I", 5)), (0, 24, struct.pack(">I", 0)), (1.5, 700, struct.pack(">f", 1.5)),
+    ([1, 2], 22, _vector(21, [1, 2], ">h", lower=0)), ([4], 30, _vector(26, [4], ">I", lower=0)),
+    ([1, 2], 1005, _vector(21, [1, 2], ">h", lower=1)),
+], ids=["int2", "int4", "oid", "xid", "regproc", "float4", "int2vector", "oidvector", "int2[]"])
+def test_a_catalog_value_in_binary(value: object, oid: int, binary: bytes) -> None:
+    assert t.value_to_binary(value, oid) == binary
+
+
+def test_an_array_element_holding_any_postgres_whitespace_is_quoted() -> None:
+    assert t.value_to_text(["a\rb", "c\vd", "e\ff", "plain"], OID_TEXT_ARRAY) == (
+        b'{"a\rb","c\vd","e\ff",plain}')
+
+
+# --- array parameters ----------------------------------------------------------
+
+_OID_OID_ARRAY, _OID_INT8_ARRAY = 1028, 1016
+
+
+def _binary_array(element: int, values: list[int | None], fmt: str) -> bytes:
+    """A one-dimensional Postgres binary array, as asyncpg encodes one."""
+    out = [struct.pack(">iiiii", 1, int(None in values), element, len(values), 1)]
+    for v in values:
+        if v is None:
+            out.append(struct.pack(">i", -1))
+        else:
+            body = struct.pack(fmt, v)
+            out.append(struct.pack(">i", len(body)) + body)
+    return b"".join(out)
+
+
+def test_value_from_binary_reads_an_oid_array() -> None:
+    assert t.value_from_binary(_binary_array(26, [1034, 22], ">I"), _OID_OID_ARRAY) == [1034, 22]
+
+
+def test_value_from_binary_reads_nulls_and_an_empty_array() -> None:
+    assert t.value_from_binary(_binary_array(20, [5, None], ">q"), _OID_INT8_ARRAY) == [5, None]
+    assert t.value_from_binary(struct.pack(">iii", 0, 0, 20), _OID_INT8_ARRAY) == []
+
+
+def test_value_from_binary_refuses_a_multidimensional_array() -> None:
+    two_dimensions = struct.pack(">iiiiiii", 2, 0, 20, 1, 1, 1, 1)
+    with pytest.raises(ValueError, match="multidimensional"):
+        t.value_from_binary(two_dimensions, _OID_INT8_ARRAY)
+
+
+def test_value_from_text_reads_an_array_literal() -> None:
+    assert t.value_from_text(b"{1034,22}", _OID_OID_ARRAY) == [1034, 22]
+    assert t.value_from_text(b'{a,"b c","d\\"e",NULL,"NULL"}', OID_TEXT_ARRAY) == ["a", "b c", 'd"e', None, "NULL"]
+    assert t.value_from_text(b"{}", _OID_INT8_ARRAY) == []
+
+
+@pytest.mark.parametrize("text", [b"1,2", b"{{1},{2}}", b'{"a"b}', b'{"1}', b'{"a\\}', b"{a\\}"])
+def test_value_from_text_refuses_what_is_no_one_dimensional_array(text: bytes) -> None:
+    with pytest.raises(ValueError):
+        t.value_from_text(text, _OID_INT8_ARRAY)

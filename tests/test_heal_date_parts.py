@@ -30,8 +30,8 @@ ALIASES = {
     "dayofmonth": "day", "day_of_month": "day",
 }
 EXTRACTION_NAMES = ["year", "quarter", "month", "week", "day", "hour", "minute", "second"]
-AMBIGUOUS_WEEKDAYS = ("dow", "dayofweek", "weekday")
-BOTH_CONVENTIONS = ("date_part('day_of_week', x)", "date_part('day_of_week', x) % 7")
+AMBIGUOUS_WEEKDAYS = ("dayofweek", "weekday")
+BOTH_CONVENTIONS = ("date_part('day_of_week', x)", "date_part('dow', x)")
 SPELLINGS = {
     "function": "{alias}(created_at)",
     "part": "date_part('{alias}', created_at)",
@@ -162,15 +162,15 @@ class TestExtractParsesAsDatePart:
 
     def test_unknown_part_lists_accepted_parts(self) -> None:
         with pytest.raises(ValueError) as info:
-            parse_expr("extract(epoch from created_at) > 0")
+            parse_expr("extract(century from created_at) > 0")
         message = str(info.value)
-        assert "epoch" in message
+        assert "century" in message
         for part in PARTS:
             assert part in message
 
 
 class TestAmbiguousWeekdays:
-    @pytest.mark.parametrize("name", ("dow", "weekday"))
+    @pytest.mark.parametrize("name", ("weekday",))
     @pytest.mark.parametrize("template", ["date_part('{n}', created_at)", "extract({n} from created_at)"])
     def test_part_names_both_conventions(self, name: str, template: str) -> None:
         text = template.format(n=name) + " = 1"
@@ -179,7 +179,7 @@ class TestAmbiguousWeekdays:
         for remedy in BOTH_CONVENTIONS:
             assert remedy in str(info.value)
 
-    @pytest.mark.parametrize("name", [*AMBIGUOUS_WEEKDAYS, "DOW", "DayOfWeek"])
+    @pytest.mark.parametrize("name", [*AMBIGUOUS_WEEKDAYS, "DayOfWeek"])
     async def test_function_names_both_conventions(self, engine: SlayerQueryEngine, name: str) -> None:
         message = await rejection(engine, {
             "population": "orders",
@@ -245,7 +245,7 @@ class TestExecutedEquivalence:
 
     async def test_unknown_extract_part_in_filter(self, engine: SlayerQueryEngine) -> None:
         message = await rejection(engine, {
-            "population": "orders", "metrics": ["count(*)"], "filter": ["extract(epoch from created_at) > 0"],
+            "population": "orders", "metrics": ["count(*)"], "filter": ["extract(century from created_at) > 0"],
         })
         assert "day_of_week" in message
 

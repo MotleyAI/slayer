@@ -19,14 +19,15 @@ class CatalogMeasure(BaseModel):
 
 
 class CatalogField(BaseModel):
-    """A field of a relation as discovery lists it: its datatype (a ``DataType`` value), label and description, and
-    whether it is hidden from listings."""
+    """A field of a relation as discovery lists it: its datatype (a ``DataType`` value), label and description,
+    whether it is hidden from listings, and whether it is part of its dataset's primary key."""
 
     name: str
     datatype: Optional[str] = None
     label: Optional[str] = None
     description: Optional[str] = None
     hidden: bool = False
+    primary_key: bool = False
 
 
 class CatalogRelationship(BaseModel):

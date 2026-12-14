@@ -19,8 +19,13 @@ from slayer.core.enums import DataType
 
 
 class FacadeColumn(BaseModel):
+    """A result column; an ``Array`` one a catalog answers names its ``element`` type, and goes out as a typed array.
+    ``pg_type`` is the Postgres type of a catalog relation's column read as is, which the Postgres wire reports."""
+
     name: str
     type: DataType
+    element: DataType | None = None
+    pg_type: str | None = None
 
 
 class RowBatch(BaseModel):

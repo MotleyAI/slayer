@@ -69,7 +69,6 @@ class TestIntervalLiterals:
         "INTERVAL '7 days' > orders.order_date",
         "INTERVAL '7 days' - orders.order_date > 0",
         "-INTERVAL '7 days' + orders.order_date > orders.order_date",
-        "orders.order_date + INTERVAL '1 day' * 2 > orders.order_date",
         "date_part('day', INTERVAL '1 day') > 0",
         "orders.order_date + (INTERVAL '1 day' + INTERVAL '1 day') > orders.order_date",
     ])

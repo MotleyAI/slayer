@@ -8,6 +8,7 @@ import pytest
 from slayer.core.errors import SlayerError, UnknownReferenceError
 from slayer.core.keys import SCALAR_SPELLINGS
 from slayer.core.models import Aggregation
+from slayer.core.syntax import metric_dependency_problems
 from tests._library_names_fixtures import (
     MAX_A,
     SUM_A,
@@ -182,3 +183,24 @@ class TestStillReserved:
     @pytest.mark.parametrize("name", ["round", "reverse", "strpos", "contains", "Left"])
     def test_a_function_name_is_accepted(self, name: str) -> None:
         assert Aggregation(name=name, expression="SUM({value})").name == name
+
+
+class TestSavedMetricDependencies:
+    @pytest.mark.parametrize("name", ["dow", "reverse", "left", "to_date"])
+    def test_a_declared_shadowing_aggregation_resolves(self, name: str) -> None:
+        assert metric_dependency_problems(
+            [("total", f"{name}(amount)")], aggregations=frozenset({name}), fields=frozenset({"amount"})) == [None]
+
+    def test_a_declared_name_matches_case_insensitively(self) -> None:
+        assert metric_dependency_problems(
+            [("total", "Dow(amount)")], aggregations=frozenset({"DOW"}), fields=frozenset({"amount"})) == [None]
+
+    def test_an_undeclared_name_still_fails(self) -> None:
+        [problem] = metric_dependency_problems([("total", "dow(amount)")], fields=frozenset({"amount"}))
+        assert problem is not None
+
+    def test_a_shadowing_aggregation_reads_only_fields(self) -> None:
+        [problem] = metric_dependency_problems(
+            [("total", "dow(nope)")], aggregations=frozenset({"dow"}), fields=frozenset({"amount"}))
+        assert problem is not None
+        assert "not a field" in problem

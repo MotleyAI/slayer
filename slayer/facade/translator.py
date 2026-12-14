@@ -26,7 +26,7 @@ from slayer.facade.catalog_sql import executor_for, is_catalog_only
 from slayer.facade.errors import READ_ONLY_MESSAGE, SQLSTATE_READ_ONLY, TranslationError
 from slayer.facade.probe_queries import match_probe
 from slayer.facade.rows import RowBatch
-from slayer.facade.statements import spaced_placeholders
+from slayer.facade.statements import object_identifier_arrays_as_uint, spaced_placeholders
 
 logger = logging.getLogger(__name__)
 
@@ -151,20 +151,21 @@ def _quote_keyword_aliases(sql: str) -> str:
 def _parse_with_keyword_alias_fallback(
     sql: str, *, dialect: str | None,
 ) -> Expression | None:
-    """Parse ``sql`` with sqlglot. On failure, retry once with unquoted
-    SQL keyword aliases auto-quoted — Metabase's table-privileges CTE
-    (corpus #8) uses ``AS select`` / ``AS update`` / ``AS delete`` which
-    sqlglot rejects, but Postgres accepts. ``None`` when both attempts fail."""
+    """Parse ``sql`` with sqlglot. On failure, retry with the spellings sqlglot rejects but Postgres accepts
+    respelled: object-identifier arrays (asyncpg's ``$1::oid[]``), then also unquoted SQL keyword aliases (Metabase's
+    table-privileges CTE, corpus #8: ``AS select`` / ``AS update``). ``None`` when every attempt fails."""
     try:
         return sqlglot.parse_one(sql, dialect=dialect)  # pyright: ignore[reportReturnType] — parse_one's Expr TypeVar
     except sqlglot.errors.SqlglotError:
-        retry_sql = _quote_keyword_aliases(sql)
-        if retry_sql == sql:
-            return None
-        try:
-            return sqlglot.parse_one(retry_sql, dialect=dialect)  # pyright: ignore[reportReturnType] — parse_one's Expr TypeVar
-        except sqlglot.errors.SqlglotError:
-            return None
+        respelled = object_identifier_arrays_as_uint(sql)
+        for retry_sql in dict.fromkeys((respelled, _quote_keyword_aliases(respelled))):
+            if retry_sql == sql:
+                continue
+            try:
+                return sqlglot.parse_one(retry_sql, dialect=dialect)  # pyright: ignore[reportReturnType] — parse_one's Expr TypeVar
+            except sqlglot.errors.SqlglotError:
+                continue
+        return None
 
 
 # --- main entry point --------------------------------------------------------
@@ -432,6 +433,19 @@ _TX_BEGIN_RE = re.compile(
 )
 
 
+_DISCARD_RE = re.compile(r"DISCARD\s++(ALL|PLANS|SEQUENCES|TEMP|TEMPORARY)", re.IGNORECASE)
+
+
+def _classify_discard(sql: str) -> NoOpResult | None:
+    """``DISCARD …``: a no-op; ``DISCARD ALL`` also resets every session setting, as ``RESET ALL`` does."""
+    match = _DISCARD_RE.fullmatch(sql.strip().removesuffix(";").rstrip())
+    if match is None:
+        return None
+    what = match.group(1).upper()
+    return NoOpResult(command_tag=f"DISCARD {what}",
+                      reset_setting=ResetSettingOp(reset_all=True) if what == "ALL" else None)
+
+
 def _classify_transaction_open(sql: str) -> NoOpResult | None:
     """Recognise ``BEGIN`` / ``START TRANSACTION`` (with optional
     characteristics like ``READ ONLY`` / ``ISOLATION LEVEL …``) pre-parse.
@@ -471,7 +485,7 @@ class Routed(BaseModel):
 
 def route(sql: str, *, dialect: str | None = None, probe_matcher: ProbeMatcher | None = None) -> Routed:
     """Classify ``sql`` without answering it."""
-    if _classify_transaction_open(sql) is not None:
+    if _classify_transaction_open(sql) is not None or _classify_discard(sql) is not None:
         return Routed(sql=sql)
     parsed = parse_routed(sql, dialect=dialect)
     if parsed is None:
@@ -479,7 +493,17 @@ def route(sql: str, *, dialect: str | None = None, probe_matcher: ProbeMatcher |
     return Routed(sql=sql, parsed=parsed, data=not _wire_answers(parsed, probe_matcher or match_probe))
 
 
+#: Verbs of a statement sqlglot reads only as a command that writes (``CREATE LOCAL TEMPORARY TABLE …``).
+_WRITE_VERBS = frozenset({"CREATE", "DROP", "ALTER", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "COPY", "GRANT",
+                          "REVOKE"})
+
+
 def _is_write(parsed: Expression) -> bool:
+    """A write or DDL statement, ``SELECT … INTO`` included."""
+    if isinstance(parsed, exp.Select) and parsed.args.get("into") is not None:
+        return True
+    if isinstance(parsed, exp.Command) and str(parsed.this or "").upper() in _WRITE_VERBS:
+        return True
     return isinstance(parsed, (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.TruncateTable, exp.Create,
                                exp.Drop, exp.Alter, exp.Comment))
 
@@ -507,6 +531,8 @@ def parameter_node(value: Any) -> Expression:
         return exp.cast(exp.Literal.string(value.isoformat()), "DATE")
     if isinstance(value, datetime.time):
         return exp.cast(exp.Literal.string(value.isoformat()), "TIME")
+    if isinstance(value, list):
+        return exp.Array(expressions=[parameter_node(item) for item in value])
     return exp.Literal.string(str(value))
 
 
@@ -540,7 +566,7 @@ def translate(
 
     Raises ``TranslationError`` for a write, and for a catalog query that fails.
     """
-    tx_open = _classify_transaction_open(sql)
+    tx_open = _classify_transaction_open(sql) or _classify_discard(sql)
     if tx_open is not None:
         return tx_open
     parsed = parse_routed(sql, dialect=dialect)

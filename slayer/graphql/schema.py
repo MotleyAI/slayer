@@ -190,7 +190,8 @@ class LiveSchema:
         if self._built is None and task is not None:
             await asyncio.shield(task)
         if self._built is None:
-            raise SchemaUnavailable(retry_after=max(1, math.ceil(self._next_try - time.monotonic())))
+            # Rounded to the millisecond first: a float sum's last bit must not round up a whole second.
+            raise SchemaUnavailable(retry_after=max(1, math.ceil(round(self._next_try - time.monotonic(), 3))))
         return self._built
 
     def _running(self) -> asyncio.Task[None] | None:
