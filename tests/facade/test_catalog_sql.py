@@ -1,11 +1,4 @@
-"""Tests for slayer.facade.catalog_sql — DuckDB-backed catalog SQL executor.
-
-Replaces canned-row catalog matching with arbitrary SQL execution against an
-in-memory DuckDB materialising the catalog corpus. These tests pin the corpus
-shape, the AST pre-rewrite pass, the function stubs, the result-type coercion,
-and the executor cache. The Metabase v0.62 golden-corpus tests live in
-``test_catalog_sql_metabase_golden.py``.
-"""
+"""The DuckDB-backed catalog SQL executor: corpus, rewrites, stubs, coercion, cache."""
 
 from __future__ import annotations
 
@@ -13,6 +6,7 @@ import logging
 import zlib
 from typing import Any
 
+import duckdb
 import pytest
 import sqlglot
 from pydantic import BaseModel
@@ -85,12 +79,7 @@ def _demo_catalog() -> FacadeCatalog:
     return build_catalog(datasets_by_datasource={"jaffle": [orders, customers]})
 
 
-# Building a CatalogSqlExecutor materialises an in-memory DuckDB
-# (37 table creates + bulk inserts). The default demo catalog is deterministic
-# and every query here is read-only, so reuse one executor per datasource across
-# the ~80 default-catalog tests instead of rebuilding it each call. Tests that
-# pass a custom catalog, or that exercise the executor_for cache/eviction, are
-# unaffected (they never hit this cache).
+# One read-only executor per datasource for the demo catalog: building one is costly.
 _DEMO_EXECUTOR_CACHE: dict[str, CatalogSqlExecutor] = {}
 
 
@@ -590,12 +579,7 @@ def test_current_schema_resolves_to_public(expr: str) -> None:
     "SELECT current_catalog",
 ])
 def test_tableless_context_function_routes_to_executor_via_translator(sql: str) -> None:
-    """CR/Codex round 15: ``SELECT current_role`` (and the niladic
-    siblings) are parsed by sqlglot as bare Column refs without a
-    FROM clause. The translator must classify them as catalog-only
-    (via is_catalog_only) so they reach the executor instead of
-    falling through to the SLayer dataset-query path with a 'no FROM
-    clause' error."""
+    """A FROM-less niladic context function (``SELECT current_role``) reaches the executor."""
     parsed = _parse(sql)
     assert is_catalog_only(parsed) is True
 
@@ -618,12 +602,7 @@ def test_information_schema_qualified_column_projection_resolves() -> None:
 
 
 def test_pg_catalog_qualified_column_projection_resolves() -> None:
-    """Codex round 15: a catalog query that fully qualifies a Column
-    ref (e.g. ``SELECT pg_catalog.pg_namespace.nspname FROM
-    pg_catalog.pg_namespace``) is legal Postgres SQL. The FROM-side
-    strip already turns the table into bare ``pg_namespace``; the
-    column-side strip must remove the matching catalog qualifier from
-    the projection so DuckDB binds cleanly."""
+    """``SELECT pg_catalog.pg_namespace.nspname FROM pg_catalog.pg_namespace`` binds."""
     batch = _run(
         "SELECT pg_catalog.pg_namespace.nspname FROM pg_catalog.pg_namespace "
         "WHERE pg_catalog.pg_namespace.nspname = 'jaffle'"
@@ -633,12 +612,7 @@ def test_pg_catalog_qualified_column_projection_resolves() -> None:
 
 
 def test_pg_catalog_four_part_qualified_column_resolves() -> None:
-    """Round 20 follow-up (Codex review): a 4-part column ref
-    ``slayer.pg_catalog.pg_namespace.nspname`` keeps a stale ``slayer``
-    catalog qualifier on the column AST even after the schema part is
-    stripped, breaking DuckDB binding against ``main.pg_namespace``.
-    ``_strip_column_schema_qualifiers`` must drop the catalog qualifier
-    symmetrically with the FROM-side ``_strip_schema_qualifiers``."""
+    """A 4-part ``slayer.pg_catalog.pg_namespace.nspname`` loses its catalog qualifier too."""
     batch = _run(
         "SELECT slayer.pg_catalog.pg_namespace.nspname "
         "FROM slayer.pg_catalog.pg_namespace "
@@ -685,13 +659,7 @@ def test_current_database_full_tree_walk_inside_projection() -> None:
 
 
 def test_catalog_union_all_routes_to_executor() -> None:
-    """Live-Metabase repro: corpus #12 (describe-fields) is a top-level
-    ``UNION ALL`` between an info-schema branch and a pg_catalog
-    branch. The translator must route ``exp.Union`` through the
-    catalog executor when every leaf Table resolves to a catalog
-    relation — previously the Select-only gate raised
-    ``Unsupported statement: Union`` before the executor branch
-    ever fired."""
+    """A ``UNION ALL`` whose every leaf is a catalog relation (Metabase describe-fields) reaches the executor."""
     sql = (
         "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c "
         "INNER JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid "
@@ -756,11 +724,7 @@ def test_current_schemas_bare_returns_single_element_list() -> None:
 
 
 def test_current_schemas_non_first_index_returns_null() -> None:
-    """CR review: ``current_schemas(true)[2]`` must NOT collapse to
-    'public' — the indexed-rewrite only fires for ``[1]``. The bare
-    ``current_schemas(...)`` rewrite leaves the call as
-    ``LIST_VALUE('public')`` (a single-element list); indexing with
-    ``[2]`` then returns NULL (out of bounds) under DuckDB."""
+    """``current_schemas(true)[2]`` is out of bounds of the one-element list: NULL."""
     batch = _run("SELECT (current_schemas(true))[2] AS s")
     assert batch.rows == [{"s": None}]
 
@@ -800,11 +764,7 @@ def test_information_schema_schema_name_is_the_advertised_schema() -> None:
 
 
 def test_information_schema_catalog_name_is_datasource() -> None:
-    """CR/Codex review: PostgreSQL clients filter
-    ``information_schema.*`` by ``current_database()`` (which the AST
-    rewrite substitutes with the connection's datasource). The
-    ``table_catalog`` / ``catalog_name`` columns must therefore carry the
-    same datasource value — not the hardcoded ``slayer`` catalog name."""
+    """``table_catalog`` / ``catalog_name`` carry the datasource, as ``current_database()`` does."""
     relations = {
         r.name: r for r in build_catalog_relations(_demo_catalog(), datasource="jaffle")
     }
@@ -823,13 +783,7 @@ def test_information_schema_catalog_name_is_datasource() -> None:
     "read_text", "read_csv", "read_blob", "read_parquet",
 ])
 def test_executor_blocks_filesystem_readers(dangerous_fn: str) -> None:
-    """Codex round 9 critical: an authenticated catalog query must not
-    be able to read local files via DuckDB's filesystem built-ins.
-
-    The DuckDB session is locked into
-    ``enable_external_access = false`` at construction; every FS / HTTP
-    reader raises a BinderException at bind time, which the executor
-    surfaces as a ``TranslationError``."""
+    """A catalog query cannot read files: DuckDB's FS / HTTP readers raise a ``TranslationError``."""
     sql = (
         f"SELECT {dangerous_fn}('/etc/hostname') AS x "
         "FROM pg_catalog.pg_class LIMIT 1"
@@ -853,12 +807,8 @@ def test_executor_cannot_re_enable_external_access() -> None:
 
 
 def test_executor_distinguishes_duplicate_output_column_names() -> None:
-    """CR/Codex review: PostgreSQL allows duplicate output column names
-    (``SELECT oid AS x, relname AS x FROM pg_class``). The previous
-    row-as-dict shape collapsed them. The executor now disambiguates
-    per-row keys via a ``__N`` suffix on the second-and-later
-    occurrences, while the wire-visible RowDescription preserves the
-    duplicate name; the wire emitter uses the position-aware keys."""
+    """Duplicate output names keep both columns: later row keys take a ``__N`` suffix, the description keeps
+    the name."""
     batch = _run('SELECT 1 AS x, 2 AS x')
     # RowDescription preserves the duplicate name.
     assert [c.name for c in batch.columns] == ["x", "x"]
@@ -952,6 +902,20 @@ def test_pg_total_relation_size_zero() -> None:
 def test_pg_expandarray_yields_each_element_and_its_position() -> None:
     batch = _run("SELECT (_pg_expandarray(ARRAY[10, 20, 30])).x AS x, (_pg_expandarray(ARRAY[10, 20, 30])).n AS n")
     assert sorted((r["x"], r["n"]) for r in batch.rows) == [(10, 1), (20, 2), (30, 3)]
+
+
+def test_the_stubs_need_no_lambda_arrow(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_connect = duckdb.connect
+
+    def _arrowless(*args: Any, **kwargs: Any) -> Any:
+        conn = real_connect(*args, **kwargs)
+        conn.execute("SET lambda_syntax = 'DISABLE_SINGLE_ARROW'")
+        return conn
+
+    monkeypatch.setattr(duckdb, "connect", _arrowless)
+    batch = _run("SELECT (_pg_expandarray(ARRAY[10, 20])).x AS x, (_pg_expandarray(ARRAY[10, 20])).n AS n",
+                 executor=_executor(_demo_catalog()))
+    assert sorted((r["x"], r["n"]) for r in batch.rows) == [(10, 1), (20, 2)]
 
 
 def test_pg_expandarray_through_pg_index_lists_each_primary_key() -> None:
@@ -1343,12 +1307,7 @@ class TestCatalogExtensibilityHook:
 
 
 class TestCatalogRoutingAllowlistParity:
-    """``is_catalog_only`` consults a hardcoded allowlist (``_PG_CATALOG_NAMES``)
-    to decide whether a query routes to the catalog executor or falls through
-    to user-table resolution. Adding a builder without adding the name to the
-    allowlist makes the new table silently invisible at the routing layer —
-    the user gets "Unknown schema: 'pg_catalog'" even though the executor
-    knows about the table. Lock the two in step."""
+    """Every built catalog relation is in the routing allowlist ``_PG_CATALOG_NAMES``."""
 
     def test_every_pg_builder_is_in_the_routing_allowlist(self) -> None:
         # Every relation the builder list emits whose name starts with `pg_`
@@ -1391,12 +1350,7 @@ class TestCatalogRoutingAllowlistParity:
 
 
 class TestUnknownSchemaQualifiedCallRewrite:
-    """Unknown ``pg_catalog.<fn>(...)`` / ``information_schema.<fn>(...)``
-    calls have their schema qualifier stripped — otherwise DuckDB parses
-    the Dot as ``<schema>.<attr>`` (a column reference), which surfaces a
-    misleading "column not found in FROM clause" Binder error. The fix
-    lets native DuckDB functions resolve cleanly and surfaces a sensible
-    "function not found" for truly-unknown names."""
+    """An unknown ``pg_catalog.<fn>(...)`` / ``information_schema.<fn>(...)`` call loses its schema qualifier."""
 
     def test_psql_backslash_l_query_executes(self) -> None:
         """psql's ``\\l`` calls ``pg_catalog.array_to_string`` (native to
@@ -1517,12 +1471,7 @@ class TestSchemaQualifiedCastRewrite:
         assert batch.rows == [{"v": 100}]
 
     def test_pg_catalog_regclass_string_lookup(self) -> None:
-        """``'pg_class'::pg_catalog.regclass`` normalizes to bare
-        ``regclass`` and gets the OID-lookup semantics of the existing
-        pass — critical for psql's ``\\dx`` which classoid-checks with
-        ``'pg_catalog.pg_extension'::pg_catalog.regclass``. Pre-fix, the
-        pg_catalog qualifier caused this to coerce silently to BIGINT,
-        losing the lookup."""
+        """``'pg_class'::pg_catalog.regclass`` (psql ``\\dx``) is the OID lookup of bare ``regclass``."""
         batch = _run("SELECT CAST('pg_class' AS pg_catalog.regclass) AS o")
         # ``pg_class`` is in KNOWN_SYSTEM_OIDS with the canonical OID 1259.
         assert batch.rows == [{"o": 1259}]
@@ -1580,12 +1529,7 @@ class TestPgClassPsqlDescribeCompleteness:
 
 
 class TestPgCollationAndTypcollation:
-    """psql's ``\\d <table>`` runs a sub-select through pg_collation JOIN
-    pg_type to detect non-default collations. Pre-fix: pg_collation
-    wasn't in the routing allowlist, and pg_type lacked ``typcollation``
-    — the query fell through to user-table resolution and yielded
-    "Unknown schema: 'pg_catalog'", or a misleading DuckDB "Referenced
-    table 't' not found" (which really means a missing column)."""
+    """psql's ``\\d <table>`` collation sub-select over pg_collation JOIN pg_type (``typcollation``) runs."""
 
     def test_pg_collation_routes_and_returns_empty(self) -> None:
         batch = _run("SELECT * FROM pg_catalog.pg_collation")
@@ -1794,13 +1738,7 @@ class TestUnknownPgFunctionFallback:
 
 
 class TestRegclassCastOnNumericExpr:
-    """``CAST(<numeric_column> AS regclass)`` — psql's ``\\d`` emits this
-    pattern for inheritance / partitioning queries (``CAST(c.oid AS
-    regclass)``). Pre-fix, the rewrite wrapped it in
-    ``slayer_regclass_oid(<expr>)`` which is a VARCHAR-only UDF — Binder
-    Error on any BIGINT arg. Now: pass through unchanged (the OID value
-    itself is the most useful answer we can produce for our minimal
-    catalog)."""
+    """``CAST(<numeric> AS regclass)`` (psql ``\\d``'s ``CAST(c.oid AS regclass)``) passes the OID through."""
 
     def test_regclass_cast_on_numeric_column_passes_through(self) -> None:
         # Uses pg_class.oid which is INT in our schema.

@@ -114,6 +114,10 @@ aggregation SHALL be refused with a typed error naming the aggregation and the d
 - **WHEN** `percentile_disc` runs over a text and a date column on each Tier-1 database
 - **THEN** every database returns the same observed values
 
+#### Scenario: DECIMAL input on DuckDB
+- **WHEN** `percentile(x, 0.47)`, `percentile(x, 0.61)` and `median(x)` run on DuckDB over a DECIMAL(10,1) column holding 10.0, 20.0, 30.0, 40.0, 55.5 and 71.3, and `median(y)` over a DECIMAL(10,1) column holding 1.0 and 2.1, aggregated and windowed
+- **THEN** the values are 33.5, 40.775, 35.0 and 1.55, the exact interpolated values
+
 ### Requirement: Ordered-set and DISTINCT spellings
 In Mode B, `WITHIN GROUP (ORDER BY x)` (with an optional `ASC`) SHALL follow only `PERCENTILE_CONT(p)` and
 `PERCENTILE_DISC(p)`; any other function before it, a `DESC`, or a fraction that is not exactly one argument SHALL be
