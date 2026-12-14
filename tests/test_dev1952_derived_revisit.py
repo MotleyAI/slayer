@@ -312,8 +312,7 @@ class TestExpansionDoorRevisit:
         with pytest.raises(CircularRelationshipPathError) as ei:
             _resolve_qualifiers(
                 qualifiers=("regions__customers",), leaf="spend",
-                source_dataset=models["customers"], owner_alias="customers",
-                datasets_by_name=models, field="rc")
+                source_dataset=models["customers"], datasets_by_name=models, field="rc")
         exc = ei.value
         assert exc.reference == "regions__customers.spend"
         assert exc.field == "rc"
