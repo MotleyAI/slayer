@@ -42,9 +42,10 @@ from slayer.storage.document_mapping import (
 )
 from slayer.storage.document_upgrade import expression_key_conflicts, upgraded_document
 from slayer.storage.document_extensions import (
-    Restored, apply_dataset_entry, apply_field_entry, digest as entry_digest, metric_entry, read_entry,
+    Restored, apply_field_entry, dataset_values, digest as entry_digest, metric_entry, read_entry,
     relocate_metrics, restore_metrics, restored_relationship, settle_restored,
 )
+from slayer.storage.stored_layout import listed_datasets
 from slayer.storage.model_metric_rules import (
     aggregate_call, aggregate_window_key, chain_warning, document_names, unevaluable_chain, unresolved_metrics,
     unresolved_references,
@@ -247,16 +248,15 @@ def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: st
         if restoration is not None:
             restored.append(restoration)
         metrics.append(metric.model_copy(update={"meta": with_ossie_meta(metric.meta, raw)}))
-    built = SlayerDataset(
-        name=dataset.name, data_source=data_source, description=dataset.description, fields=fields,
-        semantic_model=document, metrics=metrics, **_source(dataset, reader=reader),
-    )
+    core = {"name": dataset.name, "data_source": data_source, "description": dataset.description, "fields": fields,
+            "semantic_model": document, "metrics": metrics, **_source(dataset, reader=reader)}
     entry = read_entry(dataset.nonportable_extensions, kind="dataset", entity=dataset.name,
                        ossie=source_digest(dataset.source, reader=reader), label=f"dataset {dataset.name!r}",
                        notes=notes)
-    built = apply_dataset_entry(built, entry, notes=notes, target=target)
-    built.meta = with_ossie_meta(built.meta, dataset)
-    built.extension_notes = [*notes, *(i.note() for i in own)]
+    values, written = dataset_values(core, entry, notes=notes, target=target)
+    values["meta"] = with_ossie_meta(values.get("meta"), dataset)
+    values["extension_notes"] = [*notes, *(i.note() for i in own)]
+    built = SlayerDataset.model_validate(values).with_stage_versions(written)  # its loaded form, validated once
     ignored.extend(own)
     return built
 
@@ -662,9 +662,9 @@ class DocumentIndex(BaseModel):
     #: The documents stored in an older form, upgraded in memory.
     upgraded: list[str] = []
 
-    def failure(self, *, kind: str, name: str, cause: str) -> None:
+    def failure(self, *, kind: str, name: str, cause: str, holder: str | None = None) -> None:
         self.failures.append(StoredDocumentLoadError(kind=kind, name=name, data_source=self.data_source,
-                                                     cause=ValueError(cause)))
+                                                     cause=ValueError(cause), holder=holder))
 
 
 def build_index(*, data_source: str, documents: Sequence[tuple[str, str | dict[str, Any]]], standalone: list[str],
@@ -682,7 +682,7 @@ def build_index(*, data_source: str, documents: Sequence[tuple[str, str | dict[s
                 text=content, name=name, data_source=data_source, ds_type=ds_type, granularities=granularities))
         except Exception as exc:  # noqa: BLE001 — one unloadable document never hides the others
             index.failures.append(StoredDocumentLoadError(kind="semantic_model", name=name, data_source=data_source,
-                                                          cause=exc))
+                                                          cause=exc, datasets=listed_datasets(content)))
     index.upgraded = [d.name for d in decomposed if d.upgraded]
     _quarantine(index, decomposed, standalone=standalone)
     for doc in decomposed:
@@ -719,13 +719,13 @@ def _quarantine(index: DocumentIndex, decomposed: list[Decomposition], *, standa
 def _admit_dataset(index: DocumentIndex, ds: SlayerDataset, *, gone: set[str]) -> None:
     if ds.name in gone:
         for rel in ds.relationships:
-            index.failure(kind="relationship", name=rel.name or rel.to,
+            index.failure(kind="relationship", name=rel.name or rel.to, holder=ds.name,
                           cause=f"its dataset {ds.name!r} is unloadable: {index.quarantined[ds.name]}")
         return
     kept = []
     for rel in ds.relationships:
         if rel.to in gone:
-            index.failure(kind="relationship", name=rel.name or rel.to,
+            index.failure(kind="relationship", name=rel.name or rel.to, holder=ds.name,
                           cause=f"its dataset {rel.to!r} is unloadable: {index.quarantined[rel.to]}")
         else:
             kept.append(rel)

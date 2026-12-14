@@ -43,7 +43,8 @@ _FUNCTION_TYPE_KINDS = ("Aggregate", "AggregateWhere", "AggregateOrder")
 _TIME_TYPE_KINDS = ("Time", "TimeWhere", "TimeOrder")
 _NAME_ADVICE = "name the relationships so that each has a token of its own"
 
-SkipKind = Literal["datasource", "dataset", "field", "metric", "relationship", "aggregation", "granularity"]
+SkipKind = Literal["datasource", "dataset", "semantic_model", "field", "metric", "relationship", "aggregation",
+                   "granularity"]
 MemberKind = Literal["field", "metric", "relationship", "aggregation"]
 SkipReason = Literal["invalid name", "reserved name", "collision", "coinciding type names", "needs a variable",
                      "not a simple path", "unaddressable relationship", "failed to load", "failed to build"]
@@ -517,7 +518,7 @@ def graphql_name_warnings(
     for skip in graphql_names(after, rules=rules).skipped:
         own = (skip.datasource, skip.dataset) == (saved.data_source, saved.name)
         kind = skip.kind
-        if skip.dataset is None or kind == "datasource" or kind == "granularity" or not (
+        if skip.dataset is None or kind in ("datasource", "semantic_model", "granularity") or not (
                 own or _identity(skip) not in was):
             continue
         if skip.kind == "dataset" and skip.reason not in ("collision", _COINCIDING_TYPE_NAMES):

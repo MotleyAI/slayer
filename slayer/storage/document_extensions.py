@@ -16,13 +16,14 @@ from slayer.core.errors import TimeZoneError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, ExtensionNote, SlayerDataset
+from slayer.core.names import match_name
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.query import query_list_entry
 from slayer.core.semantic_model import OssieExpression, OssieRelationship
 from slayer.engine.binding import bind_dataset_expression
 from slayer.sql.ossie_dialects import expression_digest, source_digest
 
-__all__ = ["Entry", "Restored", "apply_dataset_entry", "apply_field_entry", "metric_entry", "read_entry",
+__all__ = ["Entry", "Restored", "apply_field_entry", "dataset_values", "metric_entry", "read_entry",
            "relocate_metrics", "restore_metrics", "settle_restored",
            "STALE"]
 
@@ -103,27 +104,29 @@ def apply_field_entry(field: DatasetField, entry: Entry | None, *, notes: list[E
     return out
 
 
-def apply_dataset_entry(dataset: SlayerDataset, entry: Entry | None, *, notes: list[ExtensionNote],
-                        target: str) -> SlayerDataset:
-    """``target`` (the datasource's Ossie dialect token) tags an older payload's SLayer-only field ``sql``."""
+def dataset_values(core: dict[str, Any], entry: Entry | None, *, notes: list[ExtensionNote],
+                   target: str) -> tuple[dict[str, Any], tuple[int | None, ...]]:
+    """A dataset's ``core`` values with ``entry`` applied, and the versions its stored stages were written at.
+    ``target`` (the datasource's Ossie dialect token) tags an older payload's SLayer-only field ``sql``."""
     if entry is None:
-        return dataset
+        return dict(core), ()
     payload: ext.DatasetPayload = entry.payload
-    update: dict[str, Any] = {"hidden": payload.hidden, "access_tags": list(payload.access_tags),
+    values: dict[str, Any] = {**core, "hidden": payload.hidden, "access_tags": list(payload.access_tags),
                               "aggregations": list(payload.aggregations), "meta": payload.meta}
     if entry.matched:
-        update["enforced_keys"] = [list(k) for k in payload.enforced_keys]
-    update["fields"] = _with_extra_fields(dataset, payload=payload, notes=notes, target=target)
-    held = dataset.model_copy(update={"fields": update["fields"]})  # the SLayer-only fields included
-    if payload.default_time_dimension is None or held.get_field(payload.default_time_dimension) is not None:
-        update["default_time_dimension"] = payload.default_time_dimension
-    written = _apply_source(update, dataset=dataset, entry=entry, notes=notes)
-    update["metrics"] = [*dataset.metrics, *payload.metrics]
-    update["relationships"] = [*dataset.relationships, *payload.relationships]
-    return dataset.model_copy(update=update).with_stage_versions(written)
+        values["enforced_keys"] = [list(k) for k in payload.enforced_keys]
+    values["fields"] = _with_extra_fields(core, payload=payload, notes=notes, target=target)
+    time_dimension = payload.default_time_dimension
+    if time_dimension is None or match_name(name=time_dimension, declared=[f.name for f in values["fields"]],
+                                            quoted=False) is not None:
+        values["default_time_dimension"] = time_dimension
+    written = _apply_source(values, name=core["name"], entry=entry, notes=notes)
+    values["metrics"] = [*core.get("metrics", []), *payload.metrics]
+    values["relationships"] = [*core.get("relationships", []), *payload.relationships]
+    return values, written
 
 
-def _apply_source(update: dict[str, Any], *, dataset: SlayerDataset, entry: Entry,
+def _apply_source(update: dict[str, Any], *, name: str, entry: Entry,
                   notes: list[ExtensionNote]) -> tuple[int | None, ...]:
     """Add a matching entry's SLayer source to ``update``; the stage versions its source queries were written at."""
     source = entry.payload.source
@@ -132,8 +135,8 @@ def _apply_source(update: dict[str, Any], *, dataset: SlayerDataset, entry: Entr
     if source.model_copy(update={"source_kind": None}) == ext.SourceStructure():
         return ()
     if not entry.matched:
-        notes.append(ExtensionNote(kind="dataset", entity=dataset.name,
-                                   message=f"dataset {dataset.name!r}: {STALE}; its source is the document's"))
+        notes.append(ExtensionNote(kind="dataset", entity=name,
+                                   message=f"dataset {name!r}: {STALE}; its source is the document's"))
         return ()
     if not source.source_queries:
         update.update(sql_table=source.sql_table, sql=source.sql, filters=list(source.filters or []),
@@ -145,12 +148,12 @@ def _apply_source(update: dict[str, Any], *, dataset: SlayerDataset, entry: Entr
     return tuple(q.get("version") if isinstance(q, dict) else None for q in source.source_queries)
 
 
-def _with_extra_fields(dataset: SlayerDataset, *, payload: ext.DatasetPayload, notes: list[ExtensionNote],
+def _with_extra_fields(core: dict[str, Any], *, payload: ext.DatasetPayload, notes: list[ExtensionNote],
                        target: str) -> list[DatasetField]:
-    """``dataset``'s fields and the entry's SLayer-only ones; exact names, so a case twin core cannot hold (a
+    """The ``core`` fields and the entry's SLayer-only ones; exact names, so a case twin core cannot hold (a
     grandfathered collision) lives here, and is warned on load."""
-    taken = {f.name for f in dataset.fields} | {m.name for m in dataset.metrics}
-    fields = list(dataset.fields)
+    fields: list[DatasetField] = list(core.get("fields", []))
+    taken = {f.name for f in fields} | {m.name for m in core.get("metrics", [])}
     for extra in payload.fields:
         if extra.name in taken:
             notes.append(ExtensionNote(kind="field", entity=extra.name, message=(

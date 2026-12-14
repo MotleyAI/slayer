@@ -1786,12 +1786,16 @@ class UndeterminedDatasourceError(SlayerError):
 
 
 class StoredDocumentLoadError(SlayerError, ValueError):
-    """One stored dataset or memory could not be loaded; the original failure is ``__cause__``."""
+    """One stored dataset or memory could not be loaded; the original failure is ``__cause__``. ``datasets``: what a
+    ``semantic_model``'s document lists, empty when unreadable; ``holder``: a ``relationship``'s dataset."""
 
-    def __init__(self, *, kind: str, name: str, data_source: str | None, cause: BaseException) -> None:
+    def __init__(self, *, kind: str, name: str, data_source: str | None, cause: BaseException,
+                 datasets: Sequence[str] = (), holder: str | None = None) -> None:
         self.kind = kind
         self.name = name
         self.data_source = data_source
+        self.datasets = list(datasets)
+        self.holder = holder
         self.cause_text = str(cause)
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=f"{self.document}: {cause}",

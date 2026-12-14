@@ -84,7 +84,8 @@ def test_an_invalid_loaded_form_fails_to_load(tmp_path: Path) -> None:
     assert [d.name for d in datasets] == ["customers"]
     [error] = errors
     assert (error.kind, error.name) == ("dataset", "orders")
-    assert "capped" in error.cause_text and "geomean" in error.cause_text
+    assert "capped" in error.cause_text
+    assert "geomean" in error.cause_text
 
 
 def test_the_lookup_is_built_once_per_bind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

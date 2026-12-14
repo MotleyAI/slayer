@@ -8,12 +8,12 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `StoredDocumentLoadError` carries a `semantic_model` error's listed dataset names and a `relationship` error's holding dataset, set at every raise site (design decision 8); verify 1.3
-- [ ] 2.2 `load_stored` maps load errors by kind with dedup (decisions 1, 2, 7, 10); `SkipKind` and `_MetaSkipped` docs gain `semantic_model` (decision 9); verify 1.1 and 1.3
-- [ ] 2.3 The document reader validates each dataset once in its loaded form, carrying load-time state (decision 5); verify 1.4, `test_allowed_aggregations_choose_the_functions_of_a_field`, `test_custom_aggregations_follow_the_gates`
-- [ ] 2.4 `StoredSnapshot` overrides per decision 6; verify `test_the_snapshot_answers_no_read_with_an_empty_default`
-- [ ] 2.5 Update `docs/` wherever `_meta.skipped` kinds or load-failure listing are described; verify by grepping docs for `failed to load` and `_MetaSkipped`
-- [ ] 2.6 Local test scope (`la-affected-tests --base origin/egor/dev-2635-a-stages-output-names-follow-its-written` plus the GraphQL and stored-format suites), ruff, basedpyright, `la-arch-check` all green
+- [x] 2.1 `StoredDocumentLoadError` carries a `semantic_model` error's listed dataset names and a `relationship` error's holding dataset, set at every raise site (design decision 8); verify 1.3
+- [x] 2.2 `load_stored` maps load errors by kind with dedup (decisions 1, 2, 7, 10); `SkipKind` and `_MetaSkipped` docs gain `semantic_model` (decision 9); verify 1.1 and 1.3
+- [x] 2.3 The document reader validates each dataset once in its loaded form, carrying load-time state (decision 5); verify 1.4, `test_allowed_aggregations_choose_the_functions_of_a_field`, `test_custom_aggregations_follow_the_gates`
+- [x] 2.4 `StoredSnapshot` overrides per decision 6; verify `test_the_snapshot_answers_no_read_with_an_empty_default`
+- [x] 2.5 Update `docs/` wherever `_meta.skipped` kinds or load-failure listing are described; verify by grepping docs for `failed to load` and `_MetaSkipped`
+- [x] 2.6 Local test scope (`la-affected-tests --base origin/egor/dev-2635-a-stages-output-names-follow-its-written` plus the GraphQL and stored-format suites), ruff, basedpyright, `la-arch-check` all green
 
 ## 3. Landing (pr-review, then the user)
 
