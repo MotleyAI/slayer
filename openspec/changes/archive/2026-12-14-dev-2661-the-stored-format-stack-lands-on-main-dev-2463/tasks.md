@@ -17,5 +17,5 @@
 
 ## 3. Landing (pr-review, then the user)
 
-- [ ] 3.1 PR into `egor/dev-2635-a-stages-output-names-follow-its-written` with a green full tier
-- [ ] 3.2 After this PR merges (user): PR 762 merges into the DEV-2463 branch; PR 681 merges `origin/main`, leaves draft, runs the full tier and merges into `main`; `main` then vendors corpus `044de3f`
+- [x] 3.1 PR into `egor/dev-2635-a-stages-output-names-follow-its-written` with a green full tier
+- [ ] ~~3.2 After this PR merges (user): PR 762 merges into the DEV-2463 branch; PR 681 merges `origin/main`, leaves draft, runs the full tier and merges into `main`; `main` then vendors corpus `044de3f`~~ → post-merge; tracked by DEV-2661's acceptance
