@@ -187,7 +187,7 @@ async def test_a_derived_field_local_to_the_population_is_accepted(backend: str)
 
 async def test_an_unanalysable_dependency_fails_closed(backend: str) -> None:
     bad = DatasetField(name="bad", datatype=DataType.STRING, expression=ExpressionObject(
-        dialects=[DialectEntry(dialect=d, expression=")((( bad") for d in ("DUCKDB", "SQLITE")]))
+        nonportable_dialects=[DialectEntry(dialect=d, expression=")((( bad") for d in ("DUCKDB", "SQLITE")]))
     async with seed_engine(backend, datasets=seed_datasets(orders=_orders_with(bad))) as eng:
         with pytest.raises(UnanalyzableDependencyError):
             await _raw(eng, "orders", dimensions=["orders.bad"])
@@ -202,7 +202,7 @@ async def test_an_unanalysable_dependency_is_located_at_its_entry(
     backend: str, datatype: DataType, kw: dict[str, Any], where: str,
 ) -> None:
     bad = DatasetField(name="bad", datatype=datatype, expression=ExpressionObject(
-        dialects=[DialectEntry(dialect=d, expression=")((( bad") for d in ("DUCKDB", "SQLITE")]))
+        nonportable_dialects=[DialectEntry(dialect=d, expression=")((( bad") for d in ("DUCKDB", "SQLITE")]))
     async with seed_engine(backend, datasets=seed_datasets(orders=_orders_with(bad))) as eng:
         with pytest.raises(UnanalyzableDependencyError) as exc:
             await _raw(eng, "customers", **kw)
@@ -213,7 +213,7 @@ async def test_an_unanalysable_dependency_is_located_at_its_entry(
 @pytest.mark.parametrize("dim", ["tickets.priority", "tickets.bad"])
 async def test_an_unrelated_dataset_keeps_its_own_error(backend: str, dim: str) -> None:
     bad = DatasetField(name="bad", datatype=DataType.STRING, expression=ExpressionObject(
-        dialects=[DialectEntry(dialect=d, expression=")((( bad") for d in ("DUCKDB", "SQLITE")]))
+        nonportable_dialects=[DialectEntry(dialect=d, expression=")((( bad") for d in ("DUCKDB", "SQLITE")]))
     tickets = tickets_dataset()
     datasets = [tickets.model_copy(update={"fields": [*tickets.fields, bad]}) if d.name == "tickets" else d
                 for d in seed_datasets()]

@@ -38,7 +38,7 @@ async def sqlite_engine():
 def _mode_a_dataset() -> SlayerDataset:
     base = lib_dataset()
     return base.model_copy(update={"fields": [
-        *base.fields, DatasetField(name="is_ada", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="word LIKE 'ada%'")]), datatype=DataType.BOOLEAN),
+        *base.fields, DatasetField(name="is_ada", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="word LIKE 'ada%'")]), datatype=DataType.BOOLEAN),
     ]})
 
 

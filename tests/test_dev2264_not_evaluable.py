@@ -44,7 +44,7 @@ def orders_doc(*extra_fields: dict[str, Any], metrics: list[dict[str, Any]] | No
 
 
 def form(name: str, *, sql: str | None = None, entries: tuple[tuple[str, str], ...] = ()) -> dict[str, Any]:
-    expression: dict[str, Any] = {"dialects": [{"dialect": d, "expression": e} for d, e in entries]} if entries else {}
+    expression: dict[str, Any] = {"nonportable_dialects": [{"dialect": d, "expression": e} for d, e in entries]} if entries else {}
     if sql is not None:
         expression = {"sql": sql, **expression}
     return {"name": name, "expression": expression, "datatype": "Integer"}

@@ -1,0 +1,32 @@
+version: 32
+name: items
+sql_table: orders
+query_variables: {}
+data_source: shop
+fields:
+- name: order_id
+  datatype: String
+  primary_key: true
+  unique: false
+  hidden: false
+- name: amount
+  datatype: Integer
+  primary_key: false
+  unique: false
+  hidden: false
+- name: doubled
+  expression:
+    dialects:
+    - dialect: DUCKDB
+      expression: amount * 2
+  datatype: Integer
+  primary_key: false
+  unique: false
+  hidden: false
+metrics: []
+aggregations: []
+relationships: []
+enforced_keys: []
+filters: []
+hidden: false
+access_tags: []

@@ -587,7 +587,7 @@ def _sqlite_datasets() -> "list[SlayerDataset]":
                 DatasetField(name="lifetime_value", datatype=DataType.FLOAT),
                 DatasetField(name="signup_at", datatype=DataType.DATETIME),
                 DatasetField(name="ltv_x2", expression="lifetime_value * 2", datatype=DataType.FLOAT),
-                DatasetField(name="ltv_third", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="lifetime_value / 3.0")]), datatype=DataType.INTEGER),
+                DatasetField(name="ltv_third", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="lifetime_value / 3.0")]), datatype=DataType.INTEGER),
                 DatasetField(name="deep_pop", expression="regions.population", datatype=DataType.FLOAT),
             ],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],

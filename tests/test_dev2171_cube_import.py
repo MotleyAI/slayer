@@ -85,7 +85,7 @@ class TestPhysicalReferences:
         result = import_cube([cube(dimensions=[RENAMED_STATUS, dim("status_upper", 'UPPER({CUBE}."status")')])], db=db)
         dumped = datasets_of(result)["orders"].model_dump(mode="json", exclude_none=True)
         (upper,) = [f for f in dumped["fields"] if f["name"] == "status_upper"]
-        assert [e["expression"] for e in upper["expression"]["dialects"]] == ['UPPER("status")']
+        assert [e["expression"] for e in upper["expression"]["nonportable_dialects"]] == ['UPPER("status")']
         assert await counts_by(datasets=result.datasets, db=db, dataset="orders", dimension="status_upper") == {
             "PAID": 2, "OPEN": 1}
 

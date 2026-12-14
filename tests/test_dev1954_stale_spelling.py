@@ -43,7 +43,7 @@ def _with_query_backed(datasets: List[SlayerDataset]) -> List[SlayerDataset]:
         to="region_amounts", from_columns=["id"], to_columns=["customers__region_id"],
         cardinality=RelationshipCardinality.ONE_TO_ONE))
     regions.fields.append(DatasetField(name="qb_label", expression=ExpressionObject(
-        dialects=[DialectEntry(dialect=d, expression=f"region_amounts.{STALE}") for d in ("SQLITE", "DUCKDB")])))
+        nonportable_dialects=[DialectEntry(dialect=d, expression=f"region_amounts.{STALE}") for d in ("SQLITE", "DUCKDB")])))
     return [*datasets, SlayerDataset(
         name="region_amounts", data_source="test",
         source_queries=[orders_q(

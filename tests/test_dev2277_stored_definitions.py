@@ -271,7 +271,7 @@ async def test_list_element_saved_metric() -> None:
 
 
 async def test_list_element_field_and_filter() -> None:
-    datasets = _list_datasets(fields=[_f("knows_go", ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="list_contains(skills, 'go')")]),
+    datasets = _list_datasets(fields=[_f("knows_go", ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="list_contains(skills, 'go')")]),
                                          DataType.BOOLEAN)],
                               filters=["list_contains(skills, 'sql')"])
     async with list_engine(datasets=datasets) as eng:
@@ -314,7 +314,7 @@ async def test_unreachable_definition(engine: SlayerQueryEngine, definition: str
 async def test_a_definition_never_becomes_an_unrelated_product(engine: SlayerQueryEngine) -> None:
     """A query may read ``events`` as an unrelated anchor; a definition reading it still refuses."""
     await engine.storage.save_dataset(
-        customers_dataset(fields=[_f("ev_amount", ExpressionObject(dialects=[
+        customers_dataset(fields=[_f("ev_amount", ExpressionObject(nonportable_dialects=[
             DialectEntry(dialect=d, expression="events.amount") for d in ("SQLITE", "DUCKDB")]), DataType.FLOAT)]),
         _validate=False)
     ok = await run_clean(engine, {"population": "customers",

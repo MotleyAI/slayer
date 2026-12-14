@@ -94,7 +94,7 @@ def _expression_text(expression: dict[str, Any]) -> str | None:
     """The first readable candidate: top-level ``sql``, then OSSIE_SQL_2026, ANSI_SQL, any SQL entry; else None."""
     if expression.get("sql"):
         return expression["sql"]
-    entries = expression.get("dialects") or []
+    entries = expression.get("nonportable_dialects") or []
     for wanted in ("OSSIE_SQL_2026", "ANSI_SQL"):
         for entry in entries:
             if entry.get("dialect") == wanted:
@@ -202,25 +202,25 @@ def _model_scoped_rejection(tree: exp.Expr, *, metric_names: set[str]) -> str | 
 
 #: (document, metric) → the typed error its query raises: Ossie-schema-valid metrics no query can evaluate.
 REFUSED: dict[tuple[str, str], str] = {
-    ("harvested/216f1c025746.yaml", "revenue"): "UnknownMetricError",
-    ("harvested/738601d2a838.yaml", "revenue"): "UnknownMetricError",
-    ("harvested/ddeb8527e638.yaml", "revenue"): "UnknownMetricError",
-    ("harvested/3cdbe43998c6.yaml", "now_metric"): "NoRowSourceError",
-    ("harvested/41093682a932.yaml", "revenue"): "NoRowSourceError",
-    ("harvested/c82499fbddd2.yaml", "revenue"): "NoRowSourceError",
-    ("harvested/fad5e6f81b85.yaml", "revenue"): "NoRowSourceError",
+    ("harvested/ae0dd2657cd5.yaml", "revenue"): "UnknownMetricError",
+    ("harvested/d487bd2e3140.yaml", "revenue"): "UnknownMetricError",
+    ("harvested/afa57e915030.yaml", "revenue"): "UnknownMetricError",
+    ("harvested/9ce985c625be.yaml", "now_metric"): "NoRowSourceError",
+    ("harvested/f1524852a37b.yaml", "revenue"): "NoRowSourceError",
+    ("harvested/e247f65fd38d.yaml", "revenue"): "NoRowSourceError",
+    ("harvested/3c80d6be079f.yaml", "revenue"): "NoRowSourceError",
     ("compliance/wide_table/retail/retail_model.ossie.yaml", "order_less_return"): "UnsafeRelationshipInputError",
 }
 
 #: (document, metric) → the undeclared field it reads: Ossie-valid, but unloadable.
 UNRESOLVED: dict[tuple[str, str], str] = {
-    ("harvested/216f1c025746.yaml", "revenue"): "orders.amount",
-    ("harvested/738601d2a838.yaml", "revenue"): "orders.amount",
-    ("harvested/ddeb8527e638.yaml", "revenue"): "orders.opened_at",
+    ("harvested/ae0dd2657cd5.yaml", "revenue"): "orders.amount",
+    ("harvested/d487bd2e3140.yaml", "revenue"): "orders.amount",
+    ("harvested/afa57e915030.yaml", "revenue"): "orders.opened_at",
 }
 
 #: (document, metric) whose runnable form SLayer's expression reader rejects: loaded not evaluable.
-UNPARSEABLE: set[tuple[str, str]] = {("harvested/58a8515b964f.yaml", "revenue")}
+UNPARSEABLE: set[tuple[str, str]] = {("harvested/b5acc1610458.yaml", "revenue")}
 
 
 def expected_outcomes(data: dict[str, Any]) -> dict[str, str]:
@@ -410,21 +410,22 @@ _UNQUALIFIED = "unqualified field"
 NOT_EVALUABLE: set[tuple[str, str, str]] = {
     ("compliance/wide_table/retail/retail_model.ossie.yaml", "amount_less_order", "unaggregated field"),
     ("compliance/wide_table/retail/retail_model.ossie.yaml", "row_count", "aggregate over no dataset"),
-    ("harvested/0c27bf637ef2.yaml", "revenue_total", "source measure"),
-    ("harvested/0c27bf637ef2.yaml", "revenue_per_order", "source measure"),
-    ("harvested/0c27bf637ef2.yaml", "revenue_per_customer", "source measure"),
-    ("harvested/269cda93ab10.yaml", "total_revenue", _UNQUALIFIED),
-    ("harvested/28a63afb0c2a.yaml", "total_amount", _UNQUALIFIED),
-    ("harvested/58a8515b964f.yaml", "revenue", "unparseable"),
-    ("harvested/adcaa27290a5.yaml", "order_count", "no readable SQL"),
-    ("harvested/e6812ba8ec56.yaml", "order_count", "no readable SQL"),
+    ("harvested/c1d8d6238f23.yaml", "revenue_total", "source measure"),
+    ("harvested/c1d8d6238f23.yaml", "revenue_per_order", "source measure"),
+    ("harvested/c1d8d6238f23.yaml", "revenue_per_customer", "source measure"),
+    ("harvested/13d4887cf5b6.yaml", "total_revenue", _UNQUALIFIED),
+    ("harvested/d487d9238326.yaml", "total_amount", _UNQUALIFIED),
+    ("harvested/b5acc1610458.yaml", "revenue", "unparseable"),
+    ("harvested/0d953c32cf7a.yaml", "order_count", "no readable SQL"),
+    ("harvested/c1e71971c4ef.yaml", "order_count", "no readable SQL"),
     *((f"harvested/{doc}.yaml", "revenue", _UNQUALIFIED) for doc in (
-        "09e96abe49a4", "0a107b598974", "12b3ebf4d61a", "152a03e0a8d9", "15e90d3dc133", "1be05c26429a",
-        "1e1ac992b757", "219d5b4b9c8e", "2288c5df1e07", "2f598a144bcd", "3209a46ce384", "3f7c4b0da522",
-        "410933204047", "43608890e589", "44b51e773704", "46b1ba475f36", "46bb58d4041d", "4a4d578675f8",
-        "520ad754ea22", "5a76ced78444", "65e6087eb8a0", "6890d4f2d89a", "7553c303a86e", "85d2776829c7",
-        "a64c02c5e57c", "c76bb508c214", "cb9561c6ceb0", "ccf9e973719e", "d836503015e6", "dc8637aa5487",
-        "e985772b62fb", "f380135a88da")),
+        "f1eda0024d1a", "daec32e3d2ec", "d259b9d60554", "30ddcef290d0", "50d8833ec195", "ed3f53ed8879",
+        "6bf82eab971e", "28ad41d158ec", "5706ee5aedaa", "ae8c03d47ec9", "035a9d1df08a", "e4d18fcce227",
+        "a3bb58a9b1cf", "c997166e403a", "c805dae76f94", "c080d638d044", "d0f257ad66f4", "75945db9e0bc",
+        "c7ee3ca8aee7", "4e425141b8d9", "0b67a5e3ae74", "d6ebff0940a0", "0e110607073f", "e4d2f032849d",
+        "83f3e7992b72", "dd6b8d250d41", "29395a1b21b6", "b85758e95e82", "1c6e2e00025b", "e4278950a21a",
+        "57a09196ed46", "79e7beb0014a", "107eccdd69ec", "1df99c9581d4", "31bfc0f71c24", "33b0cb4d3fee",
+        "45f6332b94bf", "7de0c0e27cf9", "9ab30c23b055", "be0935ac40ec", "fe7da6ef0d64")),
 }
 
 

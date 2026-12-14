@@ -41,7 +41,7 @@ async def test_distinct_average_and_approximate_percentile_are_dialect_entries(t
     for name in ("a", "m"):
         expression = _metric(result.document, name)["expression"]
         assert "sql" not in expression
-        assert [d["dialect"] for d in expression["dialects"]] == ["DUCKDB"]
+        assert [d["dialect"] for d in expression["nonportable_dialects"]] == ["DUCKDB"]
     imported, _ = await reimport(env, result.document)
     data = await rows(imported, {"population": "orders", "metrics": ["orders.a", "orders.m"]})
     assert float(data[0]["orders.a"]) == pytest.approx(2.5)

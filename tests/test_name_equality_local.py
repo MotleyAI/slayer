@@ -194,7 +194,7 @@ class TestDuckdbDrift:
     async def test_query_time_attribution_reads_a_case_differing_spelling(self, tmp_path: Path) -> None:
         ds = _shop(tmp_path / "db")
         bad = DatasetField(name="bad", datatype=DataType.FLOAT, expression=ExpressionObject(
-            dialects=[DialectEntry(dialect="DUCKDB", expression="no_such_fn(id)")]))
+            nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="no_such_fn(id)")]))
         storage = YAMLStorage(base_dir=str(tmp_path / "store"))
         async with owned_query_engine(storage=storage, datasources=[ds]) as engine:
             await storage.save_dataset(_orders("shop.orders", extra=[bad]))

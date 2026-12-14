@@ -80,7 +80,7 @@ def _orders() -> SlayerDataset:
             DatasetField(name="net", expression="amount - 1", datatype=DataType.FLOAT),
             # A NON-trivial DERIVED TIMESTAMP: the filter-CAST policy must
             # suppress the CAST for temporal types (Codex F9 / _filter_cast_type).
-            DatasetField(name="net_ts", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="coalesce(created_at, created_at)")]),
+            DatasetField(name="net_ts", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="coalesce(created_at, created_at)")]),
                    datatype=DataType.DATETIME),
             # A MIXED-CASE physical column: quoting must survive on the
             # shifted-CTE WHERE path, which stringifies without a re-parse

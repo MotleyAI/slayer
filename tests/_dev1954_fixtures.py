@@ -77,7 +77,7 @@ def dev1954_datasets(*, named: bool = True) -> List[SlayerDataset]:
         name="north_amount", datatype=DataType.FLOAT, expression="amount",
         filter="customers.regions.rname = 'North'"))
     orders.fields.append(DatasetField(
-        name="region_label", datatype=DataType.STRING, expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="customers.regions.rname"), DialectEntry(dialect="SQLITE", expression="customers.regions.rname")])))
+        name="region_label", datatype=DataType.STRING, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="customers.regions.rname"), DialectEntry(dialect="SQLITE", expression="customers.regions.rname")])))
     orders.metrics.append(DatasetMetric(name="rp", expression="max(customers.regions.pop)"))
     orders.aggregations.append(Aggregation(
         name="wpop", expression="SUM({value} * {weight})",

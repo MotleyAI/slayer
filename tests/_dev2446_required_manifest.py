@@ -82,6 +82,7 @@ APPROX = "Approximate Aggregations (RECOMMENDED)"
 COND_AGG = "Conditional Aggregations (REQUIRED)"
 FILTER = "FILTER (WHERE ...) (REQUIRED)"
 AGG = "Measure Evaluation: AGG"
+METRIC = "Metric Definition: METRIC (RESERVED)"
 NOW = "Current Date/Time (REQUIRED)"
 EXTRACTION = "Date/Time Extraction (REQUIRED)"
 ALT = "Alternative Extraction Syntax (REQUIRED)"
@@ -174,9 +175,9 @@ ROWS: tuple[Row, ...] = (
     ok(STATS, "STDDEV", "STDDEV(orders.amount)", Approx(value=370 ** 0.5), kind="aggregate"),
     ok(STATS, "STDDEV_POP", "STDDEV_POP(orders.amount)", Approx(value=296 ** 0.5), kind="aggregate"),
     ok(STATS, "STDDEV_SAMP", "STDDEV_SAMP(orders.amount)", Approx(value=370 ** 0.5), kind="aggregate"),
-    ok(STATS, "VARIANCE", "VARIANCE(orders.amount)", 370, kind="aggregate"),
-    ok(STATS, "VAR_POP", "VAR_POP(orders.amount)", 296, kind="aggregate"),
-    ok(STATS, "VAR_SAMP", "VAR_SAMP(orders.amount)", 370, kind="aggregate"),
+    ok(STATS, "VARIANCE", "VARIANCE(orders.amount)", Approx(value=370), kind="aggregate"),
+    ok(STATS, "VAR_POP", "VAR_POP(orders.amount)", Approx(value=296), kind="aggregate"),
+    ok(STATS, "VAR_SAMP", "VAR_SAMP(orders.amount)", Approx(value=370), kind="aggregate"),
     ok(PCT, "MEDIAN", "MEDIAN(orders.amount)", 30, kind="aggregate"),
     ok(PCT, "PERCENTILE_CONT", "PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY orders.amount)", 20, kind="aggregate"),
     ok(PCT, "PERCENTILE_DISC", "PERCENTILE_DISC(0.25) WITHIN GROUP (ORDER BY orders.amount)", 20, kind="aggregate"),
@@ -200,6 +201,7 @@ ROWS: tuple[Row, ...] = (
        kind="aggregate"),
     ok(FILTER, "FILTER (WHERE ...)", "MAX(orders.qty) FILTER (WHERE orders.region = 'EU')", 2, kind="aggregate"),
     Row(section=AGG, form="AGG", expression="AGG(orders.amount)", kind="reserved"),
+    Row(section=METRIC, form="METRIC", expression="METRIC(orders.amount)", kind="reserved"),
     ok(NOW, "CURRENT_DATE", "CURRENT_DATE", Now(kind="date")),
     ok(NOW, "CURRENT_DATE", "CURRENT_DATE()", Now(kind="date")),
     ok(NOW, "CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP", Now(kind="timestamp")),

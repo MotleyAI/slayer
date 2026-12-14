@@ -140,7 +140,7 @@ def reads(entity: dict[str, Any]) -> str:
     expression = entity["expression"]
     if expression.get("sql"):
         return expression["sql"]
-    return next(d["expression"] for d in expression["dialects"] if d["dialect"] == "ANSI_SQL")
+    return next(d["expression"] for d in expression["nonportable_dialects"] if d["dialect"] == "ANSI_SQL")
 
 
 def vendors(entity: dict[str, Any]) -> list[tuple[str, Any]]:
@@ -301,7 +301,7 @@ async def test_document_level_extensions_kept(tmp_path: Path, monkeypatch: pytes
 # Legacy wrapper documents keep importing (introspection: reachable DuckDB)
 # --------------------------------------------------------------------------- #
 def legacy_field(name: str) -> dict[str, Any]:
-    return {"name": name, "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
+    return {"name": name, "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
 
 
 def legacy_model(name: str, table: str, key: str, **extra: Any) -> dict[str, Any]:
@@ -367,7 +367,7 @@ async def test_split_over_an_existing_document_names_it(tmp_path: Path) -> None:
 
 
 def legacy_metric(name: str, sql: str) -> dict[str, Any]:
-    return {"name": name, "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}}
+    return {"name": name, "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}}
 
 
 def squeezed(sql: str) -> str:
@@ -639,7 +639,10 @@ async def test_slayer_1_8_export_restores(tmp_path: Path) -> None:
     legacy_text = await stores[1].get_semantic_model_text(name, EXPORT_DS)
     assert legacy_text is not None
     assert "custom_extensions" not in legacy_text
-    assert yaml.safe_load(legacy_text) == yaml.safe_load(modern.read_text(encoding="utf-8"))
+    # The datasource model is stored split: compare the two stores' resolved documents.
+    resolved = [await store.semantic_model_document(name, data_source=EXPORT_DS) for store in stores]
+    assert resolved[0] is not None
+    assert resolved[1] == resolved[0]
     for dataset_name in ("customers", "orders"):
         modern_ds = await stores[0].get_dataset(dataset_name, data_source=EXPORT_DS)
         legacy_ds = await stores[1].get_dataset(dataset_name, data_source=EXPORT_DS)
@@ -919,7 +922,7 @@ async def _reimport(engine: SlayerQueryEngine, base: Path) -> Any:
 
 async def test_reimport_replaces_the_converted_datasets(legacy_1x: SlayerQueryEngine, tmp_path: Path) -> None:
     storage = legacy_1x.storage
-    assert await storage.semantic_model_owner("orders", DS) is None
+    assert await storage.semantic_model_owner("orders", DS) == DS
     result = await _reimport(legacy_1x, tmp_path)
     assert result.stored == ["sales"]
     text = await storage.get_semantic_model_text("sales", DS)
