@@ -1,0 +1,86 @@
+## Context
+
+See proposal.md › Why. Current state:
+
+- sqlglot 30.17's `Generator.identifier_sql` quotes an identifier iff it is quoted, `Dialect.can_quote(identifier,
+  identify)` says so, its lower-cased name is in the generator's `RESERVED_KEYWORDS`, or it starts with a digit on a
+  dialect whose identifiers cannot. SLayer never passes `identify`, so `can_quote` is called with `identify=False`.
+  Its text is never case-normalised for an unquoted identifier SLayer renders.
+- `slayer/sql/reserved_keywords.py`'s `install_reserved_keywords` already mutates every targeted sqlglot generator class
+  process-globally (called from `slayer/sql/dialects/__init__.py` and `slayer/sql/scope.py`), so reserved words are
+  quoted, verbatim, on every render path: on Oracle `order` renders `"order"`.
+- `slayer/sql/dialects/oracle.py` already holds Oracle's plain-identifier rule, `_PLAIN_IDENTIFIER =
+  [^\W\d_][\w$#]*`, used by `apply_session_overrides`.
+- Minted `_`-names live in 40+ sites (generator, `database/client.py`, `importers/column_types.py`,
+  `sql/type_probe.py`, `engine/unknown_types.py`, `engine/query_engine.py`, …); many render with a plain
+  `tree.sql(dialect="oracle")`, outside `_finish_statement`.
+- Probed live on sqlglot 30.17: wrapping the Oracle dialect class's `can_quote` to also answer "quote" for a name not
+  fully matching `_PLAIN_IDENTIFIER` renders `_x`, `_outer` and `WITH _cm … _cm.a` as `"_x"`, `"_outer"`, `"_cm"`;
+  `b`, `x$y`, `ünï`, `"Abc"` are unchanged; Postgres and Snowflake output is unchanged. `$x` / `#x` do not parse from
+  SQL text, so they reach emission only as AST-built names.
+
+Applicable principles: `python.sql` P1 (AST end to end, rendered once — untouched), P2 (dialect quirks live only in
+`dialects/` — the declaration and the installer both sit there), P3 (one naming authority — no minted name changes),
+P8 (one reserved-keyword set — not extended: legality is not a keyword), P9 (fail closed — the installer raises when
+sqlglot lacks the hook it wraps); system P4 (SQL built as AST — untouched). No harness (arc42 / `.c4`) edits.
+
+## Goals / Non-Goals
+
+**Goals:**
+- Make an unreadable unquoted identifier impossible by construction on every Oracle render path, at the one point
+  sqlglot decides quoting.
+
+**Non-Goals:**
+- Renaming minted names, or any dialect-specific naming in `slayer/sql/naming.py`.
+- An identifier-legality check in the scope-closure validator.
+- Modelling pre-12.2 Oracle or any other dialect's legality rule (no other dialect is known to need one).
+
+## Decisions
+
+1. **Fix at sqlglot's quoting decision, not at the name sources** (default). The symptom is one instance of a class:
+   "an identifier the target cannot read unquoted is emitted unquoted". Renaming at the sources needs edits at 40+
+   sites across five packages and recurs with each new minted name; a pass in `_finish_statement` /
+   `rewrite_statement` misses the statements rendered outside it (probes, validation wraps, counts). Hooking the
+   generator covers every render path, mirroring the existing `install_reserved_keywords` precedent.
+2. **A declaration on `SqlDialect` plus one installer in `slayer/sql/dialects/__init__.py`** (default). `SqlDialect`
+   gains a class-level declaration of the names the database reads unquoted (`None`: no rule beyond sqlglot's);
+   `OracleDialect` declares `_PLAIN_IDENTIFIER`, which `apply_session_overrides` keeps reading. The installer, beside
+   `install_reserved_keywords`, wraps the sqlglot dialect class's `can_quote` for each SLayer dialect that declares a
+   rule: quote iff the original `can_quote` says so or the name does not fully match the rule. Keeps P2 (no
+   `if dialect == …` outside `dialects/`). Alternative rejected: a SLayer-owned sqlglot dialect subclass under a new
+   name — every `dialect="oracle"` string consumer (parsing, Ossie rendering, validators) would have to change.
+3. **Cover every name Oracle cannot read unquoted, not only `_`-leading ones** (user). Uses Oracle's own rule already
+   in `oracle.py`; a `_`-only copy would be a second, narrower rule and leave the rest of the class standing. The
+   issue's "Done when" names `_` only; this is an approved extension.
+4. **Quote exactly as written, no case folding** (default). `_outer` → `"_outer"`, not `"_OUTER"`. Matches how reserved
+   words are already quoted on Oracle (`"order"`), and stays correct where a minted name is defined quoted and read
+   unquoted. Every name this touches failed with ORA-00911 before, so no statement that ran changes meaning.
+5. **Idempotent, loud installation** (codex). Installing twice (both import sites, module reloads in tests) wraps
+   `can_quote` once: the installer marks its wrapper and skips an already-wrapped class. If the sqlglot dialect class
+   has no `can_quote`, the installer raises at import rather than silently not quoting.
+6. **Verification by AST, not tokens** (codex). The unit test re-parses the emitted Oracle SQL and walks every
+   `exp.Identifier`: each unquoted one must fully match Oracle's rule. Token scans cannot tell identifiers from
+   function names and keywords.
+7. **One render-level test proves every direct render path** (codex, partly folded). Because the fix is in sqlglot's
+   quoting decision, a test rendering a plain AST via `tree.sql(dialect="oracle")` — the names in every position
+   (column, qualifier, table alias, derived-table alias, CTE name) — proves it for every `tree.sql` call site; a
+   per-call-site matrix would re-test the same decision. Plus one SLayer non-query statement (a type probe) end to end.
+8. **Regression cases** (codex). The render-level test covers `_`, `$`, `#` and digit-leading names, mixed case,
+   Unicode letters, already-quoted names, and function names (not quoted); a byte-identity check over the other
+   dialects SLayer targets.
+9. Rejected (codex): "`x$y` and `ünï` are quoted already by `can_quote`". That holds only under `identify="safe"`,
+   which SLayer never passes; the live probe renders both bare. Its suggested regression cases are kept (Decision 8).
+10. **No scope-validator legality check** (default). The validator's job is scope closure; Decision 1 makes an
+    unreadable unquoted name impossible at the writing point.
+11. **Change id** (default). `openspec` refuses an id ending in `-`, so the branch's trailing `_` is dropped:
+    `dev-2654-oracle-slayers-unquoted-names-starting-with`.
+
+## Risks / Trade-offs
+
+- [sqlglot renames or stops calling `can_quote`] → the installer raises if the attribute is missing; the render-level
+  unit test fails if quoting stops applying.
+- [Process-global mutation affects unrelated in-process sqlglot use] → only Oracle-targeted rendering changes, and only
+  for names Oracle rejects unquoted: strictly more correct, as with `install_reserved_keywords`.
+- [Text-level edits after rendering (identifier fitting) produce an unquoted illegal name] → fitting keeps a
+  quoted name quoted; the four shapes' AST check runs on the final, fitted text.
+- [Existing tests pin unquoted Oracle text] → aligned with per-file approval at pr-tests.
