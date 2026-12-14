@@ -1,21 +1,21 @@
 ## 1. Tests
 
-- [ ] 1.1 `tests/test_moved_module_paths.py`: `MOVED_MODULES["slayer.engine.filter_reachability"]` becomes
+- [x] 1.1 `tests/test_moved_module_paths.py`: `MOVED_MODULES["slayer.engine.filter_reachability"]` becomes
   `"slayer.engine.reference_closure"`; verify `test_every_moved_module_path_is_covered` fails for that path only.
-- [ ] 1.2 New test file pinning the removal: `PlannedQuery.model_fields` has no `filter_reachability`,
+- [x] 1.2 New test file pinning the removal: `PlannedQuery.model_fields` has no `filter_reachability`,
   `slayer.ir.planned` has no `FilterReachability` (attribute and `__all__`), and importing
   `slayer.engine.population.filter_reachability` raises `ModuleNotFoundError`; verify all three fail.
-- [ ] 1.3 `tests/test_dev1745_reachability.py`: two new `TestProducerInheritanceRouting` tests on host-declared
+- [x] 1.3 `tests/test_dev1745_reachability.py`: two new `TestProducerInheritanceRouting` tests on host-declared
   fields, target `("customers",)` — (a) expression crossing into `customers`, `filter` reading a host field;
   (b) no expression, `filter` crossing into `customers`. Each asserts nothing inherits inline and exactly one
   semi-join whose hops are `orders`, `customers`. `_split` builds its datasets from the module fixtures, so the
   extra host field needs a host passed in. Verify both pass already (coverage relocation, design decision 3).
-- [ ] 1.4 `tests/test_dev1745_reachability.py`: import `UnhandledValueKindError` from
+- [x] 1.4 `tests/test_dev1745_reachability.py`: import `UnhandledValueKindError` from
   `slayer.engine.reference_closure`; delete
   `TestCoordinateSystemInvariant::test_nested_plan_recomputes_rather_than_inherits` and the
   `filter_reachability_for` / `recompute_filter_reachability` imports; trim the stored-summary wording from the
   module docstring (its last paragraph) and the class docstring. Verify the file collects and passes.
-- [ ] 1.5 `tests/test_dev1832_column_filter.py`: delete `TestHostLocalFilterReachability` and each import only it
+- [x] 1.5 `tests/test_dev1832_column_filter.py`: delete `TestHostLocalFilterReachability` and each import only it
   used; verify the file collects and passes and `ruff check` reports no unused import.
 
 ## 2. Implementation
