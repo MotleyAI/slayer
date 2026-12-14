@@ -12,6 +12,7 @@ from tests._dev2212_fixtures import (
     BACKENDS, customers_dataset, orders_dataset, rows, run, seed_datasets, seed_engine, table, to_customers,
 )
 from tests._dev2277_fixtures import add_other_datasource, cycle_engine
+from tests._slayer_sql_fixtures import run as run_sql
 
 R, REV, RET = "customers.region", "orders.total_revenue", "returns.total_returns"
 CYCLE_DIMS = ["x.v", "y.v", "z.v"]
@@ -118,6 +119,14 @@ async def test_a_row_level_saved_metric_dimension_determines_its_dataset(backend
         resp = await run(eng, dimensions=[{"field": "orders.amt2", "alias": "a2"}])
     assert sorted(r["a2"] for r in resp.data) == [100, 200, 400, 600]
     assert resp.population == "orders"
+
+
+async def test_slayer_sql_reads_a_row_level_saved_metric_as_a_value(backend: str) -> None:
+    base = orders_dataset()
+    orders = base.model_copy(update={"metrics": [*base.metrics, DatasetMetric(name="amt2", expression="amount * 2")]})
+    async with seed_engine(backend, datasets=seed_datasets(orders=orders)) as eng:
+        resp = await run_sql(eng, "SELECT DISTINCT orders.amt2 AS a2")
+    assert sorted(r["a2"] for r in resp.data) == [100, 200, 400, 600]
 
 
 async def test_recommendation_counts_an_unknown_cardinality_hop_as_inference_does() -> None:

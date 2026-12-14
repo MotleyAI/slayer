@@ -36,6 +36,7 @@ from slayer.core.models import (
 )
 from slayer.core.query import QueryDimension, SlayerQuery, extension_dataset_names
 from slayer.core.refs import IDENTIFIER_RE
+from slayer.core.time_spine import default_time_field
 from slayer.core.vocabulary import attribute_used, name_twins, old_keywords
 from slayer.core.warnings import BrokenDependentWarning
 from slayer.sql.dialects.reflection import TableKeyReadFailure, info_schema_list_element
@@ -43,15 +44,14 @@ from slayer.sql.sql_predicate import parse_sql_predicate
 from slayer.live_schema.introspect_utils import reflect_columns, reflect_table_keys
 from slayer.live_schema.schema_scope import (
     UNREACHABLE,
-    SchemaEnumerationError,
+    SchemaContext,
+    SchemaIdentity,
     SchemaRef,
-    default_schema_ref,
-    is_system_schema,
+    TableIdentity,
+    listed_schema_locations,
     live_key,
-    qualifies_tokens,
-    resolve_ingest_scope,
+    read_sql_table,
     sql_table_location,
-    sql_table_parts,
     table_schema_ref,
 )
 from slayer.live_schema import ingestion
@@ -60,6 +60,7 @@ from slayer.core.relationship_edges import RelationshipEdgeRef, edge_reference, 
 from slayer.core.relationship_walker import OrientedRelationship
 from slayer.sql.field_expansion import resolve_ref_target
 from slayer.engine.extensions import QueryScope, query_scopes
+from slayer.engine.stage_ordering import set_stand_ins
 from slayer.engine.statement_reads import RelationshipRead, StatementReads
 from slayer.core.syntax import (
     AggCall,
@@ -71,11 +72,12 @@ from slayer.core.syntax import (
     walk_parsed_refs,
 )
 from slayer.database import sqlite_introspect
+from slayer.ontology.findings import OntologyFinding
 from slayer.database.client import SqlClient, render_type_probe
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
-from slayer.sql.dialects.reflection import ResultColumnType
+from slayer.sql.dialects.reflection import ResultColumnType, SchemaLocation
 from slayer.database.engine_factory import ClientCacheKey, client_cache_key
-from slayer.sql.naming import render_table_name
+from slayer.sql.dialects.schema_names import persisted_schema_location
 
 if TYPE_CHECKING:
     from slayer.live_schema.ingestion import InternalTable
@@ -335,10 +337,11 @@ class NarrowedAccessFinding(BaseModel):
 
 
 #: Validation entries that report rather than delete (cleanup writes an untyped finding in).
-REPORT_ONLY_FINDINGS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding)
+REPORT_ONLY_FINDINGS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding, OntologyFinding)
 
 #: One entry of a ``validate_datasets`` report.
-DriftReportEntry = EditDatasetDelete | WholeDatasetDelete | NarrowedAccessFinding | RetypeFinding | UntypedFinding
+DriftReportEntry = (EditDatasetDelete | WholeDatasetDelete | NarrowedAccessFinding | RetypeFinding | UntypedFinding
+                    | OntologyFinding)
 
 
 def unloadable_dataset_delete(*, error: StoredDocumentLoadError) -> WholeDatasetDelete:
@@ -481,10 +484,10 @@ def data_type_bucket(dt: DataType) -> str:
 
 
 def _type_buckets_conflict(*, persisted: DataType, live: DataType, temporal_text: bool) -> bool:
-    """True when persisted vs live types are incompatible; opacity is one-way (live-opaque + operable-persisted conflicts, persisted-opaque never does); a non-list over a live list is a re-type finding, never a conflict; ``temporal_text``: a DATE/TIMESTAMP over live TEXT is the dialect's own date storage."""
+    """True when persisted vs live types are incompatible; opacity is one-way (live-opaque + operable-persisted conflicts, persisted-opaque never does); a non-list over a live list is a re-type finding, never a conflict; ``temporal_text``: a DATE/TIMESTAMP/TIME over live TEXT is the dialect's own storage of it."""
     if live is DataType.ARRAY and persisted is not DataType.ARRAY:
         return False
-    if temporal_text and live is DataType.STRING and persisted in TEMPORAL_DATATYPES:
+    if temporal_text and live is DataType.STRING and (persisted in TEMPORAL_DATATYPES or persisted.is_time_of_day):
         return False
     if live.is_opaque:
         return not persisted.is_opaque
@@ -508,9 +511,14 @@ def _field_finding(
                                element_type=element_type)
     if not _retyped(persisted=field.datatype, live=live_type, temporal_text=temporal_text):
         return None
+    # Re-ingest re-types a list column, and a time-of-day column under any stored type but a list or the time axis.
+    axis = default_time_field(dataset)
+    reingest = live_type is DataType.ARRAY or (
+        live_type is DataType.TIME and field.datatype is not DataType.ARRAY
+        and (axis is None or axis.name != field.name))
     return RetypeFinding.of(
         dataset=dataset, field=field, live_type=live_type, live_db_type=live_db_type,
-        remedy_kind="reingest" if live_type is DataType.ARRAY else "set_type",
+        remedy_kind="reingest" if reingest else "set_type",
     )
 
 
@@ -997,9 +1005,14 @@ def _add_remove_filter(
 
 def _stage_scopes(qb_dataset: SlayerDataset, *, datasets_by_name: dict[str, SlayerDataset]) -> list[QueryScope]:
     """Each stage of ``qb_dataset`` scoped as the engine resolves it, over the datasource's ``datasets_by_name``."""
-    stages = list(qb_dataset.source_queries or [])
+    stages = _stages(qb_dataset)
     ds = qb_dataset.data_source
     return [scopes[0] for scopes in query_scopes(stages, datasets_by_ds={ds: datasets_by_name}, data_source=ds)]
+
+
+def _stages(qb_dataset: SlayerDataset) -> list[SlayerQuery]:
+    """``qb_dataset``'s stages, each set query standing in as a read of its first input (it reads only stages)."""
+    return set_stand_ins(list(qb_dataset.source_queries or []))[0]
 
 
 def _terminal_base(name: str, *, scope: QueryScope) -> str | None:
@@ -1071,7 +1084,7 @@ def _extension_field(dataset: SlayerDataset | None, name: str) -> DatasetField |
     """``dataset``'s query-local field or metric ``name``."""
     if dataset is None or name not in dataset.query_local_names:
         return None
-    return dataset.get_field(name, quoted=True) or dataset.get_metric(name, quoted=True)
+    return dataset.get_field(name, exact=True) or dataset.get_metric(name, exact=True)
 
 
 def _field_definition_refs(ref: _FramedRef, *, scope: QueryScope) -> list[_FramedRef]:
@@ -1228,7 +1241,7 @@ def _query_backed_should_whole_drop(
     candidate_base_names: set[str],
 ) -> DeleteReason | None:
     """DeleteReason when a query-backed dataset should be whole-dropped by cascade from base drift, else None."""
-    stages = list(qb_dataset.source_queries or [])
+    stages = _stages(qb_dataset)
     for stage, scope in zip(stages, _stage_scopes(qb_dataset, datasets_by_name=state.datasets_by_name)):
         if scope.base is None:
             continue
@@ -1729,61 +1742,99 @@ class IntrospectionUnavailable(Exception):
     """Every table failed to introspect — callers must not read this as "all dropped"."""
 
 
+class _NothingReadable(IntrospectionUnavailable):
+    """Every object the checked datasets name failed to introspect; no verdict for this check only."""
+
+
 class DatasourceUnreachable(Exception):
     """A snapshot's datasource recently failed to connect; no verdict until it expires."""
+
+
+class _DriftScope(BaseModel, frozen=True):
+    """The schemas a drift check reads: the connection default plus those the checked datasets name."""
+
+    refs: tuple[SchemaRef, ...]
+    # Named schemas a successful enumeration did not list: a failed listing there reads as vanished.
+    unlisted: frozenset[SchemaRef] = frozenset()
+    # Attached-catalog schemas an unread enumeration could not confirm: a failed listing there gives no verdict.
+    unconfirmed: frozenset[SchemaRef] = frozenset()
+    ctx: SchemaContext = SchemaContext()
+
+
+def _reachable(location: SchemaLocation, *, ctx: SchemaContext, listed: list[SchemaLocation] | None) -> bool:
+    """Whether reads may reach ``location``'s catalog: the own one, or (DuckDB) an attached one — any, when the
+    enumeration could not be read."""
+    catalog = ctx.catalog_key(location.catalog)
+    if catalog is None:
+        return True
+    if not ctx.dialect.catalog_qualified_schema_tokens:
+        return False
+    return listed is None or any(ctx.catalog_key(found.catalog) == catalog for found in listed)
 
 
 async def _live_schema_refs(
     *,
     client: SqlClient,
     datasource: DatasourceConfig,
-    schema: str | None,
-    fallback_schema_tokens: set[str] | None = None,
-) -> list[SchemaRef]:
-    """Schemas to introspect: explicit ``schema`` scopes to one, else every own-catalog schema (catalog attached via ``resolve_ingest_scope``); on enumeration failure ``fallback_schema_tokens`` is scoped, None stays fail-closed."""
-    try:
-        refs = (await resolve_ingest_scope(
-            client=client,
-            requested=[schema] if schema is not None else None,
-            all_schemas=schema is None,
-            datasource_schema=datasource.schema_name,
-        )).schemas
-    except SchemaEnumerationError as exc:
-        if fallback_schema_tokens is None:
-            raise IntrospectionUnavailable(
-                f"validate_datasets: could not list schemas in datasource "
-                f"{datasource.name!r}; skipping drift verdict to avoid false "
-                f"deletions"
-            ) from exc
-        refs = []
-    if refs or fallback_schema_tokens is None:
-        return refs
-    # Enumeration failed/empty: introspect exactly the datasets' schemas + the default.
-    requested = set(fallback_schema_tokens)
+    locations: Iterable[SchemaLocation] = (),
+) -> _DriftScope:
+    """The default schema plus the reachable non-system ``locations`` (and the persisted default), each as listed."""
+    ctx = await SchemaContext.read(client)
+    listed = await listed_schema_locations(client)
+    by_identity = {ctx.identity(found): found for found in listed or []}
+    named = list(locations)
     if datasource.schema_name:
-        requested.add(datasource.schema_name)
-    resolved = (await resolve_ingest_scope(
-        client=client,
-        requested=sorted(requested) or None,
-        all_schemas=False,
-        datasource_schema=datasource.schema_name,
-    )).schemas
-    # Add the connection default (bare datasets), deduped by token, preferring the default-marked ref.
-    default_ref = await default_schema_ref(client)
-    candidates = list(resolved)
-    default_token = default_ref.token or default_ref.name or ""
-    if not is_system_schema(default_token, qualifies=qualifies_tokens(datasource)):
-        candidates.append(default_ref)  # skip a default that is itself a system schema (C2)
-    by_token: dict[str | None, SchemaRef] = {}
-    for ref in candidates:
-        prev = by_token.get(ref.token)
-        if prev is None or (ref.is_default and not prev.is_default):
-            by_token[ref.token] = ref
-    return list(by_token.values())
+        named.append(ctx.read_spelling(datasource.schema_name).location)
+    refs: dict[SchemaIdentity, SchemaRef] = {}
+    default_location = ctx.default_location()
+    if default_location is None or not ctx.is_system_location(default_location):
+        refs[ctx.identity(None)] = SchemaRef(location=default_location, is_default=True)
+    for location in named:
+        identity = ctx.identity(location)
+        if (identity in refs or ctx.is_system_location(location)
+                or not _reachable(location, ctx=ctx, listed=listed)):
+            continue
+        refs[identity] = SchemaRef(location=by_identity.get(identity, ctx.readable(location)))
+    unlisted = frozenset() if listed is None else frozenset(
+        ref for identity, ref in refs.items() if not ref.is_default and identity not in by_identity
+    )
+    unconfirmed = frozenset() if listed is not None else frozenset(
+        ref for identity, ref in refs.items() if identity[0] is not None
+    )
+    return _DriftScope(refs=tuple(refs.values()), unlisted=unlisted, unconfirmed=unconfirmed, ctx=ctx)
 
 
 _Listings = list[tuple[SchemaRef, list[str]]]
 _Lookup = Callable[[SchemaRef, str], Awaitable["LiveTable"]]
+
+
+class LiveTables(BaseModel):
+    """Live tables and views by identity, looked up by the ``sql_table`` naming one."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    ctx: SchemaContext
+    by_identity: dict[TableIdentity, LiveTable] = Field(default_factory=dict)
+    # The schemas read: only a table of one of them gets a verdict.
+    schemas: frozenset[SchemaIdentity] = frozenset()
+
+    def judges(self, sql_table: str) -> bool:
+        """Whether ``sql_table`` reads as a table of a schema read here, so its absence is a verdict."""
+        identity = self.ctx.table_identity(sql_table)
+        return identity is not None and identity[0] in self.schemas
+
+    def find(self, sql_table: str) -> LiveTable | None:
+        identity = self.ctx.table_identity(sql_table)
+        return None if identity is None else self.by_identity.get(identity)
+
+    def __contains__(self, sql_table: object) -> bool:
+        return isinstance(sql_table, str) and self.find(sql_table) is not None
+
+    def __getitem__(self, sql_table: str) -> LiveTable:
+        found = self.find(sql_table)
+        if found is None:
+            raise KeyError(sql_table)
+        return found
 
 
 async def _introspect_live_object(
@@ -1804,43 +1855,36 @@ async def _introspect_live_object(
         return LiveTable(readable=False)
 
 
-def _live_object_keys(*, ref: SchemaRef, obj_name: str, single: bool, dialect: SqlDialect) -> list[str]:
-    """The live-map keys of one object; the default/single-schema scope is keyed both bare and qualified so legacy and explicit datasets resolve."""
-    keys = [ref.qualify(obj_name, dialect=dialect)]
-    if ref.is_default or single:
-        keys.append(render_table_name(parts=[obj_name], dialect=dialect))
-        if schema := ref.live_name:
-            keys.append(render_table_name(parts=[schema, obj_name], dialect=dialect))
+def _live_object_keys(*, ref: SchemaRef, obj_name: str, single: bool, ctx: SchemaContext) -> list[TableIdentity]:
+    """The identities one listed object answers to; a lone listed schema also answers bare ``sql_table``s."""
+    keys = [(ctx.identity(ref.location), ctx.object_key(obj_name, location=ref.location))]
+    if single:
+        keys.append((ctx.identity(None), ctx.object_key(obj_name, location=None)))
     return keys
 
 
-def _key_live_object(
-    out: dict[str, LiveTable], *, ref: SchemaRef, obj_name: str, single: bool, live: LiveTable, dialect: SqlDialect,
-) -> None:
-    first, *rest = _live_object_keys(ref=ref, obj_name=obj_name, single=single, dialect=dialect)
-    out[first] = live
-    for key in rest:
-        out.setdefault(key, live)
-
-
 async def _list_live_objects(
-    refs: list[SchemaRef], *, client: SqlClient, datasource: DatasourceConfig,
+    scope: _DriftScope, *, client: SqlClient, datasource: DatasourceConfig,
 ) -> _Listings:
-    """Every table and view name per schema in ``refs``; deletion verdicts rest on these listings alone."""
+    """Every table and view name per schema in ``scope``; deletion verdicts rest on these listings alone."""
     listings: _Listings = []
     failed: list[str] = []
-    for ref in refs:
+    for ref in scope.refs:
         try:
             # Module-attr call keeps test patches on ``ingestion`` effective.
             objs = await ingestion.list_ingestable_objects(client=client, ref=ref, include_views=True)
         except UNREACHABLE:
             raise
         except Exception as exc:  # noqa: BLE001 — one schema's listing failed
+            label = scope.ctx.spelling(ref.location) if ref.location is not None else "<default>"
             logger.warning(
-                "validate_datasets: failed to list schema %r in datasource "
-                "%r: %s", ref.token, datasource.name, exc,
+                "validate_datasets: failed to list schema %s in datasource "
+                "%r: %s", label, datasource.name, exc,
             )
-            failed.append(str(ref.token))
+            if ref in scope.unlisted:
+                listings.append((ref, []))
+            elif ref not in scope.unconfirmed:
+                failed.append(label)
             continue
         listings.append((ref, [obj.live_name for obj in objs]))
     if failed:
@@ -1858,48 +1902,55 @@ async def _collect_live_tables(
     *,
     lookup: _Lookup,
     datasource: DatasourceConfig,
-    wanted: set[str] | None = None,
-) -> dict[str, LiveTable]:
-    """``{key: LiveTable}`` over the listed objects, only those with a key in ``wanted`` when given."""
+    ctx: SchemaContext,
+    wanted: set[TableIdentity] | None = None,
+) -> LiveTables:
+    """The listed objects' ``LiveTable``s, only those answering to an identity in ``wanted`` when given."""
     single = len(listings) == 1
-    dialect = dialect_for_ds_type(datasource.type)
-    out: dict[str, LiveTable] = {}
+    out = LiveTables(ctx=ctx, schemas=frozenset(
+        {ctx.identity(ref.location) for ref, _ in listings} | ({ctx.identity(None)} if single else set())
+    ))
     found = 0
     for ref, names in listings:
         for name in names:
-            if wanted is not None and wanted.isdisjoint(
-                _live_object_keys(ref=ref, obj_name=name, single=single, dialect=dialect)
-            ):
+            keys = _live_object_keys(ref=ref, obj_name=name, single=single, ctx=ctx)
+            if wanted is not None and wanted.isdisjoint(keys):
                 continue
             found += 1
-            _key_live_object(out, ref=ref, obj_name=name, single=single, live=await lookup(ref, name),
-                             dialect=dialect)
-    # Only a whole-datasource pass can tell that every table failed.
-    if wanted is None and found and not any(t.readable for t in out.values()):
-        raise IntrospectionUnavailable(
+            live = await lookup(ref, name)
+            first, *rest = keys
+            out.by_identity[first] = live
+            for key in rest:
+                out.by_identity.setdefault(key, live)
+    if found and not any(t.readable for t in out.by_identity.values()):
+        raise _NothingReadable(
             f"failed to introspect every table in datasource "
             f"{datasource.name!r} ({found} table(s))"
         )
     return out
 
 
+def _wanted_keys(sql_tables: set[str], *, ctx: SchemaContext) -> set[TableIdentity]:
+    return {identity for t in sql_tables if (identity := ctx.table_identity(t)) is not None}
+
+
 async def _live_schema_for_datasource(
     *,
     client: SqlClient,
     datasource: DatasourceConfig,
-    schema: str | None = None,
-    fallback_schema_tokens: set[str] | None = None,
-) -> dict[str, LiveTable]:
-    """``{object_name: LiveTable}`` for every live table AND view in the DS; views are included so a dataset over a view isn't falsely reported as a WholeDatasetDelete."""
-    refs = await _live_schema_refs(
-        client=client, datasource=datasource, schema=schema, fallback_schema_tokens=fallback_schema_tokens,
-    )
-    listings = await _list_live_objects(refs, client=client, datasource=datasource)
+    locations: Iterable[SchemaLocation] = (),
+    sql_tables: set[str] | None = None,
+) -> LiveTables:
+    """The live tables AND views ``sql_tables`` name (all in scope when None), in the default schema and
+    ``locations``; views are included so a dataset over a view isn't falsely reported as a WholeDatasetDelete."""
+    scope = await _live_schema_refs(client=client, datasource=datasource, locations=locations)
+    listings = await _list_live_objects(scope, client=client, datasource=datasource)
 
     async def lookup(ref: SchemaRef, obj_name: str) -> LiveTable:
         return await _introspect_live_object(client=client, ref=ref, obj_name=obj_name, datasource=datasource)
 
-    return await _collect_live_tables(listings, lookup=lookup, datasource=datasource)
+    wanted = None if sql_tables is None else _wanted_keys(sql_tables, ctx=scope.ctx)
+    return await _collect_live_tables(listings, lookup=lookup, datasource=datasource, ctx=scope.ctx, wanted=wanted)
 
 
 _SNAPSHOT_TTL_S = 60.0
@@ -1907,16 +1958,16 @@ _SNAPSHOT_CAP = 256
 
 
 class _Catalog(BaseModel):
-    """Schema refs and the latest listing pass over them."""
+    """Schema scope and the latest listing pass over it."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    refs: list[SchemaRef]
-    # Enumeration may fall back to the datasets' own schemas, so refs cover only these.
-    refs_for: frozenset[str]
+    scope: _DriftScope
+    # The scope covers only these named schemas besides the default.
+    refs_for: dict[SchemaIdentity, SchemaLocation] = Field(default_factory=dict)
     listings: _Listings | None = None
-    # ``sql_table``s the listing was taken to resolve: only their absence is trusted.
-    listed_for: set[str] = Field(default_factory=set)
+    # Tables the listing was taken to resolve: only their absence is trusted.
+    listed_for: set[TableIdentity] = Field(default_factory=set)
 
 
 class _SqlTrial(BaseModel):
@@ -1949,41 +2000,41 @@ class DriftSnapshot(BaseModel):
 
     async def live_tables(
         self, *, client: SqlClient, datasource: DatasourceConfig, sql_tables: set[str],
-        fallback_schema_tokens: set[str],
-    ) -> dict[str, LiveTable]:
-        """Keyed ``LiveTable``s of the objects ``sql_tables`` name, gathering only what is missing."""
+        locations: Iterable[SchemaLocation] = (),
+    ) -> LiveTables:
+        """The ``LiveTable``s of the objects ``sql_tables`` name, gathering only what is missing."""
         if self.unavailable:
             raise IntrospectionUnavailable(
                 f"live schema of datasource {datasource.name!r} recently unavailable"
             )
-        dialect = dialect_for_ds_type(datasource.type)
-        wanted = {c for t in sql_tables for c in _sql_table_candidates(t, dialect=dialect)}
 
         async def lookup(ref: SchemaRef, obj_name: str) -> LiveTable:
             return await self._table(client=client, datasource=datasource, ref=ref, obj_name=obj_name)
 
-        async def collect(cat: _Catalog) -> dict[str, LiveTable]:
-            assert cat.listings is not None
-            return await _collect_live_tables(cat.listings, datasource=datasource, wanted=wanted, lookup=lookup)
-
         try:
-            cat = await self._catalog(
-                client=client, datasource=datasource, fallback_schema_tokens=fallback_schema_tokens,
-            )
+            cat = await self._catalog(client=client, datasource=datasource, locations=list(locations))
+            ctx = cat.scope.ctx
+            wanted = _wanted_keys(sql_tables, ctx=ctx)
+
+            async def collect() -> LiveTables:
+                assert cat.listings is not None
+                return await _collect_live_tables(cat.listings, datasource=datasource, wanted=wanted,
+                                                  lookup=lookup, ctx=ctx)
+
             listed = cat.listings is None
             if listed:
                 await self._list(cat=cat, client=client, datasource=datasource)
-            live = await collect(cat)
-            unresolved = {
-                t for t in sql_tables if _resolve_live_table(sql_table=t, live_tables=live, dialect=dialect) is None
-            }
-            if not listed and not unresolved <= cat.listed_for:
+            live = await collect()
+            unresolved = wanted - live.by_identity.keys()
+            if not listed and unresolved - cat.listed_for:
                 await self._list(cat=cat, client=client, datasource=datasource)
                 listed = True
-                live = await collect(cat)
+                live = await collect()
             if listed:
-                cat.listed_for |= sql_tables
+                cat.listed_for |= wanted
             return live
+        except _NothingReadable:
+            raise  # this read set only; the snapshot stays usable
         except IntrospectionUnavailable:
             self.unavailable = True
             raise
@@ -1992,23 +2043,23 @@ class DriftSnapshot(BaseModel):
             raise
 
     async def _catalog(
-        self, *, client: SqlClient, datasource: DatasourceConfig, fallback_schema_tokens: set[str],
+        self, *, client: SqlClient, datasource: DatasourceConfig, locations: list[SchemaLocation],
     ) -> _Catalog:
         cat = self.catalog
-        if cat is None or not fallback_schema_tokens <= cat.refs_for:
-            tokens = fallback_schema_tokens | (cat.refs_for if cat is not None else frozenset())
-            refs = await _live_schema_refs(
-                client=client, datasource=datasource, schema=None, fallback_schema_tokens=set(tokens),
-            )
-            if cat is None or refs != cat.refs:
-                cat = self.catalog = _Catalog(refs=refs, refs_for=frozenset(tokens))
+        named = {} if cat is None else {cat.scope.ctx.identity(loc): loc for loc in locations}
+        if cat is None or named.keys() - cat.refs_for.keys():
+            merged = [*locations, *(cat.refs_for.values() if cat is not None else [])]
+            scope = await _live_schema_refs(client=client, datasource=datasource, locations=merged)
+            refs_for = {scope.ctx.identity(loc): loc for loc in merged}
+            if cat is None or scope != cat.scope:
+                cat = self.catalog = _Catalog(scope=scope, refs_for=refs_for)
             else:
-                cat.refs_for = frozenset(tokens)
+                cat.refs_for = refs_for
         return cat
 
     @staticmethod
     async def _list(*, cat: _Catalog, client: SqlClient, datasource: DatasourceConfig) -> None:
-        cat.listings = await _list_live_objects(cat.refs, client=client, datasource=datasource)
+        cat.listings = await _list_live_objects(cat.scope, client=client, datasource=datasource)
 
     async def _table(
         self, *, client: SqlClient, datasource: DatasourceConfig, ref: SchemaRef, obj_name: str,
@@ -2295,21 +2346,9 @@ async def _source_tables_resolve(
 # Datasource-level orchestrator
 
 
-def _sql_table_candidates(sql_table: str, *, dialect: SqlDialect) -> list[str]:
-    """Live-map keys a ``sql_table`` may resolve through (as stored, rendered, its last two parts); a qualified name is NEVER stripped to bare, which would mask a dropped non-default twin."""
-    parts = sql_table_parts(sql_table, dialect=dialect)
-    return [sql_table, *(render_table_name(parts=parts[i:], dialect=dialect) for i in range(max(len(parts) - 2, 0) + 1))]
-
-
-def _resolve_live_table(
-    *, sql_table: str, live_tables: dict[str, LiveTable], dialect: SqlDialect,
-) -> LiveTable | None:
-    """Look up a dataset's ``sql_table`` in the live map."""
-    for name in _sql_table_candidates(sql_table, dialect=dialect):
-        live = live_tables.get(name)
-        if live is not None:
-            return live
-    return None
+def _resolve_live_table(*, sql_table: str, live_tables: LiveTables) -> LiveTable | None:
+    """The live table a dataset's ``sql_table`` names, by identity."""
+    return live_tables.find(sql_table)
 
 
 async def _probe_validate_datasets_field(
@@ -2339,7 +2378,7 @@ async def _sqlite_probe_int_drift_for_dataset(
     *,
     dataset: SlayerDataset,
     client: SqlClient,
-    live_tables: dict[str, LiveTable],
+    live_tables: LiveTables,
     default_schema: str | None = None,
     dialect: SqlDialect,
 ) -> list[RetypeFinding]:
@@ -2347,7 +2386,7 @@ async def _sqlite_probe_int_drift_for_dataset(
     ``default_schema`` for unqualified tables, failures skip."""
     if dataset.sql_table is None:
         return []
-    live = _resolve_live_table(sql_table=dataset.sql_table, live_tables=live_tables, dialect=dialect)
+    live = _resolve_live_table(sql_table=dataset.sql_table, live_tables=live_tables)
     if live is None or not live.readable:
         return []
 
@@ -2377,13 +2416,14 @@ async def _sqlite_probe_drifts_for_datasets(
     datasource: DatasourceConfig,
     client: SqlClient,
     sql_table_datasets: list[SlayerDataset],
-    live_tables: dict[str, LiveTable],
+    live_tables: LiveTables,
 ) -> list[RetypeFinding]:
     """Run the SQLite probe for every dataset through the datasource's client."""
     if not dialect_for_ds_type(datasource.type).probes_integer_affinity:
         return []
-    default_schema = datasource.schema_name or None
     dialect = dialect_for_ds_type(datasource.type)
+    default = persisted_schema_location(datasource.schema_name, dialect=dialect, catalog=datasource.database)
+    default_schema = default.name if default is not None else None
     return [
         f for m in sql_table_datasets
         for f in await _sqlite_probe_int_drift_for_dataset(
@@ -2394,14 +2434,15 @@ async def _sqlite_probe_drifts_for_datasets(
 def _diff_one_sql_table_dataset(
     *,
     dataset: SlayerDataset,
-    live_tables: dict[str, "LiveTable"],
+    live_tables: LiveTables,
     available_in_ds: set[str],
     dialect: SqlDialect,
 ) -> tuple[ToDeleteEntry | None, set[str]]:
-    """Per-dataset body of ``_collect_sql_table_diffs``: resolve the live table and diff."""
-    live = _resolve_live_table(
-        sql_table=dataset.sql_table or "", live_tables=live_tables, dialect=dialect,
-    )
+    """Per-dataset body of ``_collect_sql_table_diffs``: resolve the live table and diff; a ``sql_table`` that
+    does not read, or names a schema not read, gets no verdict."""
+    if not live_tables.judges(dataset.sql_table or ""):
+        return None, set()
+    live = _resolve_live_table(sql_table=dataset.sql_table or "", live_tables=live_tables)
     if live is not None and not live.readable:
         return None, set()
     return diff_sql_table_dataset(
@@ -2412,20 +2453,22 @@ def _diff_one_sql_table_dataset(
     )
 
 
-async def _dataset_schema_tokens(datasets: list[SlayerDataset], *, client: SqlClient) -> set[str]:
-    """The schema tokens the datasets' ``sql_table``s name, each schema keeping its quote flag; a schema in a
-    catalog this connection cannot reach is left out, as enumeration leaves it out."""
+async def _dataset_schema_locations(datasets: list[SlayerDataset], *, client: SqlClient) -> list[SchemaLocation]:
+    """The schemas the datasets' ``sql_table``s name, each part keeping its quote flag; a ``sql_table`` that does
+    not read, or names a catalog this connection cannot reach, is left out."""
     dialect = dialect_for_ds_type(client.datasource.type)
-    tokens: set[str] = set()
+    found: list[SchemaLocation] = []
     for dataset in datasets:
-        at = sql_table_location(dataset.sql_table or "", dialect=dialect)
+        at = read_sql_table(dataset.sql_table or "", dialect=dialect)
+        if at is None:
+            continue
         try:
             ref = await table_schema_ref(catalog=at.catalog, schema=at.schema_name, client=client)
         except ValueError:
             continue
-        if ref is not None and ref.token is not None:
-            tokens.add(ref.token)
-    return tokens
+        if ref is not None and ref.location is not None and ref.location not in found:
+            found.append(ref.location)
+    return found
 
 
 async def _collect_sql_table_diffs(
@@ -2441,23 +2484,16 @@ async def _collect_sql_table_diffs(
     included) append to ``findings``."""
     if not sql_table_datasets:
         return {}
-    # Cover every own-catalog schema (a dataset may be qualified to another own
-    # schema); fall back to the datasets' own schemas if enumeration is unavailable.
-    fallback_tokens = await _dataset_schema_tokens(sql_table_datasets, client=client)
+    locations = await _dataset_schema_locations(sql_table_datasets, client=client)
+    sql_tables = {m.sql_table for m in sql_table_datasets if m.sql_table}
     try:
         if snapshot is None:
             live_tables = await _live_schema_for_datasource(
-                client=client,
-                datasource=datasource,
-                schema=None,
-                fallback_schema_tokens=fallback_tokens,
+                client=client, datasource=datasource, locations=locations, sql_tables=sql_tables,
             )
         else:
             live_tables = await snapshot.live_tables(
-                client=client,
-                datasource=datasource,
-                sql_tables={m.sql_table for m in sql_table_datasets if m.sql_table},
-                fallback_schema_tokens=fallback_tokens,
+                client=client, datasource=datasource, sql_tables=sql_tables, locations=locations,
             )
     except IntrospectionUnavailable as exc:
         # Unknown live schema: don't report deletions (a transient error would
@@ -2468,7 +2504,7 @@ async def _collect_sql_table_diffs(
     temporal_text = dialect.temporal_text_compatible
     if findings is not None:
         for m in sql_table_datasets:
-            live = _resolve_live_table(sql_table=m.sql_table or "", live_tables=live_tables, dialect=dialect)
+            live = _resolve_live_table(sql_table=m.sql_table or "", live_tables=live_tables)
             findings.extend(retype_findings(
                 dataset=m, live_table=live if live is not None and live.readable else None, temporal_text=temporal_text,
             ))

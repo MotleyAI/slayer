@@ -360,5 +360,5 @@ def test_live_source_reflects_a_quoted_lowercase_table_exactly(tmp_path: Path, m
         collect_over_engine(collect=lambda client: datasource.collect(
             client=client, convert=lambda: datasource.source(sql_table='"lower_schema"."lower_table"')), engine=engine)
     (call,) = seen
-    assert (getattr(call["table_name"], "quote", None), getattr(call["ref"].token, "quote", None)) == (True, True)
+    assert (getattr(call["table_name"], "quote", None), getattr(call["ref"].location.name, "quote", None)) == (True, True)
     assert call["ref"].qualify(call["table_name"], dialect=get_dialect("snowflake")) == '"lower_schema"."lower_table"'

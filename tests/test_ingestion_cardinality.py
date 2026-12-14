@@ -21,7 +21,7 @@ from slayer.live_schema.schema_drift import IdempotentIngestResult
 from slayer.database.client import DelegatingSqlClient, SlayerSQLClient, SqlClient
 from slayer.sql.dialects import PostgresDialect, SqliteDialect, TableKeys
 from slayer.sql.dialects.base import SqlDialect
-from slayer.sql.dialects.reflection import ReflectedForeignKey, TableLocation
+from slayer.sql.dialects.reflection import ObjectListing, ReflectedForeignKey, SchemaLocation, TableLocation
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import disposable_engine
@@ -222,9 +222,9 @@ class _FailsFirstScanRead(DelegatingSqlClient):
         self.listed = False
         self.failed = False
 
-    async def list_objects(self, schema: str | None):
+    async def list_schema_objects(self, location: SchemaLocation | None) -> ObjectListing:
         self.listed = True
-        return await self.inner.list_objects(schema)
+        return await self.inner.list_schema_objects(location)
 
     async def default_schema(self) -> str | None:
         if self.listed and not self.failed:

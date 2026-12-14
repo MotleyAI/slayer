@@ -37,8 +37,8 @@ def _plan(query, datasets=None):
 
 def _attach(planned: PlannedQuery, root: str) -> RegroupAttachPlan:
     matches = [a for a in planned.regroup_attach_plans
-               if a.producer_root_dataset == root]
-    assert len(matches) == 1, [a.producer_root_dataset
+               if a.producer_root == root]
+    assert len(matches) == 1, [a.producer_root
                                for a in planned.regroup_attach_plans]
     return matches[0]
 

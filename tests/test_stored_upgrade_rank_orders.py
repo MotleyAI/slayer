@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from slayer.core.query import query_stages
+
 from slayer.core.models import DatasourceConfig
 from slayer.memories.models import Memory
 from slayer.database import engine_factory
@@ -84,7 +86,7 @@ async def test_0_10_2_stage_ordering_by_rank_executes_descending(tmp_path, shop_
         models=[orders_v10(), customers_v10(), query_backed_v10(name="top_status", stages=_stages())])
     model = await storage.get_dataset("top_status", data_source=DS)
     assert model is not None
-    [order] = (model.source_queries or [])[-1].order or []
+    [order] = (query_stages(model.source_queries))[-1].order or []
     assert order.raw_expression == STAGE_RANK_LOADED
     resp = await run(storage, TOP_QUERY)
     assert list(by_dimension(resp, dim_suffix="status")) == [TOP_STATUS_DESC]
@@ -113,7 +115,7 @@ async def test_v13_model_with_unrewritten_raw_formula_is_repaired(tmp_path, shop
     model = await storage.get_dataset("top_status", data_source=DS)
     assert model is not None
     assert model.version == mig.CURRENT_VERSIONS["SlayerModel"]
-    final = (model.source_queries or [])[-1]
+    final = (query_stages(model.source_queries))[-1]
     assert final.version == mig.CURRENT_VERSIONS["SlayerQuery"]
     [order] = final.order or []
     assert order.raw_expression == STAGE_RANK_LOADED

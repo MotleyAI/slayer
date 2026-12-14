@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import pytest
 
-from slayer.core.errors import SlayerError
+from slayer.core.errors import TimeAxisError
 
 from slayer.core.query import QueryMetric
 
@@ -205,18 +205,16 @@ class TestDimensionErrorSurface:
             await exec_engine.execute(query)
         assert "__regroup__" not in str(ei.value)
 
-    async def test_windowed_reaggregation_root_fails_closed(self, exec_engine) -> None:
-        """window= on a re-aggregation's OUTER aggregation names the
-        combination even when a time dimension is present."""
+    async def test_windowed_reaggregation_without_the_bucket_is_a_time_axis_error(self, exec_engine) -> None:
+        """An outer window= over an operand grain lacking the month bucket is a time-axis error."""
         query = q(
             dimensions=["orders.region"], time_dimensions=month_td(),
             metrics=[QueryMetric(
                 metric="sum(sum(orders.amount, partition_by=[orders.region, orders.city]), "
                         "window='90d')",
                 alias="w")])
-        with pytest.raises(SlayerError) as ei:
+        with pytest.raises(TimeAxisError):
             await exec_engine.execute(query)
-        assert "window= on its outer aggregation" in str(ei.value)
 
     async def test_aggregate_over_attached_value_executes(self, exec_engine) -> None:
         # `b2` aggregates at the grain of `band`, whose own value needs a row

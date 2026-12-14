@@ -16,7 +16,7 @@ _FILES = ("slayer/live_schema/ingestion.py", "slayer/live_schema/introspect_util
 _BACKENDS = frozenset({
     "sqlite", "postgres", "postgresql", "duckdb", "mysql", "mariadb", "snowflake", "clickhouse",
     "bigquery", "mssql", "tsql", "sqlserver", "trino", "presto", "redshift", "oracle",
-    "databricks", "spark", "athena",
+    "databricks", "spark", "athena", "motherduck",
 })
 
 

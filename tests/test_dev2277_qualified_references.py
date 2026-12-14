@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from slayer.core.query import query_stages
+
 import warnings
 from typing import Any
 
@@ -209,13 +211,14 @@ async def test_an_alias_is_referenced_bare(engine: SlayerQueryEngine) -> None:
     assert [(r["customers.region"], float(r["revenue"])) for r in resp.data] == [("WEST", 300.0), ("EAST", 350.0)]
 
 
-@pytest.mark.parametrize("expression", ["cumsum(revenue)", "revenue * 2"])
-async def test_an_alias_is_not_referenceable_in_another_metric(engine: SlayerQueryEngine, expression: str) -> None:
+async def test_an_alias_is_referenceable_in_another_metric(engine: SlayerQueryEngine) -> None:
     query = {"population": "orders", "metrics": [{"metric": "orders.total_revenue", "alias": "revenue"},
-                                                 {"metric": expression, "alias": "x"}]}
+                                                 {"metric": "revenue * 2", "alias": "x"}]}
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        await _raises(engine, query)
+        resp = await engine.execute(query)
+    assert resp.data
+    assert all(float(r["x"]) == 2 * float(r["revenue"]) for r in resp.data)
     assert conversions(list(caught)) == []
 
 
@@ -354,7 +357,7 @@ async def test_a_saved_query_stores_the_qualified_twin(engine: SlayerQueryEngine
     saved = await engine.storage.get_dataset("rev")
     assert saved is not None
     assert saved.source_queries
-    assert [m.metric for m in saved.source_queries[-1].metrics or []] == ["sum(orders.amount)"]
+    assert [m.metric for m in query_stages(saved.source_queries)[-1].metrics or []] == ["sum(orders.amount)"]
 
 
 async def test_a_refinement_matches_a_converted_entry(engine: SlayerQueryEngine) -> None:

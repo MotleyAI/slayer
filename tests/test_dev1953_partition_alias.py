@@ -10,10 +10,10 @@ from typing import Callable, Dict, Optional, Tuple
 
 import pytest
 
-from slayer.core.errors import PartitionKeyError, UnknownReferenceError
+from slayer.core.errors import UnknownReferenceError
 from slayer.core.keys import AggregateKey, FieldKey, Grain, TransformKey
 from slayer.core.scope import DatasetScope
-from slayer.engine.binding import bind_expr
+from slayer.engine.binding import QueryNames, bind_expr
 from slayer.core.syntax import parse_expr
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
@@ -129,8 +129,10 @@ def _scope_bundle():
 
 def _bind(expression: str, alias_map: Optional[Dict] = None):
     scope, bundle = _scope_bundle()
-    return bind_expr(parsed=parse_expr(expression), scope=scope, bundle=bundle,
-                     dimension_alias_map=alias_map).value_key
+    names = QueryNames()
+    for name, key in (alias_map or {}).items():
+        names = names.with_entry([name], entry=name, value=key)
+    return bind_expr(parsed=parse_expr(expression), scope=scope, bundle=bundle, names=names).value_key
 
 
 def _alias(name: str, expr: str) -> Dict:
@@ -177,10 +179,13 @@ class TestBindingSymmetry:
         "rank(sum(sales.amount), partition_by=sum(sales.amount), direction='desc')",
         "sum(sales.amount, partition_by=sum(sales.amount))",
     ])
-    def test_aggregate_element_names_the_computed_dimension_remedy(self, formula):
+    def test_aggregate_element_binds(self, formula):
         amap = _alias(name="ureg", expr="upper(sales.region)")
-        with pytest.raises(PartitionKeyError, match=r"(?s)'sum\(amount\)'.*computed dimension"):
-            _bind(expression=formula, alias_map=amap)
+        bound = _bind(expression=formula, alias_map=amap)
+        assert isinstance(bound, (AggregateKey, TransformKey))
+        assert bound.partition_keys is not None
+        [key] = list(bound.partition_keys)
+        assert isinstance(key, AggregateKey)
 
     @pytest.mark.parametrize(argnames="formula", argvalues=[
         "sum(sales.amount, partition_by=upper(sales.region))",

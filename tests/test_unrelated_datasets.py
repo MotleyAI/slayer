@@ -8,6 +8,7 @@ import pydantic
 import pytest
 
 from slayer.core.errors import (
+    AssociationError,
     PartitionKeyError,
     SlayerError,
     TimeSpineError,
@@ -312,10 +313,10 @@ class TestAggregates:
 
     async def test_error_mode_refuses_a_population_dimension(self, engine) -> None:
         q = grouped_query(to_many_handling="error")
-        with pytest.raises(SlayerError) as exc:
+        with pytest.raises(AssociationError) as exc:
             await engine.execute(q)
         msg = str(exc.value)
-        assert "would broadcast" in msg
+        assert "unattributable dimension(s)" in msg
         assert "n_events" in msg
         assert "city" in msg
 
@@ -404,7 +405,8 @@ class TestRowLevelRefusal:
 
     async def test_one_row_stage_field_names_the_max_remedy(self, engine) -> None:
         q = stages(
-            {"name": "e", "population": "events", "metrics": [m("count(events.*)", "ne")]},
+            {"name": "e", "population": "events", "dimensions": ["events.kind"], "metrics": [m("count(events.*)", "ne")],
+             "limit": 1},
             {"population": "customers", "dimensions": ["customers.city", "e.ne"], "metrics": [m("count(customers.*)", "n")]},
         )
         with pytest.raises(UnrelatedDatasetError) as exc:

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import logging
 import re
+import string
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping
-from typing import Annotated, Any, Protocol, TypeVar
+from enum import Enum
+from typing import Annotated, Any, Literal, Protocol, TypeVar
 
 import sqlalchemy as sa
 import sqlalchemy.dialects.mssql as _sqla_mssql
-from pydantic import BaseModel, ConfigDict, Field, ValidatorFunctionWrapHandler, WrapValidator
+from pydantic import BaseModel, ConfigDict, Field, ValidatorFunctionWrapHandler, WrapValidator, model_validator
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
@@ -36,6 +39,91 @@ def _as_given(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
 LiveName = Annotated[str, WrapValidator(_as_given)]
 
 
+def _quote_flag(name: object) -> bool:
+    return getattr(name, "quote", None) is True
+
+
+class SchemaLocation(BaseModel):
+    """One schema, each part exactly one name in SQLAlchemy's spelling (a dot is part of it); an unset catalog is
+    the connection's current one."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: LiveName
+    catalog: LiveName | None = None
+    # SQLAlchemy's ``quoted_name`` flags, so a quoted and a folded name stay apart.
+    name_quoted: bool = False
+    catalog_quoted: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _flags(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            return {"name_quoted": _quote_flag(data.get("name")),
+                    "catalog_quoted": _quote_flag(data.get("catalog")), **data}
+        return data
+
+
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+class LevelEquality(BaseModel):
+    """How a database compares one level's names: exactly, ignoring the case of ASCII letters, after Unicode
+    lower-casing, or by full case folding; ``ignore_accents`` also drops combining marks."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rule: Literal["exact", "ascii", "lower", "fold"] = "exact"
+    ignore_accents: bool = False
+
+    def key(self, name: str) -> str:
+        """``name``'s comparison key: two names are one exactly when their keys are equal."""
+        text = str(name)
+        if self.rule == "ascii":
+            text = text.translate(_ASCII_LOWER)
+        elif self.rule == "lower":
+            text = text.lower()
+        elif self.rule == "fold":
+            text = text.casefold()
+        if self.ignore_accents:
+            text = "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
+        return text
+
+
+_FOLD = LevelEquality(rule="fold")
+
+
+class NameEquality(BaseModel):
+    """How a database compares catalog, schema and table names (denoted names); a schema in
+    ``case_insensitive_schemas`` (a BigQuery dataset) folds its own and its tables' names."""
+
+    model_config = ConfigDict(frozen=True)
+
+    catalogs: LevelEquality = LevelEquality()
+    schemas: LevelEquality = LevelEquality()
+    tables: LevelEquality = LevelEquality()
+    case_insensitive_schemas: frozenset[str] = frozenset()
+
+    @classmethod
+    def uniform(cls, rule: Literal["exact", "ascii", "lower", "fold"]) -> NameEquality:
+        """Every level compared by ``rule``."""
+        level = LevelEquality(rule=rule)
+        return cls(catalogs=level, schemas=level, tables=level)
+
+    def _flagged(self, schema: str | None) -> bool:
+        return schema is not None and _FOLD.key(schema) in {_FOLD.key(s) for s in self.case_insensitive_schemas}
+
+    def catalog_key(self, name: str) -> str:
+        return self.catalogs.key(name)
+
+    def schema_key(self, name: str) -> str:
+        return _FOLD.key(name) if self._flagged(name) else self.schemas.key(name)
+
+    def table_key(self, name: str, *, schema: str | None) -> str:
+        """``name``'s key as a table of ``schema`` (``None``: the connection default)."""
+        return _FOLD.key(name) if self._flagged(schema) else self.tables.key(name)
+
+
 class TableLocation(BaseModel):
     """One live table, its names in SQLAlchemy's spelling; an unset schema or catalog is the connection's current one."""
 
@@ -44,6 +132,22 @@ class TableLocation(BaseModel):
     name: LiveName
     schema_name: LiveName | None = None
     catalog: LiveName | None = None
+
+    @property
+    def schema_location(self) -> SchemaLocation | None:
+        """The table's schema; ``None``: the connection default."""
+        if self.schema_name is None:
+            return None
+        return SchemaLocation(name=self.schema_name, catalog=self.catalog)
+
+
+class ObjectListing(BaseModel):
+    """The relations of one schema as the database lists them by kind (a name may repeat across kinds), in
+    SQLAlchemy's spelling."""
+
+    tables: list[LiveName] = Field(default_factory=list)
+    views: list[LiveName] = Field(default_factory=list)
+    materialized_views: list[LiveName] = Field(default_factory=list)
 
 
 class ReflectedColumn(BaseModel):
@@ -94,7 +198,7 @@ class ResultColumnType(BaseModel):
 class ReflectedForeignKey(BaseModel):
     columns: list[str]
     referred_schema: str | None = None
-    referred_table: str
+    referred_table: LiveName
     referred_columns: list[str]
 
 
@@ -157,7 +261,8 @@ _TYPE_NAME_MAP = {
     "TIMESTAMP_LTZ": DataType.DATETIME,
     "TIMESTAMP_TZ": DataType.DATETIME,
     "DATE": DataType.DATE,
-    "TIME": DataType.DATETIME,
+    "TIME": DataType.TIME,
+    "TIME64": DataType.TIME,
     "INTERVAL": DataType.STRING,  # no interval DataType; groupable as TEXT
     # ClickHouse
     "INT8": DataType.INTEGER,
@@ -193,8 +298,8 @@ _FLOAT_LIKE_TYPE_NAMES = frozenset({
     "FLOAT", "REAL", "DOUBLE", "DOUBLE_PRECISION", "DOUBLE PRECISION", "FLOAT32", "FLOAT64",
 })
 
-#: Exact numerics whose name has no DECIMAL / NUMERIC token.
-_EXACT_MONEY_TYPE_NAMES = frozenset({"MONEY", "SMALLMONEY"})
+#: Exact numerics whose name has no DECIMAL / NUMERIC token (Oracle's and Snowflake's NUMBER among them).
+_EXACT_NAMED_TYPE_NAMES = frozenset({"MONEY", "SMALLMONEY", "NUMBER", "DEC"})
 
 # Types with no default btree/hash opclass (no GROUP BY / DISTINCT) → UNKNOWN.
 # A small allow-list on purpose: unmapped-but-comparable types stay TEXT.
@@ -236,12 +341,12 @@ def unwrap_clickhouse_wrapper_str(db_type: str) -> str:
 
 
 def is_exact_numeric_db_type(db_type: str | None) -> bool:
-    """Whether a raw DB type string is exact-numeric (DECIMAL/NUMERIC family or MONEY; wrappers and lists
+    """Whether a raw DB type string is exact-numeric (DECIMAL/NUMERIC family, NUMBER or MONEY; wrappers and lists
     excluded)."""
     if not db_type or info_schema_list_element(db_type) is not None:
         return False
     token = db_type.split("(")[0].upper().strip()
-    return "DECIMAL" in token or "NUMERIC" in token or token in _EXACT_MONEY_TYPE_NAMES
+    return "DECIMAL" in token or "NUMERIC" in token or token in _EXACT_NAMED_TYPE_NAMES
 
 
 def parse_info_schema_is_float(data_type_str: str) -> bool:
@@ -252,6 +357,27 @@ def parse_info_schema_is_float(data_type_str: str) -> bool:
         except (ValueError, IndexError):
             return True
     return True
+
+
+# Time-of-day base names and zone suffixes, each to whether it makes the type zoned.
+_TIME_OF_DAY_BASES = {"TIME": False, "TIME64": False, "TIMETZ": True}
+_TIME_ZONE_SUFFIXES = {"": False, "WITHOUT TIME ZONE": False, "WITH TIME ZONE": True}
+
+
+def time_of_day_type(name: str) -> DataType | None:
+    """``Time`` for a time-of-day type name without a time zone, ``Opaque`` for a zoned one, else ``None``."""
+    head, paren, rest = name.strip().partition("(")
+    if paren:
+        precision, close, rest = rest.partition(")")
+        if not close or not precision.strip().isdigit():
+            return None
+        base, suffix = head.strip().upper(), " ".join(rest.upper().split())
+    else:
+        base, _, suffix = " ".join(head.upper().split()).partition(" ")
+    if base not in _TIME_OF_DAY_BASES or suffix not in _TIME_ZONE_SUFFIXES or (base == "TIMETZ" and suffix):
+        return None
+    zoned = _TIME_OF_DAY_BASES[base] or _TIME_ZONE_SUFFIXES[suffix]
+    return DataType.OPAQUE if zoned else DataType.TIME
 
 
 def _is_container_name(name: str) -> bool:
@@ -274,21 +400,26 @@ def info_schema_type(
         return DataType.STRING, False
     if base in _OPAQUE_TYPE_NAMES:
         return DataType.OPAQUE, False
+    time_of_day = time_of_day_type(name)
+    if time_of_day is not None:
+        return time_of_day, False
     if is_exact_numeric_db_type(base):
         is_float = parse_info_schema_is_float(name)
         return (DataType.FLOAT if is_float else DataType.INTEGER), is_float
     mapped = _TYPE_NAME_MAP.get(base)
     if mapped is not None:
         return mapped, base in _FLOAT_LIKE_TYPE_NAMES
-    if "DOUBLE" in base or "FLOAT" in base or "REAL" in base:
-        return DataType.FLOAT, True
-    if "TIMESTAMP" in base or "DATETIME" in base:
-        return DataType.DATETIME, False
-    if "INTERVAL" in base:
-        return DataType.STRING, False
-    if "INT" in base:
-        return DataType.INTEGER, False
-    return DataType.STRING, False
+    return next(((datatype, is_float) for fragments, datatype, is_float in _TYPE_NAME_FRAGMENTS
+                 if any(fragment in base for fragment in fragments)), (DataType.STRING, False))
+
+
+# An unmapped base name's type by the first fragment it contains: ``(fragments, type, is_float)``.
+_TYPE_NAME_FRAGMENTS: tuple[tuple[tuple[str, ...], DataType, bool], ...] = (
+    (("DOUBLE", "FLOAT", "REAL"), DataType.FLOAT, True),
+    (("TIMESTAMP", "DATETIME"), DataType.DATETIME, False),
+    (("INTERVAL",), DataType.STRING, False),
+    (("INT",), DataType.INTEGER, False),
+)
 
 
 def info_schema_list_element(data_type_str: str | None) -> DataType | None:
@@ -309,6 +440,54 @@ def info_schema_list_element(data_type_str: str | None) -> DataType | None:
     return info_schema_type(unwrap_clickhouse_wrapper_str(inner))[0]
 
 
+class ResultCellKind(str, Enum):
+    """How a result column's cells are read: JSON text, a list of JSON texts, another list, or as the driver
+    returns them."""
+
+    JSON = "json"
+    JSON_LIST = "json_list"
+    LIST = "list"
+    OTHER = "other"
+
+
+def _list_inner(text: str) -> str | None:
+    """A list type's element type text (``""`` for Snowflake's untyped ``ARRAY``), else ``None``."""
+    upper = text.upper()
+    if upper == "ARRAY":
+        return ""
+    if text.endswith("]"):
+        open_at = text.rfind("[")
+        element = text[:open_at].rstrip() if open_at >= 0 else ""
+        size = text[open_at + 1:-1]
+        if element and (not size or (size.isascii() and size.isdigit())):
+            return element
+    if upper.startswith(("LIST(", "ARRAY(", "ARRAY<")) and upper.endswith((")", ">")):
+        return text[min(i for i in (text.find("("), text.find("<")) if i >= 0) + 1:-1].strip()
+    return None
+
+
+def _type_name_kind(name: str | None, *, json_types: frozenset[str]) -> ResultCellKind:
+    if not name:
+        return ResultCellKind.OTHER
+    text = unwrap_clickhouse_wrapper_str(name)
+    inner = _list_inner(text)
+    if inner is not None:
+        element = _type_name_kind(inner, json_types=json_types)
+        is_json = element in (ResultCellKind.JSON, ResultCellKind.JSON_LIST)
+        return ResultCellKind.JSON_LIST if is_json else ResultCellKind.LIST
+    head = text.partition("(")[0].strip().upper()
+    return ResultCellKind.JSON if head in json_types and head != "ARRAY" else ResultCellKind.OTHER
+
+
+def result_cell_kind(result_type: ResultColumnType | None, *, json_types: frozenset[str]) -> ResultCellKind:
+    """``result_type``'s cell kind; a JSON type is one of ``json_types`` in any case or wrapper, Snowflake's
+    ``ARRAY`` a list."""
+    if result_type is None:
+        return ResultCellKind.OTHER
+    kind = _type_name_kind(result_type.db_type, json_types=json_types)
+    return ResultCellKind.LIST if kind is ResultCellKind.OTHER and result_type.type.is_list else kind
+
+
 def result_column_type_of_name(
     name: str, *, overrides: Mapping[str, DataType] | None = None,
 ) -> ResultColumnType:
@@ -324,8 +503,8 @@ def column_from_type_string(
     zoned_types: frozenset[str] = frozenset(), json_types: frozenset[str] = frozenset(),
     instant: Callable[[str], bool] | None = None,
 ) -> ReflectedColumn:
-    """A column read from a catalog type string; ``db_type`` kept where ``DataType`` is lossy (a list, exact
-    numerics, a JSON type in ``json_types``, a zoned timestamp in ``zoned_types``)."""
+    """A column read from a catalog type string; ``db_type`` kept where ``DataType`` is lossy (opaque, a list,
+    exact numerics, a JSON type in ``json_types``, a zoned timestamp in ``zoned_types``)."""
     unwrapped = unwrap_clickhouse_wrapper_str(data_type) if data_type else ""
     element = info_schema_list_element(unwrapped)
     if element is not None:
@@ -335,7 +514,8 @@ def column_from_type_string(
         )
     mapped, is_float = info_schema_type(unwrapped, overrides=overrides)
     word = unwrapped.split("(")[0].upper().strip()
-    lossy = is_exact_numeric_db_type(unwrapped) or word in json_types or unwrapped.upper() in zoned_types
+    lossy = (mapped.is_opaque or is_exact_numeric_db_type(unwrapped) or word in json_types
+             or unwrapped.upper() in zoned_types)
     return ReflectedColumn(
         name=name, type=mapped, is_float=is_float, db_type=unwrapped if lossy else None,
         comment=clean_comment(comment), type_name=unwrapped or None,
@@ -362,6 +542,11 @@ def _unwrap_clickhouse_wrappers(sa_type: sa.types.TypeEngine) -> sa.types.TypeEn
 
 
 #: Element types that are records or containers: a list of them has opaque elements.
+def is_untyped_sa_type(sa_type: sa.types.TypeEngine) -> bool:
+    """A type the driver did not recognise (``NullType``), a ClickHouse wrapper around one included."""
+    return isinstance(_unwrap_clickhouse_wrappers(sa_type), sa.types.NullType)
+
+
 _OPAQUE_ELEMENT_TYPE_NAMES = frozenset({"STRUCT", "RECORD", "TUPLE", "MAP", "OBJECT", "VARIANT", "ROW", "JSON"})
 
 
@@ -410,8 +595,8 @@ def list_db_type(sa_type: sa.types.TypeEngine, *, sa_dialect: Any = None) -> str
     return f"{type(_unwrap_clickhouse_wrappers(item)).__name__.upper()}[]"
 
 
-def _sa_type_to_data_type(sa_type: sa.types.TypeEngine) -> DataType:
-    sa_type = _unwrap_clickhouse_wrappers(sa_type)
+def _sa_class_type(sa_type: sa.types.TypeEngine) -> DataType | None:
+    """The type a SQLAlchemy type's class settles before its name is read, else ``None``."""
     if _sa_list_item(sa_type)[0]:
         return DataType.ARRAY
     # mssql.TIMESTAMP is rowversion (binary), and its name collides with sa.TIMESTAMP.
@@ -420,18 +605,31 @@ def _sa_type_to_data_type(sa_type: sa.types.TypeEngine) -> DataType:
     # Any dialect's UUID, e.g. SQL Server UNIQUEIDENTIFIER.
     if isinstance(sa_type, sa.Uuid):
         return DataType.STRING
+    if isinstance(sa_type, sa.Time):
+        # SQLite's affinity reader passes a ``TIME(p)`` precision as ``timezone``.
+        return DataType.OPAQUE if getattr(sa_type, "timezone", False) is True else DataType.TIME
+    return None
+
+
+def _sa_type_to_data_type(sa_type: sa.types.TypeEngine) -> DataType:
+    sa_type = _unwrap_clickhouse_wrappers(sa_type)
+    by_class = _sa_class_type(sa_type)
+    if by_class is not None:
+        return by_class
     type_name = type(sa_type).__name__.upper()
     type_str = str(sa_type).split("(")[0].upper().strip()
     if type_name in _CONTAINER_PREFIXES or _is_container_name(str(sa_type)):
         return DataType.STRING
+    time_of_day = time_of_day_type(str(sa_type)) or time_of_day_type(type_name)
+    if time_of_day is not None:
+        return time_of_day
     if type_name in _OPAQUE_TYPE_NAMES or type_str in _OPAQUE_TYPE_NAMES:
         return DataType.OPAQUE
     if is_exact_numeric_db_type(type_name) or is_exact_numeric_db_type(type_str):
         return DataType.FLOAT if _sa_type_is_float(sa_type) else DataType.INTEGER
-    if type_name in _TYPE_NAME_MAP:
-        return _TYPE_NAME_MAP[type_name]
-    if type_str in _TYPE_NAME_MAP:
-        return _TYPE_NAME_MAP[type_str]
+    mapped = _TYPE_NAME_MAP.get(type_name, _TYPE_NAME_MAP.get(type_str))
+    if mapped is not None:
+        return mapped
     if type_name not in _logged_unmapped_sa_types:
         _logged_unmapped_sa_types.add(type_name)
         logger.warning(
@@ -522,13 +720,6 @@ def column_from_sa_type(
 
 
 # --- Catalog queries ---
-
-
-def schema_token(*, schema: str | None, catalog: str | None) -> str | None:
-    """The catalog-qualified schema token Inspector methods take."""
-    if catalog and schema:
-        return f"{catalog}.{schema}"
-    return schema
 
 
 def col(name: str, owner: str | None = None) -> exp.Column:
@@ -666,9 +857,20 @@ def is_partial_index(index: dict) -> bool:
     return False
 
 
-def inspector_foreign_keys(inspector: Any, *, table: str, token: str | None) -> list[ReflectedForeignKey]:
+def inspector_object_names(inspector: Any, *, accessor: str, schema: str | None) -> list[str]:
+    """An optional ``get_*_names`` accessor's names; ``[]`` when the dialect lacks the kind, raises when reading it fails."""
+    read = getattr(inspector, accessor, None)
+    if read is None:
+        return []
+    try:
+        return list(read(schema=schema) or [])
+    except NotImplementedError:
+        return []
+
+
+def inspector_foreign_keys(inspector: Any, *, table: str, schema: str | None) -> list[ReflectedForeignKey]:
     out: list[ReflectedForeignKey] = []
-    for fk in inspector.get_foreign_keys(table, schema=token):
+    for fk in inspector.get_foreign_keys(table, schema=schema):
         columns = inspector_column_names(fk.get("constrained_columns"))
         referred = inspector_column_names(fk.get("referred_columns"))
         if columns and referred and fk.get("referred_table"):
@@ -679,16 +881,16 @@ def inspector_foreign_keys(inspector: Any, *, table: str, token: str | None) -> 
     return out
 
 
-def inspector_unique_constraints(inspector: Any, *, table: str, token: str | None) -> list[list[str]]:
-    sets = (inspector_column_names(uc.get("column_names")) for uc in inspector.get_unique_constraints(table, schema=token))
+def inspector_unique_constraints(inspector: Any, *, table: str, schema: str | None) -> list[list[str]]:
+    sets = (inspector_column_names(uc.get("column_names")) for uc in inspector.get_unique_constraints(table, schema=schema))
     return [s for s in sets if s]
 
 
-def inspector_unique_indexes(inspector: Any, *, table: str, token: str | None) -> list[list[str]]:
+def inspector_unique_indexes(inspector: Any, *, table: str, schema: str | None) -> list[list[str]]:
     """Unique indexes constraining the whole table; an expression member reflects as None and rejects the set."""
     sets = (
         inspector_column_names(idx.get("column_names"))
-        for idx in inspector.get_indexes(table, schema=token)
+        for idx in inspector.get_indexes(table, schema=schema)
         if idx.get("unique") and not is_partial_index(idx)
     )
     return [s for s in sets if s]

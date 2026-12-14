@@ -6,8 +6,6 @@ Spec: queries/attribution-modes — "Surfaces accept the mode parameter", "Stric
 
 from __future__ import annotations
 
-import os
-import tempfile
 from typing import AsyncIterator
 
 import pytest
@@ -18,7 +16,7 @@ from slayer.mcp.server import create_mcp_server
 
 from tests._deprecated_input_helpers import deprecated_in, mcp_payload, recorded
 from tests._dev1840_fixtures import _seed_sqlite, dev1840_datasets
-from tests._engine_helpers import build_exec_engine
+from tests._engine_helpers import seeded_exec_engine
 from tests._mcp_results import text_blocks
 
 _STRICT_BODY = {"population": "orders", "metrics": [{"metric": "count(orders.*)"}], "strict": True}
@@ -33,11 +31,7 @@ _ASSOCIATE_BODY = {
 
 @pytest.fixture
 async def storage() -> AsyncIterator[object]:
-    with tempfile.TemporaryDirectory() as d:
-        db_path = os.path.join(d, "data.sqlite")
-        _seed_sqlite(db_path)
-        engine = await build_exec_engine(
-            db_path, dialect="sqlite", datasets=dev1840_datasets())
+    async with seeded_exec_engine(dialect="sqlite", seed=_seed_sqlite, datasets=dev1840_datasets()) as (engine, _):
         yield engine.storage
 
 

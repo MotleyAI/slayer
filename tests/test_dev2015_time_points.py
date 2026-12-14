@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator
 from datetime import datetime
 
 import pytest
+import pytest_asyncio
 
 from slayer.core.errors import TimeLiteralError
 from slayer.core.query import SlayerQuery
@@ -16,6 +17,7 @@ from tests._dev1737_fixtures import seed_backend
 from tests._dev2015_fixtures import BACKENDS, DS_GRANULARITIES, bucket_key, cg_engine, m, value
 from tests._engine_helpers import seeded_exec_engine
 from tests._time_points_fixtures import CUSTOMERS, EV, PinnedClock, all_datasets, ids, ids_in, ids_with_range, tp_engine
+from tests._module_engines import MODULE_LOOP, checked
 
 D = datetime
 FAR_PAST, FAR_FUTURE = D(1900, 1, 1), D(2100, 1, 1)
@@ -30,13 +32,15 @@ async def _engine(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
         yield engine
 
 
-@pytest.fixture(params=BACKENDS)
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
 async def engine(request):
-    async with _engine(request.param) as eng:
+    """Read-only, one per param per module."""
+    async with checked(_engine(request.param)) as eng:
         yield eng
 
 
 class TestCustomUnits:
+    @MODULE_LOOP
     @pytest.mark.parametrize(("token", "start", "end"), [
         ("this fiscal_year", D(2026, 4, 1), D(2027, 4, 1)),
         ("last fiscal_year", D(2025, 4, 1), D(2026, 4, 1)),
@@ -49,6 +53,7 @@ class TestCustomUnits:
         assert await ids(engine, f"ev.ts >= '{token}'") == ids_in(start, FAR_FUTURE)
         assert await ids(engine, f"ev.ts <= '{token}'") == ids_in(FAR_PAST, end)
 
+    @MODULE_LOOP
     @pytest.mark.parametrize(("token", "start", "end"), [
         ("last fiscal_year", D(2025, 4, 1), D(2026, 4, 1)),
         ("last 2 quarter_hours", D(2026, 9, 29, 11, 30), D(2026, 9, 29, 12)),
@@ -65,6 +70,7 @@ class TestCustomUnits:
             with pytest.raises(TimeLiteralError):
                 await ids_with_range(eng, ["last fiscal_year", None])
 
+    @MODULE_LOOP
     async def test_sub_day_custom_unit_against_a_date_column(self, engine) -> None:
         with pytest.raises(TimeLiteralError) as exc:
             await ids(engine, "ev.d >= 'last 2 quarter_hours'")

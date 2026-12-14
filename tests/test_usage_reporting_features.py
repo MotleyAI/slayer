@@ -151,7 +151,7 @@ def test_model_count_is_bucketed(store: str) -> None:
     assert context["storage"] == {"yaml": 1}
 
 
-def test_demo_datasource_in_use(usage_reporting_env) -> None:
+def test_demo_datasource_in_use(usage_reporting_env, jaffle_generator) -> None:
     quiet_config()
     store = str(usage_reporting_env.storage_dir)
     cli(["datasources", "--storage", store, "list"])

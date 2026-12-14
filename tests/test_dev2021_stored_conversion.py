@@ -16,7 +16,7 @@ import yaml
 from slayer.core.enums import DataType
 from slayer.core.errors import StoredDocumentLoadError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
-from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery
+from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, query_stages
 from slayer.database import engine_factory
 from slayer.storage.base import StorageBackend
 from slayer.storage.migrations import CURRENT_VERSIONS
@@ -86,7 +86,7 @@ def _conversion_warnings(caught: list[warnings.WarningMessage], *, document: str
 
 
 def _stage_of(dataset: SlayerDataset) -> SlayerQuery:
-    (stage,) = dataset.source_queries or []
+    (stage,) = query_stages(dataset.source_queries)
     return stage
 
 
@@ -242,7 +242,7 @@ class TestQualification:
         assert [d.field for d in _stage_of(model).dimensions or []] == ["upper(customers.Regions.label)"]
 
     async def test_a_quoted_hop_in_another_case_does_not_resolve(self, tmp_path, shop_ds) -> None:
-        storage = await _quoted_hop_store(tmp_path, shop_ds, written='customers."REGIONS".lbl')
+        storage = await _quoted_hop_store(tmp_path, shop_ds, written='customers."regions".lbl')
         with pytest.raises(StoredDocumentLoadError, match="does not resolve"):
             await storage.get_dataset("quoted_hop", data_source=DS)
 
@@ -257,7 +257,7 @@ class TestQualification:
     async def test_an_extension_column_reading_a_quoted_hop_in_another_case_does_not_resolve(
             self, tmp_path, shop_ds) -> None:
         storage = await _quoted_hop_store(tmp_path, shop_ds, written="customers.cl",
-                                          columns=({"name": "cl", "sql": 'lower("REGIONS".lbl)'},))
+                                          columns=({"name": "cl", "sql": 'lower("regions".lbl)'},))
         with pytest.raises(StoredDocumentLoadError, match="does not resolve"):
             await storage.get_dataset("quoted_hop", data_source=DS)
 

@@ -23,7 +23,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Dict, Generator, Iterable, Literal, Optional, Sequence
+from functools import cached_property
+from typing import Any, Callable, Dict, Generator, Iterable, Literal, Mapping, Optional, Self, Sequence, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 
@@ -50,7 +51,9 @@ __all__ = [
     "canonical_token",
     "edges_between",
     "follow",
+    "graph_memoised",
     "incident_dataset_names",
+    "relationship_graph_memo",
     "is_anchor_edge",
     "is_product_edge",
     "is_lateral_edge",
@@ -65,6 +68,7 @@ __all__ = [
     "matching_edges",
     "neighbors",
     "orient_relationship",
+    "observe_enumerated",
     "observe_traversals",
     "provably_to_one",
     "resolve_hop",
@@ -85,10 +89,12 @@ __all__ = [
 ]
 
 
+T = TypeVar("T")
+
 #: A product hop's kind: the population to its spine, the spine to a dataset with no axis route,
 #: the population to a dataset no relationship path reaches (minted only by strict resolution), or an
 #: anchor hop to an aggregation's frame (never joined).
-ProductKind = Literal["spine", "detached", "unrelated", "anchor"]
+ProductKind = Literal["spine", "detached", "unrelated", "anchor", "singleton"]
 
 
 class OrientedRelationship(BaseModel):
@@ -124,6 +130,18 @@ class OrientedRelationship(BaseModel):
     trusted: bool = False
     # A virtual spine hop's reserved spelling while a declared name shadows its own; ``None`` otherwise.
     spelling: str | None = None
+    # A query stage's edge inherited from its population, under the name its population's own edge has.
+    inherited: bool = False
+
+    @cached_property
+    def spelling_tiers(self) -> tuple[tuple[str, ...], ...]:
+        """``_spellings`` of this edge."""
+        return _spellings(self)
+
+    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
+        copied = super().model_copy(update=update, deep=deep)
+        vars(copied).pop("spelling_tiers", None)  # derived from the fields an update may change
+        return copied
 
 
 _traversals: ContextVar[Optional[Dict[str, bool]]] = ContextVar(
@@ -166,38 +184,88 @@ def observe_read(name: str) -> None:
     _observe([name], strict=True)
 
 
+def observe_enumerated(names: Iterable[str]) -> None:
+    """Record ``names`` as enumerated (a memoised enumeration replaying its record)."""
+    _observe(names, strict=False)
+
+
+#: Join-graph structure memoised by (kind, dataset identity, universe identity); each entry holds its key objects.
+_graph_memo: ContextVar[Optional[dict[tuple[Any, ...], tuple[Any, tuple[Any, ...]]]]] = ContextVar(
+    "slayer_relationship_graph_memo", default=None,
+)
+
+
+@contextmanager
+def relationship_graph_memo() -> Generator[None, None, None]:
+    """Memoise join-graph structure inside the block (a nested block shares the open memo). Output-only: a hit
+    replays its traversal record."""
+    if _graph_memo.get() is not None:
+        yield
+        return
+    token = _graph_memo.set({})
+    try:
+        yield
+    finally:
+        _graph_memo.reset(token)
+
+
+def graph_memoised(
+    kind: str, *, dataset: SlayerDataset | None, datasets_by_name: Mapping[str, SlayerDataset], build: Callable[[], T],
+) -> T:
+    """``build()``, memoised inside a ``relationship_graph_memo`` block by ``kind``, ``dataset`` and the ordered universe."""
+    memo = _graph_memo.get()
+    if memo is None:
+        return build()
+    key = (kind, id(dataset), tuple((n, id(m)) for n, m in datasets_by_name.items()))
+    hit = memo.get(key)
+    if hit is None:
+        hit = memo[key] = (build(), (dataset, *datasets_by_name.values()))
+    return hit[0]
+
+
 def canonical_token(edge: OrientedRelationship) -> str:
-    """A hop's canonical spelling: its reserved spelling, else the edge name, else the target's spelling."""
+    """A hop's canonical spelling: its reserved spelling, else the edge name, else the target's spelling; a hop into
+    a stage over an edge it inherits, the stage's spelling (its name is its population's edge's too)."""
+    if edge.inherited and edge.declaring_dataset == edge.to and edge.target_spelling:
+        return edge.target_spelling
     return edge.spelling or edge.name or edge.target_spelling or edge.to
 
 
 def reverse_token(edge: OrientedRelationship) -> str:
-    """The spelling of ``edge`` walked backwards: the edge name, else the source's spelling."""
+    """The spelling of ``edge`` walked backwards: the edge name, else the source's spelling; for an edge a stage
+    inherits, the stage's spelling."""
     if edge.product == "anchor":
         return anchor_token(edge.source_dataset)
+    if edge.inherited and edge.declaring_dataset == edge.source_dataset and edge.source_spelling:
+        return edge.source_spelling
     return edge.name or edge.source_spelling or edge.source_dataset
 
 
 def _spellings(edge: OrientedRelationship) -> tuple[tuple[str, ...], ...]:
     """An edge's names by precedence: edge name, a query stage's spelling (it shadows a same-named dataset), dataset name
-    (never a stage's minted identity), then its query-local aliases."""
+    (never a stage's minted identity), its query-local aliases, then the spelling of a stage entered over an edge the
+    stage inherits."""
     dataset = edge.to if edge.target_spelling is None else None
+    stage = () if edge.target_spelling is None else (edge.target_spelling,)
+    own = edge.inherited and edge.declaring_dataset == edge.to
     return (
         tuple(n for n in (edge.spelling or edge.name,) if n is not None),
-        tuple(n for n in (edge.target_spelling,) if n is not None),
+        () if own else stage,
         tuple(n for n in (dataset,) if n is not None), tuple(edge.aliases),
+        stage if own else (),
     )
 
 
 def matching_edges(edges: list[OrientedRelationship], token: str, *, quoted: bool = False) -> list[OrientedRelationship]:
-    """The edges ``token`` names, by precedence (``_spellings``): an exact spelling at any precedence, else (unquoted)
-    a case-insensitive one."""
-    for exact in (True,) if quoted else (True, False):
-        for tier in range(4):
-            names = [n for e in edges for n in _spellings(e)[tier]]
-            found = match_name(name=token, declared=names, quoted=exact)
+    """The edges ``token`` names, by precedence (``_spellings``): an exact spelling at any precedence, else one
+    ``match_name`` reaches."""
+    tiers = [e.spelling_tiers for e in edges]
+    for exact in (True, False):
+        for tier in range(5):
+            names = [n for t in tiers for n in t[tier]]
+            found = match_name(name=token, declared=names, quoted=quoted, exact=exact)
             if found is not None:
-                return [e for e in edges if found in _spellings(e)[tier]]
+                return [e for e, t in zip(edges, tiers) if found in t[tier]]
     return []
 
 
@@ -232,6 +300,7 @@ def _orient(
         aliases=relationship.aliases,
         document_from=relationship.document_from,
         trusted=relationship.trusted,
+        inherited=relationship.inherited_from is not None,
     )
 
 
@@ -314,7 +383,12 @@ def ossie_step(*, edge: OrientedRelationship, datasets_by_name: dict[str, Slayer
 
 def _detached_names(datasets_by_name: dict[str, SlayerDataset]) -> frozenset[str]:
     """Datasets with no provably to-one chain to an axis: the spine meets them only as a product."""
-    datasets = {n: m for n, m in datasets_by_name.items() if not is_spine(m)}
+    return graph_memoised("detached", dataset=None, datasets_by_name=datasets_by_name,
+                          build=lambda: _find_detached(datasets_by_name))
+
+
+def _find_detached(datasets_by_name: dict[str, SlayerDataset]) -> frozenset[str]:
+    datasets ={n: m for n, m in datasets_by_name.items() if not is_spine(m)}
     reached = {n for n, m in datasets.items() if axis_field(m) is not None}
     to_one_into: dict[str, set[str]] = {}
     for m in datasets.values():
@@ -359,7 +433,14 @@ def product_token(*, source: SlayerDataset, target: SlayerDataset, datasets_by_n
 
 def _unrelated_edge(*, source: SlayerDataset, target: SlayerDataset, token: str | None = None) -> OrientedRelationship:
     """The population and a dataset no relationship path reaches, meeting only as a product (``token`` when it is not
-    the target's spelling)."""
+    the target's spelling); a singleton target is read to-one, NULL when it has no row (semantics Axiom 3.1)."""
+    if target.singleton:
+        return OrientedRelationship(
+            source_dataset=source.name, to=target.name, column_pairs=[], join_type=JoinType.LEFT,
+            cardinality=RelationshipCardinality.MANY_TO_ONE, name=token, declaring_dataset=source.name,
+            source_spelling=source.explicit_spelling, target_spelling=target.explicit_spelling, product="singleton",
+            trusted=True,
+        )
     return OrientedRelationship(
         source_dataset=source.name, to=target.name, column_pairs=[],
         join_type=PRODUCT_JOIN_TYPE, cardinality=RelationshipCardinality.MANY_TO_MANY,
@@ -545,7 +626,16 @@ def neighbors(
     Outgoing declarations first, then edges declared on other datasets that reach
     ``dataset`` (inverted). Never raises.
     """
-    spellings = {n: m.explicit_spelling for n, m in datasets_by_name.items()}
+    edges = graph_memoised("neighbors", dataset=dataset, datasets_by_name=datasets_by_name,
+                           build=lambda: tuple(_build_neighbors(dataset=dataset, datasets_by_name=datasets_by_name)))
+    observe_enumerated(e.to for e in edges)
+    return list(edges)
+
+
+def _build_neighbors(
+    *, dataset: SlayerDataset, datasets_by_name: dict[str, SlayerDataset]
+) -> list[OrientedRelationship]:
+    spellings ={n: m.explicit_spelling for n, m in datasets_by_name.items()}
     spellings[dataset.name] = dataset.explicit_spelling
     virtual = _virtual_spine_edges(dataset=dataset, datasets_by_name=datasets_by_name)
     out = [*virtual, *_list_edges(dataset=dataset, datasets_by_name=datasets_by_name)]
@@ -565,7 +655,6 @@ def neighbors(
             if j.to == dataset.name:
                 out.append(_orient(relationship=j, declaring=other.name, from_dataset=dataset.name,
                                    spellings=spellings))
-    _observe((e.to for e in out), strict=False)
     return _spell_spine_hops(out, virtual=virtual)
 
 
@@ -635,11 +724,13 @@ def _refuse_edge_target_clash(
     quoted: bool,
 ) -> None:
     """Raise when ``token`` names ``edge`` by its edge name and is also the target dataset of an incident edge into
-    another dataset."""
+    another dataset; a quoted token naming the edge exactly clashes only with an exact target."""
     if edge.name is None or match_name(name=token, declared=[edge.name], quoted=quoted) is None:
         return
+    exact = quoted and edge.name == token
     other = next((e for e in incident if e.to != edge.to and e.lateral is None and not is_product_edge(e)
-                  and match_name(name=token, declared=[e.target_spelling or e.to], quoted=quoted) is not None), None)
+                  and match_name(name=token, declared=[e.target_spelling or e.to], quoted=quoted,
+                                 exact=exact) is not None), None)
     if other is not None:
         raise AmbiguousHopError(dataset=current.spelling, segment=token, edge=edge.name, other_edge=other.name)
 

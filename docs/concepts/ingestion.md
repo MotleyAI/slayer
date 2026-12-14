@@ -43,7 +43,7 @@ Tables with no FK references use their plain table name with no relationships.
 
 SLayer introspects each table's column types and generates a dataset:
 
-- **One `DatasetField`** per non-joined column on the source table — name, `datatype` inferred from the database (`String` / `Integer` / `Decimal` / `Float` / `Boolean` / `Date` / `DateTime` / `DateTimeTz` — `Decimal` for an exact numeric and `DateTimeTz` for a column holding instants (a zoned timestamp, BigQuery and MySQL `TIMESTAMP`, ClickHouse `DateTime` / `DateTime64` naming a zone; a re-ingest re-types a stored `DateTime` field over one) — or `Opaque` for a type SLayer can only store and display), `primary_key=True` for PKs. Whether each field is used as a group-by dimension or as an aggregation source is decided per query; a [list field](queries.md#list-fields) has rules of its own.
+- **One `DatasetField`** per non-joined column on the source table — name, `datatype` inferred from the database (`String` / `Integer` / `Decimal` / `Float` / `Boolean` / `Date` / `DateTime` / `DateTimeTz` — `Decimal` for an exact numeric and `DateTimeTz` for a column holding instants (a zoned timestamp, BigQuery and MySQL `TIMESTAMP`, ClickHouse `DateTime` / `DateTime64` naming a zone; a re-ingest re-types a stored `DateTime` field over one) — or `Opaque` for a type SLayer can only store and display), `primary_key=True` for PKs. Whether each field is used as a group-by dimension or as an aggregation source is decided per query; a [list field](filters.md#list-fields) has rules of its own.
 - **List columns** become `datatype: Array` with their `element_type`: Postgres `T[]`, BigQuery `REPEATED T` / `ARRAY<T>`, DuckDB `T[]` / `LIST`, ClickHouse `Array(T)` (`Nullable` / `LowCardinality` unwrapped), Trino `array(T)` and Snowflake `ARRAY(T)`; a nested list or a list of records gets `element_type: UNKNOWN`, and a Snowflake `ARRAY` without a declared element type has it inferred from the stored elements.
 - **`db_type`** keeps the raw database type where `datatype` loses information (`Opaque`, exact `NUMERIC` / `DECIMAL`, JSON, zoned timestamps, lists); a native JSON column is read natively only when it is recorded, so a dataset written by hand without it reads the field as `TEXT`.
 - **Column and table comments** stored in the database become `DatasetField.description` and `SlayerDataset.description` (see [Comments and descriptions](#comments-and-descriptions) below).
@@ -115,12 +115,37 @@ that schema's tables stay unqualified (`sql_table: orders`). To reach other
 schemas, pass their names or ask for all of them:
 
 - `--schema a,b` (or `schemas=["a","b"]`) — ingest the named schemas. A single
-  name is emitted **verbatim** into `sql_table` (`--schema public` →
-  `public.orders`); across several schemas the default one stays bare and only
+  name always qualifies `sql_table`, written by SLayer's identifier rule
+  (`--schema public` → `public.orders`); across several schemas the default one stays bare and only
   the non-default siblings are prefixed (`analytics.orders`). A name that is not a plain identifier is quoted
   (`sales."order items"`, `"sales.v2".orders`).
 - `--all-schemas` — ingest every non-system schema in the datasource's own
   catalog. The default schema stays bare; every other schema is qualified.
+  Each database's own system schemas (`information_schema`, ClickHouse's `system`, Postgres's `pg_catalog`, …)
+  are never ingested, nor read by the drift check; a user schema named like another database's is ingested.
+  A name matches a system schema as the database compares names, so `--schema SYS` on a MySQL server with
+  `lower_case_table_names=1` is skipped.
+- A requested or persisted spelling the database compares equal to a listed schema
+  ([How names compare](../database-support.md#how-names-compare)) is that schema: `--schema Shop` on a server that
+  lists `shop` ingests `shop.orders`.
+- A schema is spelled by SLayer's identifier rule on every database: one part
+  names a schema of the connection's current catalog, two parts a catalog and a
+  schema (`memory."sales.v1"`). Quote a name holding a dot or a comma —
+  `--schema '"sales.v1"'` is the one schema `sales.v1` everywhere, and
+  `--schema '"q1,q2",analytics'` names two schemas (`""` inside quotes is one
+  quote). Ingestion takes only the datasource's own catalog: a schema of another
+  catalog, even one attached on DuckDB, is skipped — point a separate datasource
+  at that catalog to ingest it. The persisted
+  `schema_name`, the REST and MCP `schemas`, and the schemas SLayer prints
+  (the other-schemas hint, skipped schemas, the available schemas of an empty
+  ingest) all use this spelling, so a printed name pastes back.
+- Deprecated: an unquoted dotted spelling that does not read as a reachable
+  `[catalog.]schema` (`--schema sales.v1` on Postgres when the current database
+  is not `sales`) keeps its old reading — the whole text as one schema, or on
+  DuckDB the text before the first dot as the catalog — with a `FutureWarning`;
+  it is removed in 3.0. On a Postgres database named `sales` that holds schemas
+  `v1` and `sales.v1`, `--schema sales.v1` now reads as `v1`; quote it to pick
+  the dotted schema.
 - `--schema` and `--all-schemas` are mutually exclusive (the same conflict is
   rejected by the REST `IngestRequest` as a 422 and by the MCP tools as an
   error string).
@@ -152,7 +177,7 @@ default-schema table is never repointed at a non-default twin.
 # Default schema only (tables stay unqualified)
 slayer ingest --datasource my_postgres --storage ./slayer_data
 
-# A specific non-default schema (emitted verbatim: analytics.orders)
+# A specific non-default schema (qualified: analytics.orders)
 slayer ingest --datasource my_postgres --schema analytics
 
 # Several schemas, or every non-system schema
@@ -258,8 +283,9 @@ FK cycles (e.g., `A → B → A`) are ingested as-is, and when two or more relat
 `slayer serve` and `slayer mcp` both accept `--ingest-on-startup`, an
 **opt-in** flag that walks every configured datasource and runs the same
 idempotent ingestion pass described in [Idempotent
-Re-Ingestion](#idempotent-re-ingestion) **before** the port opens / before
-stdio JSON-RPC starts. Mirrors the existing `--demo` boot hook, so both
+Re-Ingestion](#idempotent-re-ingestion). `slayer serve` runs it **before**
+the port opens; `slayer mcp` runs it in the background once stdio JSON-RPC
+starts, and every tool call waits for it. Mirrors the existing `--demo` boot hook, so both
 flags compose: `--demo` runs first (creating the Jaffle Shop datasource),
 then the startup-ingest pass runs over every datasource including the
 freshly-created demo.
@@ -328,14 +354,16 @@ app = create_app(storage=storage, ingest_on_startup=True)
 mcp = create_mcp_server(storage=storage, ingest_on_startup=True)
 ```
 
-Same "datasets are fresh by the time the constructor returns" guarantee the
-CLI gets.
+`create_app` ingests before it returns, so datasets are fresh by the time the constructor returns.
+`create_mcp_server` returns at once; ingestion runs in the background while the server runs,
+and every tool call waits for it to finish.
 
 ### Error semantics
 
 - **One datasource fails** (the ingest call raises): caught, friendly-formatted, accumulated, server starts anyway.
 - **Per-table errors inside a single datasource** (`result.errors` non-empty): printed; that datasource still counts as "succeeded" because the call itself returned.
-- **`storage.list_datasources()` raises**: propagates — server does not start. Boot should not proceed with broken storage.
+- **`storage.list_datasources()` raises**: `serve` does not start, since boot should not proceed with broken storage.
+  `mcp` reports the failure on stderr and keeps running; its tools can still fail while storage stays broken.
 - **Zero datasources**: prints `Ingest-on-startup: no datasources configured` and starts normally.
 
 ### Drift handling

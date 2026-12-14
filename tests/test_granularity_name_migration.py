@@ -17,7 +17,7 @@ import yaml
 
 from slayer.core.errors import SlayerError
 from slayer.core.models import DatasourceConfig
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.core.vocabulary import stored_query
 from slayer.engine.query_engine import SlayerResponse
 from slayer.memories.models import Memory
@@ -91,7 +91,7 @@ async def _granularity_names(storage: StorageBackend, name: str = DS) -> list[st
 async def _stage(storage: StorageBackend, name: str) -> SlayerQuery:
     model = await storage.get_dataset(name, data_source=DS)
     assert model is not None
-    [stage] = model.source_queries or []
+    [stage] = query_stages(model.source_queries)
     return stage
 
 
@@ -309,7 +309,8 @@ async def test_a_current_version_store_colliding_with_a_later_addition(
     tmp_path: Any, backend: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A later release reserves ``left``, gated above today's versions.
-    monkeypatch.setitem(granularity_rename.RENAME_GATES, "left", {"SlayerModel": 31, "SlayerQuery": 20, "Memory": 15})
+    monkeypatch.setitem(granularity_rename.RENAME_GATES, "left",
+                        {entity: CURRENT_VERSIONS[entity] + 1 for entity in ("SlayerModel", "SlayerQuery", "Memory")})
     stage =_current(stage_doc(dimensions=["date_trunc('left', events.created_at)"], measures=[QUALIFIED_SUM]),
                      "SlayerQuery")
     storage = await write_raw_store(
@@ -419,7 +420,7 @@ async def _query_dependant(*, tmp_path: Any, backend: str, kind: str, position: 
     if kind == "query-backed-model":
         model = await store.storage.get_dataset("dep", data_source=DS)
         assert model is not None
-        [loaded] = model.source_queries or []
+        [loaded] = query_stages(model.source_queries)
         return store, json.dumps(model.model_dump(mode="json")), loaded
     loaded = await _memory_query(store.storage, "dep")
     return store, json.dumps(loaded.model_dump(mode="json")), loaded
@@ -479,7 +480,7 @@ async def test_concurrent_first_loads_all_see_the_rename(tmp_path: Any, backend:
     )
     for loaded in loads:
         assert loaded is not None
-        query = loaded.query if isinstance(loaded, Memory) else (loaded.source_queries or [None])[0]
+        query = loaded.query if isinstance(loaded, Memory) else (query_stages(loaded.source_queries) or [None])[0]
         assert query is not None
         assert _td_granularity(query) == "left_granularity"
 

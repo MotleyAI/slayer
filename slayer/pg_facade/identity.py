@@ -1,4 +1,4 @@
-"""Server-identity constants for the Postgres facade (DEV-1486).
+"""Server-identity constants for the Postgres facade.
 
 What the facade reports as its Postgres version and connection parameters.
 BI tools branch on ``server_version`` / ``version()``; we present as
@@ -12,6 +12,7 @@ from __future__ import annotations
 import slayer
 
 PG_SERVER_VERSION = "14.0"
+PG_SERVER_VERSION_NUM = "140000"
 
 
 def version_string() -> str:

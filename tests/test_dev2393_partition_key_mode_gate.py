@@ -12,7 +12,7 @@ from typing import Any, Optional
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.errors import ModeASqlParseError, PartitionKeyError, SlayerError
+from slayer.core.errors import AssociationError, ModeASqlParseError, PartitionKeyError, SlayerError
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.engine.query_engine import SlayerResponse
@@ -491,6 +491,8 @@ class TestUnanalysableKey:
          "weighted_avg(regions.pop, weight=sum(regions.pop, partition_by=regions.unparseable))", PartitionKeyError),
     ], ids=lambda v: v if isinstance(v, str) and " " not in v and "(" not in v else None)
     async def test_fails_closed_in_every_mode(self, unparse_engine, mode, shape, dims, metric, exc):
+        if mode == "error" and shape == "transform-dimension":
+            exc = AssociationError  # error mode refuses in the checker, before SQL generation parses the field
         query = q(mode, "regions", dimensions=dims, metrics=[m(metric)])
         with pytest.raises(exc) as ei:
             await unparse_engine.execute(query)

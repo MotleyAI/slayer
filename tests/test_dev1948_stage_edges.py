@@ -308,8 +308,11 @@ class TestDeclaredEdges:
         s3_deps = set(segments["s3"][-1].depends_on)
         assert s1_hoisted & s3_deps, s3_deps
         assert s2_hoisted & s3_deps, s3_deps
-        assert not s1_hoisted & set(segments["s2"][-1].depends_on)
-        assert not s2_hoisted & set(segments["s1"][-1].depends_on)
+        # A shared row relation is read across stages; producers are not.
+        s1_producers = {n for n in s1_hoisted if n.startswith("_cm_")}
+        s2_producers = {n for n in s2_hoisted if n.startswith("_cm_")}
+        assert not s1_producers & set(segments["s2"][-1].depends_on)
+        assert not s2_producers & set(segments["s1"][-1].depends_on)
 
 
 # --------------------------------------------------------------------------- #

@@ -14,16 +14,14 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import (
-    AggregationNotAllowedError, DimensionTypeError, DuplicateMetricNameError, OssieQueryError, RelationshipKeyError,
-    TimeLiteralError, UnknownReferenceError,
+    DuplicateMetricNameError, OssieQueryError, RelationshipKeyError, TimeLiteralError, UnknownReferenceError,
 )
-from slayer.facade.catalog import build_local_view
 from slayer.inspect.service import InspectService
 from tests._dev2217_fixtures import DS, sql_engine, strict
 from tests._dev2243_fixtures import dataset, document_text, field, metric, relationship
 
 #: The vendored Ossie revision the compliance page and these cases are measured against.
-REVISION = "d4dca4e9"
+REVISION = "c2980498"
 #: The issue that will make every valid Ossie document load and behave.
 FORMAT = "DEV-2464"
 
@@ -84,13 +82,11 @@ async def relationship_ai_context(base: Path) -> None:
 async def is_time_role(base: Path) -> None:
     doc = document_text(name="m", datasets=[dataset("sales", primary_key=["id"], fields=[
         field("id"), field("order_date", datatype="Date"),
-        field("created_at", datatype="DateTime", dimension={"is_time": False}),
-        field("d_year", datatype="Integer", dimension={"is_time": True})])])
+        field("created_at", datatype="DateTime", dimension={"is_time": False})])])
     async with sql_engine(base, sql=SALES_SQL, documents=[doc]) as engine:
         sales = await engine.storage.get_dataset("sales", data_source=DS)
     assert sales is not None
-    dims, _ = build_local_view(sales)
-    assert {d.name: d.is_time for d in dims} == {"id": False, "order_date": True, "created_at": False, "d_year": True}
+    assert sales.effective_default_time_dimension == "order_date"  # the only field with the time role
 
 
 async def is_time_false_axis(base: Path) -> None:
@@ -163,19 +159,6 @@ async def decimal_exact(base: Path) -> None:
     assert response.data == [{"big.total": Decimal("12345678901234567.90")}]
 
 
-async def time_dimension(base: Path) -> None:
-    async with sql_engine(base, sql=TYPES_SQL, documents=[TYPES_DOC]) as engine:
-        response = await engine.execute({"population": "t", "dimensions": ["t.tod"],
-                                         "metrics": [{"metric": "count(t.*)", "alias": "n"}]})
-    assert sorted((str(r["t.tod"]), r["n"]) for r in response.data) == [("09:30:00", 2), ("17:00:00", 1)]
-
-
-async def time_aggregate(base: Path) -> None:
-    async with sql_engine(base, sql=TYPES_SQL, documents=[TYPES_DOC]) as engine:
-        response = await engine.execute({"population": "t", "metrics": [{"metric": "min(t.tod)", "alias": "v"}]})
-    assert str(response.data[0]["v"]) == "09:30:00"
-
-
 async def datetimetz_truncation(base: Path) -> None:
     async with sql_engine(base, sql=TYPES_SQL, documents=[TYPES_DOC]) as engine:
         response = await engine.execute({"population": "t", "time_dimensions": [{"field": "t.ts", "granularity": "day"}],
@@ -207,8 +190,6 @@ FORMAT_GAPS: tuple[Gap, ...] = (
     _format("format-delimited-dataset-name", delimited_dataset_name, UnknownReferenceError),
     _format("format-quoted-column-expression", quoted_column_expression, RelationshipKeyError),
     _format("format-decimal-exact", decimal_exact, AssertionError),
-    _format("format-time-dimension", time_dimension, DimensionTypeError),
-    _format("format-time-aggregate", time_aggregate, AggregationNotAllowedError),
     _format("format-datetimetz-truncation", datetimetz_truncation, AssertionError),
     _format("format-datetimetz-offset-literal", datetimetz_offset_literal, TimeLiteralError),
 )

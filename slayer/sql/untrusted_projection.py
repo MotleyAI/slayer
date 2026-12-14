@@ -35,6 +35,14 @@ def mark_untrusted(relation: _E) -> _E:
     return relation
 
 
+def mark_carried(expr: _E) -> _E:
+    """``expr`` with every column it reads taken from the representative row, never grouped: a value the grain
+    determines (semantics Axiom 5) tells no rows apart."""
+    for column in [expr] if isinstance(expr, exp.Column) else expr.find_all(exp.Column):
+        column.meta[_CARRIED] = True
+    return expr
+
+
 def project_untrusted_hops(statement: _E) -> _E:
     """``statement`` with every marked join read through its subtree's distinct projection."""
     for select in list(statement.find_all(exp.Select)):  # NOSONAR(S7504) — each rewrite edits the tree being walked

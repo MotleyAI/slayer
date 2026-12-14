@@ -24,6 +24,8 @@ flowchart TD
   live_schema["Live schema"]
   ir["Intermediate representation"]
   storage["Storage backends"]
+  ontology["Ontologies and mappings"]
+  lang["SLayer SQL"]
   importers("Importers")
   search("Search & embeddings")
   memories("Agent memories")
@@ -62,6 +64,7 @@ flowchart TD
   protocols --> core
   protocols --> engine
   protocols --> storage
+  protocols --> lang
   search --> core
   search --> engine
   search --> memories
@@ -91,6 +94,15 @@ flowchart TD
   protocols --> otel
   surfaces --> otel
   otel --> core
+  ontology --> core
+  storage --> ontology
+  importers --> ontology
+  surfaces --> ontology
+  engine --> ontology
+  live_schema --> ontology
+  search --> ontology
+  lang --> core
+  engine --> lang
 ```
 *Dashed arrows: legacy edges slated to die.*
 <!-- /likec4:landscape -->
@@ -117,7 +129,7 @@ All code, old and new, MUST obey these.
    paired `.c4` + index diff owns monotonicity. Adding a legacy arrow means the
    architecture is changing: do it deliberately, with explicit user OK.
    [enforced: arch_check:baseline-ratchet]
-4. **SQL is built as sqlglot AST**, never by string concatenation of fragments,
+4. **Database SQL is built as sqlglot AST**, never by string concatenation of fragments,
    save a dialect's EXPLAIN keywords before one rendered statement, which
    sqlglot cannot represent.
    [review] [enforced: test:tests/test_law_sql_built_as_ast.py]
@@ -126,9 +138,10 @@ All code, old and new, MUST obey these.
 6. **Pydantic v2 for all models; never dataclasses.** [review]
 7. **Row-level security fails closed**: anything a session policy cannot
    confirm is rejected, never passed through unscoped. [review]
-8. **One reader of Mode B**: Mode B text is parsed only by `core.syntax`; no
-   consumer re-tokenises it. [enforced: test:tests/test_dev2172_one_mode_b_reader.py]
-   [enforced: test:tests/test_dev2187_one_reader_law.py]
+8. **One reader and writer of Mode B**: Mode B text, expression or SLayer SQL statement, is
+   parsed only by `core.syntax`, which also writes every SLayer SQL statement from its tree; no consumer
+   re-tokenises or composes it. [enforced: test:tests/test_dev2172_one_mode_b_reader.py]
+   [enforced: test:tests/test_dev2187_one_reader_law.py] [enforced: test:tests/test_law_sql_built_as_ast.py]
 9. **One writer of result values**: every output path encodes result values
    with one codec in `core.format`; none encodes a value itself.
    [enforced: test:tests/test_dev2172_value_codec.py]
@@ -136,6 +149,9 @@ All code, old and new, MUST obey these.
     check, coercion and metadata lift reads that derivation. [target: DEV-2180]
 11. **Fail at save time**: a stored definition guaranteed to fail every query that reads it is refused when saved, wherever the check is affordable; query time keeps the same check as a fail-closed backstop for definitions stored without it. [review]
 12. **Zoned reads**: under a query zone, every read of a timestamp from a dataset — a derived field's reads included — yields the query zone's wall clock, converted once at the read; the predicates defining the dataset (its filters, field filters, row-level security) see stored values, and the query's "now" is one clock reading taken in its zone. [enforced: test:tests/test_law_zoned_reads.py]
+13. **One SQL front end**: SLayer SQL is a concrete syntax of `SlayerQuery`; every Layer 2 query in it has Ossie Layer 2's meaning, and every SQL door converts through `lang`. [enforced: test:tests/test_law_one_sql_front_end.py]
+14. **Carriers hold, never re-check**: a model that carries an already-valid dataset or query object holds it as is; only input is validated. [enforced: test:tests/test_law_carriers_hold_domain_objects.py]
+15. **One schema identity**: a schema travels as its catalog and name, never as text joining them; every schema spelling a user types or SLayer prints is read and written by SLayer's identifier rule; live names are compared only by the database's own name equality. [enforced: test:tests/test_law_one_schema_identity.py]
 
 ## 4. Enforcement
 

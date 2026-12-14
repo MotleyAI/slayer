@@ -30,6 +30,7 @@ from slayer import usage_reporting
 from slayer.api.server import create_app
 from slayer.live_schema import ingestion as engine_ingestion
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.flight.handlers import FlightHandlers
 from slayer.mcp.server import create_mcp_server
 from slayer.database.client import DatabaseUnavailable
 from slayer.storage.yaml_storage import YAMLStorage
@@ -49,22 +50,22 @@ from tests._usage_reporting_helpers import (
     usage_keys,
     wait_until,
 )
-from tests.flight.test_handlers import _make_handlers
+from tests._jaffle_wire import FLIGHT_QUERY, PG_QUERY, jaffle_fixtures, pg_session
 from tests.pg_facade.test_connection import (
     _bind,
     _describe,
     _execute,
     _parse,
     _query,
-    _run,
     _startup,
     _sync,
     _terminate,
 )
 
 _QUERY = {"population": "orders", "metrics": ["sum(orders.amount)"]}
-_PG_QUERY = "SELECT revenue_sum FROM orders"
-_FLIGHT_QUERY = "SELECT revenue_sum FROM jaffle.orders"
+_PG_QUERY = PG_QUERY
+_FLIGHT_QUERY = FLIGHT_QUERY
+jaffle, handlers = jaffle_fixtures()
 
 
 @pytest.fixture
@@ -311,8 +312,7 @@ async def test_mounted_mcp_tool_call_counted_as_mcp_not_rest(store: str, started
 # --- Flight SQL -------------------------------------------------------------------------------------
 
 
-def test_flight_validate_then_fetch_counted_once(started) -> None:
-    handlers = _make_handlers()
+def test_flight_validate_then_fetch_counted_once(started, handlers: FlightHandlers) -> None:
     descriptor = fl.FlightDescriptor.for_command(b"")  # pyright: ignore[reportPrivateImportUsage] — pyarrow re-export
     handlers.get_flight_info_for_sql(descriptor, _FLIGHT_QUERY)
     handlers.do_get_for_sql(_FLIGHT_QUERY)
@@ -320,8 +320,7 @@ def test_flight_validate_then_fetch_counted_once(started) -> None:
     assert usage(show(), "flight:query") == {"ok": 1, "errors": {}}
 
 
-def test_flight_prepared_statement_counted_per_fetch(started) -> None:
-    handlers = _make_handlers()
+def test_flight_prepared_statement_counted_per_fetch(started, handlers: FlightHandlers) -> None:
     handlers.handle_create_prepared_statement(SimpleNamespace(query=_FLIGHT_QUERY))
     handlers.do_get_for_sql(_FLIGHT_QUERY)
     handlers.do_get_for_sql(_FLIGHT_QUERY)
@@ -329,8 +328,8 @@ def test_flight_prepared_statement_counted_per_fetch(started) -> None:
     assert usage(show(), "flight:query")["ok"] == 2
 
 
-def test_flight_probe_not_counted_as_query(started) -> None:
-    _make_handlers().do_get_for_sql("SELECT 1")
+def test_flight_probe_not_counted_as_query(started, handlers: FlightHandlers) -> None:
+    handlers.do_get_for_sql("SELECT 1")
     end_process()
     assert total(usage(show(), "flight:query")) == 0
 
@@ -338,31 +337,33 @@ def test_flight_probe_not_counted_as_query(started) -> None:
 # --- PostgreSQL wire --------------------------------------------------------------------------------
 
 
-async def test_pg_multi_statement_counted_per_statement(started) -> None:
-    await _run(_startup(user="u", database="jaffle") + _query(f"{_PG_QUERY}; {_PG_QUERY}") + _terminate())
+async def test_pg_multi_statement_counted_per_statement(started, jaffle: YAMLStorage) -> None:
+    await pg_session(_startup(user="u", database="jaffle") + _query(f"{_PG_QUERY}; {_PG_QUERY}") + _terminate(), storage=jaffle)
     end_process()
     assert usage(show(), "pg:query") == {"ok": 2, "errors": {}}
 
 
-async def test_pg_prepared_statement_counted_per_execution(started) -> None:
+async def test_pg_prepared_statement_counted_per_execution(started, jaffle: YAMLStorage) -> None:
     executions = (_bind("", "s1") + _execute("") + _sync()) * 2
-    await _run(
+    await pg_session(
         _startup(user="u", database="jaffle") + _parse("s1", _PG_QUERY) + _sync() + executions + _terminate(),
+        storage=jaffle,
     )
     end_process()
     assert usage(show(), "pg:query")["ok"] == 2
 
 
-async def test_pg_describe_alone_not_counted(started) -> None:
-    await _run(
+async def test_pg_describe_alone_not_counted(started, jaffle: YAMLStorage) -> None:
+    await pg_session(
         _startup(user="u", database="jaffle") + _parse("s1", _PG_QUERY) + _describe("S", "s1") + _sync() + _terminate(),
+        storage=jaffle,
     )
     end_process()
     assert total(usage(show(), "pg:query")) == 0
 
 
-async def test_pg_probe_has_its_own_token(started) -> None:
-    await _run(_startup(user="u", database="jaffle") + _query("SELECT 1") + _terminate())
+async def test_pg_probe_has_its_own_token(started, jaffle: YAMLStorage) -> None:
+    await pg_session(_startup(user="u", database="jaffle") + _query("SELECT 1") + _terminate(), storage=jaffle)
     end_process()
     report = show()
     assert total(usage(report, "pg:query")) == 0
@@ -371,12 +372,14 @@ async def test_pg_probe_has_its_own_token(started) -> None:
 
 
 class _FailingEngine:
-    async def execute(self, *, query=None, data_source=None):  # NOSONAR(S7503) — awaited interface
+    async def execute(self, *_args, **_kwargs):  # NOSONAR(S7503) — awaited interface
         raise _UnlistedError("engine down")
 
+    execute_slayer_sql = describe_slayer_sql = execute
 
-async def test_pg_engine_error_counted(started) -> None:
-    await _run(_startup(user="u", database="jaffle") + _query(_PG_QUERY) + _terminate(), engine=_FailingEngine())
+
+async def test_pg_engine_error_counted(started, jaffle: YAMLStorage) -> None:
+    await pg_session(_startup(user="u", database="jaffle") + _query(_PG_QUERY) + _terminate(), storage=jaffle, engine=_FailingEngine())
     end_process()
     assert usage(show(), "pg:query") == {"ok": 0, "errors": {"other": 1}}
 

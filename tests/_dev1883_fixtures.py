@@ -1,5 +1,7 @@
 """Shared fixtures for the functional time-granularity tests."""
 from slayer.storage.sqlite_conn import transaction
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from slayer.core.enums import DataType
@@ -7,6 +9,7 @@ from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationsh
 from slayer.core.query import SlayerQuery, TimeDimension
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._engine_helpers import seeded_exec_engine
 
 
 def q(**kw: Any) -> SlayerQuery:
@@ -34,16 +37,15 @@ ORDER_ROWS = [
 MONTH_SUMS = {"2024-01-01 00:00:00": 10.0, "2024-02-01 00:00:00": 60.0, "2025-03-01 00:00:00": 5.0}
 
 
-async def save_datasets(storage: YAMLStorage) -> None:
-    await storage.save_dataset(SlayerDataset(
+def datasets() -> list[SlayerDataset]:
+    return [SlayerDataset(
         name="customers", sql_table="customers", data_source="test",
         fields=[
             DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
         ],
-    ))
-    await storage.save_dataset(SlayerDataset(
+    ), SlayerDataset(
         name="orders", sql_table="orders", data_source="test",
         fields=[
             DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
@@ -53,7 +55,12 @@ async def save_datasets(storage: YAMLStorage) -> None:
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
-    ))
+    )]
+
+
+async def save_datasets(storage: YAMLStorage) -> None:
+    for model in datasets():
+        await storage.save_dataset(model)
 
 
 def seed_db(db_path: str) -> None:
@@ -79,13 +86,8 @@ async def build_engine(tmp_path) -> SlayerQueryEngine:
     return SlayerQueryEngine(storage=storage)
 
 
-async def build_exec_engine(tmp_path) -> SlayerQueryEngine:
-    """Engine over a seeded on-disk SQLite database."""
-    db_path = str(tmp_path / "t.db")
-    seed_db(db_path)
-    storage = YAMLStorage(base_dir=str(tmp_path / "store"))
-    await storage.save_datasource(
-        DatasourceConfig(name="test", type="sqlite", database=db_path)
-    )
-    await save_datasets(storage)
-    return SlayerQueryEngine(storage=storage)
+@asynccontextmanager
+async def exec_engine() -> AsyncGenerator[SlayerQueryEngine]:
+    """Engine over a private copy of the seeded on-disk SQLite database."""
+    async with seeded_exec_engine(dialect="sqlite", seed=seed_db, datasets=datasets(), validate=True) as (engine, _):
+        yield engine

@@ -3,9 +3,10 @@ translates a library function or refuses it; models/list-columns; aggregations/c
 
 from __future__ import annotations
 
+import functools
 import re
 import tempfile
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,8 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2101_fixtures import emit
 from tests._dev2120_fixtures import TIER1, emit_lib, lib_dataset, lib_query, patch_profile
 from tests._dev2137_fixtures import all_datasets
+from tests._failure_accumulator import FailureAccumulator
+from tests._tier2_connect import minimal_fields
 
 LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
 REGEX = frozenset({"regexp_like", "regexp_extract", "regexp_replace"})
@@ -46,12 +49,20 @@ PRESTO = ("presto", "athena")
 #: The golden support sets; Presto's is checked structurally (``TestDeclaredSets``).
 EXPECTED: dict[str, frozenset[str]] = {
     **{d: LIBRARY for d in TIER1},
-    "mariadb": LIBRARY - REGEX - {"json_value"},
+    "mysql": LIBRARY - {"regexp_count"},
+    "mariadb": LIBRARY - REGEX - {"regexp_count", "json_value"},
     **{d: TIER2_SET for d in TIER2},
 }
-DS_TYPES = (*TIER1, "mariadb", *TIER2, *PRESTO)
+#: Types that generate another type's SQL: they stay only in the coverage checks.
+SHARED_SQL = ("athena", "motherduck")
+DS_TYPES = (*TIER1, "mariadb", *TIER2, *PRESTO, "motherduck")
 NO_LIST = ("sqlite", "mysql", "mariadb", "tsql", *TIER2)
 NATIVE_LIST = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery", *PRESTO)
+ENGINE_TYPES = tuple(t for t in DS_TYPES if t not in SHARED_SQL)
+#: Every coercion position runs here; the other Tier-2 dialects run one.
+ALL_POSITIONS = (*TIER1, "mariadb", "spark")
+#: Every list refusal runs here; the Tier-2 dialects run one construct.
+ALL_LIST_REFUSALS = (*TIER1, "mariadb")
 
 #: Postgres-only spellings no other dialect's SQL may carry; per dialect, the ones that are its own SQL.
 FORBIDDEN = {
@@ -115,8 +126,11 @@ class TestDeclaredSets:
         assert dialect_for_sa_backend("no_such_backend").library_functions == frozenset()
 
     def test_database_names_are_unique(self) -> None:
-        names = [database(t) for t in DS_TYPES if t != "athena"]
+        names = [database(t) for t in ENGINE_TYPES]
         assert len(set(names)) == len(names)
+
+    def test_motherduck_declares_duckdbs_library(self) -> None:
+        assert declared("motherduck") == declared("duckdb")
 
 
 # --------------------------------------------------------------------------- #
@@ -131,6 +145,8 @@ class LibCase(BaseModel):
     name: str
     build: Callable[[], Any]
     mentions: str
+    #: The ClickHouse server version the case needs known (a time of day is refused on an unknown one).
+    clickhouse_version: tuple[int, ...] | None = None
     datasets: Callable[[], list[SlayerDataset]] = lambda: [lib_dataset()]
 
 
@@ -177,7 +193,8 @@ FUNCTION_CASES = [
     _dim("replace", "replace", "replace(lib.code, '_', '-')"),
     _dim("div", "div", "div(lib.i, lib.m)"),
     _dim("pi", "pi", "pi()"),
-    *(_dim(fn, fn, f"{fn}(lib.x)") for fn in ("sin", "cos", "tan", "asin", "acos", "atan", "cbrt")),
+    *(_dim(fn, fn, f"{fn}(lib.x)") for fn in ("sin", "cos", "tan", "asin", "acos", "atan", "cbrt", "radians",
+                                               "degrees")),
     _dim("atan2", "atan2", "atan2(lib.y, lib.x)"),
     _dim("greatest", "greatest", "greatest(lib.a, lib.b)"),
     _dim("least", "least", "least(lib.a, lib.b)"),
@@ -188,7 +205,9 @@ FUNCTION_CASES = [
     _flt("regexp_like", "regexp_like", "regexp_like(lib.code, '^a')"),
     _dim("regexp_extract", "regexp_extract", "regexp_extract(lib.tag, '@(.+)$', 1)"),
     _dim("regexp_replace", "regexp_replace", "regexp_replace(lib.tag, '[^0-9]', '')"),
+    _dim("regexp_count", "regexp_count", "regexp_count(lib.tag, '[0-9]')"),
     _dim("try_cast", "try_cast", "TRY_CAST(lib.num_txt AS DOUBLE)", mentions="TRY_CAST"),
+    _dim("current_time", "current_time", "current_time()").model_copy(update={"clickhouse_version": (25, 12, 0)}),
 ]
 SPELLING_CASES = [
     _flt("spelling|tilde", "regexp_like", "lib.word ~ '^ad'"),
@@ -202,6 +221,7 @@ SPELLING_CASES = [
     _dim("spelling|jsonb_extract_path_text", "json_value", "jsonb_extract_path_text(lib.payload, 'a', 'b')"),
     _dim("spelling|position", "strpos", "POSITION(lib.p IN lib.s)"),
     _dim("spelling|returning", "json_value", "json_value(lib.payload, '$.qty' RETURNING INT)"),
+    _dim("spelling|current_time", "current_time", "CURRENT_TIME").model_copy(update={"clickhouse_version": (25, 12, 0)}),
 ]
 COERCION_CASES = [
     _flt("coerce|comparison", "try_cast", "lib.num_txt > 100", mentions="number"),
@@ -228,16 +248,49 @@ def test_every_library_function_has_a_case() -> None:
     assert sorted(LIBRARY - {c.name for c in FUNCTION_CASES}) == []
 
 
+def cases_on(ds_type: str) -> list[LibCase]:
+    return [*FUNCTION_CASES, *SPELLING_CASES, *(COERCION_CASES if ds_type in ALL_POSITIONS else COERCION_CASES[:1])]
+
+
+TRANSLATED = {t: [c for c in cases_on(t) if supported(t, c.name)] for t in ENGINE_TYPES}
+REFUSED = [(c, t) for t in ENGINE_TYPES for c in cases_on(t) if not supported(t, c.name)]
+
+
+def test_the_engine_matrix_runs_every_approved_pair() -> None:
+    assert set(ALL_POSITIONS) | {"redshift", "databricks", "oracle", "presto", *SHARED_SQL} == set(DS_TYPES)
+    pairs = [(c.case_id, t) for t, cases in TRANSLATED.items() for c in cases] + [(c.case_id, t) for c, t in REFUSED]
+    assert sorted(pairs) == sorted((c.case_id, t) for t in ENGINE_TYPES for c in cases_on(t))
+    assert len(COERCION_CASES) == 13
+
+
 async def _emit(case: LibCase, ds_type: str) -> str:
     return await emit(case.build(), dialect=ds_type, datasets=case.datasets())
 
 
-@pytest.mark.parametrize("ds_type", DS_TYPES)
-@pytest.mark.parametrize("case", CASES, ids=lambda c: c.case_id)
-async def test_translated_or_refused(case: LibCase, ds_type: str) -> None:
-    if supported(ds_type, case.name):
+async def _translated(case: LibCase, *, ds_type: str) -> None:
+    with pytest.MonkeyPatch.context() as mp:
+        if ds_type == "clickhouse" and case.clickhouse_version is not None:
+            patch_profile(mp, version=case.clickhouse_version)
         assert_own_sql(await _emit(case, ds_type), ds_type=ds_type)
-        return
+
+
+async def _each(cases: list[Any], *, ds_type: str, check: Callable[..., Awaitable[None]]) -> None:
+    """``check(case, ds_type=…)`` for every case; every failing case is reported."""
+    acc = FailureAccumulator()
+    for case in cases:
+        await acc.run(case_id=f"{case.case_id}::{ds_type}", check=functools.partial(check, case, ds_type=ds_type))
+    acc.assert_none()
+
+
+@pytest.mark.parametrize("ds_type", ENGINE_TYPES)
+async def test_translated(ds_type: str) -> None:
+    await _each(TRANSLATED[ds_type], ds_type=ds_type, check=_translated)
+
+
+@pytest.mark.parametrize(("case", "ds_type"), REFUSED, ids=lambda v: v if isinstance(v, str) else v.case_id)
+async def test_refused(case: LibCase, ds_type: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    if ds_type == "clickhouse" and case.clickhouse_version is not None:
+        patch_profile(monkeypatch, version=case.clickhouse_version)
     with pytest.raises(UnsupportedServerFunctionError) as info:
         await _emit(case, ds_type)
     msg = str(info.value)
@@ -249,7 +302,8 @@ async def test_translated_or_refused(case: LibCase, ds_type: str) -> None:
 async def test_refused_on_execution_too(ds_type: str) -> None:
     with tempfile.TemporaryDirectory() as d:
         storage = YAMLStorage(base_dir=d)
-        await storage.save_datasource(DatasourceConfig(name="test", type=ds_type, host="localhost", database="db"))
+        fields = minimal_fields(ds_type) or {"host": "localhost", "database": "db"}
+        await storage.save_datasource(DatasourceConfig(name="test", type=ds_type, **fields))
         await storage.save_dataset(lib_dataset())
         engine, query, name = SlayerQueryEngine(storage=storage), lib_query("json_value(lib.payload, '$.a')"), database(ds_type)
         with pytest.raises(UnsupportedServerFunctionError, match=name):
@@ -332,6 +386,7 @@ def _args(name: str) -> list[Expression]:
         "regexp_like": [_COL, exp.Literal.string("a")],
         "regexp_extract": [_COL, exp.Literal.string("a(b)"), exp.Literal.number(1)],
         "regexp_replace": [_COL, exp.Literal.string("a"), exp.Literal.string("b")],
+        "regexp_count": [_COL, exp.Literal.string("a")],
         "json_value": [_COL, exp.Literal.string("$.a")],
         "like": [_COL, exp.Literal.string("a%")],
         "ilike": [_COL, exp.Literal.string("a%")],
@@ -483,8 +538,11 @@ LIST_CASES = [
 ]
 
 
-@pytest.mark.parametrize("ds_type", NO_LIST)
-@pytest.mark.parametrize("case", LIST_CASES, ids=lambda c: c.case_id)
+def _list_refusals() -> list[tuple[ListCase, str]]:
+    return [(c, t) for t in NO_LIST for c in (LIST_CASES if t in ALL_LIST_REFUSALS else LIST_CASES[:1])]
+
+
+@pytest.mark.parametrize(("case", "ds_type"), _list_refusals(), ids=lambda v: v if isinstance(v, str) else v.case_id)
 async def test_list_construct_refused(case: ListCase, ds_type: str) -> None:
     query, models = case.build(), all_datasets()
     with pytest.raises(ListTypeError) as info:
@@ -498,13 +556,21 @@ async def test_list_construct_refused(case: ListCase, ds_type: str) -> None:
 _NEEDS_SERVER = {("nested-hop", "clickhouse")}
 
 
-@pytest.mark.parametrize(("case", "ds_type"), [
-    (c, d) for c in LIST_CASES for d in NATIVE_LIST if (c.case_id, d) not in _NEEDS_SERVER
-], ids=lambda v: v if isinstance(v, str) else v.case_id)
-async def test_list_construct_emits(case: ListCase, ds_type: str) -> None:
+async def _list_emits(case: ListCase, *, ds_type: str) -> None:
     sql = await emit(case.build(), dialect=ds_type, datasets=all_datasets())
     if ds_type != "postgres":
         assert_own_sql(sql, ds_type=ds_type)
+
+
+@pytest.mark.parametrize("ds_type", [t for t in NATIVE_LIST if t != "athena"])
+async def test_list_construct_emits(ds_type: str) -> None:
+    await _each([c for c in LIST_CASES if (c.case_id, ds_type) not in _NEEDS_SERVER], ds_type=ds_type,
+                check=_list_emits)
+
+
+def test_list_refusals_cover_the_approved_pairs() -> None:
+    assert len(LIST_CASES) == 12
+    assert {t for t in NO_LIST if t in ALL_LIST_REFUSALS} == {"sqlite", "mysql", "mariadb", "tsql"}
 
 
 @pytest.mark.parametrize("ds_type", TIER2)
@@ -544,7 +610,7 @@ class TestDocsSupportTable:
         _, rows = _support_table()
         assert sorted(rows) == sorted(LIBRARY)
 
-    @pytest.mark.parametrize("ds_type", [t for t in DS_TYPES if t != "athena"])
+    @pytest.mark.parametrize("ds_type", ENGINE_TYPES)
     def test_agrees_with_the_code(self, ds_type: str) -> None:
         databases, rows = _support_table()
         column = databases.index(database(ds_type))

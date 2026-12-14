@@ -71,6 +71,12 @@ model {
       }
       migrations = node 'Migrations'
     }
+    ontology = node 'Ontologies and mappings' {
+      metadata {
+        package 'slayer.ontology'
+      }
+    }
+    lang = node 'SLayer SQL' { metadata { package 'slayer.lang' } }
     importers = bucket 'Importers' {
       metadata {
         packages ['slayer.dbt', 'slayer.cube', 'slayer.osi', 'slayer.ingest_report', 'slayer.importers']
@@ -108,22 +114,19 @@ model {
     }
     surfaces = bucket 'User-facing surfaces' {
       metadata {
-        packages ['slayer.api', 'slayer.mcp', 'slayer.cli', 'slayer.client', 'slayer.inspect', 'slayer.demo', 'slayer.__main__']
-        specs ['mcp', 'demo']
+        packages ['slayer.api', 'slayer.graphql', 'slayer.mcp', 'slayer.cli', 'slayer.client', 'slayer.inspect', 'slayer.demo', 'slayer.__main__']
+        specs ['mcp', 'demo', 'graphql']
       }
     }
 
     core.models -> sql.dialects #legacy
     core.models -> sql.sql_predicate #legacy
-    core.models -> sql.window_detect #legacy
-    core.query -> sql.window_detect #legacy
     core.models -> storage.migrations #legacy
     core.query -> storage.migrations #legacy
     core.models -> core.query #legacy
     core.query -> core.models
     core.query -> core.syntax
     sql.render -> sql.dialects
-    sql.sql_predicate -> sql.window_detect
     engine.binding -> core.syntax
     engine.bind_inputs -> engine.binding
     engine.bind_inputs -> engine.elaborate_env
@@ -173,6 +176,7 @@ model {
     protocols -> core
     protocols -> engine
     protocols -> storage
+    protocols -> lang
     search -> core
     search -> engine
     search -> memories
@@ -202,5 +206,14 @@ model {
     protocols -> otel
     surfaces -> otel
     otel -> core.probes
+    ontology -> core
+    storage -> ontology
+    importers -> ontology
+    surfaces -> ontology
+    engine -> ontology
+    live_schema -> ontology
+    search -> ontology
+    lang -> core
+    engine -> lang
   }
 }

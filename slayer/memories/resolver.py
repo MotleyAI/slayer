@@ -45,13 +45,12 @@ from slayer.core.errors import (
 )
 from slayer.core.relationship_walker import walk_miss, walk_terminal
 from slayer.core.models import SlayerDataset
-from slayer.core.query import SlayerQuery, extension_dataset_names
+from slayer.core.query import JoinedRelation, SlayerQuery, extension_dataset_names, population_operands
 from slayer.core.time_spine import is_spine_query
 from slayer.engine.bundle_builder import stored_dataset
 from slayer.engine.field_dependency import definition_reads
-from slayer.engine.extensions import FieldKind, QueryScope, query_field_texts, query_scopes
-from slayer.engine.population.inference import infer_rows, infer_spine_population
-from slayer.engine.population.row_supply import plan_rows
+from slayer.engine.extensions import FieldKind, QueryScope, declared_names, query_field_texts, query_scopes
+from slayer.engine.population.inference import infer_rows, infer_spine_population, provisional_host
 from slayer.core.syntax import (
     AggCall,
     DottedRef,
@@ -589,20 +588,24 @@ class _ExtensionScope(BaseModel):
 
 
 async def _inferred_host(query: SlayerQuery, *, storage: StorageBackend) -> tuple[str, str]:
-    """The dataset a rootless ``query`` reports (its dimension anchor), else the one the engine plans it from (the
-    unit's supplying home), and its datasource."""
+    """The dataset a rootless ``query`` is rooted at — its dimension anchor, else the first dataset it names — and its
+    datasource."""
     if is_spine_query(query):
         choice = await infer_spine_population(query=query, storage=storage)
         return choice.dataset_name, choice.data_source
     rows = await infer_rows(query=query, storage=storage, raw_rows=not query.distinct_dimension_values)
-    plan = plan_rows(rows.query, anchor=rows.anchor, datasets_by_name=rows.datasets_by_name)
-    reported = plan.reported if plan.reported in rows.datasets_by_name else None
-    return reported or plan.population, rows.data_source
+    if not query.distinct_dimension_values:
+        rows.anchor.required()
+    host = provisional_host(rows.query, anchor=rows.anchor)
+    if host is None:
+        rows.anchor.required()
+        raise EntityResolutionError("The query names no dataset.")
+    return host, rows.data_source
 
 
 async def _rooted(query: SlayerQuery, *, storage: StorageBackend) -> tuple[SlayerQuery, SlayerDataset]:
     """``query`` with its source dataset; a rootless query is rooted at the population the engine infers."""
-    src = query.population
+    src = population_operands(query.population)[0] if isinstance(query.population, JoinedRelation) else query.population
     data_source = None
     if src is None:
         try:
@@ -646,9 +649,7 @@ async def extract_entities_from_query(  # NOSONAR(S3776) — straight-line walk 
             _add([f"{extended.data_source}.{extended.name}"])
 
     # 2. every field the reads walk enumerates; aggregation arguments and the query's own names are not entities.
-    local_names = {m.alias for m in query.metrics or [] if m.alias} | {
-        d.name for d in query.dimensions or [] if d.is_computed
-    } | {td.alias for td in query.time_dimensions or [] if td.alias}
+    local_names = set(declared_names(query, datasets=stored))
     scope = _ExtensionScope(storage=storage, scope=query_scope, stored=stored)
     root = query_scope.host or source_dataset
     for kind, text in query_field_texts(query):

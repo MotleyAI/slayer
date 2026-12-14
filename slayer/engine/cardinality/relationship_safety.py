@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from slayer.core.enums import RelationshipCardinality
 from slayer.core.errors import AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError
+from slayer.core.granularity import nests_into
 from slayer.core.relationship_search import HopFilter, routes
 from slayer.core.relationship_walker import (
     OrientedRelationship,
@@ -29,10 +30,13 @@ from slayer.core.relationship_walker import (
 )
 from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, axis_field, is_spine
 from slayer.core.keys import (
+    AttachedKey,
     TransformKey,
+    cell_read_keys,
     display_token,
-    is_framed_path,
+    unanchored_leaves,
     is_ranked,
+    is_reaggregation_key,
     SLOT_COMPOSITE_KINDS,
     AggregateKey,
     FieldKey,
@@ -43,6 +47,7 @@ from slayer.core.keys import (
     StarKey,
     TimeTruncKey,
     ValueKey,
+    is_query_window,
     reroot_value_key,
     source_anchor_path,
     substitute_value_keys,
@@ -58,7 +63,7 @@ from slayer.engine.reference_closure import (
     definition_refs,
     key_closure,
 )
-from slayer.engine.elaborate_env import check_inputs_trusted, check_partition_key_analysable
+from slayer.engine.elaborate_env import GrainWitness, check_inputs_trusted, check_partition_key_analysable
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.ir.terms import AggregateHomes
 from slayer.engine.cardinality.inference import (
@@ -165,16 +170,72 @@ def _path_hops(
 
 def refuse_untrusted_inputs(
     *, roots: Iterable[ValueKey], host: Optional[SlayerDataset], bundle: ResolvedSourceBundle,
-    homes: AggregateHomes,
+    homes: AggregateHomes, grain: Grain,
 ) -> None:
-    """Under ``to_many_handling: "error"``, refuse an aggregate reading an input across an untrusted to-one hop."""
+    """Under ``to_many_handling: "error"``, refuse an aggregate or transform reading an input across an untrusted
+    to-one hop: a key the grain determines but does not name is one (semantics Axiom 13)."""
     if host is None:
         return
     for root in roots:
-        for k in walk_value_keys(root):
-            if isinstance(k, AggregateKey) and k in homes.by_key:
-                check_inputs_trusted(alias=key_display(k), hop=untrusted_input_hop(
-                    agg=k, host=host, bundle=bundle, homes=homes))
+        for k, host_judged in _judged_keys(root, host_judged=True):
+            for hop in _untrusted_hops(k, host_judged=host_judged, host=host, bundle=bundle, homes=homes, grain=grain):
+                check_inputs_trusted(alias=key_display(k), hop=hop)
+
+
+def _untrusted_hops(
+    k: ValueKey, *, host_judged: bool, host: SlayerDataset, bundle: ResolvedSourceBundle, homes: AggregateHomes,
+    grain: Grain,
+) -> Iterator[Optional[Tuple[str, str]]]:
+    """``k``'s input hop, then, when the host judges its grain, its carried-key hop."""
+    if isinstance(k, AggregateKey) and k in homes.by_key:
+        yield untrusted_input_hop(agg=k, host=host, bundle=bundle, homes=homes)
+        if host_judged and not is_reaggregation_key(k):
+            yield _carried_key_hop(k.partition_keys or (), host=host, grain=grain, bundle=bundle)
+    elif host_judged and (cell_keys := cell_read_keys(k)):
+        yield _carried_key_hop(cell_keys, host=host, grain=grain, bundle=bundle)
+
+
+def _judged_keys(key: ValueKey, *, host_judged: bool) -> Iterator[Tuple[ValueKey, bool]]:
+    """``key``'s nodes, each with whether the host judges its grain: a re-aggregation's operand dataset judges its
+    own outer keys' grains."""
+    yield key, host_judged
+    outer = (key.partition_keys or ()) if is_reaggregation_key(key) else ()
+    for c in (key.ungrained() if is_reaggregation_key(key) else key).children():
+        yield from _judged_keys(c, host_judged=host_judged)
+    for p in outer:
+        yield from _judged_keys(p, host_judged=False)
+
+
+def _carried_key_hop(
+    keys: Iterable[ValueKey], *, host: SlayerDataset, grain: Grain, bundle: ResolvedSourceBundle,
+) -> Optional[Tuple[str, str]]:
+    """The first untrusted to-one hop a key the grain determines but does not name is pinned across."""
+    member = grain_member(grain)
+    for pk in keys:
+        if member(pk) or grain_witness(
+                key=pk, grain=grain, host_dataset=host, datasets_by_name=bundle.datasets_by_name, bundle=bundle,
+        ) is not None:
+            continue
+        hop = _untrusted_key_hop(pk, host=host, bundle=bundle, member=member)
+        if hop is not None:
+            return hop
+    return None
+
+
+def _untrusted_key_hop(
+    key: ValueKey, *, host: SlayerDataset, bundle: ResolvedSourceBundle, member: Callable[[ValueKey], bool],
+) -> Optional[Tuple[str, str]]:
+    """The first untrusted to-one hop a field of ``key`` no grain member names is pinned across from ``host``, a
+    derived field's definition included."""
+    for r in walk_value_keys(key):
+        if not isinstance(r, (FieldKey, FieldSqlKey)) or member(r):
+            continue
+        closure = key_closure(key=r, anchor_dataset=host, anchor_relation=host.name, bundle=bundle) or ()
+        for path in closure:
+            hops = _path_hops(root=host, path=path, datasets_by_name=bundle.datasets_by_name)
+            if hops:
+                return hops[0]
+    return None
 
 
 def provably_fans(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool:
@@ -648,6 +709,16 @@ def reroot_from_root(
             mapping[r] = rerooted
         elif isinstance(r, _PATH_LEAVES):
             mapping[r] = reroot_value_key(r, target_path=tp)
+    for w in reversed(list(walk_value_keys(key))):  # innermost first
+        if is_query_window(w) and w not in mapping:
+            # A query window's anchor reroots as a field at its route does.
+            probe = FieldKey(path=w.anchor, leaf=w.function)
+            moved = _reroot_leaf_via_host(probe, target_path=tp, root_dataset=root_dataset,
+                                          datasets_by_name=datasets_by_name, host_name=host_name)
+            rerooted_probe = moved or reroot_value_key(probe, target_path=tp)
+            assert isinstance(rerooted_probe, FieldKey)
+            anchor = rerooted_probe.path
+            mapping[w] = substitute_value_keys(w, mapping).model_copy(update={"anchor": anchor})
     # One pass, each host leaf mapped once: a stripped leaf equal to a host key
     # is never re-mapped, a via-host leaf never stripped.
     return lower_axis_hops(
@@ -802,54 +873,23 @@ def grain_member_attributable(
     datasets_by_name: Dict[str, SlayerDataset], bundle: ResolvedSourceBundle,
     host_dataset: SlayerDataset, host_name: Optional[str] = None,
 ) -> bool:
-    """Is a grain member attributable from the aggregate's root? Every field it
-    references must be — judged on its dependency closure so a derived
-    fanning reference is unattributable; every nested aggregate must be too."""
-    saw = False
-    for r in _grain_nodes(key):
-        verdict = _grain_node_attributable(
-            r, target_path=target_path, root_dataset=root_dataset, datasets_by_name=datasets_by_name,
-            bundle=bundle, host_dataset=host_dataset, host_name=host_name,
-        )
-        if verdict is False:
-            return False
-        saw = saw or verdict is True
-    return saw
+    """Is a grain member attributable from the aggregate's root? It is when the root determines it (Axioms 2.3, 5,
+    7): each field or star it reads, judged on its dependency closure, is attributable; a bucket defers to its source
+    and an aggregate to its grain. A member reading nothing is not."""
+    read: List[ValueKey] = []
 
-
-def _grain_node_attributable(
-    r: ValueKey, *, target_path: Tuple[str, ...], root_dataset: SlayerDataset,
-    datasets_by_name: Dict[str, SlayerDataset], bundle: ResolvedSourceBundle,
-    host_dataset: SlayerDataset, host_name: Optional[str],
-) -> Optional[bool]:
-    """One grain node's verdict; ``None`` for a node that references nothing."""
-    if isinstance(r, AggregateKey) and is_framed_path(source_anchor_path(r.source)):
-        # Read from its own frame, an attached aggregate stands for its grain members (Axiom 2.3).
-        return all(grain_member_attributable(
-            key=p, target_path=target_path, root_dataset=root_dataset, datasets_by_name=datasets_by_name,
-            bundle=bundle, host_dataset=host_dataset, host_name=host_name,
-        ) for p in r.partition_keys or ())
-    if isinstance(r, AggregateKey):
-        return attributable_from_root(
-            host_path=source_anchor_path(r.source), target_path=target_path,
-            root_dataset=root_dataset, datasets_by_name=datasets_by_name,
-        )
-    if isinstance(r, (FieldKey, FieldSqlKey, TimeTruncKey, StarKey)):
+    def attributable(leaf: ValueKey) -> bool:
+        read.append(leaf)
         return key_attributable_from_root(
-            key=r, target_path=target_path, root_dataset=root_dataset,
-            datasets_by_name=datasets_by_name, bundle=bundle,
-            host_dataset=host_dataset, host_name=host_name,
+            key=leaf, target_path=target_path, root_dataset=root_dataset, datasets_by_name=datasets_by_name,
+            bundle=bundle, host_dataset=host_dataset, host_name=host_name,
         )
-    return None
 
-
-def _grain_nodes(key: ValueKey) -> Iterator[ValueKey]:
-    """``key``'s nodes, a framed aggregate's interior skipped (it is read from its own frame)."""
-    yield key
-    if isinstance(key, AggregateKey) and is_framed_path(source_anchor_path(key.source)):
-        return
-    for c in key.children():
-        yield from _grain_nodes(c)
+    witness = undetermined_witness(
+        key=key, leaf_determined=attributable, anchor_dataset=host_dataset, bundle=bundle,
+        is_member=lambda k: isinstance(k, StarKey) and attributable(k),
+    )
+    return witness is None and bool(read)
 
 
 def _grain_leaf_name(key: ValueKey) -> Optional[str]:
@@ -863,7 +903,7 @@ def _grain_leaf_name(key: ValueKey) -> Optional[str]:
 
 def undetermined_witness(
     *, key: ValueKey, leaf_determined: Callable[[ValueKey], bool],
-    anchor_dataset: SlayerDataset, bundle: ResolvedSourceBundle,
+    anchor_dataset: Optional[SlayerDataset], bundle: ResolvedSourceBundle,
     is_member: Callable[[ValueKey], bool] = lambda _k: False,
     _visiting: frozenset = frozenset(),
 ) -> Optional[ValueKey]:
@@ -875,7 +915,10 @@ def undetermined_witness(
         return None
     visiting = _visiting
     if isinstance(key, FieldSqlKey) and key not in _visiting:
-        operands = definition_refs(key=key, anchor_dataset=anchor_dataset, bundle=bundle)
+        if anchor_dataset is None:
+            return key
+        operands = _own_row_operands(
+            key, refs=definition_refs(key=key, anchor_dataset=anchor_dataset, bundle=bundle))
         visiting = _visiting | {key}
     else:
         operands = _determination_operands(key)
@@ -891,29 +934,70 @@ def undetermined_witness(
     return None
 
 
+def _own_row_operands(key: FieldSqlKey, *, refs: Optional[List[ValueKey]]) -> Optional[List[ValueKey]]:
+    """A derived field's definition operands, plus its own dataset's row (a ``*`` at its path) when off the anchor and
+    reading no column of its own dataset: the field's row stays in its closure (engine P10)."""
+    if refs is None or not key.path or any(getattr(r, "path", None) == key.path for r in refs):
+        return refs
+    return [*refs, StarKey(path=key.path)]
+
+
 def _determination_operands(key: ValueKey) -> Optional[Iterable[ValueKey]]:
-    """The operands whose determination decides ``key``'s, else ``None`` (opaque)."""
+    """The operands whose determination decides ``key``'s, else ``None`` (opaque): an aggregate's grain, a
+    transform's result grain (Axiom 11), an attached value's members."""
     if isinstance(key, TimeTruncKey):
         return (key.source,)
     if isinstance(key, AggregateKey):
         return key.partition_keys
-    if isinstance(key, (*SLOT_COMPOSITE_KINDS, SqlFragmentKey)):
+    if isinstance(key, (TransformKey, AttachedKey, *SLOT_COMPOSITE_KINDS, SqlFragmentKey)):
         return key.children()
     return None
 
 
+def grain_member(grain: Grain) -> Callable[[ValueKey], bool]:
+    """A member of ``grain`` however anchored, or a calendar-coarser bucket of a member bucket over the same source
+    (Axiom 5)."""
+    members = {unanchored_leaves(g) for g in grain}
+    buckets = [g for g in members if isinstance(g, TimeTruncKey)]
+
+    def member(k: ValueKey) -> bool:
+        k = unanchored_leaves(k)
+        return k in members or isinstance(k, TimeTruncKey) and any(
+            b.source == k.source and nests_into(b.granularity, k.granularity) for b in buckets)
+
+    return member
+
+
 def grain_witness(
-    *, key: ValueKey, grain: Grain, host_dataset: SlayerDataset,
+    *, key: ValueKey, grain: Grain, host_dataset: Optional[SlayerDataset],
     datasets_by_name: Dict[str, SlayerDataset], bundle: ResolvedSourceBundle,
 ) -> Optional[ValueKey]:
-    """The first sub-key of ``key`` the dataset grain does not determine (Axiom 1), else ``None``."""
+    """The first sub-key of ``key`` the grain does not determine (Axiom 5), else ``None``; without a host dataset no
+    field is pinned."""
+    if host_dataset is None:
+        return undetermined_witness(
+            key=key, is_member=grain_member(grain), anchor_dataset=None, bundle=bundle,
+            leaf_determined=lambda _leaf: False,
+        )
     return undetermined_witness(
-        key=key, is_member=grain.__contains__, anchor_dataset=host_dataset, bundle=bundle,
+        key=key, is_member=grain_member(grain), anchor_dataset=host_dataset, bundle=bundle,
         leaf_determined=lambda leaf: _field_pinned(
             key=leaf, grain=grain, host_dataset=host_dataset,
             datasets_by_name=datasets_by_name, bundle=bundle,
         ),
     )
+
+
+def query_grain_witness(*, scope: DatasetScope, bundle: ResolvedSourceBundle) -> GrainWitness:
+    """``grain_witness`` over the query's population: the one legality predicate every key check calls."""
+
+    def witness(key: ValueKey, grain: Grain) -> Optional[ValueKey]:
+        return grain_witness(
+            key=key, grain=grain, host_dataset=scope.population,
+            datasets_by_name=bundle.datasets_by_name, bundle=bundle,
+        )
+
+    return witness
 
 
 def grain_determines(
@@ -1042,7 +1126,7 @@ def crossing_local_root_predicate(
     def _pred(k: ValueKey) -> bool:
         return (
             isinstance(k, AggregateKey)
-            and k.partition_keys is None
+            and k.written_grain is None
             and not homes.target_rooted(k)
             # A host-locus wrap already compiles inline at the producer grain; its
             # attached parameter's crossing closure must not re-route it onto a

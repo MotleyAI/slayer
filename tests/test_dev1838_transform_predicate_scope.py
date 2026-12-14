@@ -9,11 +9,13 @@ from slayer.core.enums import DataType
 from slayer.core.keys import (
     AggregateKey,
     ArithmeticKey,
+    AttachedKey,
     FieldKey,
     LiteralKey,
     Phase,
     TransformKey,
 )
+from slayer.core.models import SlayerDataset
 from slayer.ir.planned import (
     MaskEntry,
     MaskTyping,
@@ -31,7 +33,7 @@ _PRODUCER = Stage(kind=StageKind.PRODUCER)
 
 _SPEND = AggregateKey(source=FieldKey(path=("customers",), leaf="spend"), agg="sum")
 _GT0 = LiteralKey(value=Decimal(0))
-_PLACEHOLDER = FieldKey(path=(), leaf="__regroup__0__spend_sum")
+_PLACEHOLDER = AttachedKey(attach="a0", on=())
 
 
 def _plan_with_mask(
@@ -42,7 +44,8 @@ def _plan_with_mask(
         id="s1", key=mask_key, declared_name="__slayer_mask_0",
         hidden=True, phase=phase, stage=mask_stage,
     )
-    producer = PlannedQuery(source_relation="customers")
+    producer = PlannedQuery(source_relation="customers", render_source_dataset=SlayerDataset(
+        name="customers", sql_table="customers", data_source="test"))
     attach = RegroupAttachPlan(
         producer_plan=producer, alias_hint="spend_sum", attach_phase="combined",
         substitutions=[RegroupSubstitution(

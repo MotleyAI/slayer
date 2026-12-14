@@ -1,7 +1,7 @@
 name: Ossie compliance (scheduled)
 
 # The Ossie compliance gate on the server Tier-1 databases. PRs run only its in-process suites (SQLite, DuckDB, every
-# dialect's compile) in ci.yml's unit job.
+# dialect's compile) in full-tier.yml's unit job.
 # - Nightly: every server engine on the vendored corpus; red means SLayer regressed.
 # - Weekly: every engine, in-process suites included, against apache/ossie main; red alone means upstream moved:
 #   re-vendor tests/fixtures/ossie_corpus and adjust the gate's declarations. The compliance-page check pins the
@@ -9,7 +9,7 @@ name: Ossie compliance (scheduled)
 # Each run fails unless every engine passed; a skipped engine (e.g. missing secrets) fails it.
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 18 * * *"
     - cron: "41 5 * * 1"
   workflow_dispatch:
     inputs:
@@ -45,6 +45,7 @@ jobs:
           tests/test_dev2217_run_by_name.py tests/test_dev2217_surfaces.py
           tests/test_dev2243_portability_grader.py tests/test_dev2446_required_constructs.py
           tests/test_ossie_gate.py tests/test_ossie_gate_compile.py
+          tests/test_ossie_query_cases.py tests/test_ossie_l2_differential.py tests/test_ossie_l2_appendix.py
           -m "not integration" -n logical --timeout=600
 
   server:
@@ -53,10 +54,10 @@ jobs:
       fail-fast: false
       matrix:
         engine: [postgres, mysql, clickhouse, tsql, trino, snowflake, bigquery]
-    # BigQuery shares one GCP project with ci.yml: queue behind its runs, never cancel.
     concurrency:
-      group: ${{ matrix.engine == 'bigquery' && 'bigquery-shared-gcp-project' || format('ossie-gate-{0}-{1}', matrix.engine, github.run_id) }}
+      group: ${{ format('ossie-gate-{0}-{1}', matrix.engine, github.run_id) }}
       cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v4
         with:

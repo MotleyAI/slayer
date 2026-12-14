@@ -57,7 +57,19 @@ Response:
 
 The response also carries `population` (the named population, else the inferred dimension anchor), `population_inferred`
 (whether the rows were inferred) and `row_sources`, the datasets whose rows supplied the result (`["unit"]` with no dimensions) — see
-[Population](../concepts/queries.md#population).
+[Population](../concepts/queries.md#population). `time_zone` is the query's zone, or `null`. `attributes` holds the
+label and format of each column, split into `dimensions` and `metrics`. `sql` is present only with `dry_run` or `explain`.
+
+`POST /query` passes a negative `limit` or `offset` to the database unchanged, so the database decides the answer.
+
+Status codes:
+
+| Status | When |
+| -- | -- |
+| 200 | The query ran, or a `dry_run` / `explain` succeeded. |
+| 400 | The query is refused, for example an unknown reference or an ambiguous dataset name. `detail` is the message. |
+| 422 | The body names a key that the query does not read (`UnknownKeyError`), or a stored dataset no longer matches the database: `{"detail": {"error": "schema_drift", ...}}` (see [Schema Drift](../concepts/schema-drift.md)). |
+| 502 | The database failed: `{"detail": {"error": "database_error", "kind": ...}}`, where `kind` is `unavailable`, `authentication`, `refused`, `not_found`, `timeout` (the statement was cancelled at its timeout) or `query_failed`. The body carries no database message; the server log has it. |
 
 Cell values use SLayer's one JSON encoding: a list is a JSON array, a decimal a number with its exact digits, a
 UUID its string, bytes `\x` + lowercase hex, an interval an ISO-8601 duration and NaN / ±Infinity `null`;
@@ -76,11 +88,12 @@ presence of a field:
 The body accepts the same fields as a `SlayerQuery`, plus `dry_run`, `explain`, and `variables`. Notable optional fields:
 
 - `whole_periods_only` (bool) — snap time bounds to bucket boundaries; see [Time](../concepts/time.md#whole_periods_only).
+- `ontology` (str, optional) — a stored ontology's name: the query reads its concepts and relationships; see [Queries by concept](../concepts/ontologies.md#queries-by-concept).
 - `time_zone` (str, optional) — IANA zone timestamps are bucketed, filtered and returned in; the response reports it as `time_zone`. See [Time zones](../concepts/time.md#time-zones).
 - `distinct_dimension_values` (bool, default `true`) — set `false` to emit raw rows (no top-level `GROUP BY`); rejects any metric reference in `metrics` / `filter` / `order`.
-- `to_many_handling` (str, optional) — how an aggregate resolves query dimensions [unattributable from its root](../concepts/queries.md#cross-dataset-metrics): omitted or `associate` (per-cell value over the distinct associated rows) or `error` (refuse); `broadcast` is deprecated, removed in 3.0 — give each aggregate `partition_by=` instead. Rejected at the top level of run-by-name bodies (`{"name": ...}`) — put it in `refine` instead.
+- `to_many_handling` (str, optional) — how an aggregate resolves query dimensions [unattributable from its root](../concepts/cross-dataset-queries.md#cross-dataset-metrics): omitted or `associate` (per-cell value over the distinct associated rows) or `error` (refuse); `broadcast` is deprecated, removed in 3.0 — give each aggregate `partition_by=` instead. Rejected at the top level of run-by-name bodies (`{"name": ...}`) — put it in `refine` instead.
 
-Run-by-name bodies (`{"name": ...}`) run a query-backed dataset's stored query and allow only `name`, `variables`, `dry_run`, `explain` and `refine`; query clauses go inside `refine`, which merges them into the saved query's final stage ([Refining a saved query](../concepts/queries.md#refining-a-saved-query)).
+Run-by-name bodies (`{"name": ...}`) run a query-backed dataset's stored query and allow only `name`, `variables`, `dry_run`, `explain` and `refine`; query clauses go inside `refine`, which merges them into the saved query's final stage ([Refining a saved query](../concepts/saved-and-multistage-queries.md#refining-a-saved-query)).
 
 ```bash
 curl -X POST http://localhost:5143/query \
@@ -91,6 +104,15 @@ curl -X POST http://localhost:5143/query \
 `POST /query?conformance=ossie-l3` runs the body under the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md): the body is the query, beside the wrappers `variables`, `dry_run`, `explain`, `name` and `refine`, and a refusal answers 400 with `detail.code`.
 
 Multi-stage DAG bodies use `{"queries": [...]}` — each stage in the list honours its own `distinct_dimension_values`.
+
+### GraphQL
+
+```
+POST /graphql
+```
+
+The server also answers read-only GraphQL queries over the same models. See
+[GraphQL API](graphql.md).
 
 ### Datasets
 
@@ -129,11 +151,13 @@ curl -X POST http://localhost:5143/datasets \
   }'
 ```
 
-`POST /datasets` and `PUT /datasets/{name}` return `{"status": "created" | "updated", "name": ..., "warnings": [...]}`; `warnings` holds the same `kind`-tagged entries as a query response, here `deprecated_input`, `deprecated_spelling` and `narrowed_access` (the saved dataset reads tagged datasets whose access tags do not cover its own: `data_source`, `dataset`, `narrowed_by`).
+`POST /datasets` and `PUT /datasets/{name}` return `{"status": "created" | "updated", "name": ..., "warnings": [...]}`; `warnings` holds the same `kind`-tagged entries as a query response, here `deprecated_input`, `deprecated_spelling`, `narrowed_access` (the saved dataset reads tagged datasets whose access tags do not cover its own: `data_source`, `dataset`, `narrowed_by`) and, from `slayer serve`, `graphql_name` (a dataset or member the [GraphQL API](graphql.md) leaves out: `data_source`, `dataset`, `member` (`null` for a dataset), `member_kind`, `reason` and `detail`) and `builtin_aggregation_case` (a custom aggregation whose name differs from a built-in's only in case, which every surface runs as the built-in: `dataset`, `aggregation`, `builtin`).
 
 A query-backed dataset's `fields` are generated at save, so supplying them returns 400.
 
 A dataset of a semantic model is updated and deleted inside its document.
+
+A delete that would break a stored model-scoped metric or ontology mapping returns 400 listing each one, or, when one is hidden from the caller, a 400 hidden-content conflict naming none; see [Semantic models](../concepts/semantic-models.md#editing).
 
 ### Semantic models
 
@@ -145,13 +169,30 @@ PUT    /semantic-models/{data_source}/{name}   # Replace the document's text
 DELETE /semantic-models/{data_source}/{name}   # Delete it and its datasets
 ```
 
-`POST` takes `{"data_source", "name", "content"}`, where `content` is an Ossie `0.3.0.dev0` document as YAML/JSON text or an object, or `{"data_source", "name", "datasets": [...]}` to move standalone datasets into a new document. `PUT` takes `{"content"}`. A refused document returns 400 with the reasons; an unknown document returns 404. See [Semantic models](../concepts/semantic-models.md).
+`POST` takes `{"data_source", "name", "content"}`, where `content` is an Ossie `0.3.0.dev0` document as YAML/JSON text or an object, or `{"data_source", "name", "datasets": [...]}` to move standalone datasets into a new document. `PUT` takes `{"content"}`. A refused document, or a delete that would break a stored dependent, returns 400 with the reasons; an unknown document returns 404. See [Semantic models](../concepts/semantic-models.md).
 
 ```bash
 curl -X POST http://localhost:5143/semantic-models \
   -H "Content-Type: application/json" \
   -d '{"data_source": "mydb", "name": "sales", "datasets": ["orders", "customers"]}'
 ```
+
+### Ontologies and mappings
+
+```
+GET    /ontologies                                # List: [{"name"}]
+GET    /ontologies/{name}                         # {"name", "text"}: the stored text
+POST   /ontologies                                # Create, under the document's own name
+PUT    /ontologies/{name}                         # Replace; the document must declare {name}
+DELETE /ontologies/{name}                         # Delete; 400 while a mapping resolves against it
+GET    /ontology-mappings                         # List: [{"data_source", "name"}]; ?data_source= filters
+GET    /ontology-mappings/{data_source}/{name}    # {"data_source", "name", "text"}
+POST   /ontology-mappings                         # Create: {"data_source", "content"}
+PUT    /ontology-mappings/{data_source}/{name}    # Replace: {"content"}, declaring {name}
+DELETE /ontology-mappings/{data_source}/{name}    # Delete
+```
+
+`content` is an Ossie `0.3.0.dev0` document as YAML/JSON text or an object. A refused document returns 400 listing every problem; an unknown one returns 404. Mapping saves return `notes`, such as the expressions whose type is unknown; ontology, mapping and semantic-model saves return `warnings`, the identifier and multiplicity mismatches they touch. See [Ontologies and mappings](../concepts/ontologies.md).
 
 ### Datasources
 
@@ -181,11 +222,11 @@ A bare dataset name that exists in several datasources resolves to the first lis
 
 ### Validate datasets
 
-`POST /validate-datasets` with body `{"data_source": null}` (or a datasource name) diffs the stored datasets against the live schemas, read-only, and returns the drift findings: the deletes needed to keep them valid plus report-only `retype`, `narrowed_access` and `untyped` entries; an unknown datasource returns 404 and an introspection failure 422. See [Schema Drift](../concepts/schema-drift.md).
+`POST /validate-datasets` with body `{"data_source": null}` (or a datasource name) diffs the stored datasets against the live schemas, read-only, and returns the drift findings: the deletes needed to keep them valid plus report-only `retype`, `narrowed_access`, `untyped` and `ontology` entries ([Ontologies](../concepts/ontologies.md)); an unknown datasource returns 404 and an introspection failure 422. See [Schema Drift](../concepts/schema-drift.md).
 
 ### Recommend a population
 
-`POST /recommend-population` with body `{"items": [...], "data_source": null, "root_hint": null}` returns the recommended query root and each item's reference path from it; unresolvable, wrong-kind or cross-datasource items return 400. See [Choosing a root dataset](../concepts/queries.md#choosing-a-root-dataset).
+`POST /recommend-population` with body `{"items": [...], "data_source": null, "root_hint": null}` returns the recommended query root and each item's reference path from it; unresolvable, wrong-kind or cross-datasource items return 400. See [Choosing a root dataset](../concepts/cross-dataset-queries.md#choosing-a-root-dataset).
 
 ### Ingestion
 

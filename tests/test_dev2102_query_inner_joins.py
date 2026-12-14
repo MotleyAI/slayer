@@ -252,6 +252,16 @@ class TestReferenceBinding:
         assert "users" in message, message
 
 
+class TestWarnings:
+    @pytest.mark.parametrize("metrics", [[], [{"metric": "count(customers.*)", "alias": "n"}]], ids=["dims", "metric"])
+    async def test_semi_join_pushed_names_the_restriction_filter(self, dialect, metrics) -> None:
+        async with shop(dialect) as engine:
+            resp = await engine.execute(q(population="customers", extensions=[_vip()], metrics=metrics,
+                                          dimensions=["customers.tier"]))
+        texts = [w.filter_text for w in resp.warnings or [] if w.kind == "semi_join_pushed"]
+        assert texts == ["customers.vip_list.customer_id is not null"], texts
+
+
 class TestModes:
     async def test_rootless_query_reads_the_restriction(self, dialect) -> None:
         async with shop(dialect) as engine:

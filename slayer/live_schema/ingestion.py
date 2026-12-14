@@ -36,6 +36,7 @@ from slayer.core.models import (
 from slayer.core.relationship_edges import edge_reference
 from slayer.core.names import name_taken
 from slayer.core.query import extract_variable_refs
+from slayer.core.time_spine import default_time_field
 from slayer.core.vocabulary import name_twins
 from slayer.live_schema import schema_drift
 from slayer.live_schema import broken_dependents as dependents  # module import: in an import cycle
@@ -44,16 +45,27 @@ from slayer.live_schema.fk_edges import FkEdgePlan, plan_fk_edges
 from slayer.live_schema.internal_tables import internal_table_rule
 from slayer.live_schema.introspect_utils import dialect_of, reflect_columns, reflect_table_keys, table_location
 from slayer.database import sqlite_introspect
-from slayer.database.client import ObjectNotFound, SqlClient, render_type_probe, sql_dataset_trial_query
+from slayer.database.client import (
+    ObjectNotFound,
+    SqlClient,
+    render_type_probe,
+    schema_objects_of,
+    sql_dataset_trial_query,
+)
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
+from slayer.sql.naming import render_table_name
+from slayer.sql.dialects.schema_names import schema_name_key
 from slayer.sql.dialects.reflection import (
+    NameEquality,
     ReflectedColumn,
     ResultColumnType,
+    SchemaLocation,
     TableKeyReadFailure,
     TableKeys,
     TableLocation,
 )
 from slayer.live_schema.schema_scope import (
+    IngestScope,
     SchemaRef,
     UNREACHABLE,
     SkippedSchema,
@@ -61,8 +73,10 @@ from slayer.live_schema.schema_scope import (
     is_quoted_name,
     live_key,
     live_name,
+    SchemaContext,
+    TableIdentity,
+    listed_schema_locations,
     resolve_ingest_scope,
-    schema_ref_from_token,
     sql_table_location,
     validate_scope_args,
 )
@@ -73,6 +87,7 @@ from slayer.memories.resolver import (
     extract_entities_from_query,
 )
 from slayer.storage.base import StorageBackend
+from slayer.storage.dependents import database_driven
 from slayer.storage.document_loading import DocumentLoadFailures
 
 if TYPE_CHECKING:
@@ -113,8 +128,10 @@ def _is_id_field(name: str) -> bool:
 
 def _is_cross_schema_fk(
     fk: dict, schema: str | None, default_schema: str | None = None, dialect: SqlDialect | None = None,
+    equality: NameEquality | None = None,
 ) -> bool:
-    """Does this FK point outside the ingested schema (it would mis-bind by bare name)?"""
+    """Does this FK point outside the ingested schema (it would mis-bind by bare name)? Schema names compare by
+    ``equality`` (default: the dialect's static one)."""
     referred_schema = fk.get("referred_schema")
     if referred_schema is None:  # same-schema FK; always None on SQLite
         return False
@@ -122,12 +139,10 @@ def _is_cross_schema_fk(
     # Unknown ingested schema: skip rather than risk binding to the wrong table.
     if effective_schema is None:
         return True
-    return _schema_key(referred_schema, dialect) != _schema_key(effective_schema, dialect)
-
-
-def _schema_key(name: str, dialect: SqlDialect | None) -> str:
-    """A case-folding dialect (Snowflake) reports schema names normalised; compare them so."""
-    return dialect.normalize_reflected_name(name) if dialect is not None else name
+    if equality is None:
+        equality = dialect.name_equality if dialect is not None else NameEquality()
+    return (schema_name_key(referred_schema, dialect=dialect, equality=equality)
+            != schema_name_key(effective_schema, dialect=dialect, equality=equality))
 
 
 def _fk_groups(
@@ -137,26 +152,27 @@ def _fk_groups(
     table_set: set[str],
     schema: str | None,
     default_schema: str | None,
-    dialect: SqlDialect | None = None,
+    ctx: SchemaContext,
+    ref: SchemaRef | None,
 ) -> list[tuple[str, list[tuple[str, str]]]]:
-    """``[(referred_table, [(src_col, tgt_col), ...])]``, one entry per in-scope FK constraint."""
+    """``[(referred_table, [(src_col, tgt_col), ...])]``, one entry per in-scope FK constraint, each referred
+    table matched to its listed name by ``ctx``."""
+    location = ref.location if ref is not None else None
+    table_index = {ctx.object_key(t, location=location): t for t in table_set}
+    own = ctx.object_key(table_name, location=location)
     result: list[tuple[str, list[tuple[str, str]]]] = []
     for fk in keys.foreign_keys:
-        if fk.referred_table not in table_set or fk.referred_table == table_name:
+        referred = ctx.object_key(fk.referred_table, location=location)
+        target = table_index.get(referred)
+        if target is None or referred == own:
             continue
-        if _is_cross_schema_fk(fk.model_dump(), schema=schema, default_schema=default_schema, dialect=dialect):
+        if _is_cross_schema_fk(fk.model_dump(), schema=schema, default_schema=default_schema, dialect=ctx.dialect,
+                               equality=ctx.name_equality):
             continue
         pairs = list(zip(fk.columns, fk.referred_columns))
         if pairs:
-            result.append((fk.referred_table, pairs))
+            result.append((target, pairs))
     return result
-
-
-def _ref_from_token(client: SqlClient, token: str | None) -> SchemaRef | None:
-    """Rebuild a ``SchemaRef`` from a (possibly catalog-qualified) schema token."""
-    if token is None:
-        return None
-    return schema_ref_from_token(token, dialect_name=client.datasource.type)
 
 
 def _key_sets(keys: TableKeys) -> list[list[str]]:
@@ -181,6 +197,14 @@ class _Unread:
 _UNREAD = _Unread()
 
 
+async def _relationship_context(
+    client: SqlClient, *, default_schema: str | None | _Unread, ctx: SchemaContext | None,
+) -> tuple[str | None, SchemaContext]:
+    """The default schema and the connection context, each read when not given."""
+    resolved = await client.default_schema() if isinstance(default_schema, _Unread) else default_schema
+    return resolved, ctx or await SchemaContext.read(client)
+
+
 async def _generate_relationships(
     *,
     client: SqlClient,
@@ -188,19 +212,22 @@ async def _generate_relationships(
     schema: str | None,
     table_set: set[str],
     dataset_name_by_table: dict[str, str] | None = None,
-    schema_name: str | None = None,
+    ref: SchemaRef | None = None,
     keys_by_table: dict[str, TableKeys] | None = None,
     default_schema: str | None | _Unread = _UNREAD,
     lost: list[TableKeyReadFailure] | None = None,
+    ctx: SchemaContext | None = None,
 ) -> list[DatasetRelationship]:
     """Direct DatasetRelationships from the table's own FKs; one grouped relationship per composite FK.
 
-    Relationships name the DATASET (via ``dataset_name_by_table``); a target with no dataset is dropped.
-    ``keys_by_table`` memoizes each table's keys across calls; ``default_schema`` is read when not given;
-    ``lost`` collects each key read that fails.
+    ``schema`` names the table's schema (``ref`` locates it, default: that name alone). Relationships name the
+    DATASET (via ``dataset_name_by_table``); a target with no dataset is dropped. ``keys_by_table`` memoizes each
+    table's keys across calls; ``default_schema`` is read when not given; ``lost`` collects each key read that fails;
+    names compare by ``ctx`` (read when not given).
     """
-    resolved_default = await client.default_schema() if isinstance(default_schema, _Unread) else default_schema
-    ref = _ref_from_token(client, schema)
+    resolved_default, ctx = await _relationship_context(client, default_schema=default_schema, ctx=ctx)
+    if ref is None and schema is not None:
+        ref = SchemaRef(location=SchemaLocation(name=schema))
     cache = keys_by_table if keys_by_table is not None else {}
 
     async def keys_of(table: str) -> TableKeys:
@@ -219,45 +246,43 @@ async def _generate_relationships(
         source_keys,
         table_name=source_table,
         table_set=table_set,
-        schema=schema_name if schema_name is not None else schema,
+        schema=schema,
         default_schema=resolved_default,
-        dialect=dialect_of(client),
+        ctx=ctx,
+        ref=ref,
     )
     relationships = []
     seen_signatures: set[tuple] = set()
     for ref_table, pairs in groups:
-        # Dataset names strip `__`, so the live name is not always the dataset name.
-        target_name = (
-            ref_table if dataset_name_by_table is None
-            else dataset_name_by_table.get(ref_table)
-        )
-        if target_name is None:
-            continue  # target collided on sanitization and was never ingested
+        # Dataset names strip `__`, so the live name is not always the dataset name; ``None``: the target collided
+        # on sanitization and was never ingested.
+        target_name = ref_table if dataset_name_by_table is None else dataset_name_by_table.get(ref_table)
         signature = (ref_table, tuple(pairs))
-        if signature in seen_signatures:
+        if target_name is None or signature in seen_signatures:
             continue
         seen_signatures.add(signature)
-
-        source_cols = [s for s, _ in pairs]
-        target_cols = [t for _, t in pairs]
-        cardinality = infer_structural_cardinality(
-            source_unique=is_key_set_unique(
-                key_fields=source_cols, unique_key_sets=_key_sets(source_keys)
-            ),
-            target_verified_unique=is_key_set_unique(
-                key_fields=target_cols, unique_key_sets=_key_sets(await keys_of(ref_table))
-            ),
-        )
-        relationships.append(
-            DatasetRelationship(
-                to=target_name,
-                from_columns=[_logical_field_name(s) for s, _ in pairs],
-                to_columns=[_logical_field_name(t) for _, t in pairs],
-                cardinality=cardinality,
-            )
-        )
-
+        relationships.append(_fk_relationship(
+            to=target_name, pairs=pairs, source_keys=source_keys, target_keys=await keys_of(ref_table),
+        ))
     return relationships
+
+
+def _fk_relationship(
+    *, to: str, pairs: list[tuple[str, str]], source_keys: TableKeys, target_keys: TableKeys,
+) -> DatasetRelationship:
+    """The relationship one FK group spells, its cardinality from both sides' unique keys."""
+    cardinality = infer_structural_cardinality(
+        source_unique=is_key_set_unique(key_fields=[s for s, _ in pairs], unique_key_sets=_key_sets(source_keys)),
+        target_verified_unique=is_key_set_unique(
+            key_fields=[t for _, t in pairs], unique_key_sets=_key_sets(target_keys),
+        ),
+    )
+    return DatasetRelationship(
+        to=to,
+        from_columns=[_logical_field_name(s) for s, _ in pairs],
+        to_columns=[_logical_field_name(t) for _, t in pairs],
+        cardinality=cardinality,
+    )
 
 
 async def _safe_get_table_comment(client: SqlClient, table_name: str, ref: SchemaRef | None) -> str | None:
@@ -305,10 +330,12 @@ async def _inferred_elements(
     if field.type is not DataType.ARRAY or kind_of(field.element_type) is not TypeKind.UNKNOWN:
         return field
     dialect = dialect_of(client)
+    location = ref.location if ref is not None else None
     table = exp.Table(
         this=exp.to_identifier(table_name, quoted=is_quoted_name(table_name) or None),
-        db=exp.to_identifier(ref.name, quoted=ref.quoted or None) if ref and ref.name else None,
-        catalog=exp.to_identifier(ref.catalog) if ref and ref.catalog else None,
+        db=exp.to_identifier(location.name, quoted=location.name_quoted or None) if location else None,
+        catalog=exp.to_identifier(location.catalog, quoted=location.catalog_quoted or None)
+        if location and location.catalog else None,
     )
     query = dialect.list_element_types_query(table=table,
                                              column=exp.to_identifier(field.name, quoted=field.quoted or None))
@@ -400,7 +427,7 @@ async def _live_schema(parsed: exp.Expr, *, client: SqlClient, dialect: str) -> 
     for table in parsed.find_all(exp.Table):
         if not table.db and table.name.casefold() in ctes:
             continue
-        ref = SchemaRef(catalog=table.catalog or None, name=table.db) if table.db else None
+        ref = SchemaRef(location=SchemaLocation(name=table.db, catalog=table.catalog or None)) if table.db else None
         columns = await reflect_columns(client=client, table_name=table.name, ref=ref)
         schema.add_table(
             exp.table_(table.name, db=table.db or None, catalog=table.catalog or None),
@@ -581,30 +608,10 @@ async def _sqlite_probe_integer_columns(
     schema, table = location.schema_name, location.name
     out: list[IntrospectedColumn] = []
     for col in columns:
-        if col.type is not DataType.INTEGER or "." in col.name:
-            out.append(col)
-            continue
-        try:
-            verdict = await sqlite_introspect.probe_sqlite_integer_column(
-                client=client,
-                table=table,
-                column=col.name,
-                schema=schema,
-            )
-        except UNREACHABLE:
-            raise
-        except Exception as exc:
-            logger.warning(
-                "probe call raised for %s.%s; keeping declared INT: %s",
-                sql_table,
-                col.name,
-                exc,
-            )
-            verdict = None
-        if verdict is None or verdict is DataType.INTEGER:
-            out.append(col)
-            continue
-        out.append(col.model_copy(update={
+        verdict = await sqlite_introspect.ingested_sqlite_type(
+            client=client, table=table, name=col.name, declared=col.type, schema=schema,
+        )
+        out.append(col if verdict is col.type else col.model_copy(update={
             "type": verdict,
             "is_float": verdict is DataType.FLOAT,
         }))
@@ -742,13 +749,13 @@ async def list_ingestable_objects(
     schema: str | None = None,
     include_views: bool = True,
 ) -> list[IngestableObject]:
-    """Discover every ingestable object in ``ref``'s schema (default: connection default).
+    """Discover every ingestable object in ``ref``'s schema (default: connection default; ``schema``: a spelling).
 
     Deduped across kinds, the most specific kind winning (matview > view > table).
     """
     if ref is None and schema is not None:
-        ref = schema_ref_from_token(schema, dialect_name=client.datasource.type, requested=schema)
-    listing = await client.list_objects(ref.token if ref is not None else None)
+        ref = (await SchemaContext.read(client)).spelled_ref(schema, explicit=True)
+    listing = await schema_objects_of(client, ref.location if ref is not None else None)
 
     view_list = listing.views if include_views else []
     matview_list = listing.materialized_views if include_views else []
@@ -783,7 +790,7 @@ async def list_ingestable_objects(
 def _collision_sort_key(ref: SchemaRef, obj: IngestableObject) -> tuple:
     """Order-independent winner order: unsanitized name, default schema, schema, object name."""
     is_sanitized = sanitize_dataset_name(obj.name) != obj.name
-    return (is_sanitized, not ref.is_default, ref.name or "", obj.name)
+    return (is_sanitized, not ref.is_default, ref.location.name if ref.location else "", obj.name)
 
 
 def _resolve_scanned_collisions(
@@ -810,7 +817,8 @@ def _resolve_scanned_collisions(
         )
         for ref, obj in ordered[1:]:
             label = (
-                f"{ref.name}.{obj.name}" if (multi_schema and ref.name) else obj.name
+                render_table_name(parts=[ref.location.name, obj.live_name], dialect=dialect)
+                if (multi_schema and ref.location) else obj.name
             )
             skipped.append(
                 SkippedTable(
@@ -859,6 +867,7 @@ async def _build_one_dataset(
     keys_by_table: dict[str, TableKeys] | None = None,
     default_schema: str | None | _Unread = _UNREAD,
     lost: list[TableKeyReadFailure] | None = None,
+    ctx: SchemaContext | None = None,
 ) -> SlayerDataset:
     """Introspect one live object into a dataset; raises on failure.
 
@@ -871,13 +880,14 @@ async def _build_one_dataset(
     dataset_relationships = await _generate_relationships(
         client=client,
         source_table=table,
-        schema=ref.token,
+        schema=ref.location.name if ref.location else None,
         table_set=table_set,
         dataset_name_by_table=dataset_name_by_table,
-        schema_name=ref.name,
+        ref=ref,
         keys_by_table=keys_by_table,
         default_schema=default_schema,
         lost=lost,
+        ctx=ctx,
     )
     keys = keys_by_table[obj.name]
     columns = await _introspect_table_columns(
@@ -941,9 +951,10 @@ async def _scan_one_schema(
     entries: list[tuple[str, IngestableObject]],
     data_source: str,
     surface_internals: bool,
+    ctx: SchemaContext,
 ) -> tuple[list[SlayerDataset], list[SkippedTable], list[InternalTable], list[TableKeyReadFailure]]:
     """Build every winning dataset for one schema, and every failed key read; relationships resolve within this schema only."""
-    table_set = {obj.name for _, obj in entries}
+    table_set = {obj.live_name for _, obj in entries}
     name_by_object = {obj.name: mn for mn, obj in entries}
 
     datasets: list[SlayerDataset] = []
@@ -973,6 +984,7 @@ async def _scan_one_schema(
                     keys_by_table=keys_by_table,
                     default_schema=default_schema,
                     lost=lost,
+                    ctx=ctx,
                 )
             )
         except Exception as exc:  # noqa: BLE001 — per-object isolation
@@ -1018,6 +1030,33 @@ def _plan_scanned_edges(datasets: list[SlayerDataset]) -> list[SlayerDataset]:
     return [plan.datasets[m.name] for m in datasets]
 
 
+async def _scan_scope(
+    *, client: SqlClient, scope: IngestScope, include_views: bool,
+    include_tables: list[str] | None, exclude_tables: list[str] | None,
+) -> list[tuple[SchemaRef, IngestableObject]]:
+    """Every in-scope object of every schema in ``scope``, with its schema."""
+    scanned: list[tuple[SchemaRef, IngestableObject]] = []
+    for ref in scope.schemas:
+        objs = await _scan_listing(client=client, ref=ref, include_views=include_views)
+        scanned.extend(
+            (ref, o) for o in objs
+            if (not include_tables or o.name in include_tables) and not (exclude_tables and o.name in exclude_tables)
+        )
+    return scanned
+
+
+async def _first_schema_description(
+    *, client: SqlClient, datasource: DatasourceConfig, scope: IngestScope,
+) -> str | None:
+    """The first scoped schema's description, for a datasource that has none."""
+    if datasource.description:
+        return None
+    first = scope.schemas[0].location if scope.schemas else None
+    return await _fetch_schema_description(
+        client=client, datasource=datasource, schema=first.name if first is not None else None,
+    )
+
+
 async def ingest_datasource_report_async(
     datasource: DatasourceConfig,
     *,
@@ -1044,52 +1083,33 @@ async def ingest_datasource_report_async(
         all_schemas=all_schemas,
         datasource_schema=datasource.schema_name,
     )
-    multi_schema = len(scope.schemas) > 1
-
-    scanned: list[tuple[SchemaRef, IngestableObject]] = []
-    for ref in scope.schemas:
-        objs = await _scan_listing(client=client, ref=ref, include_views=include_views)
-        if include_tables:
-            objs = [o for o in objs if o.name in include_tables]
-        if exclude_tables:
-            objs = [o for o in objs if o.name not in exclude_tables]
-        for o in objs:
-            scanned.append((ref, o))
-
+    scanned = await _scan_scope(client=client, scope=scope, include_views=include_views,
+                                include_tables=include_tables, exclude_tables=exclude_tables)
     all_objects = [obj for _, obj in scanned]
     winners, skipped = _resolve_scanned_collisions(
-        scanned, multi_schema=multi_schema, dialect=dialect_of(client)
+        scanned, multi_schema=len(scope.schemas) > 1, dialect=dialect_of(client)
     )
 
-    by_schema: dict[str | None, tuple[SchemaRef, list[tuple[str, IngestableObject]]]] = {}
+    by_schema: dict[SchemaRef, list[tuple[str, IngestableObject]]] = {}
     for dataset_name, (ref, obj) in winners.items():
-        key = ref.token
-        if key not in by_schema:
-            by_schema[key] = (ref, [])
-        by_schema[key][1].append((dataset_name, obj))
+        by_schema.setdefault(ref, []).append((dataset_name, obj))
 
     datasets: list[SlayerDataset] = []
     internal_tables: list[InternalTable] = []
     lost: list[TableKeyReadFailure] = []
-    for ref, entries in by_schema.values():
+    for ref, entries in by_schema.items():
         m, s, i, k = await _scan_one_schema(
             client=client,
             ref=ref,
             entries=entries,
             data_source=datasource.name,
             surface_internals=surface_internals,
+            ctx=scope.ctx,
         )
         datasets.extend(m)
         skipped.extend(s)
         internal_tables.extend(i)
         lost.extend(k)
-
-    schema_description = None
-    if not datasource.description:
-        first_schema = scope.schemas[0].name if scope.schemas else None
-        schema_description = await _fetch_schema_description(
-            client=client, datasource=datasource, schema=first_schema,
-        )
 
     return IngestionScanReport(
         renamed_fields=_renamed_fields(datasets),
@@ -1097,7 +1117,7 @@ async def ingest_datasource_report_async(
         skipped=skipped,
         objects=all_objects,
         internal_tables=internal_tables,
-        schema_description=schema_description,
+        schema_description=await _first_schema_description(client=client, datasource=datasource, scope=scope),
         other_schemas=scope.other_schemas,
         skipped_schemas=scope.skipped,
         key_read_failures=_each_once(lost),
@@ -1336,14 +1356,29 @@ def _retyped_instant(*, persisted: DatasetField, fresh: DatasetField) -> Dataset
     return persisted.model_copy(update={"datatype": DataType.DATETIME_TZ, "time_zone": None})
 
 
+def _retyped_time_of_day(*, persisted: DatasetField, fresh: DatasetField) -> DatasetField | None:
+    """A stored field of another type whose live column is a time of day, re-typed ``Time`` (live_schema P1's
+    exception); a setting only its old type takes is dropped. ``None`` when nothing changes."""
+    if fresh.datatype is not DataType.TIME or persisted.datatype in (DataType.TIME, DataType.ARRAY):
+        return None
+    return persisted.model_copy(update={
+        "datatype": DataType.TIME, "granularity": None, "time_zone": None,
+        "allowed_aggregations": [
+            a for a in persisted.allowed_aggregations or () if a in DEFAULT_AGGREGATIONS_BY_TYPE[DataType.TIME]
+        ] or None,
+    })
+
+
 def _merge_one_field(
     *,
     persisted_col: DatasetField,
     fresh_col: DatasetField | None,
     dataset_name: str,
     sqlite_widen_enabled: bool,
+    time_axis: bool = False,
 ) -> tuple[DatasetField, bool, bool, bool]:
-    """Merge one persisted field against its fresh one → ``(merged, did_widen, unique_filled, described)``."""
+    """Merge one persisted field against its fresh one → ``(merged, did_widen, unique_filled, described)``;
+    ``time_axis``: the field is its dataset's default time dimension, never re-typed to a time of day."""
     merged_col, did_widen = _merge_persisted_field_with_probe(
         persisted_col=persisted_col,
         fresh_col=fresh_col,
@@ -1355,8 +1390,9 @@ def _merge_one_field(
     if fresh_col is not None:
         retyped = None
         if _reads(persisted_col, fresh_col):
-            retyped = _retyped_list(persisted=merged_col, fresh=fresh_col) or _retyped_instant(
-                persisted=merged_col, fresh=fresh_col)
+            retyped = (_retyped_list(persisted=merged_col, fresh=fresh_col)
+                       or _retyped_instant(persisted=merged_col, fresh=fresh_col)
+                       or (None if time_axis else _retyped_time_of_day(persisted=merged_col, fresh=fresh_col)))
         if retyped is not None:
             merged_col, did_widen = retyped, True
         if fresh_col.unique and not merged_col.unique and _reads(persisted_col, fresh_col):
@@ -1406,6 +1442,7 @@ def _merge_persisted_fields(
 ) -> _FieldsMerge:
     """Each persisted field merged with the live column of its spelling."""
     fresh_by_spelling = {_spelling(c): c for c in fresh.fields}
+    axis = default_time_field(persisted)
     out = _FieldsMerge(fields=[])
     for persisted_col in persisted.fields:
         fresh_col = fresh_by_spelling.get(live_name[persisted_col.name])
@@ -1414,6 +1451,7 @@ def _merge_persisted_fields(
             fresh_col=fresh_col,
             dataset_name=persisted.name,
             sqlite_widen_enabled=sqlite_widen_enabled,
+            time_axis=axis is not None and axis.name == persisted_col.name,
         )
         key_filled = fill_key and fresh_col is not None and fresh_col.primary_key and _reads(persisted_col, fresh_col)
         if key_filled:
@@ -1567,19 +1605,21 @@ def _qualifier_repair_allowed(
     bare_name: str,
     fresh_schema: str | None,
     default_schema_name: str | None,
-    default_objects: set[str] | None,
+    default_objects: list[str] | None,
+    schema_ctx: SchemaContext,
 ) -> bool:
     """May a persisted BARE dataset be healed to a fresh QUALIFIED ``sql_table``?
 
     Always for a default-schema twin; for another schema only if the bare name
-    isn't a default-schema table. Unknown membership fails closed.
+    isn't a default-schema table. Unknown membership fails closed. Names compare by ``schema_ctx``.
     """
-    if fresh_schema is not None and default_schema_name is not None and live_key(fresh_schema) == live_key(
-            default_schema_name):
+    if (fresh_schema is not None and default_schema_name is not None
+            and schema_ctx.schema_key(fresh_schema) == schema_ctx.schema_key(default_schema_name)):
         return True
     if default_objects is None:
         return False
-    return bare_name not in default_objects
+    default = {schema_ctx.object_key(o, location=None) for o in default_objects}
+    return schema_ctx.object_key(bare_name, location=None) not in default
 
 
 def _merge_one_table(
@@ -1589,12 +1629,13 @@ def _merge_one_table(
     persisted: SlayerDataset | None,
     datasource: DatasourceConfig,
     default_schema_name: str | None = None,
-    default_objects: set[str] | None = None,
+    default_objects: list[str] | None = None,
+    schema_ctx: SchemaContext | None = None,
 ) -> _TableMerge | SkippedTable | None:
     """Merge one fresh dataset into its stored twin (``None``: a sql/query-backed dataset, left alone).
 
-    A BARE persisted ``sql_table`` is healed to the qualified one when safe; a
-    qualified one is never rewritten.
+    A stored spelling of the fresh table (by ``schema_ctx``'s identity) is kept; a BARE persisted ``sql_table`` of
+    another is healed to the qualified one when safe; a qualified one is never rewritten.
     """
     if persisted is None:
         return _TableMerge(
@@ -1608,6 +1649,7 @@ def _merge_one_table(
         persisted.sql_table
         and fresh.sql_table
         and persisted.sql_table != fresh.sql_table
+        and not _same_table(persisted.sql_table, fresh.sql_table, schema_ctx=schema_ctx)
     ):
         dialect = dialect_for_ds_type(datasource.type)
         persisted_at = sql_table_location(persisted.sql_table, dialect=dialect)
@@ -1626,6 +1668,7 @@ def _merge_one_table(
             fresh_schema=fresh_at.schema_name if fresh_at.catalog is None else None,
             default_schema_name=default_schema_name,
             default_objects=default_objects,
+            schema_ctx=schema_ctx or SchemaContext(ds_type=datasource.type),
         ):
             return SkippedTable(
                 table_name=persisted.sql_table,
@@ -1651,36 +1694,35 @@ def _merge_one_table(
     )
 
 
+def _same_table(stored: str, fresh: str, *, schema_ctx: SchemaContext | None) -> bool:
+    """Whether two ``sql_table`` spellings name one table."""
+    if schema_ctx is None:
+        return False
+    identity = schema_ctx.table_identity(stored)
+    return identity is not None and identity == schema_ctx.table_identity(fresh)
+
+
 def _bare_table_name(sql_table: str, *, dialect: SqlDialect) -> str:
     """The live object a ``sql_table`` names, without its schema."""
     return sql_table_location(sql_table, dialect=dialect).name
 
 
-_Identity = tuple[tuple[str, bool], ...]
-
-
-def _sql_table_identity(sql_table: str | None, *, default_schema: str | None, dialect: SqlDialect) -> _Identity | None:
-    """The live object a ``sql_table`` names, each part with its quote flag; unqualified → ``default_schema``."""
-    if not sql_table:
-        return None
-    at = sql_table_location(sql_table, dialect=dialect)
-    schema = at.schema_name if at.schema_name is not None else default_schema
-    return tuple(live_key(p) for p in (at.catalog, schema, at.name) if p is not None)
+def _table_identity(sql_table: str | None, *, schema_ctx: SchemaContext) -> TableIdentity | None:
+    return None if not sql_table else schema_ctx.table_identity(sql_table)
 
 
 async def _stored_sanitized_identity_map(
     *,
     storage: StorageBackend,
     datasource: DatasourceConfig,
-    default_schema: str | None,
+    schema_ctx: SchemaContext,
     failures: DocumentLoadFailures,
-) -> tuple[set[str], dict[str, _Identity | None]]:
+) -> tuple[set[str], dict[str, TableIdentity | None]]:
     """Stored dataset names for ``datasource`` plus each loadable one's live-object identity."""
     identities = await storage._list_all_dataset_identities()
     stored_names = {n for d, n in identities if d == datasource.name}
-    stored_identity: dict[str, _Identity | None] = {
-        m.name: _sql_table_identity(m.sql_table, default_schema=default_schema,
-                                    dialect=dialect_for_ds_type(datasource.type))
+    stored_identity: dict[str, TableIdentity | None] = {
+        m.name: _table_identity(m.sql_table, schema_ctx=schema_ctx)
         for m in failures.skip(await storage.load_datasets(data_source=datasource.name))
     }
     return stored_names, stored_identity
@@ -1690,9 +1732,8 @@ def _sanitized_rename_map(
     *,
     fresh_by_name: dict[str, "SlayerDataset"],
     stored_names: set[str],
-    stored_identity: dict[str, _Identity | None],
-    default_schema: str | None,
-    dialect: SqlDialect,
+    stored_identity: dict[str, TableIdentity | None],
+    schema_ctx: SchemaContext,
 ) -> dict[str, str]:
     """Map each fresh name onto a stored sanitized spelling of the SAME live object."""
     rename_map: dict[str, str] = {}
@@ -1704,9 +1745,7 @@ def _sanitized_rename_map(
             continue
         if sanitized in fresh_by_name:
             continue  # sanitized spelling is a distinct live object — don't collapse
-        fresh_identity = _sql_table_identity(
-            fresh.sql_table, default_schema=default_schema, dialect=dialect,
-        )
+        fresh_identity = _table_identity(fresh.sql_table, schema_ctx=schema_ctx)
         if fresh_identity is not None and stored_identity.get(sanitized) == fresh_identity:
             rename_map[name] = sanitized
     return rename_map
@@ -1717,7 +1756,7 @@ async def _adopt_stored_sanitized_names(
     fresh_by_name: dict[str, "SlayerDataset"],
     storage: StorageBackend,
     datasource: DatasourceConfig,
-    default_schema: str | None,
+    schema_ctx: SchemaContext,
     failures: DocumentLoadFailures,
 ) -> tuple[dict[str, "SlayerDataset"], dict[str, str]]:
     """Rename fresh ``a__b`` datasets onto a stored sanitized ``a_b`` of the same object.
@@ -1725,12 +1764,11 @@ async def _adopt_stored_sanitized_names(
     Renames cascade into relationship targets; returns ``(adopted_models, rename_map)``.
     """
     stored_names, stored_identity = await _stored_sanitized_identity_map(
-        storage=storage, datasource=datasource, default_schema=default_schema, failures=failures,
+        storage=storage, datasource=datasource, schema_ctx=schema_ctx, failures=failures,
     )
     rename_map = _sanitized_rename_map(
-        fresh_by_name=fresh_by_name, stored_names=stored_names,
-        stored_identity=stored_identity, default_schema=default_schema,
-        dialect=dialect_for_ds_type(datasource.type),
+        fresh_by_name=fresh_by_name, stored_names=stored_names, stored_identity=stored_identity,
+        schema_ctx=schema_ctx,
     )
     if not rename_map:
         return fresh_by_name, {}
@@ -1824,15 +1862,17 @@ async def _effective_hidden_internals(
     return effective
 
 
-async def _default_schema_membership(client: SqlClient) -> tuple[str | None, set[str] | None]:
-    """The default schema's name and its object names (``None`` if listing failed)."""
-    ref = await default_schema_ref(client)
+async def _default_schema_membership(
+    client: SqlClient, *, ctx: SchemaContext,
+) -> tuple[str | None, list[str] | None]:
+    """The default schema's name and its objects' live names (``None`` if listing failed)."""
+    ref = await default_schema_ref(client, ctx=ctx)
     try:
         objs = await list_ingestable_objects(client=client, ref=ref, include_views=True)
-        names: set[str] | None = {o.name for o in objs}
+        names: list[str] | None = [o.live_name for o in objs]
     except Exception:  # noqa: BLE001 — unknown membership → fail closed
         names = None
-    return ref.name, names
+    return (ref.location.name if ref.location else None), names
 
 
 def _schema_hint_message(other_schemas: list[str]) -> str | None:
@@ -1853,7 +1893,8 @@ def _merge_fresh_tables(
     unloadable: set[str],
     datasource: DatasourceConfig,
     default_schema_name: str | None,
-    default_objects: set[str] | None,
+    default_objects: list[str] | None,
+    schema_ctx: SchemaContext | None = None,
 ) -> tuple[dict[str, _TableMerge], list[SkippedTable]]:
     """Merge every fresh dataset into storage's view."""
     merges: dict[str, _TableMerge] = {}
@@ -1863,7 +1904,7 @@ def _merge_fresh_tables(
             continue
         outcome = _merge_one_table(
             table_name=table_name, fresh=fresh, persisted=stored.get(table_name), datasource=datasource,
-            default_schema_name=default_schema_name, default_objects=default_objects,
+            default_schema_name=default_schema_name, default_objects=default_objects, schema_ctx=schema_ctx,
         )
         if isinstance(outcome, SkippedTable):
             skipped.append(outcome)
@@ -1907,9 +1948,10 @@ async def _run_additive_pass(
     datasource: DatasourceConfig,
     storage: StorageBackend,
     default_schema_name: str | None,
-    default_objects: set[str] | None,
+    default_objects: list[str] | None,
     failures: DocumentLoadFailures,
     client: SqlClient,
+    schema_ctx: SchemaContext,
 ):
     """Save / merge every fresh dataset, FK edges planned datasource-wide → ``(additions, errors, merge_skipped,
     broken_dependents)``.
@@ -1922,6 +1964,7 @@ async def _run_additive_pass(
     merges, merge_skipped = _merge_fresh_tables(
         fresh_by_name=fresh_by_name, stored=stored, unloadable={e.name for e in unloaded},
         datasource=datasource, default_schema_name=default_schema_name, default_objects=default_objects,
+        schema_ctx=schema_ctx,
     )
     plan = plan_fk_edges(
         datasets={**stored, **{n: m.base for n, m in merges.items()}},
@@ -1970,11 +2013,32 @@ async def ingest_datasource_idempotent(
     include_views: bool = True,
     surface_internals: bool = False,
 ) -> "schema_drift.IdempotentIngestResult":
-    """Idempotent re-ingestion: create missing datasets, additively merge existing ones.
+    """Idempotent re-ingestion: create missing datasets, additively merge existing ones; a database-driven change.
 
     User-authored sql/query-backed datasets are skipped. Then validates the same
     scope so drift and dropped tables show up in ``to_delete``.
     """
+    with database_driven():
+        return await _ingest_datasource_idempotent(
+            datasource=datasource, storage=storage, client=client, include_tables=include_tables,
+            exclude_tables=exclude_tables, schema=schema, schemas=schemas, all_schemas=all_schemas,
+            include_views=include_views, surface_internals=surface_internals,
+        )
+
+
+async def _ingest_datasource_idempotent(
+    *,
+    datasource: DatasourceConfig,
+    storage: StorageBackend,
+    client: SqlClient,
+    include_tables: list[str] | None,
+    exclude_tables: list[str] | None,
+    schema: str | None,
+    schemas: list[str] | None,
+    all_schemas: bool,
+    include_views: bool,
+    surface_internals: bool,
+) -> "schema_drift.IdempotentIngestResult":
     validate_scope_args(schema=schema, schemas=schemas, all_schemas=all_schemas)
 
     scan = await ingest_datasource_report_async(
@@ -1988,7 +2052,8 @@ async def ingest_datasource_idempotent(
         include_views=include_views,
         surface_internals=surface_internals,
     )
-    default_schema_name, default_objects = await _default_schema_membership(client)
+    schema_ctx = await SchemaContext.read(client)
+    default_schema_name, default_objects = await _default_schema_membership(client, ctx=schema_ctx)
     failures = DocumentLoadFailures()
     fresh_datasets = scan.datasets
     fresh_by_name = {m.name: m for m in fresh_datasets}
@@ -1996,7 +2061,7 @@ async def ingest_datasource_idempotent(
         fresh_by_name=fresh_by_name,
         storage=storage,
         datasource=datasource,
-        default_schema=default_schema_name,
+        schema_ctx=schema_ctx,
         failures=failures,
     )
     fresh_datasets = list(fresh_by_name.values())
@@ -2021,6 +2086,7 @@ async def ingest_datasource_idempotent(
         default_objects=default_objects,
         failures=failures,
         client=client,
+        schema_ctx=schema_ctx,
     )
     sql_retyped, sql_errors = await _retype_sql_datasets(
         datasource=datasource, storage=storage, client=client, failures=failures,
@@ -2057,8 +2123,13 @@ async def ingest_datasource_idempotent(
         in_scope_table_names=in_scope_table_names,
         failures=failures,
     )
+    # No stored dataset → an unregistered datasource is unknown to ``list_datasets``.
+    available_in_ds = (
+        {*await storage.list_datasets(data_source=datasource.name), *(m.name for m in scoped_datasets)}
+        if scoped_datasets else set()
+    )
     to_delete = await schema_drift.validate_datasource(
-        datasource=datasource, datasets=scoped_datasets, client=client,
+        datasource=datasource, datasets=scoped_datasets, client=client, available_in_ds=available_in_ds,
     )
 
     # No sample profiling here (a full scan per field); read paths refresh on cache miss.
@@ -2131,11 +2202,13 @@ def _friendly_db_error(exc: Exception) -> str:
 
 
 async def _get_schemas(client: SqlClient) -> list[str]:
-    """List a datasource's schemas. Best-effort; empty means no hint."""
+    """A datasource's schemas as read-back spellings. Best-effort; empty means no hint."""
     try:
-        return await client.list_schemas()
+        locations = await listed_schema_locations(client)
+        ctx = await SchemaContext.read(client)
     except Exception:  # noqa: BLE001 — hint-only and never fatal
         return []
+    return [ctx.spelling(location) for location in locations or []]
 
 
 async def _empty_ingest_message(
@@ -2332,6 +2405,13 @@ def _print_ingest_drift_and_errors(
     )
 
 
+def print_ingest_result(result, *, file: TextIO | None = None, data_source: str | None = None) -> None:
+    """The one renderer of an ingest result: ``Created:`` / ``Updated:`` lines, then every report section."""
+    for addition in result.additions:
+        _print_ingest_addition(addition, file=file)
+    _print_ingest_drift_and_errors(result, file=file, data_source=data_source)
+
+
 # --- Boot-time orchestrator ---
 
 
@@ -2411,9 +2491,7 @@ async def ingest_all_datasources_idempotent(
             print(f"Datasource '{name}': failed — {friendly}", file=out)
             continue
 
-        for addition in result.additions:
-            _print_ingest_addition(addition, file=out)
-        _print_ingest_drift_and_errors(result, file=out, data_source=name)
+        print_ingest_result(result, file=out, data_source=name)
         summary.succeeded.append(name)
         summary.drift_pending.extend(result.to_delete)
         print(f"Datasource '{name}': ingested", file=out)

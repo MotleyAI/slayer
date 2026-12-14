@@ -1,25 +1,28 @@
 """Spec: compatibility/ossie-compliance › the gate on the in-process Tier-1 engines (SQLite, DuckDB).
 
-The server engines run the same checks in ``tests/integration/test_integration_ossie_gate.py``.
+The server engines run the same checks in ``tests/integration/test_integration_ossie_gate.py``; the generated Layer 2
+queries and Appendix A run here in ``tests/test_ossie_l2_differential.py`` and ``tests/test_ossie_l2_appendix.py``.
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from pathlib import Path
 
 import pytest
 import pytest_asyncio
 
+import tests._ossie_gate_suite as suite
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2446_required_manifest import ROWS, Row
 from tests._ossie_gate import IN_PROCESS, declaration_problems, mark_cell
-from tests._ossie_gate_fixtures import FileProvider, Table, file_provider, layer1_engine, mixed_case_engine
+from tests._ossie_gate_fixtures import (
+    APPENDIX_TABLES, FileProvider, Table, file_provider, layer1_engine, mixed_case_engine, query_engine, query_fixture,
+)
 from tests._ossie_gate_fixtures import wide_table_engines as open_wide_table_engines
 from tests._ossie_gate_suite import (
-    CASE_STATES, MIXED_CASE_QUERY, MIXED_CASE_ROWS, ROOTED_QUERY, ROOTED_ROWS, case_state, cases,
-    check_case_under_strict, check_layer1, check_row_case_under_the_default, check_rows, check_seeded, row_cases,
-    seeded_tables,
+    CASE_STATES, MIXED_CASE_QUERY, MIXED_CASE_ROWS, QUERY_CONFORMANCES, ROOTED_QUERY, ROOTED_ROWS, QueryCase,
+    case_state, cases, check_case_under_strict, check_layer1, check_query_case, check_row_case_under_the_default,
+    check_rows, check_seeded, query_cases, row_cases, seeded_tables, WideCase,
 )
 
 #: Engines live as long as the module's seeded database, on one loop.
@@ -51,6 +54,20 @@ async def mixed_case(provider: FileProvider,
         yield engine
 
 
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def scott(provider: FileProvider, tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+    async with query_engine(provider, tmp_path_factory.mktemp("scott"),
+                            documents=suite.inline_query_models()) as engine:
+        yield engine
+
+
+def test_the_seed_holds_the_layer2_fixtures() -> None:
+    """Upstream's scott data and the Appendix A data."""
+    seeded = set(seeded_tables())
+    assert set(query_fixture()) <= seeded
+    assert set(APPENDIX_TABLES) <= seeded
+
+
 @pytest.mark.parametrize("table", seeded_tables(), ids=lambda t: f"{t.schema_name or ''}.{t.name}")
 def test_every_fixture_table_reads_back(provider: FileProvider, table: Table) -> None:
     check_seeded(provider, table, engine=provider.engine)
@@ -67,7 +84,7 @@ async def test_layer1_construct(request: pytest.FixtureRequest, provider: FilePr
 @MODULE_LOOP
 @pytest.mark.parametrize("case", cases(), ids=lambda c: c.name)
 async def test_wide_table_case_under_strict(request: pytest.FixtureRequest, provider: FileProvider,
-                                            wide_table: dict[str, SlayerQueryEngine], case: Path) -> None:
+                                            wide_table: dict[str, SlayerQueryEngine], case: WideCase) -> None:
     mark_cell(request, case_state(case.name, provider.engine))
     await check_case_under_strict(wide_table, case, engine_name=provider.engine)
 
@@ -75,7 +92,7 @@ async def test_wide_table_case_under_strict(request: pytest.FixtureRequest, prov
 @MODULE_LOOP
 @pytest.mark.parametrize("case", row_cases(), ids=lambda c: c.name)
 async def test_wide_table_row_case_under_the_default(request: pytest.FixtureRequest, provider: FileProvider,
-                                                     wide_table: dict[str, SlayerQueryEngine], case: Path) -> None:
+                                                     wide_table: dict[str, SlayerQueryEngine], case: WideCase) -> None:
     mark_cell(request, case_state(case.name, provider.engine))
     await check_row_case_under_the_default(wide_table, case, engine_name=provider.engine)
 
@@ -92,5 +109,18 @@ async def test_a_mixed_case_column_on_its_own_root(provider: FileProvider, mixed
     await check_rows(mixed_case, ROOTED_QUERY, ROOTED_ROWS, engine_name=provider.engine)
 
 
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", QUERY_CONFORMANCES)
+@pytest.mark.parametrize("case", query_cases(), ids=lambda c: c.name)
+async def test_query_case(request: pytest.FixtureRequest, provider: FileProvider, scott: SlayerQueryEngine,
+                          case: QueryCase, conformance: str) -> None:
+    mark_cell(request, suite.query_case_state(case.name, provider.engine))
+    await check_query_case(scott, case, conformance=conformance)
+
+
 def test_every_wide_table_case_is_declared() -> None:
     assert declaration_problems(CASE_STATES, [c.name for c in cases()]) == []
+
+
+def test_every_query_case_is_declared() -> None:
+    assert declaration_problems(suite.QUERY_CASE_STATES, [c.name for c in query_cases()]) == []

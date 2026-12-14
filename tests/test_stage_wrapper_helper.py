@@ -31,6 +31,14 @@ def test_module_surface_exists() -> None:
     assert callable(build_flat_rename_wrapper)
 
 
+def test_the_population_has_no_default() -> None:
+    """Every call site states the stage's population."""
+    inner = _select('SELECT status AS "orders.status" FROM orders_t AS orders', "postgres")
+    with pytest.raises(TypeError, match="population"):
+        build_flat_rename_wrapper(stage="cr", source_relation="orders", inner=inner,  # pyright: ignore[reportCallIssue]
+                                  expected_columns=["status"], dialect="postgres")
+
+
 def test_strips_source_relation_prefix_and_flattens_dots() -> None:
     """``orders.customers.region`` -> ``customers__region`` after strip + flatten."""
     stage_sql = (
@@ -44,6 +52,7 @@ def test_strips_source_relation_prefix_and_flattens_dots() -> None:
         inner=_select(stage_sql, "postgres"),
         expected_columns=["status", "customers__region"],
         dialect="postgres",
+        population=None,
     )
     out_sql = ast.sql(dialect="postgres")
     parsed = sqlglot.parse_one(out_sql, dialect="postgres")
@@ -67,6 +76,7 @@ def test_mismatch_between_rendered_and_expected_raises() -> None:
             inner=inner,
             expected_columns=["status", "missing_extra"],
             dialect="postgres",
+            population=None,
         )
 
 
@@ -86,6 +96,7 @@ def test_keeps_unprefixed_aliases_verbatim() -> None:
         inner=_select(stage_sql, "postgres"),
         expected_columns=["amount_sum", "bare_synth"],
         dialect="postgres",
+        population=None,
     )
     parsed = sqlglot.parse_one(ast.sql(dialect="postgres"), dialect="postgres")
     assert sorted(parsed.named_selects) == ["amount_sum", "bare_synth"]
@@ -104,6 +115,7 @@ def test_bigquery_canonical_dotted_aliases_flatten() -> None:
         inner=inner,
         expected_columns=["status", "_count"],
         dialect="bigquery",
+        population=None,
     )
     assert sorted(ast.named_selects) == ["_count", "status"]
     sql = ast.sql(dialect="bigquery")
@@ -123,6 +135,7 @@ def test_postgres_dotted_aliases_flatten() -> None:
         inner=_select(stage_sql, "postgres"),
         expected_columns=["status", "_count"],
         dialect="postgres",
+        population=None,
     )
     parsed = sqlglot.parse_one(ast.sql(dialect="postgres"), dialect="postgres")
     assert sorted(parsed.named_selects) == ["_count", "status"]
@@ -147,6 +160,7 @@ def test_no_param_output_is_byte_identical() -> None:
         inner=_select(stage_sql, "postgres"),
         expected_columns=["status", "_count"],
         dialect="postgres",
+        population=None,
     )
     assert ast.sql(dialect="postgres", pretty=True) == _GOLDEN_NO_PARAM
 

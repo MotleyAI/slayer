@@ -17,7 +17,7 @@ from slayer.core.errors import StoredDocumentLoadError
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.database import engine_factory
-from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from slayer.engine.query_engine import SlayerResponse
 from slayer.storage.base import StorageBackend
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.sqlite_conn import transaction
@@ -26,14 +26,13 @@ from tests._dev1737_fixtures import seed_backend
 from tests._dev2277_fixtures import (
     CYCLE_TABLES,
     SEED_TABLES,
-    conversions,
     cycle_datasets,
     orders_dataset,
     rel,
     seed_datasets,
 )
 from tests._stored_upgrade_fixtures import BACKENDS, DS, memory_v2, raw_doc, raw_store, run, stored_bytes
-from tests._upgrade_corpus import Corpus, online
+from tests._upgrade_corpus import Corpus, offline, release_param
 
 #: The versions this change introduces; a concurrent bump renumbers only this line.
 UPGRADED_AT = {"SlayerModel": 28, "SlayerQuery": 17, "Memory": 13}
@@ -136,9 +135,10 @@ def memory_bytes(*, backend: str, base: str, storage: StorageBackend, memory_id:
 
 def test_versions_bumped() -> None:
     # Later bumps: SlayerQuery 18 stamps ``population_inferred``; 29/19/14 trust stored relationships; SlayerModel 30
-    # unwraps AGG in field expressions; 31 types BigQuery TIMESTAMP fields DateTimeTz.
+    # unwraps AGG in field expressions; 31 types BigQuery TIMESTAMP fields DateTimeTz; 32/20/15 stamp the Ossie function
+    # and aggregate reservations; 33/21/16 rename derived names.
     assert {entity: CURRENT_VERSIONS[entity] for entity in UPGRADED_AT} == {
-        "SlayerModel": 31, "SlayerQuery": 19, "Memory": 14}
+        "SlayerModel": 33, "SlayerQuery": 21, "Memory": 16}
 
 
 # --------------------------------------------------------------------------- #
@@ -226,6 +226,22 @@ class TestRewrites:
         assert table(resp, "qb.status", f"qb.{OLD_RATIO_COLUMN}") == {("completed", 75.0), ("open", 250.0)}
         downstream = await run(storage, {"population": "reader", "dimensions": [f"reader.{OLD_RATIO_COLUMN}"]})
         assert table(downstream, f"reader.{OLD_RATIO_COLUMN}") == {(75.0,), (250.0,)}
+
+    async def test_a_relationship_hop_beside_a_same_named_stage_keeps_its_dataset(
+            self, tmp_path: Path, seed_ds, backend: str) -> None:
+        # The stage `customers` inherits a relationship to `orders` too (on `store_id`).
+        qb = saved_doc(
+            "qb",
+            stage(name="customers", population="stores", dimensions=["store_id", "customer_id"]),
+            stage(name="by_customer", population="orders", dimensions=["customers.customer_id"],
+                  metrics=["sum(amount)"]),
+            stage(population="by_customer", dimensions=["customers__customer_id", "amount_sum"]),
+        )
+        storage = await store(tmp_path, seed_ds, backend=backend, models=(qb,), datasets=base_datasets(stores=True))
+        dataset, _ = await load(storage, "qb")
+        assert texts(stages_of(dataset)[1])["dimensions"] == [("orders.customers.customer_id", None)]
+        resp = await run(storage, {"population": "qb", "dimensions": ["qb.customers__customer_id", "qb.amount_sum"]})
+        assert table(resp, "qb.customers__customer_id", "qb.amount_sum") == {("C1", 300.0), ("C2", 50.0), ("C3", 300.0)}
 
     async def test_nested_queries_with_and_without_a_version(self, tmp_path: Path, seed_ds, backend: str) -> None:
         both = saved_doc(
@@ -337,24 +353,14 @@ async def test_an_unconvertible_memory_fails_to_load(tmp_path: Path, seed_ds, ba
 # Released stores
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("backend", ["yaml", "sqlite"])
-@pytest.mark.parametrize("corpus", CORPORA, ids=[c.root.name for c in CORPORA])
-async def test_released_store_queries_load_qualified(tmp_path: Path, backend: str, corpus: Corpus) -> None:
-    """Every stored memory query loads without a deprecation and runs with no conversion."""
-    async with online(corpus, backend=backend, tmp=tmp_path) as storage:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            memories = [await storage.get_memory(mid) for mid in corpus.memory_ids]
-        assert future_warnings(list(caught)) == []
-        engine = SlayerQueryEngine(storage=storage)
-        try:
-            for mem in memories:
-                if mem.query is None:
-                    continue
-                spec = corpus.expected[f"memory:{mem.id}"]
-                with warnings.catch_warnings(record=True) as ran:
-                    warnings.simplefilter("always")
-                    await engine.execute(mem.query, data_source=spec["data_source"])
-                assert conversions(list(ran)) == [], mem.id
-        finally:
-            await engine.aclose()
-            engine.close()
+@pytest.mark.parametrize("corpus", [release_param(c.root.name, c) for c in CORPORA])
+async def test_released_store_queries_load_qualified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, corpus: Corpus,
+) -> None:
+    """Every stored memory query loads without a deprecation; its run is checked by the corpus ``TestOnline``."""
+    storage = offline(corpus, backend=backend, tmp=tmp_path, monkeypatch=monkeypatch)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        memories = [await storage.get_memory(mid) for mid in corpus.memory_ids]
+    assert future_warnings(list(caught)) == []
+    assert [m.id for m in memories] == corpus.memory_ids

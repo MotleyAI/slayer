@@ -67,6 +67,15 @@ def test_trino_seed_uses_trino_types_and_typed_temporals() -> None:
     assert "(7, NULL, DATE '2024-01-01', NULL, TIMESTAMP '2024-01-01 00:00:00', 3.0)" in insert
 
 
+def test_bigquery_seed_types_timestamps_as_datetime_literals() -> None:
+    create, insert = server_table_statements(DT, backend="bigquery")
+    assert create == "CREATE TABLE dt (id INT64, d1 DATE, d2 DATE, t1 DATETIME, t2 DATETIME, n FLOAT64)"
+    assert insert.startswith(
+        "INSERT INTO dt VALUES (1, DATE '2024-01-31', DATE '2024-02-01', "
+        "DATETIME '2024-01-31 23:59:00', DATETIME '2024-02-01 00:01:00', 2.7)"
+    )
+
+
 def test_trino_seed_keeps_text_dates_untyped() -> None:
     insert = next(s for s in server_seed_statements("trino", today=_TODAY) if s.startswith("INSERT INTO orders"))
     assert ", 'x')" in insert

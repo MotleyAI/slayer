@@ -9,7 +9,7 @@ import datetime as dt
 import json
 import threading
 import uuid
-from collections.abc import Generator, Iterable
+from collections.abc import Generator, Iterable, Mapping
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, LiteralString, cast
@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.async_utils import run_sync
 from slayer.core.models import DatasourceConfig, DatasetMetric
+from slayer.core.policy import SessionPolicy
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.flight import _flight_sql_pb2 as fsql_pb
 from slayer.flight.handlers import FlightHandlers
@@ -119,9 +120,10 @@ class FacadeStore(BaseModel):
     datasource: DatasourceConfig
 
 
-async def build_store(base: Path, *, extra: Iterable[str] = ()) -> FacadeStore:
-    """Seed DuckDB (then ``extra``) and ingest every table, plus ``SAVED_METRICS``; ``things`` reaches ``parts``
-    through the reversed ``parts`` edge."""
+async def build_store(base: Path, *, extra: Iterable[str] = (),
+                      updates: Mapping[str, dict[str, Any]] | None = None) -> FacadeStore:
+    """Seed DuckDB (then ``extra``) and ingest every table, plus ``SAVED_METRICS`` and each dataset's ``updates``;
+    ``things`` reaches ``parts`` through the reversed ``parts`` edge."""
     db = str(base / "dev2172.duckdb")
     seed_contractors("duckdb", db, extra=[*statements(), *extra])
     ds = DatasourceConfig(name=DS, type="duckdb", database=db)
@@ -132,6 +134,8 @@ async def build_store(base: Path, *, extra: Iterable[str] = ()) -> FacadeStore:
     for model in models:
         if model.name in SAVED_METRICS:
             model = model.model_copy(update={"metrics": SAVED_METRICS[model.name]})
+        if updates and model.name in updates:
+            model = model.model_copy(update=updates[model.name])
         await storage.save_dataset(model)
     return FacadeStore(storage=storage, datasource=ds)
 
@@ -145,10 +149,10 @@ class Servers(BaseModel):
 
 
 @contextlib.contextmanager
-def serve(store: FacadeStore) -> Generator[Servers]:
+def serve(store: FacadeStore, *, policy: SessionPolicy | None = None) -> Generator[Servers]:
     """A Postgres-wire and a Flight server over ``store``, each with its own engine."""
-    pg_engine = SlayerQueryEngine(storage=store.storage)
-    flight_engine = SlayerQueryEngine(storage=store.storage)
+    pg_engine = SlayerQueryEngine(storage=store.storage, policy=policy)
+    flight_engine = SlayerQueryEngine(storage=store.storage, policy=policy)
     loop, thread, pg_port = _start_pg(engine=pg_engine, storage=store.storage)
     flight = build_server(host="127.0.0.1", port=0,
                           handlers=FlightHandlers(engine=flight_engine))

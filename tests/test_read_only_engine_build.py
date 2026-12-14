@@ -93,17 +93,17 @@ def test_another_postgres_driver_is_refused() -> None:
 # Backends without a read-only mode connect as before
 # ---------------------------------------------------------------------------
 
+# case → (ds type, URL)
 _UNCHANGED_URLS = {
-    "sqlserver": "mssql+pyodbc://u:p@db.invalid/d?driver=ODBC+Driver+18+for+SQL+Server",
-    "snowflake": "snowflake://u:p@acct/db/sc?warehouse=wh",
-    "bigquery": "bigquery://proj/ds",
-    "trino": "trino://u@db.invalid:8080/cat/sc",
-    "oracle": "oracle+oracledb://u:p@db.invalid:1521/?service_name=s",
-    "redshift": "redshift+redshift_connector://u:p@db.invalid:5439/d",
-    "presto": "presto://u@db.invalid:8080/cat/sc",
-    "athena": "awsathena+rest://@athena.us-east-1.amazonaws.com:443/sc?s3_staging_dir=s3%3A%2F%2Fb%2F",
-    "databricks": "databricks://token:t@db.invalid?http_path=/sql/1&catalog=c&schema=s",
-    "spark": "hive://u@db.invalid:10000/d",
+    "sqlserver": ("sqlserver", "mssql+pyodbc://u:p@db.invalid/d?driver=ODBC+Driver+18+for+SQL+Server"),
+    "snowflake": ("snowflake", "snowflake://u:p@acct/db/sc?warehouse=wh"),
+    "bigquery": ("bigquery", "bigquery://proj/ds"),
+    "trino": ("trino", "trino://u@db.invalid:8080/cat/sc"),
+    "redshift": ("redshift", "redshift+redshift_connector://u:p@db.invalid:5439/d"),
+    "presto": ("presto", "presto://u@db.invalid:8080/cat/sc"),
+    "athena": ("athena", "awsathena+rest://K:S@athena.us-east-1.amazonaws.com:443/sc?s3_staging_dir=s3%3A%2F%2Fb%2F"),
+    "databricks": ("databricks", "databricks://token:t@db.invalid?http_path=/sql/1&catalog=c&schema=s"),
+    "spark_impala": ("spark", "impala://db.invalid:10000/d"),
 }
 
 # ``engine_kwargs`` for each before this change, the dialect object aside.
@@ -113,32 +113,32 @@ _UNCHANGED_KWARGS: dict[str, dict[str, Any]] = {
     "snowflake": {"plugins": ["slayer_connection_policy"], "isolation_level": "AUTOCOMMIT"},
     "bigquery": {"plugins": ["slayer_connection_policy"]},
     "trino": {"plugins": ["slayer_connection_policy"]},
-    "oracle": {"plugins": ["slayer_connection_policy"]},
     "redshift": {"plugins": ["slayer_connection_policy"]},
     "presto": {"plugins": ["slayer_connection_policy"]},
     "athena": {"plugins": ["slayer_connection_policy"]},
     "databricks": {"plugins": ["slayer_connection_policy"]},
-    "spark": {"plugins": ["slayer_connection_policy"]},
+    "spark_impala": {"plugins": ["slayer_connection_policy"]},
 }
 
 # How many connect-time listeners each buildable engine's pool had before this change.
 _UNCHANGED_CONNECT_LISTENERS = {"sqlserver": 3, "snowflake": 3, "trino": 1}
 
 
-@pytest.mark.parametrize("ds_type", sorted(_UNCHANGED_URLS))
+@pytest.mark.parametrize("case", sorted(_UNCHANGED_URLS))
 @pytest.mark.parametrize("is_async", [False, True])
-def test_engine_arguments_are_unchanged(ds_type: str, is_async: bool) -> None:
-    ds = DatasourceConfig(name="ds", type=ds_type, connection_string=_UNCHANGED_URLS[ds_type])
+def test_engine_arguments_are_unchanged(case: str, is_async: bool) -> None:
+    ds_type, url = _UNCHANGED_URLS[case]
+    ds = DatasourceConfig(name="ds", type=ds_type, connection_string=url)
     kwargs = connection_policy.engine_kwargs(
-        url=_UNCHANGED_URLS[ds_type], dialect=dialect_for_ds_type(ds_type), datasource=ds, is_async=is_async,
+        url=url, dialect=dialect_for_ds_type(ds_type), datasource=ds, is_async=is_async,
     )
     kwargs.pop("slayer_dialect")
-    assert kwargs == _UNCHANGED_KWARGS[ds_type]
+    assert kwargs == _UNCHANGED_KWARGS[case]
 
 
 @pytest.mark.parametrize("ds_type", sorted(_UNCHANGED_CONNECT_LISTENERS))
 def test_connect_time_setup_is_unchanged(ds_type: str) -> None:
-    ds = DatasourceConfig(name="ds", type=ds_type, connection_string=_UNCHANGED_URLS[ds_type])
+    ds = DatasourceConfig(name="ds", type=ds_type, connection_string=_UNCHANGED_URLS[ds_type][1])
     engine_factory.reset_cache()
     try:
         engine = engine_factory.get_engine(ds)
@@ -150,3 +150,21 @@ def test_connect_time_setup_is_unchanged(ds_type: str) -> None:
     assert on_connect == _UNCHANGED_CONNECT_LISTENERS[ds_type]
     assert options == {}
     assert begin_listeners == []
+
+
+# ---------------------------------------------------------------------------
+# Oracle starts read-only
+# ---------------------------------------------------------------------------
+
+
+def test_an_oracle_engine_starts_read_only() -> None:
+    ds = DatasourceConfig(name="ora", type="oracle", connection_string="oracle+oracledb://u:p@db.invalid:1521/?service_name=s")
+    engine_factory.reset_cache()
+    try:
+        engine = engine_factory.get_engine(ds)
+        on_connect = len(list(engine.pool.dispatch.connect))
+        begin_listeners = list(engine.dispatch.begin)
+    finally:
+        engine_factory.reset_cache()
+    assert on_connect > _UNCHANGED_CONNECT_LISTENERS["trino"]
+    assert len(begin_listeners) == 1

@@ -1,178 +1,55 @@
-"""Translator guard against cross-dataset metric projections.
-
-The catalog-flatten step hides cross-dataset metrics from
-``INFORMATION_SCHEMA.COLUMNS`` and ``pg_catalog.pg_attribute`` so BI tools
-don't discover them and don't emit fingerprint SQL that would put dotted
-names into ``SlayerQuery.metrics[*].name`` (Pydantic rejects the dot).
-But a hand-written SQL can still reach the translator with a cross-dataset
-metric reference. To avoid the verbose Pydantic cascade and to keep result
-keying honest (the engine renames a cross-dataset leaf but preserves the hop
-path), the translator rejects them with
-a clear ``TranslationError`` at the point of resolution.
-
-The guard fires for:
-  * bare column refs that resolve to a cross-dataset metric
-    (``SELECT "customers.row_count" FROM orders``);
-  * aggregate calls that resolve to a cross-dataset metric expression
-    (``SELECT MAX("customers.name") FROM orders``);
-  * the same shapes with an arbitrary alias (``AS cr``) — the guard must
-    test the resolved metric's catalog name, not ``projected_name``;
-  * the HAVING path (``_apply_having`` shares the resolver chokepoint).
-
-Cross-dataset dimensions are unaffected — they translate to multi-hop
-``QueryDimension`` instances that the engine handles natively.
-"""
+"""An aggregate over a related dataset's column, in the select list or ``HAVING``, runs over the wire; a quoted
+dotted name is no column."""
 
 from __future__ import annotations
 
+import datetime as dt
+from typing import Any
+
 import pytest
 
-from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
-from slayer.facade.catalog import FacadeCatalog, build_catalog
-from slayer.facade.translator import QueryResult, TranslationError, translate
+from tests._dev2172_fixtures import Servers
+from tests.facade._wire import jaffle_fixture, pg_columns, pg_rows, pg_sqlstate
+
+servers = jaffle_fixture()
+
+#: statement, rows
+CASES = [
+    pytest.param('SELECT MAX("customers"."name") AS "name_max" FROM "public"."orders"', [("Cy",)],
+                 id="aggregate over a related column"),
+    pytest.param('SELECT COUNT(DISTINCT "customers"."email") AS n FROM "public"."orders"', [(3,)],
+                 id="distinct count over a related column"),
+    pytest.param('SELECT COUNT(*) AS "n" FROM "public"."orders" HAVING MAX("customers"."name") > \'B\'', [(5,)],
+                 id="having keeps the row"),
+    pytest.param('SELECT COUNT(*) AS "n" FROM "public"."orders" HAVING MAX("customers"."name") > \'X\'', [],
+                 id="having drops the row"),
+    pytest.param('SELECT COUNT(*) AS "n" FROM "public"."orders"', [(5,)], id="count of the relation itself"),
+    pytest.param('SELECT MAX("revenue") AS "max_revenue" FROM "public"."orders"', [(50.0,)],
+                 id="aggregate over its own column"),
+    pytest.param('SELECT "customers"."name" FROM "public"."orders" ORDER BY 1 LIMIT 10',
+                 [("Ann",), ("Ann",), ("Bob",), ("Bob",), ("Cy",)], id="a related column, one row per order"),
+    pytest.param('SELECT DATE_TRUNC(\'day\', "stores"."opened_at") AS "d" FROM "public"."orders" '
+                 "WHERE store_id IS NOT NULL ORDER BY 1",
+                 [(dt.datetime(2020, 1, 1),)] * 2 + [(dt.datetime(2021, 6, 1),)] * 2, id="a related time bucket"),
+]
 
 
-def _catalog() -> FacadeCatalog:
-    orders = SlayerDataset(
-        name="orders", data_source="jaffle", sql_table="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="customer_id", datatype=DataType.INTEGER),
-            DatasetField(name="total", datatype=DataType.FLOAT),
-            DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-        ],
-        relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
-    )
-    customers = SlayerDataset(
-        name="customers", data_source="jaffle", sql_table="customers",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="name", datatype=DataType.STRING),
-            DatasetField(name="email", datatype=DataType.STRING),
-        ],
-    )
-    return build_catalog(datasets_by_datasource={"jaffle": [orders, customers]})
+@pytest.mark.parametrize(("sql", "rows"), CASES)
+def test_a_statement_reaching_a_related_dataset(servers: Servers, sql: str, rows: list[tuple[Any, ...]]) -> None:
+    assert pg_rows(servers, sql) == rows
 
 
-def _translate(sql: str) -> QueryResult:
-    return translate(sql, _catalog(), dialect="postgres")
+def test_an_unaliased_aggregate_is_named_by_its_text(servers: Servers) -> None:
+    assert pg_columns(servers, 'SELECT MAX("customers"."name") FROM "public"."orders"') == ['MAX("customers"."name")']
 
 
-# --- Bare cross-dataset metric projection ------------------------------------
+#: statement → SQLSTATE
+REFUSALS = [
+    pytest.param('SELECT "customers.row_count" FROM "public"."orders"', "42703", id="generated cross-dataset metric"),
+    pytest.param('SELECT "customers.name" FROM "public"."orders"', "42703", id="quoted dotted path"),
+]
 
 
-def test_bare_cross_model_metric_projection_rejected() -> None:
-    sql = 'SELECT "customers.row_count" FROM "public"."orders"'
-    with pytest.raises(TranslationError) as exc_info:
-        _translate(sql)
-    msg = str(exc_info.value)
-    assert "cross-dataset" in msg.lower()
-    assert "customers.row_count" in msg
-
-
-def test_bare_cross_model_metric_projection_with_alias_rejected() -> None:
-    """The guard must test the underlying catalog metric name, not the
-    user-supplied alias — otherwise a one-character alias slips by and
-    silently mis-keys the engine result (the engine keeps the hop path;
-    the SlayerQuery alias drops it)."""
-    sql = 'SELECT "customers.row_count" AS "cr" FROM "public"."orders"'
-    with pytest.raises(TranslationError) as exc_info:
-        _translate(sql)
-    msg = str(exc_info.value)
-    assert "cross-dataset" in msg.lower()
-
-
-# --- Aggregate over cross-dataset column -------------------------------------
-
-
-def test_aggregate_over_cross_model_column_rejected() -> None:
-    sql = 'SELECT MAX("customers"."name") FROM "public"."orders"'
-    with pytest.raises(TranslationError) as exc_info:
-        _translate(sql)
-    msg = str(exc_info.value)
-    assert "cross-dataset" in msg.lower()
-
-
-def test_aggregate_over_cross_model_column_with_alias_rejected() -> None:
-    sql = 'SELECT MAX("customers"."name") AS "name_max" FROM "public"."orders"'
-    with pytest.raises(TranslationError) as exc_info:
-        _translate(sql)
-    msg = str(exc_info.value)
-    assert "cross-dataset" in msg.lower()
-
-
-def test_count_distinct_over_cross_model_column_rejected() -> None:
-    sql = 'SELECT COUNT(DISTINCT "customers"."email") FROM "public"."orders"'
-    with pytest.raises(TranslationError) as exc_info:
-        _translate(sql)
-    assert "cross-dataset" in str(exc_info.value).lower()
-
-
-# --- HAVING path -------------------------------------------------------------
-
-
-def test_having_cross_model_aggregate_rejected() -> None:
-    """HAVING calls ``_metric_for_aggregate`` — same chokepoint as the
-    projection aggregate path, so the guard catches it once placed
-    inside ``_metric_for_aggregate``."""
-    sql = (
-        'SELECT COUNT(*) AS "n" FROM "public"."orders" '
-        'HAVING MAX("customers"."name") > \'X\''
-    )
-    with pytest.raises(TranslationError) as exc_info:
-        _translate(sql)
-    assert "cross-dataset" in str(exc_info.value).lower()
-
-
-# --- Sanity: same-dataset and cross-dataset dimension paths still work ------
-
-
-def test_same_model_metric_still_works() -> None:
-    sql = 'SELECT COUNT(*) AS "n" FROM "public"."orders"'
-    result = _translate(sql)
-    assert isinstance(result, QueryResult)
-
-
-def test_same_model_aggregate_still_works() -> None:
-    sql = 'SELECT MAX("total") AS "max_total" FROM "public"."orders"'
-    result = _translate(sql)
-    assert isinstance(result, QueryResult)
-
-
-def test_cross_model_dimension_projection_still_works() -> None:
-    """Cross-dataset dimensions translate to multi-hop ``QueryDimension`` which
-    the engine handles natively (per CLAUDE.md result-column-naming
-    rules). The guard MUST NOT fire on dimensions."""
-    sql = 'SELECT "customers"."name" FROM "public"."orders" LIMIT 10'
-    result = _translate(sql)
-    assert isinstance(result, QueryResult)
-
-
-def test_cross_model_time_dimension_truncation_still_works() -> None:
-    """Time-grain over a cross-dataset TIMESTAMP dimension stays a
-    dimension path, not a metric — guard must not fire."""
-    customers_with_time = SlayerDataset(
-        name="customers", data_source="jaffle", sql_table="customers",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="signed_up_at", datatype=DataType.DATETIME),
-        ],
-    )
-    orders = SlayerDataset(
-        name="orders", data_source="jaffle", sql_table="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="customer_id", datatype=DataType.INTEGER),
-        ],
-        relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
-    )
-    cat = build_catalog(
-        datasets_by_datasource={"jaffle": [orders, customers_with_time]},
-    )
-    sql = (
-        'SELECT DATE_TRUNC(\'day\', "customers"."signed_up_at") AS "d" '
-        'FROM "public"."orders"'
-    )
-    result = translate(sql, cat, dialect="postgres")
-    assert isinstance(result, QueryResult)
+@pytest.mark.parametrize(("sql", "sqlstate"), REFUSALS)
+def test_a_quoted_dotted_name_is_no_column(servers: Servers, sql: str, sqlstate: str) -> None:
+    assert pg_sqlstate(servers, sql) == sqlstate

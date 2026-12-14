@@ -89,7 +89,7 @@ def _plan(expression: str, datasets=None, mode=None):
 def _host_rooted_wrapping(planned: PlannedQuery, agg: str) -> list[RegroupAttachPlan]:
     return [
         a for a in planned.regroup_attach_plans
-        if a.attach_phase == "combined" and a.producer_root_dataset is None
+        if a.attach_phase == "combined" and a.producer_root == "orders"
         and any(isinstance(s.original_key, AggregateKey) and s.original_key.agg == agg
                 for s in a.substitutions)
     ]
@@ -112,7 +112,7 @@ class TestCrossingAttachedInputInline:
 
     def test_cross_model_input_attaches_at_its_home(self):
         [row] = [a for a in _plan(KWARG).regroup_attach_plans if a.attach_phase == "row"]
-        assert row.producer_root_dataset == "customers"
+        assert row.producer_root == "customers"
 
     @pytest.mark.parametrize("formula,_agg,_kind,expected", CASES)
     async def test_values(self, orders_engine, formula, _agg, _kind, expected):

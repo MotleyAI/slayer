@@ -6,13 +6,18 @@ The reference is the previous rewrite: the unscoped SQL, parsed, scoped and rend
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
-from typing import Any, Optional
+import contextlib
+from collections.abc import AsyncGenerator, Iterator
+from typing import Any, LiteralString, Optional, cast
 
+import psycopg
 import pytest
+import pytest_asyncio
 import sqlglot
 from sqlglot import exp
 from pytest_postgresql import factories
+from pytest_postgresql.executor import PostgreSQLExecutor
+from pytest_postgresql.janitor import DatabaseJanitor
 
 from slayer.core.errors import ForcedFilterError
 from slayer.core.models import DatasourceConfig
@@ -44,10 +49,10 @@ from tests._dev2189_fixtures import (
     stub_has_column,
 )
 from tests._engine_helpers import owned_query_engine
+from tests._module_engines import MODULE_LOOP, checked
 from tests._pg_helpers import client_datasource
 
 postgresql_proc = factories.postgresql_proc(port=None)
-postgresql = factories.postgresql("postgresql_proc")
 
 CASES = [
     pytest.param(policy, shape, id=f"{policy}-{shape}")
@@ -95,30 +100,65 @@ async def _assert_parity(
             assert row_values(rows) == row_values(reference_rows)
 
 
+Shared = tuple[str, SlayerQueryEngine, DatasourceConfig]
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=["sqlite", "duckdb"])
+async def file_backend(request: pytest.FixtureRequest) -> AsyncGenerator[Shared]:
+    """Read-only ``(backend, engine, datasource)``, one per backend per module."""
+    async with checked(file_engine(request.param)) as (engine, ds):
+        yield request.param, engine, ds
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=EMITTED_DIALECTS)
+async def emitted(request: pytest.FixtureRequest) -> AsyncGenerator[Shared]:
+    """Read-only ``(dialect, engine, datasource)``, one per dialect per module."""
+    async with checked(emission_engine(request.param)) as (engine, ds):
+        yield request.param, engine, ds
+
+
+@MODULE_LOOP
 @pytest.mark.parametrize(("policy", "shape"), CASES)
-@pytest.mark.parametrize("backend", ["sqlite", "duckdb"])
 async def test_scoped_sql_and_rows_match_the_previous_rewrite(
-    backend: str, policy: str, shape: str, monkeypatch: pytest.MonkeyPatch,
+    file_backend: Shared, policy: str, shape: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with file_engine(backend) as (engine, ds):
-        await _assert_parity(engine=engine, ds=ds, dialect=backend, policy=policy, shape=shape,
-                             monkeypatch=monkeypatch, executed=True)
+    backend, engine, ds = file_backend
+    await _assert_parity(engine=engine, ds=ds, dialect=backend, policy=policy, shape=shape,
+                         monkeypatch=monkeypatch, executed=True)
 
 
-@pytest.fixture
-async def pg_engine(postgresql, tmp_path) -> AsyncGenerator[tuple[SlayerQueryEngine, DatasourceConfig]]:
-    cur = postgresql.cursor()
-    for stmt in seed_statements("postgres"):
-        cur.execute(stmt)
-    postgresql.commit()
-    ds = client_datasource(postgresql.info, name="test")
-    storage = YAMLStorage(base_dir=str(tmp_path))
+@pytest.fixture(scope="module")
+def pg_database(postgresql_proc: PostgreSQLExecutor) -> Iterator[DatasourceConfig]:
+    """One seeded database for the module."""
+    proc = postgresql_proc
+    with DatabaseJanitor(user=proc.user, host=proc.host, port=proc.port, dbname=f"{proc.dbname}_rls",
+                         template_dbname=proc.template_dbname, version=proc.version, password=proc.password) as db:
+        with psycopg.connect(dbname=db.dbname, user=proc.user, password=proc.password, host=proc.host,
+                             port=proc.port, options=proc.options) as conn:
+            for stmt in seed_statements("postgres"):
+                conn.execute(cast(LiteralString, stmt))
+            conn.commit()
+            ds = client_datasource(conn.info, name="test")
+        yield ds
+
+
+@contextlib.asynccontextmanager
+async def _pg_engine(ds: DatasourceConfig, base_dir: str) -> AsyncGenerator[SlayerQueryEngine]:
+    storage = YAMLStorage(base_dir=base_dir)
     async with owned_query_engine(storage=storage, datasources=[ds]) as engine:
         await save_datasets(storage)
         await save_query_backed(engine)
-        yield engine, ds
+        yield engine
 
 
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def pg_engine(pg_database: DatasourceConfig, tmp_path_factory: pytest.TempPathFactory,
+                    ) -> AsyncGenerator[tuple[SlayerQueryEngine, DatasourceConfig]]:
+    async with checked(_pg_engine(pg_database, str(tmp_path_factory.mktemp("rls_pg")))) as engine:
+        yield engine, pg_database
+
+
+@MODULE_LOOP
 @pytest.mark.parametrize(("policy", "shape"), CASES)
 async def test_scoped_sql_and_rows_match_the_previous_rewrite_on_postgres(
     pg_engine: tuple[SlayerQueryEngine, DatasourceConfig], policy: str, shape: str,
@@ -129,15 +169,15 @@ async def test_scoped_sql_and_rows_match_the_previous_rewrite_on_postgres(
                          monkeypatch=monkeypatch, executed=True)
 
 
+@MODULE_LOOP
 @pytest.mark.parametrize(("policy", "shape"), CASES)
-@pytest.mark.parametrize("dialect", EMITTED_DIALECTS)
 async def test_scoped_sql_matches_the_previous_rewrite_on_emission(
-    dialect: str, policy: str, shape: str, monkeypatch: pytest.MonkeyPatch,
+    emitted: Shared, policy: str, shape: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    dialect, engine, ds = emitted
     monkeypatch.setattr(SlayerSQLClient, "server_profile", correlating_profile)
-    async with emission_engine(dialect) as (engine, ds):
-        await _assert_parity(engine=engine, ds=ds, dialect=dialect, policy=policy, shape=shape,
-                             monkeypatch=monkeypatch, executed=False)
+    await _assert_parity(engine=engine, ds=ds, dialect=dialect, policy=policy, shape=shape,
+                         monkeypatch=monkeypatch, executed=False)
 
 
 @pytest.mark.parametrize("policy", ["column_pass", "join_multi_hop"])

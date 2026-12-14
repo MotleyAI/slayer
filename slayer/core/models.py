@@ -17,7 +17,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy.engine import URL as _SA_URL
 from sqlglot.errors import SqlglotError
 from sqlglot.tokenizer_core import TokenType
 from sqlglot.tokens import Tokenizer
@@ -43,13 +42,19 @@ from slayer.core.enums import (
     builtin_empty_value,
     type_display,
 )
-from slayer.core.errors import AmbiguousAggregationError, AmbiguousReferenceError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError
+from slayer.core.errors import AmbiguousAggregationError, AmbiguousReferenceError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import NAME_PATTERN, folded_collisions, match_name
 from slayer.core import vocabulary
 from slayer.core.stored_rewrites import stored_input_rewritten
 from slayer.core.vocabulary import SOURCE_ORIGIN_KEYS, Spellings, attribute_used, converted_document, converted_input, method_twin, name_twins, old_keywords, renamed_input, same_ignoring_deprecations
-from slayer.core.warnings import DeprecatedInputWarning, NameCollisionWarning, SlayerUnknownStoredKeyWarning, UnknownStoredKeyWarning
+from slayer.core.warnings import (
+    BuiltinAggregationCaseWarning,
+    DeprecatedInputWarning,
+    NameCollisionWarning,
+    SlayerUnknownStoredKeyWarning,
+    UnknownStoredKeyWarning,
+)
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, GranularitySpec, definition_error, granularity_key
 from slayer.core.keys import RESERVED_SCALAR_NAMES
@@ -62,15 +67,14 @@ from slayer.core.field_expression import (
 )
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.sql_predicate import parse_sql_predicate
-from slayer.sql.window_detect import WINDOW_IN_FILTER_ERROR, has_window_function
 from slayer.storage.migrations import CURRENT_VERSIONS, in_stored_document, migrate as _migrate_schema, migrating_document
 
 if TYPE_CHECKING:
-    from slayer.core.query import SlayerQuery
+    from slayer.core.query import SetQuery, SlayerQuery
 
-    _SourceQueries = list[SlayerQuery] | None
+    _SourceQueries = Sequence[SlayerQuery | SetQuery] | None
 else:
-    _SourceQueries = list | None  # items are SlayerQuery (``_coerce_source_queries``); the import is circular
+    _SourceQueries = list | None  # items are SlayerQuery or SetQuery (``_coerce_source_queries``); the import is circular
 
 
 logger = logging.getLogger(__name__)
@@ -101,14 +105,14 @@ class _SubstringRule:
 
 # ``__`` is allowed in names; only the internal ``__slayer_`` prefix
 # is reserved, so user input cannot spoof the parser's placeholder identifiers.
-_RESERVED_NAME_PREFIX = "__slayer_"
+RESERVED_NAME_PREFIX = "__slayer_"
 
 
 def _reject_reserved_prefix(name: str, label: str) -> None:
     """Reject the SLayer-internal ``__slayer_`` name prefix (P3)."""
-    if name.startswith(_RESERVED_NAME_PREFIX):
+    if name.startswith(RESERVED_NAME_PREFIX):
         raise ValueError(
-            f"{label} '{name}' must not start with {_RESERVED_NAME_PREFIX!r}; "
+            f"{label} '{name}' must not start with {RESERVED_NAME_PREFIX!r}; "
             f"that prefix is reserved for SLayer-internal identifiers."
         )
 
@@ -185,6 +189,7 @@ def is_base_field_sql(sql: str | None) -> bool:
 def physical_column_sql(*, sql: str | None, name: str) -> str:
     """The unquoted physical identifier of a base field, else ``name``."""
     return (unquoted_identifier(sql) if sql is not None else None) or name
+
 
 
 def check_element_type(*, name: str, data_type: DataType | None, element_type: DataType | None) -> None:
@@ -358,6 +363,8 @@ class DatasetField(DatasetPart):
     distinct_count: int | None = None  # true cardinality at profile time
     # Runtime-only (never persisted): stale respellings of a generated query-backed field.
     _respellings: tuple[str, ...] = PrivateAttr(default=())
+    # Runtime-only: a column of SLayer's own relation, declared by its exact spelling.
+    _exact: bool = PrivateAttr(default=False)
     # Runtime-only: the definition came from the deprecated ``sql`` spelling.
     _from_sql: bool = PrivateAttr(default=False)
     # Runtime-only: the native SQL this field runs on its datasource (``with_native``); ``None`` is unresolved.
@@ -365,6 +372,9 @@ class DatasetField(DatasetPart):
     _resolved: bool = PrivateAttr(default=False)
     # Runtime-only: the native SQL holds a window function (a column of the dataset's materialised relation).
     _windowed: bool = PrivateAttr(default=False)
+    # Runtime-only: every window order item of the native SQL states its NULL placement (Mode B: Ossie's), which
+    # emission keeps written whatever the database's default.
+    _states_nulls: bool = PrivateAttr(default=False)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -432,17 +442,23 @@ class DatasetField(DatasetPart):
         """Whether this field carries the native SQL it runs on its datasource."""
         return self._resolved
 
-    def with_native(self, native: str | None, *, windowed: bool = False) -> "DatasetField":
-        """A copy running ``native`` (``None``: the source column of its name); ``windowed`` when it holds a window."""
+    def with_native(self, native: str | None, *, windowed: bool = False, states_nulls: bool = False) -> "DatasetField":
+        """A copy running ``native`` (``None``: the source column of its name); ``windowed`` when it holds a window,
+        ``states_nulls`` when its windows' NULL placement is Mode B's."""
         out = self.model_copy()
-        out._native, out._resolved, out._windowed = native, True, windowed
+        out._native, out._resolved, out._windowed, out._states_nulls = native, True, windowed, states_nulls
         return out
 
     def unresolved(self) -> "DatasetField":
         """A copy whose running SQL is resolved again from its forms."""
         out = self.model_copy()
-        out._native, out._resolved, out._windowed = None, False, False
+        out._native, out._resolved, out._windowed, out._states_nulls = None, False, False, False
         return out
+
+    @property
+    def states_nulls(self) -> bool:
+        """Whether every window order item of the definition states its NULL placement, kept as written."""
+        return self._states_nulls
 
     @property
     def windowed(self) -> bool:
@@ -557,7 +573,13 @@ class DatasetField(DatasetPart):
     def physical_quoted(self) -> bool:
         """Whether this base field quotes its physical name (an exact-case name)."""
         text = (self.definition_sql or "").strip()
-        return self.is_base and len(text) > 1 and text[0] == text[-1] == '"'
+        return self.is_base and (self._exact or (len(text) > 1 and text[0] == text[-1] == '"'))
+
+    def exactly_spelled(self) -> "DatasetField":
+        """A copy reading its column by its exact spelling, as SLayer declares its own relations' columns."""
+        out = self.model_copy()
+        out._exact = True
+        return out
 
     @property
     def needs_expansion(self) -> bool:
@@ -605,7 +627,7 @@ def source_reader(dataset: "SlayerDataset", *, qualifier: str, column: str, quot
     """The runtime reader ``qualifier.column`` names on ``dataset`` when ``qualifier`` is the source qualifier."""
     if not is_source_qualifier(qualifier, dataset=dataset):
         return None
-    return dataset.get_field(source_reader_name(column, quoted=quoted), quoted=True)
+    return dataset.get_field(source_reader_name(column, quoted=quoted), exact=True)
 
 
 def list_operations_hint(field: DatasetField) -> str:
@@ -689,13 +711,6 @@ def check_metric_name(name: str, *, what: str) -> str:
     return name
 
 
-def check_metric_text(text: str, *, what: str) -> str:
-    """Reject raw ``OVER (...)`` window SQL — unparseable by the expression grammar."""
-    if has_window_function(text):
-        raise ValueError(f"{what} '{text}' {WINDOW_IN_FILTER_ERROR}")
-    return text
-
-
 class MetricBase(BaseModel):
     """A metric's substitution state: its text as written and the variables its binding reads."""
 
@@ -755,7 +770,7 @@ class DatasetMetric(MetricBase, DatasetPart):
         return check_metric_name(v, what="DatasetMetric name")
 
     @model_validator(mode="after")
-    def _reject_raw_window_function(self) -> "DatasetMetric":
+    def _require_portable_text(self) -> "DatasetMetric":
         if self.load_warning is not None:
             return self
         text = portable_text(self.expression)
@@ -763,7 +778,6 @@ class DatasetMetric(MetricBase, DatasetPart):
             carried = ", ".join(dialect_tokens(self.expression)) or "none"
             raise FieldExpressionError(owner=f"Metric {self.name!r}", reason=f"has no portable sql (dialects carried: "
                                        f"{carried}); only sql or an OSSIE_SQL_2026 entry is evaluated.")
-        check_metric_text(text, what="DatasetMetric expression")
         return self
 
     @property
@@ -877,6 +891,11 @@ class Aggregation(DatasetPart):
         allowed = ", ".join(t.value for t in DataType)
         raise ValueError(f"Aggregation '{info.data.get('name')}' has datatype {v!r}, not one of: {allowed}")
 
+    @property
+    def param_names(self) -> list[str]:
+        """The declared parameter names, in order."""
+        return [p.name for p in self.params]
+
     @field_validator("name")
     @classmethod
     def _validate_name(cls, v: str) -> str:
@@ -955,6 +974,12 @@ def aggregation_definition(*, owner: "SlayerDataset | None", agg: str) -> Aggreg
     return None if name is None else next(a for a in declared if a.name == name)
 
 
+def builtin_case_warnings(dataset: "SlayerDataset") -> list[BuiltinAggregationCaseWarning]:
+    """One warning per aggregation of ``dataset`` whose name equals a built-in's only without case."""
+    return [BuiltinAggregationCaseWarning(dataset=dataset.name, aggregation=a.name, builtin=a.name.lower())
+            for a in dataset.aggregations if a.name.lower() in BUILTIN_AGGREGATIONS and a.name != a.name.lower()]
+
+
 def shadows_library_function(aggregation: Aggregation) -> bool:
     """Whether ``aggregation`` takes a Mode-B function or function-spelling name."""
     return aggregation.name.lower() in RESERVED_SCALAR_NAMES
@@ -976,6 +1001,15 @@ class EmptyList(BaseModel):
 EmptyValue = int | EmptyList | None
 
 
+class JoinedColumns(BaseModel):
+    """One alias's columns in its joined relation: each field's (``fields``: field to column) and its row identity's."""
+
+    model_config = ConfigDict(frozen=True)
+
+    fields: dict[str, str]
+    identity: str
+
+
 def empty_value(*, agg: str, definition: Aggregation | None, element_type: DataType | None = None) -> EmptyValue:
     """``agg``'s value over no rows (``element_type``: a list aggregation's input type); a declared ``expression``
     overrides the built-in's."""
@@ -994,23 +1028,20 @@ def rendered_expression(*, agg: str, definition: Aggregation | None) -> str | No
 
 
 def _coerce_source_queries(v: Any) -> Any:
-    """Parse source_queries dicts → SlayerQuery (lazy import breaks a cycle; raises ValueError for Pydantic)."""
+    """Parse source_queries dicts → SlayerQuery or SetQuery (lazy import breaks a cycle; raises ValueError for Pydantic)."""
     if v is None:
         return v
     if not isinstance(v, list):
         raise ValueError(f"source_queries must be a list, got {type(v).__name__}")
-    from slayer.core.query import SlayerQuery  # ALLOW(import-not-top): circular — slayer.core.query imports SlayerDataset/DatasetMetric from this module
+    from slayer.core.query import SetQuery, SlayerQuery, query_list_entry  # ALLOW(import-not-top): circular — slayer.core.query imports SlayerDataset/DatasetMetric from this module
     result = []
     for i, item in enumerate(v):
-        if isinstance(item, SlayerQuery):
-            result.append(item)
-        elif isinstance(item, dict):
-            result.append(SlayerQuery.model_validate(item))
-        else:
+        if not isinstance(item, (SlayerQuery, SetQuery, dict)):
             raise ValueError(
-                f"source_queries[{i}] must be a SlayerQuery or dict, "
+                f"source_queries[{i}] must be a SlayerQuery, a SetQuery or a dict, "
                 f"got {type(item).__name__}"
             )
+        result.append(query_list_entry(item))
     return result
 
 
@@ -1397,12 +1428,40 @@ class SlayerDataset(DatasetPart):
     _query_local: frozenset[str] = PrivateAttr(default=frozenset())
     # Runtime-only: a stage's dataset whose rows restrict its population.
     _restricts_rows: bool = PrivateAttr(default=False)
+    # Runtime-only: a joined population's aliases (each its edge to that alias's rows) and their columns.
+    _joined_columns: dict[str, JoinedColumns] = PrivateAttr(default_factory=dict)
+    # Runtime-only: a raw-row stage's carried aliases (each its edge), their rows, and each one's identity column and
+    # ``(column, field)`` pairs.
+    _carried_aliases: tuple[str, ...] = PrivateAttr(default=())
+    _carried_rows: tuple["SlayerDataset", ...] = PrivateAttr(default=())
+    _carried_fields: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = PrivateAttr(default_factory=dict)
+    # Runtime-only: the metrics a raw-row stage carries, and a restricted one's column marking its rows.
+    _carried_metrics: frozenset[str] = PrivateAttr(default=frozenset())
+    _presence: str | None = PrivateAttr(default=None)
+    # Runtime-only: the columns a stage carries that its relation does not show.
+    _carried_columns: frozenset[str] = PrivateAttr(default=frozenset())
+    # Runtime-only: a raw-row stage's carried metrics a field of the same name shadows.
+    _shadowed_metrics: frozenset[str] = PrivateAttr(default=frozenset())
+    # Runtime-only: one alias's rows of a joined population: their identity field.
+    _alias_key: str | None = PrivateAttr(default=None)
     # Runtime-only: key sets unique by construction (a stage's grain, a per-query row number).
     _constructed_keys: tuple[tuple[str, ...], ...] = PrivateAttr(default=())
+    _singleton: bool = PrivateAttr(default=False)
 
     @property
     def constructed_keys(self) -> list[list[str]]:
         return [list(k) for k in self._constructed_keys]
+
+    @property
+    def singleton(self) -> bool:
+        """At most one row by construction: a stage that aggregates with no dimensions."""
+        return self._singleton
+
+    def as_singleton(self) -> "SlayerDataset":
+        """A copy marked ``singleton``."""
+        out = self.model_copy()
+        out._singleton = True
+        return out
 
     def with_constructed_keys(self, keys: Sequence[Sequence[str]]) -> "SlayerDataset":
         """A copy whose ``keys`` are unique by construction (trusted, never refuted by data)."""
@@ -1543,19 +1602,6 @@ class SlayerDataset(DatasetPart):
             )
         return self
 
-    # NOSONAR S3516 — Pydantic v2 @model_validator(mode="after") must return self.
-    @model_validator(mode="after")
-    def _reject_metrics_on_query_backed(self) -> "SlayerDataset":
-        """A query-backed dataset may not declare ``metrics`` directly — they never take effect."""
-        if self.source_queries and self.metrics:
-            raise ValueError(
-                f"Dataset '{self.name}': a query-backed dataset (source_queries) "
-                f"cannot declare metrics directly — they never take effect. "
-                f"Declare the metric in the backing query's final stage, or add "
-                f"it with a DatasetExtension at query time."
-            )
-        return self
-
     @property
     def explicit_spelling(self) -> str | None:
         """A query stage's user spelling in relationship paths, when it differs from ``name``."""
@@ -1579,6 +1625,80 @@ class SlayerDataset(DatasetPart):
         out = self.model_copy()
         out._restricts_rows = restricts
         return out
+
+    @property
+    def joined_aliases(self) -> tuple[str, ...]:
+        """A joined population's aliases (semantics Axiom 16); empty for any other dataset."""
+        return tuple(self._joined_columns)
+
+    @property
+    def joined_columns(self) -> dict[str, JoinedColumns]:
+        """A joined population's columns by alias; empty for any other dataset."""
+        return self._joined_columns
+
+    def joined_column_owner(self, column: str) -> tuple[str, str] | None:
+        """``(alias, field)`` of a joined population's field column ``column``; ``None`` for any other."""
+        return next(((alias, field) for alias, cols in self._joined_columns.items()
+                     for field, held in cols.fields.items() if held == column), None)
+
+    def with_joined_columns(self, columns: dict[str, JoinedColumns]) -> "SlayerDataset":
+        out = self.model_copy()
+        out._joined_columns = dict(columns)
+        return out
+
+    @property
+    def carried_aliases(self) -> tuple[str, ...]:
+        """A raw-row stage's aliases of a joined population it reads, each an edge to that alias's rows."""
+        return self._carried_aliases
+
+    @property
+    def carried_rows(self) -> tuple["SlayerDataset", ...]:
+        """The rows of each carried alias, read beside this dataset."""
+        return self._carried_rows
+
+    @property
+    def shadowed_metrics(self) -> frozenset[str]:
+        """Carried metric names a field of this stage shadows: refused when read."""
+        return self._shadowed_metrics
+
+    @property
+    def alias_key(self) -> str | None:
+        """The identity field of one alias's rows of a joined population; ``None`` for any other dataset."""
+        return self._alias_key
+
+    def with_alias_key(self, key: str) -> "SlayerDataset":
+        out = self.model_copy()
+        out._alias_key = key
+        return out
+
+    @property
+    def carried_fields(self) -> dict[str, tuple[str, tuple[tuple[str, str], ...]]]:
+        """Each carried alias's identity field and ``(stage field, field)`` pairs."""
+        return self._carried_fields
+
+    def with_carried(self, *, aliases: tuple[str, ...], rows: tuple["SlayerDataset", ...],
+                     fields: dict[str, tuple[str, tuple[tuple[str, str], ...]]],
+                     shadowed: frozenset[str], metrics: frozenset[str] = frozenset(),
+                     presence: str | None = None, columns: frozenset[str] = frozenset()) -> "SlayerDataset":
+        out = self.model_copy()
+        out._carried_aliases, out._carried_rows, out._shadowed_metrics = aliases, rows, shadowed
+        out._carried_fields, out._carried_metrics, out._presence = fields, metrics, presence
+        out._carried_columns = columns
+        return out
+
+    @property
+    def carried_columns(self) -> frozenset[str]:
+        """The columns this stage carries that its relation does not show."""
+        return self._carried_columns
+
+    @property
+    def presence(self) -> str | None:
+        """A restricted raw-row stage's column marking its rows; ``None`` for any other dataset."""
+        return self._presence
+
+    def counts_present_rows(self, metric: str) -> bool:
+        """Whether ``metric``, carried from this restricted stage's population, counts only its rows' associates."""
+        return self._presence is not None and metric in self._carried_metrics
 
     @property
     def population_spine(self) -> bool:
@@ -1650,14 +1770,14 @@ class SlayerDataset(DatasetPart):
         temporal = [c.name for c in self.fields if c.datatype in TEMPORAL_DATATYPES]
         return temporal[0] if len(temporal) == 1 else None
 
-    def get_field(self, name: str, *, quoted: bool = False) -> DatasetField | None:
+    def get_field(self, name: str, *, quoted: bool = False, exact: bool = False) -> DatasetField | None:
         """The field ``name`` reaches (``slayer.core.names.match_name``)."""
-        found = match_name(name=name, declared=[c.name for c in self.fields], quoted=quoted)
+        found = match_name(name=name, declared=[c.name for c in self.fields], quoted=quoted, exact=exact)
         return None if found is None else next(c for c in self.fields if c.name == found)
 
-    def get_metric(self, name: str, *, quoted: bool = False) -> DatasetMetric | None:
+    def get_metric(self, name: str, *, quoted: bool = False, exact: bool = False) -> DatasetMetric | None:
         """The saved metric ``name`` reaches (``slayer.core.names.match_name``)."""
-        found = match_name(name=name, declared=[m.name for m in self.metrics if m.name], quoted=quoted)
+        found = match_name(name=name, declared=[m.name for m in self.metrics if m.name], quoted=quoted, exact=exact)
         return None if found is None else next(m for m in self.metrics if m.name == found)
 
     def get_aggregation(self, name: str, *, quoted: bool = False) -> Aggregation | None:
@@ -1742,7 +1862,7 @@ class DatasourceConfig(AtomicAssignment):
     port: int | None = None
     database: str | None = None
     username: str | None = None
-    password: str | None = None
+    password: str | None = Field(default=None, repr=False)
     connection_string: str | None = None
     schema_name: str | None = None
     # Unlike ``schema_name`` (upstream physical schema), this is the schema the
@@ -1762,6 +1882,21 @@ class DatasourceConfig(AtomicAssignment):
     oauth_credentials_json: str | None = Field(default=None, repr=False)
     # Postgres-specific: reached through a transaction-mode pooler (e.g. PgBouncer), so session state is never set.
     transaction_pooler: bool = False
+    # Read by the types whose dialect declares them (``connection_fields``); unset by default.
+    catalog: str | None = None
+    http_path: str | None = None
+    client_id: str | None = None
+    client_secret: str | None = Field(default=None, repr=False)
+    service_name: str | None = None
+    sid: str | None = None
+    tls: bool | None = None
+    ca_certificate: str | None = Field(default=None, repr=False, description="PEM text of the CA to verify TLS against.")
+    region: str | None = None
+    s3_staging_dir: str | None = None
+    workgroup: str | None = None
+    transport: str | None = None
+    auth_mechanism: str | None = None
+    connect_timeout: float | None = Field(default=None, description="Seconds a connection may take to establish.")
     granularities: list[CustomGranularity] = Field(
         default_factory=list,
         description=(
@@ -1838,54 +1973,25 @@ class DatasourceConfig(AtomicAssignment):
         """The custom granularities keyed by ``granularity_key``."""
         return {granularity_key(g.name): g for g in self.granularities}
 
-    def _get_tsql_connection_string(self) -> str:
-        return _SA_URL.create(
-            "mssql+pyodbc",
-            username=self.username or None,
-            password=self.password or None,
-            host=self.host or "localhost",
-            port=self.port,
-            database=self.database or "",
-            query={
-                "driver": "ODBC Driver 18 for SQL Server",
-                "TrustServerCertificate": "yes",
-            },
-        ).render_as_string(hide_password=False)
+    def check_connection(self) -> list[str]:
+        """Refuse connection fields this datasource cannot connect with (``DatasourceFieldError``); returns the
+        warnings, which only a save reports."""
+        if self.type is None and not self.connection_string:
+            raise DatasourceFieldError(
+                datasource_name=self.name, ds_type=None, fields=["type"],
+                reason="a datasource without a connection_string needs a type",
+            )
+        return dialect_for_ds_type(self.type).check_connection_fields(self)
 
     def get_connection_string(self) -> str:
-        """The connection URL; one naming no driver gets the type's default driver."""
-        return dialect_for_ds_type(self.type).driver_facts(self.type).pin_default_driver(
-            self._unpinned_connection_string()
-        )
-
-    def _unpinned_connection_string(self) -> str:
-        if self.connection_string:
-            return self.connection_string
-        # Dialect-specific hook (e.g. Snowflake); others return None and fall through.
+        """The connection URL, once the fields pass ``check_connection``; one naming no driver gets the type's
+        default driver."""
+        self.check_connection()
         dialect = dialect_for_ds_type(self.type)
-        url_from_dialect = dialect.build_connection_url(self)
-        if url_from_dialect is not None:
-            return str(url_from_dialect)
-        if self.type in ("sqlite", "duckdb"):
-            return f"{self.type}:///{self.database}"
-        if self.type in ("mssql", "sqlserver", "tsql"):
-            return self._get_tsql_connection_string()
-        driver = dialect.driver_facts(self.type).url_scheme
-        host, port = self._split_host_port()
-        if driver is None:
-            # Mirrors ``URL.create``'s own rejection of a non-string drivername.
-            raise TypeError("drivername must be a string")
-        # Structured builder: reserved chars in credentials are percent-encoded, not misparsed.
-        return _SA_URL.create(
-            drivername=driver,
-            username=self.username or None,
-            password=self.password or None,
-            host=host,
-            port=port,
-            database=self.database or "",
-        ).render_as_string(hide_password=False)
+        url = self.connection_string or dialect.build_connection_url(self)
+        return dialect.driver_facts(self.type).pin_default_driver(url)
 
-    def _split_host_port(self) -> tuple[str, int | None]:
+    def split_host_port(self) -> tuple[str, int | None]:
         """Raw host + port for ``URL.create``, lifting a port embedded in ``host``; a port set in both places is contradictory."""
         host, port = self.host or "localhost", self.port
         embedded_port: str | None = None
@@ -1950,11 +2056,11 @@ def case_collisions(dataset: SlayerDataset) -> list[tuple[str, list[str]]]:
         ("aggregations", [a.name for a in dataset.aggregations]),
         ("relationships", [j.name for j in dataset.relationships if j.name]),
     ]
-    stages: Sequence[SlayerQuery | dict[str, Any]] = dataset.source_queries or []
+    stages: Sequence[SlayerQuery | SetQuery | dict[str, Any]] = dataset.source_queries or []
     namespaces.append(("stages", [n for q in stages if (n := _item_name(q))]))
     for q in stages:
         where = f"result names of stage {_item_name(q)!r}" if _item_name(q) else "result names"
-        metrics = q.get("metrics") if isinstance(q, dict) else q.metrics
+        metrics = q.get("metrics") if isinstance(q, dict) else getattr(q, "metrics", None)
         namespaces.append((where, [n for m in metrics or [] if (n := _entry_alias(m))]))
     return [(where, group) for where, names in namespaces for group in folded_collisions(names)]
 

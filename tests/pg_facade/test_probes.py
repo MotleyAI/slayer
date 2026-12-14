@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import sqlglot
 
-from slayer.facade.translator import SetSettingOp
+from slayer.facade.translator import SetSettingOp, parse_routed
+from slayer.pg_facade.identity import PG_SERVER_VERSION, parameter_status_defaults
 from slayer.pg_facade.probes import (
     SESSION_SETTING_SEED,
     match_pg_probe,
@@ -90,7 +91,6 @@ def test_show_search_path() -> None:
 def test_show_server_version_is_bare_version_not_full_string() -> None:
     # SHOW server_version must match ParameterStatus / pg_settings ("14.0"),
     # NOT the full "PostgreSQL 14.0 (SLayer ...)" version() string.
-    from slayer.pg_facade.identity import PG_SERVER_VERSION
 
     batch = _probe("SHOW server_version", version_str="PostgreSQL 14.0 (SLayer)")
     assert batch is not None
@@ -116,7 +116,7 @@ def test_set_config_returns_value() -> None:
 
 
 def test_non_probe_returns_none() -> None:
-    assert _probe("SELECT revenue_sum FROM orders") is None
+    assert _probe("SELECT SUM(revenue) FROM orders") is None
     assert _probe("SELECT 1") is None  # delegated to the shared matcher
 
 
@@ -128,15 +128,15 @@ def test_session_setting_seed_exact_contents() -> None:
 
     All keys lowercased. Includes the original 8 _SHOW_DEFAULTS entries
     plus server_encoding, intervalstyle (to align with the startup
-    ParameterStatus burst), application_name (the DEV-1569 fix target),
-    and jit (consolidating the prior current_setting('jit') canned answer).
+    ParameterStatus burst), application_name, jit (consolidating the prior
+    current_setting('jit') canned answer), server_version_num and the locale settings.
     """
-    from slayer.pg_facade.identity import PG_SERVER_VERSION
     expected = {
         "search_path": '"$user", public',
         "transaction_isolation": "read committed",
         "standard_conforming_strings": "on",
         "server_version": PG_SERVER_VERSION,
+        "server_version_num": "140000",
         "client_encoding": "UTF8",
         "server_encoding": "UTF8",
         "intervalstyle": "postgres",
@@ -145,6 +145,8 @@ def test_session_setting_seed_exact_contents() -> None:
         "session_authorization": "slayer",
         "application_name": "",
         "jit": "off",
+        "lc_collate": "en_US.UTF-8",
+        "lc_ctype": "en_US.UTF-8",
     }
     assert SESSION_SETTING_SEED == expected
 
@@ -153,7 +155,6 @@ def test_session_setting_seed_values_match_parameter_status_burst() -> None:
     """The values in the seed must equal what the startup ParameterStatus
     burst emits for the same setting (case-insensitive name match). Pins
     cross-file drift between identity.py and probes.py."""
-    from slayer.pg_facade.identity import parameter_status_defaults
     burst = {name.lower(): value for name, value in parameter_status_defaults()}
     for lower_name, seed_value in SESSION_SETTING_SEED.items():
         if lower_name in burst:
@@ -433,3 +434,50 @@ def test_session_setting_seed_is_not_shared_state() -> None:
     my_copy["application_name"] = "mutated"
     assert SESSION_SETTING_SEED == seed_snapshot
     assert SESSION_SETTING_SEED["application_name"] == ""
+
+
+# --- several probe projections ---------------------------------------------
+
+
+def test_asyncpg_jit_probe_answers_each_aliased_projection() -> None:
+    """asyncpg's type introspection opens with this two-projection probe."""
+    parsed = parse_routed("SELECT current_setting('jit') AS cur, set_config('jit', 'off', false) AS new",
+                          dialect="postgres")
+    assert parsed is not None
+    outcome = match_pg_probe_with_mutation(
+        parsed,
+        datasource="jaffle", version_str="v", session_settings={"jit": "on"},
+    )
+    assert outcome is not None
+    assert [c.name for c in outcome.batch.columns] == ["cur", "new"]
+    assert outcome.batch.rows == [{"cur": "on", "new": "off"}]
+    assert outcome.settings_mutation == SetSettingOp(name="jit", value="off")
+
+
+def test_a_single_probe_projection_keeps_its_alias() -> None:
+    batch = _probe("SELECT current_database() AS db")
+    assert batch is not None
+    assert batch.rows == [{"db": "jaffle"}]
+
+
+def test_probe_projections_mix_niladic_and_function_probes() -> None:
+    batch = _probe("SELECT current_database(), pg_backend_pid()")
+    assert batch is not None
+    assert batch.rows == [{"current_database": "jaffle", "pg_backend_pid": 1}]
+
+
+def test_a_probe_beside_a_projection_that_is_no_probe_is_not_answered() -> None:
+    assert _probe("SELECT current_database(), 1 + 1") is None
+
+
+def test_two_set_config_projections_are_not_answered() -> None:
+    """One statement carries one setting write; two would lose one."""
+    assert _probe("SELECT set_config('a', '1', false), set_config('b', '2', false)") is None
+
+
+def test_probe_projections_sharing_a_name_keep_each_value() -> None:
+    batch = _probe("SELECT current_database() AS x, current_schema() AS x")
+    assert batch is not None
+    assert [c.name for c in batch.columns] == ["x", "x"]
+    keys = getattr(batch, "_row_keys")
+    assert [batch.rows[0][k] for k in keys] == ["jaffle", "public"]

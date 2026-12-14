@@ -63,6 +63,14 @@ loop-bound asynchronous engines SHALL NOT dispose synchronous engines. A query e
 unreachable without being closed SHALL still have its private in-memory engines disposed when it
 is collected.
 
+Disposing a synchronous engine SHALL close every connection that engine opened: an idle
+connection at once, a connection in use when it is returned, and a connection the engine opens
+after its disposal when that connection is returned. A connection in use SHALL keep working
+until it is returned; disposal SHALL neither wait for it nor interrupt it. An engine used after
+its disposal SHALL still execute statements.
+A client holding a factory engine that has since been disposed SHALL use the factory's current
+engine for its next statement.
+
 #### Scenario: Cache reset disposes every held engine
 - **WHEN** the engine factory cache is reset while it holds engines
 - **THEN** each held engine is disposed exactly once and the cache is empty
@@ -85,6 +93,47 @@ is collected.
 - **WHEN** a query engine holding a private in-memory engine becomes unreachable without `close()`
   and the garbage collector runs on CPython 3.13 or newer
 - **THEN** no `unclosed database` ResourceWarning is emitted
+
+#### Scenario: A connection in use across a cache reset is closed when returned
+- **WHEN** a connection of a factory engine is in use, the factory cache is reset, the connection
+  then executes a statement and is returned
+- **THEN** the statement succeeds and the database connection is closed once it is returned
+
+#### Scenario: A connection in use across an invalidation is closed when returned
+- **WHEN** a connection of a factory engine is in use, that datasource's engine is invalidated,
+  and the connection is then returned
+- **THEN** the database connection is closed once it is returned
+
+#### Scenario: A connection in use across an eviction is closed when returned
+- **WHEN** a connection of a factory engine is in use, the engine is evicted because the cache
+  is over its limit, and the connection is then returned
+- **THEN** the database connection is closed once it is returned
+
+#### Scenario: A private in-memory engine's connection in use across close is closed when returned
+- **WHEN** a connection of a client's private in-memory engine is in use, the client is closed,
+  and the connection is then returned
+- **THEN** the database connection is closed once it is returned
+
+#### Scenario: A blocking call abandoned by cancellation leaves no open connection
+- **WHEN** a blocking statement is cancelled while its worker still holds a connection, the
+  datasource's engine is invalidated before the worker finishes, and the worker then finishes
+- **THEN** no connection of that engine is open
+
+#### Scenario: An engine used after its disposal leaves no open connection
+- **WHEN** an engine obtained from the factory executes a statement after the factory cache was
+  reset
+- **THEN** the statement succeeds and no connection of that engine is open afterwards
+
+#### Scenario: A client re-resolves a retired factory engine
+- **WHEN** a client that obtained its engine from the factory executes two statements after the
+  factory cache was reset
+- **THEN** both succeed on the factory's current engine, and the second reuses the first's
+  connection
+
+#### Scenario: A server session is closed on a late return
+- **WHEN** a connection of a synchronous Postgres engine is in use, the engine is disposed, and
+  the connection is then returned
+- **THEN** the server has no session left from that engine
 
 ### Requirement: In-memory SQLite is one database per owner and per datasource
 Within one owner — a query engine's client, or the shared engine factory — statements over an
@@ -117,6 +166,17 @@ or unrecognised SHALL be treated like Postgres. A database with no timeout
 mechanism SHALL run the statement with no timeout and no warning. Where a
 timeout cannot be applied and the database is not best-effort, the statement
 SHALL fail with the database's error rather than run unbounded.
+
+A `motherduck` datasource's server accepts a timeout statement and does not
+enforce it. There the client SHALL send no timeout statement and SHALL itself
+cancel the statement at the server when the timeout elapses. The call SHALL then
+fail with a SLayer client error that names the datasource and the timeout, SHALL
+NOT be retried, and SHALL leave its connection usable for the next statement. A
+cancel the server does not acknowledge within the datasource's connect limit
+SHALL fail the call with the same error and discard the connection. A statement
+that ends before its timeout SHALL NOT be cancelled, and no later statement on
+that connection SHALL be cancelled on its account. A statement whose caller
+stopped waiting SHALL still be cancelled when its timeout elapses.
 
 #### Scenario: MySQL
 - **WHEN** a query runs with a 120-second timeout on a `mysql` datasource
@@ -220,6 +280,40 @@ SHALL fail with the database's error rather than run unbounded.
 - **THEN** the rejected statement is not sent again on that connection, and
   each query's response carries the `statement_timeout_skipped` warning with
   reason `timeout_rejected`
+
+#### Scenario: MotherDuck sends no timeout statement
+- **WHEN** a query runs with a 120-second timeout on a `motherduck` datasource
+- **THEN** the server receives no timeout statement and the response carries no timeout warning
+
+#### Scenario: MotherDuck timeout is enforced by the client
+- **WHEN** a statement that runs longer than 1 second runs with a 1-second timeout on a `motherduck`
+  datasource
+- **THEN** the statement is cancelled at the server after about 1 second, the call fails with a SLayer
+  client error naming the datasource and the 1-second timeout, and the next query on that datasource
+  returns its rows
+
+#### Scenario: A timed-out MotherDuck statement is not retried
+- **WHEN** a statement on a `motherduck` datasource is cancelled by its timeout
+- **THEN** the statement was sent once
+
+#### Scenario: A finished statement's timer cancels nothing
+- **WHEN** a statement with a 1-second timeout returns at once and a second statement, with a longer
+  timeout, runs on the same pooled connection for more than 1 second
+- **THEN** the second statement is not cancelled
+
+#### Scenario: An unacknowledged cancel discards the connection
+- **WHEN** a `motherduck` statement's timeout elapses and the server does not acknowledge the cancel
+  within the connect limit
+- **THEN** the call fails with the timeout error and that connection serves no further statement
+
+#### Scenario: An abandoned MotherDuck statement still times out
+- **WHEN** the task awaiting a `motherduck` statement is cancelled while the statement runs
+- **THEN** the task raises the cancellation at once, and the statement is cancelled at the server when
+  its timeout elapses
+
+#### Scenario: The MotherDuck type probe is timed and guarded
+- **WHEN** the column-type probe runs on a `motherduck` datasource
+- **THEN** it runs inside a read-only transaction under a 60-second client-side timeout
 
 ### Requirement: A skipped timeout is reported
 Whenever a query runs without the statement timeout its caller asked for, the
@@ -484,10 +578,10 @@ loop. One client SHALL serve several event loops on several threads at once.
 
 ### Requirement: A connection URL that names no driver uses the type's default driver
 For a datasource type that declares a default driver (postgres/postgresql: psycopg; mysql/mariadb:
-pymysql; clickhouse: http; sqlserver/mssql/tsql: pyodbc), a connection URL — the datasource's
+pymysql; clickhouse: http; sqlserver/mssql/tsql: pyodbc; oracle: oracledb; athena: rest), a connection URL — the datasource's
 `connection_string`, or the URL built from its structured fields — whose backend is one the type
 serves (postgres/postgresql: `postgresql`; mysql/mariadb: `mysql` and `mariadb`; clickhouse:
-`clickhouse`; sqlserver/mssql/tsql: `mssql`) and which names no driver SHALL connect with the type's
+`clickhouse`; sqlserver/mssql/tsql: `mssql`; oracle: `oracle`; athena: `awsathena`) and which names no driver SHALL connect with the type's
 default driver on the URL's own backend, whatever the installed SQLAlchemy's own default driver for
 that backend is. Credentials, host, port, database and query parameters SHALL be preserved.
 
@@ -533,6 +627,14 @@ stored `connection_string` SHALL NOT be rewritten.
 #### Scenario: Stored configuration is not rewritten
 - **WHEN** a datasource with `connection_string` `postgresql://u@h/d` is used and then read back
 - **THEN** its `connection_string` is still `postgresql://u@h/d`
+
+#### Scenario: Bare Oracle and Athena URLs use their default driver
+- **WHEN** an oracle datasource's `connection_string` is `oracle://u:p@h:1521/?service_name=s`, or an
+  athena datasource's is
+  `awsathena://K:S@athena.us-east-1.amazonaws.com:443/d?s3_staging_dir=s3%3A%2F%2Fb%2F`
+- **THEN** they connect as `oracle+oracledb://u:p@h:1521/?service_name=s` and
+  `awsathena+rest://K:S@athena.us-east-1.amazonaws.com:443/d?s3_staging_dir=s3%3A%2F%2Fb%2F`
+  respectively
 
 ### Requirement: Cancelling a client's blocking database call returns at once
 
@@ -748,14 +850,15 @@ missing dialect plugin, the URL scheme whose plugin could not be loaded), and SH
 hint:
 - when the connection URL selects the type's default driver and the type has a SLayer extra, the hint
   SHALL be `pip install 'motley-slayer[<extra>]'` with that type's extra (postgres/postgresql, mysql,
-  mariadb, clickhouse, sqlserver/mssql/tsql, snowflake, bigquery, trino);
+  mariadb, clickhouse, sqlserver/mssql/tsql, snowflake, bigquery, trino, databricks, oracle,
+  athena, presto, spark);
 - when the URL selects SLayer's default driver for a type without an extra, the hint SHALL tell the
   user to install the named module or plugin and point to the datasource documentation;
 - when the URL names any other driver — including psycopg2, asyncpg and aiomysql, which no SLayer
   extra installs — the hint SHALL tell the user to install the driver named in their
   `connection_string`, and SHALL NOT recommend a SLayer extra.
 
-A SLayer extra SHALL install only its type's default driver. A missing driver SHALL NOT be replaced
+A SLayer extra SHALL install only its type's default driver and what that driver needs to sign in. A missing driver SHALL NOT be replaced
 by another driver. An import failure that is not attributable to the datasource's driver or dialect
 plugin SHALL propagate unchanged.
 
@@ -766,7 +869,8 @@ plugin SHALL propagate unchanged.
 
 #### Scenario: Every extra-backed type names its own extra
 - **WHEN** the default driver or dialect plugin of each of mysql, mariadb, clickhouse, sqlserver,
-  snowflake, bigquery and trino is not importable and an engine is built for that type
+  snowflake, bigquery, trino, databricks, oracle, athena, presto and spark is not importable and an
+  engine is built for that type
 - **THEN** each raises a missing-driver error carrying that type's `motley-slayer[<extra>]` hint
 
 #### Scenario: Missing dialect plugin names the scheme
@@ -811,6 +915,14 @@ plugin SHALL propagate unchanged.
 - **WHEN** a missing-driver error reaches a handler that reports SLayer errors
 - **THEN** the reported message contains the install hint
 
+#### Scenario: A raw Hive URL for Spark is refused
+- **WHEN** a spark datasource's `connection_string` is `hive://u@h:10000/d`
+- **THEN** it is refused with a typed error naming the datasource, at save and when its engine is built
+
+#### Scenario: Every dialect's extra exists
+- **WHEN** the extras are read from the package metadata
+- **THEN** every extra a datasource type names exists, and `all` installs each of them
+
 ### Requirement: A caller's engine serves synchronous calls on the caller's thread
 A client wrapping an engine its caller supplied SHALL run that engine's blocking work, during a synchronous SLayer call, on the thread that made the call.
 
@@ -830,6 +942,12 @@ datasource's backend is live-tested and has a read-only mode, as follows.
 - A MySQL or MariaDB session SHALL be read-only from connection start.
 - A ClickHouse request SHALL carry `readonly = 2` when the user's own `readonly` level is 0. The
   level SHALL be read once per engine. A user at level 1 or 2 SHALL be sent no `readonly` setting.
+- An Oracle session SHALL be read-only from connection start where the server has a session
+  read-only mode (23ai and later). On an earlier server every transaction SHALL instead begin
+  read-only; there a DDL statement, which Oracle commits implicitly, ends that transaction and is
+  not refused by the database, nor is a later write in the same transaction.
+- On a `motherduck` datasource, whose server has no session read-only mode, every statement SHALL
+  run in a transaction that begins read-only.
 
 These guarantees SHALL hold:
 - on the synchronous and asynchronous paths;
@@ -837,10 +955,12 @@ These guarantees SHALL hold:
 - on every new pooled connection, including after a reconnect;
 - for statements and metadata reads alike.
 
-None of these mechanisms SHALL add a request per statement; a Postgres transaction's read-only
-start SHALL replace its ordinary start.
+None of these mechanisms SHALL add a request per statement, save the read-only start of a
+transaction on an Oracle server without a session read-only mode and on a `motherduck` datasource; a Postgres transaction's
+read-only start SHALL replace its ordinary start.
 
-A write sent through an engine SLayer built SHALL fail with the database's own error. Settings
+A write sent through an engine SLayer built SHALL fail with the database's own error, save the
+writes on an Oracle server before 23ai named above. Settings
 SLayer adds SHALL merge with the connection URL's own: every other value the URL carries SHALL
 reach the driver unchanged. A database that rejects the read-only setting SHALL fail the
 connection with its own error.
@@ -853,10 +973,12 @@ Some cases are refused or exempt:
 - A Postgres connection URL naming a driver other than psycopg, psycopg2, asyncpg or pg8000 SHALL
   be refused when the engine is built, with an unsupported-driver error whose hint names
   `postgresql+psycopg`.
+- A `motherduck` connection URL naming a driver other than psycopg SHALL be refused when the
+  datasource is saved and when it connects, with a typed error naming the datasource.
 - In-memory SQLite and DuckDB databases SHALL stay writable.
 - An engine a caller supplies SHALL NOT be modified.
-- Datasources of the other types SHALL connect as before. These are SQL Server, Snowflake,
-  BigQuery, Trino, Presto, Athena, Databricks, Spark, Oracle and Redshift.
+- Datasources of the other types SHALL get no read-only setting. These are SQL Server, Snowflake,
+  BigQuery, Trino, Presto, Athena, Databricks, Spark and Redshift.
 
 #### Scenario: A write through a DuckDB engine fails
 - **WHEN** an `INSERT` runs through the engine SLayer builds for a file-backed DuckDB datasource
@@ -942,10 +1064,31 @@ Some cases are refused or exempt:
 - **THEN** the caller's own writes through that engine succeed
 
 #### Scenario: Backends without a read-only mode connect as before
-- **WHEN** engines are built for SQL Server, Snowflake, BigQuery, Trino, Oracle and Redshift
-  datasources
+- **WHEN** engines are built for SQL Server, Snowflake, BigQuery, Trino and Redshift datasources
 - **THEN** their connection arguments and connection-time statements are the ones they were before
   this change
+
+#### Scenario: Oracle refuses writes on a server with a session read-only mode
+- **WHEN** an `INSERT` runs through the engine SLayer builds for an Oracle 23ai datasource, built
+  from typed fields and from a `connection_string`, including on a replacement connection after the
+  first is invalidated
+- **THEN** each fails with Oracle's read-only error, and three queries on one pooled connection send
+  the server no statement beyond the queries themselves
+
+#### Scenario: Oracle refuses writes on an earlier server
+- **WHEN** an `INSERT` runs through the engine SLayer builds for an Oracle 21c datasource
+- **THEN** it fails with Oracle's read-only-transaction error, and queries on that engine succeed
+
+#### Scenario: MotherDuck refuses writes
+- **WHEN** a query, a metadata read and a `CREATE TABLE` run on a `motherduck` datasource
+- **THEN** each runs in a transaction that begins read-only, the query and the metadata read return
+  their rows, and the `CREATE TABLE` fails with the database's read-only-transaction error and
+  creates nothing
+
+#### Scenario: Another MotherDuck driver is refused
+- **WHEN** a `motherduck` datasource's `connection_string` names `postgresql+asyncpg`,
+  `postgresql+psycopg2` or `postgresql+pg8000`
+- **THEN** it is refused with a typed error naming the datasource
 
 ### Requirement: A missing local database file is refused
 A file-backed SQLite or DuckDB datasource whose database file does not exist SHALL be refused, before
@@ -968,3 +1111,655 @@ An in-memory form SHALL NOT be treated as a file.
 - **WHEN** SQLite datasources use `sqlite://`, `sqlite:///:memory:` and a `file:` URI with
   `mode=memory`, and a DuckDB datasource uses `duckdb:///:memory:`, and each runs a query
 - **THEN** each query runs on an in-memory database
+
+### Requirement: Databricks, Oracle, Athena, Presto and Spark connect from typed fields
+A datasource of type `databricks`, `oracle`, `athena`, `presto` or `spark` with no `connection_string`
+SHALL connect from its fields alone. `schema_name` SHALL be the default namespace on all five. Each
+type SHALL read these fields and no other connection field:
+
+- `databricks`: `host` and `http_path` (required); `port`, `catalog`, `schema_name`; and exactly one
+  sign-in, either `password` (a personal access token) or `client_id` with `client_secret`.
+- `oracle`: `host`, `username`, `password` and exactly one of `service_name` and `sid` (required);
+  `port`, `schema_name`, `tls`, `ca_certificate`. The connection SHALL need no Oracle client library.
+- `athena`: `region`, `username` (the access key ID), `password` (the secret access key) and at least
+  one of `s3_staging_dir` and `workgroup` (required); `catalog`, `schema_name`.
+- `presto`: `host` and `username` (required); `port`, `catalog`, `schema_name`, `tls`,
+  `ca_certificate`, and `password`.
+- `spark`: `host` (required); `port`, `schema_name`, `username`, `password`, `tls`, `ca_certificate`,
+  `transport` (`binary` or `http`, default `binary`), `http_path` (only with `transport: http`) and
+  `auth_mechanism` (`nosasl`, `plain` or `ldap`, default `plain`; `plain` requires `username`, `ldap`
+  requires `username` and `password`).
+
+All five SHALL also read `connect_timeout`. `athena` SHALL be its own datasource type; its generated
+SQL SHALL be what the `presto` type generates.
+
+A `spark` datasource's `connection_string` SHALL name the `impala` driver; any other is refused with a
+typed SLayer error naming the datasource.
+
+A connection URL built from fields SHALL percent-encode reserved characters in credentials, and SHALL
+name the type's default driver: `databricks`, `oracle+oracledb`, `awsathena+rest`, `presto`, `impala`.
+
+#### Scenario: Databricks connects with a token
+- **WHEN** a databricks datasource has `host`, `http_path`, `catalog`, `schema_name` and `password`
+- **THEN** its connection URL has scheme `databricks`, user `token`, the `password` as password, that
+  host, and query parameters `http_path`, `catalog` and `schema` carrying those values
+
+#### Scenario: Oracle connects by service name or by SID
+- **WHEN** one oracle datasource has `service_name: s` and another has `sid: X`, each with `host`,
+  `port: 1521`, `username` and `password`
+- **THEN** the first connects to `oracle+oracledb://…@host:1521/?service_name=s` and the second to
+  `oracle+oracledb://…@host:1521/X`
+
+#### Scenario: Athena connects with a key pair
+- **WHEN** an athena datasource has `region: eu-west-1`, `username`, `password`, `s3_staging_dir`,
+  `workgroup`, `catalog` and `schema_name`
+- **THEN** its connection URL has scheme `awsathena+rest`, the keys as user and password, host
+  `athena.eu-west-1.amazonaws.com`, port 443, the schema as its path, and query parameters
+  `s3_staging_dir`, `work_group` and `catalog_name` carrying those values
+
+#### Scenario: Presto connects with a catalog and schema
+- **WHEN** a presto datasource has `host`, `port: 8080`, `username: u`, `catalog: hive` and
+  `schema_name: default`
+- **THEN** it connects to `presto://u@host:8080/hive/default`
+
+#### Scenario: Spark connects over the binary transport
+- **WHEN** a spark datasource has `host`, `port: 10000`, `username: u` and `schema_name: default`
+- **THEN** it connects to `impala://u@host:10000/default` with the `plain` mechanism over the binary
+  transport
+
+#### Scenario: Spark connects over the HTTP transport
+- **WHEN** a spark datasource has `transport: http` and `http_path: cliservice`
+- **THEN** it connects over HTTP to that path
+
+#### Scenario: Athena generates Presto's SQL
+- **WHEN** the same query is rendered for an athena and for a presto datasource
+- **THEN** the two statements are identical
+
+#### Scenario: Oracle, Presto and Spark run end to end
+- **WHEN** an oracle, a presto and a spark datasource built from typed fields each connect to a live
+  server, ingest the tables of one schema and run one aggregate query
+- **THEN** each ingests those tables with their column types and returns the aggregate's value
+
+#### Scenario: A wrong secret fails cleanly
+- **WHEN** an oracle datasource has a wrong `password`, and a spark datasource using `ldap` has a wrong
+  `password`
+- **THEN** each fails with a SLayer client error naming the datasource, and no connection stays open
+
+### Requirement: Connection fields are checked when a datasource is saved and when it connects
+A datasource's connection fields SHALL be checked by one rule set, applied when the datasource is saved
+and again when it connects, and both SHALL raise the same typed SLayer error. The error SHALL name the
+datasource, its type and each offending field, and SHALL NOT contain any field's value.
+
+For a `databricks`, `oracle`, `athena`, `presto` or `spark` datasource with no `connection_string`,
+the check SHALL refuse:
+- a required field that is missing;
+- two fields of an exclusive pair both set, or a field set without the one it depends on;
+- a connection field the type does not read.
+
+For a datasource of those types with a `connection_string`, the URL SHALL replace the fields that form
+a URL; `connect_timeout` SHALL still apply, as SHALL `ca_certificate` on `oracle`, `presto` and `spark`
+and `schema_name` on `oracle`; a `ca_certificate` on `databricks` or `athena`, which do not read it,
+SHALL be refused exactly as it is without a `connection_string`; and otherwise only the refusals that
+the other requirements of this capability state for a URL SHALL apply.
+
+For a datasource of any other type, a connection field introduced with these types that the type does
+not read SHALL give a warning when the datasource is saved, and SHALL NOT be refused.
+
+A datasource with no `type` and no `connection_string` SHALL be refused with the same typed error. A
+datasource of a type no dialect declares SHALL keep building `<type>://…` from its fields.
+
+Every new connection field SHALL be unset by default, and `client_secret` and `ca_certificate` SHALL
+NOT appear in the datasource's printed form.
+
+#### Scenario: A missing required field is refused at save
+- **WHEN** a databricks datasource with no `http_path` is saved
+- **THEN** the save is refused with an error naming the datasource, type `databricks` and `http_path`,
+  and nothing is stored
+
+#### Scenario: The same refusal at connect
+- **WHEN** that datasource is used to connect without having been saved
+- **THEN** the same error is raised and no connection is attempted
+
+#### Scenario: Two sign-ins are refused
+- **WHEN** a databricks datasource sets `password` and also `client_id` with `client_secret`
+- **THEN** it is refused, naming the three fields
+
+#### Scenario: Half a service principal is refused
+- **WHEN** a databricks datasource sets `client_id` without `client_secret`
+- **THEN** it is refused, naming `client_secret`
+
+#### Scenario: Oracle needs exactly one of service name and SID
+- **WHEN** an oracle datasource sets both `service_name` and `sid`, and another sets neither
+- **THEN** both are refused, naming `service_name` and `sid`
+
+#### Scenario: Athena needs a results location or a workgroup
+- **WHEN** an athena datasource sets neither `s3_staging_dir` nor `workgroup`
+- **THEN** it is refused, naming both fields
+
+#### Scenario: Presto needs a user
+- **WHEN** a presto datasource has no `username`
+- **THEN** it is refused, naming `username`, and the server's operating-system user is not sent
+
+#### Scenario: A field the type does not read is refused
+- **WHEN** an oracle datasource sets `http_path`, or a spark datasource sets `http_path` without
+  `transport: http`, or an athena datasource sets `host`
+- **THEN** each is refused, naming that field
+
+#### Scenario: A CA certificate without TLS is refused
+- **WHEN** a presto datasource built from fields sets `ca_certificate` and not `tls`
+- **THEN** it is refused, naming `tls`
+
+#### Scenario: A shipped type warns and still saves
+- **WHEN** a postgres datasource that sets `http_path` is saved
+- **THEN** the save succeeds with a warning naming `http_path` and type `postgres`
+
+#### Scenario: Defaults raise no warning
+- **WHEN** a postgres datasource that sets none of the new fields is saved, loaded and saved again
+- **THEN** no warning is raised
+
+#### Scenario: A raw URL skips the field requirements
+- **WHEN** a databricks datasource has only a `connection_string` carrying a token and an `http_path`
+- **THEN** it is not refused for missing `host` or `http_path` fields
+
+#### Scenario: A datasource without a type
+- **WHEN** a datasource with `host` set, no `type` and no `connection_string` builds its URL
+- **THEN** a typed SLayer error naming the datasource and the missing `type` is raised
+
+#### Scenario: Errors and printed forms carry no secret
+- **WHEN** a datasource with `password`, `client_secret` and `ca_certificate` set is refused, and is
+  printed
+- **THEN** neither the error nor the printed form contains any of those values
+
+#### Scenario: A CA certificate on a type that reads none is refused in both forms
+- **WHEN** a databricks datasource and an athena datasource each set `ca_certificate`, once built from
+  fields and once with a `connection_string`, and each is saved and is used to connect
+- **THEN** all four are refused with the same typed error naming `ca_certificate`, and no engine is
+  built
+
+### Requirement: New connection fields are additive in storage
+The connection fields introduced with these types SHALL be optional, SHALL be stored under their own
+names with their values unchanged, and SHALL NOT change the stored version of a datasource. A stored
+datasource written before these fields existed SHALL load unchanged.
+
+#### Scenario: A datasource round-trips
+- **WHEN** a datasource setting every new connection field is saved and loaded, on each storage backend
+- **THEN** every field has the value it was saved with and the stored version is the one in force
+  before this change
+
+#### Scenario: An older datasource loads
+- **WHEN** a datasource stored without any of the new fields is loaded
+- **THEN** it loads with each new field unset and is not rewritten
+
+### Requirement: Connecting is bounded in time
+A connection to a `databricks`, `oracle`, `athena`, `presto` or `spark` datasource, built from fields or
+from a `connection_string`, SHALL fail within its connect limit when the server does not answer, and a
+Databricks connection SHALL stop waiting for a warehouse that is starting at that limit. The limit SHALL
+be 30 seconds unless the datasource sets `connect_timeout`, a positive number of seconds. It SHALL bound
+establishing a connection and each single exchange with an HTTP-based server; it SHALL NOT bound how
+long a statement runs. The failure SHALL be a SLayer client error naming the datasource, the limit and
+`connect_timeout`.
+
+#### Scenario: Each driver receives the limit
+- **WHEN** engines are built for a datasource of each of the five types with no `connect_timeout`, and
+  again with `connect_timeout: 5`
+- **THEN** each driver's connect-limit settings are 30 seconds, then 5 seconds, and for Databricks both
+  the socket limit and the retry-duration limit carry that value
+
+#### Scenario: A raw URL gets the limit
+- **WHEN** an engine is built for an oracle datasource given only a `connection_string` that sets no
+  connect limit
+- **THEN** the driver's connect limit is 30 seconds
+
+#### Scenario: A silent Oracle host fails within the limit
+- **WHEN** an oracle datasource with `connect_timeout: 3` connects to a local address that never
+  answers a connection attempt
+- **THEN** the connection fails in about 3 seconds with an error naming the limit and `connect_timeout`
+
+#### Scenario: A non-positive limit is refused
+- **WHEN** a datasource sets `connect_timeout: 0`
+- **THEN** it is refused, naming `connect_timeout`
+
+### Requirement: Databricks signs in with a token or as a service principal
+A databricks datasource with `password` SHALL sign in with that personal access token. A databricks
+datasource with `client_id` and `client_secret` SHALL sign in as that Databricks-managed service
+principal through OAuth, with no token in its connection URL. `client_secret` SHALL NOT appear in the
+connection URL.
+
+#### Scenario: A service principal signs in through OAuth
+- **WHEN** an engine is built for a databricks datasource with `client_id` and `client_secret`
+- **THEN** the driver receives a credentials provider built for that host, client ID and secret, and
+  the connection URL carries no password
+
+#### Scenario: A token signs in directly
+- **WHEN** an engine is built for a databricks datasource with `password`
+- **THEN** the driver receives that token and no credentials provider
+
+### Requirement: An Athena datasource never uses the server's AWS identity
+An athena connection SHALL authenticate only with the access key ID and secret access key its datasource
+carries. A datasource or `connection_string` without both keys, and a `connection_string` that names an
+AWS profile or a role to assume, SHALL be refused with a typed SLayer error before any request to AWS.
+Credentials in the SLayer process's environment, shared configuration files or instance metadata SHALL
+NOT be used.
+
+#### Scenario: A datasource without keys is refused
+- **WHEN** an athena datasource has `region` and `s3_staging_dir` and no `username` or `password`, and
+  AWS credentials are present in the process's environment
+- **THEN** it is refused, naming `username` and `password`, and no request is sent to AWS
+
+#### Scenario: A URL without keys is refused
+- **WHEN** an athena datasource's `connection_string` is
+  `awsathena+rest://@athena.us-east-1.amazonaws.com:443/d?s3_staging_dir=s3%3A%2F%2Fb%2F`
+- **THEN** building its engine is refused with a typed error naming the datasource
+
+#### Scenario: A URL naming a profile or a role is refused
+- **WHEN** an athena datasource's `connection_string` carries `profile_name` or `role_arn`
+- **THEN** building its engine is refused with a typed error naming that parameter
+
+#### Scenario: The keys given are the keys used
+- **WHEN** an engine is built for an athena datasource with keys, while different AWS credentials are
+  present in the process's environment
+- **THEN** the driver is given the datasource's keys and region explicitly
+
+### Requirement: TLS connections verify the server
+A connection over TLS to an `oracle`, `presto` or `spark` datasource SHALL verify the server's
+certificate and that it matches the host name, against the datasource's `ca_certificate` (PEM text) when
+set and against the host's trust store otherwise. No datasource setting SHALL turn verification off.
+
+A `connection_string` for these types that connects over TLS SHALL be refused, with a typed SLayer error
+naming `tls` and `ca_certificate`, when it disables verification, or when it leaves unset a verification
+option that its driver defaults to off (impyla's `verify_cert`). A `connection_string` whose driver verifies by default SHALL be accepted when it sets no
+verification option.
+
+A `ca_certificate` SHALL be usable for as long as its engine can connect, including after the engine is
+disposed, and SHALL be removed from the host no later than when the engine is released. Where it is
+written to a file, the file SHALL be readable only by the SLayer process's user.
+
+#### Scenario: Spark over TLS rejects a certificate for another host
+- **WHEN** a spark datasource with `tls: true` connects to a server whose certificate names a different
+  host
+- **THEN** the connection fails with a certificate verification error
+
+#### Scenario: Spark over TLS accepts a private CA
+- **WHEN** that server's certificate names the host and is signed by a private CA, and the datasource
+  sets `ca_certificate` to that CA
+- **THEN** the connection succeeds; and without `ca_certificate` it fails with a certificate
+  verification error
+
+#### Scenario: Presto and Oracle verify by the same rule
+- **WHEN** engines are built for a presto and an oracle datasource with `tls: true`, with and without
+  `ca_certificate`
+- **THEN** each driver is told to verify the certificate and the host name, against that CA when set
+
+#### Scenario: A raw URL that does not verify is refused
+- **WHEN** a spark datasource's `connection_string` is `impala://h:10001/d?use_ssl=true`, or
+  `impala://h:10001/d?use_ssl=true&verify_cert=false`, or a presto datasource's is `presto://u:p@h:8443/c/s?protocol=https` with
+  certificate checks disabled
+- **THEN** building its engine is refused with a typed error naming `tls` and `ca_certificate`
+
+#### Scenario: A raw URL that verifies is accepted
+- **WHEN** a spark datasource's `connection_string` is
+  `impala://h:10001/d?use_ssl=true&verify_cert=true`
+- **THEN** its engine is built
+
+#### Scenario: A plain raw URL is accepted
+- **WHEN** a spark datasource's `connection_string` is `impala://h:10000/d`
+- **THEN** its engine is built
+
+#### Scenario: A disposed engine still verifies
+- **WHEN** an engine built with `ca_certificate` is disposed and then used again
+- **THEN** it reconnects and verifies against that CA
+
+#### Scenario: The CA file does not outlive its engine
+- **WHEN** an engine built with `ca_certificate` is released, or its build fails, or it loses a
+  concurrent build of the same datasource
+- **THEN** no file holding that certificate remains, unless another live engine uses the same
+  certificate
+
+### Requirement: A Presto password travels only over TLS
+A presto datasource that sets `password` SHALL set `tls`. One that does not SHALL be refused when saved
+and when it connects, and a `connection_string` carrying a password without HTTPS SHALL be refused when
+its engine is built.
+
+#### Scenario: A password without TLS is refused
+- **WHEN** a presto datasource sets `password` and not `tls`
+- **THEN** it is refused, naming `password` and `tls`
+
+#### Scenario: A password over TLS connects
+- **WHEN** a presto datasource sets `password` and `tls: true`
+- **THEN** it connects over HTTPS with that user and password
+
+### Requirement: A changed connection setting builds a new engine
+Two datasources that differ in any value their engine was built from SHALL NOT share an engine. For the
+five types those values include `client_id`, `client_secret`, `ca_certificate`, `connect_timeout`,
+`tls`, `transport`, `http_path` and `auth_mechanism`. The engine cache's key SHALL hold secrets only as
+an irreversible digest: it SHALL hold the connection URL only as such a digest, never the URL itself.
+Two datasources with the same URL SHALL have the same URL digest, and two with different URLs SHALL NOT.
+
+#### Scenario: A rotated secret rebuilds the engine
+- **WHEN** a databricks datasource's `client_secret` changes, or a spark datasource's `ca_certificate`
+  changes, and an engine is requested again
+- **THEN** a new engine is built
+
+#### Scenario: A changed limit rebuilds the engine
+- **WHEN** an oracle datasource's `connect_timeout` changes and an engine is requested again
+- **THEN** a new engine is built with the new limit
+
+#### Scenario: The cache key holds no secret
+- **WHEN** the cache key of a databricks datasource with `client_secret` is inspected
+- **THEN** it does not contain the secret
+
+#### Scenario: A secret in the URL is not in the cache key
+- **WHEN** the cache key of a datasource whose connection URL carries a password, a percent-encoded
+  password, or a token in a query parameter is inspected
+- **THEN** no part of the key contains that password or token, in either form
+
+#### Scenario: The URL still tells datasources apart
+- **WHEN** two datasources differ only in their connection URL, and two others differ in nothing
+- **THEN** the first two have different cache keys and the last two have the same one
+
+#### Scenario: A changed Oracle schema rebuilds the engine
+- **WHEN** an oracle datasource's `schema_name` changes and an engine is requested again
+- **THEN** a new engine is built
+
+### Requirement: Presto ingestion keeps column types
+Ingesting a presto datasource SHALL type each column from the catalog's own type name, within the
+datasource's catalog and schema. A table in a catalog other than the connection's SHALL be typed from
+its own catalog. The same SHALL hold for an `athena` datasource and for a `trino` column typed from the
+catalog.
+
+#### Scenario: Bounded strings, decimals and arrays are typed
+- **WHEN** a presto table with a `varchar(25)`, a `decimal(12,2)` and an `array(bigint)` column is
+  ingested
+- **THEN** the columns are typed as a string, an exact number and a list of integers
+
+#### Scenario: A table in another catalog keeps its types
+- **WHEN** the columns of a presto table in a catalog other than the connection's, with a
+  `varchar(25)`, a `decimal(12,2)` and an `array(bigint)` column, are read
+- **THEN** its declared types are read from that catalog, and the columns are typed as a string, an
+  exact number and a list of integers
+
+#### Scenario: A table with no catalog given reads the connection's catalog
+- **WHEN** a presto table is ingested with no catalog given
+- **THEN** its declared types are read from the connection's own catalog
+
+### Requirement: A transient connect failure is retried within the connect limit
+A statement on a `databricks`, `oracle`, `athena`, `presto` or `spark` datasource whose connection
+attempt fails transiently (the server refuses or resets the connection) SHALL be retried as a statement
+on any other type is: up to 3 attempts, waiting 1 second and then 2 seconds. A retry SHALL start only
+when its wait ends no later than the connect limit, measured from the start of the statement's first
+attempt. An attempt that failed because the server did not answer within the connect limit SHALL NOT be
+retried, and neither SHALL refused credentials. When no further attempt starts, the statement SHALL fail
+with the SLayer client error that names the datasource, the limit and `connect_timeout`, and whether a
+failure is retried SHALL follow from how the connection failed, never from the wording of its message.
+Each retry SHALL be reported as a retry of any other type is. A metadata read and a ping SHALL make one
+attempt.
+
+#### Scenario: A refused connection is retried and then succeeds
+- **WHEN** a statement runs on a spark datasource whose server refuses the first connection attempt and
+  accepts the second
+- **THEN** the statement returns its rows after one wait of 1 second, and one retry is reported
+
+#### Scenario: A server that keeps refusing fails after three attempts
+- **WHEN** a statement runs on a presto datasource with the default connect limit whose server refuses
+  every connection attempt
+- **THEN** it fails after three attempts with a SLayer client error naming the datasource, the limit and
+  `connect_timeout`
+
+#### Scenario: A server that does not answer is not retried
+- **WHEN** a statement runs on an oracle datasource whose server does not answer within the connect
+  limit
+- **THEN** it fails after one attempt
+
+#### Scenario: A retry never starts after the connect limit
+- **WHEN** a statement runs on a datasource with `connect_timeout: 2` whose server refuses every
+  connection attempt
+- **THEN** the second attempt starts after a wait of 1 second, no third attempt starts because its wait
+  would end after the limit, and no retry is reported for it
+
+#### Scenario: A wait that ends exactly at the limit is taken
+- **WHEN** a statement's next wait would end exactly at the connect limit
+- **THEN** that attempt starts
+
+#### Scenario: Two failures with the same message
+- **WHEN** one connection attempt is refused and another does not answer in time, and both failures
+  carry the same message
+- **THEN** only the refused one is retried
+
+#### Scenario: Refused credentials are not retried
+- **WHEN** a statement runs on an oracle datasource whose server refuses the credentials
+- **THEN** it fails after one attempt with the error for refused credentials
+
+#### Scenario: Cancelling during the wait starts no attempt
+- **WHEN** a statement is cancelled while it waits to retry a refused connection
+- **THEN** the caller gets the cancellation, no further attempt starts and no retry is reported
+
+#### Scenario: A metadata read makes one attempt
+- **WHEN** a ping or a metadata read runs on a spark datasource whose server refuses the connection
+- **THEN** it fails after one attempt
+
+### Requirement: An Oracle datasource's schema is each connection's current schema
+An oracle datasource that sets `schema_name`, built from fields or from a `connection_string`, SHALL
+have that schema as the current schema of every connection it hands out, so that an unqualified name
+resolves there and an ingestion given no schema ingests that schema. A `schema_name` that is a plain
+identifier SHALL be read as Oracle reads an unquoted identifier; any other SHALL be taken exactly as
+written. A `schema_name` that names no schema the user can use SHALL fail the connection with the typed
+SLayer error that refuses a connection field, naming the datasource and `schema_name`, and SHALL leave no
+connection open. An oracle
+datasource with no `schema_name` SHALL keep the connecting user's own schema.
+
+#### Scenario: Unqualified names resolve in the schema
+- **WHEN** an oracle datasource whose user owns no tables sets `schema_name` to a schema holding a table
+  `orders`, and a statement selects from `orders`
+- **THEN** the statement reads that schema's table
+
+#### Scenario: A plain name is read as Oracle reads it
+- **WHEN** an oracle datasource sets `schema_name: sales`
+- **THEN** its connections' current schema is `SALES`
+
+#### Scenario: Any other name is taken as written
+- **WHEN** an oracle datasource sets `schema_name: Sales Data`
+- **THEN** its connections' current schema is `Sales Data`, and the name reaches the database as one
+  quoted identifier
+
+#### Scenario: The schema applies with a connection string
+- **WHEN** an oracle datasource has a `connection_string` and `schema_name: sales`
+- **THEN** its connections' current schema is `SALES`
+
+#### Scenario: Ingestion with no schema given uses it
+- **WHEN** an oracle datasource with `schema_name` set is ingested with no schema given
+- **THEN** that schema's tables are ingested, and the datasource's default schema is reported as that
+  schema
+
+#### Scenario: A reused connection keeps the schema
+- **WHEN** a connection of that datasource is returned to its pool and handed out again
+- **THEN** its current schema is still the datasource's `schema_name`
+
+#### Scenario: A schema that does not exist
+- **WHEN** an oracle datasource sets `schema_name` to a schema that does not exist and connects
+- **THEN** it fails with the typed SLayer error that refuses a connection field, naming the datasource
+  and `schema_name`, and no connection stays open
+
+#### Scenario: No schema set
+- **WHEN** an oracle datasource sets no `schema_name`
+- **THEN** its connections' current schema is the connecting user's own
+
+### Requirement: A file database with no database named is in memory
+A `duckdb` or `sqlite` datasource with no `database` and no `connection_string` SHALL connect to an
+in-memory database, exactly as one whose `database` is `:memory:` does, and SHALL create no file. Two
+in-memory DuckDB datasources with different names SHALL never share a database.
+
+#### Scenario: DuckDB with no database
+- **WHEN** a duckdb datasource with no `database` and no `connection_string` runs a statement
+- **THEN** its connection URL is `duckdb:///:memory:`, the statement returns its rows, and no file is
+  created in the working directory
+
+#### Scenario: SQLite with no database
+- **WHEN** a sqlite datasource with no `database` and no `connection_string` runs a statement
+- **THEN** its connection URL is `sqlite:///:memory:`, the statement returns its rows, and no file is
+  created in the working directory
+
+#### Scenario: A named database is unchanged
+- **WHEN** a duckdb and a sqlite datasource each name a database file
+- **THEN** each connects to that file
+
+#### Scenario: In-memory DuckDB datasources do not share a database
+- **WHEN** two in-memory duckdb datasources with different names are used on the same thread, and a
+  table is created through the first
+- **THEN** the table is not visible through the second
+
+### Requirement: MotherDuck connects through its Postgres endpoint from typed fields
+A datasource of type `motherduck` with no `connection_string` SHALL connect from its fields alone, to
+MotherDuck's Postgres endpoint, and SHALL run no DuckDB in the SLayer process. It SHALL read these
+fields and no other connection field:
+
+- `region` (required): the MotherDuck region; the host SHALL be `pg.<region>-aws.motherduck.com` and
+  the port 5432.
+- `password` (required): the access token.
+- `database` (required): the MotherDuck database each connection opens in.
+- `schema_name`: each connection's current schema, set once when the connection opens.
+- `ca_certificate`, `connect_timeout`.
+
+The user SHALL be `postgres`. The connection URL SHALL percent-encode reserved characters in the token
+and SHALL name the driver `postgresql+psycopg`. A missing driver SHALL give the install hint of the
+`postgres` extra.
+
+The connection fields SHALL be checked by the rule set of "Connection fields are checked when a
+datasource is saved and when it connects": a missing required field and a connection field the type
+does not read (`tls`, `host`, `port` and `username` among them) SHALL be refused, when the datasource
+is saved and when it connects. With a `connection_string`, the URL SHALL replace `region`, `password`
+and `database`, and `schema_name`, `ca_certificate` and `connect_timeout` SHALL still apply.
+
+The SQL generated for a `motherduck` datasource SHALL be the SQL generated for a `duckdb` datasource.
+Ingestion SHALL read tables, columns with their types and comments, primary keys, foreign keys and
+unique constraints as it does on `duckdb`. Result column types SHALL be those the statement's result
+has.
+
+A token the server refuses SHALL fail with SLayer's authentication error naming the datasource, and
+SHALL leave no connection checked out.
+
+A `duckdb` datasource whose `database` names a MotherDuck database (`md:` or `motherduck:`) SHALL
+connect as it did before this type existed.
+
+#### Scenario: The URL is built from fields
+- **WHEN** a motherduck datasource has `region: eu-central-1`, `password: a/b@c` and `database: sales`
+- **THEN** its connection URL has scheme `postgresql+psycopg`, user `postgres`, the password
+  percent-encoded, host `pg.eu-central-1-aws.motherduck.com`, port 5432 and database `sales`
+
+#### Scenario: A required field is missing
+- **WHEN** a motherduck datasource with no `connection_string` lacks `region`, `password` or
+  `database`
+- **THEN** it is refused when saved and when it connects, by the same typed error naming the missing
+  field and not containing the token
+
+#### Scenario: An unread field is refused
+- **WHEN** a motherduck datasource sets `tls`, `host`, `port`, `username` or `warehouse`
+- **THEN** it is refused naming that field
+
+#### Scenario: The schema is each connection's current schema
+- **WHEN** a motherduck datasource sets `schema_name: shop` and two statements run on one pooled
+  connection
+- **THEN** an unqualified table name resolves in `shop` for both, and the schema is set once, when the
+  connection opens
+
+#### Scenario: MotherDuck generates DuckDB's SQL
+- **WHEN** the same query is rendered for a motherduck and for a duckdb datasource
+- **THEN** the two statements are identical
+
+#### Scenario: Result types come from the statement's result
+- **WHEN** a statement returning integer, decimal, text, boolean, date, timestamp, zoned timestamp and
+  list columns is typed on a motherduck datasource
+- **THEN** each column has the type it has on a duckdb datasource
+
+#### Scenario: A missing driver names the postgres extra
+- **WHEN** a motherduck datasource connects and psycopg is not installed
+- **THEN** the missing-driver error's hint is `pip install 'motley-slayer[postgres]'`
+
+#### Scenario: MotherDuck runs end to end
+- **WHEN** a motherduck datasource built from typed fields connects to a live MotherDuck database,
+  ingests the tables of one schema and runs one aggregate query
+- **THEN** it ingests those tables with their column types and the foreign key between them, and
+  returns the aggregate's value
+
+#### Scenario: A wrong token fails cleanly
+- **WHEN** a motherduck datasource has a `password` that is not a token, and another has a
+  well-formed token the server does not accept
+- **THEN** each fails with SLayer's authentication error naming the datasource, and no connection
+  stays checked out
+
+#### Scenario: A duckdb datasource naming a MotherDuck database is unchanged
+- **WHEN** a duckdb datasource has `database: md:sales`
+- **THEN** its connection URL is `duckdb:///md:sales` and its engine is built as before
+
+### Requirement: A MotherDuck connection verifies its server and is bounded in time
+A `motherduck` connection SHALL use TLS and SHALL verify the server's certificate and that it matches
+the host name, against the datasource's `ca_certificate` (PEM text) when set and against the host's
+trust store otherwise. No datasource setting SHALL turn verification off. `ca_certificate` SHALL need
+no other field. Where the host has no trust store to read and no `ca_certificate` is set, the
+datasource SHALL be refused with a typed error naming `ca_certificate`. A `connection_string` that
+does not require full verification SHALL be refused with a typed error naming `tls` and
+`ca_certificate`. A `ca_certificate` SHALL live as "TLS connections verify the server" requires.
+
+A connection, built from fields or from a `connection_string`, SHALL fail within its connect limit
+when the server does not answer: 30 seconds unless the datasource sets `connect_timeout`, a positive
+number of seconds, which SHALL be rounded up to a whole second and SHALL be at least 2 seconds. The
+failure SHALL be a SLayer client error naming the datasource, the limit and `connect_timeout`.
+
+#### Scenario: The driver verifies against the trust store
+- **WHEN** an engine is built for a motherduck datasource with no `ca_certificate`
+- **THEN** the driver is told to verify the certificate and the host name against the host's trust
+  store
+
+#### Scenario: A private CA replaces the trust store
+- **WHEN** an engine is built for a motherduck datasource that sets `ca_certificate` and no `tls`
+- **THEN** the driver verifies against that certificate alone, and the datasource is not refused
+
+#### Scenario: A host without a trust store is refused
+- **WHEN** the host has no trust-store file and a motherduck datasource sets no `ca_certificate`
+- **THEN** it is refused naming `ca_certificate`
+
+#### Scenario: A URL that does not verify is refused
+- **WHEN** a motherduck datasource's `connection_string` sets `sslmode=require`, or sets no `sslmode`
+- **THEN** it is refused naming `tls` and `ca_certificate`; and with `sslmode=verify-full` it is
+  accepted
+
+#### Scenario: A certificate for another host is rejected
+- **WHEN** a motherduck datasource's `connection_string` names the endpoint by its IP address with
+  full verification
+- **THEN** the connection fails with a certificate verification error
+
+#### Scenario: The driver receives the connect limit
+- **WHEN** engines are built for a motherduck datasource with no `connect_timeout`, with
+  `connect_timeout: 5`, with `connect_timeout: 2.5` and with `connect_timeout: 0.5`
+- **THEN** the driver's connect limit is 30, 5, 3 and 2 seconds
+
+#### Scenario: A non-positive limit is refused
+- **WHEN** a motherduck datasource sets `connect_timeout: 0`
+- **THEN** it is refused, naming `connect_timeout`
+
+### Requirement: The REST query endpoint reports a database failure by class
+
+When the database fails while `POST /query` runs a query, the endpoint SHALL answer HTTP 502 with the body `{"detail": {"error": "database_error", "kind": <kind>}}`. `kind` SHALL be `unavailable` when the database cannot be reached, `authentication` when it refuses the credentials, `refused` when a statement is refused as not a read, `not_found` when a named object does not exist, `timeout` when a statement is cancelled at the statement timeout, and `query_failed` for any other database failure. The answer SHALL be the same when the request asks for strict Ossie conformance (`conformance=ossie-l3`), because Ossie defines error codes for a refused query only. The endpoint's OpenAPI description SHALL list the 502 answer. The body SHALL NOT carry the failure's message; the server SHALL log it.
+
+#### Scenario: Database unreachable
+- **WHEN** `POST /query` runs a valid query and the datasource's database cannot be reached
+- **THEN** the answer is HTTP 502 with `{"detail": {"error": "database_error", "kind": "unavailable"}}`, and the body holds no host, credential or SQL text
+
+#### Scenario: The database rejects the statement
+- **WHEN** `POST /query` runs a query whose generated SQL the database rejects
+- **THEN** the answer is HTTP 502 with `kind` `query_failed`
+
+#### Scenario: The other failure kinds
+- **WHEN** `POST /query` runs a query and the database refuses the credentials, or a statement is refused as not a read, or a named object does not exist
+- **THEN** the answer is HTTP 502 with `kind` `authentication`, `refused` and `not_found` in turn, and no body holds the failure's message
+
+#### Scenario: A statement that times out
+- **WHEN** `POST /query` runs a query whose statement is cancelled at the statement timeout
+- **THEN** the answer is HTTP 502 with `kind` `timeout`
+
+#### Scenario: Strict conformance
+- **WHEN** `POST /query?conformance=ossie-l3` runs a valid query and the datasource's database cannot be reached
+- **THEN** the answer is HTTP 502 with `{"detail": {"error": "database_error", "kind": "unavailable"}}`
+
+#### Scenario: The OpenAPI description
+- **WHEN** a client reads the server's OpenAPI description
+- **THEN** `POST /query` lists a 502 response

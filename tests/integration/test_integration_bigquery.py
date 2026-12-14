@@ -11,10 +11,11 @@ A uniquely-named temporary dataset (with a description) is created, populated
 with commented tables, ingested, and deleted on teardown.
 """
 
+import json
 import os
 import uuid
 from collections.abc import AsyncIterator, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,9 +31,10 @@ from slayer.live_schema.ingestion import (
     ingest_datasource_idempotent,
 )
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.live_schema.schema_drift import EditDatasetDelete, validate_datasource
+from slayer.live_schema.schema_drift import EditDatasetDelete, WholeDatasetDelete, validate_datasource
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient, SqlClient
+from slayer.sql.dialects.bigquery import BigqueryDialect
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cast_fixtures import check_author_casts, check_try_cast_targets
 from tests._dev2120_fixtures import (
@@ -55,7 +57,11 @@ from tests._sql_mode_retype_fixtures import (
     sql_shapes,
     stale_sql_dataset,
 )
+from tests.integration._bigquery_sweep import TEST_DATASET_PREFIX, stale_test_datasets
+from tests.integration._json_cells import check_json_cells
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
+from tests.integration import _dev2458_matrix as dev2458
+from tests import _dev2530_fixtures as dev2530
 from tests._reserved_alias_probe import (
     BIGQUERY_KEYWORDS,
     keyword_universe,
@@ -65,14 +71,32 @@ from slayer.storage.base import StorageBackend
 
 pytest.importorskip("sqlalchemy_bigquery")
 bigquery = pytest.importorskip("google.cloud.bigquery")
+_google_http = pytest.importorskip("google.cloud._http")
 _api_errors = pytest.importorskip("google.api_core.exceptions")
-BadRequest, Forbidden = _api_errors.BadRequest, _api_errors.Forbidden
+BadRequest, Forbidden, GoogleAPIError = _api_errors.BadRequest, _api_errors.Forbidden, _api_errors.GoogleAPIError
 DefaultCredentialsError = pytest.importorskip("google.auth.exceptions").DefaultCredentialsError
 
 pytestmark = pytest.mark.integration
 
 _PROJECT = os.environ.get("GCP_PROJECT_ID")
 _DATASET_DESCRIPTION = "Dataset for SLayer ingestion tests"
+
+
+def _created(client: Any, item: Any) -> datetime | None:
+    try:
+        return client.get_dataset(item.reference).created
+    except GoogleAPIError:  # unknown creation time: keep the dataset
+        return None
+
+
+def _sweep_stale_test_datasets(client: Any) -> None:
+    """Drop test datasets leaked by runs killed before teardown."""
+    found = [
+        (item.dataset_id, _created(client, item)) for item in client.list_datasets(project=_PROJECT)
+        if item.dataset_id.startswith(TEST_DATASET_PREFIX)
+    ]
+    for dataset_id in stale_test_datasets(found, now=datetime.now(UTC)):
+        client.delete_dataset(f"{_PROJECT}.{dataset_id}", delete_contents=True, not_found_ok=True)
 
 
 @pytest.fixture(scope="module")
@@ -84,10 +108,11 @@ def bq_dataset():
         client = bigquery.Client(project=_PROJECT)
     except DefaultCredentialsError as exc:
         pytest.skip(f"No Google Application Default Credentials: {exc}")
-    dataset_id = f"slayer_test_{uuid.uuid4().hex[:12]}"
+    dataset_id = f"{TEST_DATASET_PREFIX}{uuid.uuid4().hex[:12]}"
     dataset = bigquery.Dataset(f"{_PROJECT}.{dataset_id}")
     dataset.description = _DATASET_DESCRIPTION
     try:
+        _sweep_stale_test_datasets(client)
         client.create_dataset(dataset)
     except Forbidden as exc:
         client.close()
@@ -297,7 +322,7 @@ class TestBigQueryReingest:
 def second_dataset(bq_dataset):
     """Another dataset in the project, holding a same-named ``plain`` twin."""
     client, _ = bq_dataset
-    other_id = f"slayer_test_{uuid.uuid4().hex[:12]}"
+    other_id = f"{TEST_DATASET_PREFIX}{uuid.uuid4().hex[:12]}"
     client.create_dataset(bigquery.Dataset(f"{_PROJECT}.{other_id}"))
     try:
         client.create_table(bigquery.Table(
@@ -310,7 +335,9 @@ def second_dataset(bq_dataset):
 
 
 class TestBigQueryDriftWithSecondDataset:
-    async def test_bare_models_resolve_in_the_url_dataset(self, bq_dataset, second_dataset, client_for) -> None:
+    async def test_bare_models_resolve_in_the_url_dataset(
+        self, bq_dataset, second_dataset, client_for, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         _, dataset_id = bq_dataset
         ds = _ds_config(dataset_id, name="bqdrift")
         models = await ingestion.ingest_datasource_async(ds, client=client_for(ds))
@@ -318,17 +345,27 @@ class TestBigQueryDriftWithSecondDataset:
         plain = next(m for m in models if m.name == "plain")
         plain.fields.append(DatasetField(name="ghost", datatype=DataType.STRING))
 
+        sent: list[str] = []
+        real = _google_http.JSONConnection.api_request
+
+        def _record(self: Any, method: str, path: str, *args: Any, **kwargs: Any) -> Any:
+            sent.append(json.dumps([method, path, kwargs.get("query_params"), kwargs.get("data")], default=str))
+            return real(self, method, path, *args, **kwargs)
+
+        monkeypatch.setattr(_google_http.JSONConnection, "api_request", _record)
         entries = await validate_datasource(datasource=ds, datasets=models, client=client_for(ds))
 
         assert [
             (type(e).__name__, e.dataset_name, e.remove.fields if isinstance(e, EditDatasetDelete) else None)
             for e in entries
         ] == [("EditDatasetDelete", "plain", ["ghost"])]
+        assert sent, "validation must reach the service"
+        assert [r for r in sent if second_dataset in r] == []
 
 
 async def test_default_schema_is_the_url_dataset_without_a_request(bq_dataset, monkeypatch: pytest.MonkeyPatch) -> None:
     bq_client, dataset_id = bq_dataset
-    second = f"{_PROJECT}.slayer_test_{uuid.uuid4().hex[:12]}"
+    second = f"{_PROJECT}.{TEST_DATASET_PREFIX}{uuid.uuid4().hex[:12]}"
     bq_client.create_dataset(bigquery.Dataset(second))
     ds = _ds_config(dataset_id, name="bqdefault")
 
@@ -556,3 +593,123 @@ def test_warm_statement_costs_one_request(bq_dataset, monkeypatch: pytest.Monkey
         sql=lambda marker: f"SELECT '{marker}' AS m",
     )
     assert_one_request_each(sent)
+
+
+# --------------------------------------------------------------------------- #
+# Spec: aggregations/distinct-and-percentiles — the analytic PERCENTILE_DISC collapsed by MAX (NULL keys, no GROUP BY,
+# several keys) and percentile_approx as the exact percentile.
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def bq_dev2458(bq_dataset, tmp_path_factory):
+    client, dataset_id = bq_dataset
+    for stmt in dev2458.statements(dialect="bigquery", prefix=f"{dataset_id}."):
+        client.query(stmt).result()
+    ds = _ds_config(dataset_id)
+    storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("bq_dev2458")))
+    run_sync(storage.save_datasource(ds))
+    for model in dev2458.datasets(data_source=ds.name):
+        run_sync(storage.save_dataset(model))
+    return storage
+
+
+@pytest.mark.parametrize("check", [*dev2458.COMMON_CHECKS, dev2458.check_approx_exact], ids=lambda c: c.__name__)
+async def test_distinct_and_percentiles(bq_dev2458, check) -> None:
+    await dev2458.run_check(check, storage=bq_dev2458)
+
+
+# --------------------------------------------------------------------------- #
+# Spec: queries/window-functions — BigQuery runs or refuses every window shape it rejects.
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def bq_windows_storage(bq_dataset, tmp_path_factory):
+    client, dataset_id = bq_dataset
+    for stmt in dev2530.server_statements("bigquery", prefix=f"{dataset_id}."):
+        client.query(stmt).result()
+    ds = _ds_config(dataset_id)
+    storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("bq_windows")))
+    run_sync(storage.save_datasource(ds))
+    for model in dev2530.server_datasets(data_source=ds.name):
+        run_sync(storage.save_dataset(model))
+    return storage
+
+
+@pytest.mark.parametrize("check", [dev2530.check_bigquery_range_null_placement, dev2530.check_bigquery_orderless],
+                         ids=lambda c: c.__name__)
+async def test_window_frames(bq_windows_storage, check) -> None:
+    await check(SlayerQueryEngine(storage=bq_windows_storage))
+
+
+# ---------------------------------------------------------------------------
+# Case-insensitive datasets (spec: models/table-names, models/schema-drift)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def bq_case_datasets():
+    """Datasets ``…_CI`` (created ``is_case_insensitive``) and ``…_CS`` (ordinary), each holding ``Orders``."""
+    if not _PROJECT:
+        pytest.skip("GCP_PROJECT_ID not set — live BigQuery tests need a billing project")
+    try:
+        client = bigquery.Client(project=_PROJECT)
+    except DefaultCredentialsError as exc:
+        pytest.skip(f"No Google Application Default Credentials: {exc}")
+    stem = f"{TEST_DATASET_PREFIX}{uuid.uuid4().hex[:12]}"
+    ids = {"ci": f"{stem}_CI", "cs": f"{stem}_CS"}
+    try:
+        for kind, dataset_id in ids.items():
+            dataset = bigquery.Dataset(f"{_PROJECT}.{dataset_id}")
+            dataset.is_case_insensitive = kind == "ci"
+            client.create_dataset(dataset)
+            client.create_table(bigquery.Table(f"{_PROJECT}.{dataset_id}.Orders", schema=[
+                bigquery.SchemaField("id", "INTEGER"), bigquery.SchemaField("amount", "INTEGER")]))
+        yield ids
+    finally:
+        for dataset_id in ids.values():
+            client.delete_dataset(f"{_PROJECT}.{dataset_id}", delete_contents=True, not_found_ok=True)
+        client.close()
+
+
+def _lower_orders(dataset_id: str) -> SlayerDataset:
+    """``Orders`` of ``dataset_id`` spelled all lower-case."""
+    return SlayerDataset(name="orders", sql_table=f"{dataset_id.lower()}.orders", data_source="bqtest", fields=[
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+        DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
+    ])
+
+
+async def _bq_deletes(ds: DatasourceConfig, datasets: list[SlayerDataset]) -> list[str]:
+    sql_client = SlayerSQLClient(datasource=ds)
+    try:
+        entries = await validate_datasource(datasource=ds, datasets=datasets, client=sql_client)
+    finally:
+        await sql_client.aclose()
+        sql_client.close()
+    return [e.dataset_name for e in entries if isinstance(e, WholeDatasetDelete)]
+
+
+class TestBigQueryCaseInsensitiveDatasets:
+    @pytest.mark.parametrize(("kind", "deleted"), [("ci", []), ("cs", ["orders"])])
+    async def test_a_flagged_dataset_folds_its_names(self, bq_case_datasets: dict[str, str], kind: str,
+                                                     deleted: list[str]) -> None:
+        """Spec: models/schema-drift › A case-insensitive BigQuery dataset."""
+        ds = _ds_config(bq_case_datasets["cs"])
+        assert await _bq_deletes(ds, [_lower_orders(bq_case_datasets[kind])]) == deleted
+
+    async def test_an_unreadable_flag_compares_exactly(self, bq_case_datasets: dict[str, str],
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+        """Spec: models/schema-drift › BigQuery's case-insensitive datasets cannot be read."""
+
+        def unreadable(self: Any, *, connection: Any, inspector: Any) -> Any:
+            raise BadRequest("INFORMATION_SCHEMA.SCHEMATA_OPTIONS needs a region qualifier")
+
+        monkeypatch.setattr(BigqueryDialect, "reflect_name_equality", unreadable)
+        ds = _ds_config(bq_case_datasets["cs"])
+        assert await _bq_deletes(ds, [_lower_orders(bq_case_datasets["ci"])]) == ["orders"]
+
+
+def test_json_column_cells_are_the_servers_json_text(bq_dataset) -> None:
+    _client, dataset_id = bq_dataset
+    check_json_cells(
+        _ds_config(dataset_id),
+        "SELECT JSON '{\"a\":1}' AS o, JSON 'null' AS jn, CAST(NULL AS JSON) AS sn",
+    )

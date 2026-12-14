@@ -35,6 +35,7 @@ from slayer.database.client import (
 from slayer.sql.dialects.reflection import TableLocation
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._dotted_schema import schema_location
 from tests._gateway_harness import (
     DS_NAME,
     GatewayFactory,
@@ -86,7 +87,8 @@ class _Unavailable(DelegatingSqlClient):
         raise DatabaseUnavailable("database is down")
 
     execute = get_result_column_types = server_profile = _down
-    ping = list_schemas = default_schema = current_catalog = list_objects = _down
+    ping = list_schemas = list_schema_locations = default_schema = current_catalog = list_objects = _down
+    list_schema_objects = _down
     reflect_columns = reflect_table_keys = table_comment = schema_description = _down
 
 
@@ -95,8 +97,8 @@ class _HidesTable(DelegatingSqlClient):
 
     hidden = "customers"
 
-    async def list_objects(self, *args: Any, **kwargs: Any) -> ObjectListing:
-        listing = await self.inner.list_objects(*args, **kwargs)
+    async def list_schema_objects(self, *args: Any, **kwargs: Any) -> ObjectListing:
+        listing = await self.inner.list_schema_objects(*args, **kwargs)
         return listing.model_copy(update={"tables": [t for t in listing.tables if t != self.hidden]})
 
 
@@ -190,6 +192,8 @@ class TestTypedFailures:
                 await client.ping()
             with pytest.raises(DatabaseUnavailable):
                 await client.list_schemas()
+            with pytest.raises(DatabaseUnavailable):
+                await client.list_schema_locations()
         finally:
             client.close()
 
@@ -203,6 +207,9 @@ class TestTypedFailures:
                 await client.reflect_table_keys(missing)
             with pytest.raises(ObjectNotFound):
                 await client.list_objects("no_such_schema")
+            absent = schema_location(name="no_such_schema")
+            with pytest.raises(ObjectNotFound):
+                await client.list_schema_objects(absent)
         finally:
             client.close()
 
@@ -314,7 +321,7 @@ class TestDelegatingClient:
         engine.close()
         engine_factory.invalidate_engine(backend)
         assert response.sql in overridden
-        assert {"list_objects", "reflect_columns"} <= set(inners[0].ops())
+        assert {"list_schema_objects", "reflect_columns"} <= set(inners[0].ops())
         assert set(inners[0].statements()) <= set(overridden)
 
     async def test_the_wrapped_clients_own_statements_never_reach_the_override(self, tmp_path: Path) -> None:
@@ -359,9 +366,11 @@ class TestDelegatingClient:
             await client.server_profile()
             await client.ping()
             await client.list_schemas()
+            await client.list_schema_locations()
             await client.default_schema()
             await client.current_catalog()
             await client.list_objects(None)
+            await client.list_schema_objects(None)
             await client.reflect_columns(location)
             await client.reflect_table_keys(location)
             await client.table_comment(location)
@@ -369,9 +378,9 @@ class TestDelegatingClient:
         finally:
             client.close()
         assert inner.ops() == [
-            "execute", "get_result_column_types", "server_profile", "ping", "list_schemas", "default_schema",
-            "current_catalog", "list_objects", "reflect_columns", "reflect_table_keys", "table_comment",
-            "schema_description",
+            "execute", "get_result_column_types", "server_profile", "ping", "list_schemas", "list_schema_locations",
+            "default_schema", "current_catalog", "list_objects", "list_schema_objects", "reflect_columns",
+            "reflect_table_keys", "table_comment", "schema_description",
         ]
         assert client.datasource is shop.datasource
 
@@ -385,7 +394,7 @@ class TestEnvironmentReferences:
         client = SlayerSQLClient(datasource=ds)
         try:
             rows = (await client.execute("SELECT COUNT(*) AS n FROM orders")).rows
-            listing = await client.list_objects(None)
+            listing = await client.list_schema_objects(None)
         finally:
             client.close()
             engine_factory.invalidate_engine(ds.resolve_env_vars())

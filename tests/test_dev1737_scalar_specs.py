@@ -78,7 +78,7 @@ class TestFormulaParser:
         bundle = ResolvedSourceBundle(dialect="postgres", population=model, referenced_datasets=[])
         parsed, scope = parse_expr("bogus_fn(sum(revenue))"), DatasetScope(population=model)
         with pytest.raises(ValueError, match="date_diff"):
-            bind_expr(parsed, scope=scope, bundle=bundle, allow_metrics=True)
+            bind_expr(parsed, scope=scope, bundle=bundle)
 
 
 class TestOsiDoesNotCarryDateFunctions:

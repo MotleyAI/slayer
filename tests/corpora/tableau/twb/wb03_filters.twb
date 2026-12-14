@@ -1,0 +1,250 @@
+<?xml version='1.0' encoding='utf-8' ?>
+
+<!-- build 20231.24.1212.0335                               -->
+<workbook source-build='2023.1.20 (20231.24.1212.0335)' source-platform='win' version='18.1' xmlns:user='http://www.tableausoftware.com/xml/user'>
+  <document-format-change-manifest>
+    <_.fcp.ObjectModelEncapsulateLegacy.true...ObjectModelEncapsulateLegacy />
+    <_.fcp.ObjectModelTableType.true...ObjectModelTableType />
+    <_.fcp.SchemaViewerObjectModel.true...SchemaViewerObjectModel />
+  </document-format-change-manifest>
+  <preferences>
+    <preference name='ui.encoding.shelf.height' value='24' />
+    <preference name='ui.shelf.height' value='26' />
+  </preferences>
+  <datasources>
+    <datasource caption='orders' inline='true' name='federated.wb03orders' version='18.1'>
+      <connection class='federated'>
+        <named-connections>
+          <named-connection caption='127.0.0.1' name='postgres.slayerconn0001'>
+            <connection authentication='username-password' class='postgres' dbname='jaffle_shop' odbc-native-protocol='' one-time-sql='' port='42747' server='127.0.0.1' sslmode='' username='probe' />
+          </named-connection>
+        </named-connections>
+        <relation connection='postgres.slayerconn0001' name='orders' table='[jaffle_shop].[orders]' type='table' />
+        
+      </connection>
+      <aliases enabled='yes' />
+      
+      <layout dim-ordering='alphabetic' measure-ordering='alphabetic' show-structure='true' />
+      
+    </datasource>
+  </datasources>
+  <worksheets>
+    <worksheet name='filter_categorical'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb03orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb03orders'>
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' /><column-instance column='[status]' derivation='None' name='[none:status:nk]' pivot='key' type='nominal' />
+          </datasource-dependencies>
+          <filter class='categorical' column='[federated.wb03orders].[none:status:nk]'>
+            <groupfilter function='union' user:ui-domain='database' user:ui-enumeration='inclusive' user:ui-marker='enumerate'>
+              <groupfilter function='member' level='[none:status:nk]' member='&quot;completed&quot;' />
+              <groupfilter function='member' level='[none:status:nk]' member='&quot;refunded&quot;' />
+            </groupfilter>
+          </filter>
+          <slices><column>[federated.wb03orders].[none:status:nk]</column></slices>
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb03orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb03orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-061648535195}' />
+    </worksheet>
+    <worksheet name='filter_exclude'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb03orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb03orders'>
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' /><column-instance column='[status]' derivation='None' name='[none:status:nk]' pivot='key' type='nominal' />
+          </datasource-dependencies>
+          <filter class='categorical' column='[federated.wb03orders].[none:status:nk]'>
+            <groupfilter function='except' user:ui-domain='database' user:ui-enumeration='exclusive' user:ui-marker='enumerate'>
+              <groupfilter function='level-members' level='[none:status:nk]' />
+              <groupfilter function='member' level='[none:status:nk]' member='&quot;cancelled&quot;' />
+            </groupfilter>
+          </filter>
+          <slices><column>[federated.wb03orders].[none:status:nk]</column></slices>
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb03orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb03orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-934085837583}' />
+    </worksheet>
+    <worksheet name='filter_range'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb03orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb03orders'>
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' /><column-instance column='[order_total]' derivation='None' name='[none:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          <filter class='quantitative' column='[federated.wb03orders].[none:order_total:qk]' included-values='in-range'>
+            <min>10</min>
+            <max>50</max>
+          </filter>
+          <slices><column>[federated.wb03orders].[none:order_total:qk]</column></slices>
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb03orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb03orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-350269035268}' />
+    </worksheet>
+    <worksheet name='filter_relative_date'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb03orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb03orders'>
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' /><column-instance column='[ordered_at]' derivation='None' name='[none:ordered_at:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          <filter class='relative-date' column='[federated.wb03orders].[none:ordered_at:qk]' first-period='-5' include-future='true' include-null='false' last-period='0' period-type='month' />
+          <slices><column>[federated.wb03orders].[none:ordered_at:qk]</column></slices>
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb03orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb03orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-408112026264}' />
+    </worksheet>
+    <worksheet name='filter_agg_range'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb03orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb03orders'>
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          <filter class='quantitative' column='[federated.wb03orders].[sum:order_total:qk]' included-values='in-range'>
+            <min>100000</min>
+          </filter>
+          
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb03orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb03orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-211686487972}' />
+    </worksheet>
+    <worksheet name='filter_combined'>
+      <table>
+        <view>
+          <datasources>
+            <datasource name='federated.wb03orders' />
+          </datasources>
+          <datasource-dependencies datasource='federated.wb03orders'>
+            <column datatype='string' name='[status]' role='dimension' type='nominal' />
+            <column datatype='real' name='[order_total]' role='measure' type='quantitative' />
+            <column datatype='date' name='[ordered_at]' role='dimension' type='ordinal' />
+            <column datatype='string' name='[store_id]' role='dimension' type='nominal' /><column-instance column='[store_id]' derivation='None' name='[none:store_id:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='Sum' name='[sum:order_total:qk]' pivot='key' type='quantitative' /><column-instance column='[status]' derivation='None' name='[none:status:nk]' pivot='key' type='nominal' /><column-instance column='[order_total]' derivation='None' name='[none:order_total:qk]' pivot='key' type='quantitative' /><column-instance column='[ordered_at]' derivation='None' name='[none:ordered_at:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+          <filter class='categorical' column='[federated.wb03orders].[none:status:nk]'>
+            <groupfilter function='union' user:ui-domain='database' user:ui-enumeration='inclusive' user:ui-marker='enumerate'>
+              <groupfilter function='member' level='[none:status:nk]' member='&quot;completed&quot;' />
+              <groupfilter function='member' level='[none:status:nk]' member='&quot;refunded&quot;' />
+            </groupfilter>
+          </filter><filter class='quantitative' column='[federated.wb03orders].[none:order_total:qk]' included-values='in-range'>
+            <min>10</min>
+            <max>50</max>
+          </filter><filter class='relative-date' column='[federated.wb03orders].[none:ordered_at:qk]' first-period='-5' include-future='true' include-null='false' last-period='0' period-type='month' />
+          <slices><column>[federated.wb03orders].[none:status:nk]</column><column>[federated.wb03orders].[none:order_total:qk]</column><column>[federated.wb03orders].[none:ordered_at:qk]</column></slices>
+          <aggregation value='true' />
+        </view>
+        <style />
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            
+          </pane>
+        </panes>
+        <rows>[federated.wb03orders].[none:store_id:nk]</rows>
+        <cols>[federated.wb03orders].[sum:order_total:qk]</cols>
+      </table>
+      <simple-id uuid='{00000000-0000-0000-0000-479631029176}' />
+    </worksheet>
+  </worksheets>
+  <windows source-height='30'>
+    <window class='worksheet' name='filter_categorical'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='filter_exclude'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='filter_range'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='filter_relative_date'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='filter_agg_range'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+    <window class='worksheet' name='filter_combined'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip></edge></cards></window>
+  </windows>
+</workbook>

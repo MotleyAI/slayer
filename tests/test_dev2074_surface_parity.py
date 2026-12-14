@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import logging
 import re
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
 
+import psycopg
 import pytest
 
 from slayer.core.enums import DataType, RelationshipCardinality
@@ -16,10 +17,11 @@ from slayer.core.query import SlayerQuery
 from slayer.core.time_spine import spine_dataset
 from slayer.engine.population.dimension_routing import route_dotted_target
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.facade.catalog import build_catalog
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import seeded_exec_engine
+from tests._wire_fixtures import pg_run
+from tests.facade._served_catalog import served
 
 EngineBuilder = Callable[[list[SlayerDataset]], Awaitable[SlayerQueryEngine]]
 
@@ -154,22 +156,27 @@ class TestShortFormRouting:
         assert ei.value.suggested_path is None
 
 
-class TestFacadeCatalog:
-    def test_unaddressable_pair_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
-        with caplog.at_level(logging.WARNING, logger="slayer.facade.catalog"):
-            build_catalog(datasets_by_datasource={DS: _unnamed_pair()})
-        assert any(_names_pair(r.getMessage(), a="orders", b="addresses") for r in caplog.records), [
-            r.getMessage() for r in caplog.records]
+class TestWireStatements:
+    def test_unaddressable_pair_is_named(self, tmp_path: Path) -> None:
+        with served(tmp_path, {DS: _unnamed_pair()}) as wire:
+            with pytest.raises(psycopg.Error) as refused:
+                pg_run(wire.pg_port, "SELECT status, addresses.city FROM orders", dbname=DS)
+        message = str(refused.value.diag.message_primary)
+        assert _names_pair(message, a="orders", b="addresses"), message
 
-    def test_paths_never_cross_the_spine(self) -> None:
+    def test_paths_never_cross_the_spine(self, tmp_path: Path) -> None:
         ts = DatasetField(name="at", datatype=DataType.DATETIME)
         orders = _m("orders").model_copy(update={"fields": [*_m("orders").fields, ts],
                                                   "default_time_dimension": "at"})
         returns = _m("returns", cols=("kind",)).model_copy(update={
             "fields": [*_m("returns", cols=("kind",)).fields, ts], "default_time_dimension": "at"})
-        catalog = build_catalog(datasets_by_datasource={DS: [orders, returns, spine_dataset(data_source=DS)]})
-        table = next(t for s in catalog.schemas for t in s.tables if t.name == "orders")
-        assert not any("returns" in d.name for d in table.dimensions)
+        with served(tmp_path, {DS: [orders, returns, spine_dataset(data_source=DS)]}) as wire:
+            listed = {r["column_name"] for r in wire.pg(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = 'orders'")}
+            with pytest.raises(psycopg.Error) as refused:
+                pg_run(wire.pg_port, "SELECT returns.kind FROM orders", dbname=DS)
+        assert listed == {"id", "at"}
+        assert refused.value.sqlstate == "42000"
 
 
 class TestPopulationInference:

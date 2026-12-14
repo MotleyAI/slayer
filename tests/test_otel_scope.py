@@ -6,6 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import pyarrow.flight as fl
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,7 +17,6 @@ from opentelemetry.trace import SpanKind
 from slayer import otel
 from slayer.api.server import create_app
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.facade.translator import QueryResult
 from slayer.flight.handlers import FlightHandlers
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
@@ -26,7 +26,7 @@ from tests._usage_reporting_helpers import build_storage, cli
 from tests.pg_facade.test_connection import _query, _run, _startup, _terminate
 
 _QUERY = {"population": "orders", "metrics": ["count(orders.*)"]}
-_FACADE_SQL = "SELECT region, amount_sum FROM orders"
+_FACADE_SQL = "SELECT region, SUM(amount) FROM orders GROUP BY region"
 
 
 @pytest.fixture
@@ -124,22 +124,15 @@ def _facade_request(otel_env: OtelCapture) -> tuple[str, str, SpanKind, str | No
     return surface, operation, otel_env.span("slayer.request").kind, otel_env.parent_name("slayer.query")
 
 
-def _flight_query(storage: YAMLStorage) -> tuple[FlightHandlers, QueryResult]:
+def test_a_flight_schema_call_reads_no_database(otel_env: OtelCapture, storage: YAMLStorage) -> None:
     handlers = FlightHandlers(engine=SlayerQueryEngine(storage=storage))
-    result = handlers._translate(_FACADE_SQL)
-    assert isinstance(result, QueryResult), result
-    return handlers, result
-
-
-def test_a_flight_schema_query_is_one_request_span_over_the_query(otel_env: OtelCapture, storage: YAMLStorage) -> None:
-    handlers, result = _flight_query(storage)
-    handlers._derive_query_schema(result)
-    assert _facade_request(otel_env) == ("flight", "query", SpanKind.SERVER, "slayer.request")
+    descriptor = fl.FlightDescriptor.for_command(b"q")  # pyright: ignore[reportPrivateImportUsage]
+    assert handlers.get_flight_info_for_sql(descriptor, _FACADE_SQL).schema.names == ["region", "SUM(amount)"]
+    assert "slayer.db.execute" not in otel_env.span_names()
 
 
 def test_a_flight_query_is_one_request_span_over_the_query(otel_env: OtelCapture, storage: YAMLStorage) -> None:
-    handlers, result = _flight_query(storage)
-    handlers._execute_full(result)
+    FlightHandlers(engine=SlayerQueryEngine(storage=storage)).do_get_for_sql(_FACADE_SQL)
     assert _facade_request(otel_env) == ("flight", "query", SpanKind.SERVER, "slayer.request")
 
 

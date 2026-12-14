@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Dict, FrozenSet, List, Optional
+from typing import Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from slayer.core.enums import DataType
 from slayer.core.format import NumberFormat
 from slayer.engine.key_metadata import SlotTyping
-from slayer.engine.elaborate_env import check_canonical_alias_shadows_field, check_duplicate_metric_name
+from slayer.engine.elaborate_env import check_duplicate_metric_name
 from slayer.core.keys import (
     AggregateKey,
     ArithmeticKey,
     ArrayLiteralKey,
+    AttachedKey,
     FieldKey,
     FieldSqlKey,
     InKey,
@@ -21,7 +22,7 @@ from slayer.core.keys import (
     LiteralKey,
     Phase,
     REGROUP_LEAF_PREFIX,
-    SLOT_COMPOSITE_KINDS,
+    is_slot_composite,
     CastKey,
     ListSetKey,
     ScalarCallKey,
@@ -30,9 +31,10 @@ from slayer.core.keys import (
     TransformKey,
     VALUE_KEY_TYPES,
     ValueKey,
+    WindowKey,
 )
 from slayer.sql.naming import canonical_aggregate_alias
-from slayer.ir.planned import SlotId, ValueSlot
+from slayer.ir.planned import ProjectionColumn, SlotId, ValueSlot
 from slayer.ir.bound import BoundExpr, BoundFilter, DeclaredMetric, OrderSpec
 
 __all__ = [
@@ -44,11 +46,6 @@ __all__ = [
     "filter_referenced_slot_ids",
 ]
 
-# Hoisted from the two signatures below: a paren inside a keyword-only default
-# string breaks rope's patchedast (dr-refactor), so keep the literal here.
-_HOST_FALLBACK_NAME = "(host)"
-
-
 # ValueRegistry
 
 
@@ -56,36 +53,22 @@ def _fill_missing_metadata(
     *,
     slot: ValueSlot,
     updates: Dict,
-    label: Optional[str] = None,
     type: Optional[DataType] = None,
     format: Optional[NumberFormat] = None,
-    description: Optional[str] = None,
 ) -> None:
     for field_name, new_value in (
-        ("label", label),
         ("type", type),
         ("format", format),
-        ("description", description),
     ):
         if getattr(slot, field_name) is None and new_value is not None:
             updates[field_name] = new_value
 
 
 class ValueRegistry:
-    """Interns ``ValueKey``s by structural identity into ``ValueSlot``s; ``source_field_names`` drives alias-collision checks."""
+    """Interns ``ValueKey``s by structural identity into ``ValueSlot``s."""
 
-    def __init__(
-        self,
-        *,
-        typing: SlotTyping,
-        source_field_names: Optional[FrozenSet[str]] = None,
-        host_dataset_name: str = _HOST_FALLBACK_NAME,
-    ) -> None:
+    def __init__(self, *, typing: SlotTyping) -> None:
         self._typing = typing
-        self._source_fields: FrozenSet[str] = (
-            source_field_names or frozenset()
-        )
-        self._host_dataset_name = host_dataset_name
         self._slots: Dict[SlotId, ValueSlot] = {}
         self._by_key: Dict[ValueKey, SlotId] = {}
         self._declared_names: Dict[str, SlotId] = {}
@@ -113,17 +96,6 @@ class ValueRegistry:
             n += 1
         return f"{declared_name}_{n}"
 
-    def _validate_alias_collisions(self, *, declared_name: str, canonical_alias: Optional[str]) -> None:
-        """A renamed metric's canonical alias may not shadow a source field (a user-written name may)."""
-        check_canonical_alias_shadows_field(
-            expression=declared_name,
-            canonical=canonical_alias if (
-                canonical_alias is not None
-                and canonical_alias in self._source_fields
-            ) else None,
-            dataset=self._host_dataset_name,
-        )
-
     def intern(
         self,  # NOSONAR(S107) — keyword-only slot metadata, not positional sprawl
         *,
@@ -131,20 +103,15 @@ class ValueRegistry:
         declared_name: str,
         phase: Phase,
         public_name: Optional[str] = None,
-        canonical_alias: Optional[str] = None,
         hidden: bool = False,
-        label: Optional[str] = None,
         type: Optional[DataType] = None,
         element_type: Optional[DataType] = None,
         type_is_explicit: bool = False,
         preserve_native_type: bool = False,
         expression: Optional["BoundExpr"] = None,
         format: Optional[NumberFormat] = None,
-        description: Optional[str] = None,
         is_dimension: bool = False,
     ) -> SlotId:
-        self._validate_alias_collisions(declared_name=declared_name, canonical_alias=canonical_alias)
-
         existing_sid = self._by_key.get(key)
         if existing_sid is not None:
             return self._merge_into_existing(
@@ -152,13 +119,11 @@ class ValueRegistry:
                 public_name=public_name,
                 declared_name=declared_name,
                 hidden=hidden,
-                label=label,
                 type=type,
                 element_type=element_type,
                 type_is_explicit=type_is_explicit,
                 preserve_native_type=preserve_native_type,
                 format=format,
-                description=description,
             )
 
         # Fresh slot. Check declared_name collision against a different key.
@@ -195,7 +160,6 @@ class ValueRegistry:
             public_aliases=public_aliases,
             hidden=hidden,
             phase=phase,
-            label=label,
             type=slot_type,
             element_type=element_type,
             type_is_explicit=type_is_explicit,
@@ -203,7 +167,6 @@ class ValueRegistry:
             is_dimension=is_dimension,
             expression=expression if expression is not None else BoundExpr(value_key=key),
             format=format,
-            description=description,
         )
         self._slots[sid] = slot
         self._by_key[key] = sid
@@ -218,13 +181,11 @@ class ValueRegistry:
         public_name: Optional[str],
         declared_name: str,
         hidden: bool,
-        label: Optional[str] = None,
         type: Optional[DataType] = None,
         element_type: Optional[DataType] = None,
         type_is_explicit: bool = False,
         preserve_native_type: bool = False,
         format: Optional[NumberFormat] = None,
-        description: Optional[str] = None,
     ) -> SlotId:
         slot = self._slots[existing_sid]
         updates: Dict = {}
@@ -233,16 +194,9 @@ class ValueRegistry:
         elif not hidden and slot.hidden and public_name is None:
             # Re-intern as non-hidden — promote to public.
             updates["hidden"] = False
-        # On hidden→public promotion, carry display metadata from the public
+        # On hidden→public promotion, carry value metadata from the public
         # re-intern, filling missing fields only.
-        _fill_missing_metadata(
-            slot=slot,
-            updates=updates,
-            label=label,
-            type=type,
-            format=format,
-            description=description,
-        )
+        _fill_missing_metadata(slot=slot, updates=updates, type=type, format=format)
         if element_type is not None and slot.element_type is None:
             updates["element_type"] = element_type
         if type_is_explicit and type is not None and (slot.type == type or not slot.type_is_explicit):
@@ -304,6 +258,7 @@ class ProjectionPlan(BaseModel):
 
     registry: "ValueRegistry"
     public_projection: List[SlotId] = Field(default_factory=list)
+    columns: List[ProjectionColumn] = Field(default_factory=list)
     filters: List[BoundFilter] = Field(default_factory=list)
     order: List["OrderSpec"] = Field(default_factory=list)
 
@@ -319,40 +274,39 @@ def _iter_slot_deps(key: ValueKey):
     if isinstance(key, AggregateKey):
         yield key
         return
-    if isinstance(key, TransformKey):
-        # input / partition_keys / time_key get their own slots so the generator
+    if isinstance(key, (TransformKey, WindowKey)):
+        # input / partition_keys / time_key (a window's operands and keys) get their own slots so the generator
         # renders PARTITION BY / ORDER BY against named projections.
         yield key
         for child in key.children():
             yield from _iter_slot_deps(child)
+        if isinstance(key, TransformKey):
+            # A partition key is read by name in PARTITION BY, a composite one too.
+            yield from (pk for pk in key.partition_keys if is_slot_composite(pk))
         return
-    if isinstance(key, (FieldKey, FieldSqlKey, TimeTruncKey)):
-        yield key
-        return
-    if isinstance(key, (StarKey, LiteralKey, ArrayLiteralKey)):
-        return  # never slottable on their own
-    if isinstance(key, SLOT_COMPOSITE_KINDS):
+    if is_slot_composite(key):
         # Inlined composites: surface their slot-worthy children.
         for child in key.children():
             yield from _iter_slot_deps(child)
         return
+    if isinstance(key, (FieldKey, FieldSqlKey, TimeTruncKey, AttachedKey)):
+        yield key
+        return
+    if isinstance(key, (StarKey, LiteralKey, ArrayLiteralKey)):
+        return  # never slottable on their own
     raise TypeError(
         f"_iter_slot_deps has no case for {type(key).__name__!r}: classify the "
         f"kind explicitly (slot-worthy, inlined composite, or never slottable)."
     )
 
 
-def _regroup_substituted_composite_phase(value_key: ValueKey) -> Optional[Phase]:
-    """AGGREGATE phase for a composite whose every leaf is a regroup placeholder (reads only ``_cm_`` values, so it renders at the combined SELECT), else None."""
-    if not isinstance(value_key, SLOT_COMPOSITE_KINDS):
+def _attached_composite_phase(value_key: ValueKey) -> Optional[Phase]:
+    """AGGREGATE phase for a composite reading only attached values (it renders at the combined SELECT), else None."""
+    if not is_slot_composite(value_key):
         return None
     deps = list(_iter_slot_deps(value_key))
-    if not deps:
+    if not deps or not all(isinstance(dep, AttachedKey) for dep in deps):
         return None
-    for dep in deps:
-        if not (isinstance(dep, FieldKey)
-                and dep.leaf.startswith(REGROUP_LEAF_PREFIX)):
-            return None
     return Phase.AGGREGATE
 
 
@@ -360,15 +314,17 @@ class ProjectionPlanner:
     """Allocate slots for declared metrics + hidden slots for order/filter-only refs."""
 
     @staticmethod
-    def _intern_hidden(registry: "ValueRegistry", key: ValueKey) -> None:
-        """Intern ``key`` as a hidden slot unless it already has one (the shared hidden-slot rule)."""
-        if registry.find_by_key(key) is None:
-            registry.intern(
-                key=key,
-                declared_name=_canonical_name(key),
-                hidden=True,
-                phase=key.phase,
-            )
+    def intern_hidden(registry: "ValueRegistry", key: ValueKey) -> SlotId:
+        """``key``'s slot, interned hidden unless it already has one (the shared hidden-slot rule)."""
+        found = registry.find_by_key(key)
+        if found is not None:
+            return found
+        return registry.intern(
+            key=key,
+            declared_name=_canonical_name(key),
+            hidden=True,
+            phase=key.phase,
+        )
 
     def plan(  # NOSONAR(S3776) — one sequential allocation pass (reserve names → intern metrics → filter/order deps) sharing the same registry + hidden-slot rule; splitting the loops scatters that shared mutation invariant.
         self,
@@ -377,20 +333,14 @@ class ProjectionPlanner:
         filters: List[BoundFilter],
         order: List[OrderSpec],
         typing: SlotTyping,
-        source_field_names: Optional[FrozenSet[str]] = None,
-        host_dataset_name: str = _HOST_FALLBACK_NAME,
     ) -> ProjectionPlan:
-        registry = ValueRegistry(
-            typing=typing,
-            source_field_names=source_field_names,
-            host_dataset_name=host_dataset_name,
-        )
+        registry = ValueRegistry(typing=typing)
         # Claim every declared name before interning so hidden-name uniquification
         # is order-independent.
         registry.reserve_public_names(
             name
             for m in metrics
-            for name in (m.declared_name, m.public_name, m.canonical_alias)
+            for name in (m.declared_name, m.public_name)
         )
         public_projection: List[SlotId] = []
         for m in metrics:
@@ -399,22 +349,19 @@ class ProjectionPlanner:
             phase = m.bound.phase
             if not m.is_dimension:
                 phase = (
-                    _regroup_substituted_composite_phase(m.bound.value_key)
+                    _attached_composite_phase(m.bound.value_key)
                     or phase
                 )
             sid = registry.intern(
                 key=m.bound.value_key,
                 declared_name=m.declared_name,
                 public_name=m.public_name,
-                canonical_alias=m.canonical_alias,
                 phase=phase,
-                label=m.label,
                 type=m.datatype,
                 element_type=m.element_type,
                 type_is_explicit=m.type_is_explicit,
                 preserve_native_type=m.preserve_native_type,
                 format=m.format,
-                description=m.description,
                 is_dimension=m.is_dimension,
             )
             if m.name_is_explicit and m.public_name is not None:
@@ -424,26 +371,35 @@ class ProjectionPlanner:
             # fields) as hidden slots — rendered but not publicly projected.
             for dep in _iter_slot_deps(m.bound.value_key):
                 if dep != m.bound.value_key:
-                    self._intern_hidden(registry, dep)
+                    self.intern_hidden(registry, dep)
 
         # Filter and order: intern each slot-worthy dep as a hidden slot.
         for f in filters:
             for dep in _iter_slot_deps(f.value_key):
-                self._intern_hidden(registry, dep)
+                self.intern_hidden(registry, dep)
 
         for o in order:
             for dep in _iter_slot_deps(o.bound.value_key):
-                self._intern_hidden(registry, dep)
+                self.intern_hidden(registry, dep)
             # _iter_slot_deps yields a composite's operands but not the composite
             # itself, so an ORDER BY on a composite had no slot and was silently
             # dropped. Intern the top-level key here (order only — a filter's
             # top-level composite renders inline into WHERE/HAVING).
-            if isinstance(o.bound.value_key, SLOT_COMPOSITE_KINDS):
-                self._intern_hidden(registry, o.bound.value_key)
+            if is_slot_composite(o.bound.value_key):
+                self.intern_hidden(registry, o.bound.value_key)
 
+        occurrences: Dict[SlotId, int] = {}
+        columns: List[ProjectionColumn] = []
+        for m, sid in zip(metrics, public_projection):
+            n = occurrences.get(sid, 0)
+            occurrences[sid] = n + 1
+            columns.append(ProjectionColumn(
+                slot_id=sid, alias=registry.get(sid).alias_at(n), label=m.label, description=m.description,
+            ))
         return ProjectionPlan(
             registry=registry,
             public_projection=public_projection,
+            columns=columns,
             filters=filters,
             order=order,
         )
@@ -453,6 +409,8 @@ def _canonical_name(key: ValueKey) -> str:  # NOSONAR(S3776) — sequential isin
     """Best-effort canonical name for a hidden slot (``sum(revenue)`` → ``revenue_sum``, ``customers.regions.name`` → ``customers__regions__name``)."""
     if isinstance(key, FieldKey):
         return "__".join(key.path + (key.leaf,))
+    if isinstance(key, AttachedKey):
+        return f"{REGROUP_LEAF_PREFIX}{key.attach}"
     if isinstance(key, FieldSqlKey):
         prefix = "__".join(key.path) + "__" if key.path else ""
         return f"{prefix}{key.field_name}"
@@ -468,6 +426,8 @@ def _canonical_name(key: ValueKey) -> str:  # NOSONAR(S3776) — sequential isin
         return alias
     if isinstance(key, TransformKey):
         return f"_{key.op}_inner"
+    if isinstance(key, WindowKey):
+        return f"_{key.function}_window"
     if isinstance(key, ArithmeticKey):
         return f"_arith_{key.op}"
     if isinstance(key, ScalarCallKey):

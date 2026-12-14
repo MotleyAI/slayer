@@ -9,7 +9,7 @@ from collections.abc import Callable
 
 import pytest
 
-from slayer.core.keys import AggregateKey, ArithmeticKey, TransformKey
+from slayer.core.keys import AggregateKey, ArithmeticKey, FieldKey, Grain, TransformKey
 from slayer.engine import elaborate as elaborate_mod
 from slayer.engine.bind_inputs import bind_query_inputs
 from slayer.engine.compile import compile_query
@@ -69,19 +69,18 @@ def _monthly_plan(expression: str) -> PlannedQuery:
 
 
 def _shifted(pq: PlannedQuery):
-    """The one shifted attach, pinned to the one non-series ``time_shift`` slot."""
+    """The one shifted attach, pinned to the one ``time_shift`` slot."""
     [attach] = [a for a in pq.regroup_attach_plans if a.attach_phase == "shifted"]
     [slot] = [s for s in (*pq.row_slots, *pq.aggregate_slots, *pq.combined_expression_slots)
-              if isinstance(s.key, TransformKey) and s.key.op == "time_shift"
-              and s.series is False]
+              if isinstance(s.key, TransformKey) and s.key.op == "time_shift"]
     assert attach.attach_phase == "shifted"
     assert attach.shift_of == slot.id
     return attach
 
 
-def _host_plain_combined(pq: PlannedQuery) -> list:
+def _host_plain_combined(pq: PlannedQuery, *, host: str) -> list:
     return [a for a in pq.regroup_attach_plans
-            if a.attach_phase == "combined" and a.producer_root_dataset is None
+            if a.attach_phase == "combined" and a.producer_root == host
             and a.kernel.kind == "plain"]
 
 
@@ -268,22 +267,26 @@ class TestTopOnlySteps:
         assert _semi_join_and_mask_counts(
             plan_as_producer(query=query, bundle=_customers_bundle())) == [(0, 1)]
 
-    def test_redundant_partition_strip(self):
-        """A row-attach root partitioned by exactly the query grain is stripped at the
-        top; the producer entry leaves the key as written."""
+    def test_query_grain_root_keeps_its_grain(self):
+        """A row-attach root partitioned by exactly the query grain keeps its written grain at
+        the top and in a producer; the top computes it inline."""
         query = sales_q(dimensions=["sales.region"], metrics=[QueryMetric(
             metric="sum(sales.quantity * sum(sales.amount, partition_by=sales.product), partition_by=sales.region)",
             alias="x")])
 
-        def outer_partition(pq: PlannedQuery):
+        def outer(pq: PlannedQuery) -> AggregateKey:
             [slot] = [s for s in pq.aggregate_slots
                       if isinstance(s.key, AggregateKey) and s.key.agg == "sum"]
             assert isinstance(slot.key, AggregateKey)
-            return slot.key.partition_keys
+            return slot.key
 
-        assert outer_partition(plan_query(query=query, bundle=_sales_bundle())) is None
-        assert outer_partition(plan_as_producer(query=query, bundle=_sales_bundle())) \
-            is not None
+        region = Grain.of([FieldKey(path=(), leaf="region")])
+        top = plan_query(query=query, bundle=_sales_bundle())
+        assert outer(top).partition_keys == region
+        assert outer(plan_as_producer(query=query, bundle=_sales_bundle())).partition_keys == region
+        for attach in top.regroup_attach_plans:
+            assert all(s.original_key != outer(top) for s in attach.substitutions)
+            assert all(a.root != outer(top) for a in attach.producer_plan.answer_slots)
 
     def test_non_root_authored_stage_is_top_level(self, monkeypatch: pytest.MonkeyPatch):
         """Every authored DAG stage disposes and checks routing exactly once; its own
@@ -370,7 +373,7 @@ class TestStrictSubsetNesting:
         q = SlayerQuery(population=host.name, dimensions=dimensions,
                         metrics=[QueryMetric(metric=formula, alias="m0")])
         pq = plan_as_producer(query=q, bundle=bundle())
-        assert _host_plain_combined(pq) == []
+        assert _host_plain_combined(pq, host=host.name) == []
         assert any(isinstance(s.key, AggregateKey) and s.key.agg == "sum"
                    for s in pq.aggregate_slots)
 

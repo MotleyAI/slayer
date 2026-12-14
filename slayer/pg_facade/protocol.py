@@ -27,8 +27,11 @@ OID_TEXT = 25
 OID_FLOAT8 = 701
 OID_NUMERIC = 1700
 OID_DATE = 1082
+OID_TIME = 1083
 OID_TIMESTAMP = 1114
 OID_VOID = 2278
+OID_TEXT_ARRAY = 1009
+OID_INT8_ARRAY = 1016
 
 # --- SQLSTATE codes ----------------------------------------------------------
 

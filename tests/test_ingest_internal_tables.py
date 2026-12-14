@@ -35,7 +35,6 @@ from slayer.live_schema.schema_drift import (
     DatasetAddition,
     validate_datasource,
 )
-from slayer.facade.catalog import build_catalog
 from slayer.mcp.server import (
     _render_hidden_internals_section,
     _render_skipped_section,
@@ -46,7 +45,9 @@ from slayer.database.client import SlayerSQLClient
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._dev2172_fixtures import FacadeStore, serve
 from tests._mcp_results import text_blocks
+from tests._wire_fixtures import flight_tables, pg_run
 
 
 _T = TypeVar("_T")
@@ -1204,16 +1205,17 @@ class TestVisibilitySurfaces:
             assert name not in summary, name
 
     async def test_absent_from_the_bi_catalog(self, workspace: Path) -> None:
-        """pg_facade and Flight both build through ``FacadeCatalog``, so one assertion covers both."""
         _, ds = _ds(workspace, _MIXED)
         storage = await _storage_with(workspace, ds)
         await _with_client(ingest_datasource_idempotent, datasource=ds, storage=storage)
 
-        catalog = build_catalog(
-            datasets_by_datasource={"ds": await _datasets_in(storage)}
-        )
-        exposed = {t.name for s in catalog.schemas for t in s.tables}
-        assert exposed == {"orders"}
+        with serve(FacadeStore(storage=storage, datasource=ds)) as wire:
+            listed = pg_run(wire.pg_port, "SELECT table_name FROM information_schema.tables "
+                                          "WHERE table_schema NOT IN ('pg_catalog', 'information_schema')",
+                            dbname="ds").rows
+            flight = {table for _, table in flight_tables(wire.flight_port)}
+        assert {name for (name,) in listed} == {"orders"}
+        assert flight == {"orders"}
 
     async def test_absent_from_the_search_index(self, workspace: Path) -> None:
         _, ds = _ds(workspace, _MIXED)

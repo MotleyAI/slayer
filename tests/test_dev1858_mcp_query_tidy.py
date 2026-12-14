@@ -19,7 +19,7 @@ from slayer.mcp.server import create_mcp_server
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests import _dev1836_fixtures as fx
-from tests._engine_helpers import build_exec_engine
+from tests._engine_helpers import seeded_exec_engine
 from tests._saved_query_refinement_fixtures import BY_REGION_MONTH, build_refine_storage, month
 
 RETIRED_ARGS = {
@@ -253,15 +253,12 @@ class TestInQueryControlFields:
 
 
 @pytest.fixture
-async def broadcast_server(tmp_path):
+async def broadcast_server():
     """MCP server over the cross-dataset fixture, where an implicit-grain
     broadcast warns in the default mode and errors under in-query
     ``to_many_handling='error'``."""
-    db_path = str(tmp_path / "data.sqlite")
-    fx._seed_sqlite(db_path)
-    engine = await build_exec_engine(
-        db_path, dialect="sqlite", datasets=fx.dev1836_datasets())
-    return create_mcp_server(storage=engine.storage)
+    async with seeded_exec_engine(dialect="sqlite", seed=fx._seed_sqlite, datasets=fx.dev1836_datasets()) as (engine, _):
+        yield create_mcp_server(storage=engine.storage)
 
 
 _BROADCAST_QUERY = {

@@ -1,6 +1,6 @@
 # Expressions
 
-SLayer uses expression strings in two places: **metrics** (data columns returned by a query) and **filters** (conditions). Both are compiled to SQL — everything runs in the database. Metric expressions are documented below; filter expressions are in [Queries — Filters](queries.md#filters).
+SLayer uses expression strings in two places: **metrics** (data columns returned by a query) and **filters** (conditions). Both are compiled to SQL — everything runs in the database. Metric expressions are documented below; filter expressions are in [Queries — Filters](filters.md#filters).
 
 ---
 
@@ -24,7 +24,7 @@ avg(customers.score)  — cross-dataset: AVG of "score" from the joined "custome
 collect(customers.name)      — the names as a list
 ```
 
-Aggregations are used everywhere metrics appear: in `metrics`, in arithmetic expressions, in transform function arguments, and in filters. The same call is valid in every position, with the author's text preserved on save. The `first`/`last` disambiguation rules are in [Reference semantics → Aggregation syntax](references.md#aggregation-syntax). `count(distinct x)` is the same as `count_distinct(x)`. `collect` is specified in [List fields](queries.md#list-fields). The pre-2.0 colon spelling of aggregations and granularities is refused with its functional twin; stored text written in it is upgraded on load.
+Aggregations are used everywhere metrics appear: in `metrics`, in arithmetic expressions, in transform function arguments, and in filters. The same call is valid in every position, with the author's text preserved on save. The `first`/`last` disambiguation rules are in [Reference semantics → Aggregation syntax](references.md#aggregation-syntax). `count(distinct x)` is the same as `count_distinct(x)`. `collect` is specified in [List fields](filters.md#list-fields). The pre-2.0 colon spelling of aggregations and granularities is refused with its functional twin; stored text written in it is upgraded on load.
 
 A metric may combine query-dimension values with aggregates (`orders.quantity * count(orders.*)` by `orders.quantity`, `iif(orders.region == 'North', sum(orders.amount), 0)` by `orders.region`), reading each dimension's value per result row; a row-level field that is not a query dimension (`orders.amount + sum(orders.amount)` by `orders.region`) is a typing error.
 
@@ -54,12 +54,12 @@ A numeric aggregation reads a boolean parameter the same way (`weighted_avg(orde
 **Naming.** The result key derives from the expression via the same sanitizer
 used for computed dimensions: `sum(orders.amount - orders.cost)` →
 `orders.amount_cost_sum`, formatting-insensitively (`sum(orders.amount-orders.cost)` is the
-same key). Every operand is named by its expression text — date comparisons, nested aggregates and transforms included — spelled from the operands' common dataset, which the key carries (`sum(customers.spend - 1)` → `customers.spend_1_sum`, under every population). Very long expressions fold to a stable-hash key. An explicit
+same key). Every operand is named as it would be as a column of its own — a nested aggregate or transform by its own result name (`sum(orders.amount * avg(orders.amount, partition_by=orders.status))` → `orders.amount_amount_avg_partition_by_status_sum`), a time bucket by its source and granularity — spelled from the operands' common dataset, which the key carries (`sum(customers.spend - 1)` → `customers.spend_1_sum`, under every population). A name over 48 characters folds once, at the end, to a stable-hash key. An explicit
 `name` overrides the derived key; two *different* expressions whose derived
 keys collide (`sum(orders.amount - orders.cost)` and `sum(orders.amount + orders.cost)`) fail with a
 duplicate-key error asking for a rename.
 
-Expression sources also accept joined-dataset refs (`sum(orders.amount - customers.discount)`, homed on the source's own dataset when that determines every operand, else the deepest dataset that does — see [cross-dataset metrics](queries.md#cross-dataset-metrics)), operands whose field carries a `filter` (which masks that operand's value), and nested transforms (`sum(cumsum(sum(orders.amount, partition_by=[orders.region, orders.ordered_at])) - 1)`, aggregated over the transform's own cells). A re-aggregation constituent mixed with a row-level field (`sum(orders.amount * last(X))`) executes at its own grain and broadcasts per partition onto the rows, and one query may select the same re-aggregation both on its own and inside a mixed source; a windowed inner under a transform constituent (`sum(rank(sum(orders.revenue, window='90d', partition_by=orders.region), direction='desc'))`) is a second-order aggregation over the operand cells (COMBINED phase, not a row broadcast); a target-homed inner whose `partition_by=` names the host's time axis stays a typed error.
+Expression sources also accept joined-dataset refs (`sum(orders.amount - customers.discount)`, homed on the source's own dataset when that determines every operand, else the deepest dataset that does — see [cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics)), operands whose field carries a `filter` (which masks that operand's value), and nested transforms (`sum(cumsum(sum(orders.amount, partition_by=[orders.region, orders.ordered_at])) - 1)`, aggregated over the transform's own cells). A re-aggregation constituent mixed with a row-level field (`sum(orders.amount * last(X))`) executes at its own grain and broadcasts per partition onto the rows, and one query may select the same re-aggregation both on its own and inside a mixed source; a windowed inner under a transform constituent (`sum(rank(sum(orders.revenue, window='90d', partition_by=orders.region), direction='desc'))`) is a second-order aggregation over the operand cells (COMBINED phase, not a row broadcast); a target-homed inner whose `partition_by=` names the host's time axis stays a typed error.
 
 A source mixing row-level fields with attached values
 (`sum(orders.quantity * avg(orders.price, partition_by=orders.product))`) is a row-grain aggregation
@@ -88,8 +88,11 @@ reject a confidently non-numeric expression (`sum(lower(orders.name))`).
 Any aggregation takes a SQL `FILTER (WHERE c)` clause with a row-level condition `c` and aggregates only the rows passing it, every row-level input included (`count(orders.*) FILTER (WHERE orders.status = 'paid')`, `last(orders.amount) FILTER (WHERE orders.amount > 0)` picks the newest passing row).
 An aggregate, transform or metric inside `c` is rejected, the clause composes with `partition_by=` and `window=` (`sum(orders.amount, window='3m') FILTER (WHERE orders.status = 'paid')`), and an unnamed filtered aggregation's result key derives from the whole expression, condition included, so it never collides with the unfiltered one.
 On a custom aggregation the clause restricts the rows its expression reads (`COUNT(*)` included), and a grouped cell with no passing rows reads NULL.
+On a [re-aggregation](#re-aggregation-aggregate-over-an-attached-value) it keeps the operand cells passing `c` (`sum(sum(orders.amount, partition_by=[orders.city, orders.region])) FILTER (WHERE orders.city = 'Alpha')`); `c` must be determined by the operand grain, else a typed error names the `partition_by=` remedy.
 
-An unnamed filtered aggregation's result key is its expression text (`count(orders.*) FILTER (WHERE orders.status = 'paid')` → `orders.count_filter_where_status_paid`), the same with or without a `{variable}` in the condition.
+`FILTER (WHERE c)` also follows any aggregate-valued term — a metric reference, `AGG(m)`, a parenthesised expression, a transform — and puts `c` on every aggregation inside it that reads rows: `(sum(orders.amount) / count(orders.*)) FILTER (WHERE c)` equals `sum(orders.amount) FILTER (WHERE c) / count(orders.*) FILTER (WHERE c)`. An aggregation over an aggregate takes none itself, its operand does (`(avg(sum(orders.amount, partition_by=orders.city))) FILTER (WHERE c)` is `avg(sum(orders.amount, partition_by=orders.city) FILTER (WHERE c))`); a field with the clause is refused.
+
+An unnamed filtered aggregation's result key is its expression text (`count(orders.*) FILTER (WHERE orders.status = 'paid')` → `orders._count_filter_status_paid`), the same with or without a `{variable}` in the condition.
 
 ### Windowed aggregations
 
@@ -160,7 +163,7 @@ A time bound narrows which buckets come back, not which rows a trailing window o
 A windowed metric (`sum(orders.revenue, window=…)`, `sum(customers.revenue, window=…)`)
 works when the query's active time dimension is *attributable* from the
 aggregation's home dataset — reachable from it over provably many-to-one relationship hops (see
-[cross-dataset metrics](queries.md#cross-dataset-metrics)); the window buckets by
+[cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics)); the window buckets by
 that time dimension inside the metric's sub-query. When it is not
 attributable, the query errors naming the time dimension and the remedy.
 
@@ -188,8 +191,11 @@ sums to 1.0 within each region. `partition_by` takes one query dimension, a list
 (`partition_by=[orders.region, orders.channel]`), a joined dataset's field (`partition_by=customers.region`),
 or `[]` for the grand total (share of total). A time dimension partitions by its
 truncated bucket. A key may also be a row-level expression (`partition_by=upper(orders.city)`) or a
-time dimension's name: an expression equal to a query computed dimension or time dimension
-is that dimension. The coarser aggregate is computed over the rows passing the
+[name of the query](queries.md#names-in-a-query): an expression equal to a query computed dimension or time dimension
+is that dimension. A dataset's rows (`partition_by=part.*`, or through a path, `lineitem.part.*`) are its
+primary-key fields, all of them for a composite key; `partition_by=part` reads as `part.*` with a
+`DATASET_PARTITION_KEY` warning, and a dataset without a primary key is refused with
+`PartitionKeyWithoutPrimaryKeyError`. The coarser aggregate is computed over the rows passing the
 query's row-level filters — `having`-phase filters and pagination change which
 rows you see, never the parent total. NULL-valued partition dimensions keep their
 group.
@@ -210,15 +216,18 @@ references resolve, and a predicate whose references share no scope raises a
 (`sum(customers.spend, partition_by=…)`), which compute in a sub-query rooted at
 the metric's dataset. Consumed in a **combined position** — a query metric, an
 arithmetic/scalar composite, a transform input, or a raw `order` target — every
-explicit partition key must be a query dimension (or a query time dimension's
-bucket), for local and cross-dataset sources alike, else it errors at plan time
-naming the key and the remedy. Only the computed-dimension consumer and a
+explicit partition key must be determined by the query dimensions: a dimension, a coarser bucket of a time
+dimension (`date_trunc('year', orders.ordered_at)` by month), a field the dimensions pin over to-one relationships
+(`customers.region` by `customers.id`), an aggregate or transform grained by them, or a row-level expression of these
+(`lower(orders.city)` by `orders.city`). Such a key returns what declaring it as a dimension and naming it would,
+without adding a row or column; local and cross-dataset sources alike, any other key errors at plan time naming the
+key and the remedy. Only the computed-dimension consumer and a
 [re-aggregation](#re-aggregation-aggregate-over-an-attached-value) operand keep
 the finer-grain freedom; a filter over, or `order` by the *name* of, that dimension's
 own aggregate is a row-scope reference that stays legal at any partition grain.
 For a cross-dataset source, every explicit partition key must additionally be
 *attributable* from the metric's own dataset (see
-[cross-dataset metrics](queries.md#cross-dataset-metrics)) — an unprovable key
+[cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics)) — an unprovable key
 errors naming the relationship remedy rather than fanning the value.
 
 Combining aggregates at **different** grains in one expression is well-defined:
@@ -246,11 +255,13 @@ row-weighted average would be wrong, and is exactly what this shape avoids).
 The operand may compose several attached aggregates (their grains union), and
 `partition_by=` may name a computed dimension — including one carrying an
 attached aggregate itself. A `first`/`last` or windowed aggregate is a legal operand too — `sum(last(accounts.balance, partition_by=[accounts.account_id, accounts.customer_id]))` by `accounts.customer_id` sums each account's latest balance per customer. The outer aggregation's parameters (`weight=` and friends) are typed by the operand grain — a cell of the operand dataset (`weighted_avg(sum(orders.amount, partition_by=[orders.city, orders.region]), weight=count(orders.id, partition_by=[orders.city, orders.region]))`), a grained transform over such cells, or a field that grain determines; anything else is a typed error naming the `partition_by=` remedy.
+An outer `window=` aggregates, per output bucket, the operand cells whose own bucket starts in the trailing interval (`sum(sum(orders.amount, partition_by=[orders.city, orders.ordered_at]), window='3m')` by month); the operand grain must contain the query's time bucket, else a time-axis error. An outer `FILTER (WHERE …)` keeps the passing cells (see [filtered aggregation](#filtered-aggregation-filter-where)).
 An outer dimension that is a row-level expression over fields the operand grain determines (`orders.city == 'Alpha'` over `[orders.city, orders.region]` cells) partitions the cells exactly.
 An outer dimension not determined by the operand's
 grain resolves per `to_many_handling` (associated + warning by default), and an
 operand grain equal to the outer grain is the identity plus a degenerate
 warning naming the `partition_by=` remedy.
+Such a degenerate re-aggregation reads its operand's value in every cell it is read in, so `max(coalesce(sum(items.qty), 0))` is 0, not NULL, in a cell with no `items` rows.
 The outer `partition_by=` follows the combined-position rule above: only inside a computed dimension may it be finer than the query dimensions, where the re-aggregation is computed at that grain and broadcast onto its rows.
 An outer dimension or explicit outer `partition_by=` key that the operand's grain determines is attributed even when the query root reaches it only across a to-many relationship (e.g. a joined dataset's time bucket); an explicit outer key the grain does not determine is associated by default and under `associate`, and an error under `error`.
 
@@ -268,9 +279,9 @@ Metric expressions define what aggregated values a query returns. They go in the
 ]
 ```
 
-The `name` is optional — if omitted, an expression that is more than a plain aggregate reference derives it from its references' common dataset and its sanitized text (`"sum(orders.revenue) / count(orders.*)"` → `orders.revenue_sum_count`; very long names hash-fold), while plain references keep their usual keys (`count(orders.*)` → `orders._count`). The `label` is an optional human-readable display name for the field.
+The `name` is optional — if omitted, an expression that is more than a plain aggregate reference derives it from its references' common dataset and its parts' names, each part named as its own column (`"sum(orders.revenue) / count(orders.*)"` → `orders.revenue_sum_count`, `"sum(orders.revenue - 1) * 2"` → `orders.revenue_1_sum_2`; a name over 48 characters folds once, at the end), while plain references keep their usual keys (`count(orders.*)` → `orders._count`). The `label` is an optional human-readable display name for the field.
 
-When a metric is renamed via `name`, query filters and ORDER BY entries in the same node accept either form — the raw aggregation expression or the user alias. See [Filters → Filtering on Computed Metrics](queries.md#filtering-on-computed-metrics).
+A metric's alias is a [name of its query](queries.md#names-in-a-query): another metric reads it (`{"metric": "qty / n", "alias": "qty_per_order"}`, `change_pct(rev)`), and filters and ORDER BY entries accept either form — the raw aggregation expression or the alias. See [Filters → Filtering on Computed Metrics](filters.md#filtering-on-computed-metrics).
 
 ### Arithmetic Operators
 
@@ -288,7 +299,7 @@ Parentheses work as expected: `"(sum(orders.revenue) - sum(orders.cost)) / count
 Precedence, tightest first: `::`, `**`, unary `-` / `+`, `*` / `/` / `%`, `+` / `-`, `||` / `->` / `->>`, comparisons (`=`, `<`, `IN`, `BETWEEN`, `LIKE`, `IS`, `~`, …), `NOT`, `AND`, `OR` — so `NOT a = b` is `NOT (a = b)` and `'a' || 'b' = 'ab'` is true.
 `**` is right-associative and binds tighter than a sign (`2 ** 3 ** 2` is 512, `-2 ** 2` is -4), and `%` takes the sign of its left operand (`-7 % 3` is -1, `7 % -3` is 1).
 
-Every reference in a query expression starts at its dataset (`count(orders.*)` counts rows), joined datasets included: `"avg(customers.score)"`, or with an explicit route: `"sum(customers.regions.population)"`. The population reaches each dataset by walking the relationship graph. See [Cross-Dataset Metrics](queries.md#cross-dataset-metrics).
+Every reference in a query expression starts at its dataset (`count(orders.*)` counts rows), joined datasets included: `"avg(customers.score)"`, or with an explicit route: `"sum(customers.regions.population)"`. The population reaches each dataset by walking the relationship graph. See [Cross-Dataset Metrics](cross-dataset-queries.md#cross-dataset-metrics).
 
 ### Saved Expressions (Named Metrics)
 
@@ -311,9 +322,9 @@ All three forms below — plain reference, transform, arithmetic — work as que
 ]
 ```
 
-A saved metric reused by name — bare `aov` or another dataset's `customers.aov` — expands to the same SQL as its longhand expression and is legal only in a metric expression or computed-dimension expression (see [Datasets → Reusing another dataset's saved metric](datasets.md#reusing-another-datasets-saved-metric-customersaov)).
+A saved metric reused by name — bare `aov` or another dataset's `customers.aov` — expands to the same SQL as its longhand expression and is legal wherever that expression is — metrics, filters, order keys, dimensions, aggregation sources and arguments — failing where the longhand fails (see [Datasets → Reusing another dataset's saved metric](datasets.md#reusing-another-datasets-saved-metric-customersaov)).
 
-Transforms work on cross-dataset metrics: `"cumsum(avg(customers.score))"`, `"first(avg(customers.score))"`, `"last(avg(customers.score))"`. The cross-dataset metric is computed first (as a sub-query CTE), then the transform is applied on the joined result.
+Transforms work on cross-dataset metrics: `"cumsum(avg(customers.score))"`, `"lag(avg(customers.score))"`. The cross-dataset metric is computed first (as a sub-query CTE), then the transform is applied on the joined result.
 
 Inside any expression or field definition, dotted references to fields on joined datasets can target *derived* fields (fields whose own `expression` is itself an expression). The engine recursively inlines those references at query time, so `"sum(B.foo_normalized)"` — where `B.foo_normalized` is `"foo_raw / 100.0"` — emits `SUM(B.foo_raw / 100.0)`. See [Datasets → Derived fields referencing other fields](datasets.md#derived-fields-referencing-other-fields) for the full chaining behaviour and cycle-detection semantics.
 
@@ -335,12 +346,10 @@ Functions apply window operations to metrics:
 | `percent_rank(x[, partition_by=...])` | Relative rank in [0, 1] (ascending) | `PERCENT_RANK() OVER ([PARTITION BY ...] ORDER BY x ASC)` |
 | `dense_rank(x, direction='asc'\|'desc'[, partition_by=...])` | Ranking with no gaps after ties, in the required direction | `DENSE_RANK() OVER ([PARTITION BY ...] ORDER BY x ASC\|DESC)` |
 | `ntile(x, n=N[, partition_by=...])` | Bucket the rows into N equal groups (ascending) | `NTILE(N) OVER ([PARTITION BY ...] ORDER BY x ASC)` |
-| `first(x)` | Earliest time bucket's value | `FIRST_VALUE(x) OVER (ORDER BY time ASC ...)` |
-| `last(x)` | Most recent time bucket's value | `FIRST_VALUE(x) OVER (ORDER BY time DESC ...)` |
 
-**Time dimension requirement:** All time-ordered transforms (`cumsum`, `time_shift`, `change`, `change_pct`, `first`, `last`, `lag`, `lead`, `consecutive_periods`) require an explicit `time_dimensions` entry in the query. With a single entry, it's used automatically. With 2+ time dimensions, specify the query's `main_time_dimension` to disambiguate, or the dataset's `default_time_dimension` is used if it's among the query's time dimensions. A downstream stage's own time dimension counts, so these transforms work over a re-bucketed stage column too. A stage has no dataset-level default, so set `main_time_dimension` when a stage has 2+ time dimensions. In every position, the operand grain must contain the time axis: by month, `time_shift(sum(orders.amount, partition_by=orders.region), -1)` is a `TimeAxisError` (add the time key: `partition_by=[orders.region, orders.ordered_at]`), and a nested `first` / `last` drops the axis. The rank-family transforms (`rank`, `percent_rank`, `dense_rank`, `ntile`) do not need a time dimension.
+**Time dimension requirement:** All time-ordered transforms (`cumsum`, `time_shift`, `change`, `change_pct`, `lag`, `lead`, `consecutive_periods`) require an explicit `time_dimensions` entry in the query. With a single entry, it's used automatically. With 2+ time dimensions, specify the query's `main_time_dimension` to disambiguate, or the dataset's `default_time_dimension` is used if it's among the query's time dimensions. A downstream stage's own time dimension counts, so these transforms work over a re-bucketed stage column too. A stage has no dataset-level default, so set `main_time_dimension` when a stage has 2+ time dimensions. In every position, the operand grain must contain the time axis: by month, `time_shift(sum(orders.amount, partition_by=orders.region), -1)` is a `TimeAxisError` (add the time key: `partition_by=[orders.region, orders.ordered_at]`), and a nested `first` / `last` over an aggregate ranked by the time bucket (its default key) consumes it. The rank-family transforms (`rank`, `percent_rank`, `dense_rank`, `ntile`) do not need a time dimension.
 
-**Transforms read their operand's cells.** A transform evaluates over its operand's own cells — the cells its inner aggregates have at the operand grain (a dimension-anchor cell when it has no aggregate) — and its result attaches to the query's rows; a row outside those cells reads NULL. Another measure that adds rows never changes a transform's values: `lag` and `lead` step over the operand's present cells (a month with no rows is a gap, never a neighbour), and a rank-family transform or `first` / `last` ranks or picks among those cells only. A NULL time bucket is adjacent to no bucket: it is a running total of its own, `lag` reads NULL there, and `first` / `last` skip it. Over the [time spine](time.md#time-spine) the cells are filled: every bucket in range for each of the operand's tuples.
+**Transforms read their operand's cells.** A transform evaluates over its operand's own cells — the cells its inner aggregates have at the operand grain (a dimension-anchor cell when it has no aggregate) — and its result attaches to the query's rows; a row outside those cells reads NULL. Another measure that adds rows never changes a transform's values: `lag` and `lead` step over the operand's present cells (a month with no rows is a gap, never a neighbour), and a rank-family transform ranks among those cells only. A NULL time bucket is adjacent to no bucket: it is a running total of its own and `lag` reads NULL there. Over the [time spine](time.md#time-spine) the cells are filled: every bucket in range for each of the operand's tuples. This holds inside an aggregation too, as its source or a parameter: `max(rank(sum(orders.amount, partition_by=orders.region)))` grouped by region and city ranks the regions, not the region–city rows.
 
 Time-ordered window transforms partition by **every** projected non-time
 dimension — plain fields, joined and derived fields, and
@@ -357,11 +366,11 @@ errors (their partition is fixed to the query's dimensions). To coarsen the
 
 **Self-join transforms vs window-function transforms:**
 
-`time_shift` uses a **self-join CTE**: each row reads the shifted relation at the bucket containing its own bucket offset by the shift (for an unaligned shift such as `time_shift(x, -1, 'day')` over month buckets, the bucket containing the offset instant). `change` and `change_pct` are desugared into a hidden `time_shift` + arithmetic expression when the query is compiled. For an all-local aggregate or composite input, the shifted evaluation ignores the query's date range and other time-frame bounds, so it can reach outside the current result set — no edge NULLs when the database has the data, and correct handling of gaps in time series; series-regime inputs (below) instead read the materialised series and are NULL where the shifted bucket falls outside it.
+`time_shift` uses a **self-join CTE**: each row reads the shifted relation at the bucket containing its own bucket offset by the shift (for an unaligned shift such as `time_shift(x, -1, 'day')` over month buckets, the bucket containing the offset instant). `change` and `change_pct` are desugared into a hidden `time_shift` + arithmetic expression when the query is compiled. A date range or other time-frame bound selects which buckets are shown: `time_shift(x, k)` reads `x` evaluated with that frame moved by `k`, so it reaches outside the current result set — no NULLs at the frame's edge when the database has the data (a frame-relative operand such as `lag` can still be NULL at the moved frame's edge), and correct handling of gaps in time series. Every input follows this one rule; an input whose grain does not contain the time axis keeps its in-frame value.
 
 The self-join matches on **the shifted input's grain as well as the offset time bucket** — normally every projected dimension (an input whose leaves are all coarser, such as `sum(orders.amount, partition_by=[orders.ordered_at]) / 2`, matches on its own partition keys only): plain fields, joined fields (`stores.name`), derived fields, and any secondary time dimension all take part in the join grain (e.g. `ON shifted.month IS NOT DISTINCT FROM base.month - INTERVAL '1 month' AND base.store IS NOT DISTINCT FROM shifted.store`). So these transforms are partition-safe: each group's series is compared only against itself, and per-group series reset cleanly. One store's first month is never diffed against another store's last month. The grain match is **null-safe** (`IS NOT DISTINCT FROM`, or the dialect equivalent), so a group with a NULL dimension value — for example rows with no matching row across a LEFT join — still lines up against its own prior period instead of dropping to a NULL shifted value.
 
-`time_shift` (and `change` / `change_pct`) also accepts a composite input whose leaves are all aggregates (e.g. `time_shift(sum(orders.revenue) / sum(orders.qty), -1)`), re-aggregating each leaf in the shifted period; an input containing a nested transform or a cross-dataset aggregate leaf instead shifts its materialised result series — NULL where the shifted bucket falls outside the series. A top-level predicate over aggregates (`time_shift(sum(orders.revenue) > 100, -1)`) also shifts as a series, but only under `time_shift` — `change` / `change_pct` reject boolean-shaped inputs (their desugared subtraction has no truth-value operands). Each leaf keeps its own grain when shifted (in `time_shift(sum(orders.amount) / sum(orders.amount, partition_by=[orders.ordered_at]), -1)` the denominator is the prior month's total), and a row-level field that is not a query dimension is rejected, as under any other transform.
+`time_shift` (and `change` / `change_pct`) also accepts a composite input — local or cross-dataset aggregate leaves, nested transforms (e.g. `time_shift(sum(orders.revenue) / sum(orders.qty), -1)`, `time_shift(cumsum(sum(orders.revenue)), -1)`) — evaluated in the moved frame like any other input: a nested `cumsum` restarts at the moved frame's first bucket, and `lag` steps over the moved frame's cells. A top-level predicate over aggregates (`time_shift(sum(orders.revenue) > 100, -1)`) is accepted only under `time_shift` — `change` / `change_pct` reject boolean-shaped inputs (their desugared subtraction has no truth-value operands). Each leaf keeps its own grain when shifted (in `time_shift(sum(orders.amount) / sum(orders.amount, partition_by=[orders.ordered_at]), -1)` the denominator is the prior month's total), and a row-level field that is not a query dimension is rejected, as under any other transform.
 
 A transform can also sit inside arithmetic or a scalar call beside other aggregates — local or cross-dataset, in any position (`change(sum(customers.spend)) + sum(orders.revenue)`, `iif(change(sum(customers.spend)) > 0, sum(customers.spend), sum(orders.revenue))`).
 
@@ -415,7 +424,7 @@ Use `show_sql=True` on the query to see what SQL is generated for complex expres
 
 ### Rank-family transforms
 
-The rank family — `rank`, `percent_rank`, `dense_rank`, `ntile` — are timeless window-function transforms that order rows by the inner value and emit a per-row rank value. They do not need a time dimension and, unlike the time-ordered transforms (`cumsum`, `lag`, `lead`, `first`, `last`, …), they default to **no `PARTITION BY`** — every cell of the operand is ranked against every other cell. `rank(sum(orders.revenue, partition_by=orders.region), direction='desc')` grouped by `orders.region` and `orders.city` ranks the regions by their totals, each city row carrying its region's rank.
+The rank family — `rank`, `percent_rank`, `dense_rank`, `ntile` — are timeless window-function transforms that order rows by the inner value and emit a per-row rank value. They do not need a time dimension and, unlike the time-ordered transforms (`cumsum`, `lag`, `lead`, …), they default to **no `PARTITION BY`** — every cell of the operand is ranked against every other cell. `rank(sum(orders.revenue, partition_by=orders.region), direction='desc')` grouped by `orders.region` and `orders.city` ranks the regions by their totals, each city row carrying its region's rank.
 
 `rank` and `dense_rank` take a **required** `direction=` keyword: `direction='desc'` ranks the highest value 1, `direction='asc'` the lowest (`ascending` / `descending` and any case are accepted too). Leaving it out is an error that shows both spellings. The inner value may be any orderable type, so `rank(min(orders.created_at), direction='asc')` ranks the earliest first. `ntile` and `percent_rank` take no `direction=` and always order ascending: bucket `1` holds the lowest values and the lowest value has `percent_rank` `0`.
 
@@ -452,7 +461,7 @@ Datasets and queries saved before `direction=` existed load with `direction='des
 
 **Ranking within a partition (`partition_by=`):**
 
-To rank within groups instead of across the whole result set, pass `partition_by=` referencing one or more **query dimensions** (or time dimensions). The fields must already be grouped on — partitioning by a field that's not a dimension errors at plan time (HTTP 400). Naming a query time-dimension partitions by its truncated bucket, not the raw timestamp. A key may also be a time dimension's `name` (`partition_by=yr`) or a row-level expression equal to a query computed dimension or time dimension (`partition_by=upper(customers.name)` beside that computed dimension).
+To rank within groups instead of across the whole result set, pass `partition_by=` with one or more keys the ranked cells determine: **query dimensions** (or time dimensions), or anything they determine, as for an aggregation's [`partition_by=`](#aggregate-at-a-coarser-grain-partition_by) (`partition_by=lower(orders.city)` by `orders.city`). Any other key errors at plan time (HTTP 400). Naming a query time-dimension partitions by its truncated bucket, not the raw timestamp. A key may also be a dataset's rows (`partition_by=lineitem.part.*`, its primary key), a time dimension's `name` (`partition_by=yr`) or a row-level expression equal to a query computed dimension or time dimension (`partition_by=upper(customers.name)` beside that computed dimension).
 
 ```json
 {
@@ -468,13 +477,36 @@ To rank within groups instead of across the whole result set, pass `partition_by
 
 Multiple partition fields: `partition_by=[orders.region, orders.channel]`. Joined datasets' fields work too: `partition_by=customers.region`.
 
-The rank family's `partition_by=` may name a computed dimension, as an aggregation's can (one that itself wraps an aggregation is for now accepted only in filters and order). Each key must be a member of the transform's operand grain — the union of its inner aggregates' grains (an ungrained inner contributes the query's dimensions) — so `rank(sum(orders.revenue, partition_by=[orders.city, orders.region]), partition_by=orders.product, direction='desc')` is an error naming the remedy.
+The rank family's `partition_by=` may name a computed dimension, as an aggregation's can (one that itself wraps an aggregation is for now accepted only in filters and order). Each key must be determined by the transform's operand grain — the union of its inner aggregates' grains (an ungrained inner contributes the query's dimensions) — so `rank(sum(orders.revenue, partition_by=[orders.city, orders.region]), partition_by=orders.product, direction='desc')` is an error naming the remedy.
 
-> **Note:** SLayer's expression grammar rejects raw `OVER (...)` SQL in `DatasetMetric.expression` and filter strings. Use the rank-family transforms (`rank`, `percent_rank`, `dense_rank`, `ntile`) for ranking instead of `row_number() over (...) <= N`. If you need a non-standard window expression, define it as a field's dialect entry (e.g., `{"name": "rn", "expression": {"dialects": [{"dialect": "DUCKDB", "expression": "row_number() over (order by mass desc)"}]}, "datatype": "Integer"}`) and filter on the field — SLayer auto-promotes the predicate to a post-aggregation outer `WHERE`.
+### SQL window functions (`OVER`)
 
-### First and Last Functions
+Every Mode B position reads Ossie's window syntax: `function(args) OVER ([PARTITION BY …] [ORDER BY … [ASC|DESC] [NULLS FIRST|LAST]] [ROWS|RANGE frame])`. The function is a ranking function (`ROW_NUMBER`, `RANK`, `DENSE_RANK`, `PERCENT_RANK`, `CUME_DIST`, `NTILE(n)`), an offset function (`LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`) or an Ossie aggregation (`SUM`, `COUNT`, `AVG`, `MIN`, `MAX`, `STDDEV`, `VARIANCE`, …, with or without `FILTER (WHERE …)`); `first`, `last`, `collect` and custom aggregations are refused under `OVER`.
 
-`first(x)` and `last(x)` are window-function transforms that take an aggregated metric and **broadcast a single time bucket's value to every row** in the result. `first()` broadcasts the **earliest** bucket's value; `last()` broadcasts the **most recent** bucket's value.
+A window whose arguments and keys hold no aggregate is **row-level**: read as a column of the dataset its references are anchored at, computed over that dataset's rows the query's field filters keep, as SQL's `WHERE` applies before its windows:
+
+```json
+{
+  "population": "orders",
+  "distinct_dimension_values": false,
+  "dimensions": ["orders.id", {"field": "ROW_NUMBER() OVER (PARTITION BY orders.region ORDER BY orders.ordered_at)", "alias": "rn"}],
+  "filter": ["orders.id > 1"]
+}
+```
+
+numbers each order among its region's orders the filter keeps, order 1 left out. A filter on the window (`ROW_NUMBER() OVER (…) = 1`) applies after the windows, and measure filters, order and limit never change one. A field declared with the same text is computed before any query filter, over all its dataset's rows; to window over every row, declare such a field or compute the window in an inner stage. A row-level window over a dataset with no primary key runs only over the query's own population.
+
+A window with an aggregate among its arguments or keys is **measure-level**: a transform over its operand's cells, with SQL's meaning. Its keys are aggregates or determined by its operand grain (a query dimension, or a row-level expression of them); dimensions it does not name do not partition it, and measure filters apply afterwards:
+
+```json
+{"dimensions": ["orders.ordered_at"], "metrics": ["SUM(SUM(orders.amount)) OVER (ORDER BY orders.ordered_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"]}
+```
+
+An order item without `NULLS FIRST|LAST` sorts NULL as the largest value — last ascending, first descending — on every database; a window in a field's dialect entry or `filter` keeps the database's own placement. `COUNT(DISTINCT …)`, `MEDIAN` and `PERCENTILE_CONT` under `OVER` run only where the database windows them ([database support](../database-support.md#window-functions)).
+
+### First and last over an aggregate
+
+`first` and `last` are aggregations (see [the `first` and `last` aggregations](datasets.md#the-first-and-last-aggregations)). Over an aggregate they rank that aggregate's **cells** and pick the value of the earliest or latest one, ranked by the query's time bucket unless a ranking key is given:
 
 ```json
 {
@@ -488,11 +520,9 @@ The rank family's `partition_by=` may name a computed dimension, as an aggregati
 }
 ```
 
-This returns monthly revenue with extra columns showing the first and last month's revenue on every row — useful for comparisons like "this month vs initial/latest" or for filtering: `"last(change(sum(orders.revenue))) < 0"` keeps rows only if the trend is negative.
+This returns monthly revenue with the first and last month's revenue on every row. The ranking key is consumed: the pick's grain is the operand's grain without it, so `last(sum(orders.revenue))` by store and month is one value per store, repeated on each month. A cell with a NULL bucket is never picked; a picked NULL value is returned as is. Without the bucket in the operand's grain (`last(sum(orders.revenue, partition_by=orders.store))`) or without a time dimension, the query fails with a `TimeAxisError`.
 
-Both `first()` and `last()` require a time dimension with granularity in the query (same resolution as `time_shift`).
-
-Not to be confused with the [`first`/`last` aggregation types](datasets.md#the-first-and-last-aggregations), which are per-group aggregates returning the earliest/latest *record's* value within each bucket.
+Any field of the operand dataset ranks too — a grain member, a field the grain determines (`customers.signup_ts` when the grain holds `customers.id`) or an aggregate grained within it: `last(sum(orders.revenue), sum(orders.units), partition_by=orders.store)` by store and product is the revenue of each store's best-selling product. As an aggregation, the pick works in every position — measure, filter (`"last(change(sum(orders.revenue))) < 0"`), order key, aggregation source and parameter — and takes `partition_by=`, `window=` (picking among the cells of the trailing interval, ranked by their bucket by default) and `FILTER` (picking among the passing cells).
 
 ---
 
@@ -509,14 +539,14 @@ In Mode-A SQL (a field's dialect entry, `Aggregation.expression`) any database f
 | `exp(x)` | 1 | `e^x` |
 | `sqrt(x)` | 1 | Square root |
 | `pow(x, n)` / `power(x, n)` | 2 | `x^n`. Both spellings are accepted (sqlglot may emit either depending on origin dialect). |
-| `round(x[, ndigits])` | 1–2 | Round to `ndigits` decimal places (default 0); a negative `ndigits` rounds left of the point (`round(1250, -2)` is `1300`). `ndigits` must be an integer literal. |
+| `round(x[, ndigits])` | 1–2 | Round to `ndigits` decimal places (default 0); a negative `ndigits` rounds left of the point (`round(1250, -2)` is `1300`). `ndigits` must be a whole number: a literal or an integer value. |
 | `abs(x)` | 1 | Absolute value. |
 | `floor(x)` / `ceil(x)` | 1 | Round down / up to an integer value (`ceiling` is `ceil`). |
-| `trunc(x)` | 1 | Round toward zero. |
+| `trunc(x[, ndigits])` | 1–2 | Cut toward zero to `ndigits` decimal places (default 0), as `round` takes them (`trunc(2.789, 1)` is `2.7`); `truncate` is the same. |
 | `sign(x)` | 1 | -1, 0 or 1. |
 | `mod(a, b)` | 2 | Remainder, with the sign of `a` (as `a % b`). |
 
-Query and metric expressions also take `div`, `pi`, `sin` … `atan2` and `cbrt` from the [portable function library](references.md#the-portable-function-library).
+Query and metric expressions also take `div`, `pi`, `sin` … `atan2`, `cbrt`, `radians`, `degrees`, `zeroifnull` and `nullifzero` from the [portable function library](references.md#the-portable-function-library), and Ossie's spellings such as `NVL` and `IF` ([Ossie spellings](references.md#ossie-spellings)).
 
 Any scalar function can wrap aggregates as the **top-level** form of a query metric or `DatasetMetric.expression` (`ln(sum(x))`, `coalesce(sum(a), 0)`, `greatest(sum(a), 1)`):
 

@@ -8,11 +8,14 @@ inferred (currency inheritance, count→integer), labels propagated.
 
 from __future__ import annotations
 
+from typing import Any, Optional
+
+import pytest
 import sqlglot
 
 from slayer.core.enums import DataType
 from slayer.core.format import NumberFormat, NumberFormatType
-from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.core.models import Aggregation, DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.response_meta import build_response_metadata
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -66,8 +69,8 @@ def _bundle() -> ResolvedSourceBundle:
     )
 
 
-def _meta_for(query: SlayerQuery):
-    bundle = _bundle()
+def _meta_for(query: SlayerQuery, bundle: Optional[ResolvedSourceBundle] = None):
+    bundle = bundle or _bundle()
     planned = plan_query(query=query, bundle=bundle)
     sql = generate_from_planned(planned, bundle=bundle, dialect="postgres")
     attrs, cols = build_response_metadata(
@@ -184,3 +187,149 @@ def test_preserving_unformatted_measure_omits_format_entry():
     attrs, cols, _sql = _meta_for(q)
     assert "orders.quantity_sum" in cols
     assert "orders.quantity_sum" not in attrs.metrics
+
+
+# ---------------------------------------------------------------------------
+# Metric and dimension labels (queries/column-metadata, queries/saved-measures).
+# ---------------------------------------------------------------------------
+
+
+def _labelled_bundle() -> ResolvedSourceBundle:
+    orders = SlayerDataset(
+        name="orders", data_source="prod", sql_table="orders", default_time_dimension="created_at",
+        fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, label="Order ID"),
+            DatasetField(name="customer_id", datatype=DataType.INTEGER),
+            DatasetField(name="amount", datatype=DataType.FLOAT, label="Amount"),
+            DatasetField(name="status", datatype=DataType.STRING, label="Status"),
+            DatasetField(name="created_at", datatype=DataType.DATETIME),
+        ],
+        metrics=[
+            DatasetMetric(name="order_count", expression="count(id)", label="Orders"),
+            DatasetMetric(name="unlabelled_revenue", expression="sum(amount)"),
+        ],
+        aggregations=[Aggregation(name="pick", expression="MAX({value})")],
+        relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
+    )
+    customers = SlayerDataset(
+        name="customers", data_source="prod", sql_table="customers",
+        fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="name", datatype=DataType.STRING, label="Customer"),
+            DatasetField(name="spend", datatype=DataType.FLOAT),
+            DatasetField(name="signup_at", datatype=DataType.DATETIME),
+        ],
+        metrics=[DatasetMetric(name="aov", expression="avg(spend)", label="AOV", description="Average order value")],
+    )
+    return ResolvedSourceBundle(dialect="postgres", population=orders, referenced_datasets=[customers])
+
+
+def _labels(query: dict[str, Any]) -> tuple[dict[str, Optional[str]], dict[str, Optional[str]]]:
+    """``(dimension labels, metric labels)`` per result key; an unlabelled column maps to ``None``."""
+    attrs, cols, _sql = _meta_for(SlayerQuery.model_validate({"population": "orders", **query}),
+                                  bundle=_labelled_bundle())
+    dims = {c: (attrs.dimensions[c].label if c in attrs.dimensions else None) for c in cols}
+    metrics = {c: (attrs.metrics[c].label if c in attrs.metrics else None) for c in cols}
+    return dims, metrics
+
+
+def test_saved_metric_label():
+    _dims, metrics = _labels({"metrics": ["orders.order_count"]})
+    assert metrics["orders.order_count"] == "Orders"
+
+
+def test_query_label_beats_saved_label():
+    _dims, metrics = _labels({"metrics": [{"metric": "orders.order_count", "label": "Order volume"}]})
+    assert metrics["orders.order_count"] == "Order volume"
+
+
+@pytest.mark.parametrize("metric", [
+    "count(orders.id)", "count_distinct(orders.id)", "sum(orders.amount)", "avg(orders.amount)",
+    "orders.unlabelled_revenue", "pick(orders.amount)", "max(orders.amount * 2)", "max(orders.amount) + 1",
+    "rank(max(orders.amount), direction='desc')",
+])
+def test_non_observed_aggregate_inherits_no_label(metric: str):
+    _dims, metrics = _labels({"metrics": [{"metric": metric, "alias": "m"}]})
+    assert metrics["m"] is None
+
+
+@pytest.mark.parametrize("metric", [
+    "max(orders.amount)", "min(orders.amount)", "first(orders.amount, orders.created_at)",
+    "last(orders.amount, orders.created_at)", "percentile_disc(orders.amount, 0.5)",
+])
+def test_observed_value_inherits_field_label(metric: str):
+    _dims, metrics = _labels({"metrics": [{"metric": metric, "alias": "m"}]})
+    assert metrics["m"] == "Amount"
+
+
+@pytest.mark.parametrize(("metric", "label"), [
+    ("max(orders.amount) FILTER (WHERE orders.status = 'paid')", "Amount"),
+    ("max(orders.amount, partition_by=[])", "Amount"),
+    ("max(orders.amount, window='90d')", "Amount"),
+    ("first(orders.customers.name, orders.customers.signup_at)", "Customer"),
+    ("last(orders.customers.name, orders.customers.signup_at)", "Customer"),
+])
+def test_modifiers_and_joins_keep_inheritance(metric: str, label: str):
+    _dims, metrics = _labels({
+        "time_dimensions": [{"field": "orders.created_at", "granularity": "month"}],
+        "metrics": [{"metric": metric, "alias": "m"}],
+    })
+    assert metrics["m"] == label
+
+
+def test_two_metric_columns_over_one_value_keep_their_labels():
+    _dims, metrics = _labels({"metrics": [
+        "orders.order_count", {"metric": "count(orders.id)", "alias": "n", "label": "Rows"},
+    ]})
+    assert (metrics["orders.order_count"], metrics["n"]) == ("Orders", "Rows")
+
+
+def test_two_dimension_columns_over_one_field_keep_their_labels():
+    dims, _metrics = _labels({"dimensions": [
+        {"field": "orders.status", "alias": "a", "label": "A"},
+        {"field": "orders.status", "alias": "b", "label": "B"},
+    ]})
+    assert (dims["a"], dims["b"]) == ("A", "B")
+
+
+def test_dimension_takes_field_label():
+    dims, _metrics = _labels({"dimensions": ["orders.status"]})
+    assert dims["orders.status"] == "Status"
+
+
+def test_dotted_saved_metric_label_and_entry_override():
+    _dims, metrics = _labels({"metrics": [
+        "customers.aov", {"metric": "customers.aov", "alias": "x", "label": "Mean order"},
+    ]})
+    assert (metrics["customers.aov"], metrics["x"]) == ("AOV", "Mean order")
+
+
+def test_saved_metric_labels_beside_a_labelled_formula():
+    """The reported case: saved labels win, a count inherits nothing, a shared value keeps per-column labels."""
+    orders = SlayerDataset(
+        name="orders", data_source="prod", sql_table="orders",
+        fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, label="Order ID"),
+            DatasetField(name="order_total", datatype=DataType.FLOAT, label="Order Total"),
+            DatasetField(name="status", datatype=DataType.STRING, label="Status"),
+        ],
+        metrics=[
+            DatasetMetric(name="order_count", expression="count(id)", label="Orders"),
+            DatasetMetric(name="total_revenue", expression="sum(order_total)", label="Total Revenue"),
+            DatasetMetric(name="unlabelled_rev", expression="sum(order_total)"),
+            DatasetMetric(name="aov", expression="sum(order_total) / nullif(count(id), 0)", label="AOV"),
+        ],
+    )
+    q = SlayerQuery.model_validate({
+        "population": "orders",
+        "metrics": ["orders.order_count", "orders.total_revenue", "orders.unlabelled_rev", "orders.aov",
+                    {"metric": "count(orders.id)", "alias": "n", "label": "Query label"}],
+        "dimensions": ["orders.status"],
+    })
+    attrs, cols, _sql = _meta_for(q, bundle=ResolvedSourceBundle(
+        dialect="postgres", population=orders, referenced_datasets=[]))
+    labels = {c: (attrs.metrics[c].label if c in attrs.metrics else None) for c in cols if c != "orders.status"}
+    assert labels == {
+        "orders.order_count": "Orders", "orders.total_revenue": "Total Revenue", "orders.unlabelled_rev": None,
+        "orders.aov": "AOV", "n": "Query label",
+    }

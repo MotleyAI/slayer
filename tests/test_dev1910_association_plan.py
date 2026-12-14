@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from slayer.core.keys import FieldKey
 from slayer.engine.plan import plan_query
-from slayer.ir.planned import AssociationProducerKernel, RegroupAttachPlan
+from slayer.ir.planned import AnswerSlot, AssociationProducerKernel, RegroupAttachPlan
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
 from slayer.core.query import QueryMetric
@@ -53,7 +53,7 @@ class TestHomeRooting:
     def test_producer_roots_at_the_home(self):
         att = _assoc(plan_query(
             query=assoc_q(dimensions=["orders.status"], metrics=[CM]), bundle=bundle()))
-        assert att.producer_root_dataset == "customers"
+        assert att.producer_root == "customers"
 
     def test_entity_keys_are_in_root_coordinates(self):
         att = _assoc(plan_query(
@@ -83,7 +83,7 @@ class TestTwoHopHome:
                                                   alias="rp")],
                            to_many_handling="associate"),
             bundle=_bundle1900()))
-        assert att.producer_root_dataset == "regions"
+        assert att.producer_root == "regions"
         assert ("customers", "orders") in _rerooted_paths(att, "status")
 
 
@@ -95,10 +95,18 @@ class TestSerialization:
             query=assoc_q(dimensions=["orders.status"], metrics=[CM],
                           filter=["customers.plans.level = 'basic'"]),
             bundle=bundle(dev1840_datasets(strong_plans=False))))
-        restored = RegroupAttachPlan.model_validate(att.model_dump())
+        restored = RegroupAttachPlan.model_validate({**att.model_dump(), "producer_plan": att.producer_plan})
         assert (restored.association_restricted_filter_texts
                 == att.association_restricted_filter_texts)
         assert restored.association_restricted_filter_texts  # the basic conjunct
+
+    def test_producer_answer_slots_round_trip(self):
+        producer = _assoc(plan_query(
+            query=assoc_q(dimensions=["orders.status"], metrics=[CM]),
+            bundle=bundle(dev1840_datasets(strong_plans=False)))).producer_plan
+        dumped = [AnswerSlot.model_validate(a) for a in producer.model_dump()["answer_slots"]]
+        assert producer.answer_slots
+        assert dumped == producer.answer_slots
 
 
 class TestNestedAttachedParameterProducer:
@@ -109,6 +117,6 @@ class TestNestedAttachedParameterProducer:
             query=assoc_q(dimensions=["orders.status"],
                           metrics=[QueryMetric(metric=HEADLINE, alias="w")]),
             bundle=bundle()))
-        nested_roots = [n.producer_root_dataset
+        nested_roots = [n.producer_root
                         for n in att.producer_plan.regroup_attach_plans]
         assert "orders" in nested_roots

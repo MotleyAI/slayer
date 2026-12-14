@@ -10,7 +10,7 @@ from typing import (
     AbstractSet, Dict, Hashable, Iterable, Iterator, List, Literal, Optional, Sequence, Tuple, TypeAlias, TypedDict, Union, cast,
 )
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field, field_validator, model_validator
 
 from slayer.core.enums import DataType, TypeKind
 from slayer.core.errors import MaterialisationStageError
@@ -18,20 +18,24 @@ from slayer.core.format import NumberFormat
 from slayer.core.granularity import Granularity
 from slayer.core.keys import (
     CLOCK_FUNCTIONS,
-    SLOT_COMPOSITE_KINDS,
+    is_slot_composite,
     AggregateKey,
+    CastKey,
     LiteralKey,
     Phase,
     ScalarCallKey,
+    TimeTruncKey,
     TransformKey,
     ValueKey,
+    WindowKey,
     _FrozenKey,
     walk_value_keys,
 )
-from slayer.core.models import DatasetField, EmptyValue, SlayerDataset
+from slayer.core.models import DatasetField, EmptyValue, JoinedColumns, SlayerDataset
 from slayer.core.scope import StageSchema, StaleSpelling
+from slayer.core.time_zones import CIVIL
 from slayer.core.warnings import DateOnlyMidnightWarning
-from slayer.ir.bound import BoundExpr, GranularityConflict, WholeListRead
+from slayer.ir.bound import BoundExpr, BoundFilter, GranularityConflict, WholeListRead
 from slayer.ir.prebound import ModePolicy
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
@@ -40,19 +44,30 @@ BoundFilterId = str
 
 
 __all__ = [
+    "AnswerSlot",
     "BoundFilterId",
+    "CellWindowTime",
     "EmptyBaseGrainPlan",
     "FilterReachability",
+    "JoinedOperand",
+    "JoinedStep",
+    "JoinedTree",
     "MaskEntry",
     "MaskTyping",
     "OrderEntry",
     "EntityDedup",
     "PickedParam",
     "PlainProducerKernel",
+    "PlannedAliasRelation",
+    "PlannedJoinedRelation",
     "PlannedQuery",
+    "PopulationWindow",
+    "PopulationWindows",
+    "ProjectionColumn",
     "PlannedRowBranch",
     "PlannedDomain",
     "PlannedRowSupply",
+    "RowPlan",
     "ProducerKernel",
     "RankedGrainMember",
     "RankedProducerKernel",
@@ -134,10 +149,6 @@ class ValueSlot(BaseModel):
     #: Whether this value must be projected as a column of its own relation for
     #: a later stage / consumer (D4); a mask-only value renders as a predicate.
     needs_field: bool = False
-    #: For a transform slot, whether it shifts its materialised series (True) or
-    #: re-aggregates (False); None for non-transform values (D6).
-    series: Optional[bool] = None
-    label: Optional[str] = None
     type: DataType
     element_type: Optional[DataType] = None
     type_is_explicit: bool = False
@@ -145,13 +156,15 @@ class ValueSlot(BaseModel):
     is_dimension: bool = False
     expression: Optional[BoundExpr] = None
     format: Optional[NumberFormat] = None
-    description: Optional[str] = None
 
     @property
     def cast_type(self) -> Optional[DataType]:
         """Return only casts that preserve the inferred database value; a declared Decimal keeps an exact value, and an
-        inferred timestamp is already one (a cast could only narrow its precision or drop its zone)."""
+        inferred timestamp is already one (a cast could only narrow its precision or drop its zone). A declared
+        coercion is its own key's cast."""
         if self.type is DataType.ARRAY or (self.type is DataType.DECIMAL and self.preserve_native_type):
+            return None
+        if isinstance(self.key, CastKey) and self.key.declared:
             return None
         if not self.type_is_explicit and (
             self.preserve_native_type
@@ -160,6 +173,10 @@ class ValueSlot(BaseModel):
         ):
             return None
         return self.type
+
+    def alias_at(self, occurrence: int) -> str:
+        """The alias of this slot's ``occurrence``-th (0-based) projection column."""
+        return self.public_aliases[occurrence] if occurrence < len(self.public_aliases) else self.declared_name
 
     @model_validator(mode="after")
     def _hidden_invariant(self) -> "ValueSlot":
@@ -171,6 +188,15 @@ class ValueSlot(BaseModel):
                 f"must have public_name=None and public_aliases=[]."
             )
         return self
+
+
+class ProjectionColumn(BaseModel):
+    """One public result column: the slot it projects, the alias it projects under, its own label and description."""
+
+    slot_id: SlotId
+    alias: str
+    label: Optional[str] = None
+    description: Optional[str] = None
 
 
 class SrcFilterRewrite(BaseModel):
@@ -231,6 +257,16 @@ class MaskEntry(BaseModel):
     stratum: int
     # Mirrors ``BoundFilter.row_restriction``.
     row_restriction: bool = False
+
+
+class AnswerSlot(BaseModel):
+    """The slot a synthesized producer's reader reads for one declared root at one phase."""
+
+    model_config = ConfigDict(frozen=True)
+
+    root: ValueKey
+    phase: Phase
+    slot_id: SlotId
 
 
 class OrderEntry(BaseModel):
@@ -383,6 +419,13 @@ class EntityDedup(BaseModel):
     entity_keys: List[ValueKey] = Field(default_factory=list)
 
 
+def _row_ranking_key(key: Optional[ValueKey]) -> Optional[ValueKey]:
+    """A kernel's ranking key is a row value of the rows it ranks: no unsubstituted aggregate or transform."""
+    if key is not None and any(isinstance(k, (AggregateKey, TransformKey)) for k in walk_value_keys(key)):
+        raise ValueError(f"a ranking key is a row value, never an aggregate or transform: {key!r}")
+    return key
+
+
 class RankedProducerKernel(BaseModel):
     """A ``first``/``last`` producer: one row per grain group, picked by ranking."""
 
@@ -393,6 +436,8 @@ class RankedProducerKernel(BaseModel):
     ranking_time_key: ValueKey
     #: Set when associating: the ranking runs over the deduplicated entity rows.
     association: Optional[EntityDedup] = None
+
+    _ranking_key_is_row_value = field_validator("ranking_time_key")(_row_ranking_key)
 
 
 class PickedParam(BaseModel):
@@ -406,8 +451,18 @@ class PickedParam(BaseModel):
     key: ValueKey
 
 
+class CellWindowTime(BaseModel):
+    """A trailing window over an operand's cells: each cell's window time ``time`` (its bucket start), a value of
+    ``bucket``."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    time: ValueKey
+    bucket: TimeTruncKey
+
+
 class TrailingWindowProducerKernel(BaseModel):
-    """A trailing-window producer: per bucket, aggregate source rows in the trailing interval."""
+    """A trailing-window producer: per bucket, aggregate source rows (an operand's cells) in the trailing interval."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -432,6 +487,10 @@ class TrailingWindowProducerKernel(BaseModel):
     endpoint_keys: List[ValueKey] = Field(default_factory=list)
     #: Set when associating: each frame's rows dedup per (bucket, cell, entity) before the reducer.
     association: Optional[EntityDedup] = None
+    #: Set over an operand's cells: an interval row's time is its cell's bucket start.
+    cell_time: Optional[CellWindowTime] = None
+
+    _ranking_key_is_row_value = field_validator("ranking_time_key")(_row_ranking_key)
 
 
 class AssociationProducerKernel(BaseModel):
@@ -454,6 +513,8 @@ class AssociationProducerKernel(BaseModel):
     entity_keys: List[ValueKey] = Field(default_factory=list)
     null_safe: bool = False
     picked_params: List[PickedParam] = Field(default_factory=list)
+    #: A ``first`` / ``last`` over an aggregate: level 2 picks the value of the cell with the least / greatest key.
+    ranking_key: Optional[ValueKey] = None
 
 
 ProducerKernel = Union[
@@ -484,7 +545,6 @@ class RegroupAttachPlan(BaseModel):
     #: A re-aggregation's operand: its consumer reads its rows as its own (every key a substitution), never joins it.
     drives: bool = False
     partition_display: List[str] = Field(default_factory=list)
-    producer_root_dataset: Optional[str] = None
     broadcast_metric: Optional[str] = None
     broadcast_dimensions: List[Tuple[str, str]] = Field(default_factory=list)
     # The broadcast aggregate in canonical form (query-spelled references), and the ``partition_by=`` returning its values.
@@ -519,8 +579,6 @@ class RegroupAttachPlan(BaseModel):
     degenerate_metric: Optional[str] = None
     degenerate_operand_grain: List[str] = Field(default_factory=list)
     degenerate_outer_grain: List[str] = Field(default_factory=list)
-    #: Producer grain slots the attach does not join on: a collapsing pick is constant along them (Axiom 11.3b).
-    collapsed: List[SlotId] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _shift_fields_only_on_shifted(self) -> "RegroupAttachPlan":
@@ -528,6 +586,148 @@ class RegroupAttachPlan(BaseModel):
         if shifted != (self.shift_of is not None) or shifted != (self.answer_slot_id is not None):
             raise ValueError("shift_of / answer_slot_id are set exactly on a shifted attach")
         return self
+
+    @model_validator(mode="after")
+    def _producer_plan_has_its_dataset(self) -> "RegroupAttachPlan":
+        if self.producer_plan.render_source_dataset is None:
+            raise ValueError("a producer plan carries its own dataset")
+        return self
+
+    @property
+    def producer_root(self) -> str:
+        """The dataset the producer is rooted at."""
+        return cast(SlayerDataset, self.producer_plan.render_source_dataset).name
+
+
+class JoinedOperand(BaseModel):
+    """One alias of a joined relation: its operand ``dataset``, the fields it projects and their ``columns``,
+    ``identity`` the fields whose tuple identifies a row (empty: a row number over every field)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    alias: str
+    dataset: str
+    fields: Tuple[str, ...]
+    columns: JoinedColumns
+    identity: Tuple[str, ...] = ()
+
+
+class JoinedStep(BaseModel):
+    """One join: its ``type``, its right side (an operand or a parenthesised tree), and its condition over the
+    joined relation's fields (``None`` for a cross join)."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    type: Literal["inner", "left", "right", "full", "cross"]
+    right: JoinedOperand | JoinedTree
+    condition: Optional[ValueKey] = None
+
+
+class JoinedTree(BaseModel):
+    """A join tree: ``first`` joined left to right by ``steps``."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    first: JoinedOperand
+    steps: Tuple[JoinedStep, ...] = ()
+
+    def operands(self) -> List[JoinedOperand]:
+        out = [self.first]
+        for step in self.steps:
+            out.extend(step.right.operands() if isinstance(step.right, JoinedTree) else [step.right])
+        return out
+
+
+class PlannedJoinedRelation(BaseModel):
+    """A joined population's relation (semantics Axiom 16): every alias's fields and identity, each alias
+    identified once per statement."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["joined"] = "joined"
+    tree: JoinedTree
+
+
+class PlannedAliasRelation(BaseModel):
+    """The distinct rows of one alias of joined relation ``source``: its fields, keyed by its identity."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["alias"] = "alias"
+    source: str
+    alias: str
+    #: ``(joined-relation column, field)`` pairs.
+    columns: Tuple[Tuple[str, str], ...]
+    identity: str
+    #: The rows' identity field.
+    key: str
+
+
+class SetRelationInput(BaseModel):
+    """One input of a set relation: its stage relation and its columns, by position."""
+
+    relation: str
+    columns: List[str]
+
+
+class PlannedSetRelation(BaseModel):
+    """A set operation over stage relations, combined left to right: relation ``name`` with ``columns`` typed
+    ``types``, each input's columns cast to them by position."""
+
+    name: str
+    operation: str
+    all: bool = False
+    inputs: List[SetRelationInput]
+    columns: List[str]
+    types: List[DataType]
+
+
+class AttachedType(BaseModel):
+    """An attached value's resolved types, as the plan that minted it types its original."""
+
+    model_config = ConfigDict(frozen=True)
+
+    value: Optional[DataType] = None
+    element: Optional[DataType] = None
+    native: bool = False
+
+
+class PopulationWindow(BaseModel):
+    """One query window over the population's rows, computed as ``column``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    key: WindowKey
+    column: str
+    datatype: Optional[DataType] = None
+
+
+class PopulationWindows(BaseModel):
+    """Query windows over a keyless population (queries/window-functions): computed in a layer beneath the plan, over
+    the population rows ``conjuncts`` and ``semi_joins`` keep, each read by the plan as a column of its population."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    windows: Tuple[PopulationWindow, ...]
+    conjuncts: Tuple[BoundFilter, ...] = ()
+    semi_joins: Tuple["SemiJoinFilter", ...] = ()
+
+    def extended(self, dataset: SlayerDataset, *, zone: Optional[str]) -> SlayerDataset:
+        """``dataset`` with each window a column of its rows."""
+        taken = {f.name for f in dataset.fields}
+        columns = [window_field(w.column, datatype=w.datatype, zone=zone)
+                   for w in self.windows if w.column not in taken]
+        return dataset.model_copy(update={"fields": [*dataset.fields, *columns]}) if columns else dataset
+
+
+def window_field(name: str, *, datatype: Optional[DataType], zone: Optional[str]) -> DatasetField:
+    """A query window's column beneath its plan: a value already read, so reading it converts nothing again (under
+    ``zone`` a timestamp is that zone's wall clock, as a stage output's)."""
+    if zone is not None and datatype is DataType.DATETIME_TZ:
+        datatype = DataType.DATETIME
+    return DatasetField.model_construct(
+        name=name, hidden=True, datatype=datatype, time_zone=CIVIL if datatype is DataType.DATETIME else None,
+    ).with_native(None).exactly_spelled()
 
 
 class PlannedQuery(BaseModel):
@@ -546,6 +746,8 @@ class PlannedQuery(BaseModel):
     field_relation: Optional[str] = None
     row_slots: List[ValueSlot] = Field(default_factory=list)
     aggregate_slots: List[ValueSlot] = Field(default_factory=list)
+    #: A synthesized producer's declared roots, each by (root, phase): the slot its reader reads.
+    answer_slots: List[AnswerSlot] = Field(default_factory=list)
     regroup_attach_plans: List["RegroupAttachPlan"] = Field(default_factory=list)
     combined_expression_slots: List[ValueSlot] = Field(default_factory=list)
     transform_layers: List[TransformLayer] = Field(default_factory=list)
@@ -554,6 +756,8 @@ class PlannedQuery(BaseModel):
     masks: List[MaskEntry] = Field(default_factory=list)
     n_date_range_masks: int = Field(default=0, ge=0)
     projection: List[SlotId] = Field(default_factory=list)
+    #: ``projection``'s columns with their per-column metadata; derived bare when a plan is built without them.
+    columns: List[ProjectionColumn] = Field(default_factory=list)
     order: List[OrderEntry] = Field(default_factory=list)
     limit: Optional[int] = None
     offset: Optional[int] = None
@@ -562,6 +766,8 @@ class PlannedQuery(BaseModel):
     stage_reads: List[str] = Field(default_factory=list)
     # The per-stage dataset universe this stage was planned (and renders) against.
     stage_bundle: Optional[ResolvedSourceBundle] = None
+    #: The statement's attached values' types, by attach id; every stage carries the same table.
+    attached_types: Dict[str, AttachedType] = Field(default_factory=dict)
     # Set on a spliced dataset's stages read under conflicting variables; fatal if emitted.
     splice_conflict: Optional[str] = None
     # Stale flat-name spellings bound while planning this stage.
@@ -572,23 +778,33 @@ class PlannedQuery(BaseModel):
     date_only_notices: List[DateOnlyMidnightWarning] = Field(default_factory=list)
     # Active-TD slot (None if none); time-needing transforms use it for the OVER ORDER BY.
     active_time_dimension_slot_id: Optional[SlotId] = None
-    render_source_dataset: Optional[SlayerDataset] = None
+    render_source_dataset: Optional[InstanceOf[SlayerDataset]] = None
     # Dimension / time-dimension position slots in order; ``None`` iff raw-row mode.
     grain: Optional[List[SlotId]] = Field(default_factory=list)
+    # Hidden slots a producer joins back on that the grain determines (semantics Axiom 5), read at its cells.
+    carried: List[SlotId] = Field(default_factory=list)
     # Time-dim fields where an explicit bound is a FRAME bound, not a population filter.
     frame_bound_fields: List[ValueKey] = Field(default_factory=list)
     filter_reachability: List[FilterReachability] = Field(default_factory=list)
     empty_base_plan: Optional[EmptyBaseGrainPlan] = None
     # Filters pushed into this (producer) plan as correlated EXISTS semi-joins.
     semi_join_filters: List[SemiJoinFilter] = Field(default_factory=list)
+    # Query windows over its keyless population, computed beneath it.
+    population_windows: Optional[PopulationWindows] = None
     # The host of a spine population renders its spine as this bucket series.
     spine: Optional[SpineFactor] = None
     # This stage's own resolved ``to_many_handling``.
     mode_policy: ModePolicy = ModePolicy()
     # An inferred stage's rows when several sources supply them: the union of the branches' cells.
     row_supply: Optional["PlannedRowSupply"] = None
+    # An inferred stage's row plan, when its metrics plan its rows.
+    row_plan: Optional["RowPlan"] = None
     # A transform producer's rows when an attached constituent supplies cells (semantics Axiom 11.6).
     domain: Optional["PlannedDomain"] = None
+    # A stage that is a joined relation, or one alias's rows of it, rendered from it instead of slots.
+    relation: PlannedJoinedRelation | PlannedAliasRelation | None = None
+    #: The set relation this stage reads as its population, rendered just before it.
+    set_relation: Optional[PlannedSetRelation] = None
 
     @model_validator(mode="after")
     def _projection_is_public_and_well_formed(self) -> "PlannedQuery":
@@ -624,8 +840,28 @@ class PlannedQuery(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _columns_match_projection(self) -> "PlannedQuery":
+        """``columns`` are ``projection``'s, each under the alias the generator names its occurrence by."""
+        by_id = {s.id: s for s in _own_slots(self)}
+        seen: Dict[SlotId, int] = {}
+        expected: List[Tuple[SlotId, str]] = []
+        for sid in self.projection:
+            n = seen.get(sid, 0)
+            seen[sid] = n + 1
+            slot = by_id.get(sid)
+            expected.append((sid, slot.alias_at(n) if slot is not None else sid))
+        if not self.columns:
+            self.columns = [ProjectionColumn(slot_id=sid, alias=alias) for sid, alias in expected]
+        elif [(c.slot_id, c.alias) for c in self.columns] != expected:
+            raise ValueError(
+                f"projection columns {[(c.slot_id, c.alias) for c in self.columns]!r} disagree with the "
+                f"projection's slot aliases {expected!r}",
+            )
+        return self
+
+    @model_validator(mode="after")
     def _shifted_attaches_target_shift_slots(self) -> "PlannedQuery":
-        """Each non-series ``time_shift`` slot of this plan has exactly one shifted attach."""
+        """Each ``time_shift`` slot of this plan has exactly one shifted attach."""
         by_id = {s.id: s for s in _own_slots(self)}
         seen: set = set()
         for attach in self.regroup_attach_plans:
@@ -634,7 +870,7 @@ class PlannedQuery(BaseModel):
         orphans = sorted(
             s.id for s in by_id.values()
             if isinstance(s.key, TransformKey) and s.key.op == "time_shift"
-            and s.series is False and s.id not in seen
+            and s.id not in seen
         )
         if orphans:
             raise ValueError(f"time_shift slot(s) {orphans} have no shifted attach")
@@ -665,7 +901,7 @@ def validate_grain_determination(pq: "PlannedQuery") -> None:
 
 def _check_grain_determined(pq: "PlannedQuery") -> None:
     slots = _own_slots(pq)
-    grain_ids = set(pq.grain or ())
+    grain_ids = {*(pq.grain or ()), *pq.carried}
     determined: Dict[ValueKey, bool] = {s.key: True for s in slots if s.id in grain_ids}
     row_attach_hosts: Dict[ValueKey, List[ValueKey]] = {
         sub.placeholder: [host for host, _ in attach.join_pairs]
@@ -680,7 +916,7 @@ def _check_grain_determined(pq: "PlannedQuery") -> None:
                 determined[key] = True
             elif key in row_attach_hosts:
                 determined[key] = all(is_determined(h) for h in row_attach_hosts[key])
-            elif isinstance(key, SLOT_COMPOSITE_KINDS):
+            elif is_slot_composite(key):
                 determined[key] = all(is_determined(c) for c in key.children())
         return determined[key]
 
@@ -711,8 +947,6 @@ def _check_shifted_attach(
         raise ValueError(
             f"shifted attach targets {attach.shift_of!r}, not a time_shift slot",
         )
-    if slot.series:
-        raise ValueError(f"shifted attach targets the series-regime slot {slot.id!r}")
     if slot.id in seen:
         raise ValueError(f"duplicate shifted attach for slot {slot.id!r}")
     if attach.substitutions:
@@ -806,16 +1040,31 @@ def _validate_stage_order(pq: "PlannedQuery") -> None:
 
 
 class PlannedRowBranch(BaseModel):
-    """A row source's cells (a dimension-only plan), kept where they agree with each ``restrict`` plan's cells."""
+    """A row source's cells (a dimension-only plan), kept where they agree with each ``restrict`` branch on the
+    columns they share; ``extra`` names its agreement columns beyond the grain it supplies, projected away after."""
 
     cells: PlannedQuery
-    restrict: List[PlannedQuery] = Field(default_factory=list)
+    restrict: List["PlannedRowBranch"] = Field(default_factory=list)
+    extra: List[str] = Field(default_factory=list)
 
 
 class PlannedRowSupply(BaseModel):
     """The rows of an inferred stage: the null-safe union of its branches' cells (semantics 12.4)."""
 
     branches: List[PlannedRowBranch]
+
+
+class RowPlan(BaseModel):
+    """How an inferred stage's rows are planned from its metrics: its host, whether its rows are a supply of their own,
+    the datasets supplying them, and its product and single-anchor flags."""
+
+    model_config = ConfigDict(frozen=True)
+
+    host: str
+    supplied: bool
+    row_sources: Tuple[str, ...]
+    product: bool = False
+    anchor: Optional[str] = None
 
 
 class PlannedDomain(BaseModel):
@@ -830,15 +1079,17 @@ class PlannedDomain(BaseModel):
 
 
 # ``producer_plan`` forward-references ``PlannedQuery``.
+JoinedStep.model_rebuild()
 RegroupAttachPlan.model_rebuild()
 TrailingWindowProducerKernel.model_rebuild()
+PopulationWindows.model_rebuild()
 PlannedQuery.model_rebuild()
+PlannedRowBranch.model_rebuild()
 
 
 def regroup_producer_identity(attach: RegroupAttachPlan) -> Hashable:
-    """Interning identity of a regroup producer: its root plus the full structural spec of the producer body (never the render-level attach coordinates)."""
+    """Interning identity of a regroup producer: its kernel and planned body, never which plan reads it."""
     return (
-        attach.producer_root_dataset,
         _structural_fingerprint(attach.kernel),
         _structural_fingerprint(attach.producer_plan),
     )
@@ -903,16 +1154,21 @@ def plan_value_keys(planned) -> Iterator[ValueKey]:
     yield from _walk_plan_keys(planned, set())
 
 
+def plan_own_value_keys(planned: PlannedQuery) -> Iterator[ValueKey]:
+    """Every root ``ValueKey`` a plan carries, its producers' plans aside."""
+    yield from _walk_plan_keys(planned, {id(a.producer_plan) for a in planned.regroup_attach_plans})
+
+
 def plan_value_keys_by_root(
     planned: PlannedQuery, root: Optional[str] = None,
 ) -> Iterator[Tuple[Optional[str], ValueKey]]:
-    """``plan_value_keys`` paired with the dataset each key is rooted at: a target-rooted producer's keys at its
-    ``producer_root_dataset``, every other key at the enclosing plan's root (``None``: the plan's own)."""
+    """``plan_value_keys`` paired with the dataset each key is rooted at: a producer's keys at its ``producer_root``,
+    the plan's own at ``root`` (``None``: the plan's own)."""
     attaches = list(planned.regroup_attach_plans)
     for key in _walk_plan_keys(planned, {id(a.producer_plan) for a in attaches}):
         yield root, key
     for attach in attaches:
-        yield from plan_value_keys_by_root(attach.producer_plan, attach.producer_root_dataset or root)
+        yield from plan_value_keys_by_root(attach.producer_plan, attach.producer_root)
 
 
 def planned_keys(planned_list) -> Iterator[ValueKey]:
@@ -921,11 +1177,11 @@ def planned_keys(planned_list) -> Iterator[ValueKey]:
 
 
 def plans_read_clock(planned_list) -> bool:
-    """Whether any plan reads the clock at execution: ``now()`` anywhere, ``current_date()`` in a stage without a
-    zone (under one it is that day's literal)."""
+    """Whether any plan reads the clock at execution: ``now()`` / ``current_time()`` anywhere, ``current_date()`` in
+    a stage without a zone (under one it is that day's literal)."""
     def reads(planned, key) -> bool:
         zoned = planned.stage_bundle is not None and planned.stage_bundle.time_zone is not None
-        return isinstance(key, ScalarCallKey) and (key.name == "now" or (key.name in CLOCK_FUNCTIONS and not zoned))
+        return isinstance(key, ScalarCallKey) and (key.name in ("now", "current_time") or (key.name in CLOCK_FUNCTIONS and not zoned))
 
     return any(
         reads(planned, k)

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from slayer.core.models import DatasourceConfig, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.memories.models import Memory
 from slayer.database import engine_factory
 from slayer.storage.document_keys import dataset_in, keys_for
@@ -48,10 +48,10 @@ def _query(*, version: int, **fields: Any) -> SlayerQuery:
 
 class TestVersions:
     def test_versions_bumped(self) -> None:
-        assert CURRENT_VERSIONS["SlayerModel"] == 31
-        assert CURRENT_VERSIONS["SlayerQuery"] == 19
+        assert CURRENT_VERSIONS["SlayerModel"] == 33
+        assert CURRENT_VERSIONS["SlayerQuery"] == 21
         assert CURRENT_VERSIONS["DatasourceConfig"] == 4
-        assert CURRENT_VERSIONS["Memory"] == 14
+        assert CURRENT_VERSIONS["Memory"] == 16
 
 
 #: (stored v17 text, the text it loads as).
@@ -82,7 +82,7 @@ class TestDistinctRewrite:
                "source_queries": [{"version": 8, "source_model": "orders",
                                    "measures": [{"formula": "sum(distinct)", "name": "d"}]}]}
         model = SlayerDataset.model_validate(doc)
-        stage = (model.source_queries or [])[0]
+        stage = (query_stages(model.source_queries))[0]
         assert [m.metric for m in stage.metrics or []] == ['sum("distinct")']
 
     def test_memory_query(self) -> None:

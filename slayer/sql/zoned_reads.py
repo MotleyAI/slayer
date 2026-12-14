@@ -6,10 +6,10 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Literal, Optional
+from typing import Any, Literal, Optional, Self
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, InstanceOf
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
@@ -32,23 +32,28 @@ READ_TAG = "slayer_zoned_read"
 SITE_MARK = "slayer_read_site"
 
 
-class ReadTag(BaseModel):
-    """How the read path read a column: its context and its zone outcome."""
+class _SharedOnCopy(BaseModel):
+    """A frozen sqlglot ``meta`` payload: a copying transform shares it instead of deep-copying it."""
 
     model_config = ConfigDict(frozen=True)
+
+    def __deepcopy__(self, memo: Optional[dict[int, Any]] = None) -> Self:
+        return self
+
+
+class ReadTag(_SharedOnCopy):
+    """How the read path read a column: its context and its zone outcome."""
 
     context: Context
     outcome: Outcome
 
 
-class ReadSite(BaseModel):
+class ReadSite(_SharedOnCopy):
     """One column read: the dataset it reads, the field mapping that column (``None``: no field maps it), its
     root-relative join path and its context."""
 
-    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
-
-    dataset: SlayerDataset
-    field: Optional[DatasetField] = None
+    dataset: InstanceOf[SlayerDataset]
+    field: Optional[InstanceOf[DatasetField]] = None
     column: str
     path: tuple[str, ...] = ()
     context: Context = VALUE
@@ -120,6 +125,9 @@ def read_column(column: exp.Column, *, site: ReadSite, dialect: SqlDialect, sett
     """``column`` as SLayer reads it at ``site``: under the dialect's zone, a timestamp value converted to its wall
     clock (``civil`` and undeclared ones as stored, the latter with a warning); a stored predicate's as stored."""
     field = site.field
+    if (field is not None and field.datatype is DataType.TIME
+            and site.dataset.name not in setting.stages):
+        return dialect.read_time_of_day(column)  # no zone: a time of day is never converted
     instant = field is not None and dialect.holds_instant(datatype=field.datatype, db_type=field.db_type)
     zone = dialect.time_zone
     if zone is None or site.context == STORED:

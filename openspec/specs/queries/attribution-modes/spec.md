@@ -679,7 +679,7 @@ leaf, filter, ORDER BY target, computed-dimension aggregate, re-aggregation inne
 attached parameter, and windowed aggregate. A key whose definition no supported dialect
 can analyse SHALL fail closed in every mode with a typed error that names no hop it could
 not prove. A rank-family transform's own `partition_by=` is not an aggregate grain: its
-keys SHALL name members of the transform's operand grain (`queries/transforms`), and a
+keys SHALL be determined by the transform's operand grain (`queries/transforms`), and a
 fanning key reaches that grain only through an inner aggregate or query dimension that
 resolves per this rule. Keys across a product hop keep `queries/unrelated-datasets`.
 
@@ -751,8 +751,8 @@ resolves per this rule. Keys across a product hop keep `queries/unrelated-datase
   `rank(sum(pop), partition_by=bad_pop, direction='desc')`, omitting the mode
 - **THEN** the inner aggregate associates at the query grain and the rank partitions its
   cells by `bad_pop`, by executed values; a rank-family transform whose own `partition_by=`
-  names a key outside its operand grain still fails with the operand-grain partition-key
-  error in every mode
+  names a key its operand grain does not determine still fails with the operand-grain
+  partition-key error in every mode
 
 #### Scenario: Host-safe partition key keeps its mode-aware resolution
 - **WHEN** a query rooted at `orders` by `status` selects `sum(customers.spend, partition_by=status)`,

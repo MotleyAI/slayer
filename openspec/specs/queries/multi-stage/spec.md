@@ -9,8 +9,10 @@ is ordered and validated so every stage can read the siblings it references.
 ### Requirement: Stages are ordered by every sibling reference
 A multi-stage query list SHALL be ordered so each stage follows every sibling it
 references — as its `population`, as an extension's `dataset`, as the `to` of one
-of its extensions' relationships, or as a dataset named by the first segment of any reference in any of its
-expressions (dimensions, metrics, filters, order) — regardless of the order or the
+of its extensions' relationships, as a dataset named by the first segment of any reference in any of its
+expressions (dimensions, metrics, filters, order), or as the stage a hop of such a reference reaches
+(`queries/references` › A query reference is anchored at its first segment: a hop naming a sibling that no
+relationship incident to the dataset the hop leaves spells) — regardless of the order or the
 names of the non-root stages. The last entry SHALL stay the root. A stage's join graph
 SHALL contain exactly the sibling stages it references in one of these ways and the siblings
 its inherited edges target, so no route passes through or into a sibling the stage neither
@@ -55,8 +57,36 @@ a cycle SHALL each be rejected with an error naming the offending stages.
 - **THEN** `a` reads the sibling `ship_region`, and the list is rejected as a cycle
 
 #### Scenario: A route hop is no sibling reference
-- **WHEN** a stage over `customers` measures `max(customers.z_ev.ne)` and a sibling is named `z_ev`
-- **THEN** `z_ev` is a hop of the route from the anchor `customers`, not a sibling the stage reads
+- **WHEN** a stage over `customers` measures `max(customers.orders.amount)` over the reversed `orders → customers` relationship, and a sibling is named `orders`
+- **THEN** `orders` is a hop over that relationship from the anchor `customers`, not a sibling the stage reads
+
+#### Scenario: A hop no relationship spells reads the sibling it names
+- **WHEN** `a → x`, `a → y`, `b → p → x` and `b → q → y` are many-to-one, and stage `sx` (population `x`, dimension `x.id`, metric `max(x.v)` aliased `mv`) inherits a relationship to `a` and to `p`, and a stage over `a` measures `max(a.sx.mv)`, naming `sx` nowhere else, with `sx` supplied before it and after it
+- **THEN** the stage reads `sx`, is ordered after it in both supply orders, and returns the hand-computed value
+
+#### Scenario: A hop naming a sibling that has no relationship stays an unresolved hop
+- **WHEN** a stage over `customers` measures `max(customers.z_ev.ne)` and the sibling `z_ev` (population `events`, metric `count(*)` aliased `ne`) has no relationship to `customers`
+- **THEN** the stage is ordered after `z_ev`, and it fails with the error naming the hop `z_ev` and the dataset `customers`
+
+#### Scenario: A hop a stage's inherited relationship spells reads no sibling
+- **WHEN** stage `per_order` (population `orders`) inherits `orders`' relationship `ship_region`, stage `a` (population `per_order`) groups by `per_order.ship_region.name`, and a sibling stage named `ship_region` reads `a`
+- **THEN** the list executes, and `a` is not ordered after `ship_region`
+
+#### Scenario: A hop leaving a stage reads the sibling it names
+- **WHEN** stage `keyed` inherits its extension's relationship to sibling `totals`, and the root over `totals` reads a column of `keyed` by the hop `totals.keyed`, naming `keyed` nowhere else
+- **THEN** the root reads `keyed`, every stage it reads is planned before it, and it returns the hand-computed value
+
+#### Scenario: A hop into a sibling that reads the stage is a cycle
+- **WHEN** stage `c` (population `a`) measures `max(a.s.m)` and the sibling `s` has population `c`
+- **THEN** the list is rejected as a cycle naming `c` and `s`
+
+#### Scenario: A hop does not change meaning when another term names the stage
+- **WHEN** `a` has a relationship to the dataset `y`, a sibling stage named `y` (population `x`, dimension `x.id`, metric `max(x.v)` aliased `mv`) inherits a relationship to `a`, and a stage over `a` measures `max(a.y.w)`, once alone and once beside `max(y.mv)`
+- **THEN** both read the dataset `y` and return the same value for it, and `max(a.y.mv)` fails both ways as an unknown field of the dataset `y`
+
+#### Scenario: A stored query-backed dataset's stage reads a private stage by a hop
+- **WHEN** a stored query-backed dataset's final stage reads one of its private stages only by such a hop
+- **THEN** a query over that dataset returns the same value as the same stages run as a runtime list
 
 #### Scenario: An inherited edge reaches its sibling target
 - **WHEN** stage `keyed` inherits its extension's relationship `totals_link` to sibling `totals`, and the root reads `keyed.totals_link.total` from `keyed` without naming `totals`
@@ -282,7 +312,8 @@ definition's `datatype`) SHALL win over the derived one. The derived type SHALL 
   `aggregations/boolean-inputs` type it;
 - an aggregation's result type (per `aggregations/boolean-inputs` and, for a custom
   aggregation, `aggregations/formula-templates`), its input typed through any path;
-- `lag`, `lead`, `time_shift`, `first`, `last`: the input's type; `cumsum`: `sum`'s
+- `lag`, `lead`, `time_shift`: the input's type; `first`, `last` over rows or over an
+  aggregate: the picked value's type; `cumsum`: `sum`'s
   result type over the input; `change`: the type of the input minus itself;
   `change_pct` and `percent_rank`: DOUBLE; `rank`, `dense_rank`, `ntile` and
   `consecutive_periods`: INT;
@@ -324,3 +355,28 @@ and a NULL-only stage column SHALL read as INT, not as an absorbed NULL.
 #### Scenario: A saved query-backed dataset reads its columns' real types
 - **WHEN** a saved query-backed dataset projects `sum(orders.amount) / count(orders.*)` and a query reads it
 - **THEN** the column reads as DOUBLE
+
+### Requirement: A raw-row stage carries its population's measures
+A stage listing raw rows (`distinct_dimension_values: false`) SHALL carry the metrics of its population: a later
+query object reading the stage SHALL read a metric `m` of the stage's population dataset as `<stage>.m`, and a metric `m`
+reached through alias `a` of a joined population as `<stage>.a.m`. Such a metric SHALL be evaluated over the source rows
+the stage's returned rows derive from — after the stage's filters, order, limit and offset — each counted once, a
+metric reading other datasets through its own relationships included, and further restricted by the reading query's
+own filters and grouping. A name that is both a column of the stage and a carried metric SHALL fail with a typed error
+naming it.
+
+#### Scenario: A limited stage restricts its measures to the rows it returns
+- **WHEN** stage `s` lists raw rows of `emp.deptno` filtered to clerks and salesmen, ordered by `emp.sal` descending, limit 5, and the next query object reads `s` by `s.deptno` with `s.sum_sal` and `s.emp_count`
+- **THEN** it returns `(10, 1300.00, 1)` and `(30, 5600.00, 4)`
+
+#### Scenario: A carried metric that reads another dataset
+- **WHEN** the same stage is read with the metric `s.max_dname`, where a query extension of `emp` defines `max_dname` as `max(dept.dname)`
+- **THEN** it returns `(10, ACCOUNTING)` and `(30, SALES)`
+
+#### Scenario: A measure through a joined stage counts its rows once
+- **WHEN** stage `s` lists raw rows of `e.ename` and `m.sal` (as `m_sal`) of the `inner` self-join `emp e` to `emp m` on `e.mgr = m.empno`, filtered to salesmen, and the next query object selects `s.m.sum_sal` and `sum(s.m_sal)`
+- **THEN** it returns `(2850.00, 11400.00)`: the four salesmen's manager `BLAKE` counted once by the metric and four times by the plain sum
+
+#### Scenario: A name both a column and a carried metric
+- **WHEN** a raw-row stage over `emp` projects a column aliased `sum_sal` and a later query object reads `s.sum_sal`
+- **THEN** it fails with the typed error naming `sum_sal`

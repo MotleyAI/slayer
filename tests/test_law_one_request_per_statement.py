@@ -16,6 +16,8 @@ from pytest_postgresql import factories
 from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
+from slayer.sql.dialects import dialect_for_ds_type
+from slayer.sql.dialects.base import ServerProfile
 from tests._pg_helpers import pg_database
 from tests._pg_statement_log import LOGGED_POSTGRES_OPTIONS, LoggedEntry, ServerLog, between
 
@@ -243,3 +245,39 @@ def test_the_pre_ping_scan_sees_every_spelling(source: str, found: int) -> None:
 
 def test_no_engine_pings_on_every_checkout() -> None:
     assert _pool_pre_ping_sites() == []
+
+
+# ---------------------------------------------------------------------------
+# Oracle: read-only costs a request per transaction only without a session mode
+# ---------------------------------------------------------------------------
+
+
+class _RecordingCursor:
+    def __init__(self, sent: list[str]) -> None:
+        self._sent = sent
+
+    def execute(self, sql: str) -> None:
+        self._sent.append(sql)
+
+    def close(self) -> None:
+        pass
+
+
+class _RecordingOracle:
+    def __init__(self, version: str) -> None:
+        self.version = version
+        self.sent: list[str] = []
+
+    def cursor(self) -> _RecordingCursor:
+        return _RecordingCursor(self.sent)
+
+
+@pytest.mark.parametrize(("version", "per_transaction"), [("23.4.0.24.05", 0), ("21.3.0.0.0", 1)])
+def test_oracle_read_only_adds_a_request_only_without_a_session_mode(version: str, per_transaction: int) -> None:
+    oracle = dialect_for_ds_type("oracle")
+    conn = _RecordingOracle(version)
+    oracle.make_connection_read_only(conn, profile=ServerProfile(version=tuple(int(p) for p in version.split(".")[:3])))
+    at_connect = len(conn.sent)
+    for _ in range(3):
+        oracle.begin_read_only(conn)
+    assert len(conn.sent) - at_connect == 3 * per_transaction

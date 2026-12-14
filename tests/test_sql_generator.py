@@ -12,7 +12,6 @@ from pydantic import BaseModel
 from sqlglot import exp
 
 from slayer.core.enums import DataType, JoinType, TimeGranularity
-from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import Aggregation, AggregationParam, DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
@@ -1392,7 +1391,10 @@ class TestFields:
             metrics=[QueryMetric(metric="sum(orders.revenue)"), QueryMetric(metric="last(sum(orders.revenue))", alias="latest_rev")],
         )
         sql = await _generate(generator, query, orders_dataset)
-        assert "FIRST_VALUE(" in sql
+        # The latest month's cell picked by the ranked kernel, never a FIRST_VALUE window.
+        assert "ROW_NUMBER()" in sql
+        assert "_ranked_rn" in sql
+        assert "FIRST_VALUE(" not in sql
         assert "DESC" in sql
 
     async def test_last_measure_type(self, generator: SQLGenerator, orders_dataset: SlayerDataset) -> None:
@@ -1793,7 +1795,7 @@ class TestFields:
         assert len(ctes) == len(set(ctes)), f"duplicate CTE names: {ctes}"
 
     async def test_nested_self_join_generates(self, generator: SQLGenerator, orders_dataset: SlayerDataset) -> None:
-        """change(time_shift(x)) nests: the outer shift reads the inner's series."""
+        """change(time_shift(x)) nests: the outer shift's producer evaluates the inner shift in its moved frame."""
         orders_dataset.default_time_dimension = "created_at"
         query = SlayerQuery(
             population="orders",
@@ -1801,7 +1803,7 @@ class TestFields:
             metrics=[QueryMetric(metric="sum(orders.revenue)"), QueryMetric(metric="change(time_shift(sum(orders.revenue), -1, 'year'))", alias="x")],
         )
         sql = await _generate(generator, query, orders_dataset)
-        assert len(set(_re.findall(r"shifted_\w+", sql))) == 2, sql
+        assert len(set(_re.findall(r"shifted_\w+", sql))) == 3, sql
 
     async def test_post_filter_on_computed_column(self, generator: SQLGenerator, orders_dataset: SlayerDataset) -> None:
         """Filters on computed columns should be applied as post-filter wrapper."""
@@ -1827,9 +1829,10 @@ class TestFields:
             filter=["last(change(sum(orders.revenue))) < 0"],
         )
         sql = await _generate(generator, query, orders_dataset)
-        assert "FIRST_VALUE" in sql  # last()
+        assert "ROW_NUMBER()" in sql  # last()
         assert "shifted_" in sql  # change() via self-join
-        assert "< 0" in post_filter_where(sql)
+        # last() is an aggregation attached to the query's rows, so its filter is the final select's WHERE.
+        assert "< 0" in sql.rsplit("WHERE", 1)[1]
 
     async def test_mixed_base_and_post_filters(self, generator: SQLGenerator, orders_dataset: SlayerDataset) -> None:
         """Base filters and post-filters should coexist correctly."""
@@ -2257,7 +2260,7 @@ class TestNestedFields:
         assert "delta" in sql.lower()
 
     async def test_change_of_cumsum_generates(self, generator: SQLGenerator, orders_dataset: SlayerDataset) -> None:
-        """change(cumsum(x)) shifts the cumsum series; the window renders once."""
+        """change(cumsum(x)): the window renders in the host and in the shifted producer."""
         orders_dataset.default_time_dimension = "created_at"
         query = SlayerQuery(
             population="orders",
@@ -2269,7 +2272,7 @@ class TestNestedFields:
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "shifted_" in sql
-        assert len(_re.findall(r"OVER\s*\(", sql)) == 1, sql
+        assert len(_re.findall(r"OVER\s*\(", sql)) == 2, sql
 
     async def test_mixed_arithmetic_with_transform(self, generator: SQLGenerator, orders_dataset: SlayerDataset) -> None:
         """cumsum(revenue) / count should work."""
@@ -6407,7 +6410,7 @@ DatasetField(name="total_policy_amount", expression="policy_amount", datatype=Da
             yield SlayerQueryEngine(storage=storage)
 
     async def test_rerooted_cte_includes_reachable_and_sibling_filters(self, generator: SQLGenerator, _datasets: tuple[SlayerDataset, SlayerDataset, SlayerDataset, SlayerDataset]):
-        """The re-rooted producer includes filters REACHABLE from the target root — the target-path filter (``policy_amount.premium.has_premium``) AND the sibling filter spelled through the aggregation's own path (``policy.policy_amount.agreement_party_role``): the root's own provably to-one relationship reaches the sibling, so it inherits instead of dropping (the Q9 shape). Unspelled, the sibling has two to-one paths from the home and is refused. Nothing warns."""
+        """The re-rooted producer includes filters REACHABLE from the target root — the target-path filter (``policy_amount.premium.has_premium``) AND the sibling filter spelled through the aggregation's own path (``policy.policy_amount.agreement_party_role``): the root's own provably to-one relationship reaches the sibling, so it inherits instead of dropping (the Q9 shape). Unspelled, the source anchor ``policy`` reaches the sibling and it inherits alike. Nothing warns."""
         policy, policy_amount, premium, agreement_party_role = _datasets
 
         def query(sibling: str) -> SlayerQuery:
@@ -6419,25 +6422,22 @@ DatasetField(name="total_policy_amount", expression="policy_amount", datatype=Da
             )
 
         async with self._setup_engine(policy, policy_amount, premium, agreement_party_role) as engine:
-            unspelled = query("agreement_party_role")
-            with pytest.raises(UnresolvableDimensionRelationshipError) as err:
-                await engine.execute(unspelled, dry_run=True)
-            assert "policy_amount.agreement_party_role" in str(err.value)
-            assert "policy_amount.policy.agreement_party_role" in str(err.value)
-            resp = await engine.execute(query("policy.policy_amount.agreement_party_role"), dry_run=True)
-            sql = resp.sql
-            _assert_valid_sql(sql, dialect=generator.dialect)
-            _assert_valid_sql(sql)
+            for sibling in ("agreement_party_role", "policy.policy_amount.agreement_party_role"):
+                resp = await engine.execute(query(sibling), dry_run=True)
+                sql = resp.sql
+                assert sql is not None
+                _assert_valid_sql(sql, dialect=generator.dialect)
+                _assert_valid_sql(sql)
 
-            # Only the producer CTE body — the outer SELECT would satisfy these assertions even with filter inheritance missing from the CTE.
-            cte_body = _extract_cte_body(sql=sql, cte_name_pattern=r"_cm_\w+")
-            assert "FROM policy_amount" in cte_body or "FROM\n  policy_amount" in cte_body
-            # The reachable target-path filter rides into the producer with its join.
-            assert "premium" in cte_body
-            assert "1 = '1'" in cte_body or "1 = 1" in cte_body
-            # The host-sibling filter inherits through the root's own relationship.
-            assert "agreement_party_role" in cte_body
-            assert "party_role_code" in cte_body
+                # Only the producer CTE body — the outer SELECT would satisfy these assertions even with filter inheritance missing from the CTE.
+                cte_body = _extract_cte_body(sql=sql, cte_name_pattern=r"_cm_\w+")
+                assert "FROM policy_amount" in cte_body or "FROM\n  policy_amount" in cte_body
+                # The reachable target-path filter rides into the producer with its join.
+                assert "premium" in cte_body
+                assert "1 = '1'" in cte_body or "1 = 1" in cte_body
+                # The host-sibling filter inherits through the root's own relationship.
+                assert "agreement_party_role" in cte_body
+                assert "party_role_code" in cte_body
 
     async def test_rerooted_cte_without_filters(self, generator: SQLGenerator, _datasets: tuple[SlayerDataset, SlayerDataset, SlayerDataset, SlayerDataset]):
         """Cross-dataset metric with no filters still uses re-rooted CTE."""

@@ -1,0 +1,26 @@
+name: Record a tested tree
+description: >-
+  Uploads the artifact tested-tree-<key>, marking a complete pass of a tier on a tree; a later run whose gate finds a
+  live record from this repository skips that tier.
+
+inputs:
+  key:
+    description: The tested-tree key from the tier's gate.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Write the record
+      shell: bash
+      env:
+        KEY: ${{ inputs.key }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/tested-tree"
+        printf 'key=%s\ncommit=%s\nrun=%s\n' "$KEY" "$GITHUB_SHA" "$GITHUB_RUN_ID" > "$RUNNER_TEMP/tested-tree/record.txt"
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: tested-tree-${{ inputs.key }}
+        path: ${{ runner.temp }}/tested-tree/record.txt
+        retention-days: 90

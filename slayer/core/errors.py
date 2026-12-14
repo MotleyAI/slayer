@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from enum import Enum
-from typing import TYPE_CHECKING, Any, List, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, List, Literal, Self, Sequence, Tuple
 
+from pydantic import BaseModel
 from typing_extensions import deprecated
 
 from slayer.core.enums import StrEnum, TimeGranularity
@@ -21,6 +23,10 @@ class SlayerError(ValueError):
     slayer failure is caught by ``except ValueError`` / REST-400 call sites and by
     tests that pin a mode/typing refusal as a ``ValueError`` — the per-error
     ``(SlayerError, ValueError)`` classes remain valid (redundant but harmless)."""
+
+
+class ReservedQueryVariableError(SlayerError):
+    """A saved dataset's query variable starts with the reserved ``__slayer_`` prefix."""
 
 
 class AmbiguousDatasetError(SlayerError):
@@ -102,7 +108,8 @@ class MemoryNotFoundError(SlayerError):
 
 class SchemaDriftError(SlayerError):
     """A query failed and schema drift in the datasets it read explains it; carries the drifted datasets, their
-    ``to_delete`` entries, the report-only ``findings`` and the DBAPI cause (as ``__cause__``)."""
+    ``to_delete`` entries, the report-only ``findings``, a ``summary`` without the cause, and the DBAPI cause (as
+    ``__cause__``)."""
 
     def __init__(
         self,
@@ -115,11 +122,12 @@ class SchemaDriftError(SlayerError):
         self.to_delete = list(to_delete)
         self.findings = list(findings or [])
         notes = "".join(f" {getattr(f, 'summary', f)}" for f in self.findings)
-        super().__init__(
+        self.summary = (
             f"Schema drift detected on datasets {sorted(self.datasets)}. "
             f"Run validate_datasets to inspect the {len(self.to_delete)} "
-            f"pending delete(s).{notes} Original error: {original}"
+            f"pending delete(s).{notes}"
         )
+        super().__init__(f"{self.summary} Original error: {original}")
         self.__cause__ = original
 
 
@@ -277,6 +285,22 @@ class MissingDriverError(SlayerError, ImportError):
         self.name = missing
 
 
+class DatasourceFieldError(SlayerError):
+    """A datasource's connection fields cannot connect it; names its fields, never their values."""
+
+    def __init__(self, *, datasource_name: str, ds_type: str | None, fields: Sequence[str], reason: str) -> None:
+        self.datasource_name = datasource_name
+        self.ds_type = ds_type
+        self.fields = list(fields)
+        self.reason = reason
+        kind = "no type" if ds_type is None else f"type {ds_type!r}"
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Datasource {datasource_name!r} ({kind}): {reason}",
+            extras=[("fields", ", ".join(self.fields))],
+        ))
+
+
 class UnsupportedDriverError(SlayerError):
     """A datasource's URL names a driver SLayer cannot serve the type through; ``hint`` names one it can."""
 
@@ -387,6 +411,14 @@ class QueryTypeError(SlayerError):
     def __reduce__(self):
         return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
 
+    def reworded(self, fn: Callable[[str], str]) -> Self:
+        """This error with ``fn`` applied to its message and text attributes."""
+        args = tuple(fn(a) if isinstance(a, str) else a for a in self.args)
+        exc = type(self).__new__(type(self))
+        Exception.__init__(exc, *args)
+        exc.__dict__.update({k: fn(v) if isinstance(v, str) else v for k, v in self.__dict__.items()})
+        return exc
+
 
 class OssieErrorCode(StrEnum):
     """Ossie Layer 3's error codes (``wide_table_semantics.md`` §8), in precedence order."""
@@ -451,11 +483,18 @@ class OssieQueryError(SlayerError):
 
 
 class UnknownConformanceError(SlayerError):
-    """A conformance that is neither ``slayer`` nor ``ossie-l3``."""
+    """A conformance the door does not take: ``slayer`` or its ``other`` one."""
 
-    def __init__(self, value: Any) -> None:
+    def __init__(self, value: Any, other: str = "ossie-l3") -> None:
         self.value = value
-        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or 'ossie-l3'.")
+        self.other = other
+        layer3 = other == "ossie-l2" and str(value).strip().lower() == "ossie-l3"
+        note = (" Ossie Layer 3 has no SQL binding: the REST API, MCP, the Python client and the CLI take "
+                "conformance 'ossie-l3'.") if layer3 else ""
+        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or {other!r}.{note}")
+
+    def __reduce__(self):
+        return type(self), (self.value, self.other)
 
 
 def _rebuild_query_type_error(cls: "type[SlayerError]", args: tuple, state: dict) -> SlayerError:
@@ -482,6 +521,10 @@ class PartitionKeyError(QueryTypeError):
     """A ``partition_by=`` key that does not resolve or is not attributable."""
 
 
+class PartitionKeyWithoutPrimaryKeyError(QueryTypeError):
+    """A dataset named as a ``partition_by=`` key whose rows have no declared primary key."""
+
+
 class UnsafeRelationshipInputError(QueryTypeError):
     """An aggregate input read across an unproven or fanning relationship hop."""
 
@@ -503,7 +546,7 @@ class ComputedDimensionError(QueryTypeError):
 
 
 class AssociationError(QueryTypeError):
-    """Distinct-entity association that cannot be applied."""
+    """Distinct-entity association that cannot be applied, or that ``to_many_handling: "error"`` forbids."""
 
 
 class ParameterGrainError(QueryTypeError):
@@ -528,6 +571,11 @@ class DatasetFilterError(QueryTypeError):
 
 class PositionTypingError(QueryTypeError):
     """A filter conjunct / order target is valid as neither field nor metric."""
+
+
+class WindowFunctionError(QueryTypeError):
+    """A window function SLayer cannot evaluate: a function Ossie does not window, a row-level window naming no
+    dataset, a key off a measure-level window's operand grain, or a construct the database cannot run."""
 
 
 class DateOperandTypeError(QueryTypeError):
@@ -585,6 +633,19 @@ class ServerVersionError(QueryTypeError):
 
 class UnsupportedServerFunctionError(QueryTypeError):
     """A library function the connected database cannot yet run with its portable meaning."""
+
+
+class TimeOfDayValueError(SlayerError):
+    """A result cell of a time-of-day column holding a value that is no time of day."""
+
+    def __init__(self, *, column: str, value: str) -> None:
+        self.column = column
+        self.value = value
+        super().__init__(
+            f"{type(self).__name__}: column {column!r} is a time of day (Time), but the database returned "
+            f"{value!r}, which is not one (00:00:00 to 23:59:59.999999). Fix the stored value, or type the field "
+            f"String."
+        )
 
 
 class UnreachableDefinitionError(SlayerError, ValueError):
@@ -753,8 +814,8 @@ class DuplicateMetricNameError(NameCollisionError):
         )
 
 
-class CanonicalAliasShadowsFieldError(NameCollisionError):
-    """An expression's canonical alias (``amount_sum`` for ``sum(amount)``) shadows a source field."""
+class _RetiredCanonicalAliasShadowsFieldError(NameCollisionError):
+    """Retired: nothing raises it; reached as ``CanonicalAliasShadowsFieldError`` and its 1.x name."""
 
     def __init__(self, expression: str, canonical: str, dataset: str) -> None:
         self.expression = expression
@@ -817,6 +878,47 @@ class NoRowSourceError(SlayerError, ValueError):
         ))
 
 
+class ConceptQueryReason(str, Enum):
+    """Why a concept query cannot be read, why an ontology member is not evaluated or not readable, or why a rule is not
+    checked."""
+
+    UNKNOWN_ONTOLOGY = "unknown_ontology"
+    AMBIGUOUS_ONTOLOGY = "ambiguous_ontology"
+    NO_MAPPING = "no_mapping"
+    UNKNOWN_CONCEPT = "unknown_concept"
+    UNKNOWN_MEMBER = "unknown_member"
+    ENTITY_VALUE = "entity_value"
+    UNPARSEABLE = "unparseable"
+    UNKNOWN_NAME = "unknown_name"
+    TYPE_MISMATCH = "type_mismatch"
+    DATASET_FIELD = "dataset_field"
+    RECURSIVE = "recursive"
+    NOT_FUNCTIONAL = "not_functional"
+    OUTSIDE_SUBSET = "outside_subset"
+    UNEVALUATED_DEPENDENCY = "unevaluated_dependency"
+    NOT_MAPPED = "not_mapped"
+    SEVERAL_DATASETS = "several_datasets"
+    IDENTIFIER_MISMATCH = "identifier_mismatch"
+    QUERY_FAILED = "query_failed"
+    UNRESOLVED_MAPPING = "unresolved_mapping"
+
+
+class ConceptQueryError(SlayerError):
+    """A concept query that cannot be read: ``reason`` and what it concerns (``subject``, ``detail``)."""
+
+    def __init__(self, *, reason: ConceptQueryReason, subject: str, detail: str | None = None,
+                 candidates: Sequence[str] = ()) -> None:
+        self.reason = reason
+        self.subject = subject
+        self.detail = detail
+        self.candidates = list(candidates)
+        summary = f"{subject} cannot be read in a concept query ({reason.value})" + (f": {detail}" if detail else "")
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=summary + ".",
+            extras=[("candidates", ", ".join(self.candidates))] if self.candidates else None,
+        ))
+
+
 class RefinementConflictError(SlayerError):
     """A saved-query refinement gives an entry of the saved final stage a different value."""
 
@@ -830,6 +932,18 @@ class RefinementConflictError(SlayerError):
             summary=f"The refinement redefines {field} entry {key!r} of the saved query.",
             extras=[("saved", saved), ("refinement", refined)],
             suggestion=suggestion,
+        ))
+
+
+class SetQueryRefinementError(SlayerError):
+    """A refinement of a saved query whose final entry is a set query, which has no clauses to merge it into."""
+
+    def __init__(self, *, dataset: str) -> None:
+        self.dataset = dataset
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"The saved query {dataset!r} ends in a set query, which a refinement cannot extend.",
+            suggestion="Run it with a query whose population is the saved query, and refine that query instead.",
         ))
 
 
@@ -938,7 +1052,7 @@ class IllegalScopeReferenceError(SlayerError, ValueError):
 
 
 class IllegalWindowInFilterError(SlayerError, ValueError):
-    """A filter, metric or portable field definition contains a raw ``OVER(...)`` window."""
+    """A window refused in a filter; kept public, no longer raised now that Mode B reads windows everywhere."""
 
     def __init__(
         self,
@@ -1222,7 +1336,7 @@ class GranularityCallError(SlayerError, ValueError):
     def wrong_shape(cls, entry: str) -> "GranularityCallError":
         """A time bucket written in any shape other than ``date_trunc('<unit>', expr)``."""
         return cls(
-            f"Time bucket {entry!r} must be written date_trunc('<unit>', expr) with one row-level expr, e.g. "
+            f"Time bucket {entry!r} must be written date_trunc('<unit>', expr) with one expr, e.g. "
             f"date_trunc('month', created_at); units: {', '.join(g.value for g in TimeGranularity)} or a "
             f"datasource granularity."
         )
@@ -1256,15 +1370,198 @@ class AggArgumentError(SlayerError, ValueError):
         ))
 
 
-class AggFilterError(SlayerError, ValueError):
-    """``AGG(…)`` with a ``FILTER (WHERE …)`` clause."""
+class SlayerSqlError(SlayerError):
+    """A SLayer SQL statement refused before it runs."""
 
-    def __init__(self, *, expression: str) -> None:
-        self.expression = expression
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class SlayerSqlSyntaxError(SlayerSqlError):
+    """Text that is not one SLayer SQL statement; ``position`` is the offset where reading failed."""
+
+    def __init__(self, *, detail: str, position: int) -> None:
+        self.detail = detail
+        self.position = position
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"not a SLayer SQL statement: {detail}",
+            location=f"offset {position}",
+        ))
+
+
+class SlayerSqlParameterError(SlayerSqlError):
+    """The values bound to a statement's positional placeholders do not fit them."""
+
+    def __init__(self, *, reason: str) -> None:
+        self.reason = reason
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=reason))
+
+
+class SlayerSqlRelationError(SlayerSqlError):
+    """A relation name that names no dataset, or several."""
+
+    def __init__(self, *, name: str, candidates: Sequence[str], ambiguous: bool = False,
+                 reason: str | None = None) -> None:
+        self.name = name
+        self.candidates = list(candidates)
+        #: The name fits datasets of several semantic models, rather than none.
+        self.ambiguous = ambiguous
+        if reason is not None:
+            summary = f"the relation {name!r}: {reason}"
+        elif ambiguous:
+            summary = f"the relation {name!r} names datasets of several semantic models"
+        else:
+            summary = f"no relation {name!r}"
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=summary,
+            scope=", ".join(self.candidates) or None,
+            suggestion="Qualify the relation as <model>.<dataset>, or pass data_source." if ambiguous else None,
+        ))
+
+
+class SlayerSqlColumnError(SlayerSqlError):
+    """A column name that names no column of its relation or several, or an ordinal outside the select list."""
+
+    def __init__(self, *, name: str, candidates: Sequence[str], reason: str | None = None,
+                 ambiguous: bool = False) -> None:
+        self.name = name
+        self.candidates = list(candidates)
+        #: The name fits several columns, rather than none.
+        self.ambiguous = ambiguous
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=reason or f"no column {name!r}",
+            scope=", ".join(self.candidates) or None,
+        ))
+
+
+class _ConstructError(SlayerSqlError):
+    """A refused construct of a statement, the clause it sits in, and how to write it instead."""
+
+    def __init__(self, *, construct: str, clause: str, reason: str, hint: str | None = None) -> None:
+        self.construct = construct
+        self.clause = clause
+        self.hint = hint or ""
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{construct}: {reason}", location=clause, suggestion=hint,
+        ))
+
+
+class MeasureTypeError(_ConstructError):
+    """A use of a measure, or of ``AGG``, with no meaning in any conformance."""
+
+
+class OssieL2RefusalError(_ConstructError):
+    """A statement only the ``slayer`` conformance accepts."""
+
+
+class SlayerSqlOptionError(SlayerSqlError):
+    """A ``WITH (…)`` key its query, item or extension entry does not take, or a value of the wrong type."""
+
+    def __init__(self, *, key: str, owner: str, reason: str) -> None:
+        self.key = key
+        self.owner = owner
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{owner}: {key!r} {reason}",
+        ))
+
+
+class SlayerSqlValueError(SlayerSqlError):
+    """A statement value the native query it converts to refuses: a name, a setting's value."""
+
+    @classmethod
+    def of(cls, error: Any) -> "SlayerSqlValueError":
+        """From a pydantic ``ValidationError``: each refused value's place and reason."""
+        reasons = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'value'}: {e['msg']}" for e in error.errors())
+        return cls(_format_error_message(cls_name=cls.__name__, summary=f"a value the query refuses — {reasons}"))
+
+
+class UnsupportedSlayerSqlError(SlayerSqlError):
+    """A statement form read but not run yet."""
+
+    def __init__(self, *, construct: str, reason: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{construct}: {reason} is not supported yet",
+        ))
+
+
+class JoinedRelationError(SlayerError):
+    """A joined population refused before any database is read; ``name`` is the join or alias it names."""
+
+    def __init__(self, *, name: str, detail: str) -> None:
+        self.name = name
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"join {name!r}: {detail}"))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class UnsupportedJoinError(SlayerError):
+    """A join construct ``database`` cannot run, emulated or not."""
+
+    def __init__(self, *, construct: str, database: str) -> None:
+        self.construct = construct
+        self.database = database
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{construct} cannot run on {database}",
+        ))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class QueryBackedMetricError(SlayerError):
+    """A query-backed dataset's metric that cannot be evaluated over its final stage's rows."""
+
+    def __init__(self, *, dataset: str, metric: str, reason: str, fields: Sequence[str]) -> None:
+        self.dataset = dataset
+        self.metric = metric
         super().__init__(_format_error_message(
             cls_name=type(self).__name__,
-            summary=f"{expression}: AGG takes no FILTER clause.",
-            suggestion="Define a dataset metric with the filter and evaluate that.",
+            summary=f"metric {metric!r} of query-backed dataset {dataset!r}: {reason}",
+            scope=f"its final stage outputs {', '.join(fields)}",
+            suggestion="Output what the metric reads from the final stage, or read only its outputs",
+        ))
+
+
+class SetOperationError(SlayerSqlError):
+    """Set-operation inputs whose column counts or types do not match; ``position`` is the 1-based column, ``None``
+    for a count mismatch."""
+
+    def __init__(self, *, construct: str, position: int | None, reason: str) -> None:
+        self.construct = construct
+        self.position = position
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"{construct}: {reason}",
+            location=f"column {position}" if position is not None else None,
+        ))
+
+
+class GroupingSetError(SlayerSqlError):
+    """``GROUPING(…)`` over an argument that is not a grouping key."""
+
+    def __init__(self, *, construct: str, reason: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"{construct}: {reason}"))
+
+
+class SubqueryShapeError(SlayerSqlError):
+    """A subquery that does not return the columns its position reads."""
+
+    def __init__(self, *, construct: str, reason: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"{construct}: {reason}"))
+
+
+class SubqueryCardinalityError(SlayerSqlError):
+    """A scalar subquery returning more than one row for an outer row."""
+
+    def __init__(self, *, construct: str) -> None:
+        self.construct = construct
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"the scalar subquery {construct} returns more than one row for an outer row",
+            suggestion="Aggregate its value, or add the conditions that make it unique",
         ))
 
 
@@ -1361,9 +1658,9 @@ class PopulationErrorReason(str, Enum):
     NO_VIABLE_CANDIDATE = "no_viable_candidate"
     EMPTY_DETERMINATION = "empty_determination"
     AMBIGUOUS_PATH = "ambiguous_path"
+    AMBIGUOUS_LINKAGE = "ambiguous_linkage"
     AMBIGUOUS_DATASOURCE = "ambiguous_datasource"
     NO_DATASOURCE = "no_datasource"
-    SIBLING_STAGE = "sibling_stage"
 
 
 class PopulationInferenceError(SlayerError, ValueError):
@@ -1374,7 +1671,7 @@ class PopulationInferenceError(SlayerError, ValueError):
 
     _SUMMARIES = {
         PopulationErrorReason.TIE: (
-            "Multiple minimal populations determine every queried dimension; "
+            "Several datasets determine every queried dimension and none is closest; "
             "name one explicitly as `population`."
         ),
         PopulationErrorReason.NO_VIABLE_CANDIDATE: (
@@ -1390,16 +1687,16 @@ class PopulationInferenceError(SlayerError, ValueError):
             "A queried dimension's relationship path is ambiguous from every otherwise "
             "viable population; name a `population` explicitly."
         ),
+        PopulationErrorReason.AMBIGUOUS_LINKAGE: (
+            "No single dataset determines the queried dimensions, and more than one join path links them; "
+            "spell a dimension along the intended route."
+        ),
         PopulationErrorReason.AMBIGUOUS_DATASOURCE: (
             "The referenced datasets exist together in more than one datasource; "
             "pass a `data_source` to disambiguate."
         ),
         PopulationErrorReason.NO_DATASOURCE: (
             "No single datasource holds every referenced dataset."
-        ),
-        PopulationErrorReason.SIBLING_STAGE: (
-            "A rootless stage's dimensions anchor at a sibling stage; name that "
-            "sibling as the stage's `population`."
         ),
     }
 
@@ -1613,6 +1910,78 @@ class UnevaluableEntityError(SlayerError):
         super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"{entity} {reason}."))
 
 
+def _listed(reasons: Sequence[str]) -> str:
+    return "\n".join(f"  - {r}" for r in reasons)
+
+
+class OntologiesUnsupportedError(SlayerError):
+    """A storage backend that does not implement the ontology and mapping hooks."""
+
+    def __init__(self, *, backend: str) -> None:
+        self.backend = backend
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Storage backend {backend} does not support ontology documents.",
+            suggestion="Implement its ontology storage hooks, or use YAML or SQLite storage.",
+        ))
+
+
+class OntologyDocumentInvalidError(SlayerError):
+    """An ontology document refused when saved; ``reasons`` lists every problem."""
+
+    def __init__(self, *, name: str, reasons: Sequence[str]) -> None:
+        self.name = name
+        self.reasons = list(reasons)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"Ontology {name!r} is refused:\n{_listed(self.reasons)}"))
+
+
+class OntologyMappingInvalidError(SlayerError):
+    """A mapping document refused when saved; ``reasons`` lists every problem."""
+
+    def __init__(self, *, name: str, data_source: str, reasons: Sequence[str]) -> None:
+        self.name = name
+        self.data_source = data_source
+        self.reasons = list(reasons)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Mapping {name!r} of datasource {data_source!r} is refused:\n{_listed(self.reasons)}"))
+
+
+class BrokenDependent(BaseModel):
+    """A stored mapping or model-scoped metric an explicit change would break, with its problems. A mapping's
+    ``entries`` are the ``concept_mappings`` entries the problems sit in (``None`` for the document level); a metric's
+    ``reads`` are the datasets and metrics it reads, transitively, case-folded."""
+
+    kind: Literal["mapping", "metric"] = "mapping"
+    data_source: str
+    name: str
+    problems: list[str]
+    entries: list[int | None] = []
+    semantic_model: str | None = None
+    reads: list[str] = []
+
+    @property
+    def label(self) -> str:
+        if self.kind == "metric":
+            return f"model-scoped metric {self.name!r} of semantic model {self.semantic_model!r}"
+        return f"mapping {self.name!r} of datasource {self.data_source!r}"
+
+
+class StoredDependentBreakError(SlayerError):
+    """An explicit change refused because it would break stored dependents; ``reasons`` names each and its problems."""
+
+    def __init__(self, *, change: str, broken: Sequence[BrokenDependent], own: Sequence[str] = ()) -> None:
+        self.change = change
+        self.broken = list(broken)
+        self.reasons = [f"{b.label}: {p}" for b in self.broken for p in b.problems] + list(own)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"{change} would break {len(self.broken)} stored dependent(s):\n{_listed(self.reasons)}",
+            suggestion="Change or delete the dependent first.",
+        ))
+
+
 class HiddenContentConflictError(SlayerError):
     """A write conflicts with stored parts the caller cannot access; names only the caller's own document."""
 
@@ -1686,7 +2055,6 @@ class QueryBackedCycleError(SlayerError, ValueError):
 _RENAMED_CLASSES = {
     "AmbiguousJoinPathError": "AmbiguousRelationshipPathError",
     "AmbiguousModelError": "AmbiguousDatasetError",
-    "CanonicalAliasShadowsColumnError": "CanonicalAliasShadowsFieldError",
     "CircularJoinPathError": "CircularRelationshipPathError",
     "ColumnCycleError": "DatasetFieldCycleError",
     "ColumnSqlStatementError": "FieldSqlStatementError",
@@ -1717,8 +2085,11 @@ if TYPE_CHECKING:
     @deprecated("AmbiguousModelError is deprecated; use AmbiguousDatasetError", category=None)
     class AmbiguousModelError(AmbiguousDatasetError): ...
 
-    @deprecated("CanonicalAliasShadowsColumnError is deprecated; use CanonicalAliasShadowsFieldError", category=None)
-    class CanonicalAliasShadowsColumnError(CanonicalAliasShadowsFieldError): ...
+    @deprecated("CanonicalAliasShadowsFieldError is retired and never raised", category=None)
+    class CanonicalAliasShadowsFieldError(_RetiredCanonicalAliasShadowsFieldError): ...
+
+    @deprecated("CanonicalAliasShadowsColumnError is retired and never raised", category=None)
+    class CanonicalAliasShadowsColumnError(_RetiredCanonicalAliasShadowsFieldError): ...
 
     @deprecated("CircularJoinPathError is deprecated; use CircularRelationshipPathError", category=None)
     class CircularJoinPathError(CircularRelationshipPathError): ...
@@ -1786,8 +2157,15 @@ if TYPE_CHECKING:
     class UnsafeJoinInputError(UnsafeRelationshipInputError): ...
 
 
-from slayer.core import vocabulary  # noqa: E402  # ALLOW(import-not-top): circular — vocabulary imports errors
+from slayer.core import deprecation, vocabulary  # noqa: E402  # ALLOW(import-not-top): circular — vocabulary imports errors
+
+
+_RETIRED_CLASSES = frozenset({"CanonicalAliasShadowsFieldError", "CanonicalAliasShadowsColumnError"})
 
 
 def __getattr__(name: str) -> Any:
+    if name in _RETIRED_CLASSES:
+        deprecation.warn_deprecated(
+            f"slayer.core.errors.{name} is retired and never raised; it is removed in SLayer 3.0.", removal="3.0")
+        return _RetiredCanonicalAliasShadowsFieldError
     return vocabulary.renamed_name(name, namespace=globals(), renames=_RENAMED_CLASSES)

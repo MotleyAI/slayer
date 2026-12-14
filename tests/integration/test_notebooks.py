@@ -8,13 +8,15 @@ import socket
 import sys
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from slayer.async_utils import run_sync
-from slayer.demo.jaffle_shop import DEMO_NAME, TABLE_NAMES, ensure_demo_datasource
+from slayer.demo.jaffle_shop import DEMO_NAME, TABLE_NAMES, ensure_demo_datasource, read_demo_stamp
 from slayer.storage.yaml_storage import YAMLStorage
 
 from tests.integration._demo_build import (
+    NOTEBOOK_DEMO_DB,
     NOTEBOOK_DEMO_DIR,
     NOTEBOOK_DEMO_YEARS,
     build_notebook_demo_db,
@@ -219,6 +221,17 @@ def _report_notebook_failure(rel: str, exc: BaseException) -> None:
     # run without pytest's end-of-session FAILURES/summary; flushing the cause now
     # keeps it in the CI log so the failure is never silent.
     print(f"\n===== NOTEBOOK FAILED: {rel} =====\n{exc}", file=sys.stderr, flush=True)
+
+
+def test_notebook_demo_promotions_fall_inside_its_order_dates(_ensure_jaffle_db):
+    with duckdb.connect(str(NOTEBOOK_DEMO_DB), read_only=True) as conn:
+        stamp = read_demo_stamp(conn)
+        [(first, last, early, late)] = conn.execute(
+            "SELECT (SELECT min(ordered_at) FROM orders), (SELECT max(ordered_at) FROM orders), "
+            "min(starts_at), max(ends_at) FROM promotions").fetchall()
+    assert stamp is not None
+    assert stamp.years == NOTEBOOK_DEMO_YEARS == 3
+    assert first <= early <= late <= last
 
 
 def test_notebook_runs_without_errors(notebook_path, request):

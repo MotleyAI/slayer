@@ -18,7 +18,6 @@ The `sql_focus` view ([views.c4](views.c4)):
 flowchart TD
   %% sql_focus: SQL generation in context
   subgraph core["Core domain models"]
-    core__query["Query"]
     core__models["Models"]
   end
   subgraph sql["SQL generation"]
@@ -38,10 +37,7 @@ flowchart TD
   end
   core__models -.-> sql__dialects
   core__models -.-> sql__sql_predicate
-  core__models -.-> sql__window_detect
-  core__query -.-> sql__window_detect
   sql__render --> sql__dialects
-  sql__sql_predicate --> sql__window_detect
   database --> sql
   engine --> sql
   importers --> sql
@@ -51,7 +47,7 @@ flowchart TD
   storage --> sql
   usage_reporting__features --> sql
   classDef leaf fill:none;
-  class core__query,core__models,sql__render,sql__dialects,sql__sql_predicate,sql__window_detect,engine,database,live_schema,ir,storage,importers,usage_reporting__features leaf;
+  class core__models,sql__render,sql__dialects,sql__sql_predicate,sql__window_detect,engine,database,live_schema,ir,storage,importers,usage_reporting__features leaf;
 ```
 *Dashed arrows: legacy edges slated to die.*
 <!-- /likec4:sql_focus -->
@@ -65,10 +61,10 @@ flowchart TD
    [review] [enforced: test:tests/test_law_ast_dialect_hooks.py]
    [enforced: test:tests/test_law_no_statement_reparse.py]
    [enforced: test:tests/test_law_no_emitted_reparse.py]
-2. **Dialect quirks live only in `dialects/`** — one file per Tier-1 dialect,
-   data-shaped Tier-2 table, and one for the Ossie document dialect; everything
-   not explicitly overridden goes through sqlglot transpilation. No
-   `if dialect == …` outside `dialects/`. [review]
+2. **Dialect quirks live only in `dialects/`** — one file per dialect that carries logic, one
+   data-shaped table for those that carry none, and one for the Ossie document dialect; everything
+   not explicitly overridden goes through sqlglot transpilation. No `if dialect == …` outside
+   `dialects/`. [review]
 3. **One naming authority**: `slayer/sql/naming.py` owns every alias and
    result-key decision (dotted result keys, flat inner names, mangling,
    identifier-length fitting, CTE names). [review]
@@ -99,7 +95,9 @@ flowchart TD
     its planner-assigned stage names; a producer's internal WITH hoists to the
     top level — a WITH never nests inside a CTE definition — every hoisted CTE
     renamed through the allocator, so no two statements' private names meet;
+    each distinct relation is emitted once per statement;
     fusion of adjacent phases is an emission decision, never semantic. [review]
+    [enforced: test:tests/test_law_one_relation_per_statement.py]
 12. **Attach is cardinality-neutral**: attaching a producer never changes the
     host row count or any other column's value.
     [enforced: test:tests/test_dev1837_dimension_measure_matrix.py]

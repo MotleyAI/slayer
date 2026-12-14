@@ -181,19 +181,18 @@ class TestNamedMeasureSQL:
         with pytest.raises(ValueError, match="Did you mean 'aov_net'"):
             await _generate(query, model)
 
-    async def test_aggregating_a_saved_measure_says_to_drop_the_suffix(self) -> None:
+    async def test_aggregating_a_saved_measure_equals_aggregating_its_formula(self) -> None:
         model = _orders_dataset(
             metrics=[DatasetMetric(name="aov", expression="sum(revenue)")]
         )
-        query = SlayerQuery.model_validate({
-            "population": "orders",
-            "metrics": [{"metric": "sum(orders.aov)", "alias": "result"}],
-        })
 
-        with pytest.raises(
-            ValueError, match="is a saved metric.*takes no aggregation"
-        ):
-            await _generate(query, model)
+        def query(metric: str) -> SlayerQuery:
+            return SlayerQuery.model_validate({
+                "population": "orders", "metrics": [{"metric": metric, "alias": "result"}],
+            })
+
+        assert await _generate(query("sum(orders.aov)"), model) == await _generate(
+            query("sum(sum(orders.revenue))"), _orders_dataset())
 
     async def test_bare_column_in_expression_asks_for_an_aggregation(self) -> None:
         model = _orders_dataset()

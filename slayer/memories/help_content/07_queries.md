@@ -11,6 +11,15 @@ The `query` tool takes one of:
   metrics, filters, order or limit into its final stage:
   `query(query="monthly_revenue", refine={"dimensions": ["orders.status"]})`.
 
+## Names
+
+Every alias, computed dimension name and time dimension name (and an unaliased entry's
+result key, such as `orders.amount_sum`) reads in every position of its query: other
+metrics (`{"metric": "qty / n", "alias": "qty_per_order"}`, transforms included), dimensions,
+filters, order keys and `partition_by=`, in any declaration order. A time dimension's name
+reads its bucket. An entry never reads its own name, and names reading each other in a
+cycle are refused.
+
 ## Stages
 
 Every stage but the last carries a `name`; later stages name it as `population`
@@ -27,6 +36,22 @@ inner stage. A stage keeps the relationships of the keys it outputs unchanged: g
 by `orders.customer_id`, a later stage reads `customers.region` with no relationship
 declared.
 
+A stage listing raw rows carries its population's metrics: `s.sum_sal` for a metric of
+its dataset, `s.m.sum_sal` through alias `m` of a joined population, each counted over the
+rows the stage returns.
+
+## Joined population
+
+`population` may join datasets and stages the way SQL's `FROM` does:
+`{"dataset": "emp", "alias": "e", "joins": [{"type": "inner", "dataset": "emp", "alias": "m",
+"on": "e.mgr = m.empno"}]}` (types `inner`, `left`, `right`, `full`, `cross`; `on`, `using`
+or `natural: true`). References start at an alias (`e.job`, `m.dept.dname`). Two counting rules:
+an aggregation over joined fields (`sum(m.sal)`) counts the joined rows, a row the
+join repeats counted each time; a metric through an alias (`m.sum_sal`) counts each of that
+alias's rows once per result row, so a self-join never inflates it. Prefer relationships when the
+model declares them; join in `population` for what no relationship expresses (a self-join, a
+range condition, a right or full join).
+
 ## Rows
 
 A query with dimensions only returns distinct combinations; set
@@ -40,7 +65,8 @@ raises `DistinctDimensionValuesError`). Without a
 
 Conditions and expressions take one portable library with the same meaning on every
 database that translates it (others refuse the function at plan time): strings (`left`, `split_part`, `concat_ws`, ...), math (`div`, `atan2`, ...),
-regex (`regexp_like(x, 'p')`, `x ~ 'p'`, `regexp_extract`, `regexp_replace`), JSON
+regex (`regexp_like(x, 'p')`, `x ~ 'p'`, `regexp_extract`, `regexp_replace`, `regexp_count`), Ossie's spellings
+(`IF`, `NVL`, `NVL2`, `ZEROIFNULL`, `CHARINDEX`, `TO_DATE`, `EXTRACT(DAYOFWEEK FROM x)` = ISO day), JSON
 (`json_value(x, '$.a' RETURNING INT)`, `x ->> 'a'`), lists (`contains(tags, 'x')`,
 `contains_any(tags, ['x', 'y'])`, `contains_all(tags, ['x', 'y'])`, `length(tags)`; the
 aggregation `collect(x)` builds one per group); text compared with a number reads as
@@ -61,6 +87,13 @@ list as the whole right-hand side of `IN` (`items.status in ({statuses})`) or as
 argument (`contains_all(items.tags, {wanted})`, the only place an empty list binds). A
 placeholder where a name belongs is an error. A `date_range` bound takes the value's text
 unquoted (`"date_range": ["{start}", "{end}"]`).
+
+## Concept queries
+
+With `ontology` set to a stored ontology, a query reads its concepts and relationships instead of
+datasets: `{"ontology": "Flights", "dimensions": ["Flight.operated_by.name"], "metrics": ["count(Flight.*)"]}`.
+`inspect(reference="Flights", entity_type="ontology")` lists the concepts; a query reading a member whose rule SLayer
+does not evaluate fails with its reason.
 
 ## Debugging
 

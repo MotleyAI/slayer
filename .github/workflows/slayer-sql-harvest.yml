@@ -1,0 +1,54 @@
+name: SLayer SQL round trip
+
+# Runs the unit suite with tests/_slayer_sql_harvest.py on: every query a test runs must print as SLayer SQL and
+# convert back to a query generating the same SQL. Nightly on main, and by hand.
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: '15 5 * * *'
+  workflow_dispatch:
+
+jobs:
+  harvest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # every shard reports its own round-trip failures
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (for the Flight SQL JDBC tests)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      # The Ossie corpus tests run upstream's validator and portability grader through `uv run`.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+
+      # Report-only until the known round-trip gaps land (DEV-2570, DEV-2571, DEV-2572, DEV-2573).
+      - name: Run unit tests with the round-trip harvest (shard ${{ matrix.shard }}/4)
+        continue-on-error: true
+        timeout-minutes: 40
+        env:
+          SLAYER_SQL_HARVEST: "1"
+        run: >-
+          poetry run pytest tests/ -m "not integration" --timeout=240 -n logical --dist worksteal --durations=25
+          --shard ${{ matrix.shard }}/4 --junitxml=harvest-${{ matrix.shard }}.xml
+
+      # Every failure with its round-trip problem, which the job log's tail cuts short.
+      - name: Upload the JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harvest-${{ matrix.shard }}
+          path: harvest-${{ matrix.shard }}.xml
+          if-no-files-found: ignore

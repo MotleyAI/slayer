@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple, TypeVar
+from typing import Any, Callable, Dict, Generator, List, Optional, Sequence, Tuple, TypeVar
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -25,7 +25,7 @@ from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import AmbiguousReferenceError, UnknownReferenceError
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, GranularitySpec
-from slayer.core.models import DatasetField, DatasetRelationship, RelationshipOrigin, SlayerDataset
+from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import OrientedRelationship
 
@@ -105,6 +105,20 @@ class StageField(BaseModel):
     time_zone: Optional[str] = None
 
 
+class CarriedAlias(BaseModel):
+    """An alias of a joined population a raw-row stage carries: its ``identity`` field, its ``fields`` as
+    ``(stage field, field)``, and ``rows``, its distinct rows over the stage (semantics Axiom 16)."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    alias: str
+    identity: str
+    fields: Tuple[Tuple[str, str], ...]
+    rows: SlayerDataset
+    #: ``rows``' identity field.
+    key: str
+
+
 class StageDisplay(BaseModel):
     """A stage's user-facing spelling: its name in its own query list, plus the
     stored query-backed dataset it was spliced from (``None`` for a user stage)."""
@@ -149,6 +163,13 @@ class StageSchema(BaseModel):
     inherited_edges_error: Optional[str] = None
     #: Two public fields flattening to one name ``(flat name, first key, second key)``: refused once the stage is read.
     flatten_collision: Optional[Tuple[str, str, str]] = None
+    #: A raw-row stage's population's metrics, read over its rows (each a row of its population).
+    carried_metrics: Tuple[DatasetMetric, ...] = ()
+    #: A raw-row stage's carried aliases of a joined population, each reached by its name.
+    carried_aliases: Tuple[CarriedAlias, ...] = ()
+    #: A restricted raw-row stage's hidden column marking its rows: each carried metric counts only the rows associated
+    #: with them (semantics Axiom 14).
+    presence: Optional[str] = None
 
     @property
     def display_name(self) -> str:
@@ -236,19 +257,19 @@ def is_anchored(scope: DatasetScope) -> bool:
 
 
 def host_dataset_name(scope: DatasetScope) -> str:
-    """The host relation's display name for alias-collision reporting."""
+    """The host relation's name."""
     return root_spelling(scope) or "(stage)"
 
 
 def resolve_generated_field(
-    *, dataset: SlayerDataset, name: str, location: Optional[str] = None, quoted: bool = False,
+    *, dataset: SlayerDataset, name: str, location: Optional[str] = None, quoted: bool = False, exact: bool = False,
 ) -> Optional[DatasetField]:
     """``resolve_flat_name`` over ``dataset``'s fields; only generated query-backed
     fields carry respellings, so authored fields stay exact. A stale name
     matching several fields fails closed (never read as a physical column)."""
     col = resolve_flat_name(
         name=name, entries=[(c.name, c.respellings, c) for c in dataset.fields],
-        location=location, quoted=quoted,
+        location=location, quoted=quoted, exact=exact,
     )
     if col is None:
         matches = [c.name for c in dataset.fields if name in c.respellings]
@@ -262,11 +283,11 @@ def resolve_generated_field(
 
 def resolve_flat_name(
     *, name: str, entries: Sequence[Tuple[str, Tuple[str, ...], _T]],
-    location: Optional[str] = None, quoted: bool = False,
+    location: Optional[str] = None, quoted: bool = False, exact: bool = False,
 ) -> Optional[_T]:
     """The entry ``match_name`` reaches, else the one entry whose respellings contain it
     (recorded as a stale spelling); several or none → ``None``."""
-    hit = _flat_hit(name=name, entries=entries, quoted=quoted)
+    hit = _flat_hit(name=name, entries=entries, quoted=quoted, exact=exact)
     if hit is None:
         return None
     stale, entry = hit
@@ -291,11 +312,42 @@ def peek_dataset_field(*, dataset: SlayerDataset, name: str, quoted: bool = Fals
     return peek_flat_name(name=name, entries=[(c.name, c.respellings, c) for c in dataset.fields], quoted=quoted)
 
 
+def exact_metric(dataset: SlayerDataset, *, name: str) -> Optional[DatasetMetric]:
+    """The saved metric spelled exactly ``name`` when no field is."""
+    if any(c.name == name or name in c.respellings for c in dataset.fields):
+        return None
+    return dataset.get_metric(name, exact=True)
+
+
+def _member(*, dataset: SlayerDataset, name: str, quoted: bool,
+            field: Callable[[], Optional[DatasetField]]) -> DatasetField | DatasetMetric | None:
+    """Fields and saved metrics share one namespace: an exact spelling wins, then a field, then a saved metric."""
+    if (exact := exact_metric(dataset, name=name)) is not None:
+        return exact
+    if (col := field()) is not None:
+        return col
+    return dataset.get_metric(name, quoted=quoted)
+
+
+def resolve_dataset_member(*, dataset: SlayerDataset, name: str,
+                           quoted: bool = False) -> DatasetField | DatasetMetric | None:
+    """The field or saved metric ``name`` reaches on ``dataset``; a field read by a stale spelling is recorded."""
+    return _member(dataset=dataset, name=name, quoted=quoted,
+                   field=lambda: resolve_generated_field(dataset=dataset, name=name, quoted=quoted))
+
+
+def peek_dataset_member(*, dataset: SlayerDataset, name: str,
+                        quoted: bool = False) -> DatasetField | DatasetMetric | None:
+    """``resolve_dataset_member`` that records nothing and never raises."""
+    return _member(dataset=dataset, name=name, quoted=quoted,
+                   field=lambda: peek_dataset_field(dataset=dataset, name=name, quoted=quoted))
+
+
 def _flat_hit(
-    *, name: str, entries: Sequence[Tuple[str, Tuple[str, ...], _T]], quoted: bool,
+    *, name: str, entries: Sequence[Tuple[str, Tuple[str, ...], _T]], quoted: bool, exact: bool = False,
 ) -> Optional[Tuple[Optional[str], _T]]:
     """``(None, entry)`` for the entry ``match_name`` reaches, else ``(canonical, entry)`` for a unique respelling."""
-    found = match_name(name=name, declared=[n for n, _, _ in entries], quoted=quoted)
+    found = match_name(name=name, declared=[n for n, _, _ in entries], quoted=quoted, exact=exact)
     for entry_name, _, entry in entries:
         if entry_name == found:
             return None, entry
@@ -304,13 +356,15 @@ def _flat_hit(
 
 
 class StaleSpelling(BaseModel):
-    """One stale flat name bound to its canonical field at ``location``."""
+    """One slack spelling bound as its canonical form at ``location``; ``rule_id`` names its normalization rule
+    (``None``: a stale flat name)."""
 
     model_config = ConfigDict(frozen=True)
 
     location: str
     original: str
     normalized: str
+    rule_id: Optional[str] = None
 
 
 _stale_sink: ContextVar[Optional[Dict[StaleSpelling, None]]] = ContextVar(
@@ -355,7 +409,7 @@ def stale_spelling_position(position: Optional[str]) -> Generator[None, None, No
 
 
 def record_stale_spelling(
-    *, original: str, normalized: str, location: Optional[str] = None,
+    *, original: str, normalized: str, location: Optional[str] = None, rule_id: Optional[str] = None,
 ) -> None:
     """Record at ``location``, else the active position (no position → dropped)."""
     sink = _stale_sink.get()
@@ -367,4 +421,4 @@ def record_stale_spelling(
             return
         stage = _stale_stage.get()
         location = f"{stage}.{position}" if stage else position
-    sink[StaleSpelling(location=location, original=original, normalized=normalized)] = None
+    sink[StaleSpelling(location=location, original=original, normalized=normalized, rule_id=rule_id)] = None

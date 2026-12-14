@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, time
 from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
@@ -30,6 +30,7 @@ from slayer.core.json_path import JsonPath, json_path_text
 from slayer.core.keys import CastKey, ScalarCallKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql.dialects.base import (
+    trimmed_fraction,
     NativeFn,
     TransactionMode,
     set_statement,
@@ -57,12 +58,16 @@ from slayer.sql.dialects.base import (
     iso_text,
     zone_name,
 )
-from slayer.sql.dialects._ordered_set_split import interpolated_percentile, split_percentile_selects
+from slayer.sql.dialects._ordered_set_split import ranked_percentiles, split_percentile_selects
 from slayer.sql.dialects.patterns import ICU, RegexFlavour
 from slayer.sql.dialects.reflection import (
+    CatalogConnection,
+    LevelEquality,
+    NameEquality,
     ResultColumnType,
     TableLocation,
     call,
+    fetch,
     info_schema_comments_query,
     result_column_type_of_name,
 )
@@ -130,6 +135,16 @@ def _native_null_keys(term: exp.Ordered) -> list[exp.Ordered]:
     ]
 
 
+#: sqlglot writes these as VARIANCE / VARIANCE_POP / STDDEV: population, no function, population on MySQL.
+_MYSQL_STATISTIC_NAMES: dict[type[Expression], str] = {
+    exp.Variance: "VAR_SAMP", exp.VariancePop: "VAR_POP", exp.Stddev: "STDDEV_SAMP",
+}
+
+
+def _is_double(node: Expression) -> bool:
+    return isinstance(node, exp.Cast) and node.to.is_type(exp.DataType.Type.DOUBLE)
+
+
 class MysqlDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = True
     sqlglot_name: str = "mysql"
@@ -139,11 +154,59 @@ class MysqlDialect(SqlDialect):
         exp.DataType.Type.UBIGINT, exp.DataType.Type.UDECIMAL,
     })
     database_name: ClassVar[str] = "MySQL"
+    system_schemas: ClassVar[frozenset[str]] = frozenset({"mysql", "sys"})
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema", "performance_schema"})
+    nulls_clause: bool = False
+
+    def reflect_name_equality(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+    ) -> NameEquality:
+        """``lower_case_table_names`` 1 or 2: database and table names compared lower-cased; else exactly."""
+        setting = exp.select(exp.SessionParameter(this=exp.to_identifier("lower_case_table_names")))
+        rows = fetch(connection, setting, dialect=self.sqlglot_name)
+        if not rows or str(rows[0][0]).strip() not in {"1", "2"}:
+            return NameEquality()
+        lower = LevelEquality(rule="lower")
+        return NameEquality(schemas=lower, tables=lower)
+    # ``AVG`` over integers keeps only ``div_precision_increment`` decimals.
+    integer_avg: bool = True
+    avg_input_type: str = "DOUBLE"
     ds_type_aliases: frozenset[str] = frozenset({"mysql"})
     transaction_mode: ClassVar[TransactionMode] = "driver_autocommit"
     sa_backend_names: frozenset[str] = frozenset({"mysql"})
     regex_flavour: ClassVar[Optional[RegexFlavour]] = ICU
-    library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
+    library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY - {"regexp_count"}
+    time_of_day_parts: ClassVar[bool] = True
+    # A bare ``TIME`` keeps no fraction here.
+    time_of_day_precision: ClassVar[Optional[int]] = 6
+
+    def emulates_full_join(self, *, equality: bool) -> bool:
+        """MySQL has no ``FULL JOIN``."""
+        del equality
+        return True
+
+    def build_time_cast(
+        self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool,
+    ) -> Expression:
+        """``TIME`` also holds durations here: a text ``TRY_CAST`` keeps only a clock time inside the day."""
+        cast = super().build_time_cast(value, to, source=source, try_=False)
+        if source is not None or not try_:
+            return cast
+        day = exp.And(
+            this=exp.GTE(this=cast.copy(), expression=self.build_time_literal(time(0, 0))),
+            expression=exp.LT(this=cast.copy(), expression=exp.Cast(this=lit("24:00:00"), to=self.time_of_day_type())),
+        )
+        # The text is the cast's own ``HH:MM[:SS[.f…]]`` spelling: MySQL casts a valid prefix of any text.
+        text = as_text(value)
+        length = exp.Length(this=text.copy())
+        spelled = anon("LEFT", anon("TIME_FORMAT", cast.copy(), lit("%H:%i:%s.%f")), length.copy())
+        shaped = exp.or_(exp.In(this=length.copy(), expressions=[lit(5), lit(8)]),
+                         exp.Between(this=length, low=lit(10), high=lit(15)))
+        clock = exp.and_(shaped, exp.EQ(this=text, expression=spelled))
+        return case((exp.And(this=clock, expression=day), cast))
+
+    def build_time_text(self, value: Expression) -> Expression:
+        return trimmed_fraction(as_text(exp.Cast(this=value, to=self.time_of_day_type())))
     native_functions: ClassVar[frozenset[NativeFn]] = frozenset({
         "REPEAT", "LPAD", "RPAD", "REVERSE", "CONCAT_WS", "GREATEST", "LEAST",
     })
@@ -193,8 +256,16 @@ class MysqlDialect(SqlDialect):
     def server_profile_sql(self) -> str | None:
         return "SELECT VERSION()"
 
+    #: ``INTERSECT`` and ``EXCEPT``, ``ALL`` included, arrived in MySQL 8.0.31.
+    set_operations_profiled: ClassVar[bool] = True
+
+    def set_operation_native(self, operation: str, *, all_rows: bool) -> bool:
+        version = self.server_profile.version
+        return operation == "union" or (version is not None and version >= (8, 0, 31))
+
     def parse_server_profile(
         self, *, base_row: Sequence[Any] | None, correlated_row: Sequence[Any] | None = None,
+        time_row: Sequence[Any] | None = None,
     ) -> ServerProfile:
         match = _VERSION.match(str(base_row[0])) if base_row and base_row[0] is not None else None
         if match is None:
@@ -368,19 +439,33 @@ class MysqlDialect(SqlDialect):
 
     def rewrite_target_ast(self, tree: Expression) -> Expression:
         """MySQL's ``TRUNCATE`` has no single-argument form — ``TRUNCATE(x)`` is
-        a syntax error. A 1-arg ``trunc(x)`` becomes ``TRUNCATE(x, 0)``."""
+        a syntax error. A 1-arg ``trunc(x)`` becomes ``TRUNCATE(x, 0)``; the sample and population statistics keep
+        MySQL's names."""
         def _fix(node: Expression) -> Expression:
             if isinstance(node, exp.Trunc) and node.args.get("decimals") is None:
                 node.set("decimals", exp.Literal.number(0))
+            name = _MYSQL_STATISTIC_NAMES.get(type(node))
+            if name is not None:
+                # ``transform`` skips a replaced node's children, so they are rewritten here.
+                return exp.Anonymous(this=name, expressions=[node.this.transform(_fix)])
             return node
         return tree.transform(_fix)
+
+    def true_division(self, quotient: Expression) -> Expression:
+        """The dividend as a ``DOUBLE``: MySQL's ``/`` keeps only ``div_precision_increment`` extra decimal digits."""
+        dividend = quotient
+        while isinstance(dividend, exp.Div) and isinstance(dividend.this, exp.Div):
+            dividend = dividend.this
+        if isinstance(dividend, exp.Div) and not _is_double(dividend.this):
+            dividend.set("this", exp.Cast(this=dividend.this, to=exp.DataType.build("DOUBLE")))
+        return quotient
 
     def rewrite_statement(self, statement: Expression) -> Expression:
         """Emulate NULL placement on each ORDER BY term as written, so an alias stays an alias.
 
         sqlglot's emulation inlines an aliased projection, which ``ONLY_FULL_GROUP_BY`` can fail to match.
         """
-        statement = split_percentile_selects(statement.copy(), columns=interpolated_percentile)
+        statement = split_percentile_selects(statement.copy(), columns=ranked_percentiles)
         for select in statement.find_all(exp.Select):
             order = select.args.get("order")
             if order is not None:
@@ -411,6 +496,14 @@ class MysqlDialect(SqlDialect):
             return trunc
         return exp.Cast(this=trunc, to=exp.DataType.build("DATETIME"))
 
+    def epoch_part(self, expr: Expression) -> Expression:
+        """Microseconds from the epoch's wall clock to ``expr``'s, in seconds (DOUBLE: a DECIMAL quotient keeps
+        only ``div_precision_increment`` digits)."""
+        epoch = exp.Literal.string("1970-01-01 00:00:00")
+        gap = exp.Anonymous(this="TIMESTAMPDIFF", expressions=[exp.var("MICROSECOND"), epoch, expr])
+        return exp.Div(this=exp.Cast(this=gap, to=exp.DataType.build("DOUBLE")),
+                       expression=exp.Literal.number("1000000.0"))
+
     def _date_part(self, part: DatePart, expr: Expression) -> Expression:
         """Named functions: ``WEEK(x, 3)`` is ISO, ``WEEKDAY`` counts from Monday=0."""
         if part is DatePart.WEEK:
@@ -423,6 +516,8 @@ class MysqlDialect(SqlDialect):
             )
         if part is DatePart.DAY_OF_WEEK:
             return exp.Add(this=exp.Anonymous(this="WEEKDAY", expressions=[expr]), expression=exp.Literal.number(1))
+        if part is DatePart.MILLISECOND:
+            return exp.Floor(this=exp.Div(this=exp.Anonymous(this="MICROSECOND", expressions=[expr]), expression=lit(1000)))
         return exp.Anonymous(this=_MYSQL_PART_FUNCTIONS[part], expressions=[expr])
 
     def _day_gap(self, *, start: Expression, end: Expression) -> Expression:

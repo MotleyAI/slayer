@@ -18,6 +18,7 @@ from slayer.core.query import (
     refine_query,
 )
 from slayer.core.syntax import BoundVariable, Cmp, parse_bound_expr
+from slayer.engine.extensions import stage_output_names
 from slayer.sql.dialects import MysqlDialect, SqliteDialect
 from slayer.sql.mode_a_variables import bind_mode_a
 from slayer.ir.variables import (
@@ -373,7 +374,8 @@ class TestFormulaSurfaces:
         (d,) = out.dimensions
         assert d.ref is None
         assert d.field == "amount * 10"
-        assert d.name == "amount_k"
+        assert d.name is None
+        assert stage_output_names(out) == ["amount_k"]
         assert _template(d) == "amount * {k}"
 
     def test_unchanged_computed_dimension_has_no_template(self) -> None:

@@ -16,7 +16,7 @@ from sqlalchemy import exc as sa_exc
 import slayer.live_schema.ingestion as ingestion_mod
 from slayer.core.enums import DataType
 from slayer.core.field_expression import DialectEntry, ExpressionObject
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.core.models import (
     Aggregation,
     AggregationParam,
@@ -2001,7 +2001,7 @@ class TestEditModel:
         assert reloaded is not None
         assert reloaded.source_queries is not None
         assert len(reloaded.source_queries) == 1
-        assert reloaded.source_queries[0].population == "orders_source"
+        assert query_stages(reloaded.source_queries)[0].population == "orders_source"
         assert not reloaded.sql_table
         assert reloaded.fields
         assert "amount" in (await _dry_run_sql(storage, "orders")).lower()

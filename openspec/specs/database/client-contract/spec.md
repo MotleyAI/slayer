@@ -294,3 +294,55 @@ effects of a function or procedure called inside an admitted statement are not d
 - **WHEN** the default client of an in-memory SQLite and of an in-memory DuckDB datasource executes
   `CREATE TABLE t (x INT)`, `INSERT INTO t VALUES (1)` and then `SELECT x FROM t`
 - **THEN** the select returns the inserted row, and `SET x = 1` is still refused there
+
+### Requirement: Schemas cross the client contract as locations
+
+A client SHALL provide `list_schema_locations()`, returning every visible schema as a location — its name and, where the database names schemas within catalogs, its catalog — and `list_schema_objects(location)`, returning the tables, views and materialized views of the schema at `location` (`None`: the connection default). Each part of a location SHALL be exactly one name: a dot in it is part of the name. The default client SHALL serve both for every Tier 1 database on which a schema name may hold a dot (DuckDB, SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino, Snowflake), and its column, key, comment and existence reads SHALL read such a schema as one name. `DelegatingSqlClient` SHALL forward both, and the client conformance check SHALL exercise both.
+
+#### Scenario: A dotted schema is listed as one location
+- **WHEN** a DuckDB database holds schema `"sales.v1"` and the default client lists its schema locations
+- **THEN** the listing holds a location named `sales.v1` in catalog `memory`, and listing does not fail
+
+#### Scenario: A dotted schema's objects are listed
+- **WHEN** schema `"sales.v1"` holds a table `orders` and a view `orders_v`, on any of DuckDB, SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino or Snowflake
+- **THEN** `list_schema_objects` at that schema's location reports the table `orders` and the view `orders_v`
+
+#### Scenario: A dotted schema's table is reflected
+- **WHEN** a table in schema `"sales.v1"` has columns, a primary key, a foreign key, a unique key and a comment, on a database that records each of them
+- **THEN** the default client reads every one of them for that table, and reports the table as existing
+
+#### Scenario: A delegating client forwards the location methods
+- **WHEN** a `DelegatingSqlClient` subclass overrides neither location method nor either string schema method
+- **THEN** both are served by the wrapped client
+
+#### Scenario: Conformance exercises the location methods
+- **WHEN** the client conformance check runs against the default client
+- **THEN** it reports results for listing schema locations and for listing one schema's objects
+
+### Requirement: The client reports the database's name equality
+
+A client SHALL provide `name_equality()`, reporting how the database compares catalog, schema and table names, as `models/table-names` defines each database's name equality, read from the live connection wherever it depends on a server or session setting (MySQL's `lower_case_table_names`, SQL Server's server and database collations, Snowflake's `QUOTED_IDENTIFIERS_IGNORE_CASE`, BigQuery's case-insensitive datasets). Every statement it sends for this SHALL be a read, built as SLayer builds every statement, and SHALL leave the session as it found it. A read that fails SHALL report exact comparison, the connection recovered for the next call; a failure meaning the database is unreachable or refused the credentials SHALL raise as every metadata read does. SLayer SHALL treat a client that predates `name_equality()` as comparing names exactly. `DelegatingSqlClient` SHALL forward it, and the client conformance check SHALL exercise it.
+
+#### Scenario: A case-insensitive MySQL server is reported
+- **WHEN** the default client is connected to a MySQL server with `lower_case_table_names=1`
+- **THEN** `name_equality()` reports schema and table names compared after lower-casing
+
+#### Scenario: A SQL Server collation is reported per level
+- **WHEN** the default client is connected to a SQL Server database with collation `Latin1_General_CS_AS` on a server with collation `SQL_Latin1_General_CP1_CI_AS`
+- **THEN** `name_equality()` reports catalog names compared without case and schema and table names compared exactly
+
+#### Scenario: A failed read compares exactly
+- **WHEN** the database rejects the statement reading its name equality for a reason other than being unreachable
+- **THEN** `name_equality()` reports exact comparison, and the next metadata read on the client succeeds
+
+#### Scenario: A client predating the method
+- **WHEN** a custom client implements every other contract method but not `name_equality()`, and its datasource is ingested
+- **THEN** ingestion succeeds, comparing names exactly
+
+#### Scenario: A delegating client forwards the name equality
+- **WHEN** a `DelegatingSqlClient` subclass does not override `name_equality()`
+- **THEN** it is served by the wrapped client
+
+#### Scenario: Conformance exercises the name equality
+- **WHEN** the client conformance check runs against the default client
+- **THEN** it reports a result for reading the name equality

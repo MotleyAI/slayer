@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 from slayer.api.server import create_app
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.errors import (
-    CanonicalAliasShadowsFieldError,
     ComputedDimensionError,
     DimensionTypeError,
     DistinctDimensionValuesError,
@@ -66,6 +65,15 @@ def _orders(*, extra_fields: Tuple[DatasetField, ...] = (), **kw) -> SlayerDatas
             *extra_fields,
         ],
         **kw,
+    )
+
+
+def _widgets() -> SlayerDataset:
+    """A dataset no join path reaches from ``orders``."""
+    return SlayerDataset(
+        name="widgets", sql_table="widgets", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="weight", datatype=DataType.FLOAT)],
     )
 
 
@@ -129,8 +137,8 @@ FAMILY_CASES = [
      ParameterGrainError, "metric 'w'", True),
     ("reaggregation",
      lambda: (orders_q(
-         dimensions=["orders.region"], time_dimensions=f1739.month_td(),
-         metrics=[_m("sum(sum(orders.amount, partition_by=[orders.region, orders.city]), window='90d')", "w")],
+         dimensions=["orders.region"], to_many_handling="error",
+         metrics=[_m("sum(sum(orders.amount, partition_by=orders.city))", "w")],
      ), f1739.dev1739_datasets()),
      ReaggregationError, "metric 'w'", True),
     ("name-collision",
@@ -156,8 +164,8 @@ FAMILY_CASES = [
     ("position-typing",
      lambda: (SlayerQuery(
          population="orders", time_dimensions=_MONTH, metrics=[QueryMetric(metric="count(orders.*)")],
-         filter=["orders._count > 1 or orders.status == 'ok'"],
-     ), [_orders()]),
+         filter=["widgets.weight > count(orders.*)"],
+     ), [_orders(), _widgets()]),
      PositionTypingError, None, True),
     ("raw-rows",
      lambda: (SlayerQuery(
@@ -200,10 +208,6 @@ async def test_family_error_layout(
 
 
 @pytest.mark.parametrize(("case", "cls", "location"), [
-    pytest.param(lambda: (SlayerQuery(
-        population="orders", dimensions=[QueryDimension(field="orders.status")], metrics=[_m("sum(orders.amount)", "rev2")],
-    ), [_orders(extra_fields=(DatasetField(name="amount_sum", datatype=DataType.FLOAT),))]),
-        CanonicalAliasShadowsFieldError, "metric 'rev2'", id="canonical-alias-shadows"),
     pytest.param(lambda: (SlayerQuery(
         population="orders", dimensions=[QueryDimension(field="orders.status")],
         metrics=[_m("sum(orders.revenue)", "profit_avg"), _m("avg(orders.profit)", "profit_avg")],

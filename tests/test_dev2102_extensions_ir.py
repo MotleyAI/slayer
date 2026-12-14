@@ -119,10 +119,10 @@ class TestRejected:
 
 
 class TestSchema:
-    def test_source_model_is_a_name_or_null(self) -> None:
+    def test_source_model_is_a_name_a_joined_relation_or_null(self) -> None:
         schema = SlayerQuery.model_json_schema()
         prop = schema["properties"]["population"]
-        assert _refs(prop) == {"string", "null"}
+        assert _refs(prop) == {"string", "null", "#/$defs/JoinedRelation"}
         assert "source_name" not in prop.get("description", "")
 
     def test_extensions_list_model_extension_references(self) -> None:

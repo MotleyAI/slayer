@@ -1,0 +1,5 @@
+#!/bin/bash
+# Activate a 14-day trial (no product key) before the stock init checks for a licence.
+set -x
+tsm licenses activate -t
+tsm licenses list

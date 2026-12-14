@@ -2166,14 +2166,14 @@ async def test_label_propagation_enrichment(integration_env: SlayerQueryEngine):
 
     result = await engine.execute(query=SlayerQuery(
         population="orders",
-        metrics=[QueryMetric(metric="sum(orders.labeled_rev)")],
+        metrics=[QueryMetric(metric="max(orders.labeled_rev)")],
         dimensions=[QueryDimension(field="orders.status")],
     ))
     # Labels should appear in result meta
     status_meta = result.attributes.dimensions.get("orders.status")
     assert status_meta is not None
     assert status_meta.label == "Order Status"
-    rev_meta = result.attributes.metrics.get("orders.labeled_rev_sum")
+    rev_meta = result.attributes.metrics.get("orders.labeled_rev_max")
     assert rev_meta is not None
     assert rev_meta.label == "Total Revenue"
 

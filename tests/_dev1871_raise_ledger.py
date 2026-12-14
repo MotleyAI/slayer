@@ -51,12 +51,31 @@ _PL = "engine/compile/projection.py"
 _EE = "engine/elaborate_env.py"  # the checker: guards relocate here from the compilers
 _BI = "engine/bind_inputs.py"  # the query-level bind pass: the bind block left the compiler
 _CI = "engine/compile/__init__.py"  # the compile entry API
+_RS = "engine/compile/row_supply.py"  # an inferred stage's and a second-order operand's row supply
 _WD = "core/window_duration.py"  # the checker's one window= raise path
 
 AT = "\n  at "
 SUGGEST = "\n  suggestion: "
 
 ROWS: Tuple[LedgerRow, ...] = (
+    _row(module="engine/compile/stages.py", function="_assert_attached_reads_planned", exc="RuntimeError",
+         message="attached value … read at … has … edges, not one",
+         category="internal", family="internal", user=False, owner="compiler"),
+    _row(module="engine/compile/stages.py", function="_assert_attached_reads_planned", exc="RuntimeError",
+         message="attached value … names no producer",
+         category="internal", family="internal", user=False, owner="compiler"),
+    _row(module="engine/compile/stages.py", function="_assert_attached_reads_planned", exc="RuntimeError",
+         message="attached value … joins …, not its producer grain",
+         category="internal", family="internal", user=False, owner="compiler"),
+    _row(module="engine/compile/stages.py", function="_assert_attached_reads_planned", exc="RuntimeError",
+         message="attached value … joins on …, unresolved in its reader",
+         category="internal", family="internal", user=False, owner="compiler"),
+    _row(module="engine/compile/stages.py", function="_assert_attached_reads_planned", exc="RuntimeError",
+         message="attached value … has no answer slot in its producer",
+         category="internal", family="internal", user=False, owner="compiler"),
+    _row(module="engine/compile/regroup.py", function="template", exc="RuntimeError",
+         message="attached value … has no registered producer",
+         category="internal", family="internal", user=False, owner="compiler"),
     _row(module=_CI, function="compile_query", exc="RuntimeError",
          message="An unresolved time-point comparison reached compilation.",
          category="internal", family="internal", user=False, owner="compiler"),
@@ -65,7 +84,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          category="internal", family="internal", user=False, owner="compiler"),
     _row(module=_EE, function="check_temporal_axis", exc="TimeAxisError",
          message="The operand of …() is at a grain that does not contain the time axis '…', so it does not vary along it."
-         + AT + "transform …"
+         + AT + "… …"
          + SUGGEST + "…",
          category="checker", family="time-axis", user=True, owner="checker"),
     _row(module=_WD, function="parse_window_duration", exc="WindowDurationError",
@@ -128,10 +147,6 @@ ROWS: Tuple[LedgerRow, ...] = (
          message="Time dimension `…` reads time_spine.timestamp inside an expression; an expression is never an axis."
          + AT + "time dimension …" + SUGGEST + "…",
          category="checker", family="time-axis", user=True, owner="checker"),
-    _row(module=_EE, function="check_time_dimension_row_level", exc="TimeDimensionFieldError",
-         message="A time dimension is row-level; its expression reads an aggregate or transform."
-         + AT + "time dimension …" + SUGGEST + "Bucket a field or a row-level expression of fields.",
-         category="checker", family="time-axis", user=True, owner="checker"),
     _row(module=_EE, function="check_row_expression_home", exc="UnsafeRelationshipInputError",
          message="The expression reads …, from …: no dataset determines every field it reads." + AT + "…"
          + SUGGEST + "Aggregate one operand to a grain the other's dataset determines, or group by each field as "
@@ -182,7 +197,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          message="'…' is not a number, so it cannot meet the number `…`."
          + SUGGEST + "Compare with a number (e.g. 100), or compare text with text.",
          category="checker", family="mixed-type-coercion", user=True, owner="checker"),
-    _row(module=_EE, function="_numeric_scalar_args", exc="ScalarOperandTypeError",
+    _row(module=_EE, function="_raise_numeric_text", exc="ScalarOperandTypeError",
          message="…() reads numbers, but `…` is TEXT."
          + SUGGEST + "Convert numbers stored as text: …(TRY_CAST(… AS DOUBLE)).",
          category="checker", family="mixed-type-coercion", user=True, owner="checker"),
@@ -205,8 +220,8 @@ ROWS: Tuple[LedgerRow, ...] = (
          "or compare it with a plain value.",
          category="checker", family="date-operand", user=True, owner="checker"),
     _row(module=_EE, function="check_time_transforms_resolved", exc="TimeAxisError",
-         message="The transform requires an unambiguous time dimension."
-         + AT + "transform …" + SUGGEST + "…",
+         message="The … requires an unambiguous time dimension."
+         + AT + "… …" + SUGGEST + "…",
          category="checker", family="time-axis", user=True, owner="checker"),
     _row(module=_EE, function="check_partition_key_resolves", exc="PartitionKeyError",
          message="The partition_by field '…' is ambiguous — it is a time dimension at multiple granularities."
@@ -224,12 +239,15 @@ ROWS: Tuple[LedgerRow, ...] = (
          + SUGGEST + "Add it to dimensions/time_dimensions…, or choose one of: ….",
          category="checker", family="local-partitioned", user=True, owner="checker"),
     _row(module=_EE, function="check_transform_partition_keys_in_operand_grain", exc="PartitionKeyError",
-         message="The partition_by field '…' is not a member of the transform's operand grain (…); a rank-family transform partitions its operand's cells."
+         message="The partition_by field '…' is not determined by the transform's operand grain (…); a rank-family transform partitions its operand's cells."
          + AT + "transform …"
          + SUGGEST + "Add it to the inner aggregate's partition_by=, or partition by one of: ….",
          category="checker", family="local-partitioned", user=True, owner="checker"),
     _row(module=_SP, function="_assert_attach_covers_producer_grain", exc="ValueError",
          message="Regroup attach join keys do not match the producer's grouping grain; the join must cover the complete grain or it changes cardinality.",
+         category="internal", family="internal", user=False, owner="compiler"),
+    _row(module=_SP, function="_assert_in_place_transform_grains", exc="ValueError",
+         message="Transform … would evaluate over rows at …, not its operand grain ….",
          category="internal", family="internal", user=False, owner="compiler"),
     _row(module=_EE, function="check_partition_key_analysable", exc="PartitionKeyError",
          message="The partition_by field '…' has a definition whose relationship paths cannot be analysed, so its attributability from the aggregate's home is unknown."
@@ -299,6 +317,11 @@ ROWS: Tuple[LedgerRow, ...] = (
          + AT + "metric …"
          + SUGGEST + "Omit to_many_handling (or set 'associate') to compute at that grain over the distinct … rows, or declare relationship cardinality or a covering unique key on the target.",
          category="checker", family="cross-model", user=True, owner="checker"),
+    _row(module=_EE, function="check_dims_attributable", exc="AssociationError",
+         message="The aggregate has unattributable dimension(s) … (…), and to_many_handling='error' forbids associating them."
+         + AT + "metric …"
+         + SUGGEST + "Omit to_many_handling (or set 'associate') to associate them, declare relationship cardinality or a covering unique key on the target, or remove the dimension.",
+         category="checker", family="association", user=True, owner="checker"),
     _row(module=_EE, function="check_windowed_time_axis_attributable", exc="TimeAxisError",
          message="The windowed aggregate has no active time dimension."
          + AT + "metric …"
@@ -327,10 +350,16 @@ ROWS: Tuple[LedgerRow, ...] = (
          + AT + "filter …"
          + SUGGEST + "Fix the referenced field's SQL, or remove the filter.",
          category="checker", family="filters", user=True, owner="checker"),
-    _row(module=_EE, function="check_reaggregation_no_window", exc="ReaggregationError",
-         message="The re-aggregation cannot carry window= on its outer aggregation."
+    _row(module=_EE, function="check_ranking_key_determined", exc="UnsafeRelationshipInputError",
+         message="The ranking key … is not determined by …; each ranked row needs one key value."
+         + AT + "aggregation …"
+         + SUGGEST + "Rank by a field of the ranked dataset, or by an aggregate grained within it.",
+         category="checker", family="ranking-key", user=True, owner="checker"),
+    _row(module=_EE, function="check_reaggregation_filter_determined", exc="AggregationFilterError",
+         message="FILTER (WHERE …) reads …, which the operand grain (…) does not determine; "
+         "the outer aggregation filters the operand's cells."
          + AT + "metric …"
-         + SUGGEST + "Apply the window inside the operand or consume the re-aggregated value through a transform.",
+         + SUGGEST + "Add its determining keys to the operand's partition_by=, or filter the query's rows instead.",
          category="checker", family="reaggregation", user=True, owner="checker"),
     _row(module=_EE, function="check_reaggregation_dims_attributable", exc="ReaggregationError",
          message="The re-aggregation cannot attribute dimension(s) … to the operand dataset under to_many_handling='error'."
@@ -345,14 +374,15 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_SP, function="_assert_total_routing", exc="ValueError",
          message="Aggregate … in a … received no routing disposition (inline, producer substitution, or explicit rejection) — the planner cannot compile this shape.",
          category="internal", family="internal", user=False, owner="compiler"),
-    _row(module=_SP, function="_grain_anchor", exc="PopulationInferenceError", message="",
-         category="compiler", family="population", user=True, owner="compiler", sites=2),
-    _row(module=_SP, function="_operand_supply", exc="PopulationInferenceError", message="",
+    _row(module=_SP, function="_assert_inline_aggregates_determined", exc="ValueError",
+         message="Aggregate … is computed inline by a producer at a grain its own does not determine — a routing gap the planner cannot compile.",
+         category="internal", family="internal", user=False, owner="compiler"),
+    _row(module=_RS, function="cells", exc="PopulationInferenceError", message="",
          category="compiler", family="population", user=True, owner="compiler"),
-    _row(module=_EE, function="check_reserved_regroup_prefix", exc="NameCollisionError",
-         message="Field(s) … use the reserved '__regroup__' prefix, which collides with the regroup primitive's placeholders."
-         + SUGGEST + "Rename them.",
-         category="checker", family="regroup-roots", user=True, owner="checker"),
+    _row(module=_RS, function="_unit_plan", exc="NoRowSourceError", message="",
+         category="compiler", family="population", user=True, owner="compiler"),
+    _row(module=_RS, function="_supplied_host", exc="ValueError", message="an inferred stage with metrics names no dataset",
+         category="internal", family="internal", user=False, owner="compiler"),
     _row(module=_EE, function="check_raw_rows_no_aggregate_slots", exc="DistinctDimensionValuesError",
          message="distinct_dimension_values=False rejects metric references, but this query references the aggregation … in its filters or order."
          + SUGGEST + "…",
@@ -366,6 +396,11 @@ ROWS: Tuple[LedgerRow, ...] = (
          + AT + "dimension …"
          + SUGGEST + 'Define a derived field that extracts a comparable value instead, e.g. sql="payload->>\'status\'" with type TEXT.',
          category="checker", family="regroup-roots", user=True, owner="checker"),
+    _row(module=_EE, function="check_partition_rows_keyed", exc="PartitionKeyWithoutPrimaryKeyError",
+         message="The partition_by key names the rows of …, which declares no primary key."
+         + AT + "…"
+         + SUGGEST + "Declare `primary_key` on the fields that identify a row of …, or partition by those fields.",
+         category="checker", family="local-partitioned", user=True, owner="checker"),
     _row(module=_EE, function="check_computed_dim_name_collision", exc="NameCollisionError",
          message="The computed dimension name collides with a query metric of the same name."
          + AT + "dimension …"
@@ -373,20 +408,20 @@ ROWS: Tuple[LedgerRow, ...] = (
          category="checker", family="names", user=True, owner="checker"),
     _row(module=_EE, function="check_computed_dimension", exc="ComputedDimensionError",
          message="The transform '…' inside the computed dimension must take an aggregate input — a transform acts on aggregates, e.g. …(sum(orders.amount, partition_by=orders.city))."
-         + AT + "dimension …",
+         + AT + "…",
          category="checker", family="regroup-roots", user=True, owner="checker"),
     _row(module=_EE, function="check_computed_dimension", exc="ComputedDimensionError",
          message="The aggregate '…(…)' inside the transform in the computed dimension must declare partition_by= explicitly: the ungrained default (the query's own dimensions) would include the dimension being defined."
-         + AT + "dimension …",
+         + AT + "…",
          category="checker", family="regroup-roots", user=True, owner="checker"),
     _row(module=_EE, function="check_computed_dimension", exc="DistinctDimensionValuesError",
          message="The computed dimension references an aggregate, so it cannot be used with distinct_dimension_values=False (raw rows)."
-         + AT + "dimension …"
+         + AT + "…"
          + SUGGEST + "Remove the flag (the default aggregates) or drop the aggregate from the dimension.",
          category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="check_computed_dimension", exc="ComputedDimensionError",
          message="The aggregate inside the computed dimension must declare the grain it aggregates over with partition_by=, e.g. 'CASE WHEN sum(orders.amount, partition_by=orders.city) > 5000 THEN 1 ELSE 0 END'. Without partition_by the group key is a function of the query's own dimensions and adds no grouping."
-         + AT + "dimension …",
+         + AT + "…",
          category="checker", family="regroup-roots", user=True, owner="checker"),
     _row(module=_EE, function="check_stage_flatten_collision", exc="NameCollisionError",
          message="Stage field name collision on …: two projected fields… flatten to the same downstream name."
@@ -394,11 +429,19 @@ ROWS: Tuple[LedgerRow, ...] = (
          category="checker", family="names", user=True, owner="checker"),
     _row(module=_EE, function="check_metric_dedupe_collision", exc="NameCollisionError",
          message="Metrics … and … both derive the result key … but compute different values."
-         + SUGGEST + "Rename one (set 'name') to disambiguate.",
+         + SUGGEST + "Rename one (set 'alias') to disambiguate.",
          category="checker", family="names", user=True, owner="checker"),
     _row(module=_EE, function="check_metric_dedupe_collision", exc="NameCollisionError",
          message="Metrics … and … merge into one result column … but declare different label/type."
-         + SUGGEST + "Rename one (set 'name') to disambiguate.",
+         + SUGGEST + "Rename one (set 'alias') to disambiguate.",
+         category="checker", family="names", user=True, owner="checker"),
+    _row(module=_EE, function="check_derived_name_collision", exc="NameCollisionError",
+         message="… and … both take the name …."
+         + SUGGEST + "Give one an 'alias' to disambiguate.",
+         category="checker", family="names", user=True, owner="checker"),
+    _row(module=_EE, function="check_coerced_expression_reference", exc="NameCollisionError",
+         message="… is listed by … with different datatypes, so its text names none of those columns."
+         + SUGGEST + "Refer to the column by its alias.",
          category="checker", family="names", user=True, owner="checker"),
 
     _row(module=_EE, function="validate_dataset_filter", exc="DatasetFilterError",
@@ -407,10 +450,13 @@ ROWS: Tuple[LedgerRow, ...] = (
          + SUGGEST + "Use query-level filters for metric conditions.",
          category="checker", family="model-filters", user=True, owner="checker"),
     # Two sites: leaf-collision disambiguation and same-field multi-granularity.
-    _row(module=_BI, function="_resolve_main_time_dimension", exc="AmbiguousReferenceError", message="",
+    _row(module=_BI, function="_main_time_dimension", exc="AmbiguousReferenceError", message="",
          category="bind", family="time-axis", user=True, owner="bind", sites=2),
-    _row(module=_BI, function="_resolve_main_time_dimension", exc="UnknownReferenceError", message="",
+    _row(module=_BI, function="_main_time_dimension", exc="UnknownReferenceError", message="",
          category="bind", family="time-axis", user=True, owner="bind"),
+    # Entries whose names read one another in a cycle.
+    _row(module=_BI, function="visit", exc="MetricCycleError", message="",
+         category="bind", family="names", user=True, owner="bind"),
     _row(module=_BI, function="bind_query_inputs", exc="GranularityCallError",
          message="Order key date_trunc('…', …) has no matching projected time dimension. Project date_trunc('…', …) in dimensions to order by its bucket.",
          category="bind", family="time-axis", user=True, owner="bind"),
@@ -431,6 +477,10 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_EE, function="type_position_conjunct", exc="PositionTypingError",
          message="This … expression references …, so it is not a field, and metric typing is unavailable because the query has no metric position (distinct_dimension_values=False).",
          category="checker", family="positions", user=True, owner="checker"),
+    _row(module=_EE, function="type_filter_conjunct", exc="PositionTypingError",
+         message="This filter expression is valid as neither a field, a metric, nor a field over its attached values. Field typing failed: it references …, available only after aggregation. Metric typing failed: …. Typing as a field over its attached values failed: …."
+         + SUGGEST + "Read only fields the population reaches beside the aggregate, or split the top-level AND conjuncts so each resolves in one typing.",
+         category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="check_metrics_at_query_grain", exc="PositionTypingError",
          message="'…' needs an aggregation inside an expression. This metric references row-level …, not available at the query grain (not among the query dimensions).\n  at metric …"
          + SUGGEST + "Wrap it in an aggregation (e.g., 'sum(…)', 'avg(…)'), or add it to the query dimensions. For COUNT(*), use 'count(<dataset>.*)'.",
@@ -439,8 +489,6 @@ ROWS: Tuple[LedgerRow, ...] = (
          message="This metric references row-level …, not available at the query grain (not among the query dimensions).\n  at metric …"
          + SUGGEST + "Add the row-level reference to the query dimensions, or aggregate it.",
          category="checker", family="positions", user=True, owner="checker"),
-    _row(module=_EE, function="check_canonical_alias_shadows_field", exc="CanonicalAliasShadowsFieldError", message="",
-         category="checker", family="names", user=True, owner="checker"),
     _row(module=_EE, function="check_duplicate_metric_name", exc="DuplicateMetricNameError", message="",
          category="checker", family="names", user=True, owner="checker"),
     _row(module=_EE, function='check_dimension_call_known', exc='UnknownGranularityError',
@@ -469,6 +517,9 @@ ROWS: Tuple[LedgerRow, ...] = (
          category="checker", family='time-spine', user=True, owner="checker"),
     _row(module=_EE, function='check_unrelated_filter_sides', exc='UnrelatedDatasetError',
          message='The filter condition … reads … together with another dataset, but no relationship path reaches … from the population …: each condition must read one side alone.\n  suggestion: Split it into AND-ed conditions that each read one dataset.',
+         category="checker", family='unrelated-datasets', user=True, owner="checker"),
+    _row(module=_EE, function='check_reaggregation_in_one_group', exc='UnrelatedDatasetError',
+         message='Metric … re-aggregates over the product …, which is computed only for an operand homed in one of its groups, with no partition_by= and no window= of its own.\n  suggestion: Re-aggregate one group\'s datasets without partition_by= or window=, or query that group alone.',
          category="checker", family='unrelated-datasets', user=True, owner="checker"),
     _row(module=_EE, function='check_unrelated_row_read', exc='UnrelatedDatasetError',
          message='… reads …, which no relationship path reaches from the population …: it meets … as a product, so it is read only through aggregates.\n  at …\n  suggestion: …',
@@ -547,4 +598,29 @@ ROWS: Tuple[LedgerRow, ...] = (
          message='Order key … is a list, which has no sort order.'
          + SUGGEST + 'Order by a scalar field, or by length(...) of the list.',
          category='checker', family='lists', user=True, owner='checker'),
+    _row(module=_EE, function="check_row_window", exc="WindowFunctionError",
+         message="The window `…` names no dataset, so no rows to run over: it reads no field, or only the time "
+         "spine's." + SUGGEST + "Read a field of the dataset whose rows it numbers or aggregates, e.g. ORDER BY "
+         "orders.id.",
+         category="checker", family="windows", user=True, owner="checker"),
+    _row(module=_EE, function="_check_window_operands", exc="WindowFunctionError",
+         message="The window `…` reads `…` per cell, but it is neither aggregate-valued nor determined by the "
+         "window's operand grain." + SUGGEST + "Add `…` as a dimension, or aggregate it.",
+         category="checker", family="windows", user=True, owner="checker"),
+    _row(module=_EE, function="check_keyless_window_anchor", exc="WindowFunctionError",
+         message="The window `…` runs over the rows of …, which has no primary key, read from another dataset's "
+         "rows: its values cannot be matched back to those rows." + SUGGEST + "Declare a primary key on …, or "
+         "compute the window in an inner raw-row stage over … and read it from there.",
+         category="checker", family="windows", user=True, owner="checker"),
+    _row(module=_EE, function="_require_temporal", exc="DateOperandTypeError",
+         message="…() does not take `…`: it is a time of day (Time), which only hour, minute and second read."
+         + SUGGEST + "Read a part with date_part('hour' | 'minute' | 'second', x), or pass a DATE / TIMESTAMP value.",
+         category="checker", family="time-of-day", user=True, owner="checker"),
+    _row(module=_EE, function="_refuse_time_of_day", exc="ScalarOperandTypeError",
+         message="`…` …: `…` is a time of day (Time)." + SUGGEST + "A time of day compares with another time of day "
+         "(or a 'HH:MM:SS' string) and takes no arithmetic; read its parts with hour(), minute() and second().",
+         category="checker", family="time-of-day", user=True, owner="checker"),
+    _row(module=_EE, function="_time_literal", exc="TimeLiteralError",
+         message="'…' is not a time of day." + AT + "comparison with `…`" + SUGGEST + "Write ….",
+         category="checker", family="time-of-day", user=True, owner="checker"),
 )

@@ -35,6 +35,7 @@ def test_token_entry_is_kept_verbatim(ds_type: str) -> None:
 @pytest.mark.parametrize(("ds_type", "token"), [
     ("postgres", "POSTGRES"), ("postgresql", "POSTGRES"), ("duckdb", "DUCKDB"), ("sqlite", "SQLITE"),
     ("sqlserver", "TSQL"), ("mssql", "TSQL"), ("mariadb", "MYSQL"), ("athena", "PRESTO"),
+    ("motherduck", "DUCKDB"),
 ])
 def test_alias_tokens(ds_type: str, token: str) -> None:
     assert ossie_token(ds_type) == token

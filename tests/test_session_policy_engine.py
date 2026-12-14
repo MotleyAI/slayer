@@ -18,6 +18,7 @@ from slayer.core.policy import (
 )
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.sql.dialects import ReflectedColumn, SqliteDialect
+from slayer.sql.dialects.reflection import TableLocation
 from slayer.sql.session_policy import ScopedTable
 from slayer.storage.yaml_storage import YAMLStorage
 
@@ -177,6 +178,25 @@ async def test_schema_resolves_ast_first(engine: SlayerQueryEngine, tmp_path, mo
         column="org",
     )
     assert seen["schema"] == "ast_schema"
+
+
+class _CapturingClient:
+    def __init__(self) -> None:
+        self.locations: list[TableLocation] = []
+
+    async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]:
+        self.locations.append(location)
+        return _cols("org")
+
+
+async def test_a_quoted_default_schema_is_probed_quoted(engine: SlayerQueryEngine, monkeypatch: pytest.MonkeyPatch):
+    client = _CapturingClient()
+    monkeypatch.setattr(engine, "client_for", lambda _ds: client)
+    ds = DatasourceConfig(name="sf", type="snowflake", host="acct", schema_name='"tenant"')
+    assert await engine._column_present(datasource=ds, scoped_table=ScopedTable(name="orders"), column="org") is True
+    (location,) = client.locations
+    assert location.schema_name == "tenant"
+    assert getattr(location.schema_name, "quote", None) is True
 
 
 # ===========================================================================

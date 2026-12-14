@@ -6,17 +6,16 @@ decorate live in ``slayer.ir.prebound``.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from contextvars import ContextVar
 from decimal import Decimal
 from types import MappingProxyType
-from typing import Callable, Generator, Mapping, Optional, Tuple
+from typing import Callable, Mapping, Optional, Tuple
 
-from slayer.core.enums import DataType
+from slayer.core.enums import OBSERVED_VALUE_AGGREGATIONS, DataType
 from slayer.core.errors import SlayerError
 from slayer.core.format import NumberFormat
 from slayer.core.keys import (
     AggregateKey,
+    AttachedKey,
     CastKey,
     FieldElementFn,
     FieldKey,
@@ -31,7 +30,7 @@ from slayer.core.keys import (
     aggregation_source_type,
     list_element_type,
     list_valued,
-    prepend_value_key,
+    unmasked,
     value_type,
     walk_value_keys,
 )
@@ -45,6 +44,7 @@ from slayer.core.relationship_walker import (
 )
 from slayer.core.models import (
     VALUE_PLACEHOLDER,
+    DatasetField,
     SlayerDataset,
     aggregation_definition,
     builtin_semantics,
@@ -61,85 +61,65 @@ from slayer.sql.dialects import SqlDialect, dialect_for_ds_type, get_dialect
 from slayer.sql.naming import expression_source_leaf
 
 __all__ = [
-    "PlaceholderTypes",
+    "AttachedTyping",
     "SlotTyping",
-    "minted_placeholders",
     "dimension_key_format_description",
     "field_aggregate_type",
     "key_element_type",
     "metric_key_format_description",
     "metric_key_preserves_native_type",
     "scope_field_type",
+    "value_field",
 ]
 
-_NO_PLACEHOLDERS: Mapping[ValueKey, ValueKey] = MappingProxyType({})
-# A minted regroup placeholder's type in the plan that minted it, by leaf.
-PlaceholderTypes = Mapping[str, Callable[[], Optional[DataType]]]
-#: The placeholders minted by each enclosing plan still compiling, innermost last.
-_MINTED: ContextVar[Tuple[PlaceholderTypes, ...]] = ContextVar("_MINTED", default=())
+class AttachedTyping:
+    """An attached value's types: its original's, as the plan that minted it types it."""
 
+    def __init__(self, *, original: ValueKey, typing: "SlotTyping") -> None:
+        self.original = original
+        self._typing = typing
 
-@contextmanager
-def minted_placeholders(types: PlaceholderTypes) -> Generator[None]:
-    """Make ``types`` (a live mapping) visible to every plan compiled inside the block."""
-    token = _MINTED.set((*_MINTED.get(), types))
-    try:
-        yield
-    finally:
-        _MINTED.reset(token)
+    def value(self) -> Optional[DataType]:
+        return self._typing.value_type(self.original)
 
+    def element(self) -> Optional[DataType]:
+        typing = self._typing
+        return list_element_type(self.original, field_type=typing.field_type, field_element=typing.field_element)
 
-def _minted_type(leaf: str) -> Optional[Callable[[], Optional[DataType]]]:
-    for types in reversed(_MINTED.get()):
-        found = types.get(leaf)
-        if found is not None:
-            return found
-    return None
+    def native(self) -> bool:
+        return self._typing.native(self.original)
 
 
 class SlotTyping:
-    """The one derivation of a key's type over a scope: field leaves through the bundle (a regroup placeholder by
-    its original key), expression aggregations by their definition."""
+    """The one derivation of a key's type over a scope: field leaves through the bundle, an attached value by its
+    statement's ``attached`` typings, expression aggregations by their definition."""
 
     def __init__(
         self, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
-        placeholders: Mapping[ValueKey, ValueKey] = _NO_PLACEHOLDERS,
+        attached: Mapping[str, AttachedTyping] = MappingProxyType({}),
     ) -> None:
         self._base_type = scope_field_type(scope=scope, bundle=bundle)
         self._base_element = scope_field_element(scope=scope, bundle=bundle)
-        self._placeholders = placeholders
+        self._attached = attached
         self._population = scope.population
         self._datasets = bundle.datasets_by_name
         self._dialect = bundle.dialect
 
-    def with_placeholders(self, placeholders: Mapping[ValueKey, ValueKey]) -> "SlotTyping":
-        """This typing, regroup placeholders resolving to their original keys."""
-        typing = object.__new__(SlotTyping)
-        typing.__dict__.update(self.__dict__, _placeholders={**self._placeholders, **placeholders})
-        return typing
-
-    def _original(self, key: object) -> Optional[ValueKey]:
-        """A placeholder's original key, re-anchored at the path it is read through."""
-        if not isinstance(key, FieldKey):
-            return None
-        found = self._placeholders.get(key)
-        if found is None and key.path:
-            local = self._placeholders.get(FieldKey(leaf=key.leaf))
-            found = None if local is None else prepend_value_key(local, host_path=key.path)
-        return found
+    @property
+    def population(self) -> Optional[SlayerDataset]:
+        return self._population
 
     def field_type(self, key: object) -> Optional[DataType]:
-        original = self._original(key)
-        if original is not None:
-            return self.value_type(original)
-        minted = _minted_type(key.leaf) if isinstance(key, FieldKey) else None
-        return minted() if minted is not None else self._base_type(key)
+        if isinstance(key, AttachedKey):
+            found = self._attached.get(key.attach)
+            return None if found is None else found.value()
+        return self._base_type(key)
 
     def field_element(self, key: object) -> Optional[DataType]:
-        original = self._original(key)
-        if original is None:
-            return self._base_element(key)
-        return list_element_type(original, field_type=self.field_type, field_element=self.field_element)
+        if isinstance(key, AttachedKey):
+            found = self._attached.get(key.attach)
+            return None if found is None else found.element()
+        return self._base_element(key)
 
     def value_type(self, key: object) -> Optional[DataType]:
         """``key``'s type (a cast's target, opaque ones included); ``None`` only for NULL or an unresolvable field."""
@@ -161,6 +141,9 @@ class SlotTyping:
         """Whether ``key``'s type is the database's own: every field leaf left untyped is a field declaring no type."""
         if self.value_type(key) is not None:
             return False
+        if isinstance(key, AttachedKey):
+            found = self._attached.get(key.attach)
+            return found is not None and found.native()
         unresolved = [k for k in walk_value_keys(key) if isinstance(k, (FieldKey, FieldSqlKey)) and self.field_type(k) is None]
         return bool(unresolved) and all(self._untyped(k) for k in unresolved)
 
@@ -195,6 +178,12 @@ class SlotTyping:
                 dataset=self._population, datasets_by_name=self._datasets, key=k), "db_type", None))
             for k in walk_value_keys(key) if isinstance(k, (FieldKey, FieldSqlKey))
         )
+
+    def list_element(self, key: ValueKey) -> Optional[DataType]:
+        """The element type of a list-valued ``key`` (``OPAQUE`` when it cannot be told); ``None`` for a scalar."""
+        if not list_valued(key, field_type=self.field_type):
+            return None
+        return list_element_type(key, field_type=self.field_type, field_element=self.field_element) or DataType.OPAQUE
 
     def element_type_of(self, key: ValueKey, data_type: Optional[DataType]) -> Optional[DataType]:
         """A list's element type (OPAQUE when it cannot be told); ``None`` for a scalar."""
@@ -358,10 +347,22 @@ def metric_key_format_description(
         dataset=dataset, metric_name=name, aggregation=key.agg,
         source_type=aggregation_source_type(key.source, field_type=_dataset_types(dataset=dataset, bundle=bundle)),
     )
-    if name == "*":
-        return fmt, None
-    col = dataset.get_field(name)
+    col = value_field(key, dataset=dataset, datasets_by_name={})
     return fmt, (col.description if col is not None else None)
+
+
+def value_field(
+    key: ValueKey, *, dataset: SlayerDataset, datasets_by_name: dict[str, SlayerDataset],
+) -> Optional[DatasetField]:
+    """The field whose own values ``key`` takes: the field itself (bucketed or not), or the field an observed-value
+    aggregate reads; ``None`` for anything else."""
+    if isinstance(key, TimeTruncKey):
+        key = key.source
+    elif isinstance(key, AggregateKey):
+        if key.agg.lower() not in OBSERVED_VALUE_AGGREGATIONS:
+            return None
+        key = unmasked(key.source)
+    return dataset_field(dataset=dataset, datasets_by_name=datasets_by_name, key=key)
 
 
 def dimension_key_format_description(

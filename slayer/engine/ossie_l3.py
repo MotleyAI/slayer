@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, InstanceOf, ConfigDict
 
 from slayer.core.enums import DataType, TypeKind
 from slayer.core.errors import OssieErrorCode, OssieQueryError
@@ -14,9 +14,9 @@ from slayer.core.models import SlayerDataset, is_key_set_unique
 from slayer.core.names import NAME_PATTERN, match_name, normalized_identifier
 from slayer.core.ossie_conformance import FilterReading, LiteralComparison, is_iso_temporal, read_filter
 from slayer.core.ossie_steps import ossie_from
-from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, deprecated_inputs_of
+from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, deprecated_inputs_of, query_stages
 from slayer.core.relationship_walker import unique_key_sets
-from slayer.core.semantic_model import ModelScopedMetric
+from slayer.core.semantic_model import MetricProblem, ModelScopedMetric
 from slayer.core.syntax import DottedRef, Ref, bind_variables, parse_expr
 from slayer.engine.population.inference import query_datasource
 from slayer.engine.response_meta import ResponseAttributes
@@ -126,7 +126,7 @@ def _bound(text: str, variables: Mapping[str, Any]) -> str:
     if not variables:
         return text
     try:
-        return bind_variables(text, variables, windows=True)
+        return bind_variables(text, variables)
     except ValueError:
         return text
 
@@ -199,7 +199,7 @@ class _Model(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     data_source: str
-    datasets: Dict[str, SlayerDataset]
+    datasets: Dict[str, InstanceOf[SlayerDataset]]
     metrics: List[ModelScopedMetric]
     steps: List[_Step]
 
@@ -278,7 +278,7 @@ def _zoned_stages(query: _Query, model: _Model) -> None:
         if metric is not None:
             read += _homes(_Target(kind="model_metric", name=metric.name, model_metric=metric), model)
     for name in dict.fromkeys(read):
-        if any(q.time_zone is not None for q in model.datasets[name].source_queries or ()):
+        if any(q.time_zone is not None for q in query_stages(model.datasets[name].source_queries or ())):
             raise _invalid(f"'time_zone' is not a part of an Ossie query; the query-backed dataset {name!r} it reads "
                            f"sets one")
 
@@ -470,7 +470,24 @@ def _metric_problems(metric: ModelScopedMetric, model: _Model, *, chain: Tuple[s
         named = model.metric(name, quoted=False)
         if named is not None and named.name not in chain:
             out += _metric_problems(named, model, chain=(*chain, metric.name))
+    for filtered in metric.analysis.filtered:
+        named = model.metric(filtered.name, quoted=False)
+        if named is not None and named.name not in chain:
+            out += _filter_problems(named, filtered.datasets, model, chain=(*chain, metric.name))
     return out
+
+
+def _filter_problems(named: ModelScopedMetric, datasets: List[str], model: _Model, *,
+                     chain: Tuple[str, ...]) -> List[MetricProblem]:
+    """A ``FILTER`` on ``named`` reading ``datasets``: Ossie refuses it when it reads another dataset than a component's
+    home."""
+    homes = _homes(_Target(kind="model_metric", name=named.name, model_metric=named), model, chain=chain)
+    for home in homes:
+        others = sorted({d for d in datasets if d.casefold() != home.casefold()})
+        if others:
+            return [MetricProblem(code=OssieErrorCode.E_AMBIGUOUS_MEASURE_GRAIN, evaluable=True, reason=(
+                f"filters {named.name} on {', '.join(others)}, not its component's own dataset {home}"))]
+    return []
 
 
 def _homes(target: _Target, model: _Model, *, chain: Tuple[str, ...] = ()) -> List[str]:
@@ -596,7 +613,7 @@ class _Input(BaseModel):
     raw: Any
     data_source: Optional[str] = None
     #: A saved query's judged stage, which the native run executes.
-    stage: Optional[SlayerQuery] = None
+    stage: Optional[InstanceOf[SlayerQuery]] = None
     #: The saved dataset's variable defaults, under the run's variables.
     defaults: Dict[str, Any] = {}
 

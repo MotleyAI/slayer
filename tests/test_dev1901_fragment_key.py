@@ -132,7 +132,7 @@ class TestUnionMembership:
 
 
 class TestAliasEncoding:
-    """Internal aliases derive from the full key: distinct templates never alias."""
+    """Internal aliases are named by the one namer over the key."""
 
     @staticmethod
     def _alias(weight) -> str:
@@ -145,8 +145,9 @@ class TestAliasEncoding:
         assert self._alias(FRAG) == self._alias(
             SqlFragmentKey(template="{r0} * {r1}", refs=(SPEND, POP)))
 
-    def test_distinct_templates_never_alias(self) -> None:
-        assert self._alias(FRAG) != self._alias(
+    def test_templates_differing_in_an_operator_share_an_alias(self) -> None:
+        # A fragment is named by its text; symbolic operators drop (queries/measure-naming).
+        assert self._alias(FRAG) == self._alias(
             SqlFragmentKey(template="{r0} + {r1}", refs=(SPEND, POP)))
 
     def test_distinct_refs_never_alias(self) -> None:

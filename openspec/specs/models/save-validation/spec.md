@@ -258,19 +258,19 @@ SHALL run read-only where the dialect supports it and SHALL always roll back.
   dialect supports it), so nothing it runs is committed
 
 ### Requirement: Saves judge what they add or change
-A save through SLayer SHALL apply its save-time checks to every definition the save adds or changes, and SHALL run the broken-dependents analysis over every stored definition that depends on what changed, as saves do today. A definition the save neither adds nor changes, and which depends on nothing the save changes, SHALL NOT be judged, so a stored definition that fails every query (allowed in a user-written document, `models/semantic-model-documents` › Entities SLayer cannot evaluate yet still load) never blocks an unrelated save. A definition SLayer is asked to add or change that is guaranteed to fail every query SHALL be refused, whether or not Ossie defines it.
+A save through SLayer SHALL apply its save-time checks to every definition the save adds or changes, and SHALL run the broken-dependents analysis over every stored definition that depends on what changed, as saves do today; a save that breaks a stored model-scoped metric SHALL be refused as `models/semantic-model-documents` › Explicit changes never break a model-scoped metric specifies. A definition the save neither adds nor changes, and which depends on nothing the save changes, SHALL NOT be judged, so a stored definition that fails every query (allowed in a user-written document, `models/semantic-model-documents` › Entities SLayer cannot evaluate yet still load) never blocks an unrelated save. A definition SLayer is asked to add or change that is guaranteed to fail every query SHALL be refused, whether or not Ossie defines it.
 
 #### Scenario: An unrelated edit beside a windowed metric
 - **WHEN** a stored document holds a model-scoped metric using `OVER`, and `edit_dataset` changes the description of one of its datasets
 - **THEN** the save succeeds and the windowed metric is unchanged
 
-#### Scenario: Authoring a windowed metric is refused
+#### Scenario: Authoring a windowed metric saves; an unwindowable function is refused
 - **WHEN** `edit_semantic_model` adds a model-scoped metric whose expression uses `OVER`
-- **THEN** the save fails with a typed error naming the metric and the window function
+- **THEN** the save succeeds and a query naming the metric returns its value; a metric windowing a function Ossie does not window (`last(orders.amount, orders.order_date) OVER ()`) fails the save with a typed error naming the metric and the function
 
 #### Scenario: Renaming a referenced field warns about dependents
 - **WHEN** a save renames the document field `orders.amount` that a model-scoped metric reads
-- **THEN** the save reports the metric as a broken dependent, exactly as a save of a standalone dataset reports broken dependents today
+- **THEN** the save is refused naming the metric and `orders.amount`, and nothing is stored
 
 ### Requirement: Saves re-validate the whole dataset or datasource
 
@@ -323,3 +323,44 @@ SHALL drop that key.
 - **WHEN** a dataset recording `[customer_id]` as enforced is saved with field `customer_id`
   reading another column, or a computed expression
 - **THEN** the stored dataset no longer records `[customer_id]` as enforced
+
+### Requirement: Dataset query variables do not use the reserved prefix
+Saving a dataset whose query variables, declared in `query_variables` or referenced in its SQL as `{name}`, include a name that starts with `__slayer_` SHALL fail with a message naming the variable, as a saved name with that prefix does. The check SHALL run in the save path only. A stored dataset with such a variable SHALL still load.
+
+#### Scenario: A reserved variable name
+- **WHEN** a dataset with the SQL `SELECT * FROM orders WHERE status <> '{__slayer_w0}'` and the query variable `__slayer_w0` is saved
+- **THEN** the save fails with a message naming `__slayer_w0`, and the same dataset with the variable `x` saves
+
+#### Scenario: A stored dataset with a reserved variable still loads
+- **WHEN** the storage already holds a dataset with the query variable `__slayer_w0`
+- **THEN** the dataset loads, and the storage lists it with its other datasets
+
+### Requirement: A custom aggregation named like a built-in warns
+Saving a dataset with a custom aggregation whose name equals a built-in aggregation's name compared without case, but not exactly, SHALL succeed and SHALL return a warning naming the dataset, the aggregation and the built-in, saying that every surface runs the built-in under that name. An aggregation with exactly a built-in's name SHALL get no such warning. An aggregation named `count` in another case SHALL get this warning and the GraphQL name warning for the reserved name `count`.
+
+#### Scenario: Another case
+- **WHEN** a dataset with the aggregation `Sum` and the expression `MAX({value})` is saved
+- **THEN** the save succeeds with one warning naming `Sum` and the built-in `sum`
+
+#### Scenario: Count in another case
+- **WHEN** a dataset with the aggregation `Count` and the expression `MAX({value})` is saved
+- **THEN** the save succeeds with one warning naming `Count` and the built-in `count`, and one warning that the GraphQL API leaves `Count` out as a reserved name
+
+#### Scenario: The exact name
+- **WHEN** a dataset that defines `weighted_avg` with its `weight` set is saved
+- **THEN** the save carries no such warning
+
+### Requirement: A save returns the warnings of its engine's providers
+An engine SHALL hold a list of save-warning providers, empty by default. After a dataset is saved, the engine SHALL give each provider the stored datasets as they were before the save, as they are after it, and the saved dataset, and SHALL return the warnings each provider gives with the save's other warnings, on every surface that saves through that engine. A provider SHALL never change or refuse a save: when a provider raises, the save SHALL still succeed, the error SHALL be logged, and the other providers' warnings SHALL be returned.
+
+#### Scenario: No provider
+- **WHEN** a dataset is saved through an engine with no provider registered
+- **THEN** the save returns only the warnings the engine itself gives
+
+#### Scenario: A provider's warning
+- **WHEN** a provider that returns one warning is registered on an engine, and a dataset is saved through it
+- **THEN** the save's warnings hold that warning, and the provider was given the datasets before the save, the datasets after it and the saved dataset
+
+#### Scenario: A provider that raises
+- **WHEN** a provider that raises and a provider that returns one warning are registered, and a dataset is saved
+- **THEN** the dataset is stored, the save returns the second provider's warning, and the server log has the first provider's error

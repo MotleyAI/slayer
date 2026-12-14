@@ -435,8 +435,8 @@ def _key_to(target: str, *, name: str | None = None) -> DatasetRelationship:
 class TestInheritedRelationships:
     def _detour(self, *, inherited: bool) -> dict[str, SlayerDataset]:
         """``orders → customers`` declared; ``orders → clients → qb → customers`` with ``qb → customers`` inherited
-        or declared."""
-        qb_edge = _key_to("customers")
+        or declared, joining on ``qb.id`` so the detour reaches another customer."""
+        qb_edge = DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"], cardinality=_M2O)
         return _by_name(
             _dataset("orders", _key_to("customers"), _key_to("clients")),
             _dataset("customers"),

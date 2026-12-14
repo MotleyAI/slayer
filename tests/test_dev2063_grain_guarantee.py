@@ -16,13 +16,14 @@ from pydantic import ValidationError
 from slayer.core.errors import MaterialisationStageError
 from slayer.core.enums import DataType
 from slayer.core.keys import (
-    REGROUP_LEAF_PREFIX,
     AggregateKey,
+    AttachedKey,
     ArithmeticKey,
     FieldKey,
     LiteralKey,
     Phase,
 )
+from slayer.core.models import SlayerDataset
 from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.engine.plan import plan_query
 from slayer.ir.planned import (
@@ -254,7 +255,7 @@ _BASE = Stage(kind=StageKind.BASE)
 _REGION = FieldKey(path=(), leaf="region")
 _CITY = FieldKey(path=(), leaf="city")
 _SUM = AggregateKey(source=FieldKey(path=(), leaf="amount"), agg="sum")
-_PLACEHOLDER = FieldKey(path=(), leaf=f"{REGROUP_LEAF_PREFIX}0__amount_sum")
+_PLACEHOLDER = AttachedKey(attach="a0", on=(("p_d", _REGION),))
 
 
 def _stage_error(build: Callable[[], object]) -> str:
@@ -286,7 +287,8 @@ def _hidden(sid: str, key, *, needs_field: bool = True) -> ValueSlot:
 
 def _producer() -> PlannedQuery:
     return PlannedQuery(source_relation="orders", row_slots=[_dim("p_d")],
-                        aggregate_slots=[_metric("p_m")], projection=["p_d", "p_m"], grain=["p_d"])
+                        aggregate_slots=[_metric("p_m")], projection=["p_d", "p_m"], grain=["p_d"],
+                        render_source_dataset=SlayerDataset(name="orders", sql_table="orders", data_source="test"))
 
 
 def _row_attach(host_key: FieldKey = _REGION) -> RegroupAttachPlan:
@@ -349,6 +351,7 @@ class TestGrainDeterminationInvariant:
         producer = PlannedQuery.model_construct(
             source_relation="orders", row_slots=[_dim("p_d"), _hidden("p_h", _CITY)],
             aggregate_slots=[_metric("p_m")], projection=["p_d", "p_m"], grain=["p_d"],
+            render_source_dataset=SlayerDataset(name="orders", sql_table="orders", data_source="test"),
         )
         attach = RegroupAttachPlan.model_construct(producer_plan=producer, alias_hint="p",
                                                    attach_phase="combined")

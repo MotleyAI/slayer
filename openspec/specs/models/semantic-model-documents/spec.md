@@ -98,7 +98,18 @@ Each top-level metric SHALL become a model-scoped metric of the document's datas
 - **THEN** a query naming the metric `revenue_per_customer` returns that metric's value
 
 ### Requirement: Every construct the 1.x importer converted keeps its meaning natively
-Each Ossie construct `slayer import-osi` converted in 1.x SHALL evaluate natively, from the stored expression, with the meaning the 1.x conversion gave it: `agg(x) FILTER (WHERE p)` for every supported aggregation (including `COUNT(*)`, `COUNT(DISTINCT x)` and percentiles) as the aggregation over the rows where `p` holds, never removing result groups; `STDDEV_SAMP`, `STDDEV_POP`, `VAR_SAMP`, `VAR_POP`, `CORR`, `COVAR_SAMP`, `COVAR_POP` and `APPROX_COUNT_DISTINCT`; `ARRAY_AGG(DISTINCT x)` as `collect(x)`, `ARRAY_CONTAINS(a, v)` and `v = ANY(a)` as `contains(a, v)`, `ARRAY_LENGTH(a)` and `CARDINALITY(a)` as `length(a)`, with SLayer's NULL conventions; non-bare aggregate operands; `COUNT(list_field)` counting non-NULL lists; date literals compared with temporal fields as instants (a date-only literal at its midnight); and `source.column` in dataset-scoped metrics. A field or metric expression with no form SLayer can run on the datasource SHALL be translated in memory at load from the first readable candidate (top-level `sql`, an `OSSIE_SQL_2026` entry, an `ANSI_SQL` entry, then any readable SQL dialect entry, document order within a step) and SHALL NOT be written back. A construct the 1.x importer reported as unconverted SHALL load per "Entities SLayer cannot evaluate yet still load".
+Each Ossie construct `slayer import-osi` converted in 1.x SHALL evaluate natively, from the stored expression, with the meaning the 1.x conversion gave it. These constructs are:
+- `agg(x) FILTER (WHERE p)` for every supported aggregation (including `COUNT(*)`, `COUNT(DISTINCT x)` and percentiles), as the aggregation over the rows where `p` holds, never removing result groups;
+- `STDDEV_SAMP`, `STDDEV_POP`, `VAR_SAMP`, `VAR_POP`, `CORR`, `COVAR_SAMP`, `COVAR_POP` and `APPROX_COUNT_DISTINCT`;
+- `ARRAY_AGG(DISTINCT x)` as `collect(x)`, `ARRAY_CONTAINS(a, v)` and `v = ANY(a)` as `contains(a, v)`, `ARRAY_LENGTH(a)` and `CARDINALITY(a)` as `length(a)`, all with SLayer's NULL conventions. So `ARRAY_AGG(DISTINCT x)` drops NULL inputs, returns an empty list for a cell with no input, and sorts its elements. On a database without lists it is refused with the typed list error;
+- non-bare aggregate operands;
+- `COUNT(list_field)` counting non-NULL lists;
+- date literals compared with temporal fields as instants (a date-only literal at its midnight);
+- `source.column` in dataset-scoped metrics.
+
+A field or metric expression with no form SLayer can run on the datasource SHALL be translated in memory at load from the first readable candidate, and SHALL NOT be written back. The candidates are tried in this order: top-level `sql`, an `OSSIE_SQL_2026` entry, an `ANSI_SQL` entry, then any readable SQL dialect entry, in document order within each step.
+
+A construct the 1.x importer reported as unconverted SHALL load per "Entities SLayer cannot evaluate yet still load".
 
 #### Scenario: A FILTER aggregate keeps every group
 - **WHEN** a dataset metric `paid` has expression `SUM(amount) FILTER (WHERE status = 'paid')` and a query groups it by `orders.region` where one region has no paid orders
@@ -112,12 +123,16 @@ Each Ossie construct `slayer import-osi` converted in 1.x SHALL evaluate nativel
 - **WHEN** a document's model-scoped metric `gross_revenue` has only the entry `{dialect: ANSI_SQL, expression: SUM(orders.total_amount)}`
 - **THEN** a query naming `gross_revenue` returns the sum of `orders.total_amount`, and the document's text is unchanged
 
-### Requirement: Entities SLayer cannot evaluate yet still load
-A field or metric of a valid document whose expression SLayer cannot evaluate yet SHALL load with a structured load warning naming the entity and the reason, visible on `inspect`, `datasets_summary` and search results, and reported by `slayer import-osi`. These are: a window function; a model-scoped metric reading a field unqualified or outside an aggregate; an expression whose runnable form SLayer's expression reader cannot parse (for example a subquery); a dataset-scoped metric that evaluates a measure of its dataset's source with `AGG(source.measure)` (SLayer's sources expose no measure columns, and Ossie requires a consumer to reject `AGG` on a column that is not a measure and never to replace it with an ordinary aggregate); and any model-scoped metric that reaches such an entity, directly through `AGG(d.m)` or transitively through other model-scoped metrics, whose warning SHALL name the dependency chain. Every query reading the entity SHALL fail with a typed error naming it and the reason; no other entity SHALL be affected. A save SLayer authors that adds or changes a definition to one SLayer cannot evaluate SHALL be refused with that typed error; an unchanged entity that loaded with a warning SHALL survive saves of other parts of its document.
+#### Scenario: ARRAY_AGG DISTINCT follows collect's NULL conventions
+- **WHEN** an imported dataset metric `statuses` has expression `ARRAY_AGG(DISTINCT status)` over the statuses `paid`, `paid`, NULL and `open`, and a query reads it once with no dimension and once grouped by a field that gives one group no rows with a non-NULL status
+- **THEN** on DuckDB it returns `['open', 'paid']` with no NULL element, and the empty group gets `[]`; on SQLite the query fails with the typed list error
 
-#### Scenario: A windowed field loads and fails only when read
-- **WHEN** a document declares a field `running_total` with expression `SUM(amount) OVER (ORDER BY order_date)` beside a field `amount`
-- **THEN** the document loads, `inspect` shows the warning on `running_total`, a query of `sum(sales.amount)` succeeds, and a query reading `sales.running_total` fails with a typed error naming `running_total`
+### Requirement: Entities SLayer cannot evaluate yet still load
+A field or metric of a valid document whose expression SLayer cannot evaluate yet SHALL load with a structured load warning naming the entity and the reason, visible on `inspect`, `datasets_summary` and search results, and reported by `slayer import-osi`. These are: a model-scoped metric reading a field unqualified or outside an aggregate; an expression whose runnable form SLayer's expression reader cannot parse (for example a subquery); a dataset-scoped metric that evaluates a measure of its dataset's source with `AGG(source.measure)` (SLayer's sources expose no measure columns, and Ossie requires a consumer to reject `AGG` on a column that is not a measure and never to replace it with an ordinary aggregate); and any model-scoped metric that reaches such an entity, directly through `AGG(d.m)` or transitively through other model-scoped metrics, whose warning SHALL name the dependency chain. Every query reading the entity SHALL fail with a typed error naming it and the reason; no other entity SHALL be affected. A save SLayer authors that adds or changes a definition to one SLayer cannot evaluate SHALL be refused with that typed error; an unchanged entity that loaded with a warning SHALL survive saves of other parts of its document. A window function SHALL NOT make an entity one SLayer cannot evaluate: a windowed field, a windowed metric and a metric reading either SHALL load without a warning and SHALL be evaluated (`queries/window-functions`).
+
+#### Scenario: A windowed field and metric load and evaluate
+- **WHEN** a document declares a field `running_total` with expression `SUM(amount) OVER (ORDER BY order_date)` beside a field `amount`, and a model-scoped metric `running` with expression `SUM(SUM(sales.amount)) OVER ()`
+- **THEN** the document loads with no warning on either, `slayer import-osi` reports neither as not evaluable, and queries reading `sales.running_total` and `running` return their values; neither fails
 
 #### Scenario: An expression SLayer cannot parse loads not evaluable
 - **WHEN** a document declares a field `flag` with expression `(SELECT 1)` beside a field `amount`
@@ -186,10 +201,10 @@ Any change to a document's content or membership, by SLayer or by an external ed
 - **THEN** the query resolves the new field without restarting the engine
 
 ### Requirement: Deleting document entities runs the dataset cascades
-Deleting a document dataset SHALL run the same cascade as deleting a standalone dataset (its embeddings, its memory entities, relationships of other datasets that target it) and SHALL remove its relationships from the document; model-scoped metrics reading it SHALL get the broken-dependent warning saves give today. Deleting a document SHALL delete each of its datasets through that cascade, plus the embeddings of the document and of its model-scoped metrics.
+Deleting a document dataset SHALL run the same cascade as deleting a standalone dataset (its embeddings, its memory entities, relationships of other datasets that target it) and SHALL remove its relationships from the document; a delete that would break a model-scoped metric SHALL be refused as "Explicit changes never break a model-scoped metric" specifies. Deleting a document SHALL delete each of its datasets through that cascade, plus the embeddings of the document and of its model-scoped metrics.
 
 #### Scenario: Deleting a document dataset strips memory entities
-- **WHEN** a memory links the entity `shop.orders` and the document dataset `orders` is deleted
+- **WHEN** a memory links the entity `shop.orders`, no model-scoped metric reads `orders`, and the document dataset `orders` is deleted
 - **THEN** the memory no longer lists `shop.orders` and the document no longer declares `orders` or its relationships
 
 ### Requirement: Access filtering covers documents
@@ -204,11 +219,27 @@ An access-filtered view SHALL read every document dataset the caller cannot acce
 - **THEN** each call fails with a typed error naming `source` and its line, the stored text is unchanged, and a bypass caller can read and delete it
 
 ### Requirement: Fields without a datatype load with an unknown type
-A field that declares no `datatype` SHALL load with an unknown type that no check or coercion reads. The engine SHALL resolve unknown types before binding a query that reads them, once per engine and storage fingerprint, without blocking the event loop, from the live type of the field's expression; the resolved type SHALL NOT be persisted. A save-time check that needs an unknown type SHALL be deferred to the query-time check.
+A field that declares no `datatype` SHALL load with an unknown type that no check or coercion reads. The engine SHALL resolve unknown types before binding a query that reads them, once per engine and storage fingerprint, without blocking the event loop, from the live type of the field's expression. The resolved type SHALL NOT be persisted. A save-time check that needs an unknown type SHALL be deferred to the query-time check.
+
+On SQLite, whose values carry their own types, the live type SHALL be the one SLayer's SQLite ingestion gives, from one classification shared with ingestion:
+- A field that reads one source column SHALL get the column's declared type, refined by the bounded sample of its stored values exactly as ingestion refines it. The declared type is kept when the sample is empty, all NULL or saturated, or the probe fails.
+- Any other field SHALL get its type from the same bounded census over a sample of its values. With no non-NULL value in the sample it SHALL be String.
 
 #### Scenario: An untyped numeric field aggregates
 - **WHEN** a document field `amount` with expression `amount` declares no `datatype` and its source column is a decimal
 - **THEN** `sum(orders.amount)` returns the column's sum and the document's text is unchanged
+
+#### Scenario: An untyped SQLite column aggregates
+- **WHEN** on SQLite a document declares the fields `amount` (expression `amount`, over a REAL column), `qty` (expression `qty`, over an INTEGER column) and `doubled` (expression `amount * 2`), none with a `datatype`
+- **THEN** `sum(orders.amount)`, `sum(orders.qty)` and `sum(orders.doubled)` return the sums the source table gives, and the document's text is unchanged
+
+#### Scenario: SQLite typing agrees with ingestion
+- **WHEN** on SQLite an untyped document field reads one source column, and that table is also ingested, for each of these columns: declared INTEGER with integer values, declared INTEGER holding a real value, declared REAL in an empty table, declared INTEGER holding only NULLs, declared TEXT holding numeric text, declared TEXT holding non-numeric text, and holding a blob
+- **THEN** the field's resolved type equals the type ingestion gives that column in every case
+
+#### Scenario: An untyped SQLite expression over no rows is String
+- **WHEN** on SQLite an untyped document field has expression `amount * 2` and the source table has no rows
+- **THEN** the field resolves to String, as it does today
 
 ### Requirement: Surfaces create, list, inspect, edit and delete documents
 MCP SHALL offer `create_semantic_model` (from Ossie document content, or from `datasets` naming standalone datasets to move into the new document), `edit_semantic_model` (document fields, model-scoped metrics, relationships, and `add_datasets` moving standalone datasets in) and `delete_semantic_model`; `inspect` SHALL accept `entity_type="semantic_model"`, and `datasets_summary` SHALL show each dataset's document and each datasource's model-scoped metrics. REST SHALL expose `/semantic-models` (list, get by `{data_source}/{name}`, create, replace, delete); the Python client SHALL offer the same operations, sync and async; the CLI SHALL offer `slayer semantic-models list|show|delete`. Moving a standalone dataset into a document SHALL keep its content exactly, through the mapping of "Dataset tools edit a document's datasets through the document".
@@ -244,14 +275,14 @@ A corpus vendored with provenance pinning the upstream apache/ossie commit SHALL
 - **THEN** it yields SQL in every dialect, or the same typed error in every dialect
 
 ### Requirement: Upstream's wide-table cases are the query oracle
-Every case of upstream `compliance/wide_table/cases` SHALL run against its named fixture model, stored as a native document over its SQL data seeded into each Tier-1 database (`compatibility/ossie-compliance`), with its `query.json` submitted verbatim under `conformance="ossie-l3"` (`queries/ossie-l3-binding`). A row case (`a*`) SHALL return exactly the expected rows, compared as a multiset by logical type, with the result columns named and ordered as the expected header; an error case (`e*`) SHALL raise its expected Ossie code. Every row case SHALL also return exactly the expected rows under the default conformance.
+Every upstream case script `compliance/wide_table/<case>.ost` SHALL run against the model its script loads, stored as a native document over the SQL data its script connects to, seeded into each Tier-1 database (`compatibility/ossie-compliance`), with the query of its `executeLower` submitted verbatim under `conformance="ossie-l3"` (`queries/ossie-l3-binding`). A row case (`a*`) SHALL return exactly the script's expected rows, compared as a multiset by logical type, with the result columns named and ordered as the expected header; an error case (`e*`) SHALL raise the Ossie code its expected error starts with. The script's lowering SQL is not part of the oracle. Every row case SHALL also return exactly the expected rows under the default conformance.
 
 #### Scenario: The model-scoped metric components case
-- **WHEN** case `a08_model_metric_components` runs on the `retail` fixture
+- **WHEN** case `a08_model_metric_components` runs on the `retail` data and `retail_model`
 - **THEN** the result equals its expected rows on every Tier-1 database
 
 #### Scenario: Error cases raise their codes under strict
-- **WHEN** case `e16_partial_dimension_reachability` runs on the `retail` fixture under `conformance="ossie-l3"`
+- **WHEN** case `e16_partial_dimension_reachability` runs on the `retail` data and `retail_model` under `conformance="ossie-l3"`
 - **THEN** it raises `E_PARTIAL_DIMENSION_REACHABILITY`, while the same query under the default conformance answers
 
 #### Scenario: Output names label the strict result
@@ -261,6 +292,10 @@ Every case of upstream `compliance/wide_table/cases` SHALL run against its named
 #### Scenario: A NULL group matches on every database
 - **WHEN** case `a17_unmatched_home_null_group` runs on SQL Server, ClickHouse and BigQuery
 - **THEN** its NULL-keyed row equals the expected row on each
+
+#### Scenario: A quoted cell keeps its text
+- **WHEN** an expected table cell is written quoted, such as `"a|b"` or `""`
+- **THEN** it is compared as the string it encodes, `a|b` or the empty string, not split or read as NULL
 
 ### Requirement: SLayer's round trip grades portable on upstream's ladder
 `slayer ossie-roundtrip <in> <out>` SHALL import the input document natively into scratch storage and export it to `<out>`. Upstream's portability grader, vendored with the corpus, SHALL grade every element of rungs m0–m8 `PORTABLE` through it.
@@ -350,3 +385,105 @@ dataset without one with no enforced keys.
 #### Scenario: Enforced keys round-trip
 - **WHEN** a document dataset is saved with `enforced_keys: [[customer_id]]`
 - **THEN** it loads with the same enforced keys
+
+### Requirement: Explicit changes never break a model-scoped metric
+A model-scoped metric's references are the datasets it reads, each field `d.f` it reads, each dataset metric it evaluates as `AGG(d.m)`, and each model-scoped metric it reads by name. A change breaks a stored model-scoped metric when, after it, the metric reaches, directly or through other model-scoped metrics, an unresolved reference it did not reach before. An explicit change SHALL be refused, writing nothing, when it breaks a stored model-scoped metric: saving, editing, deleting or moving a dataset to another datasource, saving a document dataset's SLayer extensions, and saving, editing or deleting a semantic-model document. The refusal SHALL list every model-scoped metric the change breaks, with its semantic model and the reference or dependency chain that breaks it, together with every stored ontology mapping the change breaks (`ontologies/ontology-documents`), in one error. A reference already unresolved before the change SHALL NOT cause a refusal. When a broken metric is hidden from the caller by access tags, the refusal SHALL be a hidden-content conflict that names no hidden content. Database-driven changes (ingest, drift cleanup, live-schema refinement) SHALL apply, warn naming each model-scoped metric they break and why, and move each broken metric written in the document's Ossie core into the document's `SLAYER` entry, so the stored document stays Ossie-valid. A model-scoped metric with an unresolved reference, or reading such a metric through other model-scoped metrics, SHALL be unloadable, with a diagnostic naming the reference or the dependency chain; every other entity SHALL load. Every surface SHALL report a refusal with every broken metric; REST SHALL answer it with 400.
+
+#### Scenario: Deleting a dataset a metric reads is refused
+- **WHEN** document `sales` declares the model-scoped metric `revenue_per_customer` reading `customers.customer_id`, and dataset `customers` is deleted
+- **THEN** the delete is refused naming `revenue_per_customer` of `sales` and `customers`, and the document is unchanged
+
+#### Scenario: Removing a field a metric reads is refused
+- **WHEN** the model-scoped metric `amount_total` (`SUM(orders.amount)`) reads `orders.amount`, and a save of dataset `orders` drops field `amount`
+- **THEN** the save is refused naming `amount_total` and `orders.amount`, and nothing is stored
+
+#### Scenario: Renaming a field a metric reads is refused
+- **WHEN** a save of dataset `orders` renames field `amount`, which `amount_total` reads, to `amount_usd`
+- **THEN** the save is refused naming `amount_total` and `orders.amount`, and nothing is stored
+
+#### Scenario: Removing a dataset metric a metric evaluates is refused
+- **WHEN** `revenue_per_customer` reads `AGG(orders.total_revenue)`, and a save of dataset `orders` removes or renames the dataset metric `total_revenue`
+- **THEN** the save is refused naming `revenue_per_customer` and `orders.total_revenue`, and nothing is stored
+
+#### Scenario: Removing a metric another metric reads is refused
+- **WHEN** the model-scoped metric `doubled` (`revenue_per_customer * 2`) reads `revenue_per_customer`, and `edit_semantic_model` removes `revenue_per_customer`
+- **THEN** the edit is refused naming `doubled` and `revenue_per_customer`, and the document is unchanged
+
+#### Scenario: A dependency chain is named
+- **WHEN** `doubled` reads `revenue_per_customer`, and dataset `customers` is deleted
+- **THEN** the delete is refused naming `revenue_per_customer`, and `doubled` with the chain through `revenue_per_customer` to `customers`
+
+#### Scenario: Replacing a document's text without a read dataset is refused
+- **WHEN** the text of document `sales` is replaced by one that keeps `revenue_per_customer` and drops dataset `customers`
+- **THEN** the save is refused naming `revenue_per_customer`, and the stored text is unchanged
+
+#### Scenario: Removing a SLayer-only field a metric reads is refused
+- **WHEN** a model-scoped metric reads the field `orders.net`, held only in the dataset's `SLAYER` entry, and saving the dataset's SLayer extensions drops `net`
+- **THEN** the save is refused naming the metric and `orders.net`, and nothing is stored
+
+#### Scenario: One refusal lists a mapping and a metric
+- **WHEN** a stored mapping maps `customers.region` and `revenue_per_customer` reads `customers`, and dataset `customers` is deleted
+- **THEN** the delete is refused in one error naming both the mapping and `revenue_per_customer`
+
+#### Scenario: A metric already unresolved blocks nothing new
+- **WHEN** a stored model-scoped metric reads `orders.discount`, which `orders` does not declare, and a save of `orders` changes the description of field `status`
+- **THEN** the save succeeds
+
+#### Scenario: A further break of a partly unresolved metric is refused
+- **WHEN** a stored model-scoped metric reads `orders.discount`, which `orders` does not declare, and `orders.amount`, and a save of `orders` drops field `amount`
+- **THEN** the save is refused naming the metric and `orders.amount`
+
+#### Scenario: Making a metric read an unresolved metric is refused
+- **WHEN** a stored model-scoped metric `a` reads `orders.discount`, which `orders` does not declare, and `edit_semantic_model` changes the metric `b` to read `a`
+- **THEN** the edit is refused naming `b` and the chain through `a` to `orders.discount`, and the document is unchanged
+
+#### Scenario: A refused move writes nothing
+- **WHEN** dataset `customers`, which `revenue_per_customer` reads, is moved to another datasource
+- **THEN** the move is refused naming `revenue_per_customer`, the other datasource holds no `customers`, and `shop` still holds it
+
+#### Scenario: A break of a hidden metric is a hidden-content conflict
+- **WHEN** a caller cannot access dataset `payroll`, the model-scoped metric `cost_per_head` reads `payroll.salary` and `staff.head_count`, and the caller deletes the visible dataset `staff`
+- **THEN** the delete is refused with a hidden-content conflict naming neither `cost_per_head` nor `payroll`, and nothing is deleted
+
+#### Scenario: A drift cleanup that drops a field applies with a warning
+- **WHEN** column `amount` is dropped from the database, `amount_total` (`SUM(orders.amount)`) is written in the document's Ossie core, `twice` (`amount_total * 2`) reads it, and the drift cleanup removes field `orders.amount`
+- **THEN** the cleanup applies with a warning naming `amount_total` and `twice`, both metrics are held in the document's `SLAYER` entry, the stored document is Ossie-valid, and on load both are unloadable with diagnostics naming `orders.amount` and, for `twice`, the chain through `amount_total`
+
+#### Scenario: A drift cleanup that drops a dataset applies with a warning
+- **WHEN** table `customers` is dropped from the database and the drift cleanup deletes dataset `customers`
+- **THEN** the cleanup applies with a warning naming `revenue_per_customer`, and on load `revenue_per_customer` is unloadable with a diagnostic naming `customers`, while `orders` loads
+
+#### Scenario: REST reports a refused delete
+- **WHEN** `DELETE /datasets/customers` would break `revenue_per_customer`
+- **THEN** the response is a 400 naming `revenue_per_customer`, and `customers` is kept
+
+### Requirement: Scalar functions and CASE around aggregates evaluate as written
+An Ossie document's metric whose expression applies a scalar function or `CASE` to aggregates SHALL load with no load warning, SHALL NOT be reported as not evaluable by `slayer import-osi`, and SHALL return the value the same SQL returns over the source rows of each result group. This includes:
+- `IFF`, `IF`, `ZEROIFNULL`, `NVL`, `NVL2`, `NULLIFZERO`, `COALESCE`, `NULLIF`, `ROUND` and `ABS` applied to aggregates or arithmetic over them;
+- `CASE` with or without `ELSE`, whose conditions or branches are aggregates;
+- the same around an aggregate with `FILTER (WHERE …)`.
+
+This SHALL hold for dataset-scoped and model-scoped metrics alike. A field whose expression is a `CASE` or `IFF` over its row's values SHALL likewise load without a warning and return the row's value.
+
+#### Scenario: Scalars around aggregates match SQL per group
+- **WHEN** a document's dataset `orders` has the metrics `IFF(SUM(amount) > 0, SUM(amount), 0)`, `ZEROIFNULL(SUM(amount))`, `NVL2(MAX(amount), 1, 0)`, `NULLIFZERO(COUNT(amount))`, `ROUND(AVG(amount), 1)`, `CASE WHEN COUNT(*) > 1 THEN SUM(amount) END` and `ZEROIFNULL(SUM(amount) FILTER (WHERE status = 'paid'))`, and a group has only NULL amounts
+- **THEN** grouped by `orders.status`, on DuckDB and on SQLite, each metric equals the same expression evaluated as SQL over that group's rows, and the import reports nothing for them
+
+#### Scenario: A model-scoped CASE over aggregates evaluates
+- **WHEN** a document has the model-scoped metric `CASE WHEN SUM(orders.amount) > 15 THEN 'hi' ELSE 'lo' END`
+- **THEN** a query naming it, with no dimension and grouped by `orders.status`, returns the label the same SQL gives per group on DuckDB and on SQLite
+
+#### Scenario: A CASE field evaluates per row
+- **WHEN** a document field `tier` has expression `CASE WHEN amount > 10 THEN 'big' WHEN amount IS NULL THEN 'none' ELSE 'small' END`
+- **THEN** grouping by `orders.tier` returns the labels the same SQL gives over the source rows, on DuckDB and on SQLite
+
+#### Scenario: Imported first and last windows keep their window form
+- **WHEN** a document declares the fields `FIRST_VALUE(id) OVER (ORDER BY at)` and `LAST_VALUE(id) OVER (ORDER BY at ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)`, each also written with `DESC` and with an explicit `NULLS FIRST`, over rows whose `at` includes NULL
+- **THEN** the stored text keeps every window form, the import reports none as not evaluable, and each field returns the value the window gives under Ossie's NULL placement on DuckDB and on SQLite, which differs from `first(id, at)` / `last(id, at)` on the NULL-keyed row
+
+### Requirement: The corpus import reports only known unevaluable entities
+Importing each Ossie corpus document into its own empty datasource SHALL report as not evaluable exactly the entities a committed manifest lists, each with its reason category. Any entity the import newly reports as not evaluable, or no longer reports, SHALL fail the corpus test until the manifest is updated.
+
+#### Scenario: A new not-evaluable entity fails the corpus test
+- **WHEN** every corpus document is imported
+- **THEN** the set of (document, entity, reason category) the import reports as not evaluable equals the committed manifest

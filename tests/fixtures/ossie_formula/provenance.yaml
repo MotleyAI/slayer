@@ -1,0 +1,47 @@
+# Provenance of the files vendored beside the managed apache/ossie corpus: byte-identical copies at upstream
+# paths under each source's directory, each mapped to its upstream git blob sha.
+# formulas.json lists every formula upstream's formula parser tests parse (apache/ossie-converters, the whole
+# `ontology/tests` suite run with `FormulaParser.parse_formula` recorded) with the verdict upstream gave it.
+sources:
+- repository: apache/ossie
+  commit: 10eaa49ce0eb04804d50e42cce8d29e7ef3a9706
+  committed: '2026-12-04'
+  directory: ossie/
+  files:
+    LICENSE: 261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64
+    NOTICE: e4bc78e2bb5c7e6df4f7692daa419da3076a9bc5
+    examples/people.mapping.yaml: 268512afd092a8c45ac0a6020bcfbd5cda12b564
+    examples/people.ontology.yaml: 690473fc39ffe458f923d787fc7cd8974ef0625b
+    examples/people.semantic_model.yaml: a08d93e09725ec09f48738b9c4588750cbd07d1e
+- repository: apache/ossie-converters
+  commit: f0afd86617ed34cb2eac207b4148469fed9aa0d5
+  committed: '2026-11-26'
+  directory: ossie-converters/
+  files:
+    LICENSE: 261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64
+    NOTICE: e4bc78e2bb5c7e6df4f7692daa419da3076a9bc5
+    ontology/tests/expr/__init__.py: c6c409b5970a073d30315d59a5b16f3196054bc9
+    ontology/tests/expr/test_in_list.py: 3246be75d38f9eacec65f2766ab5a5d9e0b53782
+    ontology/tests/expr/test_lexer.py: ddc940523d065972b2e25e1954fcd8d5748302f7
+    ontology/tests/expr/test_parsing.py: fb3b2d1177c25eebc7f6796672ff7edf0ee85449
+    ontology/tests/expr/test_sql.py: 0d7e1e290c9b0b8f72d1eb5ec024091359fb9edd
+    ontology/tests/expr/test_unary_minus.py: 9f2bb7ff93fe3dcd7e86604fddb6d4b1664f2966
+    ontology/tests/expr/test_validator.py: 8e42256848e0737293d60fc7ab453d3601037795
+    ontology/tests/fixtures/validation/ambiguous_type_vars.yaml: 5722b900c40b83d1d51bd039005c747a3d5d5935
+    ontology/tests/fixtures/validation/bare_field_in_formula.yaml: 0a4909d3b83633116ab7509ad639ae9a5cb593cc
+    ontology/tests/fixtures/validation/mapping_formula_agg_with_rel.yaml: fc76bd9a496418ab160a7cab7c2b809c581f6b29
+    ontology/tests/fixtures/validation/mapping_formula_concept_ref.yaml: 26fc98448850ecf865f4ee94f00087bec7303583
+    ontology/tests/fixtures/validation/mapping_formula_unknown_field.yaml: 3446494e31d101c10b236f793c8fce569d6e8da8
+    ontology/tests/fixtures/validation/mapping_formula_valid.yaml: d45ac1247f071e6e7e021fcddacc5d135bf50fe8
+    ontology/tests/fixtures/validation/not_declared_concept_in_identifier.yaml: 55c262a75cf816aadc07086797ddf887f03b93f4
+    ontology/tests/fixtures/validation/not_declared_concept_in_relationship.yaml: 1ec10b0fd7289904c628695513384a6b56599364
+    ontology/tests/fixtures/validation/require_sub_exists_unknown_rel.yaml: eb14770e7caf0aa69e9262a49a7a27de55d7ce1d
+    ontology/tests/fixtures/validation/require_sub_exists_valid.yaml: 6004ea09d4d263d9436873d0821fdc4524120133
+    ontology/tests/fixtures/validation/scoped_require_scope_valid.yaml: c98f0f3ee600c6988722adbd45df487abdb8bb12
+    ontology/tests/fixtures/validation/signature_mismatch.yaml: a7515abca3b54022f4de36d73c99619830403330
+    ontology/tests/fixtures/validation/top_level_require_exists_valid.yaml: 7c778cd37170bfb51c617b8e99146be040d8c1b6
+    ontology/tests/fixtures/validation/top_level_require_free_var.yaml: ac025987ae335cbf53f12beaf568aff1493d6f7b
+    ontology/tests/fixtures/validation/top_level_require_unknown_concept.yaml: 2cdecd717b5d2ad163d73dcceb575cd4de7f813a
+    ontology/tests/fixtures/validation/top_level_require_valid.yaml: f14c6310373eb839fd2a64de42aad38ce785aa74
+    ontology/tests/fixtures/validation/undefined_relationship.yaml: 7ea54129fe3b9d02e6b860b437821651d9b09935
+    ontology/tests/fixtures/validation/unresolved_var_type.yaml: c3c06a5a72ed351576c181e7fc262612f8360609

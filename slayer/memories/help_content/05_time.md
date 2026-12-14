@@ -25,7 +25,8 @@ read rows before the range (a forward `time_shift`, after it), so the first retu
 already has its comparison.
 Never widen the range to feed them.
 
-`cumsum` accumulates from the first returned bucket. A running total since the first
+`cumsum` accumulates from the first returned bucket; a shifted running total reads the
+moved range's, so under a year-to-date range `time_shift(cumsum(x), -1, 'year')` is the prior year's YTD. A running total since the first
 row, in two stages:
 
 ```json
@@ -50,6 +51,12 @@ second, minute, hour, day, week (ISO, Monday), week_sunday, month, quarter, year
 granularity defined on the datasource (fiscal years and the like). `month(x)` and its siblings
 `year`, `quarter`, `week`, `day`, `hour`, `minute`, `second` are integer extraction
 (`date_part('month', x)`, the month of year), never a bucket.
+
+## Time of day
+
+A `Time` field, `TIME '10:30'`, `current_time()` and `CAST(x AS TIME)` are a time of day: group, order,
+`min` / `max`, compare with another one or a `'HH:MM'` string, and read `hour` / `minute` / `second`.
+It takes no granularity, `date_range` or arithmetic.
 
 ## Time zones
 

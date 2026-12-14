@@ -16,6 +16,10 @@ Active rules:
   non-canonical path spelling binds to its canonical upstream field; recorded
   at binding, surfaced via :func:`stale_spelling_warnings`.
 
+- ``DATASET_PARTITION_KEY`` (partition key): a ``partition_by=`` key naming a
+  dataset, or a path reaching one, binds as its star form; recorded at binding
+  like ``STALE_PATH_SPELLING``.
+
 Retired rules: ``FUNC_STYLE_AGG`` (the parser accepts the functional
 aggregation spelling natively),
 ``DOT_PATH_IN_SQL`` (Mode-A free SQL is dotted-canonical) and
@@ -32,7 +36,7 @@ from __future__ import annotations
 import warnings as _warnings_module
 from typing import List, Optional, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
 from slayer.core.models import SlayerDataset
 from slayer.core.query import QueryDimension, SlayerQuery
@@ -57,8 +61,8 @@ class NormalizationResult(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    query: Optional[SlayerQuery] = None
-    dataset: Optional[SlayerDataset] = None
+    query: Optional[InstanceOf[SlayerQuery]] = None
+    dataset: Optional[InstanceOf[SlayerDataset]] = None
     warnings: List[NormalizationWarning] = Field(default_factory=list)
 
 
@@ -107,7 +111,9 @@ def _apply_misplaced_metric(
             kept.append(m)
             continue
         if bare in field_names:
-            moved_dims.append(QueryDimension(field=m.metric))
+            moved = QueryDimension(field=m.metric)
+            moved._written = m._written
+            moved_dims.append(moved)
             emitted.append(NormalizationWarning(
                 rule_id="MISPLACED_METRIC",
                 original=bare,
@@ -161,13 +167,14 @@ def normalize_query(
 
 
 STALE_PATH_SPELLING = "STALE_PATH_SPELLING"
+DATASET_PARTITION_KEY = "DATASET_PARTITION_KEY"
 
 
 def stale_spelling_warnings(records: Sequence[StaleSpelling]) -> List[NormalizationWarning]:
-    """One ``STALE_PATH_SPELLING`` warning per recorded stale spelling."""
+    """One warning per spelling recorded at binding, under its rule."""
     emitted = [
         NormalizationWarning(
-            rule_id=STALE_PATH_SPELLING, original=r.original,
+            rule_id=r.rule_id or STALE_PATH_SPELLING, original=r.original,
             normalized=r.normalized, location=r.location,
         )
         for r in records

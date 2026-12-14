@@ -10,11 +10,10 @@ import pytest
 
 from slayer.core import syntax
 from slayer.core.enums import DataType
-from slayer.core.errors import IllegalWindowInFilterError
 from slayer.core.keys import AggregateKey, FieldKey, Grain, TransformKey, ValueKey
 from slayer.core.models import Aggregation, AggregationParam, DatasetField, SlayerDataset
 from slayer.core.scope import DatasetScope
-from slayer.core.syntax import AggCall, Cast, DottedRef, Literal, Ref, ScalarCall, TransformCall, parse_expr
+from slayer.core.syntax import AggCall, Cast, DottedRef, Literal, Ref, ScalarCall, TransformCall, WindowCall, parse_expr
 from slayer.engine.binding import bind_expr
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
@@ -336,11 +335,13 @@ class TestFilterClause:
 
     @pytest.mark.parametrize("text", [
         "sum(amount) FILTER (status = 'paid')",
-        "amount FILTER (WHERE status = 'paid')",
         "sum(amount) FILTER (WHERE)",
     ])
     def test_malformed_filter_rejected(self, text: str) -> None:
         rejected(text, "FILTER")
+
+    def test_filter_on_a_field_parses_for_the_binder_to_refuse(self) -> None:
+        assert isinstance(parse_expr("amount FILTER (WHERE status = 'paid')"), getattr(syntax, "Filtered"))
 
 
 class TestPlaceholders:
@@ -380,9 +381,6 @@ class TestRejectionsWithHints:
     def test_trim_keyword_forms(self, text: str) -> None:
         rejected(text, "TRIM")
 
-    def test_time_literal(self) -> None:
-        rejected("created_at > TIME '10:00'", "TIME")
-
     def test_similar_to(self) -> None:
         rejected("status SIMILAR TO 'p%'", "SIMILAR TO")
 
@@ -390,9 +388,9 @@ class TestRejectionsWithHints:
     def test_regex_operators(self, op: str) -> None:
         rejected(f"status {op} '^p'", op)
 
-    def test_raw_over(self) -> None:
-        with pytest.raises(IllegalWindowInFilterError):
-            parse_expr("sum(amount) OVER (PARTITION BY region)")
+    def test_raw_over_parses_as_a_window(self) -> None:
+        assert parse_expr("sum(amount) OVER (PARTITION BY region)") == WindowCall(
+            function=AggCall(source=Ref(name="amount"), agg="sum"), partition=(Ref(name="region"),))
 
     def test_over_inside_string_is_text(self) -> None:
         same("status = 'OVER('", "status == 'OVER('")

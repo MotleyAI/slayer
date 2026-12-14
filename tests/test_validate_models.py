@@ -40,12 +40,14 @@ from slayer.core.models import (
 )
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.live_schema.schema_scope import SchemaContext
 from slayer.live_schema.schema_drift import (
     DriftReportEntry,
     EditDatasetDelete,
     LiveTable,
     RemoveSpec,
     WholeDatasetDelete,
+    LiveTables,
     _resolve_live_table,
     _sql_dataset_source_refs,
     compute_datasource_drops,
@@ -1347,6 +1349,15 @@ class TestValidateModelsSqliteProbe:
         assert _delete_for("sensordata", result) is None, result
 
 
+def _resolve(*, sql_table: str, live_tables: dict, dialect) -> LiveTable | None:
+    """``_resolve_live_table`` over a map keyed by the ``sql_table`` spellings in ``live_tables`` (current catalog
+    ``cat``, default schema ``main``)."""
+    ctx = SchemaContext(ds_type=dialect.sqlglot_name, current_catalog="cat", default_schema="main")
+    keyed = LiveTables(ctx=ctx, by_identity={key: v for k, v in live_tables.items()
+                                             if (key := ctx.table_identity(k)) is not None})
+    return _resolve_live_table(sql_table=sql_table, live_tables=keyed)
+
+
 class TestResolveLiveTable:
     """Live-table lookup must handle schema-qualified and quoted identifiers."""
 
@@ -1356,7 +1367,7 @@ class TestResolveLiveTable:
 
     def test_bare_table_matches(self) -> None:
         live = self._live("orders")
-        assert _resolve_live_table(
+        assert _resolve(
             sql_table="orders", live_tables={"orders": live}, dialect=POSTGRES
         ) is live
 
@@ -1367,7 +1378,7 @@ class TestResolveLiveTable:
         # non-default table behind its default twin. It matches the qualified
         # key directly.
         live = self._live("orders")
-        assert _resolve_live_table(
+        assert _resolve(
             sql_table="public.orders", live_tables={"public.orders": live}, dialect=POSTGRES
         ) is live
 
@@ -1375,30 +1386,30 @@ class TestResolveLiveTable:
         # The removed bug: public.orders must NOT resolve to a bare ``orders``
         # key (a different, default-schema table).
         live = self._live("orders")
-        assert _resolve_live_table(
+        assert _resolve(
             sql_table="public.orders", live_tables={"orders": live}, dialect=POSTGRES
         ) is None
 
     def test_quoted_table_part_strips_quotes(self) -> None:
         live = self._live("Company")
         # prod."Company" resolves against the per-segment-unquoted qualified key.
-        assert _resolve_live_table(
+        assert _resolve(
             sql_table='prod."Company"', live_tables={"prod.Company": live}, dialect=POSTGRES
         ) is live
 
     def test_both_parts_quoted(self) -> None:
         live = self._live("Company")
-        assert _resolve_live_table(
+        assert _resolve(
             sql_table='"prod"."Company"', live_tables={"prod.Company": live}, dialect=POSTGRES
         ) is live
 
     def test_escaped_inner_quote_in_table(self) -> None:
         live = self._live('Comp"any')
-        assert _resolve_live_table(
+        assert _resolve(
             sql_table='prod."Comp""any"', live_tables={'prod."Comp""any"': live}, dialect=POSTGRES
         ) is live
 
     def test_missing_returns_none(self) -> None:
-        assert _resolve_live_table(
+        assert _resolve(
             sql_table='prod."Missing"', live_tables={"orders": self._live("orders")}, dialect=POSTGRES
         ) is None

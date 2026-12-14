@@ -2,20 +2,27 @@
 
 from __future__ import annotations
 
-import json
-from decimal import Decimal, InvalidOperation
-from pathlib import Path
-from collections.abc import Mapping
+import datetime
+from collections.abc import Mapping, Sequence
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Protocol
 
 import pytest
-from pydantic import BaseModel
 
 from slayer.core.errors import OssieQueryError, SlayerError
 from slayer.engine.query_engine import SlayerResponse
 from tests._dev2215_fixtures import q
-from tests._dev2217_fixtures import STRICT, WIDE_TABLE
+from tests._dev2217_fixtures import STRICT
 from tests._dev2446_required_manifest import Row
+from tests._ossie_case_scripts import CaseScriptError as CaseScriptError
+from tests._ossie_case_scripts import Cell
+from tests._ossie_case_scripts import QueryCase as QueryCase
+from tests._ossie_case_scripts import WideCase as WideCase
+from tests._ossie_case_scripts import cases as cases
+from tests._ossie_case_scripts import query_cases as query_cases
+from tests._ossie_case_scripts import read_case as read_case
+from tests._ossie_case_scripts import read_query_cases as read_query_cases
+from tests._ossie_case_scripts import row_cases as row_cases
 from tests._ossie_gate import PASS, Bracket, Declared, assert_logical, expand, multiset_problem, utc_now
 from tests._ossie_gate_fixtures import Provider, Table, gate_tables, select_statement
 
@@ -47,16 +54,19 @@ NULL_PLACEMENT_RANKS = {5: 1, 6: 2, 4: 3, 3: 4, 2: 5, 1: 6}
 
 
 async def layer1_value(engine: QueryRunner, row: Row) -> tuple[Any, Bracket]:
-    """``row`` evaluated: an aggregate over every order, a scalar or window at order 3."""
+    """``row`` evaluated: an aggregate over every order; a scalar, or a window over every order, at order 3."""
     if row.kind == "aggregate":
         query = q(metrics=[{"metric": row.expression, "alias": "v"}])
+    elif row.kind == "window":
+        query = q(dimensions=[{"field": "orders.id", "alias": "id"}, {"field": row.expression, "alias": "v"}])
     else:
         query = q(dimensions=[{"field": row.expression, "alias": "v"}], filter="orders.id = 3")
     start = utc_now()
     response = await engine.execute(query)
     end = utc_now()
-    assert len(response.data) == 1, response.data
-    return response.data[0]["v"], Bracket(start=start, end=end)
+    data = [r for r in response.data if r["id"] == 3] if row.kind == "window" else response.data
+    assert len(data) == 1, response.data
+    return data[0]["v"], Bracket(start=start, end=end)
 
 
 async def check_layer1(engine: QueryRunner, row: Row, *, engine_name: str) -> None:
@@ -90,42 +100,6 @@ async def check_layer1_value(engine: QueryRunner, row: Row, *, engine_name: str)
 # --------------------------------------------------------------------------- #
 # Wide-table cases
 # --------------------------------------------------------------------------- #
-Cell = Decimal | str | None
-
-
-class Expected(BaseModel):
-    fixture: str
-    header: list[str] = []
-    rows: list[list[Cell]] = []
-    error: str | None = None
-
-
-def _cell(text: str) -> Cell:
-    """A value as written: empty is NULL, ``""`` the empty string, a number its exact value."""
-    if text == "":
-        return None
-    if text == '""':
-        return ""
-    try:
-        return Decimal(text)
-    except InvalidOperation:
-        return text
-
-
-def read_expected(case: Path) -> Expected:
-    lines = (case / "expected.txt").read_text(encoding="utf-8").splitlines()
-    fixture = next(line.split(":", 1)[1].strip() for line in lines if line.startswith("# fixture:"))
-    error = next((line.removeprefix("> error:").strip() for line in lines if line.startswith("> error:")), None)
-    if error is not None:
-        return Expected(fixture=fixture, error=error)
-    table = [[c.strip() for c in line.strip().strip("|").split("|")] for line in lines if line.startswith("|")]
-    return Expected(fixture=fixture, header=table[0], rows=[[_cell(c) for c in row] for row in table[1:]])
-
-
-def case_query(case: Path) -> dict[str, Any]:
-    return json.loads((case / "query.json").read_text(encoding="utf-8"))
-
-
 def translate(query: dict[str, Any]) -> dict[str, Any]:
     """Ossie's JSON binding (wide_table §3.7) as a root-less SLayer query under the default conformance."""
     out = {key: value for key, value in query.items() if key != "filter"}
@@ -142,43 +116,31 @@ def result_keys(query: dict[str, Any]) -> list[str]:
     return keys
 
 
-def cases() -> list[Path]:
-    return sorted(p for p in (WIDE_TABLE / "cases").iterdir() if p.is_dir())
-
-
-def row_cases() -> list[Path]:
-    return [c for c in cases() if c.name.startswith("a")]
-
-
-def rows_problem(response: SlayerResponse, keys: list[str], expected: Expected, *, engine: str) -> str | None:
+def rows_problem(response: SlayerResponse, keys: list[str], case: WideCase, *, engine: str) -> str | None:
     got = [tuple(row[key] for key in keys) for row in response.data]
-    return multiset_problem(got, expected.rows, engine=engine)
+    return multiset_problem(got, case.rows, engine=engine)
 
 
-async def check_case_under_strict(engines: Mapping[str, QueryRunner], case: Path, *, engine_name: str) -> None:
+async def check_case_under_strict(engines: Mapping[str, QueryRunner], case: WideCase, *, engine_name: str) -> None:
     """Ossie's rows, header and order, or Ossie's error code."""
-    expected = read_expected(case)
-    engine = engines[expected.fixture]
-    query = case_query(case)
-    if expected.error is not None:
+    engine = engines[case.model]
+    if case.error is not None:
         with pytest.raises(OssieQueryError) as raised:
-            await engine.execute(query, conformance=STRICT)
-        assert raised.value.code == expected.error, raised.value
+            await engine.execute(case.query, conformance=STRICT)
+        assert raised.value.code == case.error, raised.value
         return
-    response = await engine.execute(query, conformance=STRICT)
-    assert response.columns == expected.header
-    problem = rows_problem(response, expected.header, expected, engine=engine_name)
+    response = await engine.execute(case.query, conformance=STRICT)
+    assert response.columns == case.header
+    problem = rows_problem(response, case.header, case, engine=engine_name)
     assert problem is None, f"{problem}\n{response.sql}"
 
 
-async def check_row_case_under_the_default(engines: Mapping[str, QueryRunner], case: Path, *,
+async def check_row_case_under_the_default(engines: Mapping[str, QueryRunner], case: WideCase, *,
                                            engine_name: str) -> None:
-    expected = read_expected(case)
-    query = case_query(case)
-    response = await engines[expected.fixture].execute(translate(query))
-    keys = result_keys(query)
-    assert len(keys) == len(expected.header)
-    problem = rows_problem(response, keys, expected, engine=engine_name)
+    response = await engines[case.model].execute(translate(case.query))
+    keys = result_keys(case.query)
+    assert len(keys) == len(case.header)
+    problem = rows_problem(response, keys, case, engine=engine_name)
     assert problem is None, f"{problem}\n{response.sql}"
 
 
@@ -203,6 +165,124 @@ CASE_STATES: dict[str, tuple[Declared, ...]] = {name: (PASS,) for name in (
 def case_state(case: str, engine: str) -> Declared:
     """An undeclared case runs as pass; the declaration check reports it."""
     return expand(case, CASE_STATES.get(case, (PASS,)))[engine]
+
+
+# --------------------------------------------------------------------------- #
+# Query cases (Layer 2)
+# --------------------------------------------------------------------------- #
+QUERY_CONFORMANCES = ("slayer", "ossie-l2")
+#: Every upstream query case's state on every Tier-1 engine, by case name (``<script>`` or ``<script>.<n>``).
+QUERY_CASE_STATES: dict[str, tuple[Declared, ...]] = {
+    **{name: (PASS,) for name in (
+        "a01_grand_total", "a02_measure_per_group", "a03_where_before_measure", "a04_having_on_unselected_measure",
+        "a05_scalar_ops_on_measure_values", "a06_nulls_follow_aggregate", "a07_empty_input_set",
+        "a08_group_by_all_skips_measures", "a09_rollup_not_average_of_averages", "a10_cte_passes_measures_through",
+        "a11_agg_in_where_subquery", "a12_aggregate_over_agg_values", "a13_nested_ctes_pass_measures_through",
+        "a14_agg_in_correlated_subquery", "a15_null_measure_propagates",
+        "b01_many_to_one_no_fan_out", "b02_filter_on_joined_relation", "b03_top_n_join_as_filter",
+        "b04_one_side_counted_once", "b05_manager_counted_once", "b05_manager_counted_once.2",
+        "b06_range_join_fan_out", "b07_three_way_join_fan_out", "b08_many_to_many_chasm_trap",
+        "b08_many_to_many_chasm_trap.2", "b08_many_to_many_chasm_trap.3", "b09_inner_join_matched_rows",
+        "b09_inner_join_matched_rows.2", "b10_left_join_null_padding", "b10_left_join_null_padding.2",
+        "b11_right_join_keeps_non_managers", "b11_right_join_keeps_non_managers.2", "b12_full_join_each_row_once",
+        "b12_full_join_each_row_once.2", "b13_cross_join_no_inflation", "b13_cross_join_no_inflation.2",
+        "b14_ratio_across_relations", "b15_left_join_changes_ratio", "b16_on_filter_keeps_left_rows",
+        "b17_left_join_empty_group", "b18_filter_restricts_one_side_measure", "b19_nonunique_filter_no_fan_out",
+        "b20_having_on_one_side_measure", "e01_semantic_model_not_a_relation",
+        *(f"join_without_measures{suffix}" for suffix in ("", ".2", ".3", ".4", ".5", ".6", ".7", ".8")))},
+}
+#: Each generated Layer 2 query family's state on every Tier-1 engine.
+GENERATED_FAMILY_STATES: dict[str, tuple[Declared, ...]] = {
+    family: (PASS,) for family in ("single", "inner", "left", "right", "full", "cross", "self", "range", "fan-out",
+                                   "self-full", "inequality")}
+#: Error cases of upstream's own expander that SLayer answers under ``slayer``: case → its rows there.
+SLAYER_READINGS: dict[str, list[tuple[Any, ...]]] = {"join_without_measures.2": [(Decimal("29025.00"),)]}
+#: Case → its approximate-numeric columns (upstream's query README, "Expected results").
+APPROXIMATE_COLUMNS: dict[str, frozenset[str]] = {
+    "a05_scalar_ops_on_measure_values": frozenset({"sal_per_emp", "avg_sal"}),
+    "a06_nulls_follow_aggregate": frozenset({"avg_comm"}),
+    "a07_empty_input_set": frozenset({"avg_sal"}),
+    "a09_rollup_not_average_of_averages": frozenset({"avg_sal"}),
+    "a12_aggregate_over_agg_values": frozenset({"amount"}),
+    "b14_ratio_across_relations": frozenset({"sal_per_dept"}),
+    "b15_left_join_changes_ratio": frozenset({"sal_per_dept"}),
+    "b16_on_filter_keeps_left_rows": frozenset({"sal_per_dept"}),
+    "b17_left_join_empty_group": frozenset({"avg_sal"}),
+}
+_CENT = Decimal("0.01")
+
+
+def query_case_state(case: str, engine: str) -> Declared:
+    """An undeclared case runs as pass; the declaration check reports it."""
+    return expand(case, QUERY_CASE_STATES.get(case, (PASS,)))[engine]
+
+
+def _cell_problem(got: Any, want: Cell, *, approximate: bool) -> str | None:
+    """Why ``got`` is not upstream's expected cell ``want`` (query README, "Comparing results"), else None."""
+    if want is None or got is None:
+        return None if got is want else f"expected {want!r}, got {got!r}"
+    if isinstance(want, Decimal):
+        if isinstance(got, bool) or not isinstance(got, (int, float, Decimal)):
+            return f"expected the number {want}, got {got!r}"
+        exact = Decimal(repr(got)) if isinstance(got, float) else Decimal(got)
+        if approximate:
+            exact = exact.quantize(_CENT, rounding=ROUND_HALF_UP)
+        return None if exact == want else f"expected {want}, got {got!r}"
+    if isinstance(got, datetime.datetime) and got.time() == datetime.time(0):
+        got = got.date()
+    text = got.isoformat() if isinstance(got, datetime.date) else got
+    return None if text == want else f"expected {want!r}, got {got!r}"
+
+
+def query_result_problem(columns: Sequence[str], rows: Sequence[Sequence[Any]], case: QueryCase, *,
+                         approximate: frozenset[str] = frozenset()) -> str | None:
+    """Why a result is not ``case``'s expected table, else None: columns by position and case-insensitive name,
+    rows as a multiset, in order when the query has ``ORDER BY``."""
+    if len(columns) != len(case.header):
+        return f"expected {len(case.header)} columns {case.header}, got {list(columns)}"
+    if [c.lower() for c in columns] != [h.lower() for h in case.header]:
+        return f"expected columns {case.header}, got {list(columns)}"
+    loose = [h in approximate for h in case.header]
+
+    def same(row: Sequence[Any], expected: Sequence[Cell]) -> bool:
+        return len(row) == len(expected) and all(
+            _cell_problem(g, w, approximate=a) is None for g, w, a in zip(row, expected, loose))
+
+    if case.ordered:
+        if len(rows) != len(case.rows) or not all(same(r, e) for r, e in zip(rows, case.rows)):
+            return f"expected the rows {case.rows} in order, got {list(rows)}"
+        return None
+    unmatched = list(rows)
+    for expected in case.rows:
+        match = next((i for i, row in enumerate(unmatched) if same(row, expected)), None)
+        if match is None:
+            return f"missing row {expected}; got {list(rows)}"
+        del unmatched[match]
+    return f"unexpected rows {unmatched}" if unmatched else None
+
+
+def inline_query_models() -> list[str]:
+    """Every model a query script defines inline, once each."""
+    return list({name: text for case in query_cases() for name, text in case.inline_models.items()}.values())
+
+
+async def check_query_case(engine: Any, case: QueryCase, *, conformance: str) -> None:
+    """The case's query returns its expected table through ``execute_slayer_sql``; an error case fails typed."""
+    if conformance == "slayer" and case.name in SLAYER_READINGS:
+        response = await engine.execute_slayer_sql(case.query, conformance=conformance)
+        got = [tuple(row[column] for column in response.columns) for row in response.data]
+        problem = multiset_problem(got, SLAYER_READINGS[case.name], engine="duckdb")
+        assert problem is None, f"{problem}\n{response.sql}"
+        return
+    if case.error is not None:
+        with pytest.raises(SlayerError):
+            await engine.execute_slayer_sql(case.query, conformance=conformance)
+        return
+    response = await engine.execute_slayer_sql(case.query, conformance=conformance)
+    rows = [tuple(row[column] for column in response.columns) for row in response.data]
+    problem = query_result_problem(response.columns, rows, case,
+                                   approximate=APPROXIMATE_COLUMNS.get(case.name, frozenset()))
+    assert problem is None, f"{problem}\n{response.sql}"
 
 
 # --------------------------------------------------------------------------- #

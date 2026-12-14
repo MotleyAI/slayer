@@ -8,11 +8,11 @@ that every column a facade catalog advertises can be selected as advertised.
 
 ### Requirement: A plain projection returns one row per record
 
-A facade `SELECT` whose select list has no aggregate and no metric, and which has no `GROUP BY`, no `HAVING`, no
-`DISTINCT` and no measure reference in `WHERE`, SHALL return one row per record of its table (joined
-rows included), as SQL does. A `SELECT DISTINCT`, a `GROUP BY`, a `HAVING`, an aggregate or metric in the select
-list, or a measure reference in `WHERE` SHALL return grouped rows, one per distinct combination of
-the projected dimensions. A time-grain projection such as `date_trunc('month', ordered_at)`, and an extraction
+A `SELECT` over a wire protocol whose select list has no aggregate and no measure, and which has no `GROUP BY`, no
+`HAVING`, no `DISTINCT` and no measure reference in `WHERE`, SHALL return one row per record of its relation (joined
+rows included), as SQL does. A `SELECT DISTINCT`, a `GROUP BY`, a `HAVING`, an aggregate or measure in the select
+list, or a measure reference in `WHERE` SHALL, under `slayer`, return grouped rows, one per distinct combination of
+the projected fields. A time-grain projection such as `date_trunc('month', ordered_at)`, and an extraction
 projection such as `month(ordered_at)`, SHALL follow the same rule: one value per record in a plain projection, one
 per distinct value when grouped.
 
@@ -25,8 +25,8 @@ per distinct value when grouped.
 - **THEN** 3 rows are returned
 
 #### Scenario: Measure in WHERE groups
-- **WHEN** a client runs `SELECT status FROM orders WHERE revenue_sum > 100`
-- **THEN** the rows are grouped by `status` and filtered on the aggregated `revenue_sum`
+- **WHEN** `orders` has the dataset metric `revenue` and a client runs `SELECT status FROM orders WHERE revenue > 100`
+- **THEN** the rows are grouped by `status` and filtered on the aggregated `revenue`
 
 #### Scenario: Time grain without an aggregate
 - **WHEN** a client runs `SELECT date_trunc('month', ordered_at) FROM orders` over 10 orders in 2 months
@@ -38,12 +38,13 @@ per distinct value when grouped.
 
 ### Requirement: Every advertised facade column is selectable
 
-Every column a facade catalog advertises — in `information_schema.columns`, `pg_attribute`, Flight `GetTables`
-table schemas and `INFORMATION_SCHEMA.DIMENSIONS`, including dotted joined dimensions reached over provably to-one
-hops — SHALL be selectable alone with a plain `SELECT <column> FROM <table>` and SHALL return its values, with the
-advertised wire type. A joined dimension reached across a fanning or unproven hop (no declared cardinality and no covering unique key) SHALL NOT be advertised
-or expanded by `SELECT *`, since a plain `SELECT` of it would list rows its table does not determine (semantics
-Axiom 12.5); it SHALL stay usable in a grouped query. A list column SHALL also be groupable, one group per element set.
+Every column a wire catalog advertises — in `information_schema.columns`, `pg_attribute` and Flight `GetTables`
+table schemas — SHALL be selectable as `facade/discovery` › Every listed column is selectable under each conformance
+requires, with the advertised wire type. A relation's advertised columns are its own fields and measures; a field of
+a related dataset SHALL NOT be advertised or expanded by `SELECT *`, and SHALL be read through its relationship path
+(`customers.region`). A plain `SELECT` of a path reached across a fanning or unproven hop (no declared cardinality and
+no covering unique key) SHALL fail, since it would list rows its relation does not determine (semantics Axiom 12.5);
+it SHALL stay usable in a grouped query. A list column SHALL also be groupable, one group per element set.
 
 #### Scenario: Every column of a mixed-type model
 - **WHEN** a model has a list column, a JSON column, a UUID column, a decimal column, a bytes column, an interval
@@ -67,26 +68,30 @@ Axiom 12.5); it SHALL stay usable in a grouped query. A list column SHALL also b
 
 #### Scenario: A fanning joined dimension is not advertised
 - **WHEN** `things` reaches `parts` across a fanning hop (thing 1 with two parts, thing 2 with one, thing 3 none), and
-  a client reads `INFORMATION_SCHEMA.DIMENSIONS` or runs `SELECT parts.qty FROM things`, over the Postgres wire and
-  over Arrow Flight
-- **THEN** no `parts.*` dimension is listed for `things` and the selection fails with `DistinctDimensionValuesError`;
+  a client lists the columns of `things` and runs `SELECT parts.qty FROM things`, over the Postgres wire and over
+  Arrow Flight
+- **THEN** no column of `parts` is listed for `things` and the selection fails with `DistinctDimensionValuesError`;
   `SELECT parts.qty, COUNT(*) FROM things GROUP BY parts.qty` returns each quantity once and NULL once
 
+#### Scenario: A path across a to-one hop
+- **WHEN** `orders` reaches `customers` across a to-one hop and a client runs `SELECT customers.region FROM orders`
+- **THEN** one row per order is returned, each its customer's region
+
 ### Requirement: Date-part projections are extraction
-In a facade `SELECT`, `YEAR(col)`, `QUARTER(col)`, `MONTH(col)`, `WEEK(col)`, `DAY(col)`, `HOUR(col)`, `MINUTE(col)` and
-`SECOND(col)` (any case), `EXTRACT(<part> FROM col)` and `date_part('<part>', col)` SHALL project the integer extraction
-`date_part('<part>', col)` of `queries/date-functions`, as a grouped dimension under one canonical alias shared by every
-spelling, which `GROUP BY` and `ORDER BY` SHALL resolve by expression, alias or ordinal. `DATE_TRUNC('<unit>', col)`,
-`TIMESTAMP_TRUNC` and the Metabase Sunday-week wrapper SHALL keep projecting time buckets. In `WHERE`, `MONTH(col)` and
-its siblings SHALL mean extraction.
+In a `SELECT` over a wire protocol, `YEAR(col)`, `QUARTER(col)`, `MONTH(col)`, `WEEK(col)`, `DAY(col)`, `HOUR(col)`,
+`MINUTE(col)` and `SECOND(col)` (any case), `EXTRACT(<part> FROM col)` and `date_part('<part>', col)` SHALL project the
+integer extraction `date_part('<part>', col)` of `queries/date-functions`, which `GROUP BY` and `ORDER BY` SHALL resolve
+by expression, alias or ordinal. Each spelling SHALL return the same values; an unaliased one is named as
+`lang/result-names` names it. `DATE_TRUNC('<unit>', col)`, `TIMESTAMP_TRUNC` and the Metabase Sunday-week wrapper SHALL
+keep projecting time buckets. In `WHERE`, `MONTH(col)` and its siblings SHALL mean extraction.
 
 #### Scenario: Month of year
 - **WHEN** a client runs `SELECT MONTH(ordered_at), COUNT(*) FROM orders GROUP BY 1 ORDER BY 1` over orders in March 2024 and March 2025
 - **THEN** one row is returned for month 3 counting both years' orders
 
 #### Scenario: Spellings agree
-- **WHEN** a client runs the same query with `EXTRACT(MONTH FROM ordered_at)` and with `date_part('month', ordered_at)`
-- **THEN** each returns the same rows under the same column name
+- **WHEN** a client runs the same query with `EXTRACT(MONTH FROM ordered_at) AS m` and with `date_part('month', ordered_at) AS m`
+- **THEN** each returns the same rows under the column name `m`
 
 #### Scenario: DATE_TRUNC keeps the bucket
 - **WHEN** a client runs `SELECT DATE_TRUNC('month', ordered_at), COUNT(*) FROM orders GROUP BY 1`

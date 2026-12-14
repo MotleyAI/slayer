@@ -8,36 +8,55 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+import pytest_asyncio
 import yaml
+from pydantic import BaseModel
 
 from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.models import DatasetRelationship, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database import engine_factory
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._checked_setup import checked_setup
+from tests._failure_accumulator import FailureAccumulator
 from tests._osi_export_fixtures import (
     BASIC_METRICS, DATASOURCE, col, customers, slayer_metric, monthly_revenue, orders, orders_fields, rich_orders, visits,
 )
 from tests._osi_export_helpers import (
-    Env, doc_text, export, export_text, fresh_store, make_env, normalized, reimport, rows, save, stored, validate,
+    Env, coverage_gaps, doc_text, export, export_text, fresh_store, make_env, normalized, reimport, rows, save, stored,
+    validate,
 )
 from tests._osi_helpers import ds, f, flat
 from tests._osi_helpers import m as osi_metric
 
 EXAMPLE_DIR = Path(__file__).parent.parent / "docs" / "examples" / "13_osi_import"
 
+#: The round trip's stores live for the module, on one loop.
+MODULE_LOOP = pytest.mark.asyncio(loop_scope="module")
+
 Run = Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]]
+Payload = dict[str, Any]
 
 _MONTH = [{"field": "orders.ordered_on", "granularity": "month"}]
 # A cross-dataset measure on ``orders``; it re-imports as a model-scoped metric.
 _MODEL_SCOPED = "aov_per_customer"
+# Need a time dimension, or their partition key, so never run ungrouped.
+_NEEDS_TIME = {"revenue_growth", "running", "rev_30d"}
+_NEEDS_PARTITION = {"region_total"}
+_TIME_TRANSFORMS = {*_NEEDS_TIME, "latest_amount"}
+_UNGROUPABLE = sorted(f"metric orders.{m} ungrouped" for m in _NEEDS_TIME | _NEEDS_PARTITION)
+# Per dataset: relationship-path dimensions, and the metrics run by them.
+_ACROSS = {"orders": (["customers.segment"], ["discounted", "customer_discount", _MODEL_SCOPED]),
+           "customers": (["customer_profiles.email"], ["active_revenue", "n_emails"]),
+           "visits": (["visitor.segment"], ["n_visits"])}
+_EMPTY = {"orders": "amount < 0", "customers": "customers.discount < 0"}
 
 
 @contextlib.asynccontextmanager
 async def _session(env: Env) -> AsyncGenerator[Run]:
     engine = SlayerQueryEngine(storage=YAMLStorage(base_dir=str(env.store)))
 
-    async def run(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    async def run(payload: Payload) -> list[dict[str, Any]]:
         return (await engine.execute(payload)).data
     try:
         yield run
@@ -46,46 +65,63 @@ async def _session(env: Env) -> AsyncGenerator[Run]:
         engine_factory.invalidate_engine(env.config)
 
 
-async def _mismatches(original: Env, imported: Env, payloads: list[dict[str, Any]]) -> list[str]:
-    """Payloads whose results differ between the stores, plus every metric no payload could run on the original.
+class _Comparison:
+    """Runs a payload on both stores and compares; records each payload the original ran."""
 
-    A payload the original rejects is skipped."""
-    found: list[str] = []
-    wanted = {(p.get("population", ""), m) for p in payloads for m in p.get("metrics", [])}
-    ran: set[tuple[str, str]] = set()
+    def __init__(self, *, before: Run, after: Run) -> None:
+        self.before = before
+        self.after = after
+        self.executed: list[Payload] = []
+
+    async def check(self, payload: Payload) -> None:
+        # The model-scoped re-import keys by the bare name.
+        expected = normalized([{(_MODEL_SCOPED if k == f"orders.{_MODEL_SCOPED}" else k): v for k, v in row.items()}
+                               for row in await self.before(payload)])
+        self.executed.append(payload)
+        actual = normalized(await self.after(payload))
+        assert actual == expected, f"{expected} != {actual}"
+
+
+def _cases(payload: Payload) -> dict[str, Payload]:
+    """``payload`` split per metric, or per dimension when it has none."""
+    if payload.get("metrics"):
+        return {m: {**payload, "metrics": [m]} for m in payload["metrics"]}
+    return {d: {**payload, "dimensions": [d]} for d in payload["dimensions"]}
+
+
+async def _compare(*, original: Env, imported: Env, batches: dict[str, Payload]) -> tuple[FailureAccumulator, list[Payload]]:
+    """Every batch compared (each case alone when it fails); the failures and the payloads the original ran."""
+    acc = FailureAccumulator()
     async with _session(original) as before, _session(imported) as after:
-        for payload in payloads:
-            try:
-                # The model-scoped re-import keys by the bare name.
-                expected = normalized([{(_MODEL_SCOPED if k == f"orders.{_MODEL_SCOPED}" else k): v
-                                        for k, v in row.items()} for row in await before(payload)])
-            except Exception:  # noqa: BLE001 — not a valid query on the original either
-                continue
-            ran |= {(payload.get("population", ""), m) for m in payload.get("metrics", [])}
-            try:
-                actual = normalized(await after(payload))
-            except Exception as exc:  # noqa: BLE001 — reported as a mismatch
-                found.append(f"{payload}: {type(exc).__name__}: {exc}")
-                continue
-            if actual != expected:
-                found.append(f"{payload}: {expected} != {actual}")
-    return found + [f"never ran on the original: {key}" for key in sorted(wanted - ran)]
+        comparison = _Comparison(before=before, after=after)
+        for name, batch in batches.items():
+            cases = {f"{name}: {case}": (lambda p=p: comparison.check(p)) for case, p in _cases(batch).items()}
+            await acc.run_batch(batch=lambda b=batch: comparison.check(b), cases=cases)
+    return acc, comparison.executed
 
 
 def _dimensions(dataset: SlayerDataset) -> list[str]:
     return [c.name for c in dataset.fields if not c.hidden]
 
 
-def _payloads(dataset: SlayerDataset, *, extra_dimensions: list[str], empty_filter: str | None) -> list[dict[str, Any]]:
-    dims = _dimensions(dataset)
-    out: list[dict[str, Any]] = [{"population": dataset.name, "dimensions": [d]} for d in dims]
-    for m in dataset.metrics:
-        base: dict[str, Any] = {"population": dataset.name, "metrics": [m.name]}
-        out += [base, {**base, "dimensions": dims}, {**base, "time_dimensions": _MONTH},
-                {**base, "time_dimensions": _MONTH, "dimensions": ["region"]}]
-        out += [{**base, "dimensions": [d]} for d in [*dims, *extra_dimensions]]
-        if empty_filter is not None:
-            out += [{**base, "filter": [empty_filter]}, {**base, "filter": [empty_filter], "dimensions": dims[:2]}]
+def _matrix(dataset: SlayerDataset, *, across: tuple[list[str], list[str]] | None = None,
+            empty: str | None = None) -> dict[str, Payload]:
+    """All fields; metrics ungrouped and by all dimensions; time transforms by month; across routes; empty filter."""
+    name, dims = dataset.name, _dimensions(dataset)
+    base: Payload = {"population": name}
+    out = {f"{name} fields": {**base, "dimensions": dims}}
+    metrics = [m.name for m in dataset.metrics if m.name]
+    if not metrics:
+        return out
+    plain = [m for m in metrics if m not in _NEEDS_TIME | _NEEDS_PARTITION]
+    out[f"{name} ungrouped"] = {**base, "metrics": plain}
+    out[f"{name} grouped"] = {**base, "metrics": [m for m in metrics if m not in _NEEDS_TIME], "dimensions": dims}
+    if timed := [m for m in metrics if m in _TIME_TRANSFORMS]:
+        out[f"{name} by month"] = {**base, "metrics": timed, "time_dimensions": _MONTH}
+    if across is not None:
+        out[f"{name} across"] = {**base, "dimensions": across[0], "metrics": across[1]}
+    if empty is not None:
+        out[f"{name} empty"] = {**base, "metrics": plain, "filter": [empty]}
     return out
 
 
@@ -118,32 +154,40 @@ def _datasets() -> list[SlayerDataset]:
     ]
 
 
-@pytest.fixture(params=["duckdb", "sqlite"])
-def trip(request: pytest.FixtureRequest, tmp_path: Path) -> Callable[[], Awaitable[tuple[Env, Env]]]:
-    """Exports the datasets and re-imports them, inside the test."""
-    async def run() -> tuple[Env, Env]:
-        env = await make_env(tmp_path, dialect=request.param)
+class Trip(BaseModel):
+    """The exported datasets and their re-import into a fresh store."""
+
+    original: Env
+    imported: Env
+    document: dict[str, Any]
+
+
+@pytest.fixture(scope="module", params=["duckdb", "sqlite"])
+def dialect(request: pytest.FixtureRequest) -> str:
+    return request.param
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def trip(dialect: str, tmp_path_factory: pytest.TempPathFactory) -> Trip:
+    """Read-only for the tests: shared by the module."""
+    with checked_setup():
+        env = await make_env(tmp_path_factory.mktemp(f"trip_{dialect}"), dialect=dialect)
         await save(env, *_datasets())
-        imported, _ = await reimport(env, (await export(env)).document)
-        return env, imported
-    return run
+        document = (await export(env)).document
+        imported, _ = await reimport(env, document)
+    return Trip(original=env, imported=imported, document=document)
 
 
-@pytest.mark.timeout(600)  # temporary: back to the suite's 120 s once DEV-2236 cuts per-query planning cost
-async def test_same_results_after_round_trip(trip: Callable[[], Awaitable[tuple[Env, Env]]]) -> None:
-    env, imported = await trip()
-    payloads: list[dict[str, Any]] = []
+@MODULE_LOOP
+async def test_same_results_after_round_trip(trip: Trip) -> None:
+    batches: dict[str, Payload] = {}
     for model in _datasets():
-        if model.source_queries:
-            payloads.append({"population": model.name, "dimensions": ["ordered_on", "revenue"]})
-            continue
-        payloads += _payloads(
-            model,
-            extra_dimensions={"orders": ["customers.segment"], "customers": ["customer_profiles.email"],
-                              "visits": ["visitor.segment"]}.get(model.name, []),
-            empty_filter={"orders": "amount < 0", "customers": "customers.discount < 0"}.get(model.name),
-        )
-    assert await _mismatches(env, imported, payloads) == []
+        # Stored, so the query-backed dataset carries its derived fields.
+        batches |= _matrix(await stored(trip.original, model.name), across=_ACROSS.get(model.name),
+                           empty=_EMPTY.get(model.name))
+    acc, executed = await _compare(original=trip.original, imported=trip.imported, batches=batches)
+    acc.assert_none()
+    assert coverage_gaps(document=trip.document, payloads=executed) == _UNGROUPABLE
 
 
 def _masked_orders() -> SlayerDataset:
@@ -171,9 +215,16 @@ async def test_masked_operands_round_trip(tmp_path: Path, dialect: str, extensio
     if not extensions:
         model.metrics = [m for m in model.metrics if m.name != "w"]
     await save(env, model)
-    imported, _ = await reimport(env, (await export(env, extensions=extensions)).document)
-    payloads = _payloads(model, extra_dimensions=[], empty_filter="amount < 0")
-    assert await _mismatches(env, imported, payloads) == []
+    document = (await export(env, extensions=extensions)).document
+    imported, _ = await reimport(env, document)
+    metrics, dims = [m.name for m in model.metrics], _dimensions(model)
+    base: Payload = {"population": model.name, "metrics": metrics}
+    empty: Payload = {**base, "filter": ["amount < 0"]}
+    batches = {"ungrouped": base, "grouped": {**base, "dimensions": dims}, "empty": empty,
+               "empty grouped": {**empty, "dimensions": dims[:2]}}
+    acc, executed = await _compare(original=env, imported=imported, batches=batches)
+    acc.assert_none()
+    assert coverage_gaps(document=document, payloads=executed) == []
 
 
 def _meta(meta: dict[str, Any] | None) -> dict[str, Any]:
@@ -181,8 +232,9 @@ def _meta(meta: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _field_shape(dataset: SlayerDataset) -> dict[str, tuple]:
-    return {c.name: (c.primary_key, c.unique, c.label, c.description, c.hidden, c.format, c.granularity,
-                     c.allowed_aggregations, c.filter, _meta(c.meta)) for c in dataset.fields}
+    return {c.name: (c.expression, c.datatype, c.primary_key, c.unique, c.label, c.description, c.hidden, c.format,
+                     c.granularity, c.time_zone, c.allowed_aggregations, c.filter, _meta(c.meta))
+            for c in dataset.fields}
 
 
 def _metric_shape(dataset: SlayerDataset) -> dict[str, tuple]:
@@ -201,8 +253,9 @@ def _dataset_shape(dataset: SlayerDataset) -> tuple:
             _meta(dataset.meta))
 
 
-async def test_slayer_structure_restored(trip: Callable[[], Awaitable[tuple[Env, Env]]]) -> None:
-    env, imported = await trip()
+@MODULE_LOOP
+async def test_slayer_structure_restored(trip: Trip) -> None:
+    env, imported = trip.original, trip.imported
     for original in _datasets():
         restored = await stored(imported, original.name)
         assert _dataset_shape(restored) == _dataset_shape(original), original.name
@@ -219,25 +272,24 @@ async def test_slayer_structure_restored(trip: Callable[[], Awaitable[tuple[Env,
     assert normalized([{"v": after[_MODEL_SCOPED]}]) == normalized([{"v": before[f"orders.{_MODEL_SCOPED}"]}])
 
 
-async def test_filtered_column_split_restored(trip: Callable[[], Awaitable[tuple[Env, Env]]]) -> None:
-    _, imported = await trip()
-    completed = (await stored(imported, "orders")).get_field("completed_amount")
+@MODULE_LOOP
+async def test_filtered_column_split_restored(trip: Trip) -> None:
+    completed = (await stored(trip.imported, "orders")).get_field("completed_amount")
     assert completed is not None
     assert (completed.expression, completed.filter) == ("amount", "status = 'completed'")
 
 
-async def test_formula_restored(trip: Callable[[], Awaitable[tuple[Env, Env]]]) -> None:
-    _, imported = await trip()
-    aov = (await stored(imported, "orders")).get_metric("aov")
+@MODULE_LOOP
+async def test_formula_restored(trip: Trip) -> None:
+    aov = (await stored(trip.imported, "orders")).get_metric("aov")
     assert aov is not None
     assert aov.expression == "revenue / n"
 
 
-async def test_second_round_trip_is_stable(trip: Callable[[], Awaitable[tuple[Env, Env]]]) -> None:
-    env, imported = await trip()
-    first = (await export(env)).document
-    second = (await export(imported)).document
-    assert yaml.safe_dump(first, sort_keys=False) == yaml.safe_dump(second, sort_keys=False)
+@MODULE_LOOP
+async def test_second_round_trip_is_stable(trip: Trip) -> None:
+    second = (await export(trip.imported)).document
+    assert yaml.safe_dump(trip.document, sort_keys=False) == yaml.safe_dump(second, sort_keys=False)
 
 
 # ───────────────────────────── worked example ──────────────────────────────
@@ -257,11 +309,17 @@ async def test_worked_example_round_trip(tmp_path: Path) -> None:
     base = await fresh_store(base, "base")
     document = yaml.safe_load((EXAMPLE_DIR / "shop.osi.yaml").read_text(encoding="utf-8"))
     first, _ = await reimport(base, document, name="first")
-    second, _ = await reimport(base, await export(first), name="second")
-    payloads: list[dict[str, Any]] = [{"metrics": ["cust_reach"]}, {"metrics": ["rev_plus_pop"]}]
+    exported = await export(first)
+    second, _ = await reimport(base, exported, name="second")
+    scoped: Payload = {"metrics": ["cust_reach", "rev_plus_pop"]}
+    batches = {"model-scoped": scoped, "model-scoped grouped": {**scoped, "dimensions": ["orders.status"]}}
+    routes = ["orders_to_customers.segment", "orders_to_products.category",
+              "orders_to_customers.customers_to_regions.name"]
     for name in ("orders", "customers", "products", "regions"):
-        payloads += _payloads(await stored(first, name), extra_dimensions=[], empty_filter=None)
-    assert await _mismatches(first, second, payloads) == []
+        batches |= _matrix(await stored(first, name), across=(routes, ["total_amount"]) if name == "orders" else None)
+    acc, executed = await _compare(original=first, imported=second, batches=batches)
+    acc.assert_none()
+    assert coverage_gaps(document=exported.document, payloads=executed) == []
     storage = YAMLStorage(base_dir=str(second.store))
     assert await getattr(storage, "get_semantic_model_text")("shop", data_source=second.datasource) == doc_text(document)
 
