@@ -20,24 +20,24 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 `slayer/engine/compile/stages.py`, `_emit_planned`: delete the summary loop with
+- [x] 2.1 `slayer/engine/compile/stages.py`, `_emit_planned`: delete the summary loop with
   `reachability_anchor_dataset`, `reachability_cache`, `mask_keys`, the `filter_reachability=` argument and the
   imports of `key_has_host_local_ref` and `FilterReachability`; drop "reachability" from the function's NOSONAR
   note. Keep `source_relation = host_dataset_name(scope)`. Verify `ruff check` is clean.
-- [ ] 2.2 `slayer/ir/planned.py`: delete `FilterReachability`, its `__all__` entry and
+- [x] 2.2 `slayer/ir/planned.py`: delete `FilterReachability`, its `__all__` entry and
   `PlannedQuery.filter_reachability`; verify 1.2's first two pins pass.
-- [ ] 2.3 Delete `slayer/engine/population/filter_reachability.py`; verify 1.2's import pin passes.
-- [ ] 2.4 `slayer/engine/reference_closure.py`: delete `_expand_derived_refs_any_dialect`; drop "moved from
+- [x] 2.3 Delete `slayer/engine/population/filter_reachability.py`; verify 1.2's import pin passes.
+- [x] 2.4 `slayer/engine/reference_closure.py`: delete `_expand_derived_refs_any_dialect`; drop "moved from
   `filter_reachability`" from `_child_keys`' docstring; verify no name it alone used is left imported.
-- [ ] 2.5 `slayer/engine/filter_reachability.py`: `raise_moved` and the docstring name
+- [x] 2.5 `slayer/engine/filter_reachability.py`: `raise_moved` and the docstring name
   `slayer.engine.reference_closure`, removal `"3.0"` unchanged; verify 1.1 and
   `tests/test_law_removal_tripwire.py` pass.
-- [ ] 2.6 `docs/upgrading/2.0.md`: the `slayer.engine.filter_reachability` row's new path becomes
+- [x] 2.6 `docs/upgrading/2.0.md`: the `slayer.engine.filter_reachability` row's new path becomes
   `slayer.engine.reference_closure`; verify no other doc names the deleted module.
 
 ## 3. Gates
 
 - [ ] 3.1 Local test scope passes, golden-SQL suites included, with no golden re-blessed (a golden diff is a stop:
   design, Risks).
-- [ ] 3.2 `poetry run ruff check slayer/ tests/` and the type-check ratchet report nothing new.
-- [ ] 3.3 `poetry run la-arch-check` passes with no model or arc42 edit.
+- [x] 3.2 `poetry run ruff check slayer/ tests/` and the type-check ratchet report nothing new.
+- [x] 3.3 `poetry run la-arch-check` passes with no model or arc42 edit.
