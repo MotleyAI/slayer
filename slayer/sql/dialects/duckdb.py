@@ -87,6 +87,11 @@ def _compact(values: Expression) -> Expression:
     )])
 
 
+def _exact_operand(value: Expression) -> Expression:
+    """``value`` as DOUBLE: DuckDB interpolates a DECIMAL percentile in floating point, then truncates to its scale."""
+    return exp.Cast(this=value.copy(), to=exp.DataType.build("DOUBLE"))
+
+
 # DuckDB's JSON is VARCHAR-backed and comparable, unlike Postgres ``json``.
 _TYPE_NAME_OVERRIDES = {"JSON": DataType.STRING}
 
@@ -182,10 +187,19 @@ class DuckdbDialect(SqlDialect):
     })
 
     def window_call(self, key: WindowKey, args: list[Expression], *, input_type: Optional[DataType] = None) -> Expression:
-        """``PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)`` windows only as ``quantile_cont(x, p)``."""
+        """``PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)`` windows only as ``quantile_cont(x, p)``; continuous
+        percentiles read a DOUBLE operand."""
         if key.function == "percentile_cont":
-            return exp.Anonymous(this="quantile_cont", expressions=args)
+            return exp.Anonymous(this="quantile_cont", expressions=[_exact_operand(args[0]), *args[1:]])
+        if key.function == "median":
+            args = [_exact_operand(args[0]), *args[1:]]
         return super().window_call(key, args, input_type=input_type)
+
+    def build_percentile(
+        self, p: Expression, col_expr: Expression, *, input_type: Optional[DataType] = None,
+    ) -> Expression:
+        """The base percentile over a DOUBLE operand."""
+        return super().build_percentile(p=p, col_expr=_exact_operand(col_expr), input_type=input_type)
 
     def convert_zone(self, value: Expression, *, source: Optional[ZoneInfo], target: ZoneInfo) -> Expression:
         """``(v AT TIME ZONE S) AT TIME ZONE Q``; an instant: ``v AT TIME ZONE Q``."""

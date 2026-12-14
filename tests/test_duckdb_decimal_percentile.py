@@ -61,7 +61,8 @@ def _values(resp: SlayerResponse, column: str = "v") -> list[Any]:
 async def _check(eng: SlayerQueryEngine, query: Any, want: float, column: str = "v") -> None:
     resp = await eng.execute(query)
     got = _values(resp, column)
-    assert got and all(v == pytest.approx(want) for v in got), f"{got} != {want}\n{resp.sql}"
+    assert got, resp.sql
+    assert all(v == pytest.approx(want) for v in got), f"{got} != {want}\n{resp.sql}"
 
 
 @pytest.mark.parametrize(("metric", "want"), EXACT, ids=EXACT_IDS)
@@ -126,4 +127,5 @@ async def test_a_slayer_sql_percentile_is_exact(engine: SlayerQueryEngine, expre
                                                 over: str) -> None:
     resp = await engine.execute_slayer_sql(f"SELECT {expression}{over} AS v FROM vals")
     got = _values(resp)
-    assert got and all(v == pytest.approx(want) for v in got), f"{got} != {want}\n{resp.sql}"
+    assert got, resp.sql
+    assert all(v == pytest.approx(want) for v in got), f"{got} != {want}\n{resp.sql}"

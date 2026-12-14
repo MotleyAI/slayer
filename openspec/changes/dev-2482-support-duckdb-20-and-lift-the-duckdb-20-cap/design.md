@@ -62,7 +62,8 @@ P4 (SQL built as AST). No arc42 or model edit; no new import edges. The capabili
     (`percentile_cont` and `median`) — and tests run each path separately: aggregate, windowed, Mode B `WITHIN GROUP`,
     re-aggregation, a stage consumed downstream, and a SLayer SQL statement. (codex)
 12. `docs/examples/15_duckdb/duckdb_python_nb.ipynb` moves from `con.sql(...).fetchone()` to
-    `con.execute(...).fetchone()` and is re-executed. (codex)
+    `con.execute(...).fetchall()` and is re-executed: on 2.0 a `fetchone()` leaves the result unfinished and the
+    next `con.sql(...)` on that connection raises `ResourceInUseException`. (codex)
 13. The `ConversionException` test in `test_exponent_decimal_text.py` asserts the error from `duckdb.execute(...)`.
     (codex)
 14. The pin test's module docstring and test names describe the new range, not "capped below 2.0" / "1.x line".

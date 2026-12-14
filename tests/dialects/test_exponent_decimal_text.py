@@ -72,8 +72,9 @@ def test_an_exponent_without_digits_is_null_where_empty_text_reads_as_zero(text:
 
 @pytest.mark.parametrize("text", ["e1", "1.2.3e1", "+-1e1"])
 def test_cast_of_an_exponent_without_a_number_fails(text: str) -> None:
+    statement = f"SELECT {_cast(text, 10, 2).sql(dialect='duckdb')}"
     with pytest.raises(duckdb.ConversionException):
-        duckdb.execute(f"SELECT {_cast(text, 10, 2).sql(dialect='duckdb')}")
+        duckdb.execute(statement)
 
 
 @pytest.mark.parametrize("dialect", [TrinoDialect(), TsqlDialect()], ids=["trino", "tsql"])
