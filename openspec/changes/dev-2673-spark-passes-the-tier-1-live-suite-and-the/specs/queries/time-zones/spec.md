@@ -1,0 +1,55 @@
+## MODIFIED Requirements
+
+### Requirement: Zone conversion renders on every Tier-1 dialect
+
+Zone conversion SHALL render on SQLite, DuckDB, Postgres, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery and Spark, for naive and instant fields, with literals, custom-granularity origins, spine bounds and window bounds rendered in the converted value's type (BigQuery `DATETIME`, ClickHouse `DateTime64(6, Q)`, Spark `TIMESTAMP_NTZ`). On SQL Server, a zone with no Windows equivalent SHALL fail with a typed error naming it. On MySQL, a zone the server cannot resolve SHALL fail with a typed error naming it and the remedy (loading the time-zone tables) before the statement runs; the check SHALL go through the engine's database client once per zone and client. On SQLite, malformed stored text SHALL read as NULL. On Spark a converted value SHALL NOT depend on the session's time zone. A Tier-2 dialect other than Spark SHALL fail with a typed error only when a conversion is needed.
+
+#### Scenario: Emission per dialect
+- **WHEN** a query with `time_zone: America/New_York` buckets, filters and windows `ordered_at` and `paid_at` and is rendered for each Tier-1 dialect
+- **THEN** each rendering is valid for that dialect and converts each read once
+
+#### Scenario: Executed on Postgres
+- **WHEN** the scenario data runs on Postgres (`timestamp` and `timestamptz`) under a session zone of `Asia/Kolkata`
+- **THEN** the local-day and DST scenarios return the same values as on DuckDB
+
+#### Scenario: MySQL without time-zone tables
+- **WHEN** a MySQL server without loaded time-zone tables runs a query with `time_zone: America/New_York`
+- **THEN** it fails before the statement runs with the typed error naming the zone and the remedy, and a second query with the same zone on the same engine costs no further check
+
+#### Scenario: Unmapped SQL Server zone
+- **WHEN** a query with a zone absent from the Windows mapping is rendered for SQL Server
+- **THEN** rendering fails with the typed error naming the zone
+
+#### Scenario: Tier-2 fails only when converting
+- **WHEN** queries with `time_zone: UTC` run on a Tier-2 dialect other than Spark, one reading `ordered_at` and one reading only `local_slot` and `order_day`
+- **THEN** the first fails with the typed error and the second runs
+
+#### Scenario: Executed on Spark
+- **WHEN** the scenario data runs on Spark 3.5 and on Spark 4 (`TIMESTAMP_NTZ` for `ordered_at`, `TIMESTAMP` for `paid_at`) on a server whose session zone is `Asia/Kolkata`
+- **THEN** the local-day and DST scenarios return the same values as on DuckDB
+
+#### Scenario: Databricks fails when converting
+- **WHEN** a query with `time_zone: UTC` on a Databricks datasource reads `ordered_at`
+- **THEN** it fails with the typed error naming the conversion and Databricks
+
+## ADDED Requirements
+
+### Requirement: A Spark TIMESTAMP column is an instant
+
+Ingestion, drift validation and a statement's column-type probe SHALL type a Spark `TIMESTAMP` or `TIMESTAMP_LTZ` column as `DateTimeTz` and a `TIMESTAMP_NTZ` column as `DateTime`. A stored `DateTime` field whose `db_type` is `TIMESTAMP` or `TIMESTAMP_LTZ` on a Spark datasource SHALL load as `DateTimeTz`. A naive timestamp SLayer itself produces on Spark — a literal, a cast, a bucket, a spine value, a converted read — SHALL be a `TIMESTAMP_NTZ`. Databricks SHALL type these columns as it did before this change.
+
+#### Scenario: Ingested types
+- **WHEN** a Spark table with a `TIMESTAMP` column `paid_at` and a `TIMESTAMP_NTZ` column `ordered_at` is ingested
+- **THEN** `paid_at` is `DateTimeTz` and `ordered_at` is `DateTime`
+
+#### Scenario: A stored field loads as an instant
+- **WHEN** a dataset stored before this change types `paid_at` as `DateTime` with `db_type: TIMESTAMP` on a Spark datasource, and it is loaded
+- **THEN** the loaded field is `DateTimeTz`, and the stored document is unchanged
+
+#### Scenario: A query without a zone is unchanged
+- **WHEN** a query with no `time_zone` groups by `paid_at` on Spark
+- **THEN** it emits the SQL it emitted when the field was typed `DateTime`
+
+#### Scenario: Databricks is unchanged
+- **WHEN** a Databricks table with a `TIMESTAMP` column is ingested
+- **THEN** the field has the type it had before this change
