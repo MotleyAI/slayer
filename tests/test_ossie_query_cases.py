@@ -45,17 +45,19 @@ def _case(tmp_path: Path, query: str, header: list[str], *rows: list[str]) -> su
 # The vendored scripts
 # --------------------------------------------------------------------------- #
 def test_the_corpus_holds_the_query_scripts_and_their_provenance() -> None:
+    """The scripts are present and recorded."""
     names = [p.stem for p in (VENDORED / "compliance" / "query").glob("*.ost")]
     assert sorted(n[:3] for n in names if n[0] in "ab") == ([f"a{n:02d}" for n in range(1, 16)]
                                                             + [f"b{n:02d}" for n in range(1, 21)])
-    assert {"e01_semantic_model_not_a_relation", "join_without_measures"} <= set(names)
-    assert len(names) == 37
+    assert {"e01_semantic_model_not_a_relation", "join_without_measures", "dayofweek_iso", "greatest_least_null",
+            "numeric_semantics"} <= set(names)
+    assert len(names) == 40
     listed = yaml.safe_load((VENDORED / "provenance.yaml").read_text(encoding="utf-8"))["files"]
     assert {f"compliance/query/{n}.ost" for n in names} | {"compliance/query/README.md"} <= set(listed)
 
 
 def test_every_script_yields_its_cases() -> None:
-    assert len(SCRIPTS) == 37
+    assert len(SCRIPTS) == 40
     assert {case.script for case in CASES} == {p.stem for p in SCRIPTS}
     assert all(case.query and (case.header or case.error) and case.model == "scott_model" and case.data == "scott"
                for case in CASES)

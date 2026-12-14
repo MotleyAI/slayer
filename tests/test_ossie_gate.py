@@ -14,7 +14,7 @@ import pytest_asyncio
 import tests._ossie_gate_suite as suite
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2446_required_manifest import ROWS, Row
-from tests._ossie_gate import IN_PROCESS, declaration_problems, mark_cell
+from tests._ossie_gate import IN_PROCESS, cell_marks, declaration_problems, gap, mark_cell, passes
 from tests._ossie_gate_fixtures import (
     APPENDIX_TABLES, FileProvider, Table, file_provider, layer1_engine, mixed_case_engine, query_engine, query_fixture,
 )
@@ -124,3 +124,11 @@ def test_every_wide_table_case_is_declared() -> None:
 
 def test_every_query_case_is_declared() -> None:
     assert declaration_problems(suite.QUERY_CASE_STATES, [c.name for c in query_cases()]) == []
+
+
+def test_a_gap_is_a_strict_expected_failure_naming_its_issue() -> None:
+    """A gap that starts passing fails the run."""
+    (mark,) = cell_marks(gap("DEV-2666", AssertionError, "duckdb"))
+    assert mark.name == "xfail"
+    assert mark.kwargs == {"strict": True, "raises": AssertionError, "reason": "DEV-2666"}
+    assert cell_marks(passes("duckdb")) == ()
