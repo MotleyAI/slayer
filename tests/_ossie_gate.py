@@ -25,12 +25,12 @@ def corpus_root() -> Path:
 
 
 IN_PROCESS = ("sqlite", "duckdb")
-SERVER = ("postgres", "mysql", "clickhouse", "tsql", "trino", "snowflake", "bigquery")
+SERVER = ("postgres", "mysql", "clickhouse", "tsql", "trino", "presto", "snowflake", "bigquery")
 TIER1 = (*IN_PROCESS, *SERVER)
 #: The compliance page's name for each engine.
 DISPLAY = {"sqlite": "SQLite", "duckdb": "DuckDB", "postgres": "PostgreSQL", "mysql": "MySQL",
-           "clickhouse": "ClickHouse", "tsql": "SQL Server", "trino": "Trino", "snowflake": "Snowflake",
-           "bigquery": "BigQuery"}
+           "clickhouse": "ClickHouse", "tsql": "SQL Server", "trino": "Trino", "presto": "Presto",
+           "snowflake": "Snowflake", "bigquery": "BigQuery"}
 #: Engines whose boolean results arrive as 1 / 0.
 INT_BOOLEANS = frozenset({"sqlite", "mysql", "tsql"})
 

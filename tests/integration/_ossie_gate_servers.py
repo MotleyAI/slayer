@@ -1,6 +1,6 @@
 """A seeded database per server Tier-1 engine for the Ossie compliance gate.
 
-Postgres runs on the ``pytest-postgresql`` server; MySQL, ClickHouse, SQL Server and Trino in testcontainers;
+Postgres runs on the ``pytest-postgresql`` server; MySQL, ClickHouse, SQL Server, Trino and Presto in testcontainers;
 Snowflake through ``~/.snowflake/connections.toml`` and BigQuery through Application Default Credentials and
 ``$GCP_PROJECT_ID``. An engine ``$SLAYER_GATE_ENGINES`` names fails the run when it cannot start; others skip.
 """
@@ -10,6 +10,8 @@ from __future__ import annotations
 import contextlib
 import os
 import pathlib
+import tempfile
+import time
 import tomllib
 from collections.abc import Generator, Sequence
 from typing import Any, Callable
@@ -32,12 +34,15 @@ from slayer.database import engine_factory
 from tests._engine_helpers import disposable_engine
 from tests._ossie_gate import unavailable
 from tests._ossie_gate_fixtures import Placement, gate_schemas, run_token, seed_statements
+from tests.integration import _presto_container as presto_container
 
 #: The gate's SQL Server; 2025 adds the regular-expression functions.
 SQLSERVER_2022 = "mcr.microsoft.com/mssql/server:2022-latest"
 SQLSERVER_2025 = "mcr.microsoft.com/mssql/server:2025-latest"
 _SA_PASSWORD = "YourStrong@Passw0rd1"  # NOSONAR(S2068) — testcontainer credentials, not real secrets
 _ODBC = "ODBC Driver 18 for SQL Server"
+#: How long a statement waits for the ``memory`` connector to see a worker.
+_PRESTO_WORKER_WAIT = 120
 _SNOWFLAKE_TOML = pathlib.Path("~/.snowflake/connections.toml").expanduser()
 _SNOWFLAKE_CONNECTION = os.environ.get("SLAYER_SNOWFLAKE_CONNECTION", "slayer_test")
 
@@ -201,6 +206,33 @@ def trino_provider() -> Generator[ServerProvider]:
         engine_factory.reset_cache()
 
 
+@contextlib.contextmanager
+def presto_provider() -> Generator[ServerProvider]:
+    _require_docker("presto")
+    token = run_token()
+    schema = f"gate_{token}"
+    with tempfile.TemporaryDirectory() as config_dir, \
+            presto_container.container(config_dir=pathlib.Path(config_dir)) as running:
+        host, port = presto_container.wait_ready(running)
+
+        def execute(statements: Sequence[str], *, schema_name: str = schema) -> None:
+            connection = presto_container.connect(host, port, schema=schema_name)
+            try:
+                cursor = connection.cursor()
+                for statement in statements:
+                    presto_container.run_once_workers_join(cursor, statement,
+                                                           deadline=time.monotonic() + _PRESTO_WORKER_WAIT)
+            finally:
+                connection.close()
+
+        execute([f"CREATE SCHEMA memory.{schema}"], schema_name="default")
+        fields = {"type": "presto", "host": host, "port": port, "username": presto_container.USER,
+                  "catalog": "memory", "schema_name": schema}
+        yield _seeded(ServerProvider(placement=Placement(engine="presto", token=token), fields=fields,
+                                     executor=execute))
+        engine_factory.reset_cache()
+
+
 def _snowflake_profile() -> dict[str, Any]:
     if not _SNOWFLAKE_TOML.is_file():
         unavailable("snowflake", f"{_SNOWFLAKE_TOML} not present")
@@ -299,6 +331,7 @@ def server_provider(engine: str, request: pytest.FixtureRequest) -> Generator[Se
             yield provider
         return
     providers = {"mysql": mysql_provider, "clickhouse": clickhouse_provider, "tsql": sqlserver_provider,
-                 "trino": trino_provider, "snowflake": snowflake_provider, "bigquery": bigquery_provider}
+                 "trino": trino_provider, "presto": presto_provider, "snowflake": snowflake_provider,
+                 "bigquery": bigquery_provider}
     with providers[engine]() as provider:
         yield provider

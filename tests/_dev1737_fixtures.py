@@ -442,6 +442,10 @@ SERVER_TYPES: dict[str, dict[str, str]] = {
         "INT": "INTEGER", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR", "BOOLEAN": "BOOLEAN",
         "DATE": "DATE", "TIMESTAMP": "TIMESTAMP(6)",
     },
+    "presto": {
+        "INT": "INTEGER", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR", "BOOLEAN": "BOOLEAN",
+        "DATE": "DATE", "TIMESTAMP": "TIMESTAMP",
+    },
     "snowflake": {
         "INT": "INTEGER", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR", "BOOLEAN": "BOOLEAN",
         "DATE": "DATE", "TIMESTAMP": "TIMESTAMP_NTZ",
@@ -458,7 +462,7 @@ def server_table_statements(table: TableSpec, *, backend: str) -> list[str]:
     """``seed_statements`` for ``table`` with ``backend``'s types and literal conventions."""
     return seed_statements(
         table, types=SERVER_TYPES[backend], suffix=_SERVER_SUFFIX.get(backend, ""),
-        bits=backend == "tsql", typed_temporals=backend in ("trino", "bigquery"),
+        bits=backend == "tsql", typed_temporals=backend in ("trino", "presto", "bigquery"),
     )
 
 

@@ -13,11 +13,11 @@ from slayer.core.query import SlayerQuery
 from tests._dev2000_fixtures import FISCAL_WEEK, NY, PinnedClock, instant, marks_dataset, orders_dataset
 from tests._engine_helpers import _engine_generate
 
-TIER1 = ("sqlite", "duckdb", "postgres", "mysql", "clickhouse", "tsql", "trino", "snowflake", "bigquery")
+TIER1 = ("sqlite", "duckdb", "postgres", "mysql", "clickhouse", "tsql", "trino", "presto", "snowflake", "bigquery")
 TIER2 = ("redshift", "databricks")
 #: Conversion primitives above one read of a naive (source zone UTC) and an instant field (D15).
 NAIVE_DEPTH = {"sqlite": 1, "duckdb": 2, "postgres": 2, "mysql": 1, "clickhouse": 1, "tsql": 2, "trino": 2,
-               "snowflake": 1, "bigquery": 2}
+               "presto": 1, "snowflake": 1, "bigquery": 2}  # Presto: the source zone joins as text, no primitive
 INSTANT_DEPTH = {d: 1 for d in TIER1}
 _NAMED = frozenset({"totimezone", "slayer_convert_tz", "with_timezone", "convert_tz", "convert_timezone"})
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)

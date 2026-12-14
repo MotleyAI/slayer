@@ -89,6 +89,7 @@ positions are not `OFFSET` and stay as they are).
     `docs/configuration/datasources.md` and the compliance page (nine-engine wording, count tables) is removed.
 18. **rejected (codex)**: remove the `pull_request` branches of `integration-presto.yml`'s concurrency block — the
     nightly Oracle and Spark workflows share that block; `SLAYER_REQUIRE_LIVE_ENV=1` is already part of the plan.
+19. **DST on Trino and Presto** (user): a skipped or repeated wall-clock time reads by the engine's own rule, as on BigQuery, Snowflake and SQL Server; Trino reads a repeated time as its earlier occurrence (probe, 14 Dec 2026), where DuckDB reads the later.
 
 ## Risks / Trade-offs
 

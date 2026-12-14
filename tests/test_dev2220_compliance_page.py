@@ -160,6 +160,13 @@ def test_layer3_is_claimed_on_every_tier1_database() -> None:
     assert CAVEAT in page_text()
 
 
+def test_the_page_names_ten_tier1_databases() -> None:
+    assert len(TIER1) == len(DISPLAY) == 10
+    assert len({name.strip() for name in summary_row(page_text(), "3.")[2].split(",")}) == 10
+    assert set(page_counts(section(page_text(), "1"))) == set(page_counts(section(page_text(), "2"))) == set(
+        DISPLAY.values())
+
+
 def test_the_full_layer1_claim_follows_the_gaps() -> None:
     """Full Layer 1 is claimed if and only if no REQUIRED cell is a gap or a refusal."""
     claim = summary_row(page_text(), "1.")[1].lower()

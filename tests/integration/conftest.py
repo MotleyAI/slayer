@@ -28,6 +28,8 @@ import pytest
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests.integration._demo_build import prepare_demo_storage
 
+# The shared Presto-family checks run as tests: rewrite their asserts as pytest does a test module's.
+pytest.register_assert_rewrite("tests.integration._presto_family_suite")
 # The Flight server needs the optional ``flight`` extra; without it only the Flight fixtures are unusable.
 try:
     from slayer.flight.handlers import FlightHandlers
