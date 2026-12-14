@@ -75,7 +75,7 @@ A field is the unit of structure on the dataset. The same field entry can serve 
 | `name` | string | Yes | — | Unique within the dataset. Must not contain `.` or `:`; the `__slayer_` prefix is reserved. `__` is otherwise allowed |
 | `description` | string | No | — | Clarifies meaning for agents and users |
 | `label` | string | No | — | Display name; propagates into query result metadata |
-| `expression` | string or object | No | (the source column of the field's name) | The definition: portable SQL as a string (shorthand for `{sql: …}`), or Ossie's `{sql, dialects: [{dialect, expression}]}`. See [Field expressions](#field-expressions) |
+| `expression` | string or object | No | (the source column of the field's name) | The definition: portable SQL as a string (shorthand for `{sql: …}`), or Ossie's `{sql, nonportable_dialects: [{dialect, expression}]}`. See [Field expressions](#field-expressions) |
 | `sql` | string | No | — | Deprecated spelling of `expression`, converted on load; removed in 3.0 |
 | `datatype` | string | No | `String` | One of the [data types](#data-types), matched by exact case. A semantic-model field that declares none has an [unknown type](semantic-models.md#fields-without-a-datatype), read from the live column at query time |
 | `element_type` | string | With `Array` on a table-backed dataset | `Opaque` on an `sql`-mode dataset's `Array` | A list's element type (any data type but `Array`; `Opaque` for nested lists and records, which support only NULL tests and `count`); rejected on any other type |
@@ -169,7 +169,7 @@ fields:
   - name: amount_rounded
     expression:
       sql: "ROUND(amount, 2)"
-      dialects:
+      nonportable_dialects:
         - {dialect: POSTGRES, expression: "round(amount::numeric, 2)"}
 ```
 
@@ -177,6 +177,7 @@ fields:
 - **Portable `sql`** is read by SLayer's Mode B grammar with [Ossie's meaning](expressions.md); a dialect entry reaches the database verbatim.
 - **Names**: inside a field's `expression` or `filter`, and a dataset's `filters`, a bare name or `source.x` reads the dataset's **source column**, and a path from the dataset reads a **field** (`orders.gross`, `customers.region`). So a derived field may take a source column's name (`status: UPPER(status)` upper-cases the physical `status`).
 - **Physical reader**: a field whose running form is one bare source column and which has no `filter`; schema drift and live typing read only these.
+- Ossie's earlier key `dialects` reads as `nonportable_dialects`, with a deprecation warning, until SLayer 3.0; an expression carrying both is refused.
 - The pre-2.0 `sql` converts to `expression`: one column becomes the shorthand, other text becomes the entry for the datasource's dialect with each sibling it read written as a path, so its results do not change.
 
 ### Derived fields referencing other fields
@@ -219,11 +220,11 @@ A field whose definition — portable `sql`, `OSSIE_SQL_2026` or dialect entry �
 fields:
   - name: tier
     datatype: String
-    expression: {dialects: [{dialect: SQLITE, expression: "json_extract(payload, '$.tier')"}]}
+    expression: {nonportable_dialects: [{dialect: SQLITE, expression: "json_extract(payload, '$.tier')"}]}
   - name: is_gold
     datatype: Integer
     expression:
-      dialects:
+      nonportable_dialects:
         - {dialect: SQLITE, expression: "CASE LOWER(json_extract(payload, '$.tier')) WHEN 'gold' THEN 1 ELSE 0 END"}
 ```
 

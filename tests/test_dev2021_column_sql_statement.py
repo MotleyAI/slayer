@@ -11,7 +11,7 @@ from slayer.core.models import DatasetField
 
 
 def _native(sql: str) -> ExpressionObject:
-    return ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression=sql)])
+    return ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression=sql)])
 
 
 @pytest.mark.parametrize("sql", [

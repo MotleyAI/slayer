@@ -1006,7 +1006,7 @@ class TestPostgresStatAggregations:
         existing = await pg_env.storage.get_dataset("orders")
         assert existing is not None
         cols = list(existing.fields) + [
-            DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="log10(amount)")]), datatype=DataType.FLOAT),
+            DatasetField(name="log_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="log10(amount)")]), datatype=DataType.FLOAT),
         ]
         await pg_env.save_dataset(
             SlayerDataset(
@@ -1097,7 +1097,7 @@ async def planets_pg_env(postgresql):
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1157,7 +1157,7 @@ async def pg_derived_chain_env(postgresql):
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
-                DatasetField(name="foo_normalized", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
+                DatasetField(name="foo_normalized", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
             ],
         )
     )
@@ -1173,7 +1173,7 @@ async def pg_derived_chain_env(postgresql):
                 DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_derived",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="a_tbl.bar / b_tbl.foo_normalized")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1517,7 +1517,7 @@ def _pg_reserved_storage(postgresql_proc, tmp_path_factory):
                 DatasetField(name="grant_id", expression="grant_id", datatype=DataType.INTEGER),
                 DatasetField(name="qty", expression="qty", datatype=DataType.INTEGER),
                 # derived field referencing the reserved joined dataset `grant`
-                DatasetField(name="bumped", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="grant.amount + 1")]), datatype=DataType.FLOAT),
+                DatasetField(name="bumped", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="grant.amount + 1")]), datatype=DataType.FLOAT),
             ],
             relationships=[DatasetRelationship(to="grant", from_columns=["grant_id"], to_columns=["id"])],
         )

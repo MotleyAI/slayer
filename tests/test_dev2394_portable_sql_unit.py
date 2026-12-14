@@ -6,7 +6,7 @@ import pytest
 
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.portable_sql import portable_entity_expression, portable_expression, portable_sql
-from slayer.osi import exporter
+from slayer.storage import ossie_render
 
 
 @pytest.mark.parametrize(("written", "stored"), [
@@ -33,15 +33,15 @@ def test_text_without_a_provable_respelling_is_kept(text: str) -> None:
 
 
 def test_only_portable_entries_are_respelled() -> None:
-    expression = ExpressionObject(sql="x + INTERVAL '1 day'", dialects=[
+    expression = ExpressionObject(sql="x + INTERVAL '1 day'", nonportable_dialects=[
         DialectEntry(dialect="POSTGRES", expression="x + INTERVAL '1 day'"),
         DialectEntry(dialect="OSSIE_SQL_2026", expression="y - INTERVAL '2 days'")])
     out = portable_expression(expression)
     assert isinstance(out, ExpressionObject)
     assert out.sql == "DATEADD(day, 1, x)"
-    assert [d.expression for d in out.dialects or []] == ["x + INTERVAL '1 day'", "DATEADD(day, -2, y)"]
-    assert portable_entity_expression({"dialects": [{"dialect": "POSTGRES", "expression": "x + INTERVAL '1 day'"}]}) \
-        == {"dialects": [{"dialect": "POSTGRES", "expression": "x + INTERVAL '1 day'"}]}
+    assert [d.expression for d in out.nonportable_dialects or []] == ["x + INTERVAL '1 day'", "DATEADD(day, -2, y)"]
+    assert portable_entity_expression({"nonportable_dialects": [{"dialect": "POSTGRES", "expression": "x + INTERVAL '1 day'"}]}) \
+        == {"nonportable_dialects": [{"dialect": "POSTGRES", "expression": "x + INTERVAL '1 day'"}]}
 
 
 def test_an_unchanged_expression_object_is_returned_as_is() -> None:
@@ -57,4 +57,4 @@ def test_an_unchanged_expression_object_is_returned_as_is() -> None:
     (None, None),
 ])
 def test_export_emits_portable_sql_only_when_it_is_valid(text: str | None, exported: str | None) -> None:
-    assert exporter._valid_portable(text) == exported
+    assert ossie_render._valid_portable(text) == exported

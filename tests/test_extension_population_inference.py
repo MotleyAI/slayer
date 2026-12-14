@@ -45,9 +45,9 @@ def _edge(to: str, src: str, tgt: str, cardinality: RelationshipCardinality, nam
     return DatasetRelationship(to=to, name=name, from_columns=[src], to_columns=[tgt], cardinality=cardinality)
 
 
-def _datasets() -> list[SlayerDataset]:
+def _datasets(*, account_holder: RelationshipCardinality = RelationshipCardinality.ONE_TO_ONE) -> list[SlayerDataset]:
     i, s = DataType.INTEGER, DataType.STRING
-    m2o, o2o = RelationshipCardinality.MANY_TO_ONE, RelationshipCardinality.ONE_TO_ONE
+    m2o = RelationshipCardinality.MANY_TO_ONE
     return [
         SlayerDataset(name="customers", data_source=DS, sql_table="customers",
                       fields=[_field("id", i, pk=True), _field("name", s)]),
@@ -59,7 +59,7 @@ def _datasets() -> list[SlayerDataset]:
         SlayerDataset(name="accounts", data_source=DS, sql_table="accounts",
                       fields=[_field("customer_id", i, pk=True), _field("tier", s), _field("referrer_id", i),
                               _field("home_store_id", i)],
-                      relationships=[_edge("customers", "customer_id", "id", o2o, name="customer"),
+                      relationships=[_edge("customers", "customer_id", "id", account_holder, name="customer"),
                                      _edge("customers", "referrer_id", "id", m2o, name="referrer")]),
     ]
 
@@ -70,9 +70,9 @@ def dialect(request) -> str:
 
 
 @asynccontextmanager
-async def _shop(dialect: str) -> AsyncGenerator[SlayerQueryEngine]:
+async def _shop(dialect: str, *, datasets: list[SlayerDataset] | None = None) -> AsyncGenerator[SlayerQueryEngine]:
     async with seeded_exec_engine(dialect=dialect, seed=lambda path: seed_tables(path, _TABLES),
-                                  datasets=_datasets()) as (engine, _db):
+                                  datasets=datasets or _datasets()) as (engine, _db):
         yield engine
 
 
@@ -80,10 +80,15 @@ def _pairs(resp: SlayerResponse) -> set[tuple]:
     return set(rows(resp, *resp.columns))
 
 
+#: ``accounts.customer`` many-to-one onto ``accounts``' key: ``customers`` reads ``accounts`` to-one, by no Ossie step,
+#: so ``orders``' own edge to ``stores`` stays its one Ossie path.
+_KEYED_HOLDER = _datasets(account_holder=RelationshipCardinality.MANY_TO_ONE)
+
+
 class TestExtensionCandidates:
     @pytest.mark.parametrize("population", ["customers", "orders"])
     async def test_naming_either_candidate_runs(self, dialect, population: str) -> None:
-        async with _shop(dialect) as engine:
+        async with _shop(dialect, datasets=_KEYED_HOLDER) as engine:
             resp = await engine.execute(q(population=population, extensions=[HOME_STORE],
                                           dimensions=["customers.name", "stores.name"]))
         assert resp.data
@@ -106,7 +111,7 @@ class TestExtensionMakesTheAnchor:
     async def test_a_candidate_reading_around_the_closest_is_refused(self, dialect) -> None:
         """``orders`` determines ``customers`` but reads the stores by its own relationship, not through it."""
         query = q(extensions=[HOME_STORE], dimensions=["customers.name", "stores.name"])
-        async with _shop(dialect) as engine:
+        async with _shop(dialect, datasets=_KEYED_HOLDER) as engine:
             with pytest.raises(PopulationInferenceError) as ei:
                 await engine.execute(query)
         assert ei.value.reason is PopulationErrorReason.TIE

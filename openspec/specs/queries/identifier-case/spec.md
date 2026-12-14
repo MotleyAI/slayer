@@ -96,6 +96,10 @@ Result keys, join aliases and result names SHALL carry the declared spelling of 
 - **WHEN** a query rooted at `orders` has dimension `CUSTOMERS.REGION`
 - **THEN** its result key is `customers.region`
 
+#### Scenario: Saved metric key uses the declared spelling
+- **WHEN** `orders` saves the metric `revenue` and a query on `orders` measures `orders.REVENUE` and `orders.revenue`
+- **THEN** they are one measure with key `orders.revenue`, and a stage measuring `orders.REVENUE` names its column `revenue`
+
 ### Requirement: Saves never introduce a case collision
 A save of a model, datasource or saved query SHALL be refused with a typed error naming both names when it introduces two names in one namespace (model names in a datasource, a model's columns and saved measures, its join names, its model aggregations, the stage names of a query list, a query's result names) that are equal case-insensitively and are not both present in the persisted document of the same identity. A new document has no persisted collisions. A collision present in the persisted document SHALL keep loading and saving; it SHALL produce a structured warning naming both names on load, on save, and on every query response that reads the model.
 

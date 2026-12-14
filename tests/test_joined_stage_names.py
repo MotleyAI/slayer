@@ -10,7 +10,7 @@ import pytest
 from slayer.core.errors import NameCollisionError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.engine.extensions import stage_output_names
+from slayer.engine.population.stage_reading import stage_names
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2501_fixtures import join, joined
 from tests._slayer_sql_fixtures import MODULE_LOOP, assert_rows, converted, run, scott_fixtures
@@ -87,7 +87,8 @@ async def test_a_joined_stages_columns_drop_their_alias(scott: SlayerQueryEngine
     assert [row[c] for c in ("s.ename", "s.dname", "s.upper_dname")] == ["KING", "ACCOUNTING", "ACCOUNTING"]
     assert float(row["s.sal_sum"]) == 5000
     assert str(row["s.hiredate"]).startswith("1981-11")
-    names = stage_output_names(SlayerQuery.model_validate(_S), datasets=await _datasets(scott, "emp", "dept"))
+    names = stage_names(SlayerQuery.model_validate(_S), among=(), datasets=await _datasets(scott, "emp", "dept"),
+                        data_source=None).outputs
     assert set(names) == {"ename", "dname", "upper_dname", "hiredate", "sal_sum"}
 
 
@@ -98,7 +99,8 @@ async def test_an_alias_spelled_in_another_case(scott: SlayerQueryEngine) -> Non
     response = await scott.execute([stage, {"population": "s", "dimensions": ["s.ename", "s.dname"],
                                             "filter": ["s.ename = 'KING'"]}])
     assert [(row["s.ename"], row["s.dname"]) for row in response.data] == [("KING", "ACCOUNTING")]
-    names = stage_output_names(SlayerQuery.model_validate(stage), datasets=await _datasets(scott, "emp", "dept"))
+    names = stage_names(SlayerQuery.model_validate(stage), among=(), datasets=await _datasets(scott, "emp", "dept"),
+                        data_source=None).outputs
     assert set(names) == {"ename", "dname"}
 
 

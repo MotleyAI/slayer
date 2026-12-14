@@ -120,8 +120,8 @@ def chain_datasets_by_name() -> dict[str, SlayerDataset]:
 
 
 def pair_datasets() -> list[SlayerDataset]:
-    """prof ↔ acct one-to-one, declared both ways: each reaches the other by an Ossie step, so Ossie qualifies both
-    and the two viable one-hop candidates tie."""
+    """acct → prof one-to-one: each reaches the other by an Ossie step, so Ossie qualifies both and the two viable
+    one-hop candidates tie."""
     acct = SlayerDataset(
         name="acct", data_source=DS_PAIR, sql_table="acct",
         fields=[
@@ -142,12 +142,6 @@ def pair_datasets() -> list[SlayerDataset]:
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="acct_id", datatype=DataType.INTEGER, unique=True),
             DatasetField(name="bio", datatype=DataType.STRING),
-        ],
-        relationships=[
-            DatasetRelationship(
-                to="acct", name="acct", from_columns=["acct_id"], to_columns=["id"],
-                cardinality=RelationshipCardinality.ONE_TO_ONE,
-            ),
         ],
     )
     return [acct, prof]

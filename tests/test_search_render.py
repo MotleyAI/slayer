@@ -548,7 +548,7 @@ def _field_text(field: DatasetField) -> list[str]:
 
 
 def test_each_dialect_entry_of_a_field_is_rendered() -> None:
-    expression = ExpressionObject(sql="amount * 2", dialects=[
+    expression = ExpressionObject(sql="amount * 2", nonportable_dialects=[
         DialectEntry(dialect="DUCKDB", expression="amount * 2"), DialectEntry(dialect="SQLITE", expression="amount + amount")])
     lines = _field_text(DatasetField(name="d", expression=expression, datatype=DataType.FLOAT))
     assert [ln for ln in lines if ln.startswith("Expression")] == [

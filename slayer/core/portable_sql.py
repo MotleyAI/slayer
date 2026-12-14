@@ -1,5 +1,5 @@
 """The canonical writer of the ``OSSIE_SQL_2026`` text SLayer stores or emits: ``INTERVAL`` arithmetic is respelled
-``DATEADD(unit, n, x)``, every other byte kept as written."""
+``DATEADD(unit, n, x)`` and a ``x::type`` cast ``CAST(x AS type)``, every other byte kept as written."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ _CHAIN = {*_OPERATORS, TokenType.VAR, TokenType.IDENTIFIER, TokenType.NUMBER, To
           TokenType.INTERVAL, TokenType.NULL, TokenType.TRUE, TokenType.FALSE, TokenType.DATE, TokenType.TIMESTAMP,
           TokenType.CURRENT_DATE, TokenType.CURRENT_TIMESTAMP, TokenType.CURRENT_TIME}
 _UNITS = frozenset(g.value for g in TimeGranularity)
+_UNBALANCED = "unbalanced brackets"
 
 
 class _Unsupported(Exception):
@@ -54,7 +55,7 @@ class _Rewriter:
                 depth -= 1
                 if depth == 0:
                     return j
-        raise _Unsupported("unbalanced brackets")
+        raise _Unsupported(_UNBALANCED)
 
     def _slice(self, lo: int, hi: int) -> str:
         return self.text[self.tokens[lo].start:self.tokens[hi - 1].end + 1]
@@ -144,16 +145,60 @@ class _Rewriter:
         return acc
 
 
+def _operand_start(tokens: list[Token], i: int) -> int:
+    """The first token of the operand ending at token ``i``: a bracketed group (with the function it calls), else a
+    dotted name or literal."""
+    if tokens[i].token_type == TokenType.R_PAREN:
+        depth = 0
+        for j in range(i, -1, -1):
+            depth += {TokenType.R_PAREN: 1, TokenType.L_PAREN: -1}.get(tokens[j].token_type, 0)
+            if depth == 0:
+                return j - 1 if j > 0 and re.fullmatch(r"\w+", tokens[j - 1].text) else j
+        raise _Unsupported(_UNBALANCED)
+    while i >= 2 and tokens[i - 1].token_type == TokenType.DOT:
+        i -= 2
+    return i
+
+
+def _type_end(tokens: list[Token], i: int) -> int:
+    """The last token of the type starting at token ``i``: one word, with its parameter list."""
+    if i + 1 < len(tokens) and tokens[i + 1].token_type == TokenType.L_PAREN:
+        for j in range(i + 1, len(tokens)):
+            if tokens[j].token_type == TokenType.R_PAREN:
+                return j
+        raise _Unsupported(_UNBALANCED)
+    return i
+
+
+def _casts(text: str) -> str:
+    """``text`` with its leftmost ``x::type`` cast spelled ``CAST(x AS type)``, repeated until none is left."""
+    while True:
+        tokens = list(sqlglot.tokenize(text))
+        at = next((i for i, t in enumerate(tokens) if t.token_type == TokenType.DCOLON), None)
+        if at is None:
+            return text
+        if at == 0 or at + 1 >= len(tokens):
+            raise _Unsupported("::")
+        lo, hi = _operand_start(tokens, at - 1), _type_end(tokens, at + 1)
+        operand = text[tokens[lo].start:tokens[at - 1].end + 1]
+        kind = text[tokens[at + 1].start:tokens[hi].end + 1]
+        text = f"{text[:tokens[lo].start]}CAST({operand} AS {kind}){text[tokens[hi].end + 1:]}"
+
+
+def _intervals(text: str) -> str:
+    tokens = list(sqlglot.tokenize(text))
+    if not tokens:
+        return text
+    return text[:tokens[0].start] + _Rewriter(text, tokens).region(0, len(tokens)) + text[tokens[-1].end + 1:]
+
+
 def portable_sql(text: str) -> str:
-    """``text`` with each ``INTERVAL`` arithmetic respelled ``DATEADD(unit, n, x)``; unchanged when it holds none, or
-    when the respelling cannot be proven to keep its meaning."""
-    if "interval" not in text.lower():
+    """``text`` with each ``INTERVAL`` arithmetic respelled ``DATEADD(unit, n, x)`` and each ``::`` cast
+    ``CAST(x AS type)``; unchanged when it holds none, or when the respelling cannot be proven to keep its meaning."""
+    if "interval" not in text.lower() and "::" not in text:
         return text
     try:
-        tokens = list(sqlglot.tokenize(text))
-        if not tokens:
-            return text
-        rewritten = text[:tokens[0].start] + _Rewriter(text, tokens).region(0, len(tokens)) + text[tokens[-1].end + 1:]
+        rewritten = _intervals(_casts(text) if "::" in text else text)
         same = rewritten != text and parse_template(rewritten) == parse_template(text)
     except (_Unsupported, SqlglotError, ValueError):
         return text
@@ -166,8 +211,8 @@ def portable_expression(expression: Expression) -> Expression:
         return portable_sql(expression)
     sql = portable_sql(expression.sql) if expression.sql is not None else None
     dialects = [d.model_copy(update={"expression": portable_sql(d.expression)}) if token(d.dialect) == OSSIE_SQL else d
-                for d in expression.dialects] if expression.dialects is not None else None
-    return ExpressionObject(sql=sql, dialects=dialects) if (sql, dialects) != (expression.sql, expression.dialects) \
+                for d in expression.nonportable_dialects] if expression.nonportable_dialects is not None else None
+    return ExpressionObject(sql=sql, nonportable_dialects=dialects) if (sql, dialects) != (expression.sql, expression.nonportable_dialects) \
         else expression
 
 
@@ -178,8 +223,8 @@ def portable_entity_expression(expression: Any) -> Any:
     out = dict(expression)
     if isinstance(out.get("sql"), str):
         out["sql"] = portable_sql(out["sql"])
-    if isinstance(out.get("dialects"), list):
-        out["dialects"] = [{**d, "expression": portable_sql(d["expression"])}
+    if isinstance(out.get("nonportable_dialects"), list):
+        out["nonportable_dialects"] = [{**d, "expression": portable_sql(d["expression"])}
                            if isinstance(d, dict) and isinstance(d.get("expression"), str)
-                           and token(str(d.get("dialect", ""))) == OSSIE_SQL else d for d in out["dialects"]]
+                           and token(str(d.get("dialect", ""))) == OSSIE_SQL else d for d in out["nonportable_dialects"]]
     return out

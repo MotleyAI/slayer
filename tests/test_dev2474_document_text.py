@@ -52,6 +52,14 @@ def test_adding_removing_and_reordering_items(change: str) -> None:
     assert "# Each Airport has at most one average departure Delay" in edited
 
 
+def test_edit_text_reorders_named_items_keeping_their_comments() -> None:
+    text = "name: shop\ndatasets:\n- name: a  # first\n  iri: a.yaml\n- name: b\n  iri: b.yaml\n- name: c\n  iri: c.yaml\n"
+    desired = [{"name": "c", "iri": "c.yaml"}, {"name": "a", "iri": "a.yaml"}, {"name": "d", "iri": "d.yaml"}]
+    edited = edit_text(text, lambda doc: {**doc, "datasets": desired})
+    assert parse_document_text(edited) == {"name": "shop", "datasets": desired}
+    assert "- name: a  # first\n" in edited
+
+
 def _deep(depth: int) -> str:
     """A model whose ``ai_context`` nests ``depth`` mappings: past the round-trip loader's recursion at 300."""
     nest = [f"{'  ' * (i + 1)}a:" for i in range(depth)]

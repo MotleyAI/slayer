@@ -153,6 +153,7 @@ ALLOWLIST: list[AllowlistEntry] = [
         "TestSpineLeftAlone::test_path_continuing_past_the_spine": 1,
     }),
     *_allow("test_stored_upgrade_filter_literals.py", _STORED, {"<module>": 2}),
+    *_allow("test_dev2547_stored_format.py", _STORED, {"_v2_field_sql": 1}),
 ]
 
 
@@ -634,7 +635,7 @@ def test_a_varargs_helper_spreading_field_dicts() -> None:
     "from cube_models import CubeDimension\nCubeDimension(name='a', sql='{CUBE}.a')",
     "from somewhere import DatasetField\nDatasetField(name='a', sql='x')",
     "cube = {'name': 'c', 'dimensions': [{'name': 'a', 'sql': '{CUBE}.a'}], 'measures': [{'name': 'm', 'sql': 'x'}]}",
-    "doc = {'fields': [{'name': 'a', 'expression': {'sql': 'x', 'dialects': [{'dialect': 'DUCKDB', 'expression': 'x'}]}}]}",
+    "doc = {'fields': [{'name': 'a', 'expression': {'sql': 'x', 'nonportable_dialects': [{'dialect': 'DUCKDB', 'expression': 'x'}]}}]}",
     "doc = {'name': 'd', 'sql': 'SELECT 1', 'data_source': 's', 'fields': [{'name': 'a'}]}",
     "doc = {'name': 'm', 'params': [{'name': 'p', 'sql': '1'}]}",
     "params = [p.model_copy(update={'sql': 'x'}) for p in agg.params]",

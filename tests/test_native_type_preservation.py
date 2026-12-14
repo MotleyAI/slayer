@@ -195,7 +195,7 @@ class TestDerivedColumnPreservesNativeType:
         model = SlayerDataset(name="t", sql_table="t", data_source="ds", fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="amount", datatype=DataType.FLOAT, db_type="NUMERIC(18,2)"),
-            DatasetField(name="whole", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="amount / 3")]), datatype=DataType.INTEGER, db_type="NUMERIC(18,2)"),
+            DatasetField(name="whole", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="amount / 3")]), datatype=DataType.INTEGER, db_type="NUMERIC(18,2)"),
         ])
         query = SlayerQuery.model_validate({"population": "t", "dimensions": ["t.whole"]})
         sql = await _engine_generate(query=query, dataset=model, dialect="postgres")

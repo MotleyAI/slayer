@@ -51,6 +51,7 @@ def test_the_allowlist_names_real_tokenize_readers() -> None:
 #: Modules that tokenise dialect SQL, never Mode B, each with what it reads.
 SQL_TOKENIZE_ALLOWED = {
     "core/models.py": "a dataset's raw SQL",
+    "core/ossie_validity.py": "Ossie SQL expressions checked for vendor syntax",
     "database/client.py": "statements sent to the database",
     "sql/render/parse.py": "dialect SQL being rendered",
     "sql/reserved_keywords.py": "dialect SQL being rendered",

@@ -82,7 +82,7 @@ class TestModeAAmbiguity:
             assert orders is not None
             orders.fields = [
                 *orders.fields,
-                DatasetField(name="cust_tier", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="customers.tier")])),
+                DatasetField(name="cust_tier", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="customers.tier")])),
             ]
             with pytest.raises(DerivedFieldAmbiguousError):
                 await storage.save_dataset(orders)

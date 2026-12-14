@@ -1,0 +1,28 @@
+version: 32
+name: events
+sql_table: events
+query_variables: {}
+data_source: gran
+fields:
+- name: id
+  datatype: Integer
+  primary_key: true
+  unique: false
+  hidden: false
+- name: created_at
+  datatype: DateTime
+  primary_key: false
+  unique: false
+  hidden: false
+- name: amount
+  datatype: Float
+  primary_key: false
+  unique: false
+  hidden: false
+metrics: []
+aggregations: []
+relationships: []
+enforced_keys: []
+filters: []
+hidden: false
+access_tags: []
