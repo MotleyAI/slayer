@@ -24,8 +24,9 @@ from slayer.core.ossie_validity import MISSING, Memo
 from slayer.core.errors import ModelResolutionError, UnreadableDocumentError
 
 __all__ = ["DATASET_SUFFIX", "JOURNAL", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
-           "Resolved", "Workspace", "applied", "classify", "dump", "file_name", "file_of",
-           "folder_layout", "held_dataset_names", "iri_of", "is_split", "journal_text", "model_document", "parsed",
+           "Resolved", "Workspace", "applied", "classify", "dump", "file_name", "file_of", "files_datasets",
+           "folder_layout", "held_dataset_names", "iri_of", "is_split", "journal_text", "listed_datasets",
+           "model_document", "parsed",
            "pending_journal", "readable_stem", "referenced_files", "resolve", "rewritten", "shared_model"]
 
 MODEL_SUFFIX = ".semantic_model.yaml"
@@ -244,6 +245,20 @@ def _with_datasets(data: dict[str, Any], datasets: list[Any], *, shared: bool = 
     """``data`` with ``datasets`` in place of its ``datasets``; ``shared``: its other values are ``data``'s own."""
     return {key: datasets if key == "datasets" else value if shared else copy.deepcopy(value)
             for key, value in data.items()}
+
+
+def listed_datasets(content: Any) -> list[str]:
+    """The dataset names model document ``content`` (data or text) lists, inline or by reference."""
+    data = parsed_shared(content)[0] if isinstance(content, str) else content
+    return [e["name"] for e in _listed(data, "datasets") if isinstance(e, dict) and isinstance(e.get("name"), str)]
+
+
+def files_datasets(folder: Folder, files: Iterable[str]) -> list[str]:
+    """The union, in order, of the dataset names the model documents ``files`` of ``folder`` list."""
+    out: dict[str, None] = {}
+    for file in files:
+        out.update(dict.fromkeys(listed_datasets(folder.texts.get(file, ""))))
+    return list(out)
 
 
 def referenced_files(data: Any) -> set[str]:

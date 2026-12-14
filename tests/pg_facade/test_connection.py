@@ -1070,11 +1070,8 @@ async def test_extended_protocol_catalog_query_text_format() -> None:
     fields = _parse_row_description(rd)
     names = [n for n, _oid, _fmt in fields]
     assert names == ["TABLE_SCHEM", "TABLE_CATALOG"]
-    # All OIDs are within the 6 the facade knows how to encode.
-    allowed_oids = {proto.OID_BOOL, proto.OID_INT8, proto.OID_TEXT,
-                    proto.OID_FLOAT8, proto.OID_DATE, proto.OID_TIMESTAMP}
-    for _name, oid, _fmt in fields:
-        assert oid in allowed_oids
+    # ``nspname`` keeps Postgres's ``name`` type; the computed column is text.
+    assert [oid for _n, oid, _f in fields] == [19, proto.OID_TEXT]
     # Format-code is text.
     assert all(fmt == proto.FORMAT_TEXT for _n, _o, fmt in fields)
     # The datasource's standalone datasets are listed under a schema named as it; no `public` schema exists.

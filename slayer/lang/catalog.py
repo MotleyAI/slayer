@@ -19,14 +19,15 @@ class CatalogMeasure(BaseModel):
 
 
 class CatalogField(BaseModel):
-    """A field of a relation as discovery lists it: its datatype (a ``DataType`` value), label and description, and
-    whether it is hidden from listings."""
+    """A field of a relation as discovery lists it: its datatype (a ``DataType`` value), label and description,
+    whether it is hidden from listings, and whether it is part of its dataset's primary key."""
 
     name: str
     datatype: Optional[str] = None
     label: Optional[str] = None
     description: Optional[str] = None
     hidden: bool = False
+    primary_key: bool = False
 
 
 class CatalogRelationship(BaseModel):
@@ -89,8 +90,9 @@ class CatalogResolver(Protocol):
         """``dataset`` with a native ``extensions`` entry applied; raises the native error when it refuses it."""
         ...
 
-    def stage_columns(self, query: Dict[str, Any]) -> List[str]:
-        """The column names a later stage reads of stage ``query``, in result order."""
+    def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]]) -> List[str]:
+        """The column names a later stage reads of stage ``query``, written over the earlier ``stages``, in result
+        order."""
         ...
 
     async def bare_data_source(self, name: str) -> Optional[str]:

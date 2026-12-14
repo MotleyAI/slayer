@@ -358,7 +358,7 @@ FORMS: dict[str, tuple[str, list[DataType]]] = {
               "CAST(sal AS INTEGER) AS i FROM scott_model.emp", [STRING, FLOAT, DataType.DATETIME, INTEGER]),
     "expressions": ("SELECT sal > 2000 AS high, upper(ename) AS name, sal * 2 AS dbl, hiredate "
                     "FROM scott_model.emp", [DataType.BOOLEAN, STRING, DECIMAL, DataType.DATE]),
-    "a star": ("SELECT * FROM scott_model.dept", [INTEGER, STRING, STRING]),
+    "a star": ("SELECT * FROM scott_model.dept", [INTEGER, STRING, STRING, INTEGER]),
     "a query-backed dataset": ("SELECT job, total FROM by_job", [STRING, DECIMAL]),
 }
 

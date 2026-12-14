@@ -120,7 +120,8 @@ rewritten.
 ## Conformance
 
 Each call reads its statement under a [conformance](slayer-sql.md#conformances): `slayer` unless the call carries the
-header `x-slayer-conformance: ossie-l2`. Any other value is refused. The conformance never changes what the catalog
+header `x-slayer-conformance: ossie-l2`. Any other value is refused, `ossie-l3` included (Ossie Layer 3 has no SQL
+binding). The conformance never changes what the catalog
 lists.
 
 ## Discovery
@@ -135,6 +136,8 @@ the [SQL API](pg-facade.md#discovery):
   name followed by ` MEASURE` (`BIGINT MEASURE`). A statement's schema marks a measure column the same way. In
   `information_schema.columns`, `data_type` carries the marker and `column_kind` is `MEASURE` or `FIELD`.
 * **Relationships** are `RELATIONSHIP` rows of `information_schema.table_constraints`, as on the SQL API.
+* **Keys.** `GetPrimaryKeys`, `GetImportedKeys`, `GetExportedKeys` and `GetCrossReference` list the primary and
+  foreign keys the [SQL API](pg-facade.md#discovery) lists.
 * **Descriptions** are in a field's `ARROW:FLIGHT:SQL:REMARKS` metadata and in the `description` column of
   `information_schema.columns`.
 
@@ -168,5 +171,4 @@ authentication failure is `UNAUTHENTICATED`. A database's own error propagates w
 ## Other commands
 
 `GetCatalogs`, `GetTableTypes`, `GetSqlInfo` (server name, version, read-only) and `GetXdbcTypeInfo` are answered.
-`GetPrimaryKeys`, `GetExportedKeys`, `GetImportedKeys` and `GetCrossReference` return empty, well-typed results.
 `ClosePreparedStatement` is a no-op.

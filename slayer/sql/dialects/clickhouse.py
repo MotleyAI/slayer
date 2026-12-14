@@ -844,6 +844,12 @@ class ClickhouseDialect(SqlDialect):
     def build_current_timestamp(self) -> Expression:
         return exp.Anonymous(this="now")
 
+    def epoch_part(self, expr: Expression) -> Expression:
+        """``expr``'s wall clock read as UTC, in epoch seconds: an instant difference would shift by DST and zone."""
+        wall = anon("toString", anon("toDateTime64", expr, lit(6)))
+        micros = anon("toUnixTimestamp64Micro", anon("toDateTime64", wall, lit(6), exp.Literal.string("UTC")))
+        return exp.Div(this=micros, expression=exp.Literal.number("1000000.0"))
+
     def _date_part(self, part: DatePart, expr: Expression) -> Expression:
         """``to<Part>`` functions; ``toDayOfWeek`` is ISO (Monday=1) in its default mode."""
         if part is DatePart.MILLISECOND:

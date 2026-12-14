@@ -23,6 +23,7 @@ from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.database.errors import AuthenticationRefused, SqlClientError, StatementTimedOut
+from tests.integration._json_cells import check_json_cells
 from tests.integration._tier2_smoke import assert_fails_cleanly, ingest_and_aggregate
 
 pytest.importorskip("psycopg")
@@ -131,3 +132,10 @@ def test_the_endpoint_named_by_ip_fails_certificate_verification() -> None:
         client.close()
     assert "certificate" in str(raised.value).lower()
     assert (_ENV["token"] or "") not in str(raised.value)
+
+
+def test_json_column_cells_are_the_endpoints_json_text() -> None:
+    check_json_cells(
+        _datasource("md_json"),
+        "SELECT '{\"a\":1}'::JSON AS o, 'null'::JSON AS jn, NULL::JSON AS sn",
+    )

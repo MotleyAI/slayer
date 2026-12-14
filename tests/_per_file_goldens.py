@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import tempfile
 import warnings
 from collections.abc import Awaitable, Callable
@@ -29,6 +30,8 @@ from slayer.storage.sqlite_conn import transaction
 
 GOLDEN = Path(__file__).parent / "fixtures" / "per_file_goldens.json"
 Scenario = Callable[[str, Path, StorageBackend], Awaitable[None]]
+# Pydantic's docs URL carries its version; latest-deps CI resolves a newer one.
+_PYDANTIC_DOCS_VERSION = re.compile(r"errors\.pydantic\.dev/[\d.]+/")
 
 
 def _orders(**extra: Any) -> SlayerDataset:
@@ -113,7 +116,8 @@ async def outcome(name: str, kind: str, base: Path) -> dict[str, Any]:
         warnings.simplefilter("ignore")
         await SCENARIOS[name](kind, base, storage)
         state = await loaded_state(storage)
-    return {"texts": texts(kind, base), "state": json.loads(json.dumps(state))}
+    state_json = _PYDANTIC_DOCS_VERSION.sub("errors.pydantic.dev/<version>/", json.dumps(state))
+    return {"texts": texts(kind, base), "state": json.loads(state_json)}
 
 
 async def _record() -> dict[str, Any]:

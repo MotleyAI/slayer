@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import math
 import re
@@ -66,6 +67,7 @@ from slayer.sql.dialects.reflection import (
     NameEquality,
     ObjectListing,
     ReflectedColumn,
+    ResultCellKind,
     ResultColumnType,
     SchemaLocation,
     TableKeys,
@@ -88,6 +90,7 @@ from slayer.sql.dialects.reflection import (
     keys_of_reads,
     recover,
     relation,
+    result_cell_kind,
     result_column_type_of_name,
 )
 from slayer.sql.naming_bijection import decode_alias, encode_alias
@@ -1893,6 +1896,15 @@ class SqlDialect(BaseModel):
             return exp.Window(this=exp.RowNumber(), order=exp.Order(expressions=[exp.Ordered(this=exp.Null())]))
         return exp.Window(this=exp.RowNumber())
 
+    def keep_json_text(self, engine: sa.Engine) -> None:  # NOSONAR(S1172) — no-op hook default
+        """Hook: make ``engine``'s driver return JSON-typed cells its SQLAlchemy dialect leaves decoded as their
+        text (installed on every engine SLayer builds)."""
+        return None
+
+    def reading_results(self) -> contextlib.AbstractContextManager[None]:
+        """Hook: the context SLayer's client executes a statement and fetches its rows in (default: none)."""
+        return contextlib.nullcontext()
+
     def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:  # NOSONAR(S1172) — hook default
         """Per result-column position, how to read a non-NULL cell the driver returns as text (default: none)."""
         return {}
@@ -2249,6 +2261,11 @@ class SqlDialect(BaseModel):
         """``date_part``: an integer; sub-day parts of a DATE are 0."""
         if operand is DataType.TIME:
             return self.build_time_part(part, expr)
+        if part is DatePart.DOW:
+            iso = self.build_date_part(part=DatePart.DAY_OF_WEEK, expr=expr, operand=operand)
+            return exp.Mod(this=exp.Paren(this=iso), expression=lit(7))
+        if part is DatePart.EPOCH:
+            return self.epoch_part(self.promote_to_timestamp(expr) if operand is DataType.DATE else expr.copy())
         if part in SUB_DAY_PARTS and operand is DataType.DATE:
             return self._date_part(part, self.promote_to_timestamp(expr))
         return self._date_part(part, expr.copy())
@@ -2259,6 +2276,10 @@ class SqlDialect(BaseModel):
         DatePart.DAY_OF_WEEK: "ISODOW", DatePart.DAY_OF_YEAR: "DOY",
         DatePart.HOUR: "HOUR", DatePart.MINUTE: "MINUTE", DatePart.SECOND: "SECOND",
     }
+
+    def epoch_part(self, expr: Expression) -> Expression:
+        """Seconds from 1970-01-01 00:00:00 to the timestamp ``expr``'s wall clock, the fraction kept."""
+        return exp.Cast(this=exp.Extract(this=exp.var("EPOCH"), expression=expr), to=exp.DataType.build("DOUBLE"))
 
     #: The ``EXTRACT`` field the ``millisecond`` part reads, and its units per millisecond.
     _SUBSECOND_FIELD: ClassVar[tuple[str, int]] = ("MICROSECOND", 1000)
@@ -2910,6 +2931,10 @@ class SqlDialect(BaseModel):
     def describe_cursor_column(self, description_row: Sequence[Any]) -> ResultColumnType | None:
         """Hook: one DB-API ``cursor.description`` row → its type, or ``None`` when the code is not this dialect's."""
         return describe_type_name_code(description_row)
+
+    def result_cell_kind(self, description_row: Sequence[Any]) -> ResultCellKind:
+        """How one ``cursor.description`` row's cells are read: JSON text, a list of JSON texts, or otherwise."""
+        return result_cell_kind(self.describe_cursor_column(description_row), json_types=self.json_db_types)
 
     def describe_result_statement(self, probe: exp.National) -> Expression | None:  # NOSONAR(S1172) — no-op hook default
         """Hook: a statement whose rows describe ``probe``'s result columns, or ``None`` to read the cursor."""

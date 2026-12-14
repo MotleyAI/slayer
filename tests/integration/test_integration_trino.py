@@ -36,6 +36,7 @@ from slayer.database.client import SlayerSQLClient, get_result_column_types_sync
 from slayer.sql.dialects import TrinoDialect, dialect_for_ds_type
 from slayer.sql.dialects import trino as trino_dialect_module
 from slayer.storage.yaml_storage import YAMLStorage
+from tests.integration._json_cells import check_json_cells
 from tests.integration._live_env import skip_unavailable
 from tests._dev1737_fixtures import (
     DateCase,
@@ -884,6 +885,38 @@ async def test_cross_model_derived_columnsql(trino_derived_chain_env: SlayerQuer
 
 
 # ---------------------------------------------------------------------------
+# epoch
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def trino_epoch_env(trino_container, tmp_path):
+    seed = ["CREATE TABLE ep (id INTEGER, ts TIMESTAMP(6), d DATE)",
+            "INSERT INTO ep VALUES (1, TIMESTAMP '1970-01-01 00:00:00.999999', DATE '1970-01-02'), "
+            "(2, TIMESTAMP '2024-01-01 00:00:01.500000', DATE '1969-12-31')"]
+    with _seeded_schema(trino_container, seed) as schema:
+        storage = _storage(str(tmp_path), _ds_config(trino_container, schema), [SlayerDataset(
+            name="ep", sql_table="ep", data_source=_DS, fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="ts", expression="ts", datatype=DataType.DATETIME),
+                DatasetField(name="d", expression="d", datatype=DataType.DATE)],
+        )])
+        yield SlayerQueryEngine(storage=storage)
+
+
+@pytest.mark.integration
+async def test_epoch_keeps_microseconds(trino_epoch_env: SlayerQueryEngine) -> None:
+    """``date_diff`` stops at milliseconds; a ``TIMESTAMP(6)``'s epoch keeps all six digits."""
+    resp = await trino_epoch_env.execute(SlayerQuery.model_validate({
+        "population": "ep", "distinct_dimension_values": False,
+        "dimensions": ["ep.id", {"field": "date_part('epoch', ep.ts)", "alias": "t"},
+                       {"field": "date_part('epoch', ep.d)", "alias": "d"}],
+    }))
+    got = {int(r["ep.id"]): (float(r["t"]), float(r["d"])) for r in resp.data}
+    assert got == {1: (0.999999, 86400.0), 2: (1704067201.5, -86400.0)}, resp.sql
+
+
+# ---------------------------------------------------------------------------
 # log10 / log2, windowed-field filter
 # ---------------------------------------------------------------------------
 
@@ -1537,3 +1570,12 @@ async def test_a_case_differing_spelling_is_the_same_table(trino_container) -> N
             await client.aclose()
             client.close()
     assert entries == []
+
+
+@pytest.mark.integration
+def test_json_column_cells_are_the_servers_json_text(trino_container) -> None:
+    with _seeded_schema(trino_container, []) as schema:
+        check_json_cells(
+            _ds_config(trino_container, schema),
+            "SELECT JSON '{\"a\":1}' AS o, JSON 'null' AS jn, CAST(NULL AS JSON) AS sn",
+        )

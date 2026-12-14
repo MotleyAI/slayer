@@ -227,8 +227,11 @@ exactly as that part is named as a column of its own, at every depth. Compositio
   collapsed to `_`, leading/trailing `_` stripped, a leading digit guarded with `e_`, and no `__`.
 
 Names SHALL carry the declared spelling of every name (`queries/identifier-case`). A stage's output field names, as
-SLayer reads them without compiling the stage, SHALL equal the names its compiled schema gives, routes included,
-wherever the stage's datasets are known.
+SLayer reads them without compiling the stage — listing a query-backed dataset's or a SQL subquery's columns,
+qualifying a later stage's references, converting legacy references, inferring a population — SHALL equal the names
+its compiled schema gives, routes included, whatever case the stage's references are written in, also for a stage
+over another stage of its query list (read as that stage's compiled schema defines it), wherever the stage's datasets
+are known.
 
 #### Scenario: One name whichever shape reaches it
 
@@ -273,6 +276,35 @@ wherever the stage's datasets are known.
   one reading `customers.regions.population` through an edge named `hr`
 - **THEN** the field names SLayer reads for it without compiling equal its compiled stage schema's names, the routed
   one spelled `customers__hr__population_sum`
+
+#### Scenario: Static names follow the declared spelling
+
+- **WHEN** a query-backed dataset's last stage on `ORDERS` has the dimensions `ORDERS.STATUS`, `orders.status` and
+  `orders.CUSTOMERS.NAME`, buckets `orders.CREATED_AT` at `month` and `orders.created_at` at `year`, and measures
+  `orders.REVENUE`, `orders.CUSTOMERS.AOV` and `sum(orders.AMOUNT)`, where `orders` declares the field `status`, the
+  saved metric `revenue` and an edge to `customers` declaring `name` and the saved metric `aov`
+- **THEN** the field names SLayer reads for it without compiling, and the columns the SLayer SQL catalog lists for it,
+  are its compiled names `status`, `customers__name`, `created_at__month`, `created_at__year`, `revenue`,
+  `customers__aov` and `amount_sum`
+
+#### Scenario: A quoted reference keeps its exact spelling
+
+- **WHEN** a stage on `orders` writes the dimension `orders."status"` and `orders` declares `status`
+- **THEN** its output field is named `status` statically and compiled alike
+
+#### Scenario: A stage over a stage reads that stage's compiled names
+
+- **WHEN** a query list's stage `s1` on `orders` groups by `orders.STATUS` and measures `sum(orders.amount)` as `rev`,
+  and its next stage on `s1` groups by `s1.STATUS` and measures `max(s1.REV)`
+- **THEN** every static reading of the next stage — the SLayer SQL catalog's columns, the names a later stage's bare
+  references are qualified against, the names legacy references convert against — names its outputs `status` and
+  `rev_max`, as its compiled schema does
+
+#### Scenario: A set query reads its first input's compiled names
+
+- **WHEN** a query-backed dataset's last stage is a set query whose first input is itself a set query over a stage
+  grouping by `orders.STATUS`
+- **THEN** the columns SLayer reads for it without compiling are named `status`, as compiled
 
 ### Requirement: Derived names fold once, at the end
 
@@ -335,3 +367,39 @@ old name itself. Old names SHALL be undocumented.
 
 - **WHEN** a saved query whose filter reads an unnamed measure by its old name is saved
 - **THEN** it is stored with the current name, and the save warns once
+
+### Requirement: A field never blocks an aggregate named after it
+
+An aggregate entry SHALL run whatever fields its datasets have, including a field named like the aggregate's derived name (`amount_sum`, `_count`). This SHALL hold whether the entry is aliased, unaliased or a saved-metric reference, under any population or none, and whether the aggregate is over the population or across a relationship. It SHALL also hold when the aggregate is a hidden dependency of a filter, an order key or a transform, or is read by a later stage. An aliased entry and a saved-metric reference SHALL declare no name for their formula: the entry declares only its alias or its result key (`queries/references` › A bare name is a metric). So a reference spelled as the formula's derived name SHALL resolve exactly as it would if that entry were absent: a qualified one reads the field of that name, and a bare one beside an aliased entry fails as an unknown reference when no field or entry has that name. Each entry SHALL return the same values as the same query over a dataset without the same-named field.
+
+#### Scenario: Aliased aggregates beside fields of their derived names
+- **WHEN** `orders` has the fields `amount_sum` and `_count`, and a query with `population: "orders"` grouped by `orders.status` measures `sum(orders.amount)` aliased `total` and `count(orders.*)` aliased `n`
+- **THEN** it returns the rows of the same query over `orders` without those two fields, keyed `total` and `n`
+
+#### Scenario: A saved metric beside a field of its formula's derived name
+- **WHEN** `orders` has the field `amount_sum` and the metric `revenue` defined as `sum(amount)`, and a query with `population: "orders"` measures `orders.revenue` and `orders.revenue` aliased `r`
+- **THEN** both return the per-group `sum(amount)`, keyed `orders.revenue` and `r`
+
+#### Scenario: An unaliased aggregate beside a field of its derived name
+- **WHEN** `orders` has the field `amount_sum`, and a query with `population: "orders"` measures `sum(orders.amount)` unaliased
+- **THEN** it returns the sum of `amount` keyed `orders.amount_sum`
+
+#### Scenario: A cross-dataset aggregate beside a field of its derived name
+- **WHEN** `customers` has the fields `credit` and `credit_sum`, `orders` reaches `customers` to-one and has the field `amount_sum`, and queries grouped by the customer's region measure `sum(customers.credit)` aliased `c` and `sum(orders.amount)` aliased `t`, once with `population: "orders"` and once with `population: "customers"`
+- **THEN** each returns the values of the same query over datasets without `credit_sum` and `amount_sum`
+
+#### Scenario: Hidden and transform dependencies beside fields of their derived names
+- **WHEN** `orders` has the field `amount_sum`, and queries with `population: "orders"` order by `sum(orders.amount)` while measuring only `count(orders.*)` aliased `n`, filter `sum(orders.amount) > 15` beside `sum(orders.amount)` aliased `total`, and, by month, measure `sum(orders.amount)` aliased `total` with `cumsum(total)` aliased `running`
+- **THEN** each returns the rows of the same query over `orders` without `amount_sum`
+
+#### Scenario: A later stage reads an aliased aggregate beside a same-named field
+- **WHEN** `orders` has the field `amount_sum`, a stage `s1` with `population: "orders"` grouped by `orders.status` measures `sum(orders.amount)` aliased `total`, and the next stage measures `sum(s1.total)` aliased `grand`
+- **THEN** `grand` is the sum of every order's `amount`
+
+#### Scenario: The derived name of an aliased aggregate reads the field
+- **WHEN** `orders` has the field `amount_sum` defined as `amount * 100`, and a query with `population: "orders"` grouped by `orders.status` measures `sum(orders.amount)` aliased `total` and filters `orders.amount_sum > 1500`
+- **THEN** the filter keeps each order whose own `amount_sum` exceeds 1500, so each `total` sums only those orders' `amount`
+
+#### Scenario: The derived name of an aliased aggregate is no name of the query
+- **WHEN** `orders` has no field `amount_sum`, and a query with `population: "orders"` measures `sum(orders.amount)` aliased `total` and filters `amount_sum > 15`, or orders by `amount_sum`
+- **THEN** it fails as an unknown reference naming `amount_sum`

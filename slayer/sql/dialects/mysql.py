@@ -496,6 +496,14 @@ class MysqlDialect(SqlDialect):
             return trunc
         return exp.Cast(this=trunc, to=exp.DataType.build("DATETIME"))
 
+    def epoch_part(self, expr: Expression) -> Expression:
+        """Microseconds from the epoch's wall clock to ``expr``'s, in seconds (DOUBLE: a DECIMAL quotient keeps
+        only ``div_precision_increment`` digits)."""
+        epoch = exp.Literal.string("1970-01-01 00:00:00")
+        gap = exp.Anonymous(this="TIMESTAMPDIFF", expressions=[exp.var("MICROSECOND"), epoch, expr])
+        return exp.Div(this=exp.Cast(this=gap, to=exp.DataType.build("DOUBLE")),
+                       expression=exp.Literal.number("1000000.0"))
+
     def _date_part(self, part: DatePart, expr: Expression) -> Expression:
         """Named functions: ``WEEK(x, 3)`` is ISO, ``WEEKDAY`` counts from Monday=0."""
         if part is DatePart.WEEK:

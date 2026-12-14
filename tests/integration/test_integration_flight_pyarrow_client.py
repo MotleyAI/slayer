@@ -27,6 +27,8 @@ from tests._wire_fixtures import REMARKS_KEY, TYPE_NAME_KEY, Prepared, field_met
 
 ORDERS_FIELDS = ["id", "customer_id", "ordered_at", "store_id", "subtotal", "tax_paid", "order_total", "status",
                  "item_skus"]
+ORDERS_MEASURES = ["total_revenue", "net_sales", "tax_collected", "order_count", "unique_customers",
+                   "avg_order_value", "effective_tax_rate", "sales_weighted_aov"]
 
 
 _TYPE_URL_PREFIX = "type.googleapis.com/arrow.flight.protocol.sql."
@@ -123,7 +125,7 @@ def test_get_table_types(flight_demo_server: tuple[str, int]) -> None:
     assert {"TABLE", "VIEW"} <= rows
 
 
-def test_get_primary_keys_empty(flight_demo_server: tuple[str, int]) -> None:
+def test_get_primary_keys_lists_the_declared_key(flight_demo_server: tuple[str, int]) -> None:
     host, port = flight_demo_server
     client = _client(host=host, port=port)
     cmd = fsql_pb.CommandGetPrimaryKeys()
@@ -131,10 +133,9 @@ def test_get_primary_keys_empty(flight_demo_server: tuple[str, int]) -> None:
     descriptor = _descriptor_for(cmd, "CommandGetPrimaryKeys")
     info = client.get_flight_info(descriptor)
     table = client.do_get(info.endpoints[0].ticket).read_all()
-    assert table.num_rows == 0
-    # Verify the wire schema still carries the JDBC-standard column names.
-    assert "table_name" in table.schema.names
-    assert "column_name" in table.schema.names
+    rows = [(r["db_schema_name"], r["table_name"], r["column_name"], r["key_sequence"], r["key_name"])
+            for r in table.to_pylist()]
+    assert rows == [("jaffle_shop", "orders", "id", 1, "orders_pkey")]
 
 
 def test_get_sql_info(flight_demo_server: tuple[str, int]) -> None:
@@ -284,7 +285,7 @@ def test_select_star_returns_the_fields(flight_demo_server: tuple[str, int]) -> 
     client = _client(host=host, port=port)
     resp = _create_prepared(client, "SELECT * FROM orders LIMIT 1")
     table = _execute_prepared(client, resp.prepared_statement_handle)
-    assert table.column_names == ORDERS_FIELDS
+    assert table.column_names == [*ORDERS_FIELDS, *ORDERS_MEASURES]
     assert table.num_rows == 1
 
 

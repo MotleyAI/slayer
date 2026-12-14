@@ -258,7 +258,8 @@ GRANULARITY_NAMES: frozenset[str] = frozenset(g.value for g in TimeGranularity)
 
 
 class DatePart(StrEnum):
-    """A ``date_part`` extraction; ``week``/``iso_year``/``day_of_week`` follow ISO-8601 (Mon=1…Sun=7)."""
+    """A ``date_part`` extraction; ``week``/``iso_year``/``day_of_week`` follow ISO-8601 (Mon=1…Sun=7), ``dow`` Postgres
+    (Sun=0…Sat=6), ``epoch`` the seconds since 1970-01-01 of the wall clock."""
 
     YEAR = "year"
     ISO_YEAR = "iso_year"
@@ -267,11 +268,13 @@ class DatePart(StrEnum):
     WEEK = "week"
     DAY = "day"
     DAY_OF_WEEK = "day_of_week"
+    DOW = "dow"
     DAY_OF_YEAR = "day_of_year"
     HOUR = "hour"
     MINUTE = "minute"
     SECOND = "second"
     MILLISECOND = "millisecond"
+    EPOCH = "epoch"
 
 
 # Lowercased spellings meaning one ``date_part`` part, as ``<alias>(x)`` and as a part word.
@@ -285,7 +288,9 @@ DATE_PART_ALIASES: dict[str, DatePart] = {
     "dayofmonth": DatePart.DAY, "day_of_month": DatePart.DAY,
 }
 # Weekday names whose numbering differs across databases.
-AMBIGUOUS_WEEKDAY_NAMES: frozenset[str] = frozenset({"dow", "weekday"})
+AMBIGUOUS_WEEKDAY_NAMES: frozenset[str] = frozenset({"weekday"})
+# Part calls a custom aggregation of the same name shadows (so unreserved): ``dow(x)`` is ``date_part('dow', x)``.
+SHADOWABLE_PART_CALLS: dict[str, DatePart] = {"dow": DatePart.DOW}
 # Part words with no function form (Ossie's ``EXTRACT(DAYOFWEEK FROM x)``); a call of one is refused.
 PART_ONLY_WORDS: dict[str, DatePart] = {"dayofweek": DatePart.DAY_OF_WEEK, "millisecond": DatePart.MILLISECOND}
 # Weekday words refused as functions, each naming both numberings.
@@ -303,7 +308,7 @@ def ambiguous_weekday_message(name: str) -> str:
     return (
         f"{name!r} has conflicting weekday numberings across databases; write "
         f"{extract}date_part('day_of_week', x) (ISO, Monday = 1 … Sunday = 7) or "
-        f"date_part('day_of_week', x) % 7 (Sunday = 0 … Saturday = 6)."
+        f"date_part('dow', x) (Sunday = 0 … Saturday = 6)."
     )
 
 
@@ -439,6 +444,34 @@ BUILTIN_AGGREGATIONS: frozenset[str] = frozenset({
     "corr", "covar_samp", "covar_pop",
     "collect",
 })
+
+# One sentence per built-in aggregation, for surfaces that describe them.
+BUILTIN_AGGREGATION_DESCRIPTIONS: dict[str, str] = {
+    "sum": "The sum of the values.",
+    "avg": "The average of the values.",
+    "min": "The smallest value.",
+    "max": "The largest value.",
+    "count": "The number of non-null values; count(<dataset>.*) counts rows.",
+    "count_distinct": "The number of distinct non-null values.",
+    "count_distinct_approx": "The approximate number of distinct non-null values.",
+    "sum_distinct": "The sum of the distinct values.",
+    "avg_distinct": "The average of the distinct values.",
+    "first": "The value in the earliest row, by the time dimension.",
+    "last": "The value in the latest row, by the time dimension.",
+    "weighted_avg": "The average of the values, weighted by the parameter weight.",
+    "median": "The median of the values.",
+    "percentile": "The continuous percentile of the values at the fraction p.",
+    "percentile_disc": "The observed value at the percentile p.",
+    "percentile_approx": "The approximate percentile of the values at the fraction p.",
+    "stddev_samp": "The sample standard deviation of the values.",
+    "stddev_pop": "The population standard deviation of the values.",
+    "var_samp": "The sample variance of the values.",
+    "var_pop": "The population variance of the values.",
+    "corr": "The correlation of the values with the field other.",
+    "covar_samp": "The sample covariance of the values with the field other.",
+    "covar_pop": "The population covariance of the values with the field other.",
+    "collect": "The distinct values in each group, sorted, as a list; needs a database with native lists.",
+}
 
 # Aggregations whose result is a list of their input's type.
 LIST_AGGREGATIONS: frozenset[str] = frozenset({"collect"})

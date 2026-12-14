@@ -29,15 +29,18 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.engine.url import make_url
+from tests.integration._json_cells import check_json_cells
 from tests.integration._live_env import skip_unavailable
 from tests._dev1737_fixtures import (
     DateCase,
+    TableSpec,
     all_datasets,
     assert_case,
     check_server_scenarios,
     matrix_cases,
     matrix_query,
     server_seed_statements,
+    server_table_statements,
 )
 from tests._dev2000_fixtures import (
     DS as TZ_DS,
@@ -1609,6 +1612,47 @@ class TestMySQLDateFunctions:
         assert str(buckets[4])[:19] == "2024-06-02 10:00:00"
 
 
+#: Six-digit fractions MySQL's ``div_precision_increment`` would cut to four.
+_EPOCH_FRACTIONS = TableSpec(
+    name="ep", columns=[("id", "INT"), ("ts", "TIMESTAMP")],
+    rows=[(1, "1970-01-01 00:00:00.000001"), (2, "1970-01-01 00:00:00.123456")],
+)
+
+
+@pytest.fixture(scope="module")
+def _mysql_epoch_storage(mysql_container, tmp_path_factory):
+    db_name = _create_module_db(mysql_container)
+    try:
+        conn = _admin_connect(mysql_container, dbname=db_name)
+        try:
+            with conn.cursor() as cur:
+                for stmt in server_table_statements(_EPOCH_FRACTIONS, backend="mysql"):
+                    cur.execute(stmt)
+        finally:
+            conn.close()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("mysql_epoch")))
+        run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
+        run_sync(storage.save_dataset(SlayerDataset(name="ep", sql_table="ep", data_source="testmysql", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="ts", datatype=DataType.DATETIME)])))
+        yield storage
+    finally:
+        _drop_module_db(mysql_container, db_name)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("shape", [
+    {"distinct_dimension_values": False, "dimensions": ["ep.id", {"field": "date_part('epoch', ep.ts)", "alias": "v"}]},
+    {"distinct_dimension_values": False,
+     "dimensions": ["ep.id", {"field": "round(date_part('epoch', ep.ts), 6)", "alias": "v"}]},
+    {"dimensions": ["ep.id"], "metrics": [{"metric": "max(date_part('epoch', ep.ts))", "alias": "v"}]},
+], ids=["plain", "round", "max"])
+async def test_epoch_keeps_a_six_digit_fraction_mysql(_mysql_epoch_storage, shape: dict[str, Any]) -> None:
+    resp = await SlayerQueryEngine(storage=_mysql_epoch_storage).execute(SlayerQuery.model_validate({
+        "population": "ep", **shape}))
+    assert {int(r["ep.id"]): float(r["v"]) for r in resp.data} == {1: 0.000001, 2: 0.123456}
+
+
 # ---------------------------------------------------------------------------
 # Time spine and custom granularities
 # ---------------------------------------------------------------------------
@@ -2622,3 +2666,15 @@ class TestMySQLCaseSensitiveNames:
         """Spec: models/schema-drift › A case-differing spelling on a database comparing names exactly is drift."""
         entries = await _mysql_validate(cs_shop, [_shop_orders("shop.orders")])
         assert [e.dataset_name for e in entries if isinstance(e, WholeDatasetDelete)] == ["orders"]
+
+
+@pytest.mark.integration
+def test_json_column_cells_are_the_servers_json_text(mysql_container) -> None:
+    db_name = _create_module_db(mysql_container)
+    try:
+        check_json_cells(
+            _ds_config(mysql_container, db_name),
+            "SELECT CAST('{\"a\":1}' AS JSON) AS o, CAST('null' AS JSON) AS jn, CAST(NULL AS JSON) AS sn",
+        )
+    finally:
+        _drop_module_db(mysql_container, db_name)

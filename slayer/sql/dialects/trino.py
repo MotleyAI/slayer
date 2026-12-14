@@ -204,6 +204,12 @@ class PrestoFamilyDialect(SqlDialect):
         """``TRUNCATE(x, d)`` takes only a DECIMAL."""
         return self.rounded_trunc(value, digits, integer=integer)
 
+    def epoch_part(self, expr: Expression) -> Expression:
+        """Milliseconds from the epoch's wall clock to ``expr``'s, in seconds."""
+        epoch = exp.Cast(this=exp.Literal.string("1970-01-01 00:00:00"), to=exp.DataType.build("TIMESTAMP"))
+        gap = exp.Anonymous(this="DATE_DIFF", expressions=[exp.Literal.string("millisecond"), epoch, expr])
+        return exp.Div(this=gap, expression=exp.Literal.number("1000.0"))
+
     def millisecond_part(self, expr: Expression) -> Expression:
         """``EXTRACT`` has no sub-second field; ``MILLISECOND`` truncates."""
         return exp.Cast(this=anon("MILLISECOND", expr), to=exp.DataType.build("INT"))
@@ -281,6 +287,11 @@ class TrinoDialect(PrestoFamilyDialect):
 
     def current_catalog_sql(self) -> str | None:
         return "SELECT current_catalog"
+
+    def epoch_part(self, expr: Expression) -> Expression:
+        """``to_unixtime`` of the wall clock read as UTC: microseconds kept (``date_diff`` stops at milliseconds)."""
+        wall = exp.Cast(this=expr, to=exp.DataType.build("TIMESTAMP(6)", dialect="trino"))
+        return anon("to_unixtime", exp.Anonymous(this="with_timezone", expressions=[wall, exp.Literal.string("UTC")]))
 
     def build_time_text(self, value: Expression) -> Expression:
         return trimmed_fraction(as_text(exp.Cast(this=value, to=self.time_of_day_type())))

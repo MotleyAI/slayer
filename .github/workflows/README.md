@@ -36,6 +36,7 @@ Exceptions, all accepted:
 | `integration-sqlserver.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
 | `integration-trino.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
 | `pg-facade-e2e.yml` | PR and push to `main` (path-gated) | `tested-tree`, `metabase-e2e`, `record-tested-tree` | key gate, tier = the file name |
+| `superset-e2e.yml` | PR and push to `main` (path-gated: the wire, `lang`, the SLayer SQL grammar, the BI corpora) | `tested-tree`, `superset-e2e`, `record-tested-tree` | key gate, tier = the file name |
 | `integration-snowflake.yml` | PR and push to `main` (Snowflake paths); nightly; by hand | `snowflake-gate`, `snowflake-integration` | `expensive-job-gate.yml`; its push and nightly runs are deliberate, no key |
 | `integration-athena.yml` | by hand | `athena-gate`, `athena-integration` | `expensive-job-gate.yml` |
 | `integration-databricks.yml` | by hand | `databricks-gate`, `databricks-integration` | `expensive-job-gate.yml` |
@@ -45,6 +46,7 @@ Exceptions, all accepted:
 | `integration-spark.yml` | nightly; by hand | `pytest` | none |
 | `examples.yml` | PR (path-gated); nightly; by hand | `verify-example` | none: its nightly run also catches upstream-image drift, which a tree key cannot see |
 | `latest-deps.yml` | PR (dependency paths); nightly; by hand | `deps-changed`, `unit-test-latest-deps` | the gate script's dependency rule (`deps`) |
+| `graphql-core.yml` | PR and push to `main` (path-gated to the GraphQL code, its tests and the dependencies); by hand | `graphql-core` | none: one job runs `tests/gql` and the GraphQL usage tests on the newest graphql-core 3.2, then on the newest 3.3, because the lock installs only one of the two release lines `pyproject.toml` allows |
 | `slayer-sql-harvest.yml` | nightly; by hand | `harvest` (4 shards) | none: report-only, every unit test's queries round-tripped through SLayer SQL, failures in each shard's JUnit artifact |
 | `ossie-compliance.yml` | nightly; weekly; by hand | `in-process`, `server`, `all-engines` | none |
 | `ossie-schema-drift.yml` | weekly; by hand | `drift` | none |

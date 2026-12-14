@@ -36,9 +36,9 @@ from slayer.engine.extensions import (
     resolve_path,
     respelled,
     sibling_host,
-    stage_output_names,
 )
 from slayer.engine.legacy_references import old_computed_dimension_name, old_metric_alias
+from slayer.engine.population.stage_reading import final_stage_names, stage_names
 from slayer.storage.stored_datasource import uses_fallback_datasource
 
 __all__ = ["StageReading", "qualified_stages", "stage_readings"]
@@ -225,27 +225,33 @@ def _qualified_pending(
     name, is_stage = _read_from(query, stages=stages, datasets=datasets)
     host = datasets[name] if name is not None and not is_stage else None
     stage = by_name.get(name) if is_stage and name is not None else None
+    among = list(by_name.values())[:list(by_name).index(name)] if stage is not None and name is not None else []
     read_from = query if query.population_name is not None else query.model_copy(update={"population": name})
-    names = None if query.population_name is None else _population_names(host=host, stage=stage, datasets=datasets)
+    names = None if query.population_name is None else _population_names(host=host, stage=stage, among=among,
+                                                                          datasets=datasets)
     return _qualified_stage(
         _Stage(query=read_from, host=host, stages=stages, datasets_by_name=datasets, names=names), query)
 
 
 def _population_names(
-    *, host: Optional[SlayerDataset], stage: Optional[SlayerQuery], datasets: Mapping[str, SlayerDataset],
+    *, host: Optional[SlayerDataset], stage: Optional[SlayerQuery], among: Sequence[SlayerQuery],
+    datasets: Mapping[str, SlayerDataset],
 ) -> Optional[_PopulationNames]:
-    """What a stage's population offers its bare names: an earlier stage's or an unexpanded query-backed dataset's
-    output columns as fields (each read over ``datasets``); ``None`` when unknown."""
+    """What a stage's population offers its bare names: an earlier stage's (read among the stages ``among`` before
+    it) or an unexpanded query-backed dataset's output columns as fields, each read over ``datasets``; ``None`` when
+    unknown."""
     if stage is not None:
-        return _PopulationNames(fields=tuple(stage_output_names(stage, datasets=datasets)))
+        return _PopulationNames(fields=stage_names(stage, among=among, datasets=datasets, data_source=None).outputs)
     if host is None:
         return None
     metrics = tuple(m.name for m in host.metrics if m.name)
     if not host.awaits_fields:
         return _PopulationNames(fields=tuple(f.name for f in host.fields), metrics=metrics)
-    last = (host.source_queries or [None])[-1]
-    return _PopulationNames(fields=tuple(stage_output_names(last, datasets=datasets)), metrics=metrics) if isinstance(
-        last, SlayerQuery) else None
+    try:
+        fields = final_stage_names(host.source_queries or [], datasets=datasets, data_source=host.data_source).outputs
+    except ValueError:  # its final stage does not read
+        return None
+    return _PopulationNames(fields=fields, metrics=metrics)
 
 
 class StageReading(BaseModel):

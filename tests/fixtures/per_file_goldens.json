@@ -636,7 +636,7 @@
     [
      "dataset",
      "broken",
-     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: sql_table, sql, or source_queries (none specified). [type=value_error, input_value={'version': 34, 'name': '...elds': [{'name': 'id'}]}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/value_error"
+     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: sql_table, sql, or source_queries (none specified). [type=value_error, input_value={'version': 34, 'name': '...elds': [{'name': 'id'}]}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
     ]
    ],
    "ignored": [],
@@ -1312,7 +1312,7 @@
     [
      "dataset",
      "broken",
-     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: sql_table, sql, or source_queries (none specified). [type=value_error, input_value={'fields': [{'name': 'id'...'broken', 'version': 34}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/value_error"
+     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: sql_table, sql, or source_queries (none specified). [type=value_error, input_value={'fields': [{'name': 'id'...'broken', 'version': 34}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
     ]
    ],
    "ignored": [],

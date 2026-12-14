@@ -171,7 +171,8 @@ from slayer.storage.folder_documents import (
 )
 from slayer.storage.ossie_render import Admission, admission
 from slayer.storage.stored_layout import (
-    Folder, FolderWrite, Layout, Workspace, applied, classify, held_dataset_names, resolve, shared_model,
+    Folder, FolderWrite, Layout, Workspace, applied, classify, files_datasets, held_dataset_names, resolve,
+    shared_model,
 )
 from slayer.sql.sql_template import check_aggregation_definition
 from slayer.ontology.documents import (
@@ -908,15 +909,17 @@ def _resolved_documents(folder: Folder, layout: Layout) -> tuple[list[tuple[str,
     failures: list[StoredDocumentLoadError] = []
     for name, file in layout.models.items():
         cause: Exception
+        files = layout.clashes.get(name, [file])
         if name in layout.clashes:
-            cause = ValueError(f"the files {layout.clashes[name]} all declare the semantic model {name!r}")
+            cause = ValueError(f"the files {files} all declare the semantic model {name!r}")
         else:
             try:
                 documents.append((name, shared_model(folder, file).document))
                 continue
             except ModelResolutionError as exc:
                 cause = exc
-        failures.append(StoredDocumentLoadError(kind="semantic_model", name=name, data_source=data_source, cause=cause))
+        failures.append(StoredDocumentLoadError(kind="semantic_model", name=name, data_source=data_source, cause=cause,
+                                                datasets=files_datasets(folder, files)))
     failures += [StoredDocumentLoadError(kind="semantic_model", name=name, data_source=data_source,
                                          cause=UnreadableDocumentError(reasons=[reason], name=name))
                  for name, reason in layout.unreadable.items()]

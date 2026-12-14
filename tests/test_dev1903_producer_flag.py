@@ -9,7 +9,7 @@ from collections.abc import Callable
 
 import pytest
 
-from slayer.core.keys import AggregateKey, ArithmeticKey, TransformKey
+from slayer.core.keys import AggregateKey, ArithmeticKey, FieldKey, Grain, TransformKey
 from slayer.engine import elaborate as elaborate_mod
 from slayer.engine.bind_inputs import bind_query_inputs
 from slayer.engine.compile import compile_query
@@ -267,22 +267,26 @@ class TestTopOnlySteps:
         assert _semi_join_and_mask_counts(
             plan_as_producer(query=query, bundle=_customers_bundle())) == [(0, 1)]
 
-    def test_redundant_partition_strip(self):
-        """A row-attach root partitioned by exactly the query grain is stripped at the
-        top; the producer entry leaves the key as written."""
+    def test_query_grain_root_keeps_its_grain(self):
+        """A row-attach root partitioned by exactly the query grain keeps its written grain at
+        the top and in a producer; the top computes it inline."""
         query = sales_q(dimensions=["sales.region"], metrics=[QueryMetric(
             metric="sum(sales.quantity * sum(sales.amount, partition_by=sales.product), partition_by=sales.region)",
             alias="x")])
 
-        def outer_partition(pq: PlannedQuery):
+        def outer(pq: PlannedQuery) -> AggregateKey:
             [slot] = [s for s in pq.aggregate_slots
                       if isinstance(s.key, AggregateKey) and s.key.agg == "sum"]
             assert isinstance(slot.key, AggregateKey)
-            return slot.key.partition_keys
+            return slot.key
 
-        assert outer_partition(plan_query(query=query, bundle=_sales_bundle())) is None
-        assert outer_partition(plan_as_producer(query=query, bundle=_sales_bundle())) \
-            is not None
+        region = Grain.of([FieldKey(path=(), leaf="region")])
+        top = plan_query(query=query, bundle=_sales_bundle())
+        assert outer(top).partition_keys == region
+        assert outer(plan_as_producer(query=query, bundle=_sales_bundle())).partition_keys == region
+        for attach in top.regroup_attach_plans:
+            assert all(s.original_key != outer(top) for s in attach.substitutions)
+            assert all(a.root != outer(top) for a in attach.producer_plan.answer_slots)
 
     def test_non_root_authored_stage_is_top_level(self, monkeypatch: pytest.MonkeyPatch):
         """Every authored DAG stage disposes and checks routing exactly once; its own
