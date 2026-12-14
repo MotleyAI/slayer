@@ -42,6 +42,7 @@ from tests._dev1965_fixtures import (
     where_of,
 )
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
+from tests._ossie_gate import sqlglot_name
 from tests.test_dev1756_identifier_length import _assert_within_limit
 
 _DESC_CREATED = [{"field": "orders.created_at", "direction": "desc"}]
@@ -184,7 +185,7 @@ class TestPostFilter:
         assert from_name(final) == last, sql
         where = where_of(final)
         assert where is not None, sql
-        assert "50" in where.sql(dialect=dialect), sql
+        assert "50" in where.sql(dialect=sqlglot_name(dialect)), sql
         assert _column_names(where) <= _carried(top, last), sql
         base = next(c.this for c in top.args["with_"].expressions if c.alias_or_name == "base")
         assert base.args.get("where") is None, sql

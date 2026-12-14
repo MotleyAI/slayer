@@ -3,15 +3,15 @@
 This page states how far SLayer 2.0 complies with [Ossie](https://github.com/apache/ossie), layer by layer. Every
 claim is measured against the Ossie specification vendored in SLayer's test suite, apache/ossie revision `c2980498`
 (26 November 2026), and names the tests that back it. The Tier-1 databases are SQLite, DuckDB, PostgreSQL, MySQL,
-ClickHouse, SQL Server, Trino, Snowflake and BigQuery. The compliance gate runs on SQLite and DuckDB on every pull
-request (`tests/test_ossie_gate.py`), on the others nightly (`tests/integration/test_integration_ossie_gate.py`), and on
-all nine weekly against upstream's `main`. ClickHouse is measured on server 25.12.
+MariaDB, ClickHouse, SQL Server, Trino, Snowflake and BigQuery. The compliance gate runs on SQLite and DuckDB on every
+pull request (`tests/test_ossie_gate.py`), on the others nightly (`tests/integration/test_integration_ossie_gate.py`),
+and on all ten weekly against upstream's `main`. ClickHouse is measured on server 25.12, MariaDB on 11.8.
 
 | Layer | Claim | Certified on |
 |---|---|---|
-| 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning; some constructs are refused or planned | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
+| 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning; some constructs are refused or planned | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
 | 2. SQL queries | not claimed | — |
-| 3. Wide-table queries | conformant under `conformance="ossie-l3"` | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
+| 3. Wide-table queries | conformant under `conformance="ossie-l3"` | SQLite, DuckDB, PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
 | 4. Ontologies and mappings | not claimed: Ossie defines no Layer 4 compliance suite | — |
 | Semantic-model format | the vendored corpus loads, round-trips and grades portable | DuckDB |
 
@@ -36,6 +36,7 @@ cases are:
 | DuckDB | 206 | 0 | 0 |
 | PostgreSQL | 206 | 0 | 0 |
 | MySQL | 205 | 1 | 0 |
+| MariaDB | 205 | 1 | 0 |
 | ClickHouse | 206 | 0 | 0 |
 | SQL Server | 202 | 4 | 0 |
 | Trino | 206 | 0 | 0 |
@@ -44,7 +45,7 @@ cases are:
 
 | Construct | Example | Status |
 |---|---|---|
-| `REGEXP_COUNT` | `REGEXP_COUNT(orders.status, 'n')` (RECOMMENDED), on MySQL and on SQL Server before 2025 | refused |
+| `REGEXP_COUNT` | `REGEXP_COUNT(orders.status, 'n')` (RECOMMENDED), on MySQL, on MariaDB and on SQL Server before 2025 | refused |
 | `REGEXP_LIKE` | `REGEXP_LIKE(orders.status, '^pe')`, on SQL Server before 2025 | refused |
 | `REGEXP_EXTRACT` | `REGEXP_EXTRACT(orders.status, 'e.d')`, on SQL Server before 2025 | refused |
 | `REGEXP_REPLACE` | `REGEXP_REPLACE(orders.status, 'n', 'N')`, on SQL Server before 2025 | refused |
@@ -82,6 +83,7 @@ are:
 | DuckDB | 52 | 0 | 0 |
 | PostgreSQL | 52 | 0 | 0 |
 | MySQL | 52 | 0 | 0 |
+| MariaDB | 52 | 0 | 0 |
 | ClickHouse | 52 | 0 | 0 |
 | SQL Server | 52 | 0 | 0 |
 | Trino | 52 | 0 | 0 |

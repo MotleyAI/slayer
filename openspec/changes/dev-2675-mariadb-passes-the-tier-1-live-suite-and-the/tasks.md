@@ -1,21 +1,21 @@
 ## 1. Tests first (pr-tests)
 
-- [ ] 1.1 Inventory every test-module list meaning "the Tier-1 dialects" (module-local `TIER1`, server-dialect lists,
+- [x] 1.1 Inventory every test-module list meaning "the Tier-1 dialects" (module-local `TIER1`, server-dialect lists,
   subsets such as `[d for d in TIER1 if d not in ("mysql", "tsql")]`, incl. `tests/test_dev2120_library_matrix.py`);
   replace each with an import of `tests._ossie_gate.TIER1` or a subset derived from it (MariaDB placed where MySQL
   is); add MariaDB and, where missing, Trino expectations. Verify: no module defines its own Tier-1 list (grep), and
   any real Trino failure is raised to the user, never xfailed or fixed silently (design decision 4).
-- [ ] 1.2 Gate: `"mariadb"` in `SERVER` / `TIER1`, `DISPLAY` ("MariaDB") and `INT_BOOLEANS` (`tests/_ossie_gate.py`);
+- [x] 1.2 Gate: `"mariadb"` in `SERVER` / `TIER1`, `DISPLAY` ("MariaDB") and `INT_BOOLEANS` (`tests/_ossie_gate.py`);
   `mariadb_provider` on `mariadb:11.8` in `tests/integration/_ossie_gate_servers.py`; every per-engine declaration
   gives MariaDB MySQL's state; MariaDB rows on `docs/interfaces/ossie-compliance.md`. Verify:
   `tests/test_dev2220_compliance_page.py` and the declaration-completeness checks pass.
-- [ ] 1.3 `flavour` fixture in `tests/integration/test_integration_mysql.py` (image, datasource type, container env
+- [x] 1.3 `flavour` fixture in `tests/integration/test_integration_mysql.py` (image, datasource type, container env
   `MYSQL_*` / `MARIADB_*`, flavour-specific expectations: the refusal naming the database, JSON-cell seeding without
   `CAST … AS JSON`), keeping the per-PR MariaDB legs (read-only, timeouts, time of day). New
   `tests/integration/test_integration_mariadb.py` re-exporting it with `flavour` over `mariadb:10.6` and
   `mariadb:11.8`. Verify: `pytest --collect-only` shows every MySQL-module test on both MariaDB versions, each
   exception named in the module.
-- [ ] 1.4 Unit emission tests for each translation (design decisions 8–16), each bug-fix test failing without its
+- [x] 1.4 Unit emission tests for each translation (design decisions 8–16), each bug-fix test failing without its
   fix: PCRE flavour (both case modes, Unicode `(?i)`, `$` vs `\z`, `\N`, literal `&`); `regexp_extract` (NULL input,
   no match, absent group, zero-length match, several captures, replacement backslashes); numeric `TRY_CAST`
   (overflow, underflow, whitespace, signs, fractions, `1e3`); `json_value` booleans and `RETURNING`; `LAG` / `LEAD`
@@ -23,7 +23,7 @@
   at 15 minutes; the MariaDB semi-join spine (no outer column inside the derived table, over first-level, nested,
   list and attached hops, computed keys, several outer keys, the membership lowering); set operations at 10.4, 10.5,
   11.x and an unreadable version; reserved words.
-- [ ] 1.5 Live tests for the `sql/statement-assembly` ADDED scenarios and the MODIFIED scenarios on MariaDB, in the
+- [x] 1.5 Live tests for the `sql/statement-assembly` ADDED scenarios and the MODIFIED scenarios on MariaDB, in the
   MySQL-suite module (run through the MariaDB module). Verify: they fail on MariaDB before implementation.
 
 ## 2. Dialect (pr-implement)

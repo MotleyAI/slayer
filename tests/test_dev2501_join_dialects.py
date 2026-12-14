@@ -13,18 +13,17 @@ from sqlglot import exp
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.sql.dialects import get_dialect
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import store_document
 from tests._dev2501_fixtures import KINDS, join, joined, self_join
 from tests._ossie_case_scripts import QUERY
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1, sqlglot_name
 from tests._ossie_gate_fixtures import QUERY_DS, QUERY_MODELS, Placement, placed_model
 
 #: The datasource type each Tier-1 engine is configured as.
 DS_TYPE = {"tsql": "mssql"}
 #: Dialects with no ``FULL JOIN`` at all, and those with none over a predicate holding no equality.
-NO_FULL = {"mysql"}
+NO_FULL = {"mysql", "mariadb"}
 NO_FULL_WITHOUT_EQUALITY = {"bigquery"}
 
 
@@ -40,7 +39,7 @@ async def _engine(engine: str, base: Path) -> SlayerQueryEngine:
 async def _sql(engine: str, base: Path, query: Any) -> exp.Expr:
     sql = (await (await _engine(engine, base)).execute(query, dry_run=True)).sql
     assert sql, query
-    return sqlglot.parse_one(sql, dialect=get_dialect(engine).sqlglot_name)
+    return sqlglot.parse_one(sql, dialect=sqlglot_name(engine))
 
 
 def _sides(tree: exp.Expr) -> set[str]:
@@ -99,7 +98,7 @@ async def test_a_null_safe_join_key_is_clickhouses_join_key(tmp_path: Path) -> N
 async def test_a_filter_across_aliases_reads_each_alias_row_once(tmp_path: Path, engine: str) -> None:
     """Every row of an alias is in its joined relation: the semi-join back to it is never NULL-extended."""
     tree = await _sql(engine, tmp_path, _ACROSS_ALIASES)
-    assert "__slayer_spine" not in tree.sql(dialect=get_dialect(engine).sqlglot_name)
+    assert "__slayer_spine" not in tree.sql(dialect=sqlglot_name(engine))
 
 
 async def test_a_filter_across_aliases_is_an_uncorrelated_membership_on_clickhouse(tmp_path: Path) -> None:
@@ -158,7 +157,7 @@ STAGE_K = {"name": "s", "population": "emp", "dimensions": [{"field": "emp.deptn
 async def test_a_column_of_slayers_own_relation_is_read_as_declared(tmp_path: Path, engine: str, query: Any) -> None:
     """Snowflake folds an unquoted name and not a quoted one: a read must spell a column exactly as declared."""
     tree = await _sql(engine, tmp_path, query)
-    assert not _misspelled_reads(tree), tree.sql(dialect=get_dialect(engine).sqlglot_name)
+    assert not _misspelled_reads(tree), tree.sql(dialect=sqlglot_name(engine))
 
 
 async def test_a_raw_row_stage_reads_its_aliases_identities_from_the_joined_relation(tmp_path: Path) -> None:

@@ -24,7 +24,7 @@ from slayer.sql.naming import AliasAllocator
 from tests._dev1737_fixtures import TableSpec
 from tests._dev2212_fixtures import BACKENDS, DS, q, rows, run, seed_datasets, seed_engine, table
 from tests._engine_helpers import _engine_generate
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1, sqlglot_name
 
 REGION = "customers.region"
 BAND_STATUS = "CASE WHEN sum(orders.amount, partition_by=orders.status) > 250 THEN 1 ELSE 0 END"
@@ -177,7 +177,7 @@ async def test_no_attachment_join_in_the_subquery_reads_the_outer_row(
 ) -> None:
     monkeypatch.setattr(SlayerSQLClient, "server_profile", _correlating)
     sql = await _emit(dialect, dimensions=[REGION], metrics=["returns.total_returns"], filter=[ABOVE_REGION_AVG])
-    subqueries = [e.this for e in sqlglot.parse_one(sql, read=dialect).find_all(exp.Exists)]
+    subqueries = [e.this for e in sqlglot.parse_one(sql, read=sqlglot_name(dialect)).find_all(exp.Exists)]
     joins = [j for sub in subqueries for j in _attach_joins(sub)]
     assert joins, sql
     for join in joins:

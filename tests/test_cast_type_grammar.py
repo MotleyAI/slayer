@@ -123,9 +123,7 @@ class TestLosslessRendering:
         sql = await emit(_dim("CAST(orders.amount AS DECIMAL(10,2) UNSIGNED)"), dialect="mysql")
         assert "DECIMAL(10,2)UNSIGNED" in _type_sql(sql, dialect="mysql"), sql
 
-    @pytest.mark.parametrize("dialect", [
-        "postgres", "duckdb", "sqlite", "trino", "snowflake", "bigquery", "tsql", "clickhouse",
-    ])
+    @pytest.mark.parametrize("dialect", [d for d in TIER1 if d not in ("mysql", "mariadb")])
     async def test_unsigned_decimal_refused_without_unsigned_types(self, dialect: str) -> None:
         await _refused("CAST(orders.amount AS DECIMAL(10,2) UNSIGNED)", dialect=dialect, needle="UNSIGNED")
 

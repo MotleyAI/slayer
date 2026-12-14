@@ -38,6 +38,7 @@ from tests._dev2101_fixtures import (
     q,
     single,
 )
+from tests._ossie_gate import sqlglot_name
 
 
 @pytest.fixture(params=EXEC_BACKENDS)
@@ -299,7 +300,7 @@ class TestEmission:
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_ilike_is_case_insensitive_everywhere(self, dialect: str) -> None:
         sql = await emit(q(dimensions=["orders.id"], filter=["orders.status ILIKE 'PA%'"]), dialect=dialect)
-        tree = sqlglot.parse_one(sql, dialect=dialect)
+        tree = sqlglot.parse_one(sql, dialect=sqlglot_name(dialect))
         native = tree.find(exp.ILike) is not None or (dialect == "sqlite" and " LIKE " in sql.upper())
         assert native or "LOWER(" in sql.upper(), sql
 

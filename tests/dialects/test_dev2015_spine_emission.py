@@ -10,17 +10,20 @@ from slayer.core.query import SlayerQuery
 
 from tests._dev2015_fixtures import DS_GRANULARITIES, TWO_FACTS, cg_orders_dataset, m, spine_datasets, spine_td
 from tests._engine_helpers import _engine_generate
+from tests._ossie_gate import TIER1
 from tests._time_points_fixtures import PinnedClock
 
-TIER1 = ["sqlite", "postgres", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
 # Each dialect's integer-sequence primitive.
 SEQUENCE = {
     "sqlite": r"WITH\s+RECURSIVE",
     "postgres": r"GENERATE_SERIES\s*\(",
     "duckdb": r"\b(RANGE|GENERATE_SERIES)\s*\(",
     "mysql": r"cte_max_recursion_depth",
+    # Cross-joined digits: neither a recursive CTE (capped at 1000) nor the ignored SET_VAR hint.
+    "mariadb": r"^(?![\s\S]*\bRECURSIVE\b)(?![\s\S]*cte_max_recursion_depth)",
     "clickhouse": r"\bnumbers\s*\(",
     "tsql": r"GENERATE_SERIES\s*\(",
+    "trino": r"UNNEST\s*\(\s*SEQUENCE\s*\(",
     "snowflake": r"GENERATOR\s*\(",
     "bigquery": r"GENERATE_ARRAY\s*\(",
 }

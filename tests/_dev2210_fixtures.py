@@ -23,6 +23,7 @@ from slayer.core.query import SlayerQuery
 from slayer.engine.plan import plan_query
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.generator import SQLGenerator
 from slayer.storage.sqlite_conn import transaction
 from tests._engine_helpers import seeded_exec_engine
@@ -148,7 +149,7 @@ def seeded_file(backend: str, tmp_dir: str) -> str:
 def bundle(source: str, *, dialect: str, datasets: Sequence[SlayerDataset] | None = None) -> ResolvedSourceBundle:
     by_name = {m.name: m for m in (datasets if datasets is not None else table_datasets())}
     return ResolvedSourceBundle(
-        dialect=dialect, population=by_name[source],
+        dialect=dialect_for_ds_type(dialect).sqlglot_name, datasource_type=dialect, population=by_name[source],
         referenced_datasets=[m for n, m in by_name.items() if n != source],
     )
 
@@ -159,7 +160,7 @@ def render(query: dict[str, Any], *, dialect: str, force_association: bool = Fal
     q = SlayerQuery.model_validate(query)
     assert isinstance(q.population, str)
     b = bundle(q.population, dialect=dialect)
-    gen = SQLGenerator(dialect=dialect, force_association_filters=True) if force_association else SQLGenerator(dialect=dialect)
+    gen = SQLGenerator(dialect=dialect_for_ds_type(dialect), force_association_filters=force_association)
     return gen.generate_from_planned(plan_query(query=q, bundle=b), bundle=b)
 
 

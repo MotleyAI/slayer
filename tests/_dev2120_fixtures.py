@@ -54,7 +54,7 @@ OSSIE_SPELLINGS = frozenset({
     "TIMESTAMP_NTZ", "dayofweek", "millisecond",
 })
 #: Library functions a Tier-1 dialect refuses for want of a translation.
-REFUSED_FUNCTIONS = {"mysql": frozenset({"regexp_count"})}
+REFUSED_FUNCTIONS = {"mysql": frozenset({"regexp_count"}), "mariadb": frozenset({"regexp_count"})}
 #: Mode-B operators whose meaning the library fixes.
 OPERATORS = frozenset({
     "=", "<>", "<", "<=", ">", ">=", "IN", "BETWEEN", "IS DISTINCT FROM",
@@ -907,7 +907,7 @@ async def _refusal_problem(engine: SlayerQueryEngine, case: Case, *, refusal: st
 LIST_FUNCTIONS = frozenset({"contains", "contains_any", "contains_all", "length"})
 NATIVE_LIST_DIALECTS = ("postgres", "duckdb", "clickhouse", "trino", "snowflake", "bigquery")
 #: Dialects without native lists → the database name their refusal carries.
-NO_LIST_DATABASES = {"sqlite": "SQLite", "mysql": "MySQL", "tsql": "SQL Server"}
+NO_LIST_DATABASES = {"sqlite": "SQLite", "mysql": "MySQL", "mariadb": "MariaDB", "tsql": "SQL Server"}
 
 #: ``(name, kind)``; ``T[]`` is a list of ``T``.
 CONTRACTOR_COLUMNS: tuple[tuple[str, str], ...] = (

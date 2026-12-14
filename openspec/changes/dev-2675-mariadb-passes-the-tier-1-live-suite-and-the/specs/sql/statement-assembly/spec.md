@@ -18,7 +18,7 @@ Scenarios use `orders(id, region, amount DECIMAL(10, 2), customer_id, status)` w
 - **THEN** orders `1` to `4` carry `0, 10, 20, 30` and `30, NULL, -1, -1`
 
 #### Scenario: An aggregate ordered with its NULL placement
-- **WHEN** a query on MariaDB groups by `orders.region` with the metric `sum(orders.amount)` ordered descending, and
+- **WHEN** a query on MariaDB groups by `orders.region` with the metric `sum(orders.amount)` ordered ascending, and
   NULL placed last
 - **THEN** it returns `EU, 60` then `US, NULL`
 

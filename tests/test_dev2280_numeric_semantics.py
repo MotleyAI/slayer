@@ -12,12 +12,13 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
 from tests._dev2120_fixtures import EXEC_BACKENDS, TIER1, emit_lib, lib_engine, lib_query, lib_values
+from tests._ossie_gate import sqlglot_name
 
 _FLOATING = (exp.DataType.Type.DOUBLE, exp.DataType.Type.FLOAT)
 
 
 def _round_operands(sql: str, *, dialect: str) -> list[Expression]:
-    return [node.this for node in sqlglot.parse_one(sql, dialect=dialect).find_all(exp.Round)]
+    return [node.this for node in sqlglot.parse_one(sql, dialect=sqlglot_name(dialect)).find_all(exp.Round)]
 
 
 @pytest.mark.parametrize("dialect", TIER1)
