@@ -8,13 +8,17 @@ answer themselves, how a data statement runs as SLayer SQL, how its columns are 
 
 ### Requirement: A wire protocol routes a statement and never converts one
 A wire protocol SHALL answer these statements itself, in this order of precedence: a transaction opening; a
-connection probe (`SELECT 1`, `version()`, `current_schema()`, `SHOW …` and the like); a write or DDL statement,
-refused as read-only; a no-op (`BEGIN`, `COMMIT`, `ROLLBACK`, `SET`, `RESET`, `USE`); and a query that reads only
-`pg_catalog` or `information_schema` relations. Every other statement is a data statement. A data statement SHALL be
-handed to SLayer SQL as the text the client sent, unchanged, and SHALL be read and converted only there. A string
-holding several statements SHALL be split at its statement boundaries, each data statement keeping its exact text.
-Text SLayer SQL extends beyond Postgres SQL (`AGG`, `METRIC`, `WITH EXTEND`, a trailing `WITH (…)`, `{name}`
-placeholders) SHALL reach it as a data statement.
+connection probe (`SELECT 1`, `version()`, `current_schema()`, `pg_backend_pid()`, `SHOW …` and the like, each also
+when its function is qualified with `pg_catalog`); a write or DDL statement, `SELECT … INTO` and a temporary table's
+`CREATE` and `DROP` included, refused as read-only with `25006`; a no-op (`BEGIN`, `COMMIT`, `ROLLBACK`, `SET`,
+`RESET`, `USE`); and a query that reads only `pg_catalog` or `information_schema` relations. Every other statement is
+a data statement. A data statement SHALL be handed to SLayer SQL as the text the client sent, unchanged, and SHALL be
+read and converted only there. A string holding several statements SHALL be split at its statement boundaries, each
+data statement keeping its exact text. Text SLayer SQL extends beyond Postgres SQL (`AGG`, `METRIC`, `WITH EXTEND`, a
+trailing `WITH (…)`, `{name}` placeholders) SHALL reach it as a data statement. A probe SHALL answer as Postgres 14
+does: `version()` with the facade's version string, `pg_backend_pid()` with an integer fixed for the connection, and
+`server_version_num` with `140000` in `SHOW`, `current_setting` and `pg_settings`. A statement holding only
+whitespace and comments SHALL get an empty-query response in the simple and in the extended protocol.
 
 #### Scenario: A data statement runs as SLayer SQL
 - **WHEN** a Postgres-wire client and a Flight SQL client each run `SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno ORDER BY deptno`
@@ -31,6 +35,18 @@ placeholders) SHALL reach it as a data statement.
 #### Scenario: Probes, no-ops and writes
 - **WHEN** a client sends `SELECT 1`, `SET client_encoding = 'UTF8'`, and `DELETE FROM scott_model.emp`
 - **THEN** the first two are answered as before this change, and the third is refused as read-only
+
+#### Scenario: Qualified and driver probes
+- **WHEN** a client runs `select pg_catalog.version()`, `SELECT pg_backend_pid()` twice, `SHOW server_version_num` and `SELECT current_setting('server_version_num')`
+- **THEN** the first returns the string `version()` returns, the two `pg_backend_pid()` answers are the same integer, and the last two return `140000`
+
+#### Scenario: Temporary tables are writes
+- **WHEN** a client runs `SELECT * INTO TEMPORARY TABLE "#t" FROM (SELECT 1 AS col) AS c LIMIT 1`, `CREATE LOCAL TEMPORARY TABLE "#t" ("COL" INTEGER) ON COMMIT PRESERVE ROWS` and `DROP TABLE "#t"`
+- **THEN** each is refused with `25006`
+
+#### Scenario: An empty statement in the extended protocol
+- **WHEN** a client parses, binds and executes the empty statement and one holding only `/* c */`
+- **THEN** each gets an empty-query response and no error
 
 ### Requirement: A data statement returns what execute_slayer_sql returns
 A data statement run over a wire protocol SHALL return the rows, in the order, under the column names that
@@ -81,8 +97,8 @@ its base type on the Postgres wire, and with the measure marker of `facade/disco
 - **THEN** each column has a type, equal to the type of the values returned when the statement runs
 
 #### Scenario: A zero-row projection
-- **WHEN** a client runs `SELECT * FROM scott_model.emp LIMIT 0` and `SELECT sum_sal FROM scott_model.emp LIMIT 0` under `slayer`
-- **THEN** the first returns no rows under the eight field columns of `emp`, and the second no rows under one numeric column `sum_sal`
+- **WHEN** a client runs `SELECT * FROM scott_model.emp LIMIT 0`, `SELECT * FROM scott_model.emp WHERE 1=0` and `SELECT sum_sal FROM scott_model.emp LIMIT 0` under `slayer`
+- **THEN** the first two return no rows under the eight field columns of `emp` followed by its measure columns, each typed as listed, and the third no rows under one numeric column `sum_sal`
 
 ### Requirement: Earlier schema names keep resolving
 A data statement naming a relation by a schema a wire protocol advertised before this change — `public`, a
