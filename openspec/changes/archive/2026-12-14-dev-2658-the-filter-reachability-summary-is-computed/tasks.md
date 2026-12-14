@@ -37,7 +37,7 @@
 
 ## 3. Gates
 
-- [ ] 3.1 Local test scope passes, golden-SQL suites included, with no golden re-blessed (a golden diff is a stop:
+- [x] 3.1 Local test scope passes, golden-SQL suites included, with no golden re-blessed (a golden diff is a stop:
   design, Risks).
 - [x] 3.2 `poetry run ruff check slayer/ tests/` and the type-check ratchet report nothing new.
 - [x] 3.3 `poetry run la-arch-check` passes with no model or arc42 edit.
