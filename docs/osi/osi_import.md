@@ -49,7 +49,7 @@ A document that is not valid Ossie stores nothing and is refused with every reas
 - a duplicate name, compared as Ossie compares identifiers;
 - a key or relationship naming an undeclared field, mismatched relationship key lengths, or a relationship naming a dataset outside the document;
 - a metric reference that breaks Ossie's metric scoping;
-- an expression with neither `sql` nor a `dialects` entry;
+- an expression with neither `sql` nor a `nonportable_dialects` entry;
 - an extension whose `data` is not a JSON object (a list, a scalar, or an object holding a date, a timestamp, `.inf`/`.nan` or a non-string key at any depth);
 - a dataset or model-scoped metric name already used by another document or a standalone dataset of the datasource ([one namespace per datasource](../concepts/semantic-models.md#one-namespace-per-datasource)).
 

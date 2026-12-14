@@ -1,0 +1,123 @@
+# Upgrading to the Ossie stored format
+
+From this release, the YAML and SQLite stores keep every dataset as an [Ossie](https://github.com/apache/ossie)
+dataset inside an Ossie semantic model. This is the stored format later releases keep, so a store needs this one
+migration.
+
+## What changes on disk
+
+Each datasource's datasets, relationships and models are Ossie documents in one folder, laid out as Ossie
+multi-file models (see [Semantic Models](../concepts/semantic-models.md#the-stored-format)):
+
+```
+semantic_models/shop/
+  shop.semantic_model.yaml     # the datasource model: lists one dataset document per dataset
+  orders.dataset.yaml
+  customers.dataset.yaml
+  sales.yaml                   # a 2.0 document keeps its file name
+```
+
+SQLite holds the same texts in its `documents` table. Datasource configs, the datasource priority, memories and
+embeddings keep their storage.
+
+Every Ossie construct is stored as Ossie defines it: `source` as a string, dataset-level `primary_key` and
+`unique_keys` (composite keys included), `nonportable_extensions` and `ai_context` at every level, `dimension.is_time`,
+every `expression.dialects` entry, exact datatypes (`Decimal`, `Time`, `DateTimeTz`), and names as written. SLayer-only
+content stays in each entity's `SLAYER` entry, whose payload is now version 4 (a version-3 payload still reads).
+
+## Upgrading a store
+
+```bash
+slayer storage upgrade --storage ./slayer_data
+```
+
+Per datasource, the upgrade writes each 2.0 standalone dataset as a dataset document of the datasource model, then
+removes its `models/<data_source>/<name>.yaml` file or `models` row. On the way, a dataset's `meta` entries
+`osi_ai_context`, `osi_nonportable_extensions`, `osi_is_time` and `osi_unique_keys` become its core `ai_context`,
+`nonportable_extensions`, `dimension.is_time` and `unique_keys` (an entry core rejects stays in its `SLAYER` entry, with a warning), and its `sql_table` becomes a `source` (each part
+SLayer reads exactly, such as a mixed-case table name, quoted). A 2.0 document already named like its datasource
+becomes the datasource model and gains a reference to each upgraded dataset at the end of its `datasets`; nothing else
+of its text changes.
+
+The upgrade compares each file or row it writes over with what it read; if one changed meanwhile, the datasource is left
+as it was, the conflict is reported and the command exits 1, and a later run upgrades it. A dataset the upgrade refuses
+stays as it was beside its upgraded siblings. An interrupted upgrade converges when run again.
+
+Until you upgrade, a store reads as before: each 2.0 standalone dataset loads as a dataset of its datasource model,
+with a `stored_upgrade_needed` warning, and a load writes nothing. Saving such a dataset stores it in the new format.
+
+## What you may notice
+
+- **The datasource model is listed.** `semantic-models list`, `list_semantic_models` and `datasets_summary` show a model
+  named like each datasource, holding the datasets no other model holds. Edit it like any model, for example to add
+  model-scoped metrics over those datasets; it is created by its first dataset and deleted with its last.
+- **A document `source` reads by Ossie's identifier rule.** An unquoted part of a table name folds as the database folds
+  it. A 2.0 document with `source: public.Orders` on Postgres now reads the table `orders`; write `public."Orders"` to
+  read `Orders`. Sources SLayer wrote or ingested are quoted and unaffected.
+- **One export rule.** `slayer export-osi` exports every dataset's stored Ossie keys as stored. A document dataset
+  carrying a SLayer row filter now exports as a query `source` returning only the rows where the filter holds, where 2.0
+  copied its document verbatim.
+- **Names are stored as written.** A dataset, field, metric or relationship whose name SLayer cannot reference yet
+  (one holding `.` or `:`) loads inert with a warning instead of making its document unloadable.
+
+## Relationship cardinality
+
+An Ossie relationship now declares its `cardinality`: `ManyToOne` (the default when absent), `OneToMany` or `OneToOne`,
+measured from `from` to `to`.
+
+- SLayer writes and exports each relationship in its declared direction with this key. A one-to-many relationship is
+  no longer flipped, and its `SLAYER` entry no longer carries a cardinality.
+- A many-to-many or unset-cardinality relationship of a semantic-model document is held in its declaring dataset's
+  `SLAYER` entry, not in the document's `relationships` list.
+- A relationship entry written by 2.0 or 2.1 is read as the core key on load, and `slayer storage upgrade` stores it
+  that way.
+
+**Strict Layer 3 (`conformance="ossie-l3"`) only:** a one-to-one relationship now steps both ways, so a path that was
+the only one can become one of two (`E_AMBIGUOUS_PATH`). A many-to-many or unset-cardinality relationship of a
+document gives no step. SLayer's own queries are unaffected.
+
+## The expression key `nonportable_dialects`
+
+Ossie renamed an expression's `dialects` key to `nonportable_dialects`.
+
+```yaml
+expression:
+  sql: "ROUND(amount, 2)"
+  nonportable_dialects:
+    - {dialect: POSTGRES, expression: "round(amount::numeric, 2)"}
+```
+
+`dialects` still reads as `nonportable_dialects`, with a deprecation warning, until SLayer 3.0; an expression carrying
+both is refused. Stored documents and datasets upgrade in memory, and `slayer import-osi` converts the key with one
+report entry per document.
+
+## `METRIC` is reserved
+
+`METRIC`, like `AGG`, is a reserved function name: a call `metric(…)` is refused, and so is a new custom aggregation
+or custom granularity named `metric`. A stored aggregation named `metric` loads as `metric_aggregation`, with every call
+to it renamed; a stored granularity named `metric` loads as `metric_granularity`. A field, a dataset metric or a
+model-scoped metric may still be named `metric` or `agg`.
+
+## Portable SQL is checked more strictly
+
+The portable `sql` of a document (`OSSIE_SQL_2026`) no longer accepts vendor syntax. Write the portable form, or move
+the text into a dialect entry:
+
+| Refused | Write instead |
+|---|---|
+| `amount::int` | `CAST(amount AS int)` |
+| `ARRAY[1, 2]`, `tags[1]` | `ARRAY(1, 2)`, or a dialect entry for a subscript |
+| `{'a': 1}` | `STRUCT(...)`, or a dialect entry |
+| `?`, `:name`, `@name` | a literal value |
+| `name LIKE 'a!%' ESCAPE '!'` | a dialect entry |
+| a bare `*` or `t.*` | a function argument, as in `COUNT(*)` |
+
+An alias at the root of an expression (`amount AS total`, `price quantity`) is refused in every dialect. A stored
+document holding one of these does not load until edited; the error names the document, the expression and the fix.
+Fields and metrics saved through SLayer are written in the portable form, so `amount::int` is stored as
+`CAST(amount AS int)`.
+
+## Rolling back
+
+An upgraded store needs this release or later; a 2.0 install does not read the new layout. Keep a copy of the store
+before upgrading if you may need to roll back.

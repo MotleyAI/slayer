@@ -49,4 +49,4 @@ class OSIExpression(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     sql: Optional[str] = None
-    dialects: list[OSIDialectExpression] = []
+    nonportable_dialects: list[OSIDialectExpression] = []

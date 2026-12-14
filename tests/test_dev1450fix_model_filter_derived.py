@@ -111,7 +111,7 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
                 *_base_cols(),
                 DatasetField(
                     name="eu_flag",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="customers.region = 'EU'")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="customers.region = 'EU'")]),
                     datatype=DataType.BOOLEAN,
                 ),
             ],
@@ -141,7 +141,7 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
                 *_base_cols(),
                 DatasetField(
                     name="ranked",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="rank() over (order by amount)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="rank() over (order by amount)")]),
                     datatype=DataType.INTEGER,
                 ),
             ],

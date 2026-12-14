@@ -23,6 +23,8 @@ from tests._dev2476_fixtures import (
     ANCESTOR_RULES, PEOPLE, PEOPLE_DS, ancestors, documents_engine, not_evaluated, people, people_ontology,
 )
 from tests._dev2594_fixtures import SAME_CARRIER, flights_seeded, reason_of, unchecked
+from tests._stored_format_fixtures import folder
+from tests._stored_format_fixtures import model_file as stored_model_file
 
 #: entry → (reason, what its detail names); each on ``Person``, save ``child.earns > 0`` on ``Person.parent_of``.
 REASONS = {
@@ -106,7 +108,8 @@ async def test_a_check_the_database_rejects(tmp_path: Path) -> None:
 
 async def test_an_unresolved_mapping(tmp_path: Path) -> None:
     async with documents_engine(flights_seeded(), "duckdb", tmp_path) as engine:
-        model_file = tmp_path / "store" / "semantic_models" / FLIGHTS_DS / f"{FLIGHTS_MODEL}.yaml"
+        model_file = folder(tmp_path, data_source=FLIGHTS_DS) / stored_model_file(
+            "yaml", tmp_path, FLIGHTS_MODEL, data_source=FLIGHTS_DS)
         document = load(model_file.read_text(encoding="utf-8"))
         [flight_set] = [d for d in document["datasets"] if d["name"] == "FLIGHT"]
         flight_set["fields"] = [f for f in flight_set["fields"] if f["name"] != "dep_delay"]

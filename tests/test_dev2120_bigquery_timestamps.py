@@ -124,7 +124,7 @@ class TestZonedColumnReadsNaive:
     async def test_derived_aggregate_source_reads_naive_once(self) -> None:
         base = _zoned_lib()
         model = base.model_copy(update={"fields": [*base.fields, DatasetField(
-            name="ts_shifted", expression=ExpressionObject(dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(ts, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME_TZ, db_type="TIMESTAMP")]})
+            name="ts_shifted", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(ts, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME_TZ, db_type="TIMESTAMP")]})
         query = SlayerQuery.model_validate({"population": "lib", "metrics": [{"metric": "max(lib.ts_shifted)",
                                                                                  "alias": "agg_v"}]})
         sql = " ".join((await _engine_generate(query=query, dataset=model, dialect="bigquery")).upper().split())
@@ -144,7 +144,7 @@ class TestZonedColumnReadsNaive:
     async def test_derived_time_column_reads_naive(self) -> None:
         base = _zoned_lib()
         model = base.model_copy(update={"fields": [*base.fields, DatasetField(
-            name="ts_shifted", expression=ExpressionObject(dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(ts, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME_TZ, db_type="TIMESTAMP")]})
+            name="ts_shifted", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(ts, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME_TZ, db_type="TIMESTAMP")]})
         query = SlayerQuery.model_validate({"population": "lib", "metrics": [{"metric": "count(lib.*)"}],
                                             "time_dimensions": [{"field": "lib.ts_shifted", "granularity": "month"}]})
         sql = " ".join((await _engine_generate(query=query, dataset=model, dialect="bigquery")).upper().split())
@@ -159,7 +159,7 @@ class TestZonedColumnReadsNaive:
             DatasetRelationship(to="b", from_columns=["at"], to_columns=["bt"])], fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="at", expression="at_raw", datatype=DataType.DATETIME_TZ, db_type="TIMESTAMP"),
-            DatasetField(name="ts_shifted", expression=ExpressionObject(dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(at_raw, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME)])
+            DatasetField(name="ts_shifted", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(at_raw, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME)])
         b = SlayerDataset(name="b", sql_table="b", data_source="test", fields=[
             DatasetField(name="bt", datatype=DataType.DATETIME if target_db_type is None else DataType.DATETIME_TZ,
                          db_type=target_db_type, primary_key=True),

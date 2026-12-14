@@ -56,7 +56,7 @@ def _converted(field: DatasetField, *, dataset: SlayerDataset, dialect: str, tok
                               dialect=dialect)
     ident = unquoted_identifier(text)
     expression = text.strip() if ident is not None else ExpressionObject(
-        dialects=[DialectEntry(dialect=token, expression=text)])
+        nonportable_dialects=[DialectEntry(dialect=token, expression=text)])
     return field.model_copy(update={"sql": None, "expression": expression})
 
 

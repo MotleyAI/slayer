@@ -35,6 +35,7 @@ from slayer.core.enums import (
     DATE_PART_ALIASES,
     GRANULARITY_NAMES,
     PART_ONLY_WORDS,
+    AGG_FUNCTION,
     SHADOWABLE_PART_CALLS,
     RESERVED_NAMES,
     WEEKDAY_CALLS,
@@ -1679,6 +1680,10 @@ def parse_expr(text: str) -> ParsedExpr:
     Raises ``ValueError`` (empty / syntax / unsupported form / reserved prefix) or ``UnknownFunctionError``.
     """
     reading = _read(text)
+    reserved = next((c for c in reading.calls if not c.quoted and c.name.casefold() in RESERVED_NAMES
+                     and c.name.casefold() != AGG_FUNCTION), None)
+    if reserved is not None:
+        raise ReservedFunctionNameError(name=reserved.callee, where=f"Invalid Mode-B expression {text!r}")
     if reading.legacy:
         note_legacy_spellings(reading.legacy)
     return reading.parsed
@@ -2740,7 +2745,7 @@ def _dispatch_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builtin 
     func_name: str, *, args: Tuple[Any, ...], kwargs: Tuple[Tuple[str, Any], ...], original: str,
 ) -> ParsedExpr:
     # ``agg`` stores the RAW token; ``first``/``last`` dispatch at bind by the operand's type.
-    if func_name.lower() in RESERVED_NAMES:
+    if func_name.lower() == AGG_FUNCTION:
         if kwargs or len(args) != 1 or not isinstance(args[0], (Ref, DottedRef)) or args[0].evaluated:
             if _STATE.statement and len(args) == 1 and not kwargs:
                 return AggOf(argument=args[0])

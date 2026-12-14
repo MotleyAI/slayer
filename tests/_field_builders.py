@@ -15,7 +15,7 @@ _LOG10_DIALECTS = tuple(d for d in _LOG_DIALECTS if d not in ("ORACLE", "SNOWFLA
 
 def native(text: str, dialects: tuple[str, ...]) -> ExpressionObject:
     """``text`` as the entry of each of ``dialects``."""
-    return ExpressionObject(dialects=[DialectEntry(dialect=d, expression=text) for d in dialects])
+    return ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression=text) for d in dialects])
 
 
 def col(name: str, datatype: DataType = DataType.FLOAT, *, expression: str | None = None, **extra: Any) -> DatasetField:

@@ -288,15 +288,19 @@ def _meta_type() -> GraphQLObjectType:
     }, description="A datasource or dataset name changed into a valid GraphQL name.")
     skipped = GraphQLObjectType("_MetaSkipped", {
         "datasource": GraphQLField(GraphQLNonNull(GraphQLString), description="The datasource."),
-        "dataset": GraphQLField(GraphQLString, description="The dataset; null for a datasource."),
-        "member": GraphQLField(GraphQLString, description="The member; null for a dataset or a datasource."),
+        "dataset": GraphQLField(GraphQLString, description=(
+            "The dataset; null for a datasource, a semantic model or a model-scoped metric.")),
+        "member": GraphQLField(GraphQLString, description=(
+            "The member, or the semantic model; null for a dataset or a datasource.")),
         "kind": GraphQLField(GraphQLNonNull(GraphQLString), description=(
-            "What is left out: datasource, dataset, field, metric, relationship, aggregation or granularity.")),
+            "What is left out: datasource, dataset, semantic_model, field, metric, relationship, aggregation or "
+            "granularity.")),
         "reason": GraphQLField(GraphQLNonNull(GraphQLString), description=(
             "Why: invalid name, reserved name, collision, coinciding type names, needs a variable, not a simple "
             "path, unaddressable relationship, failed to load or failed to build.")),
         "detail": GraphQLField(GraphQLString, description=(
-            "The rival of a collision or coincidence, or advice; null when the reason says it all.")),
+            "The rival of a collision or coincidence, advice, or the semantic model that failed to load; null when "
+            "the reason says it all.")),
     }, description="A name this schema leaves out; REST and SLayer SQL still reach it.")
     return GraphQLObjectType("_Meta", {
         "schemaHash": GraphQLField(GraphQLNonNull(GraphQLString), description=(

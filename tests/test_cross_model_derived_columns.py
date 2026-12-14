@@ -11,6 +11,7 @@ relationship-path syntax of field refs: ``B.col`` for a single-hop relationship,
 ``B__C.col`` for the canonical ``__``-delimited multi-hop alias.
 """
 
+from typing import Any
 import re
 
 import pytest
@@ -20,7 +21,7 @@ from sqlglot import exp
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.errors import DatasetFieldCycleError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
-from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
+from slayer.core.models import DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.yaml_storage import YAMLStorage
@@ -31,8 +32,8 @@ from tests._trusted import trusting
 class _TrustingStorage(YAMLStorage):
     """Stores every relationship trusted: these tests pin the inline-join lowering."""
 
-    async def _save_dataset_impl(self, dataset: SlayerDataset) -> None:
-        await super()._save_dataset_impl(trusting(dataset))
+    async def save_dataset(self, dataset: SlayerDataset, **kwargs: Any) -> None:
+        await super().save_dataset(trusting(dataset), **kwargs)
 
 
 def _model_a(*fields: DatasetField) -> SlayerDataset:
@@ -96,7 +97,7 @@ async def _save_a_b(storage: YAMLStorage, *, a_fields: list[DatasetField]) -> Sl
         fields=[
             DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
             DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
-            DatasetField(name="foo_normalized", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
+            DatasetField(name="foo_normalized", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
         ],
     )
     await storage.save_dataset(model_b)
@@ -218,7 +219,7 @@ async def test_cross_model_columnsql_references_derived_column(tmp_path) -> None
     model_a = await _save_a_b(storage, a_fields=[
         DatasetField(
             name="ratio_using_derived",
-            expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_normalized")]),
+            expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_normalized")]),
             datatype=DataType.FLOAT,
         ),
     ])
@@ -242,7 +243,7 @@ async def test_cross_model_base_column_still_works(tmp_path) -> None:
     """Sanity: fields that reference a *base* joined field still work."""
     engine, storage = _engine_with_storage(tmp_path)
     model_a = await _save_a_b(storage, a_fields=[
-        DatasetField(name="ratio_using_base", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_raw")]), datatype=DataType.FLOAT),
+        DatasetField(name="ratio_using_base", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_raw")]), datatype=DataType.FLOAT),
     ])
     query = SlayerQuery(population="A", dimensions=[QueryDimension(field="A.ratio_using_base")])
     sql = await _gen_sql(engine, query, model_a)
@@ -389,7 +390,7 @@ async def test_multihop_derived_via_join_path(tmp_path) -> None:
             # either dot or __ form.
             DatasetField(
                 name="ratio_multihop",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.C.x_derived")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.C.x_derived")]),
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -528,7 +529,7 @@ async def test_mixed_base_and_derived_refs_in_one_columnsql(tmp_path) -> None:
     model_a = await _save_a_b(storage, a_fields=[
         DatasetField(
             name="mixed",
-            expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_raw + B.foo_normalized")]),
+            expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_raw + B.foo_normalized")]),
             datatype=DataType.FLOAT,
         ),
     ])
@@ -574,7 +575,7 @@ async def test_measure_aggregation_via_local_columnsql_referencing_derived(tmp_p
     model_a = await _save_a_b(storage, a_fields=[
         DatasetField(
             name="ratio_using_derived",
-            expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_normalized")]),
+            expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_normalized")]),
             datatype=DataType.FLOAT,
         ),
     ])
@@ -849,7 +850,7 @@ async def test_dev_1339_solar_panels_repro(tmp_path) -> None:
             DatasetField(name="energy_in", expression="energy_in", datatype=DataType.FLOAT),
             # The derived field from the issue's repro.
             DatasetField(name="panel_efficiency",
-                   expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="energy_out / energy_in")]),
+                   expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="energy_out / energy_in")]),
                    datatype=DataType.FLOAT),
         ],
     )
@@ -970,8 +971,8 @@ async def test_diamond_path_cross_model_measure_over_derived_target(tmp_path) ->
 async def test_generated_sql_parses(tmp_path, scenario) -> None:
     engine, storage = _engine_with_storage(tmp_path)
     model_a = await _save_a_b(storage, a_fields=[
-        DatasetField(name="ratio_using_base", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_raw")]), datatype=DataType.FLOAT),
-        DatasetField(name="ratio_using_derived", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_normalized")]), datatype=DataType.FLOAT),
+        DatasetField(name="ratio_using_base", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_raw")]), datatype=DataType.FLOAT),
+        DatasetField(name="ratio_using_derived", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_normalized")]), datatype=DataType.FLOAT),
     ])
     query = SlayerQuery(population="A", dimensions=[QueryDimension(field=scenario)])
     sql = await _gen_sql(engine, query, model_a)
@@ -1048,7 +1049,7 @@ async def _save_orders_with_is_eu(
         base_cols.append(DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT))
     base_cols.append(DatasetField(
         name="is_eu",
-        expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="CASE WHEN customers.region = 'EU' THEN 1 ELSE 0 END"), DialectEntry(dialect="TSQL", expression="CASE WHEN customers.region = 'EU' THEN 1 ELSE 0 END")]),
+        expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="CASE WHEN customers.region = 'EU' THEN 1 ELSE 0 END"), DialectEntry(dialect="TSQL", expression="CASE WHEN customers.region = 'EU' THEN 1 ELSE 0 END")]),
         datatype=DataType.FLOAT,
     ))
     orders = SlayerDataset(
@@ -1725,7 +1726,7 @@ async def test_dev1334_dialect_threaded_into_join_discovery(tmp_path) -> None:
         extra_fields=[
             DatasetField(
                 name="bracket_eu",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="CASE WHEN [customers].[region] = 'EU' THEN 1 ELSE 0 END")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TSQL", expression="CASE WHEN [customers].[region] = 'EU' THEN 1 ELSE 0 END")]),
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -1868,13 +1869,13 @@ async def test_dev1410_local_bare_ref_to_derived_inside_subquery_left_alone(
         fields=[
             DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
             DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
-            DatasetField(name="score", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="raw_a * 10")]), datatype=DataType.FLOAT),
+            DatasetField(name="score", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="raw_a * 10")]), datatype=DataType.FLOAT),
             # Bare ``score`` at root scope inlines; bare ``score`` inside the
             # subquery references the unrelated table's ``score`` column and
             # MUST be left alone.
             DatasetField(
                 name="mixed",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="(SELECT MAX(score) FROM unrelated_table) + A.score")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="(SELECT MAX(score) FROM unrelated_table) + A.score")]),
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -1906,7 +1907,7 @@ async def test_dev1410_qualified_ref_to_derived_inside_subquery_left_alone(
             DatasetField(
                 name="collide",
                 expression=(
-                    ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="(SELECT 1 FROM some_other_table B WHERE B.foo_normalized = 1) + bar")])
+                    ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="(SELECT 1 FROM some_other_table B WHERE B.foo_normalized = 1) + bar")])
                 ),
                 datatype=DataType.FLOAT,
             ),
@@ -1939,11 +1940,11 @@ async def test_dev1410_local_bare_ref_to_derived_inside_window_over_partition_in
         fields=[
             DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
             DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
-            DatasetField(name="bucket", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="raw_a / 10")]), datatype=DataType.FLOAT),
+            DatasetField(name="bucket", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="raw_a / 10")]), datatype=DataType.FLOAT),
             # bare ``bucket`` used in the OVER PARTITION BY — root-scope.
             DatasetField(
                 name="rn",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="ROW_NUMBER() OVER (PARTITION BY A.bucket ORDER BY id)")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="ROW_NUMBER() OVER (PARTITION BY A.bucket ORDER BY id)")]),
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -1970,10 +1971,10 @@ async def test_dev1410_local_bare_ref_to_derived_inside_union_left_alone(
         fields=[
             pk(),
             col("raw_a"),
-            DatasetField(name="score", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="raw_a + 1")]), datatype=DataType.FLOAT),
+            DatasetField(name="score", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="raw_a + 1")]), datatype=DataType.FLOAT),
             DatasetField(
                 name="union_use",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="(SELECT score FROM other UNION SELECT 0) + A.score")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="(SELECT score FROM other UNION SELECT 0) + A.score")]),
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -2002,13 +2003,13 @@ async def test_dev1410_local_bare_ref_to_derived_inside_values_left_alone(
         fields=[
             pk(),
             col("raw_a"),
-            DatasetField(name="score", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="raw_a + 1")]), datatype=DataType.FLOAT),
+            DatasetField(name="score", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="raw_a + 1")]), datatype=DataType.FLOAT),
             # Bare ``score`` inside a sub-SELECT with VALUES is a column of
             # the VALUES rowset, not A.score.
             DatasetField(
                 name="values_use",
                 expression=(
-                    ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="(SELECT score FROM (VALUES (1), (2)) AS v(score) LIMIT 1) + A.score")])
+                    ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="(SELECT score FROM (VALUES (1), (2)) AS v(score) LIMIT 1) + A.score")])
                 ),
                 datatype=DataType.FLOAT,
             ),
@@ -2144,25 +2145,25 @@ async def test_dev1410_exact_repro(tmp_path) -> None:
             DatasetField(name="parkavail", expression="parkavail", datatype=DataType.STRING),
             DatasetField(
                 name="wateraccess_score",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="CASE WHEN LOWER(TRIM(wateraccess)) LIKE 'yes%' THEN 4 ELSE 1 END")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="CASE WHEN LOWER(TRIM(wateraccess)) LIKE 'yes%' THEN 4 ELSE 1 END")]),
                 datatype=DataType.FLOAT,
             ),
             DatasetField(
                 name="roadsurface_score",
                 expression=(
-                    ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="CASE WHEN LOWER(roadsurface) LIKE '%asphalt%' OR LOWER(roadsurface) LIKE '%concrete%' THEN 4 ELSE 1 END")])
+                    ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="CASE WHEN LOWER(roadsurface) LIKE '%asphalt%' OR LOWER(roadsurface) LIKE '%concrete%' THEN 4 ELSE 1 END")])
                 ),
                 datatype=DataType.FLOAT,
             ),
             DatasetField(
                 name="parkavail_score",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="CASE WHEN LOWER(parkavail) LIKE '%not%' THEN 1 ELSE 4 END")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="CASE WHEN LOWER(parkavail) LIKE '%not%' THEN 1 ELSE 4 END")]),
                 datatype=DataType.FLOAT,
             ),
             DatasetField(
                 name="iqs",
                 expression=(
-                    ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="(CAST(infrastructure.wateraccess_score AS REAL) + CAST(infrastructure.roadsurface_score AS REAL) + CAST(infrastructure.parkavail_score AS REAL)) / 3.0")])
+                    ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="(CAST(infrastructure.wateraccess_score AS REAL) + CAST(infrastructure.roadsurface_score AS REAL) + CAST(infrastructure.parkavail_score AS REAL)) / 3.0")])
                 ),
                 datatype=DataType.FLOAT,
             ),

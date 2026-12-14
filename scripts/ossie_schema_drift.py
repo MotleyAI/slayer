@@ -9,10 +9,11 @@ upstream accepts to DIR (default: the corpus `harvested/`), and every ontology a
 DIR/ontology/. Exit 0 = harvested, 3 = the harvest failed.
 
 `--vendor <checkout> [--out DIR]` re-vendors the corpus (default DIR: the corpus) from an apache/ossie checkout: copies
-every managed file byte for byte, harvests, then swaps the snapshot in and writes the provenance last. Exit 0 =
-vendored, 3 = the harvest failed, 4 = refused (a path escaping the checkout or the corpus, a missing or uncommitted
-managed file) or a write failed (rolled back). `--only PATH...` re-vendors only those managed paths, without a harvest,
-recording their upstream commit under the provenance's `scoped`.
+every managed file byte for byte, harvests, then swaps the snapshot in and writes the provenance last; a vendor into the
+default corpus also writes the schema copies the package ships. Exit 0 = vendored, 3 = the harvest failed, 4 = refused
+(a path escaping the checkout, the corpus or the package schemas, a missing or uncommitted managed file) or a write
+failed (rolled back). `--only PATH...` re-vendors only those managed paths, without a harvest, recording their upstream
+commit under the provenance's `scoped`.
 """
 
 import argparse
@@ -39,6 +40,10 @@ ROOT = Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "tests" / "fixtures" / "ossie_corpus"
 PROVENANCE = CORPUS / "provenance.yaml"
 HARVESTED = CORPUS / "harvested"
+PACKAGED_SCHEMAS = ROOT / "slayer" / "ontology" / "schemas"
+# Packaged schema file → the managed upstream file it copies.
+PACKAGED_COPIES = {"ossie-schema.json": SCHEMA_PATH, "ontology.json": "ontology/ontology.json",
+                   "mapping.json": "ontology/mapping.json"}
 HARVESTED_ONTOLOGY = "ontology"
 HARVEST_PLUGIN = "ossie_harvest_plugin"
 HARVEST_TESTS = ("validation/test_validate.py", "validation/tests")
@@ -296,22 +301,29 @@ def _in_scope(path: str, only: tuple[str, ...]) -> bool:
     return any(path == p or (p.endswith("/") and path.startswith(p)) for p in only)
 
 
-def _swap_in(*, out: Path, writes: dict[str, bytes], deletes: list[str]) -> None:
-    """Delete ``deletes`` and write ``writes`` (in order) under ``out``; any failure restores every touched path. The
-    touched files are first saved to a temp directory, kept only when the restore fails."""
+def _package_writes(*, out: Path, files: dict[str, bytes]) -> dict[str, bytes]:
+    """The packaged schema copies ``files`` refreshes; none unless ``out`` is the default corpus."""
+    if out != CORPUS.resolve():
+        return {}
+    return {name: files[upstream] for name, upstream in PACKAGED_COPIES.items() if upstream in files}
+
+
+def _swap_in(*, writes: dict[tuple[Path, str], bytes], deletes: list[tuple[Path, str]]) -> None:
+    """Delete ``deletes`` and write ``writes`` (in order), each a (root, relative path) pair; any failure restores every
+    touched path. The touched files are first saved to a temp directory, kept only when the restore fails."""
     touched = [*deletes, *writes]
-    backup = {path: (out / path).read_bytes() for path in touched if (out / path).is_file()}
+    backup = {key: (key[0] / key[1]).read_bytes() for key in touched if (key[0] / key[1]).is_file()}
     saved = _save_backups(backup)
     try:
-        for path in deletes:
-            target = out / path
+        for root, path in deletes:
+            target = root / path
             target.unlink(missing_ok=True)
-            _prune_empty_parents(target, root=out)
-        for path, data in writes.items():
-            (out / path).parent.mkdir(parents=True, exist_ok=True)
-            (out / path).write_bytes(data)
+            _prune_empty_parents(target, root=root)
+        for (root, path), data in writes.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_bytes(data)
     except OSError as exc:
-        unrestored = _restore(out=out, touched=touched, backup=backup)
+        unrestored = _restore(touched=touched, backup=backup)
         if unrestored:
             raise RollbackFailed(f"{exc}; not restored: {', '.join(unrestored)}; their previous bytes are saved "
                                  f"under {saved}") from exc
@@ -320,31 +332,35 @@ def _swap_in(*, out: Path, writes: dict[str, bytes], deletes: list[str]) -> None
     _discard(saved)
 
 
-def _restore(*, out: Path, touched: list[str], backup: dict[str, bytes]) -> list[str]:
+def _restore(*, touched: list[tuple[Path, str]], backup: dict[tuple[Path, str], bytes]) -> list[str]:
     """Put every touched path back as ``backup`` holds it; the paths that could not be."""
     failed = []
-    for path in touched:
+    for key in touched:
+        root, path = key
         try:
-            if path in backup:
-                (out / path).parent.mkdir(parents=True, exist_ok=True)
-                (out / path).write_bytes(backup[path])
+            if key in backup:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_bytes(backup[key])
             else:
-                (out / path).unlink(missing_ok=True)
-                _prune_empty_parents(out / path, root=out)
+                (root / path).unlink(missing_ok=True)
+                _prune_empty_parents(root / path, root=root)
         except OSError:
-            failed.append(path)
+            failed.append(str(root / path))
     return failed
 
 
-def _save_backups(backup: dict[str, bytes]) -> Path:
+def _save_backups(backup: dict[tuple[Path, str], bytes]) -> Path:
     """``backup`` written to a fresh temp directory; refused when that fails, the partial directory removed (or named,
     when it cannot be)."""
     saved: Path | None = None
     try:
         saved = Path(tempfile.mkdtemp(prefix="ossie-vendor-backup-"))
-        for path, data in backup.items():
-            (saved / path).parent.mkdir(parents=True, exist_ok=True)
-            (saved / path).write_bytes(data)
+        roots = list(dict.fromkeys(key[0] for key in backup))
+        for (root, path), data in backup.items():
+            # The corpus keeps its layout; any other root goes under a subdirectory named for it.
+            target = saved / path if root == roots[0] else saved / root.name / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
     except OSError as exc:
         if saved is not None:
             _discard(saved)
@@ -393,20 +409,26 @@ def vendor(*, checkout: Path, out: Path) -> int:
     stale = [f"{HARVESTED.name}/{d.relative_to(out / HARVESTED.name).as_posix()}"
              for d in _harvested_files(out / HARVESTED.name)]
     shas = {path: blob_sha(data) for path, data in files.items()}
-    writes = {**files, **documents,
-              PROVENANCE.name: _provenance_text(commit=commit, committed=committed, shas=shas).encode("utf-8")}
-    deletes = [p for p in [*removed, *stale] if p not in writes]
-    code = _write(out=out, writes=writes, deletes=deletes)
+    corpus_writes = {**files, **documents,
+                     PROVENANCE.name: _provenance_text(commit=commit, committed=committed, shas=shas).encode("utf-8")}
+    deletes = [p for p in [*removed, *stale] if p not in corpus_writes]
+    code = _write(out=out, corpus_writes=corpus_writes, package_writes=_package_writes(out=out, files=files),
+                  deletes=deletes)
     if code == EXIT_SAME:
         print(f"Vendored {len(files)} file(s) from {REPO}@{commit} into {out}.")
     return code
 
 
-def _write(*, out: Path, writes: dict[str, bytes], deletes: list[str]) -> int:
+def _write(*, out: Path, corpus_writes: dict[str, bytes], package_writes: dict[str, bytes],
+           deletes: list[str]) -> int:
+    packaged = PACKAGED_SCHEMAS.resolve()
+    corpus_deletes = [(out, p) for p in deletes]
     try:
-        for path in [*writes, *deletes]:
-            _inside(out, path)
-        _swap_in(out=out, writes=writes, deletes=deletes)
+        for root, path in [*((out, p) for p in corpus_writes), *corpus_deletes,
+                           *((packaged, p) for p in package_writes)]:
+            _inside(root, path)
+        _swap_in(writes={**{(out, p): d for p, d in corpus_writes.items()},
+                         **{(packaged, p): d for p, d in package_writes.items()}}, deletes=corpus_deletes)
     except VendorRefused as exc:
         print(f"Re-vendor refused: {exc}", file=sys.stderr)
         return EXIT_VENDOR
@@ -443,7 +465,8 @@ def vendor_scoped(*, checkout: Path, out: Path, only: tuple[str, ...]) -> int:
     text = _provenance_text(commit=str(previous.get("commit", "")), committed=str(previous.get("committed", "")),
                             shas=shas, scoped=scoped)
     deletes = [p for p in listed if _in_scope(p, only) and p not in files]
-    code = _write(out=out, writes={**files, PROVENANCE.name: text.encode("utf-8")}, deletes=deletes)
+    code = _write(out=out, corpus_writes={**files, PROVENANCE.name: text.encode("utf-8")},
+                  package_writes=_package_writes(out=out, files=files), deletes=deletes)
     if code == EXIT_SAME:
         print(f"Vendored {len(files)} file(s) under {', '.join(only)} from {REPO}@{commit} into {out}.")
     return code

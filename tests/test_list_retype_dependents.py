@@ -4,6 +4,7 @@ re-types TEXT list columns)."""
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import tempfile
 import warnings
@@ -30,6 +31,7 @@ from slayer.live_schema.schema_drift import IdempotentIngestResult
 from slayer.mcp.server import create_mcp_server
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
+from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
 
 LIVE = (
@@ -44,7 +46,7 @@ LIVE = (
 )
 TAGS = "contractors.tags"
 NT = DatasetMetric(name="nt", expression="max(tags)")
-FIRST_TAG = DatasetField(name="first_tag", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="upper(tags)")]), datatype=DataType.STRING)
+FIRST_TAG = DatasetField(name="first_tag", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="upper(tags)")]), datatype=DataType.STRING)
 BY_TAG = {"population": "contractors", "metrics": ["count(contractors.*)"], "filter": ["contractors.tags = 'go'"]}
 
 Key = tuple[str, str, str]
@@ -240,6 +242,7 @@ class TestNotReported:
                 await save(model, **kwargs)
 
             monkeypatch.setattr(env.storage, "save_dataset", refusing)
+            monkeypatch.setattr(env.storage, "save_datasets", functools.partial(StorageBackend.save_datasets, env.storage))
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
                 result = await env.reingest()
