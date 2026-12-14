@@ -10,13 +10,14 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from graphql import GraphQLError, get_named_type
 
@@ -364,13 +365,112 @@ def test_a_dataset_whose_graphql_types_fail_to_build(
     assert any("'returns'" in r.getMessage() and "failed to build" in r.getMessage() for r in caplog.records)
 
 
-def test_a_document_that_fails_to_load(tmp_path: Path) -> None:
+_UNREADABLE = "name: returns\nfields: [unclosed\n"
+
+
+def _stored(tmp_path: Path, file: str) -> Path:
+    return tmp_path / "store" / "semantic_models" / "shop" / file
+
+
+def _detailed(client: TestClient) -> list[dict[str, Any]]:
+    body = gql(client, "{ _meta { skipped { datasource dataset member kind reason detail } } }").json()
+    return body["data"]["_meta"]["skipped"]
+
+
+def _with_refunds(tmp_path: Path) -> YAMLStorage:
+    """``_with_returns`` with ``returns`` moved into the semantic model ``refunds``."""
     storage = _with_returns(tmp_path)
-    (tmp_path / "store" / "models" / "shop" / "returns.yaml").write_text("name: returns\nfields: [unclosed\n")
+    asyncio.run(storage.create_semantic_model(data_source="shop", name="refunds", datasets=["returns"]))
+    return storage
+
+
+def _edited_shop_model(tmp_path: Path, edit: Callable[[dict[str, Any]], None]) -> None:
+    path = _stored(tmp_path, "shop.semantic_model.yaml")
+    doc = yaml.safe_load(path.read_text())
+    edit(doc)
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+
+
+def _with_customers_twice(tmp_path: Path) -> YAMLStorage:
+    """``customers`` declared by the semantic models ``crm`` and ``shop``."""
+    storage = build_shop(tmp_path)
+    asyncio.run(storage.create_semantic_model(data_source="shop", name="crm", datasets=["customers"]))
+    _edited_shop_model(tmp_path, lambda doc: doc["datasets"].append(
+        {"name": "customers", "iri": "customers.dataset.yaml"}))
+    return storage
+
+
+def test_a_document_that_fails_to_load(tmp_path: Path) -> None:
+    storage = _with_refunds(tmp_path)
+    _stored(tmp_path, "returns.dataset.yaml").write_text(_UNREADABLE)
     client = TestClient(create_app(storage=storage))
     assert _shop_fields(client) == {"orders", "customers"}
     assert {"datasource": "shop", "dataset": "returns", "member": None, "kind": "dataset",
             "reason": "failed to load"} in _skipped(client)
+
+
+def test_the_datasource_model_fails_to_load(tmp_path: Path) -> None:
+    storage = _with_returns(tmp_path)
+    _stored(tmp_path, "returns.dataset.yaml").write_text(_UNREADABLE)
+    client = TestClient(create_app(storage=storage))
+    assert gql(client, '{ __type(name: "Namespace_shop") { name } }').json()["data"]["__type"] is None
+    failed = [e for e in _detailed(client) if e["reason"] == "failed to load"]
+    assert sorted(e["dataset"] for e in failed) == ["customers", "orders", "returns"]
+    assert all(e["kind"] == "dataset" and e["member"] is None and "shop" in (e["detail"] or "") for e in failed)
+
+
+def test_a_semantic_model_document_whose_text_does_not_read(tmp_path: Path) -> None:
+    storage = _with_refunds(tmp_path)
+    _stored(tmp_path, "refunds.semantic_model.yaml").write_text("name: refunds\ndatasets: [unclosed\n")
+    client = TestClient(create_app(storage=storage))
+    assert _shop_fields(client) == {"orders", "customers"}
+    assert {"datasource": "shop", "dataset": None, "member": "refunds", "kind": "semantic_model",
+            "reason": "failed to load"} in _skipped(client)
+
+
+def test_a_semantic_model_declared_by_two_files(tmp_path: Path) -> None:
+    storage = _with_refunds(tmp_path)
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={"name": "credits", "relationships": []})))
+    asyncio.run(storage.create_semantic_model(data_source="shop", name="refunds_b", datasets=["credits"]))
+    twin = _stored(tmp_path, "refunds_b.semantic_model.yaml")
+    twin.write_text(twin.read_text().replace("name: refunds_b", "name: refunds"))
+    skipped = _skipped(TestClient(create_app(storage=storage)))
+    failed = [e for e in skipped if e["reason"] == "failed to load"]
+    assert sorted((e["dataset"], e["kind"]) for e in failed) == [("credits", "dataset"), ("returns", "dataset")]
+
+
+def test_a_relationship_that_fails_to_load(tmp_path: Path) -> None:
+    client = TestClient(create_app(storage=_with_customers_twice(tmp_path)))
+    skipped = _skipped(client)
+    assert {"datasource": "shop", "dataset": "orders", "member": "customers", "kind": "relationship",
+            "reason": "failed to load"} in skipped
+    assert {"datasource": "shop", "dataset": "customers", "member": None, "kind": "dataset",
+            "reason": "failed to load"} in skipped
+    assert {"id", "amount", "revenue"} <= _orders_fields(client)
+
+
+def test_identical_entries_are_listed_once(tmp_path: Path) -> None:
+    skipped = _skipped(TestClient(create_app(storage=_with_customers_twice(tmp_path))))
+    assert skipped.count({"datasource": "shop", "dataset": "customers", "member": None, "kind": "dataset",
+                          "reason": "failed to load"}) == 1
+
+
+def test_a_model_scoped_metric_that_fails_to_load(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    _edited_shop_model(tmp_path, lambda doc: doc.update(
+        metrics=[{"name": "margin", "expression": {"sql": "SUM(orders.nope)"}}]))
+    client = TestClient(create_app(storage=storage))
+    assert _shop_fields(client) == {"orders", "customers"}
+    assert {"datasource": "shop", "dataset": None, "member": "margin", "kind": "metric",
+            "reason": "failed to load"} in _skipped(client)
+
+
+def test_a_dataset_skipped_with_its_semantic_model_names_the_model(tmp_path: Path) -> None:
+    storage = _with_refunds(tmp_path)
+    _stored(tmp_path, "returns.dataset.yaml").write_text(_UNREADABLE)
+    [entry] = [e for e in _detailed(TestClient(create_app(storage=storage))) if e["dataset"] == "returns"]
+    assert (entry["kind"], entry["reason"]) == ("dataset", "failed to load")
+    assert "refunds" in (entry["detail"] or "")
 
 
 def test_a_datasource_document_that_fails_to_load(tmp_path: Path) -> None:

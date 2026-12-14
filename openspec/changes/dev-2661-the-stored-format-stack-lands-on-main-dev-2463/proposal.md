@@ -20,6 +20,6 @@ The stored-format stack (DEV-2463, DEV-2635) cannot land on `main`: five tests f
 ## Impact
 
 - `slayer/graphql/schema.py`, `slayer/graphql/names.py`, `slayer/graphql/types.py`, `slayer/graphql/snapshot.py`.
-- `slayer/core/errors.py` (`StoredDocumentLoadError` carries a model's listed datasets and a relationship's holder), `slayer/storage/base.py`, `slayer/storage/semantic_models.py`, `slayer/storage/document_extensions.py`, `slayer/storage/access_filtered.py`.
+- `slayer/core/errors.py` (`StoredDocumentLoadError` carries a model's listed datasets and a relationship's holder), `slayer/storage/base.py`, `slayer/storage/semantic_models.py`, `slayer/storage/document_extensions.py`.
 - Tests: `tests/gql/test_live_schema.py`, `tests/gql/test_schema.py`, `tests/test_aggregation_eligibility.py`, new scenario tests.
 - The PR merges into the DEV-2635 branch; PR 762 and PR 681 then land on `main`.

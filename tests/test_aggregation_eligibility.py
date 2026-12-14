@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 from slayer.async_utils import run_sync
 from slayer.core.aggregation_eligibility import AggregationEligibility, custom_aggregations, offered_aggregations
@@ -63,6 +64,29 @@ def test_custom_aggregations_follow_the_gates(tmp_path: Path) -> None:
     assert not {"percentile", "corr", "covar_samp", "covar_pop"} & set(offered["amount"])
 
 
+def test_a_field_allows_an_aggregation_its_dataset_declares(tmp_path: Path) -> None:
+    storage = _with_custom_aggregations(tmp_path)
+    datasets, errors = run_sync(storage.load_datasets(data_source="shop"))
+    assert errors == []
+    assert offered_aggregations(next(d for d in datasets if d.name == "orders"))["capped"] == ["sum", "geomean"]
+    query = {"population": "orders", "metrics": ["geomean(orders.capped)"]}
+    assert run_sync(SlayerQueryEngine(storage=storage).execute(query, dry_run=True)).sql
+
+
+def test_an_invalid_loaded_form_fails_to_load(tmp_path: Path) -> None:
+    storage = _with_custom_aggregations(tmp_path)
+    path = tmp_path / "store" / "semantic_models" / "shop" / "orders.dataset.yaml"
+    doc = yaml.safe_load(path.read_text())
+    [entry] = [e for e in doc["dataset"]["nonportable_extensions"] if e["vendor_name"] == "SLAYER"]
+    entry["data"]["aggregations"] = [a for a in entry["data"]["aggregations"] if a["name"] != "geomean"]
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    datasets, errors = run_sync(storage.load_datasets(data_source="shop"))
+    assert [d.name for d in datasets] == ["customers"]
+    [error] = errors
+    assert (error.kind, error.name) == ("dataset", "orders")
+    assert "capped" in error.cause_text and "geomean" in error.cause_text
+
+
 def test_the_lookup_is_built_once_per_bind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     built: list[str] = []
     of = AggregationEligibility.of
@@ -71,8 +95,10 @@ def test_the_lookup_is_built_once_per_bind(tmp_path: Path, monkeypatch: pytest.M
         built.append(dataset.name)
         return of(dataset)
 
+    storage = build_shop(tmp_path)
+    run_sync(storage.load_datasets())  # the store's own save- and load-time binds are not this query's
     monkeypatch.setattr(AggregationEligibility, "of", staticmethod(counted))
-    engine = SlayerQueryEngine(storage=build_shop(tmp_path))
+    engine = SlayerQueryEngine(storage=storage)
     query = {"population": "orders", "metrics": ["sum(orders.amount)", "max(orders.amount)", "min(orders.id)",
                                                  "count_distinct(orders.status)"]}
     assert run_sync(engine.execute(query, dry_run=True)).sql
