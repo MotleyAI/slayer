@@ -69,10 +69,14 @@ class Source(BaseModel):
     composed: bool = False
 
     def named(self, alias: Optional[SqlName], *, names: Sequence[Tuple[SqlName, ...]]) -> "Source":
-        """This relation under ``alias`` when given (hiding ``names``), else under ``names``."""
-        if alias is None:
-            return self.model_copy(update={"qualifiers": list(names), "hidden": []})
-        return self.model_copy(update={"qualifiers": [(alias,)], "hidden": list(names)})
+        """This relation under ``alias`` when given (hiding ``names``), else under ``names``; a join read in place is
+        one relation then, each column named by that qualifier alone."""
+        qualifiers, hidden = ([(alias,)], list(names)) if alias is not None else (list(names), [])
+        update: Dict[str, Any] = {"qualifiers": qualifiers, "hidden": hidden}
+        if self.joined and alias is not None:
+            update["columns"] = [c if c.outer else c.model_copy(update={"qualifiers": tuple(qualifiers), "hidden": ()})
+                                 for c in self.columns]
+        return self.model_copy(update=update)
 
 
 class Resolved(BaseModel):
@@ -149,14 +153,7 @@ def _resolve_joined(source: Source, names: Tuple[SqlName, ...], *, written: str)
     qualifiers = {q for c in source.columns for q in c.qualifiers}
     qualifier = next((q for q in sorted(qualifiers, key=len, reverse=True) if _prefixed(names, q)), None)
     if qualifier is not None:
-        own = sorted((c for c in source.columns if qualifier in c.qualifiers), key=lambda c: c.outer)
-        rest = names[len(qualifier):]
-        if len(rest) > 1:
-            return Resolved(rest=tuple(rest), alias=own[0].alias if own else None, qualified=True)
-        column = next((c for c in own if same_name(names[-1], c.name)), None)
-        if column is None:
-            raise unknown_column(source, written)
-        return Resolved(column=column)
+        return _resolve_qualified(source, names, qualifier=qualifier, written=written)
     hidden = next((h for c in source.columns for h in c.hidden if _prefixed(names, h)), None)
     if hidden is not None:
         raise unknown_column(source, written, reason=f"{written_name(hidden)!r} is named by its alias here")
@@ -164,6 +161,26 @@ def _resolve_joined(source: Source, names: Tuple[SqlName, ...], *, written: str)
         column = _joined_column(source, names[0], written=written)
         return Resolved(column=column) if column is not None else Resolved(rest=(names[0],))
     return Resolved(rest=tuple(names))
+
+
+def _resolve_qualified(source: Source, names: Tuple[SqlName, ...], *, qualifier: Tuple[SqlName, ...],
+                       written: str) -> Resolved:
+    """``names`` headed by a joined relation's ``qualifier``: that relation's column, or an unresolved rest."""
+    own = sorted((c for c in source.columns if qualifier in c.qualifiers), key=lambda c: c.outer)
+    rest = names[len(qualifier):]
+    if len(rest) > 1:
+        return Resolved(rest=tuple(rest), alias=own[0].alias if own else None, qualified=True)
+    found = [c for c in own if same_name(names[-1], c.name)]
+    found = [c for c in found if not c.outer] or found
+    exact = [c for c in found if c.name == names[-1].name]
+    found = exact if len(found) > 1 and len(exact) == 1 else found
+    if len(found) > 1:
+        raise SlayerSqlColumnError(name=written, candidates=[c.name for c in own], ambiguous=True,
+                                   reason=f"the column {written!r} is ambiguous: the relation has {len(found)} "
+                                          "of that name")
+    if not found:
+        raise unknown_column(source, written)
+    return Resolved(column=found[0])
 
 
 def refuse_hidden(source: Source, names: Sequence[SqlName], *, written: str) -> None:

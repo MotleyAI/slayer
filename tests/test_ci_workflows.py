@@ -42,6 +42,7 @@ EXPECTED_PR_WORKFLOWS = {
     "latest-deps.yml",
     "nightly.yml",
     "pg-facade-e2e.yml",
+    "superset-e2e.yml",
 }
 DB_WORKFLOWS = (
     "integration-mysql.yml",
@@ -49,6 +50,7 @@ DB_WORKFLOWS = (
     "integration-sqlserver.yml",
     "integration-trino.yml",
     "pg-facade-e2e.yml",
+    "superset-e2e.yml",
 )
 BILLED_GATES = {
     ("ci.yml", "bigquery-gate"),
@@ -68,6 +70,7 @@ KEY_GATED_SUITES = {
     "integration-sqlserver.yml": "tests/integration/test_integration_sqlserver.py",
     "integration-trino.yml": "tests/integration/test_integration_trino.py",
     "pg-facade-e2e.yml": "tests/integration/conftest_metabase.py",
+    "superset-e2e.yml": "tests/integration/conftest_superset.py",
 }
 EXPRESSION = re.compile(r"^\$\{\{\s*(.*?)\s*\}\}$", re.DOTALL)
 CONTEXT_REF = re.compile(r"\$\{\{\s*([\w-]+)\.([\w-]+)\s*\}\}")
@@ -280,7 +283,7 @@ def test_the_fast_tier_runs_its_unit_and_integration_passes() -> None:
     job = load("ci.yml")["jobs"]["fast-tier"]
     unit = [s for s in job["steps"] if '-m "not integration and not nightly"' in s.get("run", "")]
     integration = [
-        s for s in job["steps"] if '-m "integration and not metabase_e2e and not nightly"' in s.get("run", "")
+        s for s in job["steps"] if '-m "integration and not metabase_e2e and not superset_e2e and not nightly"' in s.get("run", "")
     ]
     assert len(unit) == len(integration) == 1
     assert len(pytest_commands(job)) == 2
@@ -294,7 +297,7 @@ def test_the_fast_tier_runs_its_unit_and_integration_passes() -> None:
 @pytest.mark.parametrize(("pytest_rc", "passes"), [(0, True), (5, True), (1, False), (2, False)])
 def test_the_fast_tiers_integration_pass_accepts_an_all_deselected_set(pytest_rc: int, passes: bool) -> None:
     job = load("ci.yml")["jobs"]["fast-tier"]
-    [step] = [s for s in job["steps"] if "integration and not metabase_e2e and not nightly" in s.get("run", "")]
+    [step] = [s for s in job["steps"] if "integration and not metabase_e2e and not superset_e2e and not nightly" in s.get("run", "")]
     env = {k: render(str(v), {}, strict=False) for k, v in step.get("env", {}).items()}
     stubs = f"poetry() {{ return {pytest_rc}; }}\npython() {{ return {pytest_rc}; }}\npython3() {{ return {pytest_rc}; }}\n"
     done = subprocess.run(

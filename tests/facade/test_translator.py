@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 import pytest
+import sqlglot.expressions as exp
 from pydantic import BaseModel
 
 from slayer.core.enums import DataType
@@ -27,8 +28,11 @@ from slayer.facade.translator import (
     SetSettingOp,
     TranslationError,
     _classify_transaction_open,
+    bound,
+    parse_routed,
     translate,
 )
+from slayer.facade.statements import object_identifier_arrays_as_uint
 from tests._dev2172_fixtures import Servers
 from tests._wire_fixtures import flight_run, pg_run
 from tests.facade._wire import JAFFLE, ORDERS, jaffle_fixture, pg_sqlstate
@@ -688,7 +692,7 @@ def test_a_statement_returns_its_rows(servers: Servers, wire: str, sql: str, row
 @pytest.mark.parametrize("wire", WIRES)
 def test_a_star_lists_the_relation_s_own_fields(servers: Servers, wire: str) -> None:
     columns, rows = _run(servers, wire, "SELECT * FROM orders ORDER BY id")
-    assert columns == ORDER_FIELDS
+    assert columns == [*ORDER_FIELDS, "aov"]
     assert [row[0] for row in rows] == [order[0] for order in ORDERS]
     columns, rows = _run(servers, wire, "SELECT * FROM customers")
     assert columns == ["id", "region", "name", "email"]
@@ -725,3 +729,48 @@ REFUSALS = [
 @pytest.mark.parametrize(("sql", "sqlstate"), REFUSALS)
 def test_a_refused_statement_carries_its_sqlstate(servers: Servers, sql: str, sqlstate: str) -> None:
     assert pg_sqlstate(servers, sql) == sqlstate
+
+
+# --- object-identifier arrays --------------------------------------------------
+
+
+@pytest.mark.parametrize("spelling", ["$1::oid[]", "CAST($1 AS oid [])", "$1::regtype[]"])
+def test_an_object_identifier_array_cast_is_read_as_unsigned_32_bit(spelling: str) -> None:
+    """asyncpg's type introspection reads ``ti.oid = any($1::oid[])``."""
+    parsed = parse_routed(f"SELECT typname FROM pg_type WHERE oid = any({spelling})", dialect="postgres")
+    assert parsed is not None
+    cast = parsed.find(exp.Cast)
+    assert cast is not None
+    assert cast.to.is_type(exp.DataType.Type.ARRAY)
+    assert cast.to.expressions[0].this is exp.DataType.Type.UINT
+
+
+def test_an_object_identifier_array_spelling_in_a_string_stays() -> None:
+    parsed = parse_routed("SELECT 'x::oid[]' AS s", dialect="postgres")
+    literal = parsed.find(exp.Literal) if parsed is not None else None
+    assert literal is not None
+    assert literal.this == "x::oid[]"
+
+
+def test_a_bound_list_is_an_array_literal() -> None:
+    parsed = parse_routed("SELECT 1 WHERE 2 = any($1::oid[])", dialect="postgres")
+    assert parsed is not None
+    array = bound(parsed, [[1, None]]).find(exp.Array)
+    assert array is not None
+    assert [e.sql() for e in array.expressions] == ["1", "NULL"]
+
+
+@pytest.mark.parametrize(("sql", "respelled"), [
+    ("SELECT x::oid[], y::REGTYPE [ ]", "SELECT x::UINT[], y::UINT[]"),
+    ("SELECT 'x::oid[]', $$oid[]$$ -- oid[]\n", "SELECT 'x::oid[]', $$oid[]$$ -- oid[]\n"),
+    ('SELECT "oid"[], a[1], b::int[]', 'SELECT "oid"[], a[1], b::int[]'),
+], ids=["respelled", "strings and comments", "quoted name, subscript, other array"])
+def test_only_an_object_identifier_array_of_the_code_is_respelled(sql: str, respelled: str) -> None:
+    assert object_identifier_arrays_as_uint(sql) == respelled
+
+
+def test_a_statement_sqlglot_reads_is_not_respelled() -> None:
+    """Respelling is the parse-failure retry only: ``pg_catalog.oid[]`` already parses."""
+    parsed = parse_routed("SELECT x::pg_catalog.oid[] FROM t", dialect="postgres")
+    assert parsed is not None
+    assert "UINT" not in parsed.sql(dialect="postgres").upper()

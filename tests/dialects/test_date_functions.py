@@ -93,7 +93,7 @@ def _assert_well_formed(node: Expression, dialect: str, *inputs: Expression) -> 
 
 
 def test_date_part_enum() -> None:
-    assert {p.value for p in DatePart} == set(PARTS)
+    assert {p.value for p in DatePart} == {*PARTS, "dow", "epoch"}
 
 
 def _hook_date_part(dialect: str, part: DatePart, operand: DataType) -> None:

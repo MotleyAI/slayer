@@ -14,13 +14,12 @@ import logging
 import threading
 import time
 
-import pytest
-
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.pg_facade.auth import validate_bind_address
 from slayer.pg_facade.connection import PgConnection
 
 from tests.integration._demo_build import prepare_demo_storage
+from tests.integration._live_env import skip_unavailable
 
 DEMO_DATASOURCE = "jaffle_shop"
 
@@ -71,7 +70,7 @@ def start_pg_demo_server(
             prebuilt_duckdb=prebuilt_duckdb, base_dir=base_dir
         )
     except Exception as exc:  # pragma: no cover - demo deps missing
-        pytest.skip(f"Jaffle Shop demo unavailable: {exc}")
+        skip_unavailable(f"Jaffle Shop demo unavailable: {exc}")
     engine = SlayerQueryEngine(storage=storage)
 
     if log_records is not None:

@@ -23,6 +23,7 @@ from typing import Any, cast
 import sqlglot.expressions as exp
 from pydantic import BaseModel, ConfigDict
 from sqlglot.expressions.core import Expression
+from sqlglot.expressions.datatypes import DType
 from sqlglot.optimizer.scope import traverse_scope
 
 from slayer import otel, usage_reporting
@@ -42,7 +43,10 @@ from slayer.facade.statements import (
     PUBLIC_SCHEMA,
     SQLSTATE_INVALID_PARAMETER_VALUE,
     conformance_value,
+    check_session_default,
+    is_session_default,
     refusal_sqlstate,
+    session_defaults,
     split_statements,
     startup_settings,
 )
@@ -70,6 +74,7 @@ from slayer.pg_facade.types import (
     datatype_to_oid,
     is_text_oid,
     oid_to_datatype,
+    pg_type_oid,
     value_from_binary,
     value_from_text,
     value_to_binary,
@@ -147,11 +152,16 @@ class _Parameters(BaseModel):
 class _PreparedStatement(BaseModel):
     sql: str
     parameter_oids: list[int]
-    #: Its parameters and, for a data statement, its result columns as last typed, and the conformance they were
-    #: typed under.
+    #: Its parameters and, for a data statement, its result columns as last typed, and the conformance and session
+    #: defaults they were typed under.
     parameters: _Parameters | None = None
     columns: list[tuple[str, DataType | None]] | None = None
-    typed_under: str = ""
+    typed_under: tuple[str, ...] = ()
+
+    @property
+    def empty(self) -> bool:
+        """Whether it holds no statement: only whitespace and comments."""
+        return not split_statements(self.sql)
 
 
 class _Portal(BaseModel):
@@ -230,6 +240,8 @@ class PgConnection:
         self._snapshot: RelationSnapshot | None = None
         # The conformance the connection started with: ``RESET slayer.conformance`` restores it.
         self._startup_conformance: str = DEFAULT_CONFORMANCE
+        # The session defaults the connection started with (``slayer.<setting>`` → its text): ``RESET`` restores them.
+        self._startup_defaults: dict[str, str] = {}
         # On-demand catalog refresh: when a TTL is set, an idle connection
         # re-checks storage at most once per window and rebuilds the catalog
         # only if the cheap ``graph_fingerprint`` actually moved (see
@@ -425,18 +437,20 @@ class PgConnection:
         return True
 
     async def _read_startup_options(self, options: str | None) -> bool:
-        """Take the conformance a client chose with ``options=-c slayer.conformance=<value>``; an unknown value ends
-        the session."""
-        chosen = startup_settings(options).get(CONFORMANCE_SETTING)
-        if chosen is None:
-            self._session_settings[CONFORMANCE_SETTING] = self._startup_conformance
-            return True
+        """Take the conformance and the session defaults a client chose with ``options=-c slayer.<setting>=<value>``;
+        a value or name refused ends the session."""
+        chosen = startup_settings(options)
         try:
-            self._startup_conformance = conformance_value(chosen)
+            if CONFORMANCE_SETTING in chosen:
+                self._startup_conformance = conformance_value(chosen[CONFORMANCE_SETTING])
+            for name, value in chosen.items():
+                check_session_default(name, value)
+                if is_session_default(name):
+                    self._startup_defaults[name] = value
         except ValueError as exc:
             await self._send_error(code=SQLSTATE_INVALID_PARAMETER_VALUE, message=str(exc), severity="FATAL")
             return False
-        self._session_settings[CONFORMANCE_SETTING] = self._startup_conformance
+        self._session_settings.update({CONFORMANCE_SETTING: self._startup_conformance, **self._startup_defaults})
         return True
 
     # ----- scope resolution ------------------------------------------------
@@ -643,6 +657,10 @@ class PgConnection:
     async def _handle_parse(self, msg: proto.ParseMessage) -> None:
         """Store the statement; a data statement SLayer SQL refuses is reported here, as Postgres reports at Parse."""
         stmt = _PreparedStatement(sql=msg.query, parameter_oids=list(msg.parameter_oids))
+        if stmt.empty:
+            self._statements[msg.name] = stmt
+            self._writer.write(proto.encode_parse_complete())
+            return
         try:
             routed = self._route(stmt.sql)
             if routed.data:
@@ -661,6 +679,10 @@ class PgConnection:
                 code=proto.SQLSTATE_INTERNAL_ERROR,
                 message=f"prepared statement {msg.statement!r} does not exist",
             )
+            return
+        if stmt.empty:
+            self._portals[msg.portal] = _Portal(sql=stmt.sql, values=[], result_format_codes=[])
+            self._writer.write(proto.encode_bind_complete())
             return
         try:
             _check_format_codes(msg)
@@ -691,27 +713,30 @@ class PgConnection:
     async def _parameters(self, stmt: _PreparedStatement, routed: Routed) -> _Parameters:
         """Each parameter's wire type: the one the client declared, else the type the statement gives it, else
         text. A data statement is counted and typed by SLayer SQL; one the wire answers by its highest ``$N``."""
-        if stmt.parameters is not None and stmt.typed_under == self._conformance:
+        if stmt.parameters is not None and stmt.typed_under == self._reading:
             return stmt.parameters
         stmt.columns = None
         declared = stmt.parameter_oids
         if routed.data:
             types = await describe_slayer_sql_parameters(
                 cast(SlayerQueryEngine, self._engine), stmt.sql, data_source=None, conformance=self._conformance,
-                catalog=self._snapshot)
+                catalog=self._snapshot, defaults=self._defaults())
         else:
             types = [None] * routed.parameters
+        arrays = {} if routed.data else _array_parameter_oids(routed.parsed)
         held = len(types)
         types = [*types, *[None] * (len(declared) - len(types))]
         oids = [declared[i] if i < len(declared) and declared[i]
+                else arrays[i] if i in arrays
                 else datatype_to_oid(found) if found is not None else proto.OID_TEXT
                 for i, found in enumerate(types)]
         stmt.parameters, stmt.typed_under = _Parameters(
             oids=oids,
             declared_non_text=[i < len(declared) and not is_text_oid(declared[i]) for i in range(len(types))],
-            non_text=[found is not None and datatype_to_oid(found) != proto.OID_TEXT for found in types],
+            non_text=[i in arrays or (found is not None and datatype_to_oid(found) != proto.OID_TEXT)
+                      for i, found in enumerate(types)],
             held=held,
-        ), self._conformance
+        ), self._reading
         return stmt.parameters
 
     def _bound_values(self, bind: proto.BindMessage, *, routed: Routed, parameters: _Parameters) -> list[Any]:
@@ -763,39 +788,51 @@ class PgConnection:
         # already-sent RowDescription.
         await self._maybe_refresh_catalog()
         if msg.kind == "S":
-            stmt = self._statements.get(msg.name)
-            if stmt is None:
-                await self._extended_error(
-                    code=proto.SQLSTATE_INTERNAL_ERROR,
-                    message=f"prepared statement {msg.name!r} does not exist",
-                )
-                return
-            try:
-                routed = self._route(stmt.sql)
-                oids = (await self._parameters(stmt, routed)).oids
-                if routed.data:
-                    fields = _fields(await self._statement_columns(stmt), None)
-                else:
-                    fields = await self._described_fields(routed, oids=oids, values=None, result_formats=None)
-            except Exception as exc:  # noqa: BLE001 — a statement that cannot be described reports why
-                await self._statement_error(exc, sql=stmt.sql)
-                self._skip_until_sync = True
-                return
-            self._writer.write(proto.encode_parameter_description(oids))
-        else:
-            portal = self._portals.get(msg.name)
-            if portal is None:
-                await self._extended_error(
-                    code=proto.SQLSTATE_INTERNAL_ERROR,
-                    message=f"portal {msg.name!r} does not exist",
-                )
-                return
-            try:
-                fields = await self._portal_fields(portal)
-            except Exception as exc:  # noqa: BLE001 — a statement that cannot be described reports why
-                await self._statement_error(exc, sql=portal.sql)
-                self._skip_until_sync = True
-                return
+            await self._describe_statement(msg.name)
+            return
+        portal = self._portals.get(msg.name)
+        if portal is None:
+            await self._extended_error(
+                code=proto.SQLSTATE_INTERNAL_ERROR,
+                message=f"portal {msg.name!r} does not exist",
+            )
+            return
+        if not split_statements(portal.sql):
+            self._writer.write(proto.encode_no_data())
+            return
+        try:
+            fields = await self._portal_fields(portal)
+        except Exception as exc:  # noqa: BLE001 — a statement that cannot be described reports why
+            await self._statement_error(exc, sql=portal.sql)
+            self._skip_until_sync = True
+            return
+        self._writer.write(proto.encode_no_data() if fields is None else proto.encode_row_description(fields))
+
+    async def _describe_statement(self, name: str) -> None:
+        """Describe prepared statement ``name``: its parameter types, then its row description."""
+        stmt = self._statements.get(name)
+        if stmt is None:
+            await self._extended_error(
+                code=proto.SQLSTATE_INTERNAL_ERROR,
+                message=f"prepared statement {name!r} does not exist",
+            )
+            return
+        if stmt.empty:
+            self._writer.write(proto.encode_parameter_description([]))
+            self._writer.write(proto.encode_no_data())
+            return
+        try:
+            routed = self._route(stmt.sql)
+            oids = (await self._parameters(stmt, routed)).oids
+            if routed.data:
+                fields = _fields(await self._statement_columns(stmt), None)
+            else:
+                fields = await self._described_fields(routed, oids=oids, values=None, result_formats=None)
+        except Exception as exc:  # noqa: BLE001 — a statement that cannot be described reports why
+            await self._statement_error(exc, sql=stmt.sql)
+            self._skip_until_sync = True
+            return
+        self._writer.write(proto.encode_parameter_description(oids))
         self._writer.write(proto.encode_no_data() if fields is None else proto.encode_row_description(fields))
 
     async def _portal_fields(self, portal: _Portal) -> list[proto.FieldDescription] | None:
@@ -813,7 +850,8 @@ class PgConnection:
         if stmt.columns is None:
             columns = await describe_slayer_sql(
                 cast(SlayerQueryEngine, self._engine), stmt.sql, data_source=None, conformance=self._conformance,
-                catalog=self._snapshot, parameter_types=[oid_to_datatype(oid) for oid in oids])
+                catalog=self._snapshot, parameter_types=[oid_to_datatype(oid) for oid in oids],
+                defaults=self._defaults())
             stmt.columns = [(c.name, c.datatype) for c in columns]
         return stmt.columns
 
@@ -825,7 +863,8 @@ class PgConnection:
         if routed.data:
             columns = await describe_slayer_sql(
                 cast(SlayerQueryEngine, self._engine), routed.sql, data_source=None, conformance=self._conformance,
-                catalog=self._snapshot, parameter_types=[oid_to_datatype(oid) for oid in oids])
+                catalog=self._snapshot, parameter_types=[oid_to_datatype(oid) for oid in oids],
+                defaults=self._defaults())
             return _fields([(c.name, c.datatype) for c in columns], result_formats)
         # Describe is pure: a session-setting change the statement asks for waits for Execute.
         self._in_describe = True
@@ -834,7 +873,7 @@ class PgConnection:
         finally:
             self._in_describe = False
         if isinstance(result, (ProbeResult, InfoSchemaResult, PgCatalogResult)):
-            return _fields([(c.name, c.type) for c in result.batch.columns], result_formats)
+            return _batch_fields(result.batch, result_formats)
         return None  # a no-op
 
     async def _handle_execute(self, msg: proto.ExecuteMessage) -> None:
@@ -844,6 +883,9 @@ class PgConnection:
                 code=proto.SQLSTATE_INTERNAL_ERROR,
                 message=f"portal {msg.portal!r} does not exist",
             )
+            return
+        if not split_statements(portal.sql):
+            self._writer.write(proto.encode_empty_query_response())
             return
         # Honour the failed-transaction state for the extended path too: only
         # COMMIT / ROLLBACK / END are accepted until the block ends.
@@ -894,6 +936,16 @@ class PgConnection:
         """The conformance the connection's data statements are read under."""
         return self._session_settings.get(CONFORMANCE_SETTING, self._startup_conformance)
 
+    def _defaults(self) -> dict[str, str]:
+        """The query-setting defaults the connection's session settings hold."""
+        return session_defaults(self._session_settings)
+
+    @property
+    def _reading(self) -> tuple[str, ...]:
+        """What a data statement is read under: the conformance and each session default."""
+        return (self._conformance, *sorted(f"{k}={v}" for k, v in self._session_settings.items()
+                                           if is_session_default(k)))
+
     def _translate(self, sql: str, *, values: Sequence[Any] | None = None):
         return translate(
             sql,
@@ -918,7 +970,7 @@ class PgConnection:
         """
         pg = match_pg_probe_with_mutation(
             parsed, datasource=self._database, version_str=version_string(),
-            session_settings=self._session_settings,
+            session_settings=self._session_settings, backend_pid=_BACKEND_PID,
         )
         if pg is not None:
             return pg
@@ -951,6 +1003,8 @@ class PgConnection:
             setting = _setting_of(result)
             if setting is not None and setting.name == CONFORMANCE_SETTING:
                 setting.value = conformance_value(setting.value)
+            elif setting is not None:
+                check_session_default(setting.name, setting.value)
         except (TranslationError, ValueError) as exc:
             await self._statement_error(exc, sql=sql)
             return False
@@ -988,14 +1042,13 @@ class PgConnection:
     def _emit_row_batch(
         self, batch: RowBatch, result_formats: list[int] | None, send_row_description: bool,
     ) -> None:
-        fields = _fields([(col.name, col.type) for col in batch.columns], result_formats)
+        fields = _batch_fields(batch, result_formats)
         if send_row_description:
             self._writer.write(proto.encode_row_description(fields))
-        # The catalog SQL executor stashes a position-aware key list on
-        # the batch so duplicate output column names (Postgres allows
+        # Catalog and probe answers stash a position-aware key list on the
+        # batch so duplicate output column names (Postgres allows
         # ``SELECT oid AS x, relname AS x``) don't collapse to a single
-        # dict entry. Fall back to ``col.name`` for batches built by the
-        # canned probe paths where duplicates can't arise.
+        # dict entry. Fall back to ``col.name`` for batches without one.
         row_keys = getattr(batch, "_row_keys", None) or [c.name for c in batch.columns]
         for row in batch.rows:
             self._writer.write(proto.encode_data_row([
@@ -1015,7 +1068,7 @@ class PgConnection:
                 response = await execute_slayer_sql(
                     cast(SlayerQueryEngine, self._engine), sql, variables=None, parameters=values, dry_run=False,
                     explain=False, data_source=None, conformance=self._conformance, catalog=self._snapshot,
-                    observe=usage_reporting.observe_query)
+                    observe=usage_reporting.observe_query, defaults=self._defaults())
             usage_reporting.observe_executed(response)
         except Exception as exc:  # noqa: BLE001 — surface any engine error to the client
             core_probes.current().set({"error.type": type(exc).__qualname__})  # the request failed though handled
@@ -1079,7 +1132,8 @@ class PgConnection:
             # Restore every name to its seed value; push ParameterStatus for
             # the seeded value of every reportable name (drivers latch onto
             # the post-RESET-ALL pushes to invalidate caches).
-            self._session_settings = {**SESSION_SETTING_SEED, CONFORMANCE_SETTING: self._startup_conformance}
+            self._session_settings = {**SESSION_SETTING_SEED, CONFORMANCE_SETTING: self._startup_conformance,
+                                      **self._startup_defaults}
             for lower, _wire_name in _GUC_REPORT_NAMES.items():
                 value = self._session_settings.get(lower, "")
                 self._push_parameter_status_if_reportable(lower, value)
@@ -1089,6 +1143,8 @@ class PgConnection:
         name = SHOW_ALIASES.get(op.name or "", op.name or "")
         if name == CONFORMANCE_SETTING:
             self._session_settings[name] = self._startup_conformance
+        elif name in self._startup_defaults:
+            self._session_settings[name] = self._startup_defaults[name]
         elif name in SESSION_SETTING_SEED:
             self._session_settings[name] = SESSION_SETTING_SEED[name]
             self._push_parameter_status_if_reportable(
@@ -1136,11 +1192,44 @@ def _check_format_codes(bind: proto.BindMessage) -> None:
         raise _BindError(str(exc)) from exc
 
 
+#: The Postgres type of each array element type a parameter cast names.
+_ELEMENT_PG_TYPES: dict[DType, str] = {
+    exp.DataType.Type.BIGINT: "int8", exp.DataType.Type.INT: "int4", exp.DataType.Type.SMALLINT: "int2",
+    exp.DataType.Type.TEXT: "text", exp.DataType.Type.VARCHAR: "text", exp.DataType.Type.BOOLEAN: "bool",
+    exp.DataType.Type.DOUBLE: "float8", exp.DataType.Type.FLOAT: "float4",
+    exp.DataType.Type.UINT: "oid",  # how the router spells an object-identifier array
+}
+
+
+def _array_parameter_oids(parsed: Expression | None) -> dict[int, int]:
+    """The array type of each parameter (0-based) a statement the wire answers casts to an array, as Postgres types
+    it: a client sends that parameter's value as an array."""
+    found: dict[int, int] = {}
+    for node in parsed.find_all(exp.Cast) if parsed is not None else ():
+        to = node.args.get("to")
+        if not (isinstance(node.this, exp.Parameter) and str(node.this.name).isdigit()
+                and isinstance(to, exp.DataType) and to.is_type(exp.DataType.Type.ARRAY) and to.expressions):
+            continue
+        element = _ELEMENT_PG_TYPES.get(to.expressions[0].this)
+        if element is not None:
+            found[int(node.this.name) - 1] = pg_type_oid(f"{element}[]")
+    return found
+
+
 def _setting_of(result: object) -> SetSettingOp | None:
     """The session setting a routed statement writes, if any."""
     if isinstance(result, NoOpResult):
         return result.set_setting
     return result.settings_mutation if isinstance(result, ProbeResult) else None
+
+
+def _batch_fields(batch: RowBatch, result_formats: list[int] | None) -> list[proto.FieldDescription]:
+    """The row description of an answer the wire gives itself: a catalog column under its Postgres type, a catalog
+    array column as a typed array."""
+    formats = proto.parse_result_format_codes(result_formats or [], len(batch.columns))
+    return [proto.FieldDescription(
+        name=c.name, type_oid=pg_type_oid(c.pg_type) if c.pg_type else datatype_to_oid(c.type, c.element),
+        format_code=formats[i]) for i, c in enumerate(batch.columns)]
 
 
 def _fields(columns: Sequence[tuple[str, DataType | None]],
