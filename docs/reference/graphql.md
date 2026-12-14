@@ -190,9 +190,10 @@ REST, MCP and SLayer SQL still read a left-out name. You learn about it in three
 }
 ```
 
-  `_meta`, `adjusted` and `skipped` are never `null`. In each entry, `dataset` is `null` for a datasource, and
-  `member` is `null` for a dataset or datasource. `kind` is `datasource`, `dataset`, `field`, `metric`,
-  `relationship`, `aggregation` or `granularity`. `detail` names the rival of a collision, gives advice, or is `null`.
+  `_meta`, `adjusted` and `skipped` are never `null`. In each entry, `dataset` is `null` for a datasource, a semantic
+  model or a model-scoped metric, and `member` is `null` for a dataset or datasource. `kind` is `datasource`,
+  `dataset`, `semantic_model`, `field`, `metric`, `relationship`, `aggregation` or `granularity`. `detail` names the
+  rival of a collision, gives advice, names the semantic model whose failure left a dataset out, or is `null`.
   `schemaHash` is the lowercase hexadecimal SHA-256 of the printed schema, so a client can tell cheaply when the
   schema changed. With `SLAYER_GRAPHQL_INTROSPECTION=off`, `_meta` is refused like introspection.
 
@@ -207,7 +208,7 @@ REST, MCP and SLayer SQL still read a left-out name. You learn about it in three
   | `needs a variable` | The dataset, or one of its saved metrics, needs a variable that a GraphQL request cannot pass. |
   | `not a simple path` | The relationship leads back to its own dataset. |
   | `unaddressable relationship` | The relationships between two datasets have no name of their own to tell them apart. |
-  | `failed to load` | The stored document of the datasource or dataset cannot be loaded. |
+  | `failed to load` | The stored document of the datasource, dataset, semantic model, relationship or model-scoped metric cannot be loaded. A semantic model that fails lists each dataset it holds, or itself as `semantic_model` when those cannot be read. |
   | `failed to build` | The dataset's types failed to build. |
 
 Type names come from exact names, so they never depend on the order of members or datasets. A dataset's types start

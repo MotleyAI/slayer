@@ -67,7 +67,7 @@ class TestTheMarker:
 
 class TestStoredVersion:
     def test_slayer_query_version_bumped(self) -> None:
-        assert CURRENT_VERSIONS["SlayerQuery"] == 21
+        assert CURRENT_VERSIONS["SlayerQuery"] == 22
 
     def test_a_v17_stored_query_loads_unmarked(self) -> None:
         loaded = SlayerQuery.model_validate({"version": 17, "population": "customers", **BY_REGION})

@@ -15,7 +15,7 @@ import pytest
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery, query_stages
 from slayer.core.warnings import SlayerWarning
-from slayer.engine.extensions import stage_output_names
+from slayer.engine.population.stage_reading import stage_names
 from slayer.engine.legacy_references import StageRenames, old_metric_alias, renamed_text
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.memories.models import Memory
@@ -163,7 +163,7 @@ async def test_saving_rewrites_an_old_name(engine: SlayerQueryEngine) -> None:
 # Stored documents
 # --------------------------------------------------------------------------- #
 def test_versions_bumped() -> None:
-    assert {e: CURRENT_VERSIONS[e] for e in PRE} == {e: v + 1 for e, v in PRE.items()}
+    assert all(CURRENT_VERSIONS[e] >= v + 1 for e, v in PRE.items())
 
 
 def _stored_query(**body: Any) -> dict[str, Any]:
@@ -244,8 +244,8 @@ _MID_NEW = {**_MID_OLD, "metrics": [f"max(s1.{NEW})"]}
 
 def _mid_names() -> tuple[str, str]:
     """The middle stage's name over its stored text and its current name (over its rewritten text); they differ."""
-    old_mid = stage_output_names(SlayerQuery.model_validate(_MID_OLD))[-1]
-    new_mid = stage_output_names(SlayerQuery.model_validate(_MID_NEW))[-1]
+    old_mid, new_mid = (stage_names(SlayerQuery.model_validate(s), among=(), datasets={}, data_source="test").outputs[-1]
+                        for s in (_MID_OLD, _MID_NEW))
     assert old_mid != new_mid
     return old_mid, new_mid
 

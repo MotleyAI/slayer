@@ -77,6 +77,18 @@ class StoredSnapshot(StorageBackend):
     async def _document_data_sources(self) -> list[str]:
         return []  # the documents' datasets are held, decomposed, as standalone datasets
 
+    async def _folder_data_sources(self) -> list[str]:
+        return []  # as _document_data_sources
+
+    async def _write_pending(self, data_source: str) -> bool:
+        _read_only("completing a pending write")
+
+    async def _complete_pending(self, data_source: str) -> None:
+        _read_only("completing a pending write")
+
+    async def ignored_entities(self, data_source: str) -> list[str]:
+        _not_held("the ignored entities")
+
     async def _owner_of(self, name: str, *, data_source: str) -> str | None:
         _not_held(_SEMANTIC_DOCUMENTS)
 

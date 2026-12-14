@@ -32,10 +32,7 @@ from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 
 from slayer.core.errors import DatasetFieldCycleError
-from slayer.core.keys import FieldSqlKey
 from slayer.engine.field_dependency import _filter_dependencies
-from slayer.engine.population.filter_reachability import key_has_host_local_ref
-from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.field_expansion import expand_field_definition_parts_sync
 
 from tests._engine_helpers import _norm
@@ -307,56 +304,6 @@ class TestFilteredLeafOnJoinedModel:
 
 
 # --------------------------------------------------------------------------- #
-# Host-locality reaches into DatasetField.filter, not just DatasetField.sql (Codex).
-# --------------------------------------------------------------------------- #
-class TestHostLocalFilterReachability:
-    """A host-declared derived field whose VALUE crosses into a joined dataset but
-    whose ``DatasetField.filter`` reads a host-local field is host-local: its mask
-    must stay at the host, where that field is bound. Host-locality must consult
-    the filter fragment, not only the value (which the crossed set already
-    covers)."""
-
-    def _orders_bundle(self, *, expression: str | None, filter_: str):
-        models = dev1832_datasets()
-        orders = next(m for m in models if m.name == "orders")
-        orders.fields.append(DatasetField(
-            name="probe", datatype=DataType.FLOAT, expression=expression, filter=filter_))
-        b = ResolvedSourceBundle(
-            dialect="sqlite",
-            population=orders,
-            referenced_datasets=[m for m in models if m.name != "orders"])
-        key = FieldSqlKey(path=(), dataset="orders", field_name="probe")
-        return orders, key, b
-
-    def test_cross_model_value_with_host_local_filter_is_host_local(self) -> None:
-        # value crosses orders → customers (to-one); filter reads host orders.amount.
-        orders, key, b = self._orders_bundle(
-            expression="customers.discount", filter_="amount > 5")
-        assert key_has_host_local_ref(
-            key=key, anchor_dataset=orders, anchor_relation="orders",
-            bundle=b, cache={}) is True
-
-    def test_cross_model_value_and_cross_model_filter_is_not_host_local(self) -> None:
-        # Control: both fragments cross to customers — nothing anchors at the host.
-        orders, key, b = self._orders_bundle(
-            expression="customers.discount", filter_="customers.tier = 'gold'")
-        assert key_has_host_local_ref(
-            key=key, anchor_dataset=orders, anchor_relation="orders",
-            bundle=b, cache={}) is False
-
-    def test_filtered_physical_column_with_cross_model_filter_is_host_local(
-        self,
-    ) -> None:
-        # A field with NO sql masks its own physical value (host-local); a
-        # cross-dataset filter must NOT strip that host-locality (Codex edge case).
-        orders, key, b = self._orders_bundle(
-            expression=None, filter_="customers.tier = 'gold'")
-        assert key_has_host_local_ref(
-            key=key, anchor_dataset=orders, anchor_relation="orders",
-            bundle=b, cache={}) is True
-
-
-# --------------------------------------------------------------------------- #
 # Derived field over a filtered field expands the wrapped value.
 # --------------------------------------------------------------------------- #
 class TestDerivedOverFiltered:
@@ -382,7 +329,7 @@ class TestVariableSubstitution:
     async def test_variables_substitute_into_sql_and_filter(self) -> None:
         model = sales_dataset()
         model.fields.append(DatasetField(
-            name="vcol", datatype=DataType.FLOAT, expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="amount * {mult}")]),
+            name="vcol", datatype=DataType.FLOAT, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="amount * {mult}")]),
             filter="product = '{prod}'"))
         sql = await gen(
             sales_q(metrics=[_metric("sum(sales.vcol)")], variables={"mult": 2, "prod": "Q"}),

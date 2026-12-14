@@ -145,7 +145,7 @@ class TestNamedEdgeValidationConsumers:
         cust.fields = [*cust.fields, DatasetField(
             name="gold_spend", expression="spend", filter="tier = 'gold'",
             datatype=DataType.FLOAT), DatasetField(
-            name="tier_uc", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="UPPER(tier)")]), datatype=DataType.STRING), DatasetField(
+            name="tier_uc", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="UPPER(tier)")]), datatype=DataType.STRING), DatasetField(
             name="signup_day", expression="signup_at", datatype=DataType.DATETIME)]
         for col in cust.fields:
             if col.name == "spend":

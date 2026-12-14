@@ -11,7 +11,7 @@ import asyncio
 import json
 import os
 import sqlite3
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Sequence
 from typing import Any
 
 from sqlglot import exp
@@ -29,6 +29,8 @@ from slayer.storage.base import (
 )
 from slayer.storage.content_fingerprint import stat_key
 from slayer.storage.document_loading import Loaded, stored_document_boundary
+from slayer.storage.folder_documents import FileVersion, FolderDocuments, Snapshot
+from slayer.storage.stored_layout import Folder, FolderWrite
 from slayer.storage.sidecar_embedding_store import (
     SidecarEmbeddingsMixin,
     SidecarEmbeddingStore,
@@ -56,7 +58,143 @@ _ROW_DATA_STATEMENTS = {
 }
 
 
-class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
+def _decoded_row(raw: str) -> dict | None:
+    """A ``models`` row's stored dict; ``None`` when corrupt or not a mapping."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+#: The per-datasource revision counter and its triggers: every change to a stored document row of a datasource
+#: (``documents``, 2.0 ``semantic_models`` and ``models``) bumps its counter, and a document row records it. Their
+#: statements are conflict-free: a trigger's own conflict clauses yield to the firing statement's (``OR REPLACE``).
+_REVISION_DDL = (
+    ('CREATE TABLE IF NOT EXISTS document_revisions (data_source TEXT PRIMARY KEY, revision INTEGER NOT '
+     'NULL)'),
+    ('CREATE TRIGGER IF NOT EXISTS documents_revision_insert AFTER INSERT ON documents BEGIN INSERT INTO '
+     'document_revisions (data_source, revision) SELECT NEW.data_source, 0 WHERE NOT EXISTS (SELECT 1 FROM '
+     'document_revisions WHERE data_source = NEW.data_source); UPDATE document_revisions SET revision = '
+     'revision + 1 WHERE data_source = NEW.data_source; UPDATE documents SET revision = (SELECT revision '
+     'FROM document_revisions WHERE data_source = NEW.data_source) WHERE data_source = NEW.data_source AND '
+     'file_name = NEW.file_name; END'),
+    ('CREATE TRIGGER IF NOT EXISTS documents_revision_delete AFTER DELETE ON documents BEGIN INSERT INTO '
+     'document_revisions (data_source, revision) SELECT OLD.data_source, 0 WHERE NOT EXISTS (SELECT 1 FROM '
+     'document_revisions WHERE data_source = OLD.data_source); UPDATE document_revisions SET revision = '
+     'revision + 1 WHERE data_source = OLD.data_source; END'),
+    ('CREATE TRIGGER IF NOT EXISTS documents_revision_update AFTER UPDATE OF data_source, file_name, text '
+     'ON documents BEGIN INSERT INTO document_revisions (data_source, revision) SELECT OLD.data_source, 0 '
+     'WHERE NOT EXISTS (SELECT 1 FROM document_revisions WHERE data_source = OLD.data_source); UPDATE '
+     'document_revisions SET revision = revision + 1 WHERE data_source = OLD.data_source; INSERT INTO '
+     'document_revisions (data_source, revision) SELECT NEW.data_source, 0 WHERE NOT EXISTS (SELECT 1 FROM '
+     'document_revisions WHERE data_source = NEW.data_source); UPDATE document_revisions SET revision = '
+     'revision + 1 WHERE data_source = NEW.data_source; UPDATE documents SET revision = (SELECT revision '
+     'FROM document_revisions WHERE data_source = NEW.data_source) WHERE data_source = NEW.data_source AND '
+     'file_name = NEW.file_name; END'),
+    ('CREATE TRIGGER IF NOT EXISTS semantic_models_revision_insert AFTER INSERT ON semantic_models BEGIN '
+     'INSERT INTO document_revisions (data_source, revision) SELECT NEW.data_source, 0 WHERE NOT EXISTS '
+     '(SELECT 1 FROM document_revisions WHERE data_source = NEW.data_source); UPDATE document_revisions '
+     'SET revision = revision + 1 WHERE data_source = NEW.data_source; UPDATE semantic_models SET revision '
+     '= (SELECT revision FROM document_revisions WHERE data_source = NEW.data_source) WHERE data_source = '
+     'NEW.data_source AND name = NEW.name; END'),
+    ('CREATE TRIGGER IF NOT EXISTS semantic_models_revision_delete AFTER DELETE ON semantic_models BEGIN '
+     'INSERT INTO document_revisions (data_source, revision) SELECT OLD.data_source, 0 WHERE NOT EXISTS '
+     '(SELECT 1 FROM document_revisions WHERE data_source = OLD.data_source); UPDATE document_revisions '
+     'SET revision = revision + 1 WHERE data_source = OLD.data_source; END'),
+    ('CREATE TRIGGER IF NOT EXISTS semantic_models_revision_update AFTER UPDATE OF data_source, name, text '
+     'ON semantic_models BEGIN INSERT INTO document_revisions (data_source, revision) SELECT '
+     'OLD.data_source, 0 WHERE NOT EXISTS (SELECT 1 FROM document_revisions WHERE data_source = '
+     'OLD.data_source); UPDATE document_revisions SET revision = revision + 1 WHERE data_source = '
+     'OLD.data_source; INSERT INTO document_revisions (data_source, revision) SELECT NEW.data_source, 0 '
+     'WHERE NOT EXISTS (SELECT 1 FROM document_revisions WHERE data_source = NEW.data_source); UPDATE '
+     'document_revisions SET revision = revision + 1 WHERE data_source = NEW.data_source; UPDATE '
+     'semantic_models SET revision = (SELECT revision FROM document_revisions WHERE data_source = '
+     'NEW.data_source) WHERE data_source = NEW.data_source AND name = NEW.name; END'),
+    ('CREATE TRIGGER IF NOT EXISTS models_revision_insert AFTER INSERT ON models BEGIN INSERT INTO '
+     'document_revisions (data_source, revision) SELECT NEW.data_source, 0 WHERE NOT EXISTS (SELECT 1 FROM '
+     'document_revisions WHERE data_source = NEW.data_source); UPDATE document_revisions SET revision = '
+     'revision + 1 WHERE data_source = NEW.data_source; END'),
+    ('CREATE TRIGGER IF NOT EXISTS models_revision_delete AFTER DELETE ON models BEGIN INSERT INTO '
+     'document_revisions (data_source, revision) SELECT OLD.data_source, 0 WHERE NOT EXISTS (SELECT 1 FROM '
+     'document_revisions WHERE data_source = OLD.data_source); UPDATE document_revisions SET revision = '
+     'revision + 1 WHERE data_source = OLD.data_source; END'),
+    ('CREATE TRIGGER IF NOT EXISTS models_revision_update AFTER UPDATE OF data_source, name, data ON '
+     'models BEGIN INSERT INTO document_revisions (data_source, revision) SELECT OLD.data_source, 0 WHERE '
+     'NOT EXISTS (SELECT 1 FROM document_revisions WHERE data_source = OLD.data_source); UPDATE '
+     'document_revisions SET revision = revision + 1 WHERE data_source = OLD.data_source; INSERT INTO '
+     'document_revisions (data_source, revision) SELECT NEW.data_source, 0 WHERE NOT EXISTS (SELECT 1 FROM '
+     'document_revisions WHERE data_source = NEW.data_source); UPDATE document_revisions SET revision = '
+     'revision + 1 WHERE data_source = NEW.data_source; END'),
+)
+#: Each document table: whether it has its revision column, adding it, and giving every row one.
+_REVISION_STAMPS = (
+    ("SELECT COUNT(*) FROM pragma_table_info('documents') WHERE name = 'revision'",
+     "ALTER TABLE documents ADD COLUMN revision INTEGER",
+     "UPDATE documents SET revision = 0 WHERE revision IS NULL"),
+    ("SELECT COUNT(*) FROM pragma_table_info('semantic_models') WHERE name = 'revision'",
+     "ALTER TABLE semantic_models ADD COLUMN revision INTEGER",
+     "UPDATE semantic_models SET revision = 0 WHERE revision IS NULL"),
+)
+#: Each document table's rows of a datasource by revision, and the texts of some of them (a JSON list of keys).
+_STAMPS = {
+    "documents": ("SELECT file_name, revision FROM documents WHERE data_source = ?",
+                  "SELECT file_name, text FROM documents WHERE data_source = ? AND file_name IN "
+                  "(SELECT value FROM json_each(?))"),
+    "semantic_models": ("SELECT name, revision FROM semantic_models WHERE data_source = ?",
+                        "SELECT name, text FROM semantic_models WHERE data_source = ? AND name IN "
+                        "(SELECT value FROM json_each(?))"),
+}
+
+
+def _with_revisions(db_path: str) -> None:
+    """Give a store its revision column, counter and triggers, once; existing rows get a revision."""
+    with transaction(db_path) as conn:
+        for has, add, _ in _REVISION_STAMPS:
+            if conn.execute(has).fetchone() == (0,):
+                try:
+                    conn.execute(add)
+                except sqlite3.OperationalError as exc:  # another process added it first
+                    if "duplicate column" not in str(exc):
+                        raise
+        for statement in _REVISION_DDL:
+            conn.execute(statement)
+        for _, _, backfill in _REVISION_STAMPS:
+            conn.execute(backfill)
+
+
+def _fetched(conn: sqlite3.Connection, *, table: str, data_source: str, names: list[str]) -> dict[str, str]:
+    """The texts of rows ``names`` of document table ``table``."""
+    if not names:
+        return {}
+    return dict(conn.execute(_STAMPS[table][1], (data_source, json.dumps(names))))
+
+
+def _table_versions(conn: sqlite3.Connection, *, table: str, data_source: str, known: dict[str, FileVersion],
+                    written: dict[str, str], taken: set[str]) -> dict[str, FileVersion]:
+    """Document table ``table``'s rows of ``data_source`` by file (a 2.0 row as ``<name>.yaml``), but ``taken``:
+    ``known`` versions while their revision is current, ``written`` texts, the rest fetched."""
+    stamps: dict[str, tuple[int, str]] = {}
+    for key, revision in conn.execute(_STAMPS[table][0], (data_source,)):
+        file = key if table == "documents" else _legacy_file(key)
+        if file not in taken:
+            stamps[file] = (revision, key)
+    changed = [key for file, (revision, key) in stamps.items()
+               if file not in written and (file not in known or known[file].stamp != (table, revision))]
+    fetched = _fetched(conn, table=table, data_source=data_source, names=changed)
+    out: dict[str, FileVersion] = {}
+    for file, (revision, key) in stamps.items():
+        text = written.get(file, fetched.get(key))
+        out[file] = known[file] if text is None else FileVersion(text=text, stamp=(table, revision))
+    return out
+
+
+def _legacy_file(name: str) -> str:
+    """The file name a 2.0 ``semantic_models`` row reads under: the 2.0 YAML store's."""
+    return f"{name}.yaml"
+
+
+class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
     def __init__(self, db_path: str):
         self.db_path = db_path
         # Idempotent: rebuilds a v3 ``models`` table if needed; no-op on v4.
@@ -90,39 +228,29 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
             # flags above; an empty branch is a no-op (no DDL emitted).
             script_parts: list[str] = ["BEGIN;"]
             if memories_needs_rebuild:
-                script_parts.append(
-                    "ALTER TABLE memories RENAME TO _memories_legacy;"
-                )
-                script_parts.append(
+                script_parts.extend([
+                    "ALTER TABLE memories RENAME TO _memories_legacy;",
                     "CREATE TABLE memories ("
-                    "id TEXT PRIMARY KEY, data TEXT NOT NULL);"
-                )
-                script_parts.append(
+                    "id TEXT PRIMARY KEY, data TEXT NOT NULL);",
                     "INSERT INTO memories (id, data) "
-                    "SELECT CAST(id AS TEXT), data FROM _memories_legacy;"
-                )
-                script_parts.append("DROP TABLE _memories_legacy;")
+                    "SELECT CAST(id AS TEXT), data FROM _memories_legacy;",
+                    "DROP TABLE _memories_legacy;",
+                ])
             if me_needs_rebuild:
-                script_parts.append(
-                    "ALTER TABLE memory_entities RENAME TO _memory_entities_legacy;"
-                )
-                script_parts.append(
+                script_parts.extend([
+                    "ALTER TABLE memory_entities RENAME TO _memory_entities_legacy;",
                     "CREATE TABLE memory_entities ("
                     "memory_id TEXT NOT NULL REFERENCES memories(id) "
                     "ON DELETE CASCADE, "
                     "entity TEXT NOT NULL, "
-                    "PRIMARY KEY (memory_id, entity));"
-                )
-                script_parts.append(
+                    "PRIMARY KEY (memory_id, entity));",
                     "INSERT INTO memory_entities (memory_id, entity) "
                     "SELECT CAST(memory_id AS TEXT), entity "
-                    "FROM _memory_entities_legacy;"
-                )
-                script_parts.append("DROP TABLE _memory_entities_legacy;")
-                script_parts.append(
+                    "FROM _memory_entities_legacy;",
+                    "DROP TABLE _memory_entities_legacy;",
                     "CREATE INDEX IF NOT EXISTS idx_memory_entities_entity "
-                    "ON memory_entities(entity);"
-                )
+                    "ON memory_entities(entity);",
+                ])
             script_parts.append("COMMIT;")
             conn.executescript("\n".join(script_parts))
 
@@ -177,6 +305,14 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
                 )
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS documents (
+                    data_source TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    PRIMARY KEY (data_source, file_name)
+                )
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS ontologies (
                     name TEXT PRIMARY KEY,
                     text TEXT NOT NULL
@@ -214,6 +350,7 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
                 "CREATE INDEX IF NOT EXISTS idx_memory_entities_entity "
                 "ON memory_entities(entity)"
             )
+        _with_revisions(self.db_path)
 
     # ---- cache keys --------------------------------------------------------
 
@@ -262,58 +399,92 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
             )
             return cursor.rowcount > 0
 
-    def _save_semantic_model_sync(self, data_source: str, name: str, text: str) -> None:
-        with transaction(self.db_path) as conn:
-            conn.execute("INSERT OR REPLACE INTO semantic_models (data_source, name, text) VALUES (?, ?, ?)",
-                         (data_source, name, text))
+    # ---- the stored format: one folder of Ossie documents per datasource ---
 
-    def _get_semantic_model_sync(self, data_source: str, name: str) -> str | None:
-        with transaction(self.db_path) as conn:
-            row = conn.execute("SELECT text FROM semantic_models WHERE data_source = ? AND name = ?",
-                               (data_source, name)).fetchone()
-        return row[0] if row else None
+    @staticmethod
+    def _swept(conn: sqlite3.Connection, data_source: str, *, held: Snapshot | None, generation: int,
+               written: dict[str, str] | None = None) -> Snapshot:
+        """``data_source``'s documents (a 2.0 ``semantic_models`` row read as ``<name>.yaml``), fetching only the rows
+        whose revision changed since ``held`` (``held`` itself when its revision is current); ``written``: rows this
+        connection wrote, by file, whose text is known."""
+        row = conn.execute("SELECT revision FROM document_revisions WHERE data_source = ?", (data_source,)).fetchone()
+        revision = row[0] if row else 0
+        if held is not None and held.revision == revision and not written:
+            return held
+        known = held.versions if held is not None else {}
+        versions = _table_versions(conn, table="documents", data_source=data_source, known=known,
+                                   written=written or {}, taken=set())
+        legacy = _table_versions(conn, table="semantic_models", data_source=data_source, known=known, written={},
+                                 taken=set(versions))
+        versions.update(legacy)
+        texts = {f: v.text for f, v in versions.items()}
+        if held is not None and versions == known:
+            return Snapshot(folder=held.folder, versions=held.versions, revision=revision, generation=generation)
+        return Snapshot(folder=Folder(data_source=data_source, texts=texts, legacy_files=list(legacy)), versions=versions,
+                        revision=revision, generation=generation)
 
-    def _list_semantic_models_sync(self) -> list[tuple[str, str]]:
-        with transaction(self.db_path) as conn:
-            rows = conn.execute("SELECT data_source, name FROM semantic_models ORDER BY data_source, name").fetchall()
-        return [(r[0], r[1]) for r in rows]
+    def _read_folder_sync(self, data_source: str) -> Folder:
+        snapshots = self._snapshots()
+        generation = snapshots.begin()
+        held = snapshots.get(data_source)
+        with open_connection(self.db_path, isolation_level=None) as conn:
+            conn.execute("BEGIN")  # one snapshot of both document tables
+            try:
+                swept = self._swept(conn, data_source, held=held, generation=generation)
+            finally:
+                conn.execute("COMMIT")
+        if swept is not held:
+            snapshots.publish(data_source, swept)
+        return swept.folder
 
-    def _delete_semantic_model_sync(self, data_source: str, name: str) -> bool:
-        with transaction(self.db_path) as conn:
-            return conn.execute("DELETE FROM semantic_models WHERE data_source = ? AND name = ?",
-                                (data_source, name)).rowcount > 0
+    async def _read_stored_folder(self, data_source: str) -> Folder:
+        return await asyncio.to_thread(self._read_folder_sync, data_source)
 
-    def _patch_semantic_model_sync(self, data_source: str, name: str, patch: Callable[[str], str]) -> str:
+    def _folder_data_sources_sync(self) -> list[str]:
+        with transaction(self.db_path) as conn:
+            rows = conn.execute("SELECT data_source FROM documents UNION SELECT data_source FROM semantic_models "
+                                "ORDER BY data_source").fetchall()
+        return [r[0] for r in rows]
+
+    async def _folder_data_sources(self) -> list[str]:
+        return await asyncio.to_thread(self._folder_data_sources_sync)
+
+    def _write_folder_sync(self, data_source: str, plan: Callable[[Folder], FolderWrite],
+                           legacy: Sequence[str]) -> None:
+        snapshots = self._snapshots()
         with open_connection(self.db_path, isolation_level=None) as conn:
             conn.execute(_BEGIN_IMMEDIATE)
             try:
-                row = conn.execute("SELECT text FROM semantic_models WHERE data_source = ? AND name = ?",
-                                   (data_source, name)).fetchone()
-                if row is None:
-                    raise ValueError(f"semantic model {name!r} of datasource {data_source!r} not found")
-                text = patch(row[0])
-                conn.execute("UPDATE semantic_models SET text = ? WHERE data_source = ? AND name = ?",
-                             (text, data_source, name))
+                before = self._swept(conn, data_source, held=snapshots.get(data_source), generation=snapshots.begin())
+                folder = before.folder
+                raws = {}
+                for name in legacy:
+                    row = conn.execute(_SELECT_DATASET, (data_source, name)).fetchone()
+                    raws[name] = _decoded_row(row[0]) if row else None
+                write = plan(folder.model_copy(update={"legacy": raws}))
+                for file, text in write.ordered_writes():
+                    conn.execute("INSERT OR REPLACE INTO documents (data_source, file_name, text) VALUES (?, ?, ?)",
+                                 (data_source, file, text))
+                for file in [f for f, _ in write.ordered_writes()] + write.deletes:
+                    if file.endswith(".yaml"):
+                        conn.execute("DELETE FROM semantic_models WHERE data_source = ? AND name = ?",
+                                     (data_source, file.removesuffix(".yaml")))
+                for file in write.deletes:
+                    conn.execute("DELETE FROM documents WHERE data_source = ? AND file_name = ?", (data_source, file))
+                for name in write.retired:
+                    conn.execute("DELETE FROM models WHERE data_source = ? AND name = ?", (data_source, name))
+                after = self._swept(conn, data_source, held=before, generation=0,
+                                    written=dict(write.ordered_writes())) if not write.empty() else None
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
             conn.execute("COMMIT")
-        return text
+        if after is not None:
+            snapshots.publish(data_source, after.model_copy(update={"generation": snapshots.begin()}))
 
-    async def _save_semantic_model_text_impl(self, *, data_source: str, name: str, text: str) -> None:
-        await asyncio.to_thread(self._save_semantic_model_sync, data_source, name, text)
-
-    async def _get_semantic_model_text_impl(self, *, data_source: str, name: str) -> str | None:
-        return await asyncio.to_thread(self._get_semantic_model_sync, data_source, name)
-
-    async def _list_semantic_model_identities(self) -> list[tuple[str, str]]:
-        return await asyncio.to_thread(self._list_semantic_models_sync)
-
-    async def _delete_semantic_model_row(self, *, data_source: str, name: str) -> bool:
-        return await asyncio.to_thread(self._delete_semantic_model_sync, data_source, name)
-
-    async def _patch_semantic_model_text(self, *, data_source: str, name: str, patch: Callable[[str], str]) -> str:
-        return await asyncio.to_thread(self._patch_semantic_model_sync, data_source, name, patch)
+    async def _write_folder(self, data_source: str, plan: Callable[[Folder], FolderWrite], *,
+                            legacy: Sequence[str] = ()) -> None:
+        await asyncio.to_thread(self._write_folder_sync, data_source, plan, legacy)
 
     # ---- ontology and mapping documents ------------------------------------
 
@@ -442,13 +613,7 @@ class SQLiteStorage(SidecarEmbeddingsMixin, StorageBackend):
         validation) for sibling-hop resolution during the legacy-``__``
         rewrite. Returns ``None`` when the row is absent, corrupt or not a mapping."""
         raw = await asyncio.to_thread(self._get_dataset_sync, data_source, name)
-        if not raw:
-            return None
-        try:
-            data = json.loads(raw)
-        except ValueError:
-            return None
-        return data if isinstance(data, dict) else None
+        return _decoded_row(raw) if raw else None
 
     def _raw_rows_sync(self, sql: str) -> list[tuple[str, dict]]:
         with transaction(self.db_path) as conn:

@@ -131,16 +131,12 @@ from slayer.engine.cardinality.unrelated import crosses_product_hop
 from slayer.engine.population.home_reading import (
     home_reach, outside_aggregates, product_anchors, reads_the_spine,
 )
-from slayer.engine.population.filter_reachability import (
-    key_has_host_local_ref,
-)
 from slayer.ir.planned import (
     AnswerSlot,
     AssociationProducerKernel,
     CellWindowTime,
     EmptyBaseGrainPlan,
     EntityDedup,
-    FilterReachability,
     MaskEntry,
     MaskTyping,
     OrderEntry,
@@ -6086,7 +6082,7 @@ def _producer_nesting_rule(
     return nests
 
 
-def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projection and final plan assembly over one routed stage; the order-wrap / mask / reachability / shifted arms share the projection registry.
+def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projection and final plan assembly over one routed stage; the order-wrap / mask / shifted arms share the projection registry.
     """Project a routed stage and assemble its ``PlannedQuery``."""
     env = routed.env
     query = routed.query
@@ -6291,7 +6287,6 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
     # hidden name or slot id shifts; lowering to WHERE/HAVING/outer placements is
     # emission-side (sql.generator).
     masks: List[MaskEntry] = []
-    mask_keys: List[ValueKey] = []
     pushed_set = set(pushed_conjunct_keys)
     # Date-range filters are the first ``n_date_range`` bound_filters; a semi-join
     # push can drop one, so count the survivors rather than trust the pre-drop
@@ -6323,30 +6318,13 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         masks.append(MaskEntry(
             slot_id=mask_sid, typing=ct.typing, stratum=ct.stratum, row_restriction=bf.row_restriction,
         ))
-        mask_keys.append(key)
         if i < n_date_range:
             surviving_date_range += 1
     if masks:
         row_slots, agg_slots, combined_slots = _bucket_slots(
             projection.registry.slots,
         )
-    # Per-mask structural reachability summary, in this plan's coordinate system.
-    reachability_anchor_dataset = render_source_dataset or bundle.population
     source_relation = host_dataset_name(scope)
-    filter_reachability: List[FilterReachability] = []
-    # One expansion cache for the whole plan (both visitors and every filter share it).
-    reachability_cache: dict = {}
-    for key, mask in zip(mask_keys, masks):
-        filter_reachability.append(FilterReachability(
-            filter_id=mask.slot_id,
-            has_host_local_ref=key_has_host_local_ref(
-                key=key,
-                anchor_dataset=reachability_anchor_dataset,
-                anchor_relation=source_relation,
-                bundle=bundle,
-                cache=reachability_cache,
-            ),
-        ))
     # Backstop: raise on a cross-dataset slot that survived the desugar (else it fan-multiplies).
     for slot in agg_slots:
         if slot.id in late_attach_answered or slot.key in order_wraps:
@@ -6478,7 +6456,6 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         grain=grain,
         carried=carried,
         frame_bound_fields=frame_bound_fields,
-        filter_reachability=filter_reachability,
         empty_base_plan=empty_base_plan,
         semi_join_filters=pop_semi_join_groups,
         spine=spine_factor,

@@ -16,7 +16,7 @@ from sqlglot import exp
 
 from slayer.core.errors import NameCollisionError
 from slayer.core.query import SlayerQuery
-from slayer.engine.extensions import stage_output_names
+from slayer.engine.population.stage_reading import stage_names
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2420_fixtures import by_key, outcome
 from tests._dev2598_fixtures import BACKENDS, folded, hash_count, namer_engine
@@ -264,7 +264,8 @@ async def test_a_chained_partition_alias_is_named_by_the_expression_it_names(eng
     name = folded("amount_sum_partition_by_amount_sum_partition_by_concat_status_city")
     o = await outcome(engine, _CHAINED)
     assert o.columns == ["k", "b", f"orders.{name}"], o
-    assert stage_output_names(SlayerQuery.model_validate(_CHAINED))[-1] == name
+    chained = SlayerQuery.model_validate(_CHAINED)
+    assert stage_names(chained, among=(), datasets={}, data_source="test").outputs[-1] == name
 
 
 @MODULE_LOOP

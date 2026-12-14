@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Hashable, Iterable
+from collections.abc import Awaitable, Hashable, Iterable, Sequence
 from typing import Any, TypeVar
 
 from slayer.core.errors import BrokenDependent
@@ -13,7 +13,7 @@ from slayer.core.warnings import OntologyMismatchWarning, RuleNotEvaluatedWarnin
 from slayer.embeddings.models import Embedding
 from slayer.memories.models import Memory
 from slayer.ontology.use import StoredUse
-from slayer.storage.base import CLIENT_SOURCE, ClientSource, StorageBackend
+from slayer.storage.base import CLIENT_SOURCE, ClientSource, DatasetSaveFailure, StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures, Loaded
 from slayer.storage.ontology_documents import StoredMapping
 
@@ -58,6 +58,11 @@ class EngineStorage(StorageBackend):
         self, dataset: SlayerDataset, *, _validate: bool = True, failures: DocumentLoadFailures | None = None,
     ) -> None:
         await self._sourced(self._inner.save_dataset(dataset, _validate=_validate, failures=failures))
+
+    async def save_datasets(self, datasets: Sequence[SlayerDataset], *, failures: DocumentLoadFailures | None = None,
+                            stop_at_first_failure: bool = False) -> list[DatasetSaveFailure]:
+        return await self._sourced(self._inner.save_datasets(datasets, failures=failures,
+                                                             stop_at_first_failure=stop_at_first_failure))
 
     async def validate_for_save(self, dataset: SlayerDataset, *, failures: DocumentLoadFailures | None = None) -> None:
         await self._sourced(self._inner.validate_for_save(dataset, failures=failures))
@@ -142,6 +147,18 @@ class EngineStorage(StorageBackend):
                                    warnings_out: list[SlayerWarning] | None = None) -> None:
         await self._sourced(self._inner.adopt_semantic_model(data_source=data_source, name=name, text=text,
                                                              replacing=replacing, warnings_out=warnings_out))
+
+    async def store_split_model(self, *, data_source: str, document: dict[str, Any], merge: bool = False) -> None:
+        await self._sourced(self._inner.store_split_model(data_source=data_source, document=document, merge=merge))
+
+    async def semantic_model_document(self, name: str, data_source: str) -> tuple[str, dict[str, Any]] | None:
+        return await self._inner.semantic_model_document(name, data_source=data_source)
+
+    async def semantic_model_members(self, name: str, data_source: str) -> list[str]:
+        return await self._inner.semantic_model_members(name, data_source=data_source)
+
+    async def ignored_entities(self, data_source: str) -> list[str]:
+        return await self._inner.ignored_entities(data_source)
 
     async def create_semantic_model(self, *, data_source: str, name: str | None = None, content: str | dict[str, Any] | None = None,
                                     datasets: list[str] | None = None,

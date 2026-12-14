@@ -30,7 +30,7 @@
             {
               "name": "order_id",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "order_id"
@@ -42,7 +42,7 @@
             {
               "name": "customer_id",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "customer_id"
@@ -53,7 +53,7 @@
             {
               "name": "product_id",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "product_id"
@@ -64,7 +64,7 @@
             {
               "name": "amount",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "amount"
@@ -89,7 +89,7 @@
             {
               "name": "quantity",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "quantity"
@@ -100,7 +100,7 @@
             {
               "name": "ordered_at",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "ordered_at"
@@ -114,7 +114,7 @@
             {
               "name": "status",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "status"
@@ -134,7 +134,7 @@
             {
               "name": "customer_id",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "customer_id"
@@ -145,7 +145,7 @@
             {
               "name": "region_id",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "region_id"
@@ -156,7 +156,7 @@
             {
               "name": "name",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "name"
@@ -167,7 +167,7 @@
             {
               "name": "segment",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "segment"
@@ -187,7 +187,7 @@
             {
               "name": "product_id",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "product_id"
@@ -198,7 +198,7 @@
             {
               "name": "category",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "category"
@@ -209,7 +209,7 @@
             {
               "name": "price",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "price"
@@ -229,7 +229,7 @@
             {
               "name": "region_id",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "region_id"
@@ -240,7 +240,7 @@
             {
               "name": "name",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "name"
@@ -251,7 +251,7 @@
             {
               "name": "population",
               "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                   {
                     "dialect": "ANSI_SQL",
                     "expression": "population"
@@ -311,7 +311,7 @@
             ]
           },
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "SUM(amount)"
@@ -322,7 +322,7 @@
         {
           "name": "order_count",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "COUNT(*)"
@@ -334,7 +334,7 @@
           "name": "aov",
           "description": "Average order value",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "(SUM(amount)) / (COUNT(*))"
@@ -346,7 +346,7 @@
           "name": "revenue_line",
           "description": "Quantity-weighted revenue (materialized operand)",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "SUM(quantity * amount)"
@@ -358,7 +358,7 @@
           "name": "cust_reach",
           "description": "Amount per distinct customer (cross-dataset, anchor = orders)",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "SUM(amount) / COUNT(DISTINCT customers.customer_id)"
@@ -370,7 +370,7 @@
           "name": "rev_plus_pop",
           "description": "Amount plus region population (multi-hop orders->customers->regions)",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "SUM(amount) + SUM(regions.population)"
@@ -382,7 +382,7 @@
           "name": "bridge_metric",
           "description": "References products + customers only; must anchor on orders (bridge)",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "SUM(products.price) + COUNT(DISTINCT customers.customer_id)"

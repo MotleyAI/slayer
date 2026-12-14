@@ -102,7 +102,8 @@ class TestAPortableWindowedField:
         for twin in _twin():
             stored = await engine.storage.get_dataset(twin.name, data_source="test")
             assert stored is not None
-            assert [f.name for f in stored.fields] == [f.name for f in twin.fields]
+            # The stored form keeps no position between core and SLayer-only fields.
+            assert sorted(f.name for f in stored.fields) == sorted(f.name for f in twin.fields)
 
     async def test_as_a_dimension(self, bare, door):
         engine = await _saved(bare, door)
@@ -202,7 +203,7 @@ class TestAPortableWindowedField:
 def _document(rn: str = RN) -> str:
     """Document ``m_orders``: dataset ``orders`` whose field ``rn`` is the ``OSSIE_SQL_2026`` entry ``rn``."""
     windowed = {"name": "rn", "datatype": "Integer",
-                "expression": {"dialects": [{"dialect": "OSSIE_SQL_2026", "expression": rn}]}}
+                "expression": {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": rn}]}}
     return document_text(name="m_orders", datasets=[dataset("orders", primary_key=["id"], fields=[
         field("id", datatype="Integer"), field("region"), field("amount", datatype="Integer"),
         field("ordered_at", datatype="Date"), windowed])])

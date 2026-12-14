@@ -32,7 +32,7 @@ class MetricSpec:
     @property
     def text(self) -> str:
         expression = self.entity["expression"]
-        return expression.get("sql") or next(d["expression"] for d in expression.get("dialects") or [])
+        return expression.get("sql") or next(d["expression"] for d in expression.get("nonportable_dialects") or [])
 
 
 def metric_spec(raw: dict[str, Any]) -> dict[str, Any]:

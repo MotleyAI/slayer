@@ -1160,14 +1160,16 @@ type _MetaSkipped {
   """The datasource."""
   datasource: String!
 
-  """The dataset; null for a datasource."""
+  """
+  The dataset; null for a datasource, a semantic model or a model-scoped metric.
+  """
   dataset: String
 
-  """The member; null for a dataset or a datasource."""
+  """The member, or the semantic model; null for a dataset or a datasource."""
   member: String
 
   """
-  What is left out: datasource, dataset, field, metric, relationship, aggregation or granularity.
+  What is left out: datasource, dataset, semantic_model, field, metric, relationship, aggregation or granularity.
   """
   kind: String!
 
@@ -1177,7 +1179,7 @@ type _MetaSkipped {
   reason: String!
 
   """
-  The rival of a collision or coincidence, or advice; null when the reason says it all.
+  The rival of a collision or coincidence, advice, or the semantic model that failed to load; null when the reason says it all.
   """
   detail: String
 }

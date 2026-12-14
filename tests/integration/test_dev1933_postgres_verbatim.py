@@ -128,7 +128,7 @@ class TestPostgresVerbatimExecution:
         orders = await pg_env.storage.get_dataset("orders")
         assert orders is not None
         await pg_env.storage.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
-            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(
+            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(nonportable_dialects=[DialectEntry(
                 dialect="POSTGRES", expression=f"REGEXP_REPLACE(status, '{_REGEX_LITERAL}', 'X')")]), datatype=DataType.STRING),
         ]}))
         query = SlayerQuery(

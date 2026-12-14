@@ -389,6 +389,11 @@ def topologically_order_stages(
     return [rest_by_name[n] for n in sorted_names] + [root]
 
 
+def stages_by_name(queries: List[Any]) -> Dict[str, Any]:
+    """A query list's non-final entries by name; raises ``ValueError`` on a missing or duplicate name."""
+    return _index_query_list_by_name(list(queries[:-1]), queries[-1]) if queries else {}
+
+
 __all__ = [
     "JOINED_PREFIX",
     "SPLICED_STAGE_PREFIX",
@@ -399,6 +404,7 @@ __all__ = [
     "with_sets",
     "stage_identity",
     "stage_sibling_reads",
+    "stages_by_name",
     "stages_in_read_order",
     "topologically_order_stages",
 ]

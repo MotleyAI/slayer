@@ -227,8 +227,11 @@ exactly as that part is named as a column of its own, at every depth. Compositio
   collapsed to `_`, leading/trailing `_` stripped, a leading digit guarded with `e_`, and no `__`.
 
 Names SHALL carry the declared spelling of every name (`queries/identifier-case`). A stage's output field names, as
-SLayer reads them without compiling the stage, SHALL equal the names its compiled schema gives, routes included,
-wherever the stage's datasets are known.
+SLayer reads them without compiling the stage — listing a query-backed dataset's or a SQL subquery's columns,
+qualifying a later stage's references, converting legacy references, inferring a population — SHALL equal the names
+its compiled schema gives, routes included, whatever case the stage's references are written in, also for a stage
+over another stage of its query list (read as that stage's compiled schema defines it), wherever the stage's datasets
+are known.
 
 #### Scenario: One name whichever shape reaches it
 
@@ -273,6 +276,35 @@ wherever the stage's datasets are known.
   one reading `customers.regions.population` through an edge named `hr`
 - **THEN** the field names SLayer reads for it without compiling equal its compiled stage schema's names, the routed
   one spelled `customers__hr__population_sum`
+
+#### Scenario: Static names follow the declared spelling
+
+- **WHEN** a query-backed dataset's last stage on `ORDERS` has the dimensions `ORDERS.STATUS`, `orders.status` and
+  `orders.CUSTOMERS.NAME`, buckets `orders.CREATED_AT` at `month` and `orders.created_at` at `year`, and measures
+  `orders.REVENUE`, `orders.CUSTOMERS.AOV` and `sum(orders.AMOUNT)`, where `orders` declares the field `status`, the
+  saved metric `revenue` and an edge to `customers` declaring `name` and the saved metric `aov`
+- **THEN** the field names SLayer reads for it without compiling, and the columns the SLayer SQL catalog lists for it,
+  are its compiled names `status`, `customers__name`, `created_at__month`, `created_at__year`, `revenue`,
+  `customers__aov` and `amount_sum`
+
+#### Scenario: A quoted reference keeps its exact spelling
+
+- **WHEN** a stage on `orders` writes the dimension `orders."status"` and `orders` declares `status`
+- **THEN** its output field is named `status` statically and compiled alike
+
+#### Scenario: A stage over a stage reads that stage's compiled names
+
+- **WHEN** a query list's stage `s1` on `orders` groups by `orders.STATUS` and measures `sum(orders.amount)` as `rev`,
+  and its next stage on `s1` groups by `s1.STATUS` and measures `max(s1.REV)`
+- **THEN** every static reading of the next stage — the SLayer SQL catalog's columns, the names a later stage's bare
+  references are qualified against, the names legacy references convert against — names its outputs `status` and
+  `rev_max`, as its compiled schema does
+
+#### Scenario: A set query reads its first input's compiled names
+
+- **WHEN** a query-backed dataset's last stage is a set query whose first input is itself a set query over a stage
+  grouping by `orders.STATUS`
+- **THEN** the columns SLayer reads for it without compiling are named `status`, as compiled
 
 ### Requirement: Derived names fold once, at the end
 

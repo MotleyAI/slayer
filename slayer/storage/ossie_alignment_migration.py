@@ -29,28 +29,30 @@ def upgrade_dataset(data: dict) -> dict:
     aggregations = data.get("aggregations")
     rename_agg = True
     if isinstance(aggregations, list):
-        data["aggregations"], rename_agg = _renamed_reserved(aggregations, dataset=document_label(data))
+        data["aggregations"], rename_agg = renamed_reserved(aggregations, dataset=document_label(data),
+                                                            reserved=_RESERVED, renamed=_RENAMED)
     return rewrite_dataset_texts(data, partial(upgraded_text, rename_agg=rename_agg))
 
 
-def _renamed_reserved(aggregations: list, *, dataset: str | None) -> tuple[list, bool]:
-    """The aggregations with a reserved ``agg`` renamed, and whether calls to it follow the rename."""
+def renamed_reserved(aggregations: list, *, dataset: str | None, reserved: str, renamed: str) -> tuple[list, bool]:
+    """The aggregations with one named the reserved function ``reserved`` renamed ``renamed``, and whether calls to it
+    follow the rename (not when ``renamed`` is taken)."""
     names = [n for a in aggregations if isinstance(a, dict) and isinstance(n := a.get("name"), str)]
-    reserved = [n for n in names if n.casefold() == _RESERVED]
-    if not reserved:
+    found = [n for n in names if n.casefold() == reserved]
+    if not found:
         return aggregations, True
-    if any(n.casefold() == _RENAMED for n in names):
+    if any(n.casefold() == renamed for n in names):
         _logger.warning(
-            "dataset %r: aggregation %r is the reserved function name AGG and %r is taken; it is kept, and calls to "
-            "agg(…) are refused", dataset, reserved[0], _RENAMED,
+            "dataset %r: aggregation %r is the reserved function name %s and %r is taken; it is kept, and calls to "
+            "%s(…) are refused", dataset, found[0], reserved.upper(), renamed, reserved,
         )
         return aggregations, False
     _logger.warning(
-        "dataset %r: aggregation %r is the reserved function name AGG; renamed to %r with every call to it",
-        dataset, reserved[0], _RENAMED,
+        "dataset %r: aggregation %r is the reserved function name %s; renamed to %r with every call to it",
+        dataset, found[0], reserved.upper(), renamed,
     )
     return [
-        {**a, "name": _RENAMED} if isinstance(a, dict) and a.get("name") == reserved[0] else a for a in aggregations
+        {**a, "name": renamed} if isinstance(a, dict) and a.get("name") == found[0] else a for a in aggregations
     ], True
 
 

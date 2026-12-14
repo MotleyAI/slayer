@@ -1,0 +1,9 @@
+# Provenance of the multi-file model schemas vendored from apache/ossie pull request 827 (byte-identical copies at
+# upstream paths, relative to this directory). Each file maps to its upstream git blob sha. Their `$ref`s to
+# ossie-schema.json resolve to tests/fixtures/ossie_corpus/core-spec/ossie-schema.json.
+repository: apache/ossie
+pull_request: 827
+commit: 724d6f5a98a0d45d28cbe335b8396b4203bb07f4
+files:
+  core-spec/ossie-dataset-schema.json: 1e498bd283fc8cc45f4b357844c0b93ccb621ad5
+  core-spec/ossie-split-model-schema.json: feab79ae65a7bb4b18cfae953c824685360c059e

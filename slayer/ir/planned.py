@@ -48,7 +48,6 @@ __all__ = [
     "BoundFilterId",
     "CellWindowTime",
     "EmptyBaseGrainPlan",
-    "FilterReachability",
     "JoinedOperand",
     "JoinedStep",
     "JoinedTree",
@@ -277,15 +276,6 @@ class OrderEntry(BaseModel):
     phase: Phase
     #: ``"default"`` = NULLs last on every dialect; the dialect strategy owns the spelling.
     nulls: Literal["default", "first", "last"] = "default"
-
-
-class FilterReachability(BaseModel):
-    """One mask's structural reachability in THIS plan's coordinates (recomputed per plan); ``filter_id`` is the mask's slot id."""
-
-    model_config = ConfigDict(frozen=True)
-
-    filter_id: BoundFilterId
-    has_host_local_ref: bool = False
 
 
 class EmptyBaseGrainPlan(BaseModel):
@@ -785,7 +775,6 @@ class PlannedQuery(BaseModel):
     carried: List[SlotId] = Field(default_factory=list)
     # Time-dim fields where an explicit bound is a FRAME bound, not a population filter.
     frame_bound_fields: List[ValueKey] = Field(default_factory=list)
-    filter_reachability: List[FilterReachability] = Field(default_factory=list)
     empty_base_plan: Optional[EmptyBaseGrainPlan] = None
     # Filters pushed into this (producer) plan as correlated EXISTS semi-joins.
     semi_join_filters: List[SemiJoinFilter] = Field(default_factory=list)

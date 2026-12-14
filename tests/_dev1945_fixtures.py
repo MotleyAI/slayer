@@ -53,7 +53,7 @@ def orders_dataset(*, default: Optional[str] = None) -> SlayerDataset:
                 name="li_flag_ts", datatype=DataType.DATETIME, expression="created_at",
                 filter="line_items.qty > 0",
             ),
-            DatasetField(name="bad_ts", datatype=DataType.DATETIME, expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression=UNPARSEABLE_SQL) for d in ("DUCKDB", "SQLITE")])),
+            DatasetField(name="bad_ts", datatype=DataType.DATETIME, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression=UNPARSEABLE_SQL) for d in ("DUCKDB", "SQLITE")])),
             # Derived across the proven hop.
             DatasetField(name="cust_signup", datatype=DataType.DATETIME, expression="customers.signup_at"),
         ],

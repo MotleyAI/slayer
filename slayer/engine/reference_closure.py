@@ -79,27 +79,6 @@ def parse_fragment_any_dialect(sql: str) -> Optional[exp.Expression]:  # pyright
     return None
 
 
-def _expand_derived_refs_any_dialect(
-    *, sql: str, dataset: SlayerDataset, alias_path: str, bundle: ResolvedSourceBundle,
-) -> Optional[str]:
-    """First successful ``expand_derived_refs_sync`` across the chain, else ``None``."""
-    for dialect in _PLANNER_PARSE_DIALECT_CHAIN:
-        if dialect is None:
-            continue
-        try:
-            expanded = expand_derived_refs_sync(
-                sql=sql, dataset=dataset, alias_path=alias_path,
-                datasets_by_name=bundle.datasets_by_name, dialect=dialect,
-            )
-        except (DatasetFieldCycleError, CircularRelationshipPathError, UnreachableDefinitionError):
-            raise
-        except Exception:
-            continue
-        if expanded:
-            return expanded
-    return None
-
-
 class _OrderedSink:
     """Insertion-ordered de-duplicated path collector for the expansion sink."""
 
@@ -260,8 +239,7 @@ class UnhandledValueKindError(SlayerError, TypeError):
 
 
 def _child_keys(node, *, descend_aggregates: bool = True) -> List:
-    """The child keys of a composite node, in a STABLE order (moved from
-    ``filter_reachability``). Fails closed on an unknown kind. A ``DatasetField.filter``
+    """The child keys of a composite node, in a STABLE order. Fails closed on an unknown kind. A ``DatasetField.filter``
     rides its source ``FieldSqlKey``, whose closure walks both value and filter.
     ``descend_aggregates=False`` stops at an aggregate (routed by where it is
     computed, not by its inputs)."""
