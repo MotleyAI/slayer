@@ -8,11 +8,19 @@ from pydantic import BaseModel
 
 from slayer.core.document_text import parse_document_text
 from slayer.core.errors import BrokenDependent, UnreadableDocumentError
+from slayer.ontology.ontology import old_shape_reason
 from slayer.ontology.scope import check_mapping
 from slayer.core.datasource_scope import DatasourceScope
 
 ONTOLOGY_NAME = "ontology name"
 MAPPING_NAME = "mapping name"
+
+class StoredOntology(BaseModel):
+    """A stored ontology that loads."""
+
+    name: str
+    data: dict[str, Any]
+
 
 class StoredMapping(BaseModel):
     """A stored mapping that resolves."""
@@ -30,6 +38,15 @@ def stored_data(text: str | None) -> Any:
         return parse_document_text(text)
     except UnreadableDocumentError:
         return None
+
+
+def loaded_ontology(text: str) -> tuple[dict[str, Any] | None, str | None]:
+    """A stored ontology's data, else why it cannot be loaded."""
+    data = stored_data(text)
+    if not isinstance(data, dict):
+        return None, "the stored text is not a readable ontology document"
+    reason = old_shape_reason(data)
+    return (None, reason) if reason else (data, None)
 
 
 def broken_mappings(mappings: list[tuple[str, dict[str, Any]]], *, before: DatasourceScope,

@@ -1987,11 +1987,13 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         prefixes: Annotated[dict[str, str] | None, Field(description="New QName prefixes, prefix to IRI.")] = None,
         requires: Annotated[list[str] | None, Field(description="New document-level rule expressions.")] = None,
         concepts: Annotated[list[dict[str, Any]] | None, Field(
-            description='Whole concepts to add or replace by name, each an ontology component {"concept", "type", ...}.',
+            description='Whole concepts to add or replace by name, each an entry of the root `concepts` list '
+                        '{"name", "type", ...}.',
         )] = None,
         remove_concepts: Annotated[list[str] | None, Field(description="Concepts to remove, by name.")] = None,
         relationships: Annotated[list[dict[str, Any]] | None, Field(
-            description='Relationships to add or replace by name: {"concept", "relationship": {"name", "roles", ...}}.',
+            description='Relationships to add or replace by name: {"concept", "relationship": {"name", "roles", '
+                        '"verbalizes", ...}}, each pattern naming every role once as {Concept} or {Concept:<role>}.',
         )] = None,
         remove_relationships: Annotated[list[str] | None, Field(
             description="Relationships to remove, as Concept.name.",
@@ -2027,7 +2029,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description="A whole Ossie 0.3.0.dev0 mapping document, as YAML/JSON text or an object.",
         )],
     ) -> str:
-        """Store an Ossie mapping of a datasource under its own name: it populates a stored ontology's concepts from one semantic model of the datasource (or the datasource itself). Refused unless it resolves."""
+        """Store an Ossie mapping of a datasource under its own name: it populates a stored ontology's concepts from one semantic model of the datasource (or the datasource itself). Refused unless it resolves, and when another mapping of the datasource already relates that ontology and semantic model."""
         warnings_out: list[SlayerWarning] = []
         try:
             text = content_text(content)

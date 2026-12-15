@@ -37,7 +37,7 @@ def upgrades(result: Any) -> list[Any]:
 def bad_ontology() -> str:
     """``flights.ontology.yaml`` with a concept extending an undeclared one."""
     return edited(example("flights.ontology.yaml"),
-                  lambda d: d["ontology"].append({"concept": "Jet", "type": "EntityType", "extends": ["Plane"]}))
+                  lambda d: d["concepts"].append({"name": "Jet", "type": "EntityType", "extends": ["Plane"]}))
 
 
 # --------------------------------------------------------------------------- #
@@ -199,7 +199,7 @@ async def test_a_reimport_breaking_a_mapping_is_refused(tmp_path: Path, monkeypa
     storage = await empty_store("yaml", tmp_path, FLIGHTS_DS)
     await run_import(storage, folder(tmp_path / "first", {n: example(n) for n in FLIGHTS_TRIO}),
                      data_source=FLIGHTS_DS)
-    without_delay = edited(example("flights.ontology.yaml"), lambda d: d["ontology"].remove(component(d, "Delay")))
+    without_delay = edited(example("flights.ontology.yaml"), lambda d: d["concepts"].remove(component(d, "Delay")))
     result = await run_import(storage, write(tmp_path / "o.yaml", without_delay), data_source=FLIGHTS_DS)
     assert FLIGHTS_MAPPING in refusal_text(result, "o.yaml")
     assert await storage.get_ontology_text(FLIGHTS) == example("flights.ontology.yaml")

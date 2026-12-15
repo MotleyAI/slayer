@@ -137,7 +137,7 @@ A [semantic model](../concepts/semantic-models.md) is an Ossie document holding 
 | Tool | Description |
 |------|-------------|
 | `create_ontology` | Store an ontology under its own name. Params: `content` (a whole Ossie `0.3.0.dev0` ontology document, as YAML/JSON text or an object). |
-| `edit_ontology` | Edit an ontology in place, the rest of its text kept. Params: `name`, `description`, `ai_context`, `prefixes`, `requires`, `concepts` (whole concepts to add or replace by name), `remove_concepts`, `relationships` (`{"concept", "relationship"}` to add or replace), `remove_relationships` (`Concept.name`). |
+| `edit_ontology` | Edit an ontology in place, the rest of its text kept. Params: `name`, `description`, `ai_context`, `prefixes`, `requires`, `concepts` (whole entries of the root `concepts` list to add or replace by `name`), `remove_concepts`, `relationships` (`{"concept", "relationship"}` to add or replace), `remove_relationships` (`Concept.name`). |
 | `delete_ontology` | Delete an ontology; refused while a mapping resolves against it. Params: `name`. |
 | `create_ontology_mapping` | Store a mapping of a datasource under its own name. Params: `data_source`, `content`. |
 | `edit_ontology_mapping` | Edit a mapping in place. Params: `name`, `data_source`, `description`, `ontology_ref`, `semantic_model_ref`, `concept_mappings` (to add or replace by concept), `remove_concept_mappings`. |
