@@ -108,7 +108,7 @@ class TestBucketCalls:
         query = SlayerQuery.model_validate({"version": PRE["SlayerQuery"], **MONTHLY_STAGE,
                                             "main_time_dimension": "month(ordered_at)"})
         text = dumped(query)
-        assert "date_trunc('year', ordered_at) >= '2024'" in (query.filter or [])
+        assert "date_trunc('year', ordered_at) >= '2024'" in (query.filters or [])
         assert "date_trunc('month', ordered_at)" in text
         assert not _BUCKET_CALL.search(text), text
 
@@ -121,7 +121,7 @@ class TestBucketCalls:
     def test_week_sunday(self) -> None:
         query = SlayerQuery.model_validate({"version": PRE["SlayerQuery"], "source_model": "orders",
                                             "filters": ["week_sunday(ordered_at) = '2024-01-07'"]})
-        assert query.filter == ["date_trunc('week_sunday', ordered_at) = '2024-01-07'"]
+        assert query.filters == ["date_trunc('week_sunday', ordered_at) = '2024-01-07'"]
 
     def test_saved_measure_formula(self) -> None:
         model = SlayerDataset.model_validate(orders_doc(measures=[
@@ -131,12 +131,12 @@ class TestBucketCalls:
     def test_rest_of_the_text_is_byte_identical(self) -> None:
         query = SlayerQuery.model_validate({"version": PRE["SlayerQuery"], "source_model": "orders",
                                             "filters": ["month(ordered_at)>='2024-03'  AND status = 'ok'"]})
-        assert query.filter == ["date_trunc('month', ordered_at)>='2024-03'  AND status = 'ok'"]
+        assert query.filters == ["date_trunc('month', ordered_at)>='2024-03'  AND status = 'ok'"]
 
     def test_quoted_text_is_untouched(self) -> None:
         query = SlayerQuery.model_validate({"version": PRE["SlayerQuery"], "source_model": "orders",
                                             "filters": ["status = 'month(x)'"]})
-        assert query.filter == ["status = 'month(x)'"]
+        assert query.filters == ["status = 'month(x)'"]
 
     def test_a_current_document_is_not_rewritten(self) -> None:
         query = SlayerQuery.model_validate({"version": CURRENT_VERSIONS["SlayerQuery"], "source_model": "orders",
@@ -237,12 +237,12 @@ class TestBucketCalls:
              "filters": ["year(ordered_at) >= '2024' and status == 'ok'"]},
             {"source_model": "inner", "measures": [{"formula": "sum(rev)", "name": "t"}]}))
         stage = (query_stages(model.source_queries))[0]
-        assert stage.filter == ["date_trunc('year', ordered_at) >= '2024' and status = 'ok'"]
+        assert stage.filters == ["date_trunc('year', ordered_at) >= '2024' and status = 'ok'"]
 
     def test_already_converted_text_is_left_alone(self) -> None:
         query = SlayerQuery.model_validate({"version": PRE["SlayerQuery"], "source_model": "orders",
                                             "filters": ["date_trunc('month', ordered_at) = '2024-01' AND x IS NULL"]})
-        assert query.filter == ["date_trunc('month', ordered_at) = '2024-01' AND x IS NULL"]
+        assert query.filters == ["date_trunc('month', ordered_at) = '2024-01' AND x IS NULL"]
 
     @pytest.mark.parametrize("backend", BACKENDS)
     async def test_an_interrupted_load_completes(self, tmp_path: Path, shop_ds: DatasourceConfig,
@@ -264,7 +264,7 @@ class TestBucketCalls:
         query = {"version": PRE["SlayerQuery"], "source_model": "orders", "filters": ["month(ordered_at) = '2024-01'"]}
         mem = Memory.model_validate(memory_v2(memory_id="m", version=PRE["Memory"], query=query))
         assert mem.query is not None
-        assert mem.query.filter == ["date_trunc('month', ordered_at) = '2024-01'"]
+        assert mem.query.filters == ["date_trunc('month', ordered_at) = '2024-01'"]
 
 
 # --------------------------------------------------------------------------- #
@@ -285,7 +285,7 @@ class TestDeprecatedSpellings:
             "filters": ["status in ['ok', 'new']", "customer_id is None or status == 'ok'"]}))
         stage = (query_stages(model.source_queries))[0]
         assert [m.metric for m in stage.metrics or []] == ["count(customers.*)"]
-        assert stage.filter == ["status in ('ok', 'new')", "customer_id IS NULL or status = 'ok'"]
+        assert stage.filters == ["status in ('ok', 'new')", "customer_id IS NULL or status = 'ok'"]
 
     @pytest.mark.parametrize("backend", BACKENDS)
     async def test_the_same_value(self, tmp_path: Path, shop_ds: DatasourceConfig, backend: str) -> None:

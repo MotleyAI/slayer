@@ -347,7 +347,7 @@ class TestFunctionalIsFirstClass:
                 population="orders",
                 metrics=["sum(orders.revenue)", "count(orders.*)"],
                 dimensions=["orders.status"],
-                filter=["sum(orders.revenue) > 0"],
+                filters=["sum(orders.revenue) > 0"],
             )
             with warnings_mod.catch_warnings():
                 warnings_mod.simplefilter("error", SlayerNormalizationWarning)
@@ -465,7 +465,7 @@ class TestCrossSpellingMatching:
     async def test_filter_resolves_to_renamed_measure(self, exec_engine: SlayerQueryEngine, measure, filter_) -> None:
         resp = await exec_engine.execute(SlayerQuery.model_validate({
             "population": "orders", "dimensions": ["orders.channel"],
-            "metrics": [{"metric": measure, "alias": "rev"}], "filter": [filter_],
+            "metrics": [{"metric": measure, "alias": "rev"}], "filters": [filter_],
         }))
         assert resp.columns == ["orders.channel", "rev"]
         assert [(r["orders.channel"], float(r["rev"])) for r in resp.data] == [("web", 165.0)]

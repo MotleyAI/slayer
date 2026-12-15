@@ -45,7 +45,7 @@ class TestTheChild:
         assert num(resp.data[0]["n"]) == 5
 
     async def test_keyless_model(self, keyless) -> None:
-        resp = await keyless.execute(query(dimensions=["contractors.name"], filter=["contractors.skills.value = 'go'"]))
+        resp = await keyless.execute(query(dimensions=["contractors.name"], filters=["contractors.skills.value = 'go'"]))
         assert {r["contractors.name"] for r in resp.data} == {"Ann", "Eve"}
 
     async def test_parent_columns_attributable_from_the_child(self, engine) -> None:
@@ -97,23 +97,23 @@ class TestTheChild:
     async def test_element_type_is_the_columns(self, engine) -> None:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "contractors", "dimensions": ["contractors.scores.value"],
-            "metrics": [metric("count(contractors.scores.*)", "n")], "filter": ["contractors.scores.value > '2'"]}))
+            "metrics": [metric("count(contractors.scores.*)", "n")], "filters": ["contractors.scores.value > '2'"]}))
         assert _per(resp, "scores.value") == {3: 1, 9: 1, 5: 1}
 
 
 class TestElementFilters:
     async def test_restricting_by_an_element(self, engine) -> None:
         resp = await engine.execute(query(metrics=[metric("count(contractors.*)", "n"), metric("sum(contractors.rate)", "s")],
-                                          filter=["contractors.skills.value = 'go'"]))
+                                          filters=["contractors.skills.value = 'go'"]))
         assert (num(resp.data[0]["n"]), num(resp.data[0]["s"])) == (2, 60)
 
     async def test_any_of_several_elements(self, engine) -> None:
         resp = await engine.execute(query(metrics=[metric("count(contractors.*)", "n")],
-                                          filter=["contractors.skills.value IN ('go', 'sql')"]))
+                                          filters=["contractors.skills.value IN ('go', 'sql')"]))
         assert num(resp.data[0]["n"]) == 3
 
     async def test_negated_element_filter(self, engine) -> None:
-        resp = await engine.execute(query(dimensions=["contractors.name"], filter=["NOT (contractors.skills.value = 'go')"]))
+        resp = await engine.execute(query(dimensions=["contractors.name"], filters=["NOT (contractors.skills.value = 'go')"]))
         assert {r["contractors.name"] for r in resp.data} == {"Ann", "Bob"}
 
 
@@ -179,7 +179,7 @@ class TestNoFanOut:
 class TestComposition:
     async def test_through_a_to_one_join(self, engine) -> None:
         resp = await engine.execute(SlayerQuery.model_validate({
-            "population": "assignments", "dimensions": ["assignments.id"], "filter": ["contractors.skills.value = 'sql'"]}))
+            "population": "assignments", "dimensions": ["assignments.id"], "filters": ["contractors.skills.value = 'sql'"]}))
         assert {int(r["assignments.id"]) for r in resp.data} == {1, 2, 3}
 
     async def test_element_dimension_through_a_to_one_join(self, engine) -> None:
@@ -204,7 +204,7 @@ class TestComposition:
         assignments = SlayerDataset(name="assignments", sql_table="assignments", data_source="test", fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="contractor_id", datatype=DataType.INTEGER)])
         async with list_engine(datasets=[contractors, assignments, twins_dataset()]) as e:
-            resp = await e.execute(query(dimensions=["contractors.team"], filter=["assignments.id = 1"], metrics=[
+            resp = await e.execute(query(dimensions=["contractors.team"], filters=["assignments.id = 1"], metrics=[
                 metric("count(contractors.skills.*)", "n"), metric("count_distinct(contractors.skills.value)", "d"),
                 metric("collect(contractors.skills.value)", "c")]))
         got = {r["contractors.team"]: (num(r["n"]), num(r["d"]), list(r["c"]))
@@ -281,7 +281,7 @@ class TestNameCollisions:
 # Emission inside the parent's own rows
 # --------------------------------------------------------------------------- #
 EMITTED = {
-    "element-filter": query(metrics=[metric("count(contractors.*)", "n")], filter=["contractors.skills.value = 'go'"]),
+    "element-filter": query(metrics=[metric("count(contractors.*)", "n")], filters=["contractors.skills.value = 'go'"]),
     "element-dimension": query(dimensions=["contractors.skills.value"], metrics=[metric("count(contractors.skills.*)", "n")]),
 }
 
@@ -309,7 +309,7 @@ async def test_element_aggregates_filtered_across_another_to_many_emit(
     dialect: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(SlayerSQLClient, "server_profile", _correlating)
-    q = query(dimensions=["contractors.team"], filter=["assignments.id = 1"],
+    q = query(dimensions=["contractors.team"], filters=["assignments.id = 1"],
               metrics=[metric("count(contractors.skills.*)", "n"), metric("collect(contractors.skills.value)", "c")])
     await emit_contractors(q, dialect=dialect, datasets=all_datasets())
 
@@ -323,7 +323,7 @@ ELEMENT_FILTERS = ["contractors.skills.value = 'go'", "contractors.skills.value 
 async def test_element_filter_is_a_lambda_without_a_correlated_subquery(
     dialect: str, function: str, condition: str,
 ) -> None:
-    sql = await emit_contractors(query(metrics=[metric("count(contractors.*)", "n")], filter=[condition]), dialect=dialect)
+    sql = await emit_contractors(query(metrics=[metric("count(contractors.*)", "n")], filters=[condition]), dialect=dialect)
     tree = sqlglot.parse_one(sql, read=dialect)
     assert not list(tree.find_all(exp.Exists)), sql
     assert function in sql.upper(), sql
@@ -336,7 +336,7 @@ async def test_element_filter_through_a_to_one_join_reads_the_parents_row(
 ) -> None:
     monkeypatch.setattr(SlayerSQLClient, "server_profile", _correlating)
     q = SlayerQuery.model_validate({"population": "assignments", "dimensions": ["assignments.id"],
-                                    "filter": ["contractors.skills.value = 'sql'"]})
+                                    "filters": ["contractors.skills.value = 'sql'"]})
     sql = await emit_contractors(q, dialect=dialect, datasets=all_datasets())
     tree = sqlglot.parse_one(sql, read=dialect)
     assert not list(tree.find_all(exp.Unnest)), sql

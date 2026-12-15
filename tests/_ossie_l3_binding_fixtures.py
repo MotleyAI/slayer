@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import sqlite3
 from collections.abc import AsyncGenerator, Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -17,6 +16,7 @@ from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
+from slayer.storage.sqlite_conn import transaction
 from tests._dev2217_fixtures import DS, fixture_texts, load_sql
 from tests._dev2243_fixtures import dataset, document_text, field, make_storage, store_document
 from tests._engine_helpers import owned_query_engine
@@ -86,11 +86,8 @@ async def sqlite_engine(base: Path, *, sql: str, datasets: Sequence[SlayerDatase
     """An executing SQLite engine over ``sql`` (at ``database``, when given, else a fresh file)."""
     path = database or base / f"{DS}.sqlite"
     if database is None:
-        connection = sqlite3.connect(path)
-        try:
+        with transaction(path) as connection:
             connection.executescript(sql)
-        finally:
-            connection.close()
     storage = make_storage("yaml", base)
     async with owned_query_engine(storage=storage, datasources=[
             DatasourceConfig(name=DS, type="sqlite", database=str(path))]) as engine:
@@ -125,11 +122,8 @@ async def declined_store(base: Path) -> StorageBackend:
     """A YAML store under ``base`` holding the windowed dataset over SQLite."""
     database = base / f"{DS}.sqlite"
     database.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(database)
-    try:
+    with transaction(database) as connection:
         connection.executescript(WINDOWED_SQL)
-    finally:
-        connection.close()
     storage = make_storage("yaml", base)
     await storage.save_datasource(DatasourceConfig(name=DS, type="sqlite", database=str(database)))
     await storage.save_dataset(WINDOWED, _validate=False)
@@ -152,7 +146,7 @@ def table_lines(text: str, *, separator: str) -> list[list[str]]:
     for line in text.splitlines():
         if separator == "|" and line.startswith("|") and not set(line) <= set("|- "):
             out.append([c.strip() for c in line.strip().strip("|").split("|")])
-        elif separator != "|" and line and not line.startswith("#") and separator in line:
+        elif separator != "|" and line and not line.startswith("#") and separator in line and not set(line) <= set("|- "):
             out.append([c.strip() for c in line.split(separator)])
     return out
 

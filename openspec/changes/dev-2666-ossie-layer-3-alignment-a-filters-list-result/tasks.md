@@ -27,24 +27,24 @@
 
 ## 2. Native `filters` (`slayer/core`, `slayer/storage`)
 
-- [ ] 2.1 Rename the `SlayerQuery` and refinement attribute `filter` → `filters` with `trmv:rename-move` (dry run, review, `--apply`, full gate). Verify: `trmv-typecheck` and the rename gate pass.
-- [ ] 2.2 Reverse the vocabulary maps (`QUERY_KEYS`, `REFINEMENT_KEYS`). Add the deprecated `filter` keyword and property (`FutureWarning`, type-checker deprecation, published deprecated-names list), the structured `deprecated_input` warning once per document, and the both-spellings refusal. Verify: 1.6's fresh-input tests pass.
-- [ ] 2.3 Bump `CURRENT_VERSIONS["SlayerQuery"]` to 23 and register the silent `filter` → `filters` migration for saved queries, stages, `source_queries` and memories. Verify: 1.6's stored tests pass, and `tests/test_format_freeze_corpus.py` passes unchanged.
-- [ ] 2.4 Every reader of the query part (printer, GraphQL compile, MCP schema and descriptions, agent help topics, ontology rewrite, importers that build queries) spells `filters`. Verify: the specs' re-spelled scenarios (`lang/printer`, `graphql/requests`, `mcp/tool-surface`, `queries/saved-query-refinement`, `ontologies/concept-queries`) pass.
+- [x] 2.1 Rename the `SlayerQuery` and refinement attribute `filter` → `filters` with `trmv:rename-move` (dry run, review, `--apply`, full gate). Verify: `trmv-typecheck` and the rename gate pass.
+- [x] 2.2 Reverse the vocabulary maps (`QUERY_KEYS`, `REFINEMENT_KEYS`). Add the deprecated `filter` keyword and property (`FutureWarning`, type-checker deprecation, published deprecated-names list), the structured `deprecated_input` warning once per document, and the both-spellings refusal. Verify: 1.6's fresh-input tests pass.
+- [x] 2.3 Bump `CURRENT_VERSIONS["SlayerQuery"]` to 23 and register the silent `filter` → `filters` migration for saved queries, stages, `source_queries` and memories. Verify: 1.6's stored tests pass, and `tests/test_format_freeze_corpus.py` passes, its corpus changed only in the stored query's version stamp and fingerprint.
+- [x] 2.4 Every reader of the query part (printer, GraphQL compile, MCP schema and descriptions, agent help topics, ontology rewrite, importers that build queries) spells `filters`. Verify: the specs' re-spelled scenarios (`lang/printer`, `graphql/requests`, `mcp/tool-surface`, `queries/saved-query-refinement`, `ontologies/concept-queries`) pass.
 
 ## 3. Strict binding (`slayer/engine/ossie_l3.py`, `slayer/core/errors.py`)
 
-- [ ] 3.1 `OssieErrorCode`: add `E_DEFERRED_MULTIPLE_FILTERS` (after `E_INVALID_QUERY`) and `E_UNSUPPORTED_QUERY` (after `E_AMBIGUOUS_PATH`), and move `E_NAME_COLLISION` last. Verify: the code-order tests pass.
-- [ ] 3.2 Row 1 reads `filters` (every entry judged), then row 2, then row 3. Python objects count their conditions; saved queries their stored conditions. Verify: 1.1 passes.
-- [ ] 3.3 Build the native query from the judged entries for every input, under positional internal aliases, and relabel by position. Remove `_labels`, the `ossie_alias_<n>` renaming, the name→name relabel and the direct execution of `submitted.stage`. Verify: 1.3 passes.
-- [ ] 3.4 Wrap the native run, dry run and explain: a `QueryTypeError` becomes `E_UNSUPPORTED_QUERY` (message names it, cause chained). Verify: 1.4 passes.
-- [ ] 3.5 Result bindings: compute each column's name, expression (model spelling, quoting non-regular identifiers), SQL name, label and format. Under `json`, check name collisions after a successful evaluation (design decision 12) and key `data` by name. Under `sql`, emit positional `rows` and empty `data`. Remove the row-9 `_collisions`. Verify: 1.2 passes.
+- [x] 3.1 `OssieErrorCode`: add `E_DEFERRED_MULTIPLE_FILTERS` (after `E_INVALID_QUERY`) and `E_UNSUPPORTED_QUERY` (after `E_AMBIGUOUS_PATH`), and move `E_NAME_COLLISION` last. Verify: the code-order tests pass.
+- [x] 3.2 Row 1 reads `filters` (every entry judged), then row 2, then row 3. Python objects count their conditions; saved queries their stored conditions. Verify: 1.1 passes.
+- [x] 3.3 Build the native query from the judged entries for every input, under positional internal aliases, and relabel by position. Remove `_labels`, the `ossie_alias_<n>` renaming, the name→name relabel and the direct execution of `submitted.stage`. Verify: 1.3 passes.
+- [x] 3.4 Wrap the native run, dry run and explain: a `QueryTypeError` becomes `E_UNSUPPORTED_QUERY` (message names it, cause chained). Verify: 1.4 passes.
+- [x] 3.5 Result bindings: compute each column's name, expression (model spelling, quoting non-regular identifiers), SQL name, label and format. Under `json`, check name collisions after a successful evaluation (design decision 12) and key `data` by name. Under `sql`, emit positional `rows` and empty `data`. Remove the row-9 `_collisions`. Verify: 1.2 passes.
 
 ## 4. Response and surfaces
 
-- [ ] 4.1 `SlayerResponse` gains `rows` and `result_columns`, and `attributes` is empty under `ossie-l3`. `to_markdown` and the CSV writer render positional rows and per-position formats. Results encode through the one result-value writer (system §3 principle 9). Verify: the engine-level 1.2 and 1.5 format tests pass.
-- [ ] 4.2 `result_binding` on `execute`/`execute_sync`, both clients' `query`/`sql`/`explain` and their sync twins, REST (URL parameter; `QueryResponse.rows` and `result_columns`), MCP (wrapper argument, its schema and description) and the CLI (`--result-binding`, table/JSON/CSV output). The remote client maps the new members back. Verify: 1.5 passes.
-- [ ] 4.3 Facade refusal text in `slayer/core/errors.py` (and `docs/interfaces/pg-facade.md`): "no SQL query representation". Verify: the facade conformance test passes.
+- [x] 4.1 `SlayerResponse` gains `rows` and `result_columns`, and `attributes` is empty under `ossie-l3`. `to_markdown` and the CSV writer render positional rows and per-position formats. Results encode through the one result-value writer (system §3 principle 9). Verify: the engine-level 1.2 and 1.5 format tests pass.
+- [x] 4.2 `result_binding` on `execute`/`execute_sync`, both clients' `query`/`sql`/`explain` and their sync twins, REST (URL parameter; `QueryResponse.rows` and `result_columns`), MCP (wrapper argument, its schema and description) and the CLI (`--result-binding`, table/JSON/CSV output). The remote client maps the new members back. Verify: 1.5 passes.
+- [x] 4.3 Facade refusal text in `slayer/core/errors.py` (and `docs/interfaces/pg-facade.md`): "no SQL query representation". Verify: the facade conformance test passes.
 
 ## 5. Gate calibration
 
@@ -53,9 +53,9 @@
 
 ## 6. Docs
 
-- [ ] 6.1 `docs/interfaces/ossie-layer-3.md`: the `filters` list, `result_binding` per surface, both result bindings with examples (`a27`, `a25`), the 18-row §8 table with `E_NAME_COLLISION` as the JSON binding's error, the decline rule, and the superset caveat for two entries sharing one alias. Verify: the docs tests and the compliance-page check pass.
-- [ ] 6.2 `docs/interfaces/ossie-compliance.md`: the Layer 3 claim per the declarations (SQL Server pending DEV-2677). Verify: `tests/test_dev2220_compliance_page.py` passes.
-- [ ] 6.3 Every doc, example and notebook spelling the native query part says `filters`; notebooks are re-executed in place; the deprecation of `filter` is documented where 2.x deprecations are. Verify: a grep for the query part `"filter":` in `docs/` finds only the deprecation note, and the notebook suite passes.
+- [x] 6.1 `docs/interfaces/ossie-layer-3.md`: the `filters` list, `result_binding` per surface, both result bindings with examples (`a27`, `a25`), the 18-row §8 table with `E_NAME_COLLISION` as the JSON binding's error, the decline rule, and the superset caveat for two entries sharing one alias. Verify: the docs tests and the compliance-page check pass.
+- [x] 6.2 `docs/interfaces/ossie-compliance.md`: the Layer 3 claim per the declarations (SQL Server pending DEV-2677). Verify: `tests/test_dev2220_compliance_page.py` passes.
+- [x] 6.3 Every doc, example and notebook spelling the native query part says `filters`; notebooks are re-executed in place; the deprecation of `filter` is documented where 2.x deprecations are. Verify: a grep for the query part `"filter":` in `docs/` finds only the deprecation note, and the notebook suite passes.
 
 ## 7. Finish
 

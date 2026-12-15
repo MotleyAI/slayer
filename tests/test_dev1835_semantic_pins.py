@@ -57,7 +57,7 @@ class TestFrameBoundExecuted:
         w = QueryMetric(metric="sum(orders.amount, window='90d')", alias="w")
         bounded = await engine.execute(q(
             dimensions=["orders.region"], time_dimensions=month_td(),
-            filter=["orders.ordered_at >= '2024-02-01'"], metrics=[w],
+            filters=["orders.ordered_at >= '2024-02-01'"], metrics=[w],
         ))
         ranged = await engine.execute(q(
             dimensions=["orders.region"],
@@ -83,7 +83,7 @@ class TestFrameBoundExecuted:
         }
         bounded = await engine.execute(q(
             dimensions=["orders.region"], time_dimensions=month_td(),
-            filter=["orders.ordered_at >= '2024-02-01'"], metrics=[prev],
+            filters=["orders.ordered_at >= '2024-02-01'"], metrics=[prev],
         ))
         ranged = await engine.execute(q(
             dimensions=["orders.region"],
@@ -103,7 +103,7 @@ class TestFrameBoundExecuted:
         _, engine = exec_backend
         resp = await engine.execute(q(
             dimensions=["orders.region"], time_dimensions=month_td(),
-            filter=["orders.status = 'ok'"],
+            filters=["orders.status = 'ok'"],
             metrics=[QueryMetric(metric="sum(orders.amount, window='90d')", alias="w")],
         ))
         _assert_map(_by_region_month(resp, "w"), {
@@ -180,7 +180,7 @@ class TestRankedCompositionPins:
         _, engine = exec_backend
         resp = await engine.execute(q(
             dimensions=["orders.region"],
-            filter=["last(orders.amount) > 28"],
+            filters=["last(orders.amount) > 28"],
             metrics=[
                 QueryMetric(metric="sum(orders.amount)", alias="m"),
                 QueryMetric(metric="last(orders.amount)", alias="l"),

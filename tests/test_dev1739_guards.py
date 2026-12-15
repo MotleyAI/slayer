@@ -111,7 +111,7 @@ class TestDeferredShapeGuards:
         # values: tests/test_dev1824_partitioned_execution.py::TestFilterOnPartitioned.)
         q = _q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50"],
             metrics=[QueryMetric(metric="sum(orders.amount)")],
         )
         assert "__regroup__" not in await gen(q)

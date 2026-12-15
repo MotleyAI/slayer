@@ -67,8 +67,8 @@ PARITY = {
         {"metrics": ["count(orders.*)"]}, with_fields(MONTHLY_REVENUE, metrics=[REVENUE, "count(orders.*)"]),
     ),
     "extra_filter": (
-        {"filter": ["orders.amount >= 50"]},
-        with_fields(MONTHLY_REVENUE, filter=["orders.status = 'paid'", "orders.amount >= 50"]),
+        {"filters": ["orders.amount >= 50"]},
+        with_fields(MONTHLY_REVENUE, filters=["orders.status = 'paid'", "orders.amount >= 50"]),
     ),
     "window": (
         {"time_dimensions": [{**MONTH_TD, "date_range": ["2025-02-01", "2025-03-31"]}]},
@@ -121,7 +121,7 @@ class TestSingleStage:
         assert by_month(resp.data) == MONTHLY
 
     async def test_extra_filter(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute("monthly_revenue", refine={"filter": ["orders.amount >= 50"]})
+        resp = await engine.execute("monthly_revenue", refine={"filters": ["orders.amount >= 50"]})
         assert by_month(resp.data) == {"2025-01": 100.0, "2025-02": 70.0, "2025-03": 50.0}
 
     async def test_window_added(self, engine: SlayerQueryEngine) -> None:
@@ -149,7 +149,7 @@ class TestSingleStage:
 
     async def test_duplicate_filter_is_dropped(self, engine: SlayerQueryEngine) -> None:
         plain = await engine.execute("monthly_revenue")
-        refined = await engine.execute("monthly_revenue", refine={"filter": ["orders.status = 'paid'"]})
+        refined = await engine.execute("monthly_revenue", refine={"filters": ["orders.status = 'paid'"]})
         assert refined.sql == plain.sql
 
     async def test_empty_refinement_is_plain_run(self, engine: SlayerQueryEngine) -> None:
@@ -198,7 +198,7 @@ class TestSavedWindow:
         ]
 
     async def test_filter_narrows_window(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute("monthly_revenue_q1", refine={"filter": ["orders.ordered_at >= '2025-02-01'"]})
+        resp = await engine.execute("monthly_revenue_q1", refine={"filters": ["orders.ordered_at >= '2025-02-01'"]})
         assert [(month(r["orders.ordered_at"]), r["revenue"]) for r in resp.data] == [("2025-02", 105.0)]
 
     async def test_limit_cleared(self, engine: SlayerQueryEngine) -> None:
@@ -235,7 +235,7 @@ class TestMultiStage:
         }
 
     async def test_filter_applies_to_final_stage(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute("avg_customer_revenue", refine={"filter": ["per_customer.region = 'EU'"]})
+        resp = await engine.execute("avg_customer_revenue", refine={"filters": ["per_customer.region = 'EU'"]})
         assert resp.data == [{"avg_revenue": pytest.approx(52.5)}]
 
     async def test_earlier_stage_untouched(self, engine: SlayerQueryEngine) -> None:
@@ -270,18 +270,18 @@ class TestVariables:
         assert resp.data == [{"orders.region": "US", "revenue": 40.0, "orders._count": 1}]
 
     async def test_refinement_placeholder_gets_saved_default(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute("revenue_by_status", refine={"filter": ["'{status}' = orders.status"]})
+        resp = await engine.execute("revenue_by_status", refine={"filters": ["'{status}' = orders.status"]})
         assert {r["orders.region"]: r["revenue"] for r in resp.data} == {"US": 150.0, "EU": 105.0}
 
     async def test_refinement_placeholder_gets_runtime_value(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(
-            "revenue_by_status", refine={"filter": ["'{status}' = orders.status"]}, variables={"status": "refunded"},
+            "revenue_by_status", refine={"filters": ["'{status}' = orders.status"]}, variables={"status": "refunded"},
         )
         assert resp.data == [{"orders.region": "US", "revenue": 40.0}]
 
     async def test_refinement_placeholder_new_variable(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(
-            "monthly_revenue", refine={"filter": ["orders.region = '{region}'"]}, variables={"region": "EU"},
+            "monthly_revenue", refine={"filters": ["orders.region = '{region}'"]}, variables={"region": "EU"},
         )
         assert by_month(resp.data) == {"2025-02": 105.0}
 

@@ -245,7 +245,7 @@ class TestTopOnlySteps:
         query = dev1836_q(
             dimensions=["orders.status", "orders.channel"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
-            filter=["orders.status = 'ok' and sum(orders.amount, partition_by=orders.channel) > 0"])
+            filters=["orders.status = 'ok' and sum(orders.amount, partition_by=orders.channel) > 0"])
         top = elaborate_query(query=query, bundle=bundle)
         assert top.prebound is not None
         assert len(top.prebound.bound_filters) == 2
@@ -261,7 +261,7 @@ class TestTopOnlySteps:
         inherited population keeps it as its own mask."""
         query = cust_q(dimensions=["customers.tier"],
                        metrics=[QueryMetric(metric="sum(customers.spend)", alias="sp")],
-                       filter=["orders.status = 'ok'"])
+                       filters=["orders.status = 'ok'"])
         assert _semi_join_and_mask_counts(
             plan_query(query=query, bundle=_customers_bundle())) == [(1, 0)]
         assert _semi_join_and_mask_counts(
@@ -295,7 +295,7 @@ class TestTopOnlySteps:
         s1 = cust_q(name="s1", dimensions=["customers.tier"], metrics=[
             QueryMetric(metric="sum(customers.spend)", alias="sp"),
             QueryMetric(metric="sum(customers.spend, partition_by=customers.tier)", alias="pt")],
-            filter=["orders.status = 'ok'"])
+            filters=["orders.status = 'ok'"])
         root = SlayerQuery.model_validate({
             "population": "s1", "dimensions": ["s1.tier"],
             "metrics": [{"metric": "sum(s1.sp)", "alias": "t"}]})
@@ -307,7 +307,7 @@ class TestTopOnlySteps:
     @pytest.mark.parametrize("plan", [
         pytest.param(lambda: plan_query(query=cust_q(
             dimensions=["customers.tier"], metrics=[QueryMetric(metric="sum(customers.spend)", alias="sp")],
-            filter=["orders.status = 'ok'"],
+            filters=["orders.status = 'ok'"],
             order=[{"field": "orders.amount", "direction": "asc"}]),
             bundle=_customers_bundle()), id="late-wrap"),
         pytest.param(lambda: _monthly_plan("time_shift(sum(monthly.amount), -1)"), id="shifted"),

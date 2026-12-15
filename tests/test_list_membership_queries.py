@@ -36,7 +36,7 @@ async def _values(engine: SlayerQueryEngine, expr: str) -> dict[str, Any]:
 
 
 async def _names(engine: SlayerQueryEngine, filter_: str, **body: Any) -> set[str]:
-    resp = await engine.execute(query(dimensions=["contractors.name"], filter=[filter_], **body))
+    resp = await engine.execute(query(dimensions=["contractors.name"], filters=[filter_], **body))
     return {r["contractors.name"] for r in resp.data}
 
 
@@ -46,7 +46,7 @@ async def _ids(engine: SlayerQueryEngine, filter_: str) -> set[int]:
 
 
 async def _count(engine: SlayerQueryEngine, filter_: str) -> float | None:
-    resp = await engine.execute(query(metrics=[metric("count(contractors.*)", "n")], filter=[filter_]))
+    resp = await engine.execute(query(metrics=[metric("count(contractors.*)", "n")], filters=[filter_]))
     return num(resp.data[0]["n"])
 
 

@@ -155,7 +155,7 @@ async def test_a_named_population_with_two_routes_measures_from_the_home(two_rou
 
 
 async def test_a_named_population_with_two_routes_filters_by_the_aggregate(two_route) -> None:
-    resp = await run(two_route, population="regions", dimensions=[NAME], filter=["sum(orders.amount) > 200"])
+    resp = await run(two_route, population="regions", dimensions=[NAME], filters=["sum(orders.amount) > 200"])
     assert table(resp, NAME) == rows(("South",))
 
 
@@ -331,7 +331,7 @@ async def test_a_restricted_stage_restricts_a_home_only_along_the_homes_own_path
 
 async def test_a_home_reaching_a_restricted_stage_through_an_inherited_reverse_edge(backend: str) -> None:
     stage = q(name="s", population="customers", dimensions=["customers.customer_id", R],
-              filter=["customers.region <> 'WEST'"], metrics=[_m("count(customers.*)", "n")])
+              filters=["customers.region <> 'WEST'"], metrics=[_m("count(customers.*)", "n")])
     async with seed_engine(backend) as eng:
         grouped = await eng.execute([stage, q(population="s", dimensions=["s.region"],
                                               metrics=[_m("sum(orders.amount)")])])
@@ -421,7 +421,7 @@ async def test_keyless_duplicate_rows_associate_per_row(backend: str, population
 ])
 async def test_a_named_populations_filter_is_judged_per_home(backend: str, condition: str, expected: list) -> None:
     async with seed_engine(backend) as eng:
-        resp = await run(eng, population="customers", dimensions=[R], metrics=[REV, RET], filter=[condition])
+        resp = await run(eng, population="customers", dimensions=[R], metrics=[REV, RET], filters=[condition])
     assert table(resp, R, REV, RET) == rows(*expected)
 
 

@@ -80,7 +80,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "sum(revenue) > 100"
     ]
    }
@@ -95,7 +95,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "change(sum(revenue)) > 0"
     ]
    }
@@ -110,7 +110,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "last(change(sum(revenue))) < 0"
     ]
    }
@@ -125,7 +125,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "customers.region == 'EU'"
     ]
    }
@@ -143,7 +143,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = '{status_val}'"
     ],
     "variables": {
@@ -178,7 +178,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "initcap(data) = 'X'"
     ]
    }
@@ -199,7 +199,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "customers__region = 'EU'"
     ]
    }
@@ -252,7 +252,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "unknown_col > 0"
     ]
    }
@@ -273,7 +273,7 @@
     "dimensions": [
      "housenum"
     ],
-    "filter": [
+    "filters": [
      "transportation_assets.total_vehicles >= 3"
     ]
    }
@@ -294,7 +294,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "status = 'active'"
     ]
    }
@@ -315,7 +315,7 @@
     "dimensions": [
      "name"
     ],
-    "filter": [
+    "filters": [
      "rn <= 3"
     ]
    }

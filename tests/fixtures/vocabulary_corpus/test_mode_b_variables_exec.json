@@ -290,7 +290,7 @@
     "metrics": [
      "sum(amount)"
     ],
-    "filter": [
+    "filters": [
      "amount > {k}"
     ]
    }

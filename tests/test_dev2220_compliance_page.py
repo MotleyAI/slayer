@@ -102,7 +102,10 @@ def test_the_page_lists_exactly_the_gaps() -> None:
 
 
 def test_the_page_lists_exactly_the_refusals() -> None:
-    refusals = {r.form for r in ROWS for s in r.states if s.state == "refused"} | layer2_listed("refused")
+    layer3_refusals = {name for name, cells in layer3_declarations().items()
+                       if any(d.default_refusal is not None for d in cells.values())}
+    refusals = ({r.form for r in ROWS for s in r.states if s.state == "refused"} | layer2_listed("refused")
+                | layer3_refusals)
     assert listed(page_text(), "refused") == refusals
 
 

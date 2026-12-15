@@ -298,7 +298,7 @@ class TestFilterInheritance:
         """Scenario: Row filters bound both the population and the
         constituents — quantity >= 2 shifts avg_P from 5 to 6."""
         resp = await exec_engine.execute(sales_q(
-            dimensions=["sales.region"], filter=["sales.quantity >= 2"],
+            dimensions=["sales.region"], filters=["sales.quantity >= 2"],
             metrics=[QueryMetric(metric=MIXED_SUM, alias="m")]))
         vals = _region_vals(resp, "m")
         for region, expected in FILTERED_MIXED_BY_REGION.items():
@@ -349,7 +349,7 @@ class TestFilterAndOrderPositions:
         """Scenario: Filter and order positions — the filter types as a
         metric, pruning rows with surviving values unchanged."""
         resp = await exec_engine.execute(sales_q(
-            dimensions=["sales.region"], filter=[f"{MIXED_SUM} > 40"],
+            dimensions=["sales.region"], filters=[f"{MIXED_SUM} > 40"],
             metrics=[QueryMetric(metric="sum(sales.amount)", alias="tot")]))
         vals = _region_vals(resp, "tot")
         assert set(vals) == {"North", "South", "East"}

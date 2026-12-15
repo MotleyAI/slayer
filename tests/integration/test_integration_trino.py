@@ -334,14 +334,14 @@ class TestTrinoQueries:
     async def test_string_hygiene_functions_execute(self, trino_env: SlayerQueryEngine) -> None:
         for filt in ("lower(orders.status) = 'completed'", "substr(orders.status, 1, 4) = 'comp'"):
             result = await trino_env.execute(query=SlayerQuery.model_validate({
-                "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": [filt],
+                "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": [filt],
             }))
             assert result.data[0]["orders._count"] == 3, result.sql
 
     async def test_trunc_truncates_toward_zero(self, trino_env: SlayerQueryEngine) -> None:
         for filt, expected in (("trunc(orders.total) >= 100", 4), ("trunc(orders.total / 40.0) == 2", 1)):
             result = await trino_env.execute(query=SlayerQuery.model_validate({
-                "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": [filt],
+                "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": [filt],
             }))
             assert result.data[0]["orders._count"] == expected, result.sql
 
@@ -357,20 +357,20 @@ class TestTrinoQueries:
 
     async def test_filter_equals(self, trino_env: SlayerQueryEngine) -> None:
         result = await trino_env.execute(query=SlayerQuery.model_validate({
-            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": ["orders.status == 'completed'"],
+            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": ["orders.status == 'completed'"],
         }))
         assert result.data[0]["orders._count"] == 3
 
     async def test_filter_gt(self, trino_env: SlayerQueryEngine) -> None:
         result = await trino_env.execute(query=SlayerQuery.model_validate({
-            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": ["orders.total > 100"],
+            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": ["orders.total > 100"],
         }))
         assert result.data[0]["orders._count"] == 3
 
     async def test_composite_filter(self, trino_env: SlayerQueryEngine) -> None:
         result = await trino_env.execute(query=SlayerQuery.model_validate({
             "population": "orders", "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         }))
         assert result.data[0]["orders._count"] == 5
 
@@ -976,7 +976,7 @@ def trino_planets_env(trino_container, tmp_path):
 @pytest.mark.integration
 async def test_filter_on_windowed_column(trino_planets_env: SlayerQueryEngine) -> None:
     """A filter on a windowed field applies outside the materialised window."""
-    query = SlayerQuery.model_validate({"population": "planets", "dimensions": ["planets.name"], "filter": ["planets.rn <= 3"]})
+    query = SlayerQuery.model_validate({"population": "planets", "dimensions": ["planets.name"], "filters": ["planets.rn <= 3"]})
     result = await trino_planets_env.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Earth"}
 

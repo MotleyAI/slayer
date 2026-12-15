@@ -90,7 +90,7 @@ async def test_local_day_bucket(pg: SlayerQueryEngine, field: str) -> None:
 
 
 async def test_utc_timestamp_near_midnight_lands_in_the_local_day(pg: SlayerQueryEngine) -> None:
-    resp = await pg.execute(q(time_zone=NY, dimensions=["orders.id"], filter=["orders.ordered_at in '2024-12-31'"]))
+    resp = await pg.execute(q(time_zone=NY, dimensions=["orders.id"], filters=["orders.ordered_at in '2024-12-31'"]))
     assert {int(r["orders.id"]) for r in resp.data} == {1}, resp.sql
 
 
@@ -119,7 +119,7 @@ async def test_a_25_hour_local_day(pg: SlayerQueryEngine) -> None:
 async def test_widened_bounds_keep_the_result(pg: SlayerQueryEngine, field: str) -> None:
     resp = await pg.execute(q(
         time_zone=NY, dimensions=["orders.id"],
-        filter=[f"orders.{field} >= '2025-01-01'", f"orders.{field} < '2025-02-01'"],
+        filters=[f"orders.{field} >= '2025-01-01'", f"orders.{field} < '2025-02-01'"],
     ))
     assert {int(r["orders.id"]) for r in resp.data} == {2, 3}, resp.sql
     assert resp.sql is not None

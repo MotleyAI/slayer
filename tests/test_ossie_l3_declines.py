@@ -8,6 +8,7 @@ the binding; Explain and dry runs judge first.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -21,7 +22,7 @@ MODES = [pytest.param({}, id="run"), pytest.param({"dry_run": True}, id="dry-run
 
 
 @pytest.mark.parametrize("mode", MODES)
-async def test_an_admitted_query_slayer_cannot_evaluate_is_declined(tmp_path: Path, mode: dict[str, bool]) -> None:
+async def test_an_admitted_query_slayer_cannot_evaluate_is_declined(tmp_path: Path, mode: dict[str, Any]) -> None:
     """An admitted query SLayer cannot evaluate is declined, naming and chaining the native error."""
     async with sqlite_engine(tmp_path, sql=WINDOWED_SQL, datasets=[WINDOWED]) as engine:
         with pytest.raises(WindowFunctionError) as native:

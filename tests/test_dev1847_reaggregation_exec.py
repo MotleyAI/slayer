@@ -186,7 +186,7 @@ class TestNullEmptyKeyless:
         fabricating a row. Filtering to product='Q' leaves Gap/Void with no
         rows (both are P-only)."""
         resp = await exec_engine.execute(sales_q(
-            dimensions=["sales.region"], filter=["sales.product = 'Q'"],
+            dimensions=["sales.region"], filters=["sales.product = 'Q'"],
             metrics=[reagg("avg", INNER_CR, name="acr")]))
         regions = {k[0] for k in region_key(resp)}
         assert "Gap" not in regions
@@ -198,7 +198,7 @@ class TestNullEmptyKeyless:
         composite cannot fabricate cells for filtered-out cities (P-only
         South/Alpha would otherwise average in as 0)."""
         resp = await exec_engine.execute(sales_q(
-            dimensions=["sales.region"], filter=["sales.product = 'Q'"],
+            dimensions=["sales.region"], filters=["sales.product = 'Q'"],
             metrics=[QueryMetric(
                 metric=f"avg(coalesce({INNER_CR}, 0))", alias="acz")]))
         vals = _region_vals(resp, "acz")

@@ -32,7 +32,7 @@ async def engine(request):
 
 
 async def _value(engine: SlayerQueryEngine, expr: str, *, row: int = 1):
-    return lib_values(await engine.execute(lib_query(expr, filter=[f"lib.id = {row}"])))[row]
+    return lib_values(await engine.execute(lib_query(expr, filters=[f"lib.id = {row}"])))[row]
 
 
 async def _rejected(engine: SlayerQueryEngine, expr: str, *needles: str) -> str:
@@ -52,7 +52,7 @@ class TestPostgresMeaning:
     async def test_non_ascii_characters(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(lib_query({"field": "reverse(lib.s)", "alias": "v1"},
                                               {"field": "ascii(lib.s)", "alias": "v2"},
-                                              {"field": "left(lib.s, 1)", "alias": "v3"}, filter=["lib.id = 2"]))
+                                              {"field": "left(lib.s, 1)", "alias": "v3"}, filters=["lib.id = 2"]))
         row = resp.data[0]
         assert (row["v1"], int(row["v2"]), row["v3"]) == ("é€", 8364, "€")
 
@@ -63,19 +63,19 @@ class TestPostgresMeaning:
         resp = await engine.execute(lib_query({"field": "split_part(lib.s, '/', 2)", "alias": "v1"},
                                               {"field": "split_part(lib.s, '/', -1)", "alias": "v2"},
                                               {"field": "split_part(lib.s, '/', 9)", "alias": "v3"},
-                                              filter=["lib.id = 3"]))
+                                              filters=["lib.id = 3"]))
         row = resp.data[0]
         assert (row["v1"], row["v2"], row["v3"]) == ("b", "c", "")
 
     async def test_lpad_truncates(self, engine: SlayerQueryEngine) -> None:
-        values = lib_values(await engine.execute(lib_query("lpad(lib.s, 3, '0')", filter=["lib.id IN (1, 8)"])))
+        values = lib_values(await engine.execute(lib_query("lpad(lib.s, 3, '0')", filters=["lib.id IN (1, 8)"])))
         assert values == {1: "ABC", 8: "0ab"}
 
     async def test_concat_ws_skips_nulls(self, engine: SlayerQueryEngine) -> None:
         assert await _value(engine, "concat_ws('-', 'x', lib.p, 'z')", row=10) == "x-z"
 
     async def test_plain_text_containment(self, engine: SlayerQueryEngine) -> None:
-        assert lib_ids(await engine.execute(lib_query(filter=["contains(lib.tag, '5%')"]))) == {6}
+        assert lib_ids(await engine.execute(lib_query(filters=["contains(lib.tag, '5%')"]))) == {6}
 
     @pytest.mark.parametrize(("expr", "expected"), [
         ("div(7, 2)", 3), ("div(-7, 2)", -3), ("div(7, -2)", -3), ("div(-7, -2)", 3),
@@ -93,12 +93,12 @@ class TestPostgresMeaning:
         assert await _value(engine, "div(lib.i, lib.m)", row=3) is None
 
     async def test_asin_column_out_of_domain(self, engine: SlayerQueryEngine) -> None:
-        values = lib_values(await engine.execute(lib_query("asin(lib.x)", filter=["lib.id IN (1, 2)"])))
+        values = lib_values(await engine.execute(lib_query("asin(lib.x)", filters=["lib.id IN (1, 2)"])))
         assert values[2] is None
         assert float(values[1]) == pytest.approx(0.5235987755982989)
 
     async def test_greatest_ignores_nulls_in_any_position(self, engine: SlayerQueryEngine) -> None:
-        values = lib_values(await engine.execute(lib_query("greatest(lib.a, lib.b, lib.c)", filter=["lib.id IN (1, 2, 3, 4)"])))
+        values = lib_values(await engine.execute(lib_query("greatest(lib.a, lib.b, lib.c)", filters=["lib.id IN (1, 2, 3, 4)"])))
         assert {k: (None if v is None else int(v)) for k, v in values.items()} == {1: 2, 2: 3, 3: 2, 4: None}
 
 
@@ -275,7 +275,7 @@ class TestFloorDivisionHint:
         query = lib_query("i // m")
         with pytest.raises(ValueError, match=r"div\(a, b\)"):
             await engine.execute(query)
-        values = lib_values(await engine.execute(lib_query("div(lib.i, lib.m)", filter=["lib.id = 1"])))
+        values = lib_values(await engine.execute(lib_query("div(lib.i, lib.m)", filters=["lib.id = 1"])))
         assert int(values[1]) == 3
 
 

@@ -98,7 +98,7 @@ class TestWholePeriodsOnly:
             "population": "events", "metrics": [m("sum(events.amount)", "s")], "whole_periods_only": True,
             "time_dimensions": [{"field": "events.ts", "granularity": "month"},
                                 {"field": "events.ts", "granularity": "billing_month"}],
-            "filter": ["events.ts >= '2025-01-01'"],
+            "filters": ["events.ts >= '2025-01-01'"],
         }))
         assert resp.data
         dumps = [w.model_dump_json() for w in resp.warnings]

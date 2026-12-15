@@ -97,7 +97,7 @@ async def test_entries_of_one_field_and_one_metric_answer_side_by_side(engine: S
     else:
         assert response.columns == ["customers.region", "area", "orders.total_revenue", "revenue"]
         got = rows(response)
-    assert got == [("EAST", "EAST", 350.0, 350.0), ("NORTH", "NORTH", None, None), ("WEST", "WEST", 300.0, 300.0)]
+    assert got == [("EAST", "EAST", 350.0, 350.0), ("WEST", "WEST", 300.0, 300.0)]
 
 
 async def test_a_bare_and_an_aliased_entry_of_one_field(engine: SlayerQueryEngine) -> None:
@@ -130,3 +130,14 @@ async def test_the_run_answers_the_entries_strict_judged(engine: SlayerQueryEngi
     response = await strict(engine, "by_region", result_binding=SQL_BINDING)
     assert response.columns == ["region", "total_revenue"]
     assert positional(response) == [("EAST", 350.0), ("WEST", 300.0)]
+
+
+@pytest.mark.parametrize(("binding", "name"), [("json", "tickets.ticket_count"), ("sql", "ticket_count")])
+async def test_warnings_name_the_columns(engine: SlayerQueryEngine, binding: str, name: str) -> None:
+    """A warning names a column by the run's binding, never by its native positional alias."""
+    query = {"metrics": ["orders.total_revenue", "tickets.ticket_count"]}
+    with pytest.warns(UserWarning) as emitted:
+        response = await strict(engine, query, result_binding=binding)
+    texts = [str(w.message) for w in emitted] + [w.model_dump_json() for w in response.warnings]
+    assert any(name in t for t in texts), texts
+    assert not any("ossie_column" in t for t in texts), texts

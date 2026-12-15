@@ -33,10 +33,11 @@ from slayer.async_utils import run_sync
 from slayer.core import probes
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.enums import (
-    DEFAULT_AGGREGATIONS_BY_TYPE, RANKED_AGGREGATIONS, Conformance, DataType, RelationshipCardinality, SqlConformance,
+    DEFAULT_AGGREGATIONS_BY_TYPE, RANKED_AGGREGATIONS, Conformance, DataType, RelationshipCardinality, ResultBinding,
+    SqlConformance,
     TimeGranularity,
 )
-from slayer.core.ossie_conformance import parse_conformance
+from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
 from slayer.core.errors import (
     QueryBackedMetricError,
     SetQueryRefinementError,
@@ -68,7 +69,7 @@ from slayer.engine.cardinality.inference import (
     declares_solo_unique,
 )
 from slayer.core.policy import SessionPolicy
-from slayer.core.format import encode_text, format_number
+from slayer.core.format import NumberFormat, encode_text, format_number
 from slayer.core.relationship_edges import RelationshipEdgeRef, resolve_relationship_refs, without_relationships
 from slayer.core.models import (
     DatasetMetric,
@@ -203,6 +204,7 @@ from slayer.engine.unknown_types import UnknownTypes
 from slayer.engine.response_meta import (
     FieldMetadata as FieldMetadata,  # re-export for slayer_client / tests
     ResponseAttributes,
+    ResultColumn,
     build_response_metadata,
     result_column_types,
     returned_column_types,
@@ -1018,6 +1020,10 @@ class SlayerResponse(BaseModel):
 
     data: List[Dict[str, Any]]
     columns: List[str] = PydanticField(default_factory=list)
+    #: The rows by position, in column order: a strict SQL result binding's, whose names may repeat.
+    rows: List[List[Any]] = PydanticField(default_factory=list)
+    #: A strict result's columns in order, with their expressions, SQL names, labels and formats.
+    result_columns: List[ResultColumn] = PydanticField(default_factory=list)
     sql: Optional[str] = None
     attributes: ResponseAttributes = PydanticField(default_factory=ResponseAttributes)
     # Query advisories, discriminated on ``kind``; empty for a clean query.
@@ -1044,26 +1050,39 @@ class SlayerResponse(BaseModel):
 
     @property
     def row_count(self) -> int:
-        return len(self.data)
+        return len(self.rows) if self.rows else len(self.data)
 
-    def _format_value(self, column: str, value: Any) -> str:
-        """Format a single cell value using column format metadata if available."""
-        fm = self.attributes.get(column)
-        if fm and fm.format and isinstance(value, (int, float, decimal.Decimal)):
-            return format_number(value=value, format_spec=fm.format)
-        return encode_text(value)
+    def positional_rows(self) -> List[List[Any]]:
+        """Every row's values in column order."""
+        if self.rows:
+            return self.rows
+        return [[row.get(c, "") for c in self.columns] for row in self.data]
+
+    def column_formats(self) -> List[Optional[NumberFormat]]:
+        """Each column's number format, by position."""
+        if self.result_columns:
+            return [c.format for c in self.result_columns]
+        return [fm.format if (fm := self.attributes.get(c)) is not None else None for c in self.columns]
+
+    def formatted_rows(self) -> List[List[str]]:
+        """Every row's cells as text in column order, each number in its column's format."""
+        formats = self.column_formats()
+        return [[_formatted_cell(value, fmt) for value, fmt in zip(row, formats)] for row in self.positional_rows()]
 
     def to_markdown(self) -> str:
         """Format data as a Markdown table with number formatting applied."""
-        if not self.data:
+        if not self.data and not self.rows:
             return "No results."
         header = "| " + " | ".join(self.columns) + " |"
         separator = "| " + " | ".join("---" for _ in self.columns) + " |"
-        body_lines = []
-        for row in self.data:
-            cells = [self._format_value(column=c, value=row.get(c, "")) for c in self.columns]
-            body_lines.append("| " + " | ".join(cells) + " |")
+        body_lines = ["| " + " | ".join(cells) + " |" for cells in self.formatted_rows()]
         return "\n".join([header, separator] + body_lines)
+
+
+def _formatted_cell(value: Any, fmt: Optional[NumberFormat]) -> str:
+    if fmt is not None and isinstance(value, (int, float, decimal.Decimal)):
+        return format_number(value=value, format_spec=fmt)
+    return encode_text(value)
 
 
 class _Prepared(BaseModel):
@@ -1594,10 +1613,34 @@ class SlayerQueryEngine:
         cache: bool = False,
         refine: "QueryRefinement | dict | None" = None,
         conformance: "Conformance | str" = Conformance.SLAYER,
+        result_binding: "ResultBinding | str | None" = None,
     ) -> SlayerResponse:
-        if parse_conformance(conformance) is Conformance.OSSIE_L3:
-            return await execute_strict(self, query, variables=variables, dry_run=dry_run, explain=explain,
-                                        data_source=data_source, cache=cache, refine=refine, run=self.execute)
+        chosen = parse_conformance(conformance)
+        binding = parse_result_binding(result_binding, conformance=chosen)
+        if binding is not None:
+            response = await execute_strict(self, query, variables=variables, dry_run=dry_run, explain=explain,
+                                            data_source=data_source, cache=cache, refine=refine, binding=binding,
+                                            run=self._execute_native)
+        else:
+            response = await self._execute_native(query, variables, dry_run=dry_run, explain=explain,
+                                                  data_source=data_source, cache=cache, refine=refine)
+        # The one Python-warnings emission: after the response is built (under
+        # ``-W error`` this raises) and path-independent (dry_run/explain/execute).
+        _emit_python_warnings(response)
+        return response
+
+    async def _execute_native(
+        self,
+        query: "SlayerQuery | dict | list[SlayerQuery | dict] | str",
+        variables: Optional[Dict[str, Any]] = None,
+        *,
+        dry_run: bool,
+        explain: bool,
+        data_source: Optional[str],
+        cache: bool,
+        refine: "QueryRefinement | dict | None",
+    ) -> SlayerResponse:
+        """``execute`` under ``conformance="slayer"``, its advisory Python warnings left to the caller."""
         runtime_kwarg = variables or {}
         deprecations: List[DeprecatedInputWarning] = []
         with collect_legacy_spellings() as legacy, announced_by_caller(), one_upgrade_pass():
@@ -1622,10 +1665,7 @@ class SlayerQueryEngine:
             )
         if deprecations:
             response = response.model_copy(update={"warnings": [*response.warnings, *deprecations]})
-        # The one Python-warnings emission: after the response is built (under
-        # ``-W error`` this raises) and path-independent (dry_run/explain/execute).
         response.warnings.extend(emit_deprecations(legacy))
-        _emit_python_warnings(response)
         return response
 
     @probes.probe(name="query.normalize")
@@ -2963,11 +3003,12 @@ class SlayerQueryEngine:
         cache: bool = False,
         refine: "QueryRefinement | dict | None" = None,
         conformance: "Conformance | str" = Conformance.SLAYER,
+        result_binding: "ResultBinding | str | None" = None,
     ) -> SlayerResponse:
         """Synchronous wrapper for execute(), run through ``run_sync``."""
         return self.run_sync(self.execute(
-            query, variables=variables, dry_run=dry_run,
-            explain=explain, data_source=data_source, cache=cache, refine=refine, conformance=conformance,
+            query, variables=variables, dry_run=dry_run, explain=explain, data_source=data_source, cache=cache,
+            refine=refine, conformance=conformance, result_binding=result_binding,
         ))
 
     async def execute_slayer_sql(

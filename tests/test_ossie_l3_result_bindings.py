@@ -188,7 +188,8 @@ async def test_names_keep_their_spelling(engine: SlayerQueryEngine, query: dict[
     """Names keep their spelling: equal names are no error, and no column is renamed."""
     response = await strict(engine, query, result_binding=SQL_BINDING)
     assert response.columns == names
-    assert len(response.rows) == 1 and len(response.rows[0]) == len(names)
+    assert len(response.rows) == 1
+    assert len(response.rows[0]) == len(names)
 
 
 async def test_sql_names_are_the_columns_sql_names(engine: SlayerQueryEngine) -> None:
@@ -217,8 +218,10 @@ async def test_equal_names_keep_their_own_formats(tmp_path: Path) -> None:
     assert response.columns == ["region", "amount", "amount"]
     region, revenue, count = response.result_columns
     assert (region.label, revenue.label, count.label) == ("Region", "Revenue", "Orders")
-    assert revenue.format is not None and revenue.format.type is NumberFormatType.CURRENCY
-    assert count.format is not None and count.format.type is NumberFormatType.INTEGER
+    assert revenue.format is not None
+    assert revenue.format.type is NumberFormatType.CURRENCY
+    assert count.format is not None
+    assert count.format.type is NumberFormatType.INTEGER
     assert positional(response) == [("EAST", 150.0, 2.0), ("WEST", 7.0, 1.0)]
 
 

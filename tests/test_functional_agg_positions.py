@@ -142,20 +142,20 @@ class TestMeasurePosition:
 
 class TestFilterPosition:
     async def test_having_filter(self) -> None:
-        f = await _dry(_q(metrics=["sum(orders.revenue)"], dimensions=["orders.status"], filter=["sum(orders.revenue) > 100"]))
+        f = await _dry(_q(metrics=["sum(orders.revenue)"], dimensions=["orders.status"], filters=["sum(orders.revenue) > 100"]))
         assert "HAVING" in f.sql.upper()
 
     async def test_arithmetic_filter(self) -> None:
-        await _dry(_q(metrics=["sum(orders.revenue)"], dimensions=["orders.status"], filter=["sum(orders.revenue) / count(orders.*) > 5"]))
+        await _dry(_q(metrics=["sum(orders.revenue)"], dimensions=["orders.status"], filters=["sum(orders.revenue) / count(orders.*) > 5"]))
 
     def test_construction_time_custom_agg_filter(self) -> None:
         # No dataset context at construction — the unknown functional name defers to binding.
         q = SlayerQuery(
             population="orders",
             metrics=["my_agg(orders.price)"],
-            filter=["my_agg(orders.price) > 0"],
+            filters=["my_agg(orders.price) > 0"],
         )
-        assert q.filter
+        assert q.filters
 
 
 # ===========================================================================
@@ -393,7 +393,7 @@ class TestExecuted:
             _q(
                 metrics=["sum(orders.revenue)", "count(orders.*)"],
                 dimensions=[QueryDimension(field="orders.status")],
-                filter=["sum(orders.revenue) > 10"],
+                filters=["sum(orders.revenue) > 10"],
                 order=[OrderItem(field="sum(orders.revenue)", direction="desc")],
             )
         )

@@ -39,7 +39,7 @@ The notebook covers each one in two or three cells.
   ],
   "dimensions": ["stores.name"],
   "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month"}],
-  "filter": ["change_pct(sum(orders.order_total)) > 0"],
+  "filters": ["change_pct(sum(orders.order_total)) > 0"],
   "order": [{"field": "mom_growth", "direction": "desc"}],
   "limit": 10
 }

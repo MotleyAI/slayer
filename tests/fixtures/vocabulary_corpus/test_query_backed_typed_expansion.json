@@ -575,7 +575,7 @@
     "dimensions": [
      "status"
     ],
-    "filter": [
+    "filters": [
      "amount > {threshold}"
     ]
    }
@@ -608,7 +608,7 @@
     "dimensions": [
      "status"
     ],
-    "filter": [
+    "filters": [
      "amount > {threshold}"
     ]
    }

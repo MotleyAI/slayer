@@ -443,7 +443,7 @@ The rank family — `rank`, `percent_rank`, `dense_rank`, `ntile` — are timele
 Combine with a filter to get "top N" (or `direction='asc'` for "bottom N"):
 
 ```json
-{"filter": ["rank(sum(orders.revenue), direction='desc') <= 10"]}
+{"filters": ["rank(sum(orders.revenue), direction='desc') <= 10"]}
 ```
 
 A row whose inner value is NULL gets a NULL result from all four, takes no rank position or `ntile` bucket, and does not count in `percent_rank`'s denominator; the other rows rank as if it were absent, on every database. A `rank(...) <= N` filter therefore drops NULL-valued rows.
@@ -490,7 +490,7 @@ A window whose arguments and keys hold no aggregate is **row-level**: read as a 
   "population": "orders",
   "distinct_dimension_values": false,
   "dimensions": ["orders.id", {"field": "ROW_NUMBER() OVER (PARTITION BY orders.region ORDER BY orders.ordered_at)", "alias": "rn"}],
-  "filter": ["orders.id > 1"]
+  "filters": ["orders.id > 1"]
 }
 ```
 

@@ -44,7 +44,7 @@ class TestAssociationKernel:
         informational entry is kept."""
         planned = plan_query(
             query=assoc_q(dimensions=["orders.status"], metrics=[CM],
-                          filter=["customers.plans.level = 'basic'"]),
+                          filters=["customers.plans.level = 'basic'"]),
             bundle=bundle(dev1840_datasets(strong_plans=False)))
         (att,) = _association_attaches(planned)
         assert list(att.producer_plan.semi_join_filters) == []

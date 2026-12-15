@@ -102,7 +102,7 @@ class TestHostFilterHomeSideDimension:
         """channel='app' restricts to app customers pre-aggregation, by bad_pop: North 250, South 140; c7 out."""
         resp = await engine.execute(orders_q(
             dimensions=[BAD_POP], metrics=[SPEND_SUM],
-            filter=["orders.channel = 'app'"], to_many_handling="associate"))
+            filters=["orders.channel = 'app'"], to_many_handling="associate"))
         spend = bad_pop_vals(resp, "csp")
         for cell, expected in APP_SPEND_BY_BAD_POP.items():
             assert float(spend[cell]) == pytest.approx(expected), cell
@@ -167,7 +167,7 @@ class TestDiceSlice:
             to_many_handling="associate"))
         slice_val = float(bad_pop_vals(sliced, "csp")[230.0])
         diced = await engine.execute(orders_q(
-            metrics=[SPEND_SUM], filter=[f"{BAD_POP} = 230"],
+            metrics=[SPEND_SUM], filters=[f"{BAD_POP} = 230"],
             to_many_handling="associate"))
         dice_val = float(diced.data[0]["csp"])
         assert slice_val == pytest.approx(DICE_SLICE_SOUTH)
@@ -207,7 +207,7 @@ class TestLocalSameBranchCoupling:
         total 390."""
         resp = await engine.execute(cust_q(
             dimensions=["orders.status"], metrics=[LOCAL_SPEND_SUM],
-            filter=["orders.channel = 'app'"], to_many_handling="associate"))
+            filters=["orders.channel = 'app'"], to_many_handling="associate"))
         spend = status_vals(resp, "sp")
         assert float(spend["ok"]) == pytest.approx(LOCAL_COUPLED_OK)
         assert float(spend["ok"]) != pytest.approx(LOCAL_DECOUPLED_OK)
@@ -242,7 +242,7 @@ class TestAssociationRestrictedConjunctEntry:
         executed values are the restricted membership."""
         resp = await weak_engine.execute(assoc_status_q(
             dimensions=["orders.status"], metrics=[SPEND_SUM],
-            filter=["customers.plans.level = 'basic'"]))
+            filters=["customers.plans.level = 'basic'"]))
         spend = status_vals(resp, "csp")
         for cell, expected in ASSOC_BASIC_SPEND_BY_STATUS.items():
             assert float(spend[cell]) == pytest.approx(expected), cell

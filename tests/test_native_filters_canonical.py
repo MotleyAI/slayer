@@ -50,7 +50,8 @@ def test_filters_is_canonical(value: Any) -> None:
         query = SlayerQuery.model_validate({**QUERY, "filters": value})
         refinement = QueryRefinement.model_validate({"filters": value})
     assert deprecations(caught) == []
-    assert query.deprecated_inputs == () and refinement.deprecated_inputs == ()
+    assert query.deprecated_inputs == ()
+    assert refinement.deprecated_inputs == ()
     assert query.filters == refinement.filters == value
     assert query.filter_conditions == refinement.filter_conditions == PAID
 
@@ -68,7 +69,8 @@ def test_a_query_dumps_filters() -> None:
 @pytest.mark.parametrize("empty", [None, []], ids=["null", "empty"])
 def test_an_empty_filter_is_not_dumped(empty: Any) -> None:
     dumped = SlayerQuery.model_validate({**QUERY, "filters": empty}).model_dump(mode="json")
-    assert "filters" not in dumped and "filter" not in dumped
+    assert "filters" not in dumped
+    assert "filter" not in dumped
 
 
 def test_a_refinement_dumps_filters() -> None:
@@ -102,13 +104,12 @@ def test_a_singular_refinement_filter_converts() -> None:
 ])
 def test_both_spellings_are_refused(query: Any) -> None:
     """Both spellings are refused, naming ``filters`` and ``filter``."""
+    conflicting = fresh(query[0] if isinstance(query, list) else query)
     with recorded(), pytest.raises(Exception) as raised:  # noqa: PT011 — the conflict may arrive wrapped
-        if isinstance(query, list):
-            [SlayerQuery.model_validate(fresh(stage)) for stage in query]
-        else:
-            SlayerQuery.model_validate(fresh(query))
+        SlayerQuery.model_validate(conflicting)
     [conflict] = [e for e in errors_in(raised.value) if isinstance(e, SpellingConflictError)]
-    assert "filters" in str(conflict) and "'filter'" in str(conflict)
+    assert "`filters`" in str(conflict)
+    assert "`filter`" in str(conflict)
 
 
 def test_both_spellings_in_a_refinement_are_refused() -> None:
@@ -132,7 +133,8 @@ async def test_a_singular_filter_runs_as_filters(backend: str) -> None:
     [w] = deprecations(caught)
     assert (payload_of(w).old, payload_of(w).new) == ("filter", "filters")
     assert [(e.old, e.new) for e in deprecated_in(old.warnings)] == [("filter", "filters")]
-    assert deprecations(clean) == [] and deprecated_in(new.warnings) == []
+    assert deprecations(clean) == []
+    assert deprecated_in(new.warnings) == []
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -172,10 +174,12 @@ async def test_rest_and_mcp_convert_a_singular_filter(tmp_path: Path) -> None:
     assert [(w["old"], w["new"]) for w in deprecated_in(old.json()["warnings"])] == [("filter", "filters")]
     assert deprecated_in(new.json()["warnings"]) == []
     assert 400 <= both.status_code < 500
-    assert "filters" in both.text and "filter" in both.text
+    assert "filters" in both.text
+    assert "filter" in both.text
     with recorded():
         text = await mcp_text(storage, "query", query=fresh({**QUERY, "filter": PAID}), format="json")
-    assert "filters" in text and "3.0" in text
+    assert "filters" in text
+    assert "3.0" in text
 
 
 # --------------------------------------------------------------------------- #
@@ -184,31 +188,32 @@ async def test_rest_and_mcp_convert_a_singular_filter(tmp_path: Path) -> None:
 def test_the_python_attribute_delegates() -> None:
     """The Python attribute delegates: ``filter`` reads and writes ``filters``, each use warning once."""
     with pytest.warns(FutureWarning, match="filters") as built:
-        query = SlayerQuery(population="orders", metrics=["count(*)"], filter="a > 1")
+        query = SlayerQuery(population="orders", metrics=["count(*)"], filter="a > 1")  # pyright: ignore[reportCallIssue, reportArgumentType] — the deprecated keyword, deliberately
     assert [w for w in built if issubclass(w.category, FutureWarning)]
     assert query.filters == "a > 1"
     with pytest.warns(FutureWarning, match="SLayer 3.0") as read:
-        assert query.filter == "a > 1"
+        assert query.filter == "a > 1"  # pyright: ignore[reportDeprecated] — the deprecated attribute, deliberately
     assert len([w for w in read if issubclass(w.category, FutureWarning)]) == 1
     with pytest.warns(FutureWarning, match="filters") as written:
-        query.filter = ["b < 2"]
+        query.filter = ["b < 2"]  # pyright: ignore[reportDeprecated] — the deprecated attribute, deliberately
     assert len([w for w in written if issubclass(w.category, FutureWarning)]) == 1
     assert query.filters == ["b < 2"]
     dumped = query.model_dump(mode="json")
-    assert dumped["filters"] == ["b < 2"] and "filter" not in dumped
+    assert dumped["filters"] == ["b < 2"]
+    assert "filter" not in dumped
 
 
 def test_the_refinement_attribute_delegates() -> None:
     refinement = QueryRefinement(filters=["a > 1"])
     with pytest.warns(FutureWarning, match="filters"):
-        assert refinement.filter == ["a > 1"]
+        assert refinement.filter == ["a > 1"]  # pyright: ignore[reportDeprecated] — the deprecated attribute, deliberately
     with pytest.warns(FutureWarning, match="filters"):
-        refinement.filter = "b < 2"
+        refinement.filter = "b < 2"  # pyright: ignore[reportDeprecated] — the deprecated attribute, deliberately
     assert refinement.filters == "b < 2"
 
 
 def test_filters_reads_without_a_warning() -> None:
-    query = SlayerQuery(population="orders", metrics=["count(*)"], filters=["a > 1"])
+    query = SlayerQuery.model_validate({"population": "orders", "metrics": ["count(*)"], "filters": ["a > 1"]})
     with warnings.catch_warnings():
         warnings.simplefilter("error", FutureWarning)
         assert query.filters == ["a > 1"]

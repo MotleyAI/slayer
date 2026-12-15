@@ -35,17 +35,17 @@ def _cases() -> dict:
     return {
         "filter/cross_model_partitioned": _q(
             dimensions=["customers.regions.name", "customers.tier"],
-            filter=[f"{cm_part} > 100"],
+            filters=[f"{cm_part} > 100"],
             metrics=[QueryMetric(metric="sum(customers.spend)", alias="sp")],
         ),
         "filter/computed_dim_mix_field": _q(
             dimensions=["orders.region", "orders.city", band],
-            filter=["band == 1 or orders.channel == 'app'"],
+            filters=["band == 1 or orders.channel == 'app'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ),
         "filter/computed_dim_mix_measure": _q(
             dimensions=["orders.region", "orders.city", band],
-            filter=["sum(orders.amount, partition_by=orders.city) > 45 or sum(orders.amount) > 55"],
+            filters=["sum(orders.amount, partition_by=orders.city) > 45 or sum(orders.amount) > 55"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ),
         "order/cross_model_partitioned": _q(

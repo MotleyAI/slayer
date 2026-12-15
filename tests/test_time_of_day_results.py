@@ -146,7 +146,7 @@ class TestSqliteText:
         async with text_engine("09:30:00", "17:00:00.250", "09:30", None) as engine:
             resp = await engine.execute(q(dimensions=["shifts.id", START]))
             low = await engine.execute(q(metrics=[m(f"min({START})", "lo"), m(f"max({START})", "hi")]))
-            kept = await engine.execute(q(dimensions=["shifts.id"], filter=[f"{START} > TIME '09:30:00'"]))
+            kept = await engine.execute(q(dimensions=["shifts.id"], filters=[f"{START} > TIME '09:30:00'"]))
         assert {int(r["shifts.id"]): r[START] for r in resp.data} == {
             1: time(9, 30), 2: time(17, 0, 0, 250000), 3: time(9, 30), 4: None}
         assert is_time(low.data[0]["lo"], time(9, 30)), low.data
@@ -198,6 +198,6 @@ class TestCodec:
     @pytest.mark.parametrize("backend", BACKENDS)
     async def test_a_response_serialises_a_time_cell(self, backend: str) -> None:
         async with shifts_engine(backend) as engine:
-            resp = await engine.execute(q(dimensions=[START], filter=["shifts.id = 3"]))
+            resp = await engine.execute(q(dimensions=[START], filters=["shifts.id = 3"]))
         assert json.loads(encode_json(resp.data)) == [{START: "17:00:00"}]
         assert "17:00:00" in resp.to_markdown()

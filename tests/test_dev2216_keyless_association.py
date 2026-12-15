@@ -209,7 +209,7 @@ class TestRowIdentity:
         async with ossie_engine(dialect) as engine:
             resp = await engine.execute(query(
                 population="customers", dimensions=["orders.status"], metrics=[metric("sum(customers.spend)", "sp")],
-                filter=["orders.amount >= 50"], **mode))
+                filters=["orders.amount >= 50"], **mode))
         assert cells(resp, "status", "sp") == FILTERED_SPEND_BY_STATUS
 
     @pytest.mark.parametrize("mode", MODES)

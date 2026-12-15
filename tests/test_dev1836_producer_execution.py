@@ -187,7 +187,7 @@ class TestProducerShapes:
         dialect, engine = exec_backend
         query = q(
             dimensions=["customers.tier"], metrics=[M],
-            filter=["sum(customers.spend) > 100"],
+            filters=["sum(customers.spend) > 100"],
         )
         resp = await engine.execute(query)
         by = rows_by(resp, "customers.tier")

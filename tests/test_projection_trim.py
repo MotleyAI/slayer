@@ -537,7 +537,7 @@ class TestResponseAttributesAlignment:
                 granularity=TimeGranularity.MONTH,
             )],
             metrics=[QueryMetric(metric="sum(orders.revenue)", alias="total")],
-            filter=["change(sum(orders.revenue)) > 0"],
+            filters=["change(sum(orders.revenue)) > 0"],
         )
         resp = await engine.execute(query=query, dry_run=True)
         all_attr_keys = set(resp.attributes.dimensions) | set(resp.attributes.metrics)
@@ -612,7 +612,7 @@ class TestEdgeCases:
                 granularity=TimeGranularity.MONTH,
             )],
             metrics=[QueryMetric(metric="sum(orders.revenue)", alias="total")],
-            filter=["change(sum(orders.revenue)) > 0"],
+            filters=["change(sum(orders.revenue)) > 0"],
         )
         sql = await _generate(query, orders_dataset)
         outer_cols = _outer_select_columns(sql)
@@ -859,7 +859,7 @@ class TestProvenance:
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="sum(orders.revenue)", alias="total")],
             order=[OrderItem.model_validate({"field": "sum(orders.quantity)", "direction": "desc"})],
-            filter=["change(sum(orders.revenue)) > 0"],
+            filters=["change(sum(orders.revenue)) > 0"],
             time_dimensions=[TimeDimension(
                 field="orders.created_at",
                 granularity=TimeGranularity.MONTH,
@@ -1053,7 +1053,7 @@ class TestWrapperLayering:
                 granularity=TimeGranularity.MONTH,
             )],
             metrics=[QueryMetric(metric="sum(orders.revenue)", alias="total")],
-            filter=["change(sum(orders.revenue)) > 0"],
+            filters=["change(sum(orders.revenue)) > 0"],
             order=[OrderItem(field="sum(orders.revenue)", direction="desc")],
             limit=5,
         )

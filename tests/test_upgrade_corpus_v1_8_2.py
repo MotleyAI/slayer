@@ -59,7 +59,7 @@ async def test_the_store_holds_the_list_column_shapes(backend: str, tmp_path, mo
     assert go_teams is not None
     assert go_teams.source_queries
     stages: list[SlayerQuery] = query_stages(go_teams.source_queries)
-    filters = " ".join(str(f) for q in stages for f in (q.filter or []))
+    filters = " ".join(str(f) for q in stages for f in (q.filters or []))
     assert "contains(" in filters, filters
     assert "contains_any(" in filters, filters
     memory = await storage.get_memory("m_assignments")

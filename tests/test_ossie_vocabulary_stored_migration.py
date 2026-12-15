@@ -92,7 +92,7 @@ def assert_migrated_query(query: SlayerQuery | None, *, q: str = "") -> None:
     assert (region.field, region.alias) == ("customers.region", None)
     assert (computed.field, computed.alias) == (f"upper({q}status)", "s")
     assert [td.field for td in query.time_dimensions or []] == [f"{q}ordered_at"]
-    assert query.filter == [f"{q}amount > 1"]
+    assert query.filters == [f"{q}amount > 1"]
     assert [o.field for o in query.order or []] == ["rev"]
     assert_new_query_keys(query.model_dump(mode="json"))
 
@@ -232,7 +232,7 @@ class TestStores:
         assert future(caught) == []
         assert memory is not None
         assert memory.query is not None
-        assert memory.query.filter == ["orders.amount > 1"]
+        assert memory.query.filters == ["orders.amount > 1"]
         assert [(m.metric, m.alias) for m in memory.query.metrics or []] == [("sum(orders.amount)", "rev")]
         assert_new_query_keys(memory.query.model_dump(mode="json"))
 

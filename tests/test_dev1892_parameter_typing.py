@@ -278,7 +278,7 @@ class TestWeightedValueAsConsumer:
             dimensions=["sales.region"],
             metrics=[QueryMetric(metric="sum(sales.amount)", alias="tot")]))
         pruned = await reagg_engine.execute(sales_q(
-            dimensions=["sales.region"], filter=[f"{_WAVG_REAGG} > 50"],
+            dimensions=["sales.region"], filters=[f"{_WAVG_REAGG} > 50"],
             metrics=[QueryMetric(metric="sum(sales.amount)", alias="tot")]))
         kept = {k[0] for k in region_key(pruned)}
         assert kept == {"South", "East"}

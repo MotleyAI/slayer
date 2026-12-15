@@ -117,7 +117,7 @@ def texts(query: SlayerQuery) -> dict[str, list[Any]]:
     return {
         "dimensions": [(d.field, d.alias) for d in query.dimensions or []],
         "metrics": [(m.metric, m.alias) for m in query.metrics or []],
-        "filters": list(query.filter or []),
+        "filters": list(query.filters or []),
     }
 
 

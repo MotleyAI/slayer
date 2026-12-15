@@ -33,7 +33,7 @@
         "alias": "n"
        }
       ],
-      "filter": [
+      "filters": [
        "status == 'paid' and region is not None"
       ]
      }
@@ -70,7 +70,7 @@
         "alias": "n"
        }
       ],
-      "filter": [
+      "filters": [
        "status == 'paid' and region is not None"
       ]
      }

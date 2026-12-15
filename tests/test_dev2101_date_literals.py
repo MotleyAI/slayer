@@ -21,7 +21,7 @@ async def engine(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEng
 
 
 async def _sql(filters: list[str], **kw) -> str:
-    return await emit(q(dimensions=["orders.id"], filter=filters, **kw), dialect="postgres")
+    return await emit(q(dimensions=["orders.id"], filters=filters, **kw), dialect="postgres")
 
 
 async def _same_sql(a: str, b: str) -> None:
@@ -54,12 +54,12 @@ class TestIntervalLiterals:
 
     @MODULE_LOOP
     async def test_executes(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.order_date + INTERVAL '7 days' > DATE '2024-03-01'"]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.order_date + INTERVAL '7 days' > DATE '2024-03-01'"]))
         assert ids(resp) == {4, 5}
 
     @MODULE_LOOP
     async def test_multi_unit_literal_suggests_a_chain(self, engine: SlayerQueryEngine) -> None:
-        query = q(dimensions=["orders.id"], filter=["order_date + INTERVAL '1 day 2 hours' > now()"])
+        query = q(dimensions=["orders.id"], filters=["order_date + INTERVAL '1 day 2 hours' > now()"])
         with pytest.raises(ValueError) as info:
             await engine.execute(query)
         assert "+ INTERVAL '1 day' + INTERVAL '2 hours'" in str(info.value), str(info.value)
@@ -73,7 +73,7 @@ class TestIntervalLiterals:
         "orders.order_date + (INTERVAL '1 day' + INTERVAL '1 day') > orders.order_date",
     ])
     async def test_stray_interval_literal_points_to_date_add(self, engine: SlayerQueryEngine, filt: str) -> None:
-        query = q(dimensions=["orders.id"], filter=[filt])
+        query = q(dimensions=["orders.id"], filters=[filt])
         with pytest.raises(ValueError) as info:
             await engine.execute(query)
         assert "date_add" in str(info.value), str(info.value)
@@ -81,14 +81,14 @@ class TestIntervalLiterals:
     @MODULE_LOOP
     @pytest.mark.parametrize("literal", ["INTERVAL 'x days'", "INTERVAL '1.5 days'", "INTERVAL '7 fortnights'"])
     async def test_bad_count_or_unit(self, engine: SlayerQueryEngine, literal: str) -> None:
-        query = q(dimensions=["orders.id"], filter=[f"orders.order_date + {literal} > orders.order_date"])
+        query = q(dimensions=["orders.id"], filters=[f"orders.order_date + {literal} > orders.order_date"])
         with pytest.raises(ValueError):
             await engine.execute(query)
 
     @pytest.mark.parametrize("dialect", TIER1)
     async def test_emits_everywhere(self, dialect: str) -> None:
         await emit(q(dimensions=["orders.id", {"field": "orders.order_date + INTERVAL '1 month'", "alias": "x"}],
-                     filter=["orders.created_at - INTERVAL 2 HOUR < CURRENT_TIMESTAMP"]), dialect=dialect)
+                     filters=["orders.created_at - INTERVAL 2 HOUR < CURRENT_TIMESTAMP"]), dialect=dialect)
 
 
 class TestTypedLiterals:
@@ -96,7 +96,7 @@ class TestTypedLiterals:
     async def test_typed_literals_bind_and_execute(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(
             dimensions=["orders.id", {"field": "date_diff('day', DATE '2024-01-01', orders.created_at)", "alias": "x"}],
-            filter=["orders.created_at >= TIMESTAMP '2024-01-20 00:00'"],
+            filters=["orders.created_at >= TIMESTAMP '2024-01-20 00:00'"],
         ))
         assert {int(k): int(v) for k, v in by_key(resp, "id", "x").items()} == {2: 19, 3: 40, 4: 55, 5: 74}
 
@@ -107,7 +107,7 @@ class TestTypedLiterals:
     @pytest.mark.parametrize("filt", ["orders.created_at >= DATE '2024-02-30'", "orders.created_at >= TIMESTAMP '2024-01-01 25:00'",
                                       "orders.order_date >= DATE 'tomorrow'"])
     async def test_impossible_or_malformed_literal(self, engine: SlayerQueryEngine, filt: str) -> None:
-        query = q(dimensions=["orders.id"], filter=[filt])
+        query = q(dimensions=["orders.id"], filters=[filt])
         with pytest.raises(TimeLiteralError) as info:
             await engine.execute(query)
         literal = filt.split("'")[1]
@@ -116,7 +116,7 @@ class TestTypedLiterals:
     @MODULE_LOOP
     async def test_typed_literal_outside_a_date_position(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(dimensions=["orders.id", {"field": "DATE '2024-01-01'", "alias": "d"}],
-                                      filter=["orders.id = 1"]))
+                                      filters=["orders.id = 1"]))
         assert str(resp.data[0]["d"])[:10] == "2024-01-01"
 
 
@@ -141,7 +141,7 @@ class TestClockKeywords:
     @pytest.mark.parametrize("keyword", ["CURRENT_DATE", "current_timestamp"])
     async def test_keyword_bypasses_the_result_cache(self, data_calls: list[str], keyword: str) -> None:
         async for eng in engine_for("sqlite"):
-            query = q(dimensions=["orders.id"], filter=[f"orders.created_at <= {keyword}"])
+            query = q(dimensions=["orders.id"], filters=[f"orders.created_at <= {keyword}"])
             await eng.execute(query, cache=True)
             await eng.execute(query, cache=True)
             assert len([s for s in data_calls if "slayer_rk_" not in s]) == 2

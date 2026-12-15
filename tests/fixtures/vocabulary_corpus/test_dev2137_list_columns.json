@@ -55,7 +55,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "contains(grid, 1)"
     ]
    }
@@ -76,7 +76,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "grid IS NULL"
     ]
    }
@@ -123,7 +123,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "contains(skills, 'go')"
     ]
    }

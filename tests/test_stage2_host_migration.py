@@ -131,7 +131,7 @@ class TestJoinOrderParity:
             population="orders",
             dimensions=[QueryDimension(field="customers.region_id")],    # joined dim
             metrics=[QueryMetric(metric="sum(orders.wh_pop)")],         # derived source (warehouses)
-            filter=["customers.regions.population > 100"],        # WHERE (customers→regions)
+            filters=["customers.regions.population > 100"],        # WHERE (customers→regions)
         )
         sql = await _engine_generate(
             query=query, dataset=orders,
@@ -174,7 +174,7 @@ class TestUnitHostFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(customers.balance)")],
-            filter=["orders.amount > 100"],
+            filters=["orders.amount > 100"],
         )
         sql = await _engine_generate(
             query=query, dataset=orders, extra_datasets=[_customers(), _regions()],
@@ -208,7 +208,7 @@ class TestUnitHostFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(customers.balance)")],
-            filter=["shippers.code = 'X'"],
+            filters=["shippers.code = 'X'"],
         )
         sql = await _engine_generate(
             query=query, dataset=orders,

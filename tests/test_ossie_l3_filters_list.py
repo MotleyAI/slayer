@@ -152,7 +152,7 @@ async def test_a_python_query_counts_its_conditions(engine: SlayerQueryEngine) -
 async def test_a_deprecated_python_input_form_is_malformed(engine: SlayerQueryEngine) -> None:
     """A deprecated Python input form is malformed."""
     with pytest.warns(FutureWarning, match="filters"):
-        deprecated = SlayerQuery(metrics=[REVENUE], filter=["orders.amount > 100"])
+        deprecated = SlayerQuery(metrics=[REVENUE], filter=["orders.amount > 100"])  # pyright: ignore[reportCallIssue, reportArgumentType] — the deprecated keyword, deliberately
     await strict_error(engine, deprecated, "E_INVALID_QUERY")
-    current = SlayerQuery(metrics=[REVENUE], filters=["orders.amount > 100"])
+    current = SlayerQuery.model_validate({"metrics": [REVENUE], "filters": ["orders.amount > 100"]})
     assert (await strict(engine, current)).data == [{"orders.total_revenue": 500}]

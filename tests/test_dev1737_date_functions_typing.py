@@ -175,7 +175,7 @@ class TestOperandRejections:
     ])
     async def test_non_temporal_operand(self, engine, filt: str, operand: str) -> None:
         with pytest.raises(QueryTypeError) as exc:
-            await _dry(engine, filter=[filt])
+            await _dry(engine, filters=[filt])
         _assert_type_error(exc, operand, "DATE", "TIMESTAMP")
 
     async def test_numeric_measure_operand(self, engine) -> None:
@@ -193,7 +193,7 @@ class TestOperandRejections:
     ])
     async def test_invalid_literal(self, engine, filt: str, literal: str) -> None:
         with pytest.raises(QueryTypeError) as exc:
-            await _dry(engine, filter=[filt])
+            await _dry(engine, filters=[filt])
         assert literal in str(exc.value)
 
 
@@ -201,17 +201,17 @@ class TestCountRules:
     @pytest.mark.parametrize("count", ["1.5", "True", "None", "'1'", "-0.5"])
     async def test_bad_literal_count(self, engine, count: str) -> None:
         with pytest.raises(ValueError, match=r"(?s)date_add.*count|count.*date_add"):
-            await _dry(engine, filter=[f"date_add(orders.order_date, {count}, 'day') > '2024-01-01'"])
+            await _dry(engine, filters=[f"date_add(orders.order_date, {count}, 'day') > '2024-01-01'"])
 
     @pytest.mark.parametrize("count", ["1.5", "True", "None", "'1'", "-0.5"])
     async def test_bad_interval_literal_count(self, engine, count: str) -> None:
         with pytest.raises(ValueError, match=r"(?s)(date_add|interval).*count|count.*(date_add|interval)"):
-            await _dry(engine, filter=[f"orders.order_date + interval({count}, 'day') > orders.order_date"])
+            await _dry(engine, filters=[f"orders.order_date + interval({count}, 'day') > orders.order_date"])
 
     @pytest.mark.parametrize("count", ["orders.status", "orders.created_at", "orders.is_paid"])
     async def test_non_numeric_interval_count(self, engine, count: str) -> None:
         with pytest.raises(QueryTypeError) as exc:
-            await _dry(engine, filter=[f"orders.order_date - interval({count}, 'day') > orders.order_date"])
+            await _dry(engine, filters=[f"orders.order_date - interval({count}, 'day') > orders.order_date"])
         _assert_type_error(exc, "date_add")
 
     @pytest.mark.parametrize("count", [
@@ -219,7 +219,7 @@ class TestCountRules:
     ])
     async def test_non_numeric_computed_count(self, engine, count: str) -> None:
         with pytest.raises(QueryTypeError) as exc:
-            await _dry(engine, filter=[f"date_add(orders.order_date, {count}, 'day') > '2024-01-01'"])
+            await _dry(engine, filters=[f"date_add(orders.order_date, {count}, 'day') > '2024-01-01'"])
         _assert_type_error(exc, "date_add")
 
     @pytest.mark.parametrize("count", [
@@ -228,7 +228,7 @@ class TestCountRules:
     ])
     async def test_non_numeric_composite_count(self, engine, count: str) -> None:
         with pytest.raises(QueryTypeError) as exc:
-            await _dry(engine, filter=[f"date_add(orders.order_date, {count}, 'day') > '2024-01-01'"])
+            await _dry(engine, filters=[f"date_add(orders.order_date, {count}, 'day') > '2024-01-01'"])
         _assert_type_error(exc, "date_add")
 
     async def test_non_numeric_aggregate_count(self, engine) -> None:
@@ -238,7 +238,7 @@ class TestCountRules:
 
     @pytest.mark.parametrize("count", ["3", "-3", "orders.sla_days", "-orders.sla_days", "orders.sla_days * 2", "orders.id"])
     async def test_numeric_counts_accepted(self, engine, count: str) -> None:
-        await _dry(engine, filter=[f"date_add(orders.order_date, {count}, 'day') > '2024-01-01'"])
+        await _dry(engine, filters=[f"date_add(orders.order_date, {count}, 'day') > '2024-01-01'"])
 
     async def test_aggregate_count_accepted(self, engine) -> None:
         await _dry(engine, metrics=[{"metric": "date_add(max(orders.order_date), max(orders.sla_days), 'month')", "alias": "m"}])
@@ -269,7 +269,7 @@ class TestAcceptedOperands:
         "interval(7, 'day') + orders.order_date > current_date()",
     ])
     async def test_filter_binds(self, engine, filt: str) -> None:
-        await _dry(engine, filter=[filt])
+        await _dry(engine, filters=[filt])
 
     @pytest.mark.parametrize("formula", [
         "date_diff('day', min(orders.created_at), max(orders.created_at))",
@@ -284,21 +284,21 @@ class TestAcceptedOperands:
 
     async def test_placeholder_in_date_position(self, engine) -> None:
         await _dry(
-            engine, filter=["date_diff('day', '{launch}', orders.created_at) >= 0"], variables={"launch": "2024-05-01"},
+            engine, filters=["date_diff('day', '{launch}', orders.created_at) >= 0"], variables={"launch": "2024-05-01"},
         )
 
     async def test_placeholder_invalid_date_rejected(self, engine) -> None:
         with pytest.raises(QueryTypeError):
             await _dry(
-                engine, filter=["date_diff('day', '{launch}', orders.created_at) >= 0"], variables={"launch": "someday"},
+                engine, filters=["date_diff('day', '{launch}', orders.created_at) >= 0"], variables={"launch": "someday"},
             )
 
     async def test_placeholder_unit(self, engine) -> None:
-        await _dry(engine, filter=["date_diff('{u}', orders.created_at, orders.shipped_at) > 1"], variables={"u": "day"})
+        await _dry(engine, filters=["date_diff('{u}', orders.created_at, orders.shipped_at) > 1"], variables={"u": "day"})
 
     async def test_placeholder_unit_must_be_listed(self, engine) -> None:
         with pytest.raises(ValueError, match="week_sunday"):
-            await _dry(engine, filter=["date_diff('{u}', orders.created_at, orders.shipped_at) > 1"], variables={"u": "fortnight"})
+            await _dry(engine, filters=["date_diff('{u}', orders.created_at, orders.shipped_at) > 1"], variables={"u": "fortnight"})
 
 
 class TestArityEndToEnd:
@@ -311,7 +311,7 @@ class TestArityEndToEnd:
     ])
     async def test_wrong_arity_rejected_naming_function(self, engine, filt: str, name: str) -> None:
         with pytest.raises(ValueError, match=rf"(?s){name}.*argument"):
-            await _dry(engine, filter=[filt])
+            await _dry(engine, filters=[filt])
 
 
 class TestStageOperands:
@@ -333,7 +333,7 @@ class TestStageOperands:
         })
         outer = SlayerQuery.model_validate({
             "population": "s1", "dimensions": ["s1.status"],
-            "filter": ["date_diff('day', s1.last_at, now()) > 0"],
+            "filters": ["date_diff('day', s1.last_at, now()) > 0"],
             "metrics": [{"metric": "count(s1.*)", "alias": "n"}],
         })
         await engine.execute([s1, outer], dry_run=True)
@@ -344,7 +344,7 @@ class TestStageOperands:
             "metrics": [{"metric": "count(orders.*)", "alias": "n"}],
         })
         outer = SlayerQuery.model_validate({
-            "population": "s1", "filter": ["date_part('year', s1.status) = 1"],
+            "population": "s1", "filters": ["date_part('year', s1.status) = 1"],
             "metrics": [{"metric": "sum(s1.n)", "alias": "n_total"}],
         })
         with pytest.raises(QueryTypeError) as exc:

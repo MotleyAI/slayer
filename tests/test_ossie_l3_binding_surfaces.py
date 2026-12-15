@@ -27,6 +27,7 @@ from slayer.storage.base import StorageBackend
 from tests._cli_inprocess import run_cli_in_process
 from tests._dev2217_fixtures import STRICT, ossie_query_error
 from tests._engine_helpers import owned_query_engine
+from tests._mcp_results import text_blocks
 from tests._ossie_l3_binding_fixtures import (
     DECLINED, SAME_NAME, SQL_BINDING, TWO_AMOUNTS, declined_store, formatted_store, json_columns_and_rows,
     retail_store, routed, table_lines,
@@ -213,13 +214,13 @@ async def test_mcp_takes_the_result_binding(tmp_path: Path, fmt: str) -> None:
     server = create_mcp_server(storage=await retail_store(tmp_path), _seed_help=False)
     sql = await server.call_tool(name="query", arguments={"query": SAME_NAME, "conformance": STRICT,
                                                           "result_binding": SQL_BINDING, "format": fmt})
-    columns, rows = _mcp_columns_and_rows(sql.content[0].text, fmt)
+    columns, rows = _mcp_columns_and_rows(text_blocks(sql)[0].text, fmt)
     assert columns == SQL_NAMES
     assert [r[0] for r in sorted(rows, key=lambda r: str(r[0]))] == ["EAST", "NORTH", "WEST"]
     assert all(len(r) == 3 for r in rows)
     default = await server.call_tool(name="query", arguments={"query": SAME_NAME, "conformance": STRICT,
                                                               "format": fmt})
-    assert _mcp_columns_and_rows(default.content[0].text, fmt)[0] == JSON_NAMES
+    assert _mcp_columns_and_rows(text_blocks(default)[0].text, fmt)[0] == JSON_NAMES
 
 
 @pytest.mark.parametrize("fmt", ["json", "table"])
@@ -280,7 +281,8 @@ async def test_rest_refuses_a_misplaced_result_binding_before_the_body(tmp_path:
     assert native.status_code == 400
     assert "ossie-l3" in native.text
     assert unknown.status_code == 400
-    assert "json" in unknown.text and "sql" in unknown.text
+    assert "json" in unknown.text
+    assert "sql" in unknown.text
     assert "E_INVALID_QUERY" not in unknown.text
 
 
@@ -297,7 +299,8 @@ def test_the_cli_refuses_a_misplaced_result_binding(tmp_path: Path) -> None:
     base = ["query", json.dumps(SAME_NAME), "--storage", str(tmp_path / "store")]
     unknown = run_cli_in_process([*base, "--conformance", STRICT, "--result-binding", "xml"])
     assert unknown.returncode == 2
-    assert "json" in unknown.stderr and "sql" in unknown.stderr
+    assert "json" in unknown.stderr
+    assert "sql" in unknown.stderr
     native = run_cli_in_process([*base, "--result-binding", SQL_BINDING])
     assert native.returncode != 0
     assert "ossie-l3" in native.stderr
@@ -341,7 +344,7 @@ async def test_equal_names_keep_their_formats_in_the_mcp_table(tmp_path: Path) -
     server = create_mcp_server(storage=await formatted_store(tmp_path), _seed_help=False)
     result = await server.call_tool(name="query", arguments={"query": TWO_AMOUNTS, "conformance": STRICT,
                                                              "result_binding": SQL_BINDING})
-    header, *rows = table_lines(result.content[0].text, separator="|")
+    header, *rows = table_lines(text_blocks(result)[0].text, separator="|")
     assert header == ["region", "amount", "amount"]
     assert sorted(rows) == [["EAST", "$150.00", "2"], ["WEST", "$7.00", "1"]]
 

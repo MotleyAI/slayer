@@ -152,7 +152,7 @@ class TestQueryPositions:
                                              filters=["*:count > 1"])))
         [stage] = query_stages(model.source_queries)
         assert [m.metric for m in stage.metrics or []] == ["sum(amount)"]
-        assert stage.filter == ["count(*) > 1"]
+        assert stage.filters == ["count(*) > 1"]
 
 
 class TestExecution:

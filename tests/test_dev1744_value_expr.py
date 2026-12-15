@@ -1071,7 +1071,7 @@ class TestMigratedCallSitesEndToEnd:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="count(orders.*)")],
-                filter=["ifnull(orders.disc, 0) > 1"],
+                filters=["ifnull(orders.disc, 0) > 1"],
             )
         )
         assert len(resp.data) == 1
@@ -1129,7 +1129,7 @@ class TestMigratedCallSitesEndToEnd:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="sum(orders.qty)", alias="q")],
-                filter=["sum(orders.qty) > 5"],
+                filters=["sum(orders.qty) > 5"],
             )
         )
         assert [r["orders.status"] for r in resp.data] == ["new"]
@@ -1257,7 +1257,7 @@ class TestOuterWrapperAndShiftedCteFamilies:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="sum(orders.gold_amount)", alias="g")],
-                filter=["sum(orders.gold_amount) > 100"],
+                filters=["sum(orders.gold_amount) > 100"],
             )
         )
         assert [r["orders.status"] for r in resp.data] == ["new"]
@@ -1273,7 +1273,7 @@ class TestOuterWrapperAndShiftedCteFamilies:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="sum(orders.gold_amount)", alias="g")],
-                filter=["ifnull(sum(orders.gold_amount), 0) > 100"],
+                filters=["ifnull(sum(orders.gold_amount), 0) > 100"],
             )
         )
         assert [r["orders.status"] for r in resp.data] == ["new"]
@@ -1299,7 +1299,7 @@ class TestOuterWrapperAndShiftedCteFamilies:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="sum(orders.gold_amount)", alias="g")],
-                filter=["ifnull(sum(orders.gold_amount), 0) > 100"],
+                filters=["ifnull(sum(orders.gold_amount), 0) > 100"],
             ),
             dry_run=True,
         )
@@ -1331,7 +1331,7 @@ class TestOuterWrapperAndShiftedCteFamilies:
                         alias="prev",
                     ),
                 ],
-                filter=["orders.status = 'new'"],
+                filters=["orders.status = 'new'"],
             )
         )
         rows = sorted(resp.data, key=lambda r: str(r["orders.created_at"]))
@@ -1813,7 +1813,7 @@ class TestNewlyAdmittedScalars:
             SlayerQuery(
                 population="orders",
                 metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-                filter=[predicate],
+                filters=[predicate],
             ),
         )
         assert expected_fragment in (resp.sql or ""), resp.sql
@@ -1890,7 +1890,7 @@ class TestArityIsRejectedAtBindTime:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-            filter=[predicate],
+            filters=[predicate],
         )
 
     async def test_round_with_three_args_is_rejected(self, e2e) -> None:
@@ -1911,7 +1911,7 @@ class TestArityIsRejectedAtBindTime:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-                filter=["round(orders.amount, 2) > 1"],
+                filters=["round(orders.amount, 2) > 1"],
             ),
             dry_run=True,
         )
@@ -2008,7 +2008,7 @@ class TestIifDirectRender:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-            filter=[predicate],
+            filters=[predicate],
         )
 
     async def test_bind_time_rejects_null_in_list(self, e2e) -> None:
@@ -2030,7 +2030,7 @@ class TestIifDirectRender:
                 population="orders",
                 dimensions=[QueryDimension(field="orders.status")],
                 metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-                filter=["orders.status in ('new', 'missing')"],
+                filters=["orders.status in ('new', 'missing')"],
             )
         )
         assert [r["orders.status"] for r in resp.data] == ["new"]

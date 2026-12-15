@@ -265,7 +265,7 @@ It runs the same query as this `POST /query` body, pinned to the `jaffle_shop` d
   "population": "orders",
   "dimensions": ["orders.stores.name"],
   "metrics": ["count(orders.*)", "sum(orders.order_total)"],
-  "filter": ["orders.status in ('completed', 'placed')"],
+  "filters": ["orders.status in ('completed', 'placed')"],
   "order": [{"field": "orders.stores.name", "direction": "asc"}],
   "limit": 20
 }

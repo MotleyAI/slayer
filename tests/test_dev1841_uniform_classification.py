@@ -101,7 +101,7 @@ class TestEveryConsumerRoleAvoidsTheFan:
         star = QueryMetric(metric="count(customers.*)", alias="n")
         resp = await engine.execute(
             cust_q(dimensions=["orders.status"], metrics=[star],
-                   filter=["sum(customers.spend) > 450"],
+                   filters=["sum(customers.spend) > 450"],
                    to_many_handling="associate"))
         # Correct ok=420 fails > 450 → ok dropped; a fanned 520 would keep it.
         keys = set(status_key(resp))

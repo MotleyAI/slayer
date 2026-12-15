@@ -297,7 +297,7 @@ class TestCompositeInFilterAndOrder:
         got = by_signup(await attr_engine.execute(SlayerQuery(
             population="orders", time_dimensions=signup_td(),
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="a")],
-            filter=[f"change({CM}) + sum(orders.amount) > 0"],
+            filters=[f"change({CM}) + sum(orders.amount) > 0"],
         )))
         # composite = [None, 150, -113] → only 2024-02 survives.
         assert set(got) == {"2024-02"}
@@ -337,13 +337,13 @@ class TestTermAloneExecutionParity:
             population="orders", dimensions=[QueryDimension(field="orders.customer_id")],
             time_dimensions=self._month_orders_td(),
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="a")],
-            filter=[self._FILTER])))
+            filters=[self._FILTER])))
         with_proj = keyed(await attr_engine.execute(SlayerQuery(
             population="orders", dimensions=[QueryDimension(field="orders.customer_id")],
             time_dimensions=self._month_orders_td(),
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="a"),
                       QueryMetric(metric="change(sum(orders.amount))", alias="ch")],
-            filter=[self._FILTER])))
+            filters=[self._FILTER])))
         # per customer over order months: c1 last change −5, c2 −20 (both kept
         # whole); c3 has one month, change NULL → dropped.
         expected_amounts = {(1, "2024-01"): 20.0, (1, "2024-02"): 15.0,
@@ -369,7 +369,7 @@ class TestMaskPlacementExecuted:
         got = by_signup(await attr_engine.execute(SlayerQuery(
             population="orders", time_dimensions=signup_td(),
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="a")],
-            filter=["orders.amount > 10"],
+            filters=["orders.amount > 10"],
         )))
         assert set(got) == {"2024-01", "2024-02"}
         _approx_or_none(got["2024-01"]["a"], 35.0)
@@ -379,7 +379,7 @@ class TestMaskPlacementExecuted:
         got = by_signup(await attr_engine.execute(SlayerQuery(
             population="orders", time_dimensions=signup_td(),
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="a")],
-            filter=["sum(orders.amount) > 50"],
+            filters=["sum(orders.amount) > 50"],
         )))
         assert set(got) == {"2024-02"}
         _approx_or_none(got["2024-02"]["a"], 100.0)

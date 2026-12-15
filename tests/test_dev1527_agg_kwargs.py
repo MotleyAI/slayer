@@ -251,7 +251,7 @@ class TestDev1527KwargExpansion:
             population="orders",
             dimensions=["orders.id"],
             metrics=[QueryMetric(metric="weighted_avg(orders.amount, weight=orders.region_weight)")],
-            filter=["weighted_avg(orders.amount, weight=orders.region_weight) > 5"],
+            filters=["weighted_avg(orders.amount, weight=orders.region_weight) > 5"],
         )
         sql = await _engine_generate(
             query=query, dataset=orders, extra_datasets=[_customers(), _regions()],

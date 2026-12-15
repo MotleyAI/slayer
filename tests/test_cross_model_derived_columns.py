@@ -602,7 +602,7 @@ async def test_filter_referencing_derived_column(tmp_path) -> None:
     query = SlayerQuery(
         population="A",
         dimensions=[QueryDimension(field="A.bar")],
-        filter=["B.foo_normalized > 0.5"],
+        filters=["B.foo_normalized > 0.5"],
     )
     sql = await _gen_sql(engine, query, model_a)
     norm = _norm(sql)
@@ -789,7 +789,7 @@ async def test_multihop_filter_on_derived_target_column(tmp_path) -> None:
     query = SlayerQuery(
         population="A",
         dimensions=[QueryDimension(field="A.bar")],
-        filter=["B.C.x_derived > 0"],
+        filters=["B.C.x_derived > 0"],
     )
     sql = await _gen_sql(engine, query, model_a)
     norm = _norm(sql)
@@ -1078,7 +1078,7 @@ async def test_dev1334_query_filter_on_bare_derived_col_with_cross_table_sql_add
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-        filter=["orders.is_eu = 1"],
+        filters=["orders.is_eu = 1"],
     )
     sql = await _gen_sql(engine, query, orders)
     assert "customers" in _join_aliases(sql), (
@@ -1117,7 +1117,7 @@ async def test_dev1334_query_filter_on_chained_local_derived_cols_adds_join(
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-        filter=["orders.is_premium_eu = 1"],
+        filters=["orders.is_premium_eu = 1"],
     )
     sql = await _gen_sql(engine, query, orders)
     assert "customers" in _join_aliases(sql), (
@@ -1167,7 +1167,7 @@ async def test_dev1334_query_filter_on_multi_hop_derived_col_adds_all_prefixes(
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-        filter=["orders.region_label = 'US'"],
+        filters=["orders.region_label = 'US'"],
     )
     sql = await _gen_sql(engine, query, orders)
     aliases = _join_aliases(sql)
@@ -1625,7 +1625,7 @@ async def test_dev1334_filter_with_mixed_dotted_and_bare_derived_refs(tmp_path) 
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
         # Dotted ref → warehouses; bare-name ref → customers (via is_eu's chain).
-        filter=["orders.is_eu = 1 and warehouses.name = 'WH-1'"],
+        filters=["orders.is_eu = 1 and warehouses.name = 'WH-1'"],
     )
     sql = await _gen_sql(engine, query, orders)
     aliases = _join_aliases(sql)
@@ -1658,7 +1658,7 @@ async def test_dev1334_filter_with_various_comparison_operators_on_derived_col(
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-        filter=[filter_expr],
+        filters=[filter_expr],
     )
     sql = await _gen_sql(engine, query, orders)
     assert "customers" in _join_aliases(sql), (
@@ -1693,7 +1693,7 @@ async def test_dev1334_filter_on_self_referential_derived_chain_raises_cycle_err
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-        filter=["orders.a = 0"],
+        filters=["orders.a = 0"],
     )
     with pytest.raises(ValueError, match=r"[Cc]ircular|[Cc]ycle") as exc_info:
         await _gen_sql(engine, query, orders)
@@ -1735,7 +1735,7 @@ async def test_dev1334_dialect_threaded_into_join_discovery(tmp_path) -> None:
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-        filter=["orders.bracket_eu = 1"],
+        filters=["orders.bracket_eu = 1"],
     )
     sql = await _gen_sql(engine, query, orders, dialect="tsql")
     assert "customers" in _join_aliases(sql, dialect="tsql"), (

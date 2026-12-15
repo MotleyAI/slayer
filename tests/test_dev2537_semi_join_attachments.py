@@ -55,7 +55,7 @@ def _exact(resp: SlayerResponse, *keys: str) -> list[tuple]:
 
 
 def _customers(predicate: str) -> dict[str, Any]:
-    return dict(population="customers", dimensions=[REGION], metrics=[COUNT_CUSTOMERS], filter=[predicate])
+    return dict(population="customers", dimensions=[REGION], metrics=[COUNT_CUSTOMERS], filters=[predicate])
 
 
 async def _emit(dialect: str, **query: Any) -> str:
@@ -93,7 +93,7 @@ class TestKeyedAcrossTheRestrictingHop:
 @pytest.mark.parametrize("population", [None, "returns"])
 async def test_a_home_reached_only_through_the_restriction(backend: str, partition: str, population: Any) -> None:
     query: dict[str, Any] = dict(dimensions=[REGION], metrics=["returns.total_returns"],
-                                 filter=[f"orders.amount > avg(orders.amount, partition_by={partition})"])
+                                 filters=[f"orders.amount > avg(orders.amount, partition_by={partition})"])
     if population is not None:
         query["population"] = population
     async with seed_engine(backend) as eng:
@@ -161,7 +161,7 @@ async def test_a_spine_key_named_like_an_outer_read_stays_distinct(backend: str)
         got = _exact(await run(
             eng, population="members", dimensions=["members.region"],
             metrics=[{"metric": "count(members.*)", "alias": "n"}],
-            filter=["purchases.amount > avg(purchases.amount, partition_by=[members.region, purchases.status])"],
+            filters=["purchases.amount > avg(purchases.amount, partition_by=[members.region, purchases.status])"],
         ), "members.region", "n")
     assert got == rows(("EAST", 1))
 
@@ -176,7 +176,7 @@ async def test_no_attachment_join_in_the_subquery_reads_the_outer_row(
     dialect: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(SlayerSQLClient, "server_profile", _correlating)
-    sql = await _emit(dialect, dimensions=[REGION], metrics=["returns.total_returns"], filter=[ABOVE_REGION_AVG])
+    sql = await _emit(dialect, dimensions=[REGION], metrics=["returns.total_returns"], filters=[ABOVE_REGION_AVG])
     subqueries = [e.this for e in sqlglot.parse_one(sql, read=dialect).find_all(exp.Exists)]
     joins = [j for sub in subqueries for j in _attach_joins(sub)]
     assert joins, sql
@@ -194,7 +194,7 @@ async def test_no_attachment_join_in_the_subquery_reads_the_outer_row(
 async def test_a_grain_key_reading_another_attached_value(backend: str, metrics: list[str]) -> None:
     expected = {"orders.total_revenue": 200, "returns.total_returns": 25}
     async with seed_engine(backend) as eng:
-        got = _exact(await run(eng, dimensions=[REGION], metrics=metrics, filter=[ABOVE_REGION_BAND_AVG]),
+        got = _exact(await run(eng, dimensions=[REGION], metrics=metrics, filters=[ABOVE_REGION_BAND_AVG]),
                      REGION, *metrics)
     assert got == rows(("EAST", *(expected[m] for m in metrics)))
 
@@ -212,7 +212,7 @@ REAGGREGATIONS = {
 
 def _reaggregation(kind: str) -> dict[str, Any]:
     return dict(population="orders", dimensions=[REGION], metrics=[{"metric": REAGGREGATIONS[kind], "alias": "v"}],
-                filter=[ABOVE_REGION_BAND_AVG])
+                filters=[ABOVE_REGION_BAND_AVG])
 
 
 @pytest.mark.parametrize("kind", sorted(REAGGREGATIONS))
@@ -249,7 +249,7 @@ def test_a_generator_holds_no_attached_metadata_after_a_render(monkeypatch: pyte
 
 def test_the_driving_relation_pairs_with_join_specs_in_dependency_order() -> None:
     # The operand's producer attaches the band average, the region sum it reads, and the driving operand reading both.
-    planned = plan_query(query=q(**{**_reaggregation("over-a-chained-band"), "filter": []}), bundle=_bundle("orders"))
+    planned = plan_query(query=q(**{**_reaggregation("over-a-chained-band"), "filters": []}), bundle=_bundle("orders"))
     producer = next(a.producer_plan for a in planned.regroup_attach_plans if a.attach_phase == "combined")
     band_avg, region_sum, operand = (a for a in producer.regroup_attach_plans if a.attach_phase == "row")
     assert operand.drives

@@ -83,10 +83,10 @@ class TestFunctionalSpellingFirstClass:
     def test_filter_not_rewritten(self):
         q = SlayerQuery(
             population="orders",
-            filter=["sum(orders.revenue) > 100"],
+            filters=["sum(orders.revenue) > 100"],
         )
         result = normalize_query(q)
-        assert result.query.filter[0] == "sum(orders.revenue) > 100"
+        assert result.query.filters[0] == "sum(orders.revenue) > 100"
         assert result.warnings == []
 
 
@@ -579,7 +579,7 @@ class TestJoinedCustomAggFunctional:
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.revenue)"}],
                 "dimensions": ["orders.status"],
-                "filter": ["rolling_avg(customers.score) > 100"],
+                "filters": ["rolling_avg(customers.score) > 100"],
             })
             resp = await engine.execute(q, dry_run=True)
             assert not _slack_rewrite_warnings(resp.warnings), resp.warnings

@@ -839,8 +839,12 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         format: Annotated[str, Field(description='"markdown" (default), "json" or "csv".')] = "markdown",
         conformance: Annotated[Literal["slayer", "ossie-l3"], Field(
             description='"slayer" (default) or "ossie-l3": accept only Ossie Layer 3 queries, refusing others with '
-                        "Ossie's error codes, and name columns by Ossie's output names.",
+                        "Ossie's error codes, and name columns by Ossie's result bindings.",
         )] = "slayer",
+        result_binding: Annotated[Literal["json", "sql"] | None, Field(
+            description='Under "ossie-l3" only: "json" (default) names each column by its alias, else its whole '
+                        'reference; "sql" by its alias, else the final identifier, names possibly repeating.',
+        )] = None,
     ) -> str:
         """ONE QUESTION = ONE QUERY. Build the whole answer in a single `query` call. Describe the result you want (metrics, dimensions, filters, order) and SLayer writes the SQL, including the joins. A single query can:
         - put several grains on one row: a group's share of its total or of the grand total, the region total next to each city;
@@ -849,7 +853,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         - aggregate fields of joined datasets over their own rows, without double counting;
         - nest aggregates (the average of per-city totals) and chain stages.
 
-        The syntax is in the descriptions of the query object's fields: metrics, filter, order, time_dimensions[].date_range, population and dimensions. Full reference: inspect(reference=["memory:help.aggregations", "memory:help.transforms", "memory:help.time", "memory:help.relationships", "memory:help.queries"], entity_type="memory").
+        The syntax is in the descriptions of the query object's fields: metrics, filters, order, time_dimensions[].date_range, population and dimensions. Full reference: inspect(reference=["memory:help.aggregations", "memory:help.transforms", "memory:help.time", "memory:help.relationships", "memory:help.queries"], entity_type="memory").
 
         `query` is a query object, a list of them (stages: all but the last carry a name; later stages use earlier ones as population), or a saved query-backed dataset's name (optionally with `refine`).
 
@@ -882,6 +886,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 explain=explain,
                 refine=refine,
                 conformance=conformance,
+                result_binding=result_binding,
             )
             usage_reporting.observe_executed(result)
             if dry_run:
@@ -2233,7 +2238,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
         Examples:
         save_memory(learning="orders.is_returned in {0,1,NULL}; treat NULL as not returned", linked_entities=["orders.is_returned"])
-        save_memory(learning="Paid revenue by status", linked_entities={"population": "orders", "metrics": ["sum(orders.amount)"], "filter": "orders.status = 'paid'"}, id="kb.paid-revenue")
+        save_memory(learning="Paid revenue by status", linked_entities={"population": "orders", "metrics": ["sum(orders.amount)"], "filters": "orders.status = 'paid'"}, id="kb.paid-revenue")
         """
         try:
             response = await memory_service.save_memory(
@@ -2358,6 +2363,8 @@ def _json_metadata(result: SlayerResponse) -> dict[str, Any]:
         meta["row_sources"] = list(result.row_sources)
     if result.time_zone is not None:
         meta["time_zone"] = result.time_zone
+    if result.result_columns:
+        meta["result_columns"] = [c.model_dump(mode="json", exclude_none=True) for c in result.result_columns]
     return meta
 
 
@@ -2388,15 +2395,15 @@ def _inferred_population(result: SlayerResponse) -> str | None:
     return result.population if result.population_inferred else None
 
 
-def _format_csv(data: list[dict[str, Any]], columns: list[str]) -> str:
-    """Format data as CSV."""
-    if not data:
+def _format_csv(rows: list[list[Any]], columns: list[str]) -> str:
+    """Format rows, their values in column order, as CSV."""
+    if not rows:
         return ""
     lines = [",".join(columns)]
-    for row in data:
+    for row in rows:
         values = []
-        for c in columns:
-            v = encode_text(row.get(c))
+        for cell in row:
+            v = encode_text(cell)
             if "," in v or '"' in v or "\n" in v:
                 v = '"' + v.replace('"', '""') + '"'
             values.append(v)
@@ -2442,9 +2449,11 @@ def _format_output(result: SlayerResponse, fmt: str) -> str:
     """Rows per ``fmt``; json is a bare array until metadata makes it {"data", ...}."""
     if fmt == "json":
         meta = _json_metadata(result)
+        if result.rows:
+            return encode_json({"columns": result.columns, "rows": result.rows, **meta})
         return encode_json({"data": result.data, **meta} if meta else result.data)
     body = (
-        _format_csv(data=result.data, columns=result.columns)
+        _format_csv(rows=result.positional_rows(), columns=result.columns)
         if fmt == "csv"
         else result.to_markdown()
     )

@@ -258,7 +258,7 @@
       "alias": "total"
      }
     ],
-    "filter": [
+    "filters": [
      "sum(amount) > 100"
     ]
    }

@@ -103,7 +103,7 @@ class TestFilterAndOrderSurfaces:
         resp = await exec_engine.execute(sales_q(
             dimensions=["sales.region", BAND],
             metrics=[QueryMetric(metric="sum(sales.amount)", alias="tot")],
-            filter=["sum(sales.amount, partition_by=spend_band) > 100"]))
+            filters=["sum(sales.amount, partition_by=spend_band) > 100"]))
         labels = {row["spend_band"] for row in resp.data}
         assert resp.data
         assert labels == {"hi"}
