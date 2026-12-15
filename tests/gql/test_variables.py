@@ -170,10 +170,10 @@ def test_a_variable_graphql_cannot_name(tmp_path: Path, default: int | None) -> 
 @pytest.mark.parametrize("declared", [{"bad-name": 1}, {"__lim": 3}])
 def test_a_declared_variable_graphql_cannot_name(tmp_path: Path, declared: dict[str, int]) -> None:
     """``bad-name`` is used by nothing; ``__lim`` by a saved metric, whose query takes the default."""
-    limited = DatasetMetric(name="limited", expression="count(*) FILTER (WHERE id <= {__lim})")
-    client = _client(tmp_path, orders=variable_orders(
-        metrics=[DatasetMetric(name="revenue", expression="sum(amount)"), *VARIABLE_METRICS, limited],
-        query_variables={**VARIABLE_DEFAULTS, **declared}))
+    metrics = [DatasetMetric(name="revenue", expression="sum(amount)"), *VARIABLE_METRICS]
+    if "__lim" in declared:
+        metrics.append(DatasetMetric(name="limited", expression="count(*) FILTER (WHERE id <= {__lim})"))
+    client = _client(tmp_path, orders=variable_orders(metrics=metrics, query_variables={**VARIABLE_DEFAULTS, **declared}))
     assert _input(client, "orders") == {"floor": "Value", "min_amount": "Value", "max_amount": "Value!",
                                          "wanted": "Value!"}
     assert _skipped(client) == []

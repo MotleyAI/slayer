@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from slayer.core.aggregation_eligibility import AggregationParameter, aggregation_parameters, parameter_fields
+from slayer.core.aggregation_eligibility import AggregationParameter
 from slayer.core.enums import (
     BUILTIN_AGGREGATION_DESCRIPTIONS,
     LIST_AGGREGATIONS,
@@ -27,7 +28,7 @@ from slayer.core.granularity import (
     nests_into,
     resolve_granularity,
 )
-from slayer.graphql.names import ROW_COUNT, GraphQLNames, exposed_functions
+from slayer.graphql.names import ROW_COUNT, GraphQLNames, OfferedFunction, parameter_choices
 from slayer.core.models import DatasetField, SlayerDataset, builtin_semantics
 from slayer.core.syntax import (
     AggCall,
@@ -117,21 +118,19 @@ def function_text(field: str, *, function: str, arguments: tuple[tuple[str, Any]
 
 
 def _stand_ins(
-    dataset: SlayerDataset, *, function: str, left_out: set[tuple[str, str]],
+    dataset: SlayerDataset, *, function: str, offered: OfferedFunction, left_out: set[tuple[str, str]],
 ) -> tuple[tuple[str, Any], ...]:
     """A value for each parameter of ``function`` that has no default, so that its call plans: ``0.5`` for a
     percentile's fraction, ``0`` for any other number, and the first field a field parameter takes."""
     out: list[tuple[str, Any]] = []
-    for parameter in aggregation_parameters(dataset, agg=function):
+    for parameter in offered.parameters:
         if not parameter.required:
             continue
         if parameter.kind == "number":
             fraction = function in PERCENTILE_AGGREGATIONS
             out.append((parameter.name, SyntaxLiteral(value=Decimal("0.5") if fraction else Decimal(0))))
-            continue
-        fields = [f for f in parameter_fields(dataset, kind=parameter.kind) if ("field", f) not in left_out]
-        if fields:
-            out.append((parameter.name, Ref(name=fields[0])))
+        else:
+            out.append((parameter.name, Ref(name=parameter_choices(dataset, kind=parameter.kind, left_out=left_out)[0])))
     return tuple(out)
 
 
@@ -187,12 +186,12 @@ def row_count() -> Member:
 
 
 def functions(
-    dataset: SlayerDataset, *, left_out: set[tuple[str, str]], returned: dict[str, ReturnedType],
+    dataset: SlayerDataset, *, offered: dict[str, OfferedFunction], returned: dict[str, ReturnedType],
 ) -> dict[str, list[Member]]:
-    """Each function under ``aggregate``, a metric per exposed field taking it; built-ins by name, then custom."""
+    """Each ``offered`` function under ``aggregate``, a metric per exposed field taking it."""
     fields: dict[str, DatasetField] = {f.name: f for f in dataset.fields}
-    return {fn: [_function_member(fields[name], function=fn, returned=returned) for name in names]
-            for fn, names in exposed_functions(dataset, left_out=left_out).items()}
+    return {fn: [_function_member(fields[name], function=fn, returned=returned) for name in found.fields]
+            for fn, found in offered.items()}
 
 
 def _function_member(field: DatasetField, *, function: str, returned: dict[str, ReturnedType]) -> Member:
@@ -355,7 +354,7 @@ async def _dataset_types(
 
 async def returned_types(
     engine: SlayerQueryEngine, *, datasets_by_datasource: dict[str, list[SlayerDataset]], names: GraphQLNames,
-    database_types: dict[str, str], kept: TypeCache,
+    database_types: Mapping[str, str | None], kept: TypeCache,
 ) -> ReturnedTypes:
     """The returned type of every exposed saved metric and function of every exposed dataset; reads no database.
     A dataset whose inputs ``kept`` holds is not planned again."""
@@ -367,10 +366,10 @@ async def returned_types(
                 continue
             left_out = names.left_out(datasource=datasource, dataset=dataset.name)
             metrics = [m.name for m in dataset.metrics if m.name is not None and ("metric", m.name) not in left_out]
-            stands_for = _representatives(dataset, functions=exposed_functions(dataset, left_out=left_out),
+            stands_for = _representatives(dataset, functions=names.offered(datasource=datasource, dataset=dataset.name),
                                           left_out=left_out)
             calls = list(dict.fromkeys(stands_for.values()))
-            key = (database_types.get(datasource, ""), dataset.name, *metrics, "|", *calls, "|",
+            key = (database_types.get(datasource) or "", dataset.name, *metrics, "|", *calls, "|",
                    components[dataset.name])
             typed = kept.get(key)
             if typed is None:
@@ -384,7 +383,7 @@ async def returned_types(
 
 
 def _representatives(
-    dataset: SlayerDataset, *, functions: dict[str, list[str]], left_out: set[tuple[str, str]],
+    dataset: SlayerDataset, *, functions: dict[str, OfferedFunction], left_out: set[tuple[str, str]],
 ) -> dict[str, str]:
     """Each function call to type, with the call typed in its place: the first call of the same function over a
     field of the same declared type, since the planned type follows the declared type; a field with no declared
@@ -394,11 +393,11 @@ def _representatives(
                 if f.datatype is not None and f.load_warning is None}
     first: dict[tuple[str, object], str] = {}
     out: dict[str, str] = {}
-    for fn, fields in functions.items():
+    for fn, offered in functions.items():
         if fn in LIST_AGGREGATIONS:
             continue
-        arguments = _stand_ins(dataset, function=fn, left_out=left_out)
-        for field in fields:
+        arguments = _stand_ins(dataset, function=fn, offered=offered, left_out=left_out)
+        for field in offered.fields:
             key = (fn, declared.get(field, field))
             out[function_text(field, function=fn)] = first.setdefault(
                 key, function_text(field, function=fn, arguments=arguments))

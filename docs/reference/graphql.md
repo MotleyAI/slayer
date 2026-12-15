@@ -201,15 +201,15 @@ REST, MCP and SLayer SQL still read a left-out name. You learn about it in three
 
   | Reason | Meaning |
   | -- | -- |
-  | `invalid name` | The name is not a valid GraphQL name, or it starts with `__`. |
+  | `invalid name` | The name is not a valid GraphQL name, or it starts with `__`. For an aggregation, this can also be a parameter without a default whose name is such a name. |
   | `reserved name` | GraphQL uses the name itself: a member named `aggregate`, `and`, `or`, `not`, `null`, `true` or `false`, a custom aggregation named `count`, a custom granularity named `value`, a datasource named `_meta`, or a dataset with a query variable that starts with `__slayer_`. |
   | `collision` | Another name of the same type, or another adjusted datasource or dataset name, is the same. A field with the name of an aggregation parameter is also listed with this reason: it is left out of the `where` and `orderBy` inputs of that function only (see [Aggregation arguments](#aggregation-arguments)). |
   | `coinciding type names` | Two datasets, or a dataset and a fixed type, would get the same type name. |
-  | `needs a variable` | The dataset, or one of its saved metrics, needs a variable that has no default and whose name starts with `__`, which a GraphQL request cannot pass. |
+  | `needs a variable` | The dataset, or one of its saved metrics, needs a variable that has no default and whose name is not a valid GraphQL name or starts with `__`, which a GraphQL request cannot pass. |
   | `not a simple path` | The relationship leads back to its own dataset. |
   | `unaddressable relationship` | The relationships between two datasets have no name of their own to tell them apart. |
   | `failed to load` | The stored document of the datasource, dataset, semantic model, relationship or model-scoped metric cannot be loaded. A semantic model that fails lists each dataset it holds, or itself as `semantic_model` when those cannot be read. |
-  | `failed to build` | The dataset's types failed to build. |
+  | `failed to build` | The dataset's types failed to build, or the engine cannot read an aggregation's expression on the datasource's dialect. |
 
 Type names come from exact names, so they never depend on the order of members or datasets. A dataset's types start
 with the datasource's GraphQL name, an underscore and the dataset's name, as in `jaffle_shop_orders` and
@@ -221,8 +221,9 @@ same type name, for example `orders` and `orders_Aggregate`, both are left out a
 [aggregation arguments](#aggregation-arguments) and [query variables](#query-variables).
 
 A dataset whose query uses a variable, such as a `{region}` in its SQL or a `{floor}` in a saved metric, takes the
-value in the `variables` argument of its field. See [Query variables](#query-variables). A GraphQL name cannot start
-with `__`, so a request cannot pass a variable with such a name. If that variable has a default, the default applies.
+value in the `variables` argument of its field. See [Query variables](#query-variables). A request cannot pass a
+variable whose name is not a valid GraphQL name or starts with `__`, such as a declared `bad-name` or `__limit`. If that
+variable has a default, the default applies.
 If it has none, the dataset is left out, and `_meta` and the save warning name every saved metric that needs it. Query
 that dataset with REST and `variables`. A dataset stored with a query variable that starts with `__slayer_`, which
 GraphQL uses for its own filter and argument values, is left out as a reserved name.
@@ -336,6 +337,11 @@ to every field you select under that function. Use aliases to get several values
 Each call is one metric of the query, with the meaning of the same call on `POST /query`, such as
 `percentile(orders.order_total, p=0.9)`.
 
+- The parameters are the names the engine reads in the aggregation's expression on the datasource's dialect: a
+  placeholder inside an SQL comment is none, and `{ step }` with spaces is one.
+- A parameter whose name is not a valid GraphQL name, or starts with `__`, is no argument. If it has a default, the
+  default always applies. If it has none, the function is left out, and `_meta` lists it with the reason
+  `invalid name`.
 - An argument is optional when the dataset gives the parameter a default, and required when it gives none. If you
   leave out an optional argument, or pass `null`, the default applies. The description of each argument names its
   default.
@@ -378,13 +384,15 @@ every field key of that object:
 A parameter key is not a field to sort by, so an `orderBy` entry still names exactly one field, and it is not a
 condition of the [limit](#limits) on `where`. If a field of the dataset has the name of a parameter of a function,
 the key means the parameter. You can still select that field under the function, and filter or sort by it under every
-other function, but not under that one. `_meta` lists the field with the reason `collision`, and saving the dataset
-warns.
+other function, but not under that one. `_meta` lists the field with the reason `collision`; saving the dataset does
+not warn, because the field stays in the API.
 
 ### Query variables
 
 A dataset can use query variables: a `{floor}` in a saved metric, or a `{region}` in its SQL or a filter. The dataset
 field passes their values in `variables`, an object with one key for each variable:
+
+!!! note "Illustrative schema"
 
 ```
 {
@@ -410,7 +418,8 @@ or a list of those. To send two values of one variable in one request, select th
   which can hold `null` where you expect values.
 - A saved metric that uses a variable gets no value when you read it through a relationship. `POST /query` has the
   same limit, and the dataset field fails with its error. Read such a metric from its own dataset.
-- A list in `variables` holds at most `SLAYER_GRAPHQL_MAX_LIST_VALUES` values.
+- One value in `variables` holds at most `SLAYER_GRAPHQL_MAX_LIST_VALUES` list elements, counted through every level
+  of nesting.
 
 ### Time zone
 
@@ -580,7 +589,7 @@ before you start the server:
 | `SLAYER_GRAPHQL_MAX_ROWS` | `100000` | Rows of all dataset fields of one request together |
 | `SLAYER_GRAPHQL_MAX_CONCURRENT_FIELDS` | `4` | Dataset fields of one request that run at the same time |
 | `SLAYER_GRAPHQL_REBUILD_BACKOFF_SECONDS` | `10` | Seconds before a failed schema build is tried again with unchanged models |
-| `SLAYER_GRAPHQL_MAX_LIST_VALUES` | `1000` | Values in one `in`, `notIn`, or list `eq` or `ne` operand of a dataset field's `where`, and in one list of its `variables` |
+| `SLAYER_GRAPHQL_MAX_LIST_VALUES` | `1000` | Values in one `in`, `notIn`, or list `eq` or `ne` operand of a dataset field's `where`, and the list elements of one value of its `variables`, at every level of nesting |
 | `SLAYER_GRAPHQL_MAX_WHERE_CONDITIONS` | `100` | Conditions in a dataset field's `where`: one per operator on a member, one per value of an `in` or `notIn` on a time field or a granularity |
 | `SLAYER_GRAPHQL_INTROSPECTION_CACHE_BYTES` | `67108864` | Bytes of encoded introspection answers kept per schema, at most 32 answers; the least recently used goes first, and a larger answer is not kept |
 | `SLAYER_GRAPHQL_INTROSPECTION` | `on` | `off` refuses introspection queries and `_meta`, and errors then suggest no names; `on`/`off` and `1`/`0`/`true`/`false` in any case |

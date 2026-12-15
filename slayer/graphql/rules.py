@@ -163,6 +163,17 @@ def _by_element(member: Member) -> bool:
     return member.data_type in TIME_TYPES
 
 
+def _elements(value: Any) -> int:
+    """The elements of every list in ``value``, at every level of nesting."""
+    count, pending = 0, [value]
+    while pending:
+        found = pending.pop()
+        if isinstance(found, list):
+            count += len(found)
+            pending.extend(found)
+    return count
+
+
 def _where_refusal(where: Mapping[str, Any] | None, *, entry: DatasetEntry, at: str,
                    settings: GraphQLSettings) -> str | None:
     """Why a root field's ``where`` is refused: a list or a condition count over its maximum."""
@@ -191,10 +202,10 @@ def _root_refusal(
         refusal = paths.value(arguments.get(name), spec=entry.root, visited=visited)
         if refusal:
             return refusal
-    longest = max((len(v) for v in (arguments.get("variables") or {}).values() if isinstance(v, list)), default=0)
-    if longest > settings.max_list_values:
-        return (f"A list in the variables of {at} holds {longest} values; at most {settings.max_list_values} are "
-                "allowed.")
+    largest = max((_elements(v) for v in (arguments.get("variables") or {}).values()), default=0)
+    if largest > settings.max_list_values:
+        return (f"A value in the variables of {at} holds {largest} list elements; at most {settings.max_list_values} "
+                "are allowed.")
     return _where_refusal(arguments.get("where"), entry=entry, at=at, settings=settings) or _order_refusal(
         arguments.get("orderBy", []), entry=entry, at=at) or _paging_refusal(arguments, at=at, max_limit=settings.max_limit)
 

@@ -4,13 +4,21 @@ from __future__ import annotations
 
 import re
 import threading
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from slayer.core.aggregation_eligibility import aggregation_parameters, custom_aggregations, offered_aggregations
+from slayer.core.aggregation_eligibility import (
+    AggregationParameter,
+    ParameterKind,
+    aggregation_parameters,
+    custom_aggregations,
+    offered_aggregations,
+    parameter_fields,
+)
 from slayer.core.enums import TEMPORAL_DATATYPES
+from slayer.core.errors import SlayerError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import SlayerDataset
 from slayer.core.query import extract_dataset_variables, reserved_query_variable
@@ -19,6 +27,7 @@ from slayer.core.relationship_walker import OrientedRelationship, canonical_toke
 from slayer.core.spine_names import TIME_SPINE_DATASET
 from slayer.core.syntax import variable_names
 from slayer.core.warnings import GraphQLNameWarning, SlayerWarning
+from slayer.engine.param_binding import aggregation_parameter_names
 from slayer.engine.query_engine import SlayerQueryEngine
 
 # Member names the GraphQL API cannot expose (exact case).
@@ -82,6 +91,16 @@ class AdjustedName(BaseModel):
     name: str
 
 
+class OfferedFunction(BaseModel):
+    """A function under ``aggregate``: the exposed fields it takes, and the parameters a caller sets, in argument
+    order."""
+
+    model_config = ConfigDict(frozen=True)
+
+    fields: list[str]
+    parameters: list[AggregationParameter] = Field(default_factory=list)
+
+
 class GraphQLNames(BaseModel):
     """The GraphQL name of each exposed datasource and dataset, and every name adjusted or left out."""
 
@@ -89,6 +108,12 @@ class GraphQLNames(BaseModel):
     datasets: dict[str, dict[str, str]] = Field(default_factory=dict)
     adjusted: list[AdjustedName] = Field(default_factory=list)
     skipped: list[SkippedName] = Field(default_factory=list)
+    # The functions under ``aggregate`` of each exposed dataset, by datasource and dataset.
+    functions: dict[str, dict[str, dict[str, OfferedFunction]]] = Field(default_factory=dict)
+
+    def offered(self, *, datasource: str, dataset: str) -> dict[str, OfferedFunction]:
+        """The functions under ``aggregate`` of an exposed dataset."""
+        return self.functions.get(datasource, {}).get(dataset, {})
 
     def left_out(self, *, datasource: str, dataset: str) -> set[tuple[str, str]]:
         """The ``(kind, name)`` of each member of a dataset that is left out."""
@@ -199,8 +224,42 @@ def unexposed_members(
     return out
 
 
-def exposed_functions(dataset: SlayerDataset, *, left_out: set[tuple[str, str]]) -> dict[str, list[str]]:
-    """Each function under ``aggregate`` with the exposed fields it takes: built-ins by name, then the dataset's own."""
+def parameter_choices(dataset: SlayerDataset, *, kind: ParameterKind, left_out: set[tuple[str, str]]) -> list[str]:
+    """The exposed fields a field parameter of ``kind`` takes: the values of its enum."""
+    return [f for f in parameter_fields(dataset, kind=kind) if ("field", f) not in left_out]
+
+
+def _caller_parameters(
+    dataset: SlayerDataset, *, function: str, left_out: set[tuple[str, str]], data_source_type: str | None,
+) -> list[AggregationParameter] | tuple[SkipReason, str] | None:
+    """The parameters of ``function`` a caller sets, or why it is skipped, or ``None`` when a required field
+    parameter has no field to take. A defaulted parameter that GraphQL cannot name, or with no field to take, is no
+    argument."""
+    try:
+        names = aggregation_parameter_names(dataset, agg=function, data_source_type=data_source_type)
+    except SlayerError as e:  # the engine cannot read the expression on this dialect
+        return "failed to build", str(e)
+    usable: list[AggregationParameter] = []
+    for parameter in aggregation_parameters(dataset, agg=function, names=names):
+        problem = name_problem(parameter.name, member=False)
+        if problem is not None:
+            if parameter.required:
+                return _INVALID_NAME, f"its parameter {parameter.name!r} has no default, and {problem[1]}"
+            continue
+        if parameter.kind != "number" and not parameter_choices(dataset, kind=parameter.kind, left_out=left_out):
+            if parameter.required:
+                return None
+            continue
+        usable.append(parameter)
+    return usable
+
+
+def exposed_functions(
+    dataset: SlayerDataset, *, datasource: str, left_out: set[tuple[str, str]], data_source_type: str | None,
+) -> tuple[dict[str, OfferedFunction], list[SkippedName]]:
+    """Each function under ``aggregate`` with the exposed fields it takes and its parameters, built-ins by name, then
+    the dataset's own; and each function left out for a parameter GraphQL cannot name or an expression the engine
+    cannot read on the datasource's dialect."""
     by_function: dict[str, list[str]] = {}
     for field, aggregations in offered_aggregations(dataset).items():
         if ("field", field) in left_out:
@@ -210,18 +269,27 @@ def exposed_functions(dataset: SlayerDataset, *, left_out: set[tuple[str, str]])
                 by_function.setdefault(aggregation, []).append(field)
     custom = custom_aggregations(dataset)
     order = [*sorted(n for n in by_function if n not in custom), *(n for n in custom if n in by_function)]
-    return {n: by_function[n] for n in order}
+    offered: dict[str, OfferedFunction] = {}
+    skipped: list[SkippedName] = []
+    for function in order:
+        found = _caller_parameters(dataset, function=function, left_out=left_out, data_source_type=data_source_type)
+        if isinstance(found, list):
+            offered[function] = OfferedFunction(fields=by_function[function], parameters=found)
+        elif found is not None:
+            skipped.append(SkippedName(datasource=datasource, dataset=dataset.name, member=function,
+                                       kind="aggregation", reason=found[0], detail=found[1]))
+    return offered, skipped
 
 
 def parameter_collisions(
-    dataset: SlayerDataset, *, datasource: str, functions: dict[str, list[str]],
+    dataset: SlayerDataset, *, datasource: str, functions: dict[str, OfferedFunction],
 ) -> list[SkippedName]:
     """Each exposed field that has the name of a parameter of a function taking it, once, with those functions: the
     parameter keeps the name in the function's ``where`` and ``orderBy`` inputs."""
     by_field: dict[str, list[str]] = {}
-    for function, fields in functions.items():
-        parameters = {p.name for p in aggregation_parameters(dataset, agg=function)}
-        for field in fields:
+    for function, offered in functions.items():
+        parameters = {p.name for p in offered.parameters}
+        for field in offered.fields:
             if field in parameters:
                 by_field.setdefault(field, []).append(function)
     return [SkippedName(
@@ -282,8 +350,8 @@ class _Round(BaseModel):
 
 
 def nameable_variable(name: str) -> bool:
-    """Whether a GraphQL client can give the query variable ``name``: GraphQL keeps names that start with ``__``."""
-    return not name.startswith("__")
+    """Whether a GraphQL client can give the query variable ``name``: a GraphQL name that GraphQL does not keep."""
+    return valid_graphql_name(name)
 
 
 def _variable_problem(dataset: SlayerDataset) -> tuple[SkipReason, str] | None:
@@ -337,7 +405,7 @@ class Decided(BaseModel):
     """What the rules that read one dataset's members decide: members left out, functions and time fields."""
 
     unexposed: list[SkippedName]
-    functions: dict[str, list[str]]
+    functions: dict[str, OfferedFunction]
     times: list[str]
     unaddressable: list[SkippedName]
 
@@ -371,31 +439,36 @@ class MemberRules:
         return self._variables[content]
 
     def decided_all(
-        self, *, datasource: str, in_play: dict[str, SlayerDataset], universe: dict[str, SlayerDataset],
+        self, *, datasource: str, data_source_type: str | None, in_play: dict[str, SlayerDataset],
+        universe: dict[str, SlayerDataset],
     ) -> dict[str, Decided]:
-        """The decisions for each dataset ``in_play``, by name, among every dataset of the ``universe``."""
+        """The decisions for each dataset ``in_play``, by name, among every dataset of the ``universe``, on the
+        dialect of ``data_source_type``."""
         index = _neighbour_index(universe)
-        return {name: self.decided(dataset, datasource=datasource, in_play=in_play, universe=universe,
-                                   neighbours=index[name])
+        return {name: self.decided(dataset, datasource=datasource, data_source_type=data_source_type,
+                                   in_play=in_play, universe=universe, neighbours=index[name])
                 for name, dataset in in_play.items()}
 
     def decided(
-        self, dataset: SlayerDataset, *, datasource: str, in_play: dict[str, SlayerDataset],
-        universe: dict[str, SlayerDataset], neighbours: set[str],
+        self, dataset: SlayerDataset, *, datasource: str, data_source_type: str | None,
+        in_play: dict[str, SlayerDataset], universe: dict[str, SlayerDataset], neighbours: set[str],
     ) -> Decided:
         """The decisions for ``dataset`` among the datasets ``in_play`` and every dataset of the ``universe``,
-        decided again only when its content, a neighbour's, or which neighbours are in play changed."""
+        decided again only when its content, a neighbour's, which neighbours are in play, or the datasource type
+        changed."""
         exposed = sorted(n for n in neighbours if n in in_play)
-        key = (datasource, self._content(dataset), *sorted(self._content(universe[n]) for n in neighbours), "|",
-               *exposed)
+        key = (datasource, data_source_type or "", self._content(dataset),
+               *sorted(self._content(universe[n]) for n in neighbours), "|", *exposed)
         found = self._kept.get(key)
         if found is None:
             local = {n: universe[n] for n in neighbours} | {dataset.name: dataset}
             shown = {*exposed, dataset.name}
             unexposed = unexposed_members(dataset, datasource=datasource, universe=local, exposed=shown)
             left_out = {(s.kind, s.member) for s in unexposed if s.member is not None}
-            functions = exposed_functions(dataset, left_out=left_out)
-            unexposed = [*unexposed, *parameter_collisions(dataset, datasource=datasource, functions=functions)]
+            functions, dropped = exposed_functions(dataset, datasource=datasource, left_out=left_out,
+                                                   data_source_type=data_source_type)
+            unexposed = [*unexposed, *dropped,
+                         *parameter_collisions(dataset, datasource=datasource, functions=functions)]
             found = self._kept[key] = Decided(
                 unexposed=unexposed, functions=functions,
                 times=time_fields(dataset, left_out=left_out),
@@ -447,7 +520,7 @@ def _round(by_datasource: dict[str, list[SlayerDataset]], *, excluded: set[_Key]
 
 def _type_skips(
     names: _Round, *, by_datasource: dict[str, list[SlayerDataset]], stored: dict[str, list[SlayerDataset]],
-    rules: MemberRules,
+    rules: MemberRules, types: Mapping[str, str | None],
 ) -> dict[_Key, SkippedName]:
     """Each dataset whose type names are invalid, or meet a fixed type, a namespace type or another dataset's."""
     fixed = {namespace_type_name(n): f"the namespace type of {ds!r}" for ds, n in names.namespaces.items()}
@@ -455,7 +528,7 @@ def _type_skips(
     owned: dict[_Key, list[str]] = {}
     for datasource, datasets in names.datasets.items():
         in_play = {d.name: d for d in by_datasource[datasource] if d.name in datasets}
-        decided = rules.decided_all(datasource=datasource, in_play=in_play,
+        decided = rules.decided_all(datasource=datasource, data_source_type=types.get(datasource), in_play=in_play,
                                     universe={d.name: d for d in stored[datasource]})
         for dataset_name, field in datasets.items():
             owned[(datasource, dataset_name)] = dataset_type_names(
@@ -498,6 +571,7 @@ def _add_datasets(out: GraphQLNames, *, datasource: str, datasets: dict[str, str
             out.adjusted.append(AdjustedName(datasource=datasource, dataset=dataset_name, original=dataset_name,
                                              name=field))
         out.skipped.extend(decided[dataset_name].unexposed)
+        out.functions.setdefault(datasource, {})[dataset_name] = decided[dataset_name].functions
         for skip in decided[dataset_name].unaddressable:
             pairs.setdefault(frozenset((skip.dataset or "", skip.member or "")), skip)
     for skip in pairs.values():
@@ -505,19 +579,23 @@ def _add_datasets(out: GraphQLNames, *, datasource: str, datasets: dict[str, str
 
 
 def graphql_names(
-    datasets_by_datasource: dict[str, list[SlayerDataset]], *, rules: MemberRules | None = None,
+    datasets_by_datasource: dict[str, list[SlayerDataset]], *, data_source_types: Mapping[str, str | None] | None = None,
+    rules: MemberRules | None = None,
 ) -> GraphQLNames:
     """The GraphQL names of the stored models; only datasources and datasets that expose something claim a name.
-    A dataset left out for its type names stays out of the next pass, until no more are left out. ``rules`` keeps
-    the per-dataset decisions between calls."""
+    A dataset left out for its type names stays out of the next pass, until no more are left out. Aggregations are
+    read on the dialect of each datasource's type in ``data_source_types``, an unknown one as the engine reads it.
+    ``rules`` keeps the per-dataset decisions between calls."""
     rules = MemberRules() if rules is None else rules
+    types: Mapping[str, str | None] = data_source_types or {}
     skipped: list[SkippedName] = []
     by_datasource = {ds: _queryable(datasets, datasource=ds, skipped=skipped, rules=rules)
                      for ds, datasets in sorted(datasets_by_datasource.items())}
     type_skips: dict[_Key, SkippedName] = {}
     while True:
         names = _round(by_datasource, excluded=set(type_skips))
-        found = _type_skips(names, by_datasource=by_datasource, stored=datasets_by_datasource, rules=rules)
+        found = _type_skips(names, by_datasource=by_datasource, stored=datasets_by_datasource, rules=rules,
+                            types=types)
         if not found:
             break
         type_skips.update(found)
@@ -529,7 +607,8 @@ def graphql_names(
             out.adjusted.append(AdjustedName(datasource=datasource, original=datasource, name=namespace))
         in_play = {d.name: d for d in by_datasource[datasource] if d.name in datasets}
         _add_datasets(out, datasource=datasource, datasets=datasets, decided=rules.decided_all(
-            datasource=datasource, in_play=in_play, universe={d.name: d for d in datasets_by_datasource[datasource]}))
+            datasource=datasource, data_source_type=types.get(datasource), in_play=in_play,
+            universe={d.name: d for d in datasets_by_datasource[datasource]}))
     out.skipped.sort(key=lambda s: (s.datasource, s.dataset or "", s.kind, s.member or ""))
     return out
 
@@ -551,18 +630,18 @@ def _unaddressable(
 
 def graphql_name_warnings(
     *, before: dict[str, list[SlayerDataset]], after: dict[str, list[SlayerDataset]], saved: SlayerDataset,
-    rules: MemberRules | None = None,
+    data_source_types: Mapping[str, str | None] | None = None, rules: MemberRules | None = None,
 ) -> list[GraphQLNameWarning]:
     """The save warnings of ``saved``: every name left out in it, and every name in another dataset that the save
     leaves out, and its saved metrics whose query needs a variable GraphQL cannot pass. A skip a datasource's name or
-    configuration causes is no dataset's to warn about."""
+    configuration causes is no dataset's to warn about, nor a field that stays in the API."""
     rules = MemberRules() if rules is None else rules
-    was = {_identity(s) for s in graphql_names(before, rules=rules).skipped}
+    was = {_identity(s) for s in graphql_names(before, data_source_types=data_source_types, rules=rules).skipped}
     warned: list[GraphQLNameWarning] = []
-    for skip in graphql_names(after, rules=rules).skipped:
+    for skip in graphql_names(after, data_source_types=data_source_types, rules=rules).skipped:
         own = (skip.datasource, skip.dataset) == (saved.data_source, saved.name)
         kind = skip.kind
-        if skip.dataset is None or kind in ("datasource", "semantic_model", "granularity") or not (
+        if skip.dataset is None or skip.functions or kind in ("datasource", "semantic_model", "granularity") or not (
                 own or _identity(skip) not in was):
             continue
         if skip.kind == "dataset" and skip.reason not in ("collision", _COINCIDING_TYPE_NAMES):
@@ -578,7 +657,7 @@ def graphql_name_warnings(
             data_source=saved.data_source, dataset=saved.name, member=needing[0][0], member_kind="metric",
             reason=_NEEDS_A_VARIABLE,
             detail=f"the GraphQL API cannot pass the variable{'s' if len(variables) > 1 else ''} "
-                   f"{', '.join(variables)}{named}: a GraphQL name cannot start with '__', and the dataset sets no "
+                   f"{', '.join(variables)}{named}: it is no GraphQL name a client can give, and the dataset sets no "
                    "default, so it leaves the whole dataset out"))
     return warned
 
@@ -592,10 +671,12 @@ class NameWarnings:
 
     def __call__(
         self, *, before: dict[str, list[SlayerDataset]], after: dict[str, list[SlayerDataset]], saved: SlayerDataset,
+        data_source_types: Mapping[str, str | None],
     ) -> Sequence[SlayerWarning]:
         with self._lock:
             try:
-                return graphql_name_warnings(before=before, after=after, saved=saved, rules=self._rules)
+                return graphql_name_warnings(before=before, after=after, saved=saved,
+                                             data_source_types=data_source_types, rules=self._rules)
             finally:
                 self._rules.prune()
 

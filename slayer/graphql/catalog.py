@@ -12,17 +12,19 @@ from typing import Any
 from graphql import GraphQLSchema
 from pydantic import BaseModel, ConfigDict, Field
 
-from slayer.core.aggregation_eligibility import AggregationParameter, aggregation_parameters, parameter_fields
+from slayer.core.aggregation_eligibility import AggregationParameter
 from slayer.core.granularity import CustomGranularity
 from slayer.core.query import extract_dataset_variables
 from slayer.graphql.names import (
     TIME_VALUE_FIELD,
     AdjustedName,
     GraphQLNames,
+    OfferedFunction,
     SkippedName,
     graphql_hops,
     hop_field_name,
     nameable_variable,
+    parameter_choices,
 )
 from slayer.core.models import SlayerDataset
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token, provably_to_one
@@ -187,11 +189,9 @@ class DatasetEntry(BaseModel):
         that the SQL or a filter of a dataset reached through relationship fields reads; one name is one field.
         A field is required only when the root dataset gives its variable no default."""
         found: dict[str, RootVariable] = {}
-        seen, frontier = {self.dataset}, [self.root]
-        while frontier:
-            spec = frontier.pop(0)
+        for spec in self._reached():
+            own = spec.name == self.dataset
             for variable in spec.variables.values():
-                own = spec.name == self.dataset
                 if not own and not variable.in_sql:
                     continue
                 field = found.setdefault(variable.name, RootVariable(
@@ -199,11 +199,17 @@ class DatasetEntry(BaseModel):
                 field.datasets.append(spec.name)
                 if variable.default is None:
                     field.undefaulted.append(spec.name)
+        return list(found.values())
+
+    def _reached(self) -> list[DatasetSpec]:
+        """The root dataset, then each dataset its relationship fields reach, breadth first."""
+        seen, reached = {self.dataset}, [self.root]
+        for spec in reached:  # grows while it is read
             for hop in spec.hops.values():
                 if hop.target not in seen and hop.target in self.datasets:
                     seen.add(hop.target)
-                    frontier.append(self.datasets[hop.target])
-        return list(found.values())
+                    reached.append(self.datasets[hop.target])
+        return reached
 
     def spec_at(self, fields: tuple[str, ...]) -> DatasetSpec:
         """The dataset the relationship ``fields`` lead to from the root."""
@@ -293,29 +299,25 @@ def _relationship_description(edge: OrientedRelationship, *, datasets: dict[str,
     return found[0].description if len(found) == 1 else None
 
 
-def _parameters(spec: DatasetSpec, *, dataset: SlayerDataset, left_out: set[tuple[str, str]]) -> None:
-    """``spec`` gains each function's parameters and the field enums they use. A parameter with a default whose
-    enum would be empty is no argument, and a function that requires one is left out."""
-    fields = {kind: [f for f in parameter_fields(dataset, kind=kind) if ("field", f) not in left_out]
-              for kind in ("numeric_field", "field")}
-    for function in list(spec.functions):
-        found = aggregation_parameters(dataset, agg=function)
-        usable = [p for p in found if p.kind == "number" or fields[p.kind]]
-        if any(p.required for p in found if p not in usable):
-            del spec.functions[function], spec.function_descriptions[function]
+def _parameters(
+    spec: DatasetSpec, *, dataset: SlayerDataset, offered: dict[str, OfferedFunction], left_out: set[tuple[str, str]],
+) -> None:
+    """``spec`` gains each function's parameters, their descriptions and the field enums they use."""
+    for function, found in offered.items():
+        if not found.parameters:
             continue
-        if usable:
-            spec.parameters[function] = usable
-            spec.parameter_descriptions[function] = {
-                p.name: parameter_description(dataset, function=function, parameter=p) for p in usable}
-        for parameter in usable:
+        spec.parameters[function] = found.parameters
+        spec.parameter_descriptions[function] = {
+            p.name: parameter_description(dataset, function=function, parameter=p) for p in found.parameters}
+        for parameter in found.parameters:
             if parameter.kind != "number":
-                spec.parameter_fields[parameter.kind] = fields[parameter.kind]
+                spec.parameter_fields[parameter.kind] = parameter_choices(dataset, kind=parameter.kind,
+                                                                          left_out=left_out)
 
 
 def _spec(
-    dataset: SlayerDataset, *, left_out: set[tuple[str, str]], shadowed: dict[str, set[str]],
-    datasets: dict[str, SlayerDataset], universe: dict[str, SlayerDataset],
+    dataset: SlayerDataset, *, left_out: set[tuple[str, str]], offered: dict[str, OfferedFunction],
+    shadowed: dict[str, set[str]], datasets: dict[str, SlayerDataset], universe: dict[str, SlayerDataset],
     returned: dict[str, ReturnedType], granularities: list[CustomGranularity], defined: list[CustomGranularity],
 ) -> DatasetSpec:
     """The dataset's members, functions under ``aggregate`` and relationships, less what GraphQL leaves out."""
@@ -323,10 +325,10 @@ def _spec(
     for kind, members in (("field", dimensions(dataset, granularities=granularities, defined=defined)),
                           ("metric", saved_metrics(dataset, returned=returned))):
         spec.members.update({m.name: m for m in members if (kind, m.name) not in left_out})
-    for function, members in functions(dataset, left_out=left_out, returned=returned).items():
+    for function, members in functions(dataset, offered=offered, returned=returned).items():
         spec.functions[function] = {m.name: m for m in members}
         spec.function_descriptions[function] = function_description(dataset, function=function)
-    _parameters(spec, dataset=dataset, left_out=left_out)
+    _parameters(spec, dataset=dataset, offered=offered, left_out=left_out)
     spec.shadowed = {fn: fields for fn, fields in shadowed.items() if fn in spec.functions}
     for edge in graphql_hops(dataset, universe=universe, exposed=datasets):
         token = canonical_token(edge)
@@ -350,6 +352,7 @@ def dataset_specs(
     for name, dataset in by_name.items():
         try:
             specs[fields[name]] = _spec(dataset, left_out=names.left_out(datasource=datasource, dataset=name),
+                                        offered=names.offered(datasource=datasource, dataset=name),
                                         shadowed=names.shadowed(datasource=datasource, dataset=name),
                                         datasets=by_name, universe=universe,
                                         returned=returned.get(datasource, {}).get(name, {}),

@@ -30,7 +30,7 @@ from slayer.core.syntax import (
     parse_expr,
 )
 from slayer.core.time_zones import check_zone
-from slayer.graphql.catalog import AGGREGATE, DatasetEntry, Resolved, call_segment, function_input, split_segment
+from slayer.graphql.catalog import AGGREGATE, DatasetEntry, DatasetSpec, Resolved, call_segment, function_input, split_segment
 from slayer.graphql.members import COUNT, Member, function_text
 from slayer.graphql.scalars import SCALARS
 from slayer.graphql.selection import Fragments, Path, collect
@@ -104,14 +104,7 @@ def order_leaves(item: Mapping[str, Any], *, entry: DatasetEntry, prefix: Path =
         if value is None:
             continue
         if key == AGGREGATE:
-            for function, inner in value.items():
-                if isinstance(inner, Mapping):
-                    arguments, fields = function_input(inner, parameters=spec.parameters.get(function, []))
-                    call = call_segment(function, arguments=arguments)
-                    found.extend(((*prefix, key, call, field), direction) for field, direction in fields.items()
-                                 if direction is not None)
-                elif inner is not None:
-                    found.append(((*prefix, key, function), inner))
+            found.extend(_aggregate_leaves(value, spec=spec, prefix=(*prefix, key)))
         elif key in spec.hops:
             found.extend(order_leaves(value, entry=entry, prefix=(*prefix, key)))
         elif isinstance(value, Mapping):
@@ -119,6 +112,20 @@ def order_leaves(item: Mapping[str, Any], *, entry: DatasetEntry, prefix: Path =
                          if direction is not None)
         else:
             found.append(((*prefix, key), value))
+    return found
+
+
+def _aggregate_leaves(value: Mapping[str, Any], *, spec: DatasetSpec, prefix: Path) -> list[tuple[Path, str]]:
+    """The leaves of an ``orderBy`` entry's ``aggregate`` object: each function's field keys under its call."""
+    found: list[tuple[Path, str]] = []
+    for function, inner in value.items():
+        if isinstance(inner, Mapping):
+            arguments, fields = function_input(inner, parameters=spec.parameters.get(function, []))
+            call = call_segment(function, arguments=arguments)
+            found.extend(((*prefix, call, field), direction) for field, direction in fields.items()
+                         if direction is not None)
+        elif inner is not None:
+            found.append(((*prefix, function), inner))
     return found
 
 

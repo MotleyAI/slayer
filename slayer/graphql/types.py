@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import re
 from collections.abc import Callable
@@ -31,6 +30,7 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.aggregation_eligibility import AggregationParameter
 from slayer.core.enums import DataType
+from slayer.core.format import encode_json
 from slayer.core.granularity import CustomGranularity, bucket_type
 from slayer.core.models import SlayerDataset
 from slayer.graphql.names import (
@@ -213,7 +213,6 @@ class _DatasetTypes:
         self.spec = spec
         self._all = all_types
         self._types = types
-        self._stem = stem
         self.stem = stem
         self._enums: dict[str, GraphQLEnumType] = {}
         self.time = {name: self._time_types(name, member=member)
@@ -227,7 +226,7 @@ class _DatasetTypes:
     def _own_type(self, kind: Kind, *, aggregate: bool) -> Any:
         """The dataset's own type of ``kind``: the plain one, or the one reached through a to-many hop."""
         tail = ("Aggregate" if aggregate else "") + _SUFFIX[kind]
-        name = f"{self._stem}_{tail}" if tail else self._stem
+        name = f"{self.stem}_{tail}" if tail else self.stem
         return _type(kind, name=name, fields=lambda: self._fields(kind, aggregate=aggregate),
                      description=self.spec.description if kind == "output" else None)
 
@@ -239,7 +238,7 @@ class _DatasetTypes:
                                               for g in member.grains}}
         about = {g: _DESCRIPTIONS[TIME_VALUE_FIELD] if g == TIME_VALUE_FIELD else f"The value truncated to its {g}."
                  for g in typed}
-        types = {kind: _type(kind, name=f"{self._stem}_Time{_SUFFIX[kind]}_{name}", fields={
+        types = {kind: _type(kind, name=f"{self.stem}_Time{_SUFFIX[kind]}_{name}", fields={
             g: _field(kind, of=self._types.leaf(m, kind=kind), description=about[g]) for g, m in typed.items()})
             for kind in _KINDS}
         return _TimeTypes(output=types["output"], where=types["where"], order=types["order"])
@@ -252,7 +251,7 @@ class _DatasetTypes:
             numeric = kind == "numeric_field"
             members = self.spec.members
             found = self._enums[kind] = GraphQLEnumType(
-                f"{self._stem}_{'NumericField' if numeric else 'Field'}",
+                f"{self.stem}_{'NumericField' if numeric else 'Field'}",
                 {f: GraphQLEnumValue(f, description=members[f].description if f in members else None)
                  for f in self.spec.parameter_fields[kind]},
                 description=("A numeric field of the dataset, as the value of an aggregation parameter." if numeric
@@ -297,9 +296,9 @@ class _DatasetTypes:
             hidden = spec.shadowed.get(fn, set()) if kind != "output" else set()
             inner.update({f: _field(kind, of=leaf(m, kind=kind), description=m.description)
                           for f, m in members.items() if f not in hidden})
-            of = _type(kind, name=f"{self._stem}_Aggregate{_SUFFIX[kind]}_{fn}", fields=inner)
+            of = _type(kind, name=f"{self.stem}_Aggregate{_SUFFIX[kind]}_{fn}", fields=inner)
             fields[fn] = self._function_field(kind, fn=fn, of=of)
-        return _type(kind, name=f"{self._stem}_AggregateFunctions{_SUFFIX[kind]}", fields=fields,
+        return _type(kind, name=f"{self.stem}_AggregateFunctions{_SUFFIX[kind]}", fields=fields,
                      description=_DESCRIPTIONS[AGGREGATE])
 
     def _fields(self, kind: Kind, *, aggregate: bool) -> dict[str, Any]:
@@ -329,7 +328,7 @@ def _variable_description(variable: RootVariable, *, root: str) -> str:
     readers = f" of {', '.join(variable.datasets)}" if others else ""
     about = f"The query variable {variable.name}{readers}."
     if variable.default is not None:
-        about += f" Without a value, the default applies: {json.dumps(variable.default)}."
+        about += f" Without a value, the default applies: {encode_json(variable.default)}."
     if variable.required:
         about += " The dataset sets no default, so a value is required."
     needing = [d for d in variable.undefaulted if d != root]
