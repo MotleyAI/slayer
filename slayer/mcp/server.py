@@ -1957,7 +1957,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         remove_concepts: Annotated[list[str] | None, Field(description="Concepts to remove, by name.")] = None,
         relationships: Annotated[list[dict[str, Any]] | None, Field(
             description='Relationships to add or replace by name: {"concept", "relationship": {"name", "roles", '
-                        '"verbalizes", ...}}, each pattern naming every role once as {Concept} or {Concept:role}.',
+                        '"verbalizes", ...}}, each pattern naming every role once as {Concept} or {Concept:<role>}.',
         )] = None,
         remove_relationships: Annotated[list[str] | None, Field(
             description="Relationships to remove, as Concept.name.",
