@@ -51,7 +51,8 @@ def planned_field(
     try:
         plan.translated = translate(
             entry, selection=selection, where=arguments.get("where"), order_by=arguments.get("orderBy"),
-            limit=plan.limit, offset=arguments.get("offset"), time_zone=arguments.get("timeZone"))
+            limit=plan.limit, offset=arguments.get("offset"), time_zone=arguments.get("timeZone"),
+            variables=arguments.get("variables"))
     except Exception as exc:  # answered as the field's error once the fields run
         plan.failure = exc
     return plan

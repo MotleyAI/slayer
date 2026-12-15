@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
+from slayer.core.models import DatasetMetric
 from slayer.graphql.settings import GraphQLSettings
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._graphql_fixtures import gql
+from tests._graphql_fixtures import VARIABLE_DEFAULTS, VARIABLE_METRICS, build_parameter_shop, gql, serving, variable_orders
 
 _IN = "query($ids: [Long]) { shop { orders(where: {id: {in: $ids}}) { id } } }"
+_PICKED = 'query($ids: Value) { shop { orders(variables: {ids: $ids, max_amount: 1000, wanted: "paid"}) { picked } } }'
+
+
+@pytest.fixture
+def picking(tmp_path: Path) -> TestClient:
+    """The variable scenario data with ``picked``, which reads the list variable ``ids``."""
+    picked = DatasetMetric(name="picked", expression="count(*) FILTER (WHERE id IN {ids})")
+    return serving(create_app(storage=build_parameter_shop(tmp_path / "picking", orders=variable_orders(
+        metrics=[*VARIABLE_METRICS, picked], query_variables={**VARIABLE_DEFAULTS, "ids": [1]}))))
 
 
 def _refused(response: Any, *, naming: str) -> None:
@@ -43,6 +54,18 @@ def test_a_list_over_the_maximum(client: TestClient, no_engine: list[object]) ->
     _refused(gql(client, "{ shop { orders(where: {id: {in: %s}}) { id } } }" % ids), naming="1000")
     _refused(gql(client, _IN, {"ids": ids}), naming="1000")
     assert no_engine == []
+
+
+def test_nested_lists_count_together(picking: TestClient, no_engine: list[object]) -> None:
+    _refused(gql(picking, _PICKED, {"ids": [list(range(1001))]}), naming="1000")
+    _refused(gql(picking, _PICKED, {"ids": [list(range(600)), list(range(600, 1200))]}), naming="1000")
+    assert no_engine == []
+
+
+def test_a_variables_list_at_the_maximum(picking: TestClient) -> None:
+    response = gql(picking, _PICKED, {"ids": list(range(1000))})
+    _ran(response)
+    assert response.json()["data"]["shop"]["orders"] == [{"picked": 6}]
 
 
 def test_too_many_conditions(client: TestClient, no_engine: list[object]) -> None:

@@ -8,11 +8,11 @@ from typing import Any
 from graphql import FieldNode, GraphQLError, OperationDefinitionNode, Undefined, get_named_type, value_from_ast
 from pydantic import BaseModel, ConfigDict
 
-from slayer.graphql.catalog import AGGREGATE, COMBINATORS, BuiltSchema, DatasetEntry, DatasetSpec
+from slayer.graphql.catalog import AGGREGATE, COMBINATORS, BuiltSchema, DatasetEntry, DatasetSpec, function_input
 from slayer.graphql.members import COUNT, Member
 from slayer.graphql.selection import Fragments, Path, RootField, aliases, collect, dataset_root_fields
 from slayer.graphql.settings import GraphQLSettings
-from slayer.graphql.translate import TIME_TYPES, order_leaves
+from slayer.graphql.translate import TIME_TYPES, order_leaves, wording
 
 
 class _Paths:
@@ -84,14 +84,14 @@ def _arguments(root: FieldNode, *, args: Mapping[str, Any], variables: Mapping[s
     return out
 
 
-def _order_refusal(order_by: list[Any], *, at: str) -> str | None:
-    """Why an ``orderBy`` value is refused: an entry names no leaf or several."""
+def _order_refusal(order_by: list[Any], *, entry: DatasetEntry, at: str) -> str | None:
+    """Why an ``orderBy`` value is refused: an entry names no leaf or several, not counting parameter keys."""
     for item in order_by:
-        leaves = order_leaves(item)
+        leaves = order_leaves(item, entry=entry)
         if not leaves:
             return f"An orderBy entry of {at} names no key; each names exactly one."
         if len(leaves) > 1:
-            named = ", ".join(".".join(path) for path, _direction in leaves)
+            named = ", ".join(wording(path, grain=None) for path, _direction in leaves)
             return f"An orderBy entry of {at} names {named}; each names exactly one key."
     return None
 
@@ -129,7 +129,7 @@ class _WhereSize:
         elif key == "not":
             self.where(inner, spec=spec)
         elif key == AGGREGATE:
-            self.aggregate(inner)
+            self.aggregate(inner, spec=spec)
         elif key in spec.hops:
             self.where(inner, spec=self.entry.datasets[spec.hops[key].target])
         elif spec.members[key].is_time:
@@ -138,12 +138,14 @@ class _WhereSize:
         else:
             self.ops(inner, by_element=_by_element(spec.members[key]))
 
-    def aggregate(self, value: Mapping[str, Any]) -> None:
+    def aggregate(self, value: Mapping[str, Any], *, spec: DatasetSpec) -> None:
+        """The conditions under ``aggregate``; a parameter key of a function is no condition."""
         for function, ops in value.items():
             if function == COUNT:
                 self.ops(ops, by_element=False)
             elif ops is not None:
-                for field_ops in ops.values():
+                _arguments_given, fields = function_input(ops, parameters=spec.parameters.get(function, []))
+                for field_ops in fields.values():
                     self.ops(field_ops, by_element=False)
 
     def ops(self, ops: Mapping[str, Any] | None, *, by_element: bool) -> None:
@@ -159,6 +161,17 @@ class _WhereSize:
 
 def _by_element(member: Member) -> bool:
     return member.data_type in TIME_TYPES
+
+
+def _elements(value: Any) -> int:
+    """The elements of every list in ``value``, at every level of nesting."""
+    count, pending = 0, [value]
+    while pending:
+        found = pending.pop()
+        if isinstance(found, list):
+            count += len(found)
+            pending.extend(found)
+    return count
 
 
 def _where_refusal(where: Mapping[str, Any] | None, *, entry: DatasetEntry, at: str,
@@ -189,8 +202,12 @@ def _root_refusal(
         refusal = paths.value(arguments.get(name), spec=entry.root, visited=visited)
         if refusal:
             return refusal
+    largest = max((_elements(v) for v in (arguments.get("variables") or {}).values()), default=0)
+    if largest > settings.max_list_values:
+        return (f"A value in the variables of {at} holds {largest} list elements; at most {settings.max_list_values} "
+                "are allowed.")
     return _where_refusal(arguments.get("where"), entry=entry, at=at, settings=settings) or _order_refusal(
-        arguments.get("orderBy", []), at=at) or _paging_refusal(arguments, at=at, max_limit=settings.max_limit)
+        arguments.get("orderBy", []), entry=entry, at=at) or _paging_refusal(arguments, at=at, max_limit=settings.max_limit)
 
 
 class RuleCheck(BaseModel):
