@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core import slayer_extension as ext
 from slayer.core.enums import DataType
+from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.models import DatasetMetric, DatasourceConfig
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.query import SetQuery, SlayerQuery
@@ -318,11 +319,11 @@ def test_datasource_model_datasets_are_dataset_documents_in_ossie_core(flow_root
 
 
 # --------------------------------------------------------------------------- #
-# A metric's label lives in its SLAYER entry
+# A metric's label is its core display_name
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("kind", STORAGES)
 @pytest.mark.parametrize("home", HOMES)
-async def test_a_metric_label_is_stored_in_its_slayer_entry(tmp_path: Path, home: str, kind: str) -> None:
+async def test_a_metric_label_is_stored_as_its_display_name(tmp_path: Path, home: str, kind: str) -> None:
     db = tmp_path / "seed.duckdb"
     seed(db)
     storage = make_storage(kind, tmp_path)
@@ -337,19 +338,15 @@ async def test_a_metric_label_is_stored_in_its_slayer_entry(tmp_path: Path, home
         metrics = [m.model_copy(update={"label": "Total revenue"}) if m.name == "total" else m for m in orders.metrics]
         await storage.save_dataset(orders.model_copy(update={"metrics": metrics}))
         [stored] = [m for m in stored_dataset(kind, tmp_path, "orders").get("metrics") or [] if m["name"] == "total"]
-        assert "label" not in stored
-        payload = slayer_entry(stored)
-        assert payload is not None
-        assert DatasetMetric.model_validate(payload["metric"]).label == "Total revenue"
+        assert stored["display_name"] == "Total revenue"
+        assert "label" not in ((slayer_entry(stored) or {}).get("metric") or {})
         reloaded = await reopen(kind, tmp_path).get_dataset("orders", data_source=DS)
         assert reloaded is not None
         assert {m.name: m.label for m in reloaded.metrics}["total"] == "Total revenue"
         exported = (await export_osi(engine=engine, datasource=DS)).document
         [out] = [m for m in _ds(exported, "orders").get("metrics") or [] if m["name"] == "total"]
-        assert "label" not in out
-        out_payload = slayer_entry(out)
-        assert out_payload is not None
-        assert DatasetMetric.model_validate(out_payload["metric"]).label == "Total revenue"
+        assert out["display_name"] == "Total revenue"
+        assert "label" not in ((slayer_entry(out) or {}).get("metric") or {})
 
 
 # --------------------------------------------------------------------------- #
@@ -467,14 +464,17 @@ async def test_a_field_slayer_entry_has_the_frozen_shape(tmp_path: Path, kind: s
     storage = make_storage(kind, tmp_path)
     await storage.save_datasource(DatasourceConfig(name=DS, type="duckdb", database=str(tmp_path / "absent.duckdb")))
     dataset = table_dataset("orders", fields=["id", "amount"])
-    fields = [f.model_copy(update={"hidden": True}) if f.name == "amount" else f for f in dataset.fields]
+    fields = [f.model_copy(update={"hidden": True, "format": NumberFormat(type=NumberFormatType.CURRENCY)})
+              if f.name == "amount" else f for f in dataset.fields]
     await storage.save_dataset(dataset.model_copy(update={"fields": fields}), _validate=False)
     [amount] = [f for f in stored_dataset(kind, tmp_path, "orders")["fields"] if f["name"] == "amount"]
     payload = slayer_entry(amount)
     assert payload is not None
     assert set(payload) <= _COMMON | {"field"}
     assert (payload["version"], payload["kind"], payload["entity"]) == (4, "field", "amount")
-    assert payload["field"]["hidden"] is True
+    assert "hidden" not in payload["field"]
+    assert payload["field"]["format"]["type"] == "currency"
+    assert amount["extended_metadata"] == {"hidden": True}
 
 
 # --------------------------------------------------------------------------- #

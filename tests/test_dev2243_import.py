@@ -814,9 +814,7 @@ async def _loaded_dataset_names(storage: StorageBackend) -> list[str]:
     return sorted(d.name for d in loaded)
 
 
-@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="DEV-2663: a structured table source")) if n == "dataset_sources.yaml"
-    else n for n in CORE_EXAMPLES])
+@pytest.mark.parametrize("name", CORE_EXAMPLES)
 async def test_core_example_imports_natively_and_loads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                        name: str) -> None:
     storage = await offline_storage("yaml", tmp_path, monkeypatch)

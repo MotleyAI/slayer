@@ -41,5 +41,5 @@
 - **THEN** the flat model is imported, and the report warns that the dataset document was not imported, naming its file
 
 #### Scenario: A clashing file name is renamed
-- **WHEN** datasource `shop` already stores `orders.dataset.yaml` for its datasource model, and a split model `sales` referencing its own `orders.dataset.yaml` is imported
-- **THEN** `sales`'s dataset document is stored under another file name, its reference's `iri` names that file, and both models resolve to their own `orders`
+- **WHEN** datasource `shop` already stores `orders.dataset.yaml` for dataset `orders` of its datasource model, and a split model `sales` is imported whose reference `{name: sales_orders, iri: orders.dataset.yaml}` names its own file of that name
+- **THEN** `sales`'s dataset document is stored under another file name, its reference's `iri` names that file, the datasource model still resolves with `orders`, and `sales` resolves to the imported document

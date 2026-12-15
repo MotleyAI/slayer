@@ -25,6 +25,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._deprecated_input_helpers import deprecated_in, deprecations, recorded
 from tests._dev2175_fixtures import (
     BACKENDS,
+    DS,
     TOKEN,
     assert_refused,
     by_id,
@@ -87,10 +88,19 @@ class TestDialectSelection:
             assert await by_id(engine, field="n") == expected
 
     @BACKEND
-    async def test_an_ossie_dialect_entry_stands_in_for_sql(self, dialect: str) -> None:
+    async def test_an_ossie_dialect_entry_runs_from_a_document_and_is_refused_by_the_tools(self, dialect: str) -> None:
         n = {"nonportable_dialects": [entry("OSSIE_SQL_2026", "amount * 2")]}
-        async with engine_with(dialect=dialect, docs=[orders_doc(fld("n", n))]) as (engine, _, _):
+        document = {"version": "0.3.0.dev0", "name": "sales", "datasets": [{
+            "name": "orders", "source": "orders", "primary_key": ["id"], "fields": [
+                {"name": "id", "expression": {"sql": "id"}, "datatype": "Integer"},
+                {"name": "n", "expression": n, "datatype": "Integer"}]}]}
+        async with engine_with(dialect=dialect) as (engine, storage, _):
+            await storage.save_semantic_model_text(data_source=DS, name="sales", text=json.dumps(document))
             assert await by_id(engine, field="n") == [20, 40, 10]
+        async with engine_with(dialect=dialect) as (engine, _, _):
+            with pytest.raises(SlayerError) as caught:
+                await engine.save_dataset(dataset(orders_doc(fld("n", n))))
+        assert_refused(caught.value, "n", "OSSIE_SQL_2026", "`sql`")
 
     async def test_a_token_matches_whatever_its_case(self) -> None:
         n = {"nonportable_dialects": [entry("duckdb", "amount + 1")]}

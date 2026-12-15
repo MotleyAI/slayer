@@ -2,31 +2,31 @@
 
 Base for `la-affected-tests`: `origin/egor/dev-2662-ossie-corpus-re-vendored-at-the-030-spec` while PR 769 (DEV-2662) is open, else `origin/main`.
 
-- [ ] 1.1 Vendoring: re-pin `tests/fixtures/ossie_pr827/provenance.yaml` to `bb216ab` and vendor `examples/tpcds_split/` and `examples/tpcds_semantic_model.yaml` from it (design decision 20). Verify the blob shas match `gh api repos/apache/ossie/git/trees/bb216ab?recursive=1`.
-- [ ] 1.2 Remove every DEV-2663 strict xfail: `tests/test_osi_schema.py` (`test_every_schema_def_is_classified`, `test_schema_properties_are_modelled[Field]`, `[Metric]`), `tests/test_dev2243_corpus.py` `GAPS` (all four documents), and `tests/test_dev2243_import.py[dataset_sources.yaml]`. Align `_expression_text` to the new candidate order (decision 21). Verify each now fails for its construct.
-- [ ] 1.3 `models/table-names` scenarios: a part holding a dot (DuckDB), exact case (Postgres via `pytest-postgresql`), structured vs string naming one table, an unsupported kind refused, renaming the table of a structured source, an unrelated edit keeping the source, ingestion writing strings. Add round-trip tests for quoted parts, literal dots, case and an unchanged save (codex 1). Verify each fails today.
-- [ ] 1.4 `models/extended-metadata` scenarios: upstream's spec example round-trips; a wrong-kind property and an unknown value are refused; MCP and REST set and show the attributes; a model-scoped metric label reaches result metadata; a refused assignment leaves the entity unchanged.
+- [x] 1.1 Vendoring: re-pin `tests/fixtures/ossie_pr827/provenance.yaml` to `bb216ab` and vendor `examples/tpcds_split/` and `examples/tpcds_semantic_model.yaml` from it (design decision 20). Verify the blob shas match `gh api repos/apache/ossie/git/trees/bb216ab?recursive=1`.
+- [x] 1.2 Remove every DEV-2663 strict xfail: `tests/test_osi_schema.py` (`test_every_schema_def_is_classified`, `test_schema_properties_are_modelled[Field]`, `[Metric]`), `tests/test_dev2243_corpus.py` `GAPS` (all four documents), and `tests/test_dev2243_import.py[dataset_sources.yaml]`. Align `_expression_text` to the new candidate order (decision 21). Verify each now fails for its construct.
+- [x] 1.3 `models/table-names` scenarios: a part holding a dot (DuckDB), exact case (Postgres via `pytest-postgresql`), structured vs string naming one table, an unsupported kind refused, renaming the table of a structured source, an unrelated edit keeping the source, ingestion writing strings. Add round-trip tests for quoted parts, literal dots, case and an unchanged save (codex 1). Verify each fails today.
+- [x] 1.4 `models/extended-metadata` scenarios: upstream's spec example round-trips; a wrong-kind property and an unknown value are refused; MCP and REST set and show the attributes; a model-scoped metric label reaches result metadata; a refused assignment leaves the entity unchanged.
   - Add a hidden metric unlisted in inspect, search, `datasets_summary`, REST, GraphQL and the facade catalog, yet queryable.
   - Add a stored-query extension naming a hidden field, with an access-hidden one still refused (codex 9).
   - Add a no-result-change matrix: per key, the same SQL and rows (codex 10).
   - Verify each fails today.
-- [ ] 1.5 `models/semantic-model-documents` scenarios:
+- [x] 1.5 `models/semantic-model-documents` scenarios:
   - `display_name` vs `label`;
   - an `OSSIE_SQL_2026` entry running by translation;
   - `ANSI_SQL` tried before `OSSIE_SQL_2026`;
   - the vendor metric naming another dataset loading not evaluable (c5158), with model-metric rules not refusing over a non-portable entry (codex 3);
   - an opaque entry skipped by the portable rules;
   - vendor qualifiers reported as warnings.
-- [ ] 1.6 `models/field-expressions` scenarios: an `OSSIE_SQL_2026`-only field runs from a document and is refused through the dataset tools with the `sql` hint; a metric's `OSSIE_SQL_2026` entry is never its portable form; the `OSSIE_SQL_2026` entry is never respelled or dropped on re-render.
-- [ ] 1.7 `models/stored-format` scenarios:
+- [x] 1.6 `models/field-expressions` scenarios: an `OSSIE_SQL_2026`-only field runs from a document and is refused through the dataset tools with the `sql` hint; a metric's `OSSIE_SQL_2026` entry is never its portable form; the `OSSIE_SQL_2026` entry is never respelled or dropped on re-render.
+- [x] 1.7 `models/stored-format` scenarios:
   - constructs round-trip, with the new ones added;
   - a released field's `hidden` moves to core on save;
   - every `A model's layout is switched explicitly` scenario: split→flat, flat→split→flat, mixed→split (codex 7), the datasource model, crash recovery, and two concurrent writers (codex 8).
-- [ ] 1.8 `models/stored-upgrade` scenarios: a 2.3 document keeps its labels, `slayer storage upgrade` persists them idempotently, a later import is not copied, the first write persists the copy, and a released standalone dataset writes `display_name` only. Every case asserts that a load never writes.
-- [ ] 1.9 `importers/osi-import` scenarios: a split folder; upstream's `tpcds_split`; out-of-folder and missing references; a version mismatch reported once; a stray dataset document; a clashing file name renamed, with its `iri` rewritten.
-- [ ] 1.10 `importers/osi-export` scenarios: split export; split export → import → export reproducing the files; an existing file never overwritten; a hidden field and a labelled metric exported in core.
-- [ ] 1.11 Metric metadata through every surface: create, edit, load and save of `DatasetMetric` and `ModelScopedMetric` `label`, `hidden`, `group_labels` and `desired_direction` on Python, REST, MCP, CLI and the client (codex 5).
-- [ ] 1.12 Run the scope of 1.1–1.11 and confirm each new test fails for its planned reason.
+- [x] 1.8 `models/stored-upgrade` scenarios: a 2.3 document keeps its labels, `slayer storage upgrade` persists them idempotently, a later import is not copied, the first write persists the copy, and a released standalone dataset writes `display_name` only. Every case asserts that a load never writes.
+- [x] 1.9 `importers/osi-import` scenarios: a split folder; upstream's `tpcds_split`; out-of-folder and missing references; a version mismatch reported once; a stray dataset document; a clashing file name renamed, with its `iri` rewritten.
+- [x] 1.10 `importers/osi-export` scenarios: split export; split export → import → export reproducing the files; an existing file never overwritten; a hidden field and a labelled metric exported in core.
+- [x] 1.11 Metric metadata through every surface: create, edit, load and save of `DatasetMetric` and `ModelScopedMetric` `label`, `hidden`, `group_labels` and `desired_direction` on Python, REST, MCP, CLI and the client (codex 5).
+- [x] 1.12 Run the scope of 1.1–1.11 and confirm each new test fails for its planned reason.
 
 ## 2. Implementation (pr-implement)
 

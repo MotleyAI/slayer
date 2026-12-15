@@ -102,13 +102,11 @@ def test_a_star_as_a_call_argument_stays_valid() -> None:
     assert sql_errors(validity_errors(orders_with_field("COUNT(*)"))) == []
 
 
-def test_vendor_syntax_in_an_unsuperseded_portable_entry_is_refused() -> None:
-    errors = sql_errors(validity_errors(orders_with_field(entry("OSSIE_SQL_2026", "amount::int"))))
-    assert len(errors) == 1, errors
-    assert CAST_HINT in errors[0]
+def test_vendor_syntax_in_an_ossie_entry_alone_is_accepted() -> None:
+    assert validity_errors(orders_with_field(entry("OSSIE_SQL_2026", "amount::int"))) == []
 
 
-def test_vendor_syntax_in_a_superseded_portable_entry_is_not_checked() -> None:
+def test_vendor_syntax_in_an_ossie_entry_beside_sql_is_not_checked() -> None:
     doc = orders_with_field({"sql": "total_cents", **entry("OSSIE_SQL_2026", "amount::int")})
     assert validity_errors(doc) == []
 

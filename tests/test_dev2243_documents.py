@@ -467,7 +467,8 @@ async def test_descriptions_labels_ai_context_and_extensions_are_kept(tmp_path: 
     assert orders is not None
     assert orders.description == "One row per order."
     [amount] = orders.fields
-    assert (amount.label, amount.description) == ("Amount", "Gross.")
+    assert (amount.label, amount.description) == (None, "Gross.")
+    assert (amount.meta or {}).get("osi_label") == "Amount"
     assert await storage.get_semantic_model_text("sales", data_source=DS) == text
 
 
@@ -859,7 +860,7 @@ def _pick(*entries: tuple[str, str], sql: str | None = None) -> dict[str, Any]:
 
 @pytest.mark.parametrize("kind", STORAGES)
 @pytest.mark.parametrize(("pick", "expected"), [
-    pytest.param(_pick(("ANSI_SQL", "amount * 3"), ("OSSIE_SQL_2026", "amount * 2")), 44, id="ossie-before-ansi"),
+    pytest.param(_pick(("ANSI_SQL", "amount * 3"), ("OSSIE_SQL_2026", "amount * 2")), 66, id="ansi-before-ossie"),
     pytest.param(_pick(("SNOWFLAKE", "amount * 2"), ("BIGQUERY", "amount * 5")), 44, id="document-order"),
     pytest.param(_pick(("OSSIE_SQL_2026", "amount * 2"), sql="amount * 1"), 22, id="top-level-sql-first"),
     pytest.param(_pick(("BIGQUERY", "amount * 5"), ("DUCKDB", "amount*6")), 132, id="target-native"),
@@ -879,8 +880,8 @@ async def test_an_expression_without_a_runnable_form_is_translated_in_memory(
 @pytest.mark.parametrize("kind", STORAGES)
 @pytest.mark.parametrize(("pick", "expected"), [
     pytest.param(_pick(("ANSI_SQL", "SUM(amount)")), 22, id="ansi-only"),
-    pytest.param(_pick(("ANSI_SQL", "SUM(amount) * 3"), ("OSSIE_SQL_2026", "SUM(amount) * 2")), 44,
-                 id="ossie-before-ansi"),
+    pytest.param(_pick(("ANSI_SQL", "SUM(amount) * 3"), ("OSSIE_SQL_2026", "SUM(amount) * 2")), 66,
+                 id="ansi-before-ossie"),
     pytest.param(_pick(("SNOWFLAKE", "SUM(amount) * 2"), ("BIGQUERY", "SUM(amount) * 5")), 44, id="document-order"),
     pytest.param(_pick(("OSSIE_SQL_2026", "SUM(amount) * 2"), sql="SUM(amount)"), 22, id="top-level-sql-first"),
     pytest.param(_pick(("BIGQUERY", "SUM(amount) * 5"), ("DUCKDB", "SUM(amount)*6")), 132, id="target-native"),
