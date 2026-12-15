@@ -61,9 +61,9 @@ Each (Layer 1 row, database), (wide-table case, database), (query case, database
 - **WHEN** the corpus root holds a query script whose case no declaration names, as upstream `main` may in the weekly run
 - **THEN** the gate fails naming the case
 
-#### Scenario: A joined case waits for joined relations on every database
+#### Scenario: A joined case passes on every database
 - **WHEN** case `b01_many_to_one_no_fan_out` runs on any Tier-1 database
-- **THEN** it is a strict expected failure naming the issue that adds joined relations, and the gate fails if it passes
+- **THEN** it returns its expected rows under each conformance
 
 ### Requirement: The Layer 1 table covers the spec in both directions
 Every construct the spec as read lists under a heading marked REQUIRED or RECOMMENDED, at any heading depth — every table row, every listed syntax form, every supported date part, cast target and frame clause — SHALL have a row, and every row SHALL name a construct the spec lists. Each row's argument counts SHALL match the spec's syntax. A line inside a REQUIRED or RECOMMENDED section that the check cannot classify SHALL fail the check rather than be skipped. Sections marked EXPERIMENTAL SHALL have no rows.
@@ -143,7 +143,7 @@ Each generated query's result SHALL equal the result of Layer 2's reference eval
 - each group is correlated on every grouping expression with null-safe equality;
 - a query with no grouping returns exactly one row, holding each aggregate's empty-input value when no source row survives.
 
-Results SHALL be compared by upstream's rules: exact numerics by value with no tolerance; a column that is an average, or an expression over an average or a division, after rounding to 2 decimal places, halves away from zero; rows as a multiset. For every set of generated queries that share relations, filters and grouping and differ only in their measures (none, one or two), the grouping tuples each query returns SHALL equal the grouping domain computed by a field-only grouped query over the source tables. Each generated query SHALL run under both conformances. Joined queries SHALL be strict expected failures naming the issue that adds joined relations until it lands.
+Results SHALL be compared by upstream's rules: exact numerics by value with no tolerance; a column that is an average, or an expression over an average or a division, after rounding to 2 decimal places, halves away from zero; rows as a multiset. For every set of generated queries that share relations, filters and grouping and differ only in their measures (none, one or two), the grouping tuples each query returns SHALL equal the grouping domain computed by a field-only grouped query over the source tables. Each generated query SHALL run under both conformances.
 
 #### Scenario: An empty grand total returns one row
 - **WHEN** a generated query evaluates `AGG(emp_count)` and `AGG(sum_sal)` over `scott_model.emp` with no grouping and a filter that keeps no row
@@ -155,7 +155,7 @@ Results SHALL be compared by upstream's rules: exact numerics by value with no t
 
 #### Scenario: A fan-out join counts each source row once
 - **WHEN** a generated query joins `emp` to `pet` on `empno` and evaluates `AGG(sum_sal)` per department
-- **THEN** its reference counts each employee's salary once per department, and SLayer's result is a strict expected failure until joined relations land
+- **THEN** its reference counts each employee's salary once per department, and SLayer's result equals it
 
 #### Scenario: The sides of a self-join keep their own rows
 - **WHEN** a generated query joins `emp e` to `emp m` on `e.mgr = m.empno` and evaluates a measure of each side
@@ -166,7 +166,7 @@ Results SHALL be compared by upstream's rules: exact numerics by value with no t
 - **THEN** each returns the same `mgr` values, NULL included, equal to the field-only grouped query's values
 
 ### Requirement: Appendix A returns its rows
-Each worked example A.1–A.7 of Layer 2's Appendix A SHALL run on every Tier-1 database under both conformances, over a fixture of `orders`, `order_items`, `sales`, `tickets` and `regions` whose data includes an order with several items, a region with sales and no tickets, and an order with no state. Each example SHALL return the exact rows its test states, and those rows SHALL equal the reference evaluation strategy's rows for the example on DuckDB. Where an example's rows are asserted in order, its query SHALL order them totally. A.7's view SHALL run as a CTE defining `sales_per_ticket` as a measure, read once on its own and once joined to a further relation. A.1 SHALL return its rows; every other example SHALL be a strict expected failure naming the issue or issues that will make it pass.
+Each worked example A.1–A.7 of Layer 2's Appendix A SHALL run on every Tier-1 database under both conformances, over a fixture of `orders`, `order_items`, `sales`, `tickets` and `regions` whose data includes an order with several items, a region with sales and no tickets, and an order with no state. Each example SHALL return the exact rows its test states, and those rows SHALL equal the reference evaluation strategy's rows for the example on DuckDB. Where an example's rows are asserted in order, its query SHALL order them totally. A.7's view SHALL run as a CTE defining `sales_per_ticket` as a measure, read once on its own and once joined to a further relation. None SHALL be declared an expected failure.
 
 #### Scenario: A.1 returns its rows
 - **WHEN** A.1 runs on any Tier-1 database under each conformance
@@ -178,7 +178,7 @@ Each worked example A.1–A.7 of Layer 2's Appendix A SHALL run on every Tier-1 
 
 #### Scenario: A.6's left join keeps a region without tickets
 - **WHEN** A.6's left-join query runs
-- **THEN** the region with sales and no tickets is returned with a ticket count of `0`, and the example is a strict expected failure until joined relations land
+- **THEN** the region with sales and no tickets is returned with a ticket count of `0`
 
 ### Requirement: The gate runs on pull requests, on a nightly schedule and on a weekly schedule
 Pull requests SHALL run the gate's in-process suites on the vendored snapshot: the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A and the mixed-case column on SQLite and DuckDB, the corpus and wide-table cases compiled in every Tier-1 dialect, the completeness check and the compliance-page check. A nightly workflow SHALL run the gate's database suites (the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A and the mixed-case column) on every server Tier-1 database on the vendored snapshot. A weekly workflow SHALL fetch apache/ossie `main` and run every suite on every Tier-1 database with the fetched copy as corpus root. Each scheduled workflow SHALL fail unless every database's run passes; a run that skips a database, including for missing credentials, SHALL fail the workflow. The compliance-page check, which pins the vendored revision, SHALL NOT run against the fetched copy.
