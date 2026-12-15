@@ -31,7 +31,7 @@
   - (d) A failure no issue owns: STOP and ask.
 
   Include `test_the_packaged_schemas_are_the_vendored_ones[ontology.json]` and the `test_dev2474_upstream_oracle.py` checks named in design decision 4 as DEV-2667 gaps. Verify: the scope passes with every new failure a strict xfail naming its issue.
-- [ ] 4.5 Dispatch `ossie-compliance.yml` on the branch (`gh workflow run ossie-compliance.yml --ref <branch> -f corpus=vendored`). Declare each server cell that newly fails as a gap on its engine; leave failures that also occur on `main` (BigQuery, DEV-2669) undeclared. Re-dispatch until every engine except those pre-existing failures is green. Verify: the dispatched run's server jobs pass, apart from the pre-existing failures.
+- [x] 4.5 Dispatch `ossie-compliance.yml` on the branch (`gh workflow run ossie-compliance.yml --ref <branch> -f corpus=vendored`). Declare each server cell that newly fails as a gap on its engine; leave failures that also occur on `main` (BigQuery, DEV-2669) undeclared. Re-dispatch until every engine except those pre-existing failures is green. Verify: the dispatched run's server jobs pass, apart from the pre-existing failures.
 
 ## 5. Docs
 
@@ -39,4 +39,4 @@
 
 ## 6. Finish
 
-- [ ] 6.1 `openspec validate dev-2662-ossie-corpus-re-vendored-at-the-030-spec --strict`, `poetry run ruff check slayer/ tests/ scripts/`, `poetry run basedpyright` (no new errors vs the baseline), and `poetry run la-arch-check`. Verify: all green.
+- [x] 6.1 `openspec validate dev-2662-ossie-corpus-re-vendored-at-the-030-spec --strict`, `poetry run ruff check slayer/ tests/ scripts/`, `poetry run basedpyright` (no new errors vs the baseline), and `poetry run la-arch-check`. Verify: all green.
