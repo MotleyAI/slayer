@@ -36,7 +36,8 @@ REQUIRED = {
     "is_time true", "is_time false", "is_time unset",
     "dialect entry SLayer cannot run",
     "datatype Decimal", "datatype Time", "datatype DateTimeTz", "list type as Opaque",
-    "field label", "metric label in SLAYER",
+    "field label", "metric display_name", "structured source", "extended_metadata on field",
+    "extended_metadata on metric", "OSSIE_SQL_2026 entry",
     "datasource model", "split named model", "flat named model", "name that is not a file name",
 }
 
@@ -102,6 +103,10 @@ def _field_features(entry: dict[str, Any], *, runnable: set[str]) -> set[str]:
         out.add(f"datatype {entry['datatype']}")
     if entry.get("datatype") == "Opaque" and _has(slayer_entry(entry), "element_type"):
         out.add("list type as Opaque")
+    if entry.get("extended_metadata"):
+        out.add("extended_metadata on field")
+    if any(d["dialect"] == "OSSIE_SQL_2026" for d in (entry.get("expression") or {}).get("nonportable_dialects") or []):
+        out.add("OSSIE_SQL_2026 entry")
     return out | ({"field label"} if entry.get("label") else set())
 
 
@@ -112,6 +117,8 @@ def _dataset_features(entry: dict[str, Any], *, runnable: set[str]) -> set[str]:
         out.add("query-backed source in SLAYER")
     elif isinstance(entry.get("source"), str):
         out.add("table source")
+    elif isinstance(entry.get("source"), dict):
+        out.add("structured source")
     if _has(payload, "filters"):
         out.add("row filter in SLAYER")
     if len(entry.get("primary_key") or []) > 1:
@@ -126,8 +133,8 @@ def _dataset_features(entry: dict[str, Any], *, runnable: set[str]) -> set[str]:
 
 
 def _metric_features(entry: dict[str, Any]) -> set[str]:
-    return _entity_features(entry, level="metric") | (
-        {"metric label in SLAYER"} if _has(slayer_entry(entry), "label") else set())
+    return _entity_features(entry, level="metric") | ({"metric display_name"} if entry.get("display_name") else set()) \
+        | ({"extended_metadata on metric"} if entry.get("extended_metadata") else set())
 
 
 async def covered(storage: StorageBackend, *, kind: str, base: Path) -> set[str]:
