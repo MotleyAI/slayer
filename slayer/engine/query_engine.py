@@ -1602,7 +1602,7 @@ class SlayerQueryEngine:
     @probes.probe(
         name="query",
         params={"query.dry_run": "dry_run", "query.explain": "explain"},
-        result=lambda response: {"query.rows": len(response.data)},
+        result=lambda response: {"query.rows": response.row_count},
     )
     async def execute(
         self,
