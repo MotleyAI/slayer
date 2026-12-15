@@ -480,7 +480,8 @@ class InspectService:
     ) -> str:
         ds_names = await self._storage.list_datasources()
         if not ds_names:
-            return render_datasource_list(pairs=[], fmt=fmt, warnings=[])
+            return render_datasource_list(pairs=[], fmt=fmt, warnings=[],
+                                          read_only=self._storage.opened_read_only() is not None)
 
         if compact:
             pairs: list[tuple[str, str | None]] = []

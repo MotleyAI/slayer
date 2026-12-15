@@ -29,7 +29,8 @@ from slayer.core.models import (
 from slayer.core.warnings import SlayerGraphQLNameWarning
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.mcp.server import create_mcp_server
-from tests._graphql_fixtures import build_shop, customers_dataset, orders_dataset
+from slayer.storage.yaml_storage import YAMLStorage
+from tests._graphql_fixtures import build_shop, customers_dataset, gql, orders_dataset, rebuilt
 
 
 def _with_fields(*fields: DatasetField, **update: Any) -> dict[str, Any]:
@@ -219,10 +220,65 @@ def test_a_skip_the_datasource_name_causes_does_not_warn(tmp_path: Path) -> None
 def test_a_metric_that_needs_a_variable_at_save(tmp_path: Path) -> None:
     client = TestClient(create_app(storage=build_shop(tmp_path)))
     above = DatasetMetric(name="above", expression="sum(case when amount > {threshold} then 1 else 0 end)")
+    assert _put(client, orders_dataset().model_copy(update={"metrics": [*orders_dataset().metrics, above]})) == []
+    above = DatasetMetric(name="above", expression="sum(case when amount > {__threshold} then 1 else 0 end)")
     found = _put(client, orders_dataset().model_copy(update={"metrics": [*orders_dataset().metrics, above]}))
     assert [(w["member"], w["member_kind"], w["reason"]) for w in found] == [("above", "metric", "needs a variable")]
-    assert "cannot pass the variable threshold" in found[0]["detail"]
+    assert "cannot pass the variable __threshold" in found[0]["detail"]
     assert "leaves the whole dataset out" in found[0]["detail"]
+
+
+def test_a_field_with_the_name_of_a_parameter_at_save(tmp_path: Path) -> None:
+    dataset = orders_dataset()
+    weighted = dataset.model_copy(update={
+        "fields": [*dataset.fields, DatasetField(name="weight", datatype=DataType.INTEGER, expression="customer_id")]})
+    with TestClient(create_app(storage=build_shop(tmp_path))) as client:
+        rebuilt(client)  # the startup build ends before the save, so the next build reads the saved dataset
+        assert _put(client, weighted) == []
+        rebuilt(client)
+        body = gql(client, "{ _meta { skipped { dataset member kind reason } } }").json()
+    assert {"dataset": "orders", "member": "weight", "kind": "field", "reason": "collision"} in \
+        body["data"]["_meta"]["skipped"]
+
+
+def test_an_aggregation_with_a_parameter_graphql_cannot_name_at_save(tmp_path: Path) -> None:
+    client = TestClient(create_app(storage=build_shop(tmp_path)))
+    plus = Aggregation(name="plus", expression="sum({value}) + {__x}")
+    found = _put(client, orders_dataset().model_copy(update={"aggregations": [plus]}))
+    assert [(w["member"], w["member_kind"], w["reason"]) for w in found] == [("plus", "aggregation", "invalid name")]
+    assert "__x" in found[0]["detail"]
+
+
+@pytest.mark.parametrize(("data_source_type", "read"), [("mysql", False), ("postgres", True)])
+def test_the_schema_and_a_save_read_a_parameter_on_the_datasource_dialect(
+    tmp_path: Path, data_source_type: str, read: bool,
+) -> None:
+    """``#`` starts a comment in MySQL and is an operator in Postgres, so only Postgres reads ``{__x}``."""
+    storage = YAMLStorage(base_dir=str(tmp_path / "store"))
+
+    async def setup() -> None:
+        await storage.save_datasource(DatasourceConfig(
+            name="shop", type=data_source_type, host="127.0.0.1", port=1, database="shop", username="u", password="p"))
+        await storage.save_dataset(customers_dataset())
+
+    asyncio.run(setup())
+    hashed = Aggregation(name="hashed", expression="sum({value}) # {__x}")
+    with TestClient(create_app(storage=storage)) as client:
+        rebuilt(client)
+        found = _put(client, orders_dataset().model_copy(update={"aggregations": [hashed]}))
+        rebuilt(client)
+        body = gql(client, "{ _meta { skipped { member reason } } __type(name: \"shop_orders_AggregateFunctions\") "
+                           "{ fields { name args { name } } } }").json()
+    assert [(w["member"], w["reason"]) for w in found] == ([("hashed", "invalid name")] if read else [])
+    assert "errors" not in body, body
+    skipped = [s["reason"] for s in body["data"]["_meta"]["skipped"] if s["member"] == "hashed"]
+    functions = {f["name"]: f["args"] for f in body["data"]["__type"]["fields"]}
+    if read:
+        assert skipped == ["invalid name"]
+        assert "hashed" not in functions
+    else:
+        assert skipped == []
+        assert functions["hashed"] == []
 
 
 def test_a_relationship_to_its_own_dataset_at_save(tmp_path: Path) -> None:
@@ -239,8 +295,8 @@ def test_a_relationship_to_its_own_dataset_at_save(tmp_path: Path) -> None:
 
 def test_two_metrics_that_need_a_variable(tmp_path: Path) -> None:
     client = TestClient(create_app(storage=build_shop(tmp_path)))
-    above = DatasetMetric(name="above", expression="sum(case when amount > {high} then 1 else 0 end)")
-    below = DatasetMetric(name="below", expression="sum(case when amount < {low} then 1 else 0 end)")
+    above = DatasetMetric(name="above", expression="sum(case when amount > {__high} then 1 else 0 end)")
+    below = DatasetMetric(name="below", expression="sum(case when amount < {__low} then 1 else 0 end)")
     found = _put(client, orders_dataset().model_copy(update={"metrics": [*orders_dataset().metrics, above, below]}))
     [warning] = [w for w in found if w["reason"] == "needs a variable"]
     text = f"{warning.get('member')} {warning.get('detail')}"

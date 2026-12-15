@@ -8,7 +8,10 @@ SLayer provides a FastAPI-based REST API on port **5143** by default.
 slayer serve --storage ./slayer_data
 slayer serve --host 0.0.0.0 --port 8080 --storage ./slayer_data
 slayer serve --ingest-on-startup --storage ./slayer_data   # idempotent ingest across every configured datasource before the port opens
+slayer serve --read-only-storage --storage ./slayer_data   # serve only the read routes; write nothing to the store
 ```
+
+With `--read-only-storage` (or `SLAYER_READ_ONLY_STORAGE=1`) no route that creates, edits or deletes stored content is served or listed in `/openapi.json`: a request to one answers 405, or 404 where the path serves no read, and a request reaching a storage write answers 403. See [Read-only storage](cli.md#read-only-storage).
 
 ## Endpoints
 

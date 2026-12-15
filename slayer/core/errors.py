@@ -329,6 +329,27 @@ class ReadOnlyConnectionError(SlayerError):
         ))
 
 
+class ReadOnlyStorageError(Exception):
+    """A write to a store opened read-only; not a ``ValueError``, so no validation handler reports it."""
+
+    def __init__(self, store: str) -> None:
+        self.store = store
+        super().__init__(f"The store {store} is opened read-only (--read-only-storage); it refuses every write.")
+
+
+class ReadOnlyOpenError(SlayerError):
+    """A store that cannot be opened read-only: absent, or needing an open-time upgrade."""
+
+    def __init__(self, *, store: str, reason: str) -> None:
+        self.store = store
+        super().__init__(f"Cannot open the store {store} read-only: {reason}.")
+
+
+def upgrade_needed(*, store: str, what: str) -> ReadOnlyOpenError:
+    """The refusal of a store needing an open-time upgrade."""
+    return ReadOnlyOpenError(store=store, reason=f"{what}; run `slayer storage upgrade` on it first")
+
+
 class ExplainUnsupportedError(SlayerError):
     """An EXPLAIN its dialect, or the client serving it, cannot run."""
 
