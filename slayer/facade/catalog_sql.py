@@ -1617,9 +1617,10 @@ class CatalogSqlExecutor:
             "CREATE MACRO _slayer_col_description(p_oid, p_attnum) AS "
             "    (SELECT description FROM pg_description "
             "     WHERE objoid = p_oid AND objsubid = p_attnum LIMIT 1)",
-            # One row per element: ``(stub).x`` the element, ``(stub).n`` its 1-based position.
+            # One row per element: ``(stub).x`` the element, ``(stub).n`` its 1-based position. A comprehension, as
+            # DuckDB 2 rejects the ``->`` lambda and 1.1–1.2 lack ``lambda i:``.
             "CREATE MACRO _slayer_pg_expandarray(p_arr) AS "
-            "    UNNEST(list_transform(range(1, len(p_arr) + 1), i -> struct_pack(x := p_arr[i], n := i)))",
+            "    UNNEST([struct_pack(x := p_arr[i], n := i) FOR i IN range(1, len(p_arr) + 1)])",
         ]
         for sql in macros:
             self._conn.execute(sql)
