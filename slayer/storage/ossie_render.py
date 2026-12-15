@@ -573,7 +573,8 @@ class OssieRenderer:
             if token(e.dialect) != self.token]
         portable = _valid_portable(portable)
         out: dict[str, Any] = {"sql": portable} if portable is not None else {}
-        if portable is None or own or stored.sql is not None:
+        # A field only other dialects' entries define runs by a load's translation: no expansion is stored beside them.
+        if own or stored.sql is not None or (portable is None and not others):
             others.append({"dialect": self.token, "expression": native})
         if others:
             out["nonportable_dialects"] = others

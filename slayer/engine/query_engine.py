@@ -210,7 +210,7 @@ from slayer.engine.response_meta import (
     time_of_day_columns,
     projection_result_keys,
 )
-from slayer.sql.definitions import with_converted_sql
+from slayer.sql.definitions import check_forms, with_converted_sql
 from slayer.sql.field_expansion import expand_derived_refs_sync
 from slayer.ir.source_bundle import (
     ROOT_STAGE,
@@ -4135,6 +4135,7 @@ class SlayerQueryEngine:
         ds = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
         resolved = dataset
         if ds is not None and not dataset.source_queries:
+            check_forms(dataset, ds_type=ds.type)  # the dataset tools refuse a field only a load's translation runs
             dataset = with_converted_sql(dataset, ds_type=ds.type)
             resolved = await self._resolved(dataset, datasource=ds,
                                             datasets=[d for d in loaded.values() if d is not None])
