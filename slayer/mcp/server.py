@@ -221,6 +221,12 @@ def _check_budget(*, what: str, text: str) -> None:
         raise ValueError(f"{what} is {len(text)} chars, over the {MAX_TOOL_DESCRIPTION_CHARS}-char budget.")
 
 
+def check_opened_read_only(storage: StorageBackend) -> None:
+    """Refuse serving ``read_only_storage`` over a store that can still write."""
+    if storage.opened_read_only() is None:
+        raise ValueError("read_only_storage needs a store opened read-only: resolve_storage(path, read_only=True).")
+
+
 def _agent_description(fn: Callable[..., Any], *, text: str | None = None) -> str:
     """``text`` (default ``fn``'s docstring) dedented, checked against the description budget."""
     text = cleandoc((fn.__doc__ if text is None else text) or "")
@@ -792,6 +798,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     instructions = SERVER_INSTRUCTIONS_READ_ONLY if read_only_storage else SERVER_INSTRUCTIONS
     _check_budget(what="MCP server instructions", text=instructions)
     if read_only_storage:
+        check_opened_read_only(storage)
         storage = with_bundled_help(storage)
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)

@@ -24,7 +24,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from slayer import usage_reporting
 from slayer import otel
-from slayer.mcp.server import create_mcp_server
+from slayer.mcp.server import check_opened_read_only, create_mcp_server
 from slayer.core.enums import Conformance
 from slayer.core.errors import (
     AmbiguousDatasetError,
@@ -394,6 +394,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     if read_only_storage and ingest_on_startup:
         raise ValueError("read_only_storage cannot be combined with ingest_on_startup, which writes to the store.")
     if read_only_storage:
+        check_opened_read_only(storage)
         storage = with_bundled_help(storage)
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)

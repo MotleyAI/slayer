@@ -88,8 +88,9 @@ class TestToolSet:
             title, *hints = TOOLS[name]
             assert tool.title == title, name
             assert tool.annotations is not None, name
-            assert [tool.annotations.read_only_hint, tool.annotations.destructive_hint,
-                    tool.annotations.idempotent_hint, tool.annotations.open_world_hint] == hints, name
+            served = [tool.annotations.read_only_hint, tool.annotations.destructive_hint,
+                      tool.annotations.idempotent_hint, tool.annotations.open_world_hint]
+            assert served == hints, name
 
     async def test_mounted_server_lists_exactly_the_read_only_rows(self, seeded: Path,
                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
@@ -209,6 +210,14 @@ class TestHelpTopics:
         assert "A retired topic body." not in _text(gone)
         assert changed(before, snapshot(store_root("yaml", tmp_path))) == []
 
+    async def test_an_unreadable_stored_topic_is_shadowed(self, tmp_path: Path, seeded: Path) -> None:
+        (seeded / "memories" / "help.intro.md").write_text("---\nid: [unclosed\n---\nbody\n")
+        before = snapshot(store_root("yaml", tmp_path))
+        async with _client(read_only("yaml", seeded)) as client:
+            result = await client.call_tool("inspect", {"reference": "memory:help.intro", "entity_type": "memory"})
+        assert _tail("help.intro") in _text(result)
+        assert changed(before, snapshot(store_root("yaml", tmp_path))) == []
+
     async def test_every_bundled_topic_reads_and_no_retired_one(self, tmp_path: Path, seeded: Path) -> None:
         retired = RETIRED_HELP_IDS[0]
         await writable("yaml", seeded).save_memory(id=retired, learning="A retired topic body.",
@@ -239,3 +248,11 @@ class TestHelpTopics:
                 "question": "running total, period-over-period change, time shift, lag/lead, ranking"}))
         assert "help.transforms" in text
         assert changed(before, snapshot(store_root("yaml", tmp_path))) == []
+
+
+def test_a_writable_store_is_refused(seeded: Path) -> None:
+    storage = writable("yaml", seeded)
+    before = snapshot(store_root("yaml", seeded))
+    with pytest.raises(ValueError, match="opened read-only"):
+        create_mcp_server(storage=storage, read_only_storage=True)
+    assert changed(before, snapshot(store_root("yaml", seeded))) == []

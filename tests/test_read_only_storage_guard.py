@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import inspect
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
+from slayer.core.deprecation import DeprecatedInputFutureWarning
 from slayer.core.errors import ReadOnlyStorageError
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.database.client import SqlClient
@@ -19,7 +20,7 @@ from slayer.embeddings.models import Embedding
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.memories.models import Memory
 from slayer.storage.access_filtered import AccessFilteredStorage
-from slayer.storage.base import StorageBackend
+from slayer.storage.base import _STORAGE_REGISTRY, StorageBackend, register_storage, resolve_storage
 from slayer.storage.engine_view import EngineStorage
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
@@ -293,3 +294,54 @@ class TestRefusals:
             assert isinstance(await seen.get_memory(MEMORY_ID), Memory)
             assert await seen.get_semantic_model_text("catalog", DS) is not None
         assert changed(before, snapshot(store_root(kind, tmp_path))) == []
+
+
+# --------------------------------------------------------------------------- #
+# Writes a backend reaches without the bundled classes
+# --------------------------------------------------------------------------- #
+#: The pre-2.0 spellings of write operations a 1.x backend may still override.
+LEGACY_WRITES = ("save_model", "delete_model", "update_column_sampled", "_save_model_impl", "_delete_model_row")
+
+
+def _marker(base_dir: str) -> Path:
+    return Path(base_dir) / "legacy-write"
+
+
+def _legacy_backend(name: str) -> type[YAMLStorage]:
+    """A YAML backend whose 1.x override ``name`` writes a marker file."""
+
+    async def write(self: YAMLStorage, *_args: Any, **_kwargs: Any) -> None:
+        _marker(self.base_dir).write_text("written")
+
+    with pytest.warns(DeprecatedInputFutureWarning):
+        return type("Legacy1xYAML", (YAMLStorage,), {name: write})
+
+
+@pytest.mark.parametrize("name", LEGACY_WRITES)
+async def test_a_legacy_write_override_is_refused(tmp_path: Path, name: str) -> None:
+    seeded = await seed_store("yaml", tmp_path)
+    store = _legacy_backend(name)(base_dir=str(seeded), read_only=True)
+    method = getattr(store, name)
+    with pytest.raises(ReadOnlyStorageError):
+        await method()
+    assert not _marker(str(seeded)).exists()
+
+
+@pytest.fixture
+def registered_view(tmp_path: Path) -> Generator[str]:
+    """``rofilter://`` resolves to an access-filtered view over a writable YAML store."""
+    register_storage("rofilter", lambda rest: AccessFilteredStorage(writable("yaml", Path(rest)), tags=frozenset(),
+                                                                    bypass=True))
+    try:
+        yield "rofilter://"
+    finally:
+        _STORAGE_REGISTRY.pop("rofilter", None)
+
+
+async def test_a_registered_view_opened_read_only_refuses_writes(tmp_path: Path, registered_view: str) -> None:
+    seeded = await seed_store("yaml", tmp_path)
+    before = snapshot(store_root("yaml", tmp_path))
+    storage = resolve_storage(f"{registered_view}{seeded}", read_only=True)
+    with pytest.raises(ReadOnlyStorageError):
+        await storage.set_datasource_priority([DS])
+    assert changed(before, snapshot(store_root("yaml", tmp_path))) == []

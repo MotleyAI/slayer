@@ -88,6 +88,7 @@ async def test_rest_server_with_its_mounted_mcp_persists_nothing(tmp_path: Path,
         for method, route, body in READ_REQUESTS:
             status, body_out = answer(client, method=method, path=route, body=body)
             assert status == 200, (method, route, body_out)
-    (server,) = mounted
-    await _call_every_read_tool(server)
+        (server,) = mounted
+        assert client.portal is not None
+        client.portal.call(_call_every_read_tool, server)  # on the app's loop, before its shutdown
     assert changed(before, snapshot(store_root(kind, tmp_path))) == []

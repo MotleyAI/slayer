@@ -1128,6 +1128,8 @@ WRITE_OPERATIONS = (
     "_delete_ontology_mapping_row", "_write_folder", "_complete_pending", "_write_raw_dataset_dict",
     "_write_raw_datasource_dict", "_write_raw_memory_dict", "_write_raw_if_unchanged",
 )
+#: The pre-2.0 names of write operations, which a 1.x override still binds.
+_LEGACY_WRITE_OPERATIONS = tuple(old for old, new in HOOK_RENAMES.items() if new in WRITE_OPERATIONS)
 
 
 def _refused_when_read_only(write: Callable[..., Any]) -> Callable[..., Any]:
@@ -1145,7 +1147,7 @@ def _refused_when_read_only(write: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def _guard_writes(cls: type) -> None:
-    for name in WRITE_OPERATIONS:
+    for name in (*WRITE_OPERATIONS, *_LEGACY_WRITE_OPERATIONS):
         found = getattr(cls, name, None)
         if found is not None and not getattr(found, "__write_guard__", False):
             setattr(cls, name, _refused_when_read_only(found))

@@ -196,8 +196,11 @@ def _legacy_file(name: str) -> str:
     return f"{name}.yaml"
 
 
+_CREATED = re.compile(r"CREATE (\w+) IF NOT EXISTS (\w+)")
+
+
 def _schema_names(statements: Sequence[str], *, kind: str) -> set[str]:
-    return {m.group(1) for s in statements if (m := re.search(rf"CREATE {kind} IF NOT EXISTS (\w+)", s))}
+    return {m.group(2) for s in statements if (m := _CREATED.search(s)) and m.group(1) == kind}
 
 
 #: The tables, indexes and triggers a writable open creates when absent.

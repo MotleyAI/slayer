@@ -36,7 +36,7 @@ class EngineStorage(StorageBackend):
         return self._inner
 
     def opened_read_only(self) -> str | None:
-        return self._inner.opened_read_only()
+        return self._opened_read_only or self._inner.opened_read_only()
 
     def __getattr__(self, name: str) -> Any:
         # Backend-specific attributes (paths, handles) read through to the store.

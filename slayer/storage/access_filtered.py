@@ -205,7 +205,7 @@ class AccessFilteredStorage(StorageBackend):
         self._lock = asyncio.Lock()
 
     def opened_read_only(self) -> str | None:
-        return self._inner.opened_read_only()
+        return self._opened_read_only or self._inner.opened_read_only()
 
     # ---- the view ---------------------------------------------------------
 

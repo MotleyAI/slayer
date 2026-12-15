@@ -23,8 +23,8 @@ DbPath = Union[str, PathLike[str]]
 
 def _connect(db_path: DbPath, *, read_only: bool, **kwargs: Any) -> sqlite3.Connection:
     if not read_only:
-        return sqlite3.connect(db_path, **kwargs)
-    return sqlite3.connect(f"file:{quote(os.path.abspath(db_path))}?mode=ro", uri=True, **kwargs)
+        return sqlite3.connect(db_path, **kwargs)  # NOSONAR(S8706) — a plain file path, never parsed as a URI
+    return sqlite3.connect(f"file:{quote(os.path.abspath(db_path))}?mode=ro", uri=True, **kwargs)  # NOSONAR(S8706) — quote() escapes ? and #, so the path cannot add URI parameters
 
 
 @contextmanager

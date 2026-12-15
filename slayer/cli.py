@@ -145,10 +145,10 @@ def _server_storage(args, flags: _ServerFlags) -> StorageBackend:
     """The server's store; under read-only storage a startup write is refused before any store opens."""
     if not flags["read_only_storage"]:
         return _resolve_storage(args)
-    conflicting = "--demo" if getattr(args, "demo", False) else "--ingest-on-startup" if flags["ingest_on_startup"] \
-        else None
-    if conflicting is not None:
-        _fail(f"--read-only-storage cannot be combined with {conflicting}, which writes to the store.")
+    if getattr(args, "demo", False):
+        _fail("--read-only-storage cannot be combined with --demo, which writes to the store.")
+    if flags["ingest_on_startup"]:
+        _fail("--read-only-storage cannot be combined with --ingest-on-startup, which writes to the store.")
     storage = resolve_storage(_storage_path(args), read_only=True)
     usage_reporting.observe_storage(storage)
     return storage

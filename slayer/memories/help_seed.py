@@ -14,7 +14,7 @@ from importlib.resources import files
 
 from pydantic import BaseModel
 
-from slayer.core.errors import MemoryNotFoundError
+from slayer.core.errors import MemoryNotFoundError, StoredDocumentLoadError
 from slayer.memories.models import Memory
 from slayer.search.service import SearchService
 from slayer.storage.access_filtered import AccessFilteredStorage
@@ -182,14 +182,14 @@ class BundledHelpStorage(AccessFilteredStorage):
         return Memory(id=topic.id, learning=topic.learning, description=topic.description, entities=[],
                       created_at=created_at)
 
-    async def _stored_help(self) -> dict[str, Memory]:
-        rows, _ = await self._inner._list_memories_rows(entities=None)
-        return {m.id: m for m in rows if m.id in self._topics}
-
     async def _get_memory_row(self, memory_id: str) -> Memory | None:
         topic = self._topics.get(memory_id)
         if topic is not None:
-            return self._bundled(topic, stored=await self._inner._get_memory_row(memory_id))
+            try:
+                stored = await self._inner._get_memory_row(memory_id)
+            except StoredDocumentLoadError:  # shadowed: only its timestamp would be used
+                stored = None
+            return self._bundled(topic, stored=stored)
         if memory_id in self._shadowed:
             return None
         return await self._inner._get_memory_row(memory_id)
@@ -200,7 +200,7 @@ class BundledHelpStorage(AccessFilteredStorage):
         failed = [e for e in errors if e.name not in self._shadowed]
         if entities is not None:  # help topics link no entity
             return kept, failed
-        stored = await self._stored_help()
+        stored = {m.id: m for m in rows if m.id in self._topics}
         bundled = [self._bundled(t, stored=stored.get(t.id)) for t in self._topics.values()]
         return sorted([*kept, *bundled], key=lambda m: (m.created_at, m.id)), failed
 

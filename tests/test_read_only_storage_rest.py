@@ -166,3 +166,11 @@ def test_a_refused_storage_write_answers_403(seeded: Path) -> None:
         response = client.get("/probe-write")
     assert response.status_code == 403
     assert "read-only" in response.text.lower()
+
+
+def test_a_writable_store_is_refused(seeded: Path) -> None:
+    storage = writable("yaml", seeded)
+    before = snapshot(store_root("yaml", seeded))
+    with pytest.raises(ValueError, match="opened read-only"):
+        create_app(storage=storage, read_only_storage=True)
+    assert changed(before, snapshot(store_root("yaml", seeded))) == []
