@@ -17,6 +17,7 @@ from slayer.core.aggregation_eligibility import (
 )
 from slayer.core.enums import DataType
 from slayer.core.models import Aggregation, AggregationParam, DatasetField, SlayerDataset
+from slayer.engine.param_binding import aggregation_parameter_names
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
@@ -42,18 +43,31 @@ def _with_custom_aggregations(tmp_path: Path) -> YAMLStorage:
     return storage
 
 
-def _call(dataset: SlayerDataset, *, agg: str, field: str) -> str:
-    """``agg`` of ``field`` with a value for each parameter the dataset gives no default."""
-    given = "".join(
-        f", {p.name}=0.5" if p.kind == "number" else f", {p.name}={dataset.name}.{parameter_fields(dataset, kind=p.kind)[0]}"
-        for p in aggregation_parameters(dataset, agg=agg) if p.required)
+def _call(dataset: SlayerDataset, *, agg: str, field: str, data_source_type: str | None) -> str | None:
+    """``agg`` of ``field`` with a value for each parameter the dataset gives no default; ``None`` when a required
+    field parameter has no field to take."""
+    names = aggregation_parameter_names(dataset, agg=agg, data_source_type=data_source_type)
+    given = ""
+    for p in aggregation_parameters(dataset, agg=agg, names=names):
+        if not p.required:
+            continue
+        if p.kind == "number":
+            given += f", {p.name}=0.5"
+            continue
+        fields = parameter_fields(dataset, kind=p.kind)
+        if not fields:
+            return None
+        given += f", {p.name}={dataset.name}.{fields[0]}"
     return f"{agg}({dataset.name}.{field}{given})"
 
 
 def _pairs(storage: StorageBackend) -> list[tuple[str, str]]:
     datasets, _ = run_sync(storage.load_datasets())
-    return [(d.name, _call(d, agg=agg, field=field))
-            for d in datasets for field, aggs in offered_aggregations(d).items() for agg in aggs]
+    sources = {name: run_sync(storage.get_datasource(name)) for name in run_sync(storage.list_datasources())}
+    types = {name: source.type if source else None for name, source in sources.items()}
+    calls = [(d.name, _call(d, agg=agg, field=field, data_source_type=types.get(d.data_source or "")))
+             for d in datasets for field, aggs in offered_aggregations(d).items() for agg in aggs]
+    return [(dataset, call) for dataset, call in calls if call is not None]
 
 
 @pytest.mark.parametrize("source", ["demo", "custom"])

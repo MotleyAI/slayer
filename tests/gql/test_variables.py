@@ -4,15 +4,20 @@ the answer of ``POST /query`` for the variables of a dataset read through a rela
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from graphql import GraphQLInputObjectType
 
 from slayer.api.server import create_app
 from slayer.core.models import DatasetMetric
+from slayer.graphql.names import graphql_names
+from slayer.graphql.types import build_schema
 from tests._graphql_fixtures import (
+    VARIABLE_DEFAULTS,
     VARIABLE_METRICS,
     build_parameter_shop,
     gql,
@@ -83,6 +88,10 @@ def _input(client: TestClient, dataset: str) -> dict[str, str] | None:
 def _root_arguments(client: TestClient, dataset: str) -> dict[str, dict[str, Any]]:
     fields = gql(client, _INPUT, {"name": "Namespace_shop"}).json()["data"]["__type"]["fields"]
     return {a["name"]: a for f in fields if f["name"] == dataset for a in f["args"]}
+
+
+async def _unused(*_args: Any, **_kwargs: Any) -> Any:
+    raise AssertionError("building the schema runs no query")
 
 
 def _skipped(client: TestClient) -> list[dict[str, Any]]:
@@ -156,6 +165,33 @@ def test_a_variable_graphql_cannot_name(tmp_path: Path, default: int | None) -> 
     assert reasons == []
     assert "variables" not in _root_arguments(client, "big_orders")
     assert _rows(client, "big_orders { aggregate { count } }", field="big_orders") == [{"aggregate": {"count": 5}}]
+
+
+@pytest.mark.parametrize("declared", [{"bad-name": 1}, {"__lim": 3}])
+def test_a_declared_variable_graphql_cannot_name(tmp_path: Path, declared: dict[str, int]) -> None:
+    """``bad-name`` is used by nothing; ``__lim`` by a saved metric, whose query takes the default."""
+    limited = DatasetMetric(name="limited", expression="count(*) FILTER (WHERE id <= {__lim})")
+    client = _client(tmp_path, orders=variable_orders(
+        metrics=[DatasetMetric(name="revenue", expression="sum(amount)"), *VARIABLE_METRICS, limited],
+        query_variables={**VARIABLE_DEFAULTS, **declared}))
+    assert _input(client, "orders") == {"floor": "Value", "min_amount": "Value", "max_amount": "Value!",
+                                         "wanted": "Value!"}
+    assert _skipped(client) == []
+    if "__lim" in declared:
+        assert _rows(client, "orders(variables: {%s}) { limited }" % _GIVEN) == [{"limited": 3}]
+        assert _rest(client, metrics=["orders.limited"], variables={"max_amount": 1000, "wanted": "paid"}) == [[3]]
+
+
+def test_a_default_that_is_a_date() -> None:
+    """A stored default can be a date, as YAML reads an unquoted ``2026-01-01``."""
+    since = DatasetMetric(name="recent", expression="count(*) FILTER (WHERE ordered_at >= '{since}')")
+    orders = parameter_orders(metrics=[since], query_variables={"since": dt.date(2026, 1, 1)})
+    datasets = {"shop": [orders, parameter_customers()]}
+    built = build_schema(datasets_by_datasource=datasets, names=graphql_names(datasets), returned={}, granularities={},
+                         failed=[], resolve=_unused)
+    variables = built.graphql_schema.get_type("shop_orders_Variables")
+    assert isinstance(variables, GraphQLInputObjectType)
+    assert '"2026-01-01"' in (variables.fields["since"].description or "")
 
 
 def test_a_variable_names_its_default_and_its_dataset(regional: TestClient) -> None:

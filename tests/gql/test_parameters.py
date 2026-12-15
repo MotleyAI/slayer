@@ -5,6 +5,7 @@ gives the same call."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -405,3 +406,103 @@ def test_parameter_keys_are_not_conditions(client: TestClient, runs: list[dict[s
     assert len(runs) == 1
     runs.clear()
     assert "100" in _refused(client, "orders(where: {or: [%s]}) { status }" % entries(101), runs)
+
+
+# --- the parameters the engine reads ---
+
+
+_DATABASES = pytest.mark.parametrize("database", ["duckdb", "sqlite"])
+_PLUS = "sum({value}) + {__x}"
+
+
+def _with(base: Path, *aggregations: Aggregation, database: str = "duckdb") -> TestClient:
+    return serving(create_app(storage=build_parameter_shop(
+        base / "with", database=database, orders=parameter_orders(aggregations=[*PARAMETER_AGGREGATIONS, *aggregations]))))
+
+
+def _functions(client: TestClient) -> set[str]:
+    return {f["name"] for f in (_type(client, "shop_orders_AggregateFunctions") or {})["fields"]}
+
+
+def _the_rest_stays(client: TestClient) -> None:
+    assert {"count", "sum", "trimmed_mean", "share_above", "capped_sum", "per_unit", "percentile"} <= _functions(client)
+    assert {f["name"] for f in (_type(client, "Namespace_shop") or {})["fields"]} == {"orders", "customers"}
+    [row] = _orders(client, "orders { aggregate { trimmed_mean { amount } } }")
+    assert row["aggregate"]["trimmed_mean"]["amount"] == 75.0
+
+
+def _value(client: TestClient, function: str, *, call: str, arguments: str = "") -> None:
+    """The ``amount`` of ``function`` under ``aggregate`` equals ``POST /query`` for ``call``."""
+    [row] = _orders(client, "orders { aggregate { %s%s { amount } } }" % (function, arguments))
+    [[want]] = _rest(client, call)
+    assert row["aggregate"][function]["amount"] == pytest.approx(float(want))
+
+
+@_DATABASES
+def test_a_placeholder_inside_a_comment_is_no_parameter(tmp_path: Path, database: str) -> None:
+    client = _with(tmp_path, Aggregation(name="noted", expression="sum({value}) /* {note} */"), database=database)
+    assert _arguments(client, "noted") == {}
+    _value(client, "noted", call="noted(orders.amount)")
+
+
+@_DATABASES
+def test_a_placeholder_with_spaces_is_a_parameter(tmp_path: Path, database: str) -> None:
+    client = _with(tmp_path, Aggregation(name="raised", expression="sum({value}) + { step }"), database=database)
+    assert _arguments(client, "raised") == {"step": "Float!"}
+    _value(client, "raised", arguments="(step: 1)", call="raised(orders.amount, step=1)")
+
+
+@_DATABASES
+def test_a_defaulted_parameter_graphql_cannot_name(tmp_path: Path, database: str) -> None:
+    plus = Aggregation(name="plus", expression=_PLUS, params=[AggregationParam(name="__x", sql="1")])
+    client = _with(tmp_path, plus, database=database)
+    assert _arguments(client, "plus") == {}
+    for kind in ("Where", "Order"):
+        assert "__x" not in _keys(client, f"shop_orders_Aggregate{kind}_plus")
+    _value(client, "plus", call="plus(orders.amount)")
+    assert _skipped(client, "plus") == []
+    _the_rest_stays(client)
+
+
+def test_a_required_parameter_graphql_cannot_name(tmp_path: Path) -> None:
+    client = _with(tmp_path, Aggregation(name="plus", expression=_PLUS))
+    assert "plus" not in _functions(client)
+    [skip] = _skipped(client, "plus")
+    assert (skip["dataset"], skip["kind"], skip["reason"]) == ("orders", "aggregation", "invalid name")
+    assert "__x" in skip["detail"]
+    _the_rest_stays(client)
+
+
+def _unreadable(base: Path, *, database: str) -> TestClient:
+    """The scenario data with ``escaped``, whose expression the dialect of ``database`` cannot tokenize: saved while
+    the datasource was MySQL, which reads it."""
+    storage = build_parameter_shop(base / "unreadable", database=database)
+    source = asyncio.run(storage.get_datasource("shop"))
+    assert source is not None
+    escaped = Aggregation(name="escaped", expression="sum({value}) + 'a\\'b'")
+
+    async def store() -> None:
+        await storage.save_datasource(source.model_copy(update={"type": "mysql"}))
+        await storage.save_dataset(parameter_orders(aggregations=[*PARAMETER_AGGREGATIONS, escaped]))
+        await storage.save_datasource(source)
+
+    asyncio.run(store())
+    return serving(create_app(storage=storage))
+
+
+@_DATABASES
+def test_an_aggregation_whose_expression_cannot_be_read(tmp_path: Path, database: str) -> None:
+    client = _unreadable(tmp_path, database=database)
+    assert "escaped" not in _functions(client)
+    [skip] = _skipped(client, "escaped")
+    assert (skip["dataset"], skip["kind"], skip["reason"]) == ("orders", "aggregation", "failed to build")
+    _the_rest_stays(client)
+
+
+def test_a_field_named_like_a_parameter_is_not_logged(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG, logger="slayer.graphql"):
+        client = _weighted(tmp_path, "weight", "not")
+        assert [s["reason"] for s in _skipped(client, "weight")] == ["collision"]
+    logged = [r.getMessage() for r in caplog.records]
+    assert any("'not' skipped" in m for m in logged)
+    assert not any("'weight' skipped" in m for m in logged)
