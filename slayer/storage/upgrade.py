@@ -195,7 +195,8 @@ async def _label_outcomes(storage: StorageBackend, *, data_source: str | None,
     for ds in await storage._folder_data_sources():
         if data_source not in (None, ds) or not await storage._labels_pending(ds):
             continue
-        await storage._complete_pending(ds)
+        if not dry_run:  # a dry run reads a pending journal in memory, as every read does
+            await storage._complete_pending(ds)
         folder = await storage._read_folder(ds)
         layout = classify(folder)
         names = {file: name for name, file in layout.models.items()}
@@ -214,9 +215,9 @@ async def _label_outcomes(storage: StorageBackend, *, data_source: str | None,
     return out
 
 
-async def _baselines(storage: StorageBackend, *, data_source: str | None) -> list[_Baseline]:
+async def _baselines(storage: StorageBackend, *, data_source: str | None, dry_run: bool) -> list[_Baseline]:
     """Each in-scope datasource's stored-format upgrade baseline, read before anything else reads it; a write a crash
-    left pending is completed first."""
+    left pending is completed first, but for a dry run, which writes nothing."""
     if not storage._supports_stored_format():
         return []
     legacy: dict[str, list[str]] = {}
@@ -224,7 +225,7 @@ async def _baselines(storage: StorageBackend, *, data_source: str | None) -> lis
         if data_source in (None, ds):
             legacy.setdefault(ds, []).append(name)
     folders = [ds for ds in await storage._folder_data_sources() if data_source in (None, ds)]
-    for ds in folders:
+    for ds in folders if not dry_run else []:
         await storage._complete_pending(ds)
     out = []
     for ds in sorted({*legacy, *folders}):
@@ -403,7 +404,7 @@ async def upgrade_store(
         with warnings.catch_warnings(), one_upgrade_pass():
             warnings.simplefilter("ignore", SlayerStoredUpgradeNeededWarning)
             copied = await _label_outcomes(storage, data_source=data_source, dry_run=dry_run)
-            baselines = await _baselines(storage, data_source=data_source)
+            baselines = await _baselines(storage, data_source=data_source, dry_run=dry_run)
             plans, outcomes = await _plans(storage, data_source=data_source)
             outcomes = copied + outcomes
             outcomes += [await _outcome(storage, plan, dry_run=dry_run) for plan in plans]

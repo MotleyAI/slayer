@@ -30,6 +30,7 @@ from slayer.core.errors import (
     AmbiguousDatasetError,
     MemoryNotFoundError,
     OssieErrorCode,
+    SemanticModelNotFoundError,
     OssieQueryError,
     SchemaDriftError,
     UnknownConformanceError,
@@ -719,16 +720,21 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         notes: list[SlayerWarning] = []
         try:
             await storage.save_semantic_model_text(data_source=data_source, name=name, text=text, warnings_out=notes)
+            if body.layout is not None:
+                await storage.edit_semantic_model(name, data_source=data_source, layout=body.layout)
         except ValueError as e:  # SlayerError is a ValueError subclass
             raise HTTPException(status_code=400, detail=str(e))
         return {"status": "replaced", "name": name, "warnings": _dumped(notes)}
 
-    @app.patch("/semantic-models/{data_source}/{name}", responses={400: {"description": "The edit was refused."}})
+    @app.patch("/semantic-models/{data_source}/{name}", responses={
+        400: {"description": "The edit was refused."}, 404: {"description": "Semantic model not found."}})
     async def edit_semantic_model(data_source: str, name: str, body: SemanticModelEditRequest) -> dict[str, Any]:
         notes: list[SlayerWarning] = []
         edits = body.model_dump(exclude_unset=True)
         try:
             await storage.edit_semantic_model(name, data_source=data_source, warnings_out=notes, **edits)
+        except SemanticModelNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
         except ValueError as e:  # SlayerError is a ValueError subclass
             raise HTTPException(status_code=400, detail=str(e))
         return {"status": "edited", "name": name, "warnings": _dumped(notes)}

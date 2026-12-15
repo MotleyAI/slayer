@@ -276,6 +276,30 @@ async def _set_model_metric(surface: str, *, engine: SlayerQueryEngine, base: Pa
     return "sales"
 
 
+async def test_an_edit_clears_a_core_metrics_hidden_flag(tmp_path: Path) -> None:
+    async with seeded(tmp_path) as engine:
+        await _set_model_metric("python", engine=engine, base=tmp_path)
+        await engine.storage.edit_semantic_model(DS, data_source=DS, metrics=[{**AOV, "hidden": False}])
+        (aov,) = await engine.storage.list_model_scoped_metrics(DS)
+    assert (aov.hidden, aov.group_labels, aov.label) == (False, ["KPIs"], "Average Order Value")
+
+
+async def test_a_slayer_only_metric_before_a_replaced_one_keeps_its_stored_content(tmp_path: Path) -> None:
+    async with seeded(tmp_path) as engine:
+        await _set_model_metric("python", engine=engine, base=tmp_path)
+        await engine.storage.edit_semantic_model(DS, data_source=DS, metrics=[
+            {"name": "double_aov", "expression": "aov * 2"}, AOV])
+        found = {m.name: m for m in await engine.storage.list_model_scoped_metrics(DS)}
+    assert found["aov"].label == "Average Order Value"
+
+
+async def test_an_aliased_model_scoped_metric_keeps_its_display_label(tmp_path: Path) -> None:
+    async with seeded(tmp_path) as engine:
+        await _set_model_metric("python", engine=engine, base=tmp_path)
+        resp = await engine.execute({"metrics": [{"metric": "aov", "alias": "basket"}]})
+    assert resp.attributes.metrics["basket"].label == "Average Order Value"
+
+
 @pytest.mark.parametrize("surface", ["python", "rest", "mcp", "cli", "client"])
 async def test_model_scoped_metric_attributes_on_every_surface(tmp_path: Path, surface: str) -> None:
     async with seeded(tmp_path) as engine:

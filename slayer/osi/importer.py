@@ -119,12 +119,15 @@ def _legacy_extensions(node: dict[str, Any], *, owner: str) -> bool:
 # ---- legacy model-level metrics -----------------------------------------------
 
 def _metric_text(expression: dict[str, Any]) -> tuple[str, str] | None:
-    """The slot (``sql`` or a dialect token) and text a legacy metric is read from."""
+    """The slot (``sql`` or a dialect token) and text a legacy metric is read from: ``sql``, then an ``ANSI_SQL``,
+    then an ``OSSIE_SQL_2026`` entry, as the metric runs."""
     if expression.get("sql"):
         return "sql", expression["sql"]
-    for entry in expression.get("nonportable_dialects") or []:
-        if str(entry.get("dialect", "")).upper() == "ANSI_SQL":
-            return entry["dialect"], entry["expression"]
+    entries = expression.get("nonportable_dialects") or []
+    for wanted in ("ANSI_SQL", "OSSIE_SQL_2026"):
+        for entry in entries:
+            if str(entry.get("dialect", "")).upper() == wanted:
+                return entry["dialect"], entry["expression"]
     return None
 
 
@@ -292,10 +295,25 @@ def _reasons(exc: Exception) -> list[str]:
     return [str(r) for r in reasons] if reasons else [str(exc).splitlines()[0]]
 
 
+def _sibling_texts(siblings: dict[str, Path]) -> tuple[dict[str, str], dict[str, str]]:
+    """Each sibling file's text, and why each that does not read cannot; only a model referencing one is refused."""
+    texts: dict[str, str] = {}
+    problems: dict[str, str] = {}
+    for name, path in siblings.items():
+        try:
+            texts[name] = path.read_text(encoding="utf-8")  # NOSONAR(S8707) — the folder the user imports
+        except (OSError, UnicodeDecodeError) as exc:
+            problems[name] = f"{name} cannot be read: {exc}"
+    return texts, problems
+
+
 def _read(file: Path) -> tuple[str, dict[str, Any], DocumentKind] | None:
     """A file's text, data and document kind; ``None`` for a dataset document (its model reads it); raises
     ``_Refused`` for anything else."""
-    text = file.read_text(encoding="utf-8")  # NOSONAR(S8707) — reading the file the CLI user names is the feature
+    try:
+        text = file.read_text(encoding="utf-8")  # NOSONAR(S8707) — reading the file the CLI user names is the feature
+    except UnicodeDecodeError as exc:
+        raise _Refused(f"the file is not UTF-8 text: {exc}") from None
     try:
         data = parse_document_text(text)
     except UnreadableDocumentError as exc:
@@ -424,9 +442,10 @@ class _Importer:
             raise _Refused(f"{file.name}: a split model document is of Ossie version {OSSIE_VERSION}, not "
                            f"{data.get('version')!r}")
         siblings = {p.name: p for p in file.parent.iterdir() if p.is_file() and p.suffix in _SUFFIXES}
-        texts = {name: p.read_text(encoding="utf-8") for name, p in siblings.items()}  # NOSONAR(S8707) — the import
+        texts, problems = _sibling_texts(siblings)
         try:
-            resolved = resolve(Folder(data_source=self.data_source, texts={**texts, file.name: text}), file.name)
+            resolved = resolve(Folder(data_source=self.data_source, texts={**texts, file.name: text},
+                                      problems=problems), file.name)
         except ModelResolutionError as exc:
             raise _Refused(*exc.reasons) from exc
         reasons = ossie_validity_errors(resolved.document)

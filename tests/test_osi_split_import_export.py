@@ -135,6 +135,26 @@ async def test_a_split_model_given_as_its_file_imports(tmp_path: Path, monkeypat
     assert texts("yaml", tmp_path) == files
 
 
+async def test_an_unreadable_unrelated_sibling_does_not_block_a_split_import(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await offline_storage("yaml", tmp_path, monkeypatch)
+    source = write_files(tmp_path / "in", sales_split_files())
+    (source / "notes.yml").write_bytes(b"\xff\xfe not utf-8")
+    result = await import_osi(storage=storage, path=source / "sales.semantic_model.yaml", data_source=DS)
+    assert result.refused == []
+    assert result.stored == ["sales"]
+
+
+async def test_a_folder_holding_a_non_utf8_file_refuses_only_that_file(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await offline_storage("yaml", tmp_path, monkeypatch)
+    source = write_files(tmp_path / "in", sales_split_files())
+    (source / "notes.yml").write_bytes(b"\xff\xfe not utf-8")
+    result = await import_osi(storage=storage, path=source, data_source=DS)
+    assert result.stored == ["sales"]
+    assert [Path(r.file).name for r in result.refused] == ["notes.yml"]
+
+
 async def test_the_cli_imports_a_split_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     await offline_storage("yaml", tmp_path, monkeypatch)
     files = sales_split_files()

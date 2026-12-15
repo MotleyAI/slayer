@@ -309,6 +309,21 @@ async def test_attributes_set_by_assignment_are_saved(tmp_path: Path) -> None:
         assert_stored_in_core(stored_dataset("yaml", tmp_path, "orders"))
 
 
+async def test_a_field_whose_new_definition_core_refuses_keeps_its_metadata_edit(tmp_path: Path) -> None:
+    async with seeded(tmp_path) as engine:
+        await engine.save_dataset(SlayerDataset.model_validate(PLAIN))
+        orders = await must_get(engine.storage)
+        refund = orders.get_field("refund")
+        assert refund is not None
+        refund.expression = "amount::DOUBLE"  # valid DuckDB, refused in Ossie core
+        refund.hidden = True
+        refund.label = "Refunded"
+        await engine.save_dataset(orders)
+        reread = (await must_get(engine.storage)).get_field("refund")
+    assert reread is not None
+    assert (reread.hidden, reread.label) == (True, "Refunded")
+
+
 def test_a_refused_value_leaves_the_field_unchanged() -> None:
     orders = SlayerDataset.model_validate(PLAIN)
     ordered_at = orders.get_field("ordered_at")

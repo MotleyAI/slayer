@@ -174,15 +174,17 @@ def table_name(parts: list[str], *, dialect: SqlDialect | None = None) -> str:
 
 
 def structured_source(sql_table: str, *, dialect: SqlDialect | None = None) -> dict[str, Any] | None:
-    """The structured ``source`` naming the table ``sql_table`` reads as: a quoted part as written, an unquoted part
-    as the database folds it; ``None`` when it does not read as a name."""
+    """The structured ``source`` naming the table ``sql_table`` reads as: a quoted part, or an unquoted one holding an
+    upper-case letter, as written; any other unquoted part as the database folds it; ``None`` when it does not read
+    as a name."""
     read = dialect.sqlglot_name if dialect else None
     parts = _parts(sql_table.strip(), read=read)
     if parts is None:
         return None
     quotes = _identifier_quotes(read)
     fold = _fold(dialect)
-    names = [p[1:-1].replace(quotes[p[0]] * 2, quotes[p[0]]) if quoted else fold(p) for p, quoted in parts]
+    names = [p[1:-1].replace(quotes[p[0]] * 2, quotes[p[0]]) if quoted else p if any(c.isupper() for c in p)
+             else fold(p) for p, quoted in parts]
     return {"kind": "table", "identifier": names}
 
 

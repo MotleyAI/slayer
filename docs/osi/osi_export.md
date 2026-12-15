@@ -15,6 +15,8 @@ The file is JSON when its name ends in `.json` and YAML otherwise. `--layout spl
 From Python:
 
 ```python
+from pathlib import Path
+
 from slayer.osi.exporter import export_osi
 
 result = await export_osi(engine=engine, datasource="my_postgres")

@@ -27,6 +27,7 @@ from slayer.osi.importer import import_osi
 from slayer.sql.ossie_dialects import expression_digest
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_conn import transaction
+from slayer.storage.upgrade import upgrade_store
 from tests._cli_inprocess import run_cli_in_process
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev2243_fixtures import SALES, store_document
@@ -460,6 +461,15 @@ async def test_a_switch_interrupted_mid_write_recovers(tmp_path: Path) -> None:
         assert await resolved(reopen("yaml", base), "sales") == original
 
 
+async def test_a_dry_run_upgrade_leaves_a_pending_write_pending(tmp_path: Path) -> None:
+    storage = await flat_sales("yaml", tmp_path)
+    with file_ops(folder(tmp_path), stop_after=1), pytest.raises(Interrupted):
+        await edit_layout(storage, "sales", "split")
+    files = snapshot(tmp_path)
+    await upgrade_store(reopen("yaml", tmp_path), dry_run=True)
+    assert snapshot(tmp_path) == files
+
+
 def race(*writes: Callable[[], Awaitable[None]]) -> list[BaseException]:
     """Run ``writes`` at once, each in its own thread and event loop; the errors they raised."""
     barrier = threading.Barrier(len(writes))
@@ -572,6 +582,21 @@ async def test_rest_create_and_edit_take_a_layout(tmp_path: Path) -> None:
         edited = await client.patch(f"/semantic-models/{DS}/sales", json={"layout": "split"})
         assert edited.status_code == 200, edited.text
         assert _is_split("yaml", tmp_path)
+
+
+async def test_rest_replace_takes_a_layout(tmp_path: Path) -> None:
+    storage = await store_with_datasource("yaml", tmp_path)
+    async with AsyncClient(transport=ASGITransport(app=create_app(storage=storage)), base_url="http://t") as client:
+        replaced = await client.put(f"/semantic-models/{DS}/sales", json={"content": SALES, "layout": "split"})
+        assert replaced.status_code == 200, replaced.text
+    assert _is_split("yaml", tmp_path)
+
+
+async def test_rest_edit_of_an_unknown_model_is_not_found(tmp_path: Path) -> None:
+    storage = await store_with_datasource("yaml", tmp_path)
+    async with AsyncClient(transport=ASGITransport(app=create_app(storage=storage)), base_url="http://t") as client:
+        edited = await client.patch(f"/semantic-models/{DS}/nowhere", json={"layout": "split"})
+    assert edited.status_code == 404, edited.text
 
 
 async def test_the_cli_edit_takes_a_layout(tmp_path: Path) -> None:

@@ -82,8 +82,8 @@ a new dataset document in a split one). Switch a model with `layout`, `flat` or 
 storage.edit_semantic_model("sales", data_source="my_postgres", layout="flat")
 ```
 
-The same `layout` is on the MCP `create_semantic_model` / `edit_semantic_model` tools, REST `POST /semantic-models` and
-`PATCH /semantic-models/{data_source}/{name}`, `slayer semantic-models create|edit --layout`, and the client. `flat`
+The same `layout` is on the MCP `create_semantic_model` / `edit_semantic_model` tools, REST `POST /semantic-models`,
+`PUT` and `PATCH /semantic-models/{data_source}/{name}`, `slayer semantic-models create|edit --layout`, and the client. `flat`
 moves every dataset inline and deletes the dataset documents it referenced; `split` gives each dataset its own dataset
 document, referenced in the same place. The switch changes no Ossie-defined key and leaves the rest of the model
 document's text as written.

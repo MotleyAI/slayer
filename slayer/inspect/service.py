@@ -880,6 +880,16 @@ class InspectService:
             return f"{ident[0]}.{ident[1]}"
         return None
 
+    async def _leaf_annotations(self, *, dataset: SlayerDataset, entity_type: str, leaf: str,
+                                descriptions_max_chars: int | None) -> tuple[list[FieldAnnotation], list[str]]:
+        """A leaf's concept annotations (fields only) and its label lines."""
+        if entity_type == "field":
+            held = await self._dataset_concepts(dataset, max_chars=descriptions_max_chars)
+            member = dataset.get_field(leaf)
+            return held.of_field(leaf), label_lines(member) if member is not None else []
+        member = dataset.get_metric(leaf) if entity_type == "metric" else None
+        return [], label_lines(member) if member is not None else []
+
     async def _inspect_leaf(
         self,
         *,
@@ -924,15 +934,13 @@ class InspectService:
             if p.canonical_id == canonical and p.kind == entity_type
         ]
         if len(matches) == 1:
-            concepts = (await self._dataset_concepts(dataset, max_chars=descriptions_max_chars)).of_field(leaf) \
-                if entity_type == "field" else []
-            member = dataset.get_field(leaf) if entity_type == "field" else dataset.get_metric(leaf) \
-                if entity_type == "metric" else None
+            concepts, labels = await self._leaf_annotations(
+                dataset=dataset, entity_type=entity_type, leaf=leaf, descriptions_max_chars=descriptions_max_chars)
             body = self._render_leaf_entry(
                 entry=matches[0], canonical=canonical, entity_type=entity_type,
                 compact=compact, fmt=fmt,
                 descriptions_max_chars=descriptions_max_chars,
-                warnings=warnings, concepts=concepts, labels=label_lines(member) if member is not None else [],
+                warnings=warnings, concepts=concepts, labels=labels,
             )
             return _OneResult(canonical, False, body)
         return _OneResult(canonical, True, self._leaf_lookup_error(

@@ -319,6 +319,22 @@ async def test_an_interrupted_copy_converges(tmp_path: Path) -> None:
         assert _final_state(run_dir) == expected, n
 
 
+async def test_a_datasource_saved_after_an_interrupted_copy_keeps_its_edit(tmp_path: Path) -> None:
+    storage = await store_2_3("yaml", tmp_path)
+    with file_ops(tmp_path / "store", stop_after=1), contextlib.suppress(Interrupted):
+        await asyncio.to_thread(upgrade, store_path(storage))
+    gc.collect()
+    edited = reopen("yaml", tmp_path)
+    config = await edited.get_datasource(DS)
+    assert config is not None
+    await edited.save_datasource(config.model_copy(update={"description": "edited meanwhile"}))
+    later = reopen("yaml", tmp_path)
+    await later.save_dataset(_labelled_orders().model_copy(update={"name": "extra"}), _validate=False)
+    kept = await reopen("yaml", tmp_path).get_datasource(DS)
+    assert kept is not None
+    assert kept.description == "edited meanwhile"
+
+
 @pytest.mark.parametrize("kind", STORAGES)
 async def test_display_name_is_the_display_label_and_label_a_categorization(tmp_path: Path, kind: str) -> None:
     storage = await store_with_datasource(kind, tmp_path, database=seeded_db(tmp_path))

@@ -52,6 +52,17 @@ This shape SHALL NOT change without a new payload version that every later relea
 - **WHEN** a document stored by 2.3 holds a field whose version-3 `SLAYER` entry sets `hidden: true`, and the field's description is edited
 - **THEN** the field loads hidden, and the saved field holds `extended_metadata: {hidden: true}` and no `hidden` in its `SLAYER` entry
 
+### Requirement: The datasource model holds every dataset not in a named document
+The model whose `name` equals its datasource's name SHALL be the datasource model. It SHALL hold every dataset of the datasource that no other model holds, each stored as "Every stored dataset is an Ossie dataset in its datasource's folder" stores a dataset a save adds to a model. Relationships among its datasets SHALL be its core `relationships` when Ossie can express their cardinality, and held in their declaring dataset's `SLAYER` entry when it cannot (`models/semantic-model-documents` › Relationships Ossie cannot express live in the dataset's SLAYER entry). A relationship between datasets of two different models SHALL be held in the `SLAYER` entry of the model document holding its `from` dataset. The datasource model SHALL be created by the first save that adds a dataset to it, and SHALL be deleted when its last dataset leaves it. It SHALL be a semantic model like any other: listed, inspected, edited (description, `ai_context`, model-scoped metrics, relationships) and deleted, with the same cascade, through every semantic-model surface. Creating a document whose name equals that of an existing datasource model (`create_semantic_model`, or an import adding a document) SHALL be refused as a name collision; replacing the datasource model's text SHALL be a replace like any other, and saving a document named like the datasource when it has no datasource model SHALL create it.
+
+#### Scenario: A model-scoped metric over standalone datasets
+- **WHEN** datasource `shop` holds datasets `orders` and `customers` in no named document, and `edit_semantic_model(name="shop", data_source="shop")` adds the metric `revenue_per_customer` with expression `SUM(orders.amount) / COUNT(DISTINCT customers.id)`
+- **THEN** a query naming `revenue_per_customer` returns its value, and `semantic-models list` lists `shop`
+
+#### Scenario: The last dataset leaving deletes the datasource model
+- **WHEN** the only dataset of datasource model `shop` is deleted
+- **THEN** the datasource model `shop` no longer exists
+
 ## ADDED Requirements
 
 ### Requirement: A model's layout is switched explicitly

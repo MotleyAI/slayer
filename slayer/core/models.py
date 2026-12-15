@@ -801,7 +801,9 @@ class DatasetMetric(MetricBase, DatasetPart):
     )
     name: str = Field(description="The metric's name; queries, filters and order reference it.")
     label: str | None = Field(default=None, description="The display label (Ossie `display_name`).")
-    hidden: bool = Field(default=False, description="Left out of listings; still queryable. Not access control.")
+    # Dumped only when set, so a metric dumps as written.
+    hidden: bool = Field(default=False, exclude_if=lambda v: v is False,
+                         description="Left out of listings; still queryable. Not access control.")
     group_labels: list[str] | None = Field(default=None, description="UI groups, such as folders.")
     desired_direction: DesiredDirection | None = Field(default=None, description="Whether a higher value is better.")
     description: str | None = None

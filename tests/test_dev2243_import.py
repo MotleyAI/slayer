@@ -403,6 +403,19 @@ async def test_unqualified_legacy_metrics_are_qualified(tmp_path: Path, declared
         assert not [e for e in kinds(result, "not_evaluable") if mentions(e, "total_amount")]
 
 
+async def test_a_legacy_metric_written_only_in_ossie_sql_2026_is_qualified(tmp_path: Path) -> None:
+    metric = {"name": "total_amount",
+              "expression": {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"}]}}
+    model = {"name": "a", "datasets": [{"name": "orders", "source": "orders",
+                                        "fields": [legacy_field("order_id"), legacy_field("amount")]}],
+             "metrics": [metric]}
+    wrapper = {"version": "0.2.0.dev0", "semantic_model": [model]}
+    async with seeded(tmp_path) as engine:
+        result = await run_import(engine.storage, write_yaml(tmp_path / "legacy.yaml", wrapper), engine=engine)
+        assert await scalar(engine, {"metrics": ["total_amount"]}, "total_amount") == pytest.approx(650.0)
+    assert not [e for e in kinds(result, "not_evaluable") if mentions(e, "total_amount")]
+
+
 @pytest.mark.parametrize(("sql", "offender"), [
     pytest.param("COUNT(DISTINCT customer_id)", "customer_id", id="ambiguous"),
     pytest.param("SUM(nope)", "nope", id="unresolvable"),

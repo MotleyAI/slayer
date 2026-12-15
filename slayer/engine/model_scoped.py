@@ -67,12 +67,13 @@ def _metric_entry(m: QueryMetric, *, scope: ModelScope, aliases: Sequence[str]) 
     """``m`` expanded; a bare model-scoped metric keys by its declared name and, unless the entry gives one, takes its
     display label."""
     own = [a for a in aliases if a != m.alias] if m.alias else aliases
-    named = None if m.alias else scope.bare(m.metric, aliases=own)
+    declared = scope.bare(m.metric, aliases=own)
     expanded = scope.text(m.metric, aliases=own)
     if expanded == m.metric:
         return m
-    labelled = {"label": named.label} if named is not None and m.label is None and named.label is not None else {}
-    return m.model_copy(update={"metric": expanded, **({"alias": named.name} if named else {}), **labelled})
+    keyed = {"alias": declared.name} if declared is not None and not m.alias else {}
+    labelled = {"label": declared.label} if declared is not None and m.label is None and declared.label else {}
+    return m.model_copy(update={"metric": expanded, **keyed, **labelled})
 
 
 def _without(aliases: Sequence[str], name: Optional[str]) -> Sequence[str]:

@@ -169,7 +169,7 @@ async def test_a_hand_placed_document_with_an_unsupported_kind_is_isolated(tmp_p
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize(("sql_table", "parts"), [
     ('sales."Order Items"', ["sales", "Order Items"]),
-    ('PUBLIC."Orders"', ["public", "Orders"]),
+    ("public.Orders", ["public", "Orders"]),
 ])
 async def test_renaming_the_table_of_a_structured_source(postgresql_proc: Any, tmp_path: Path, sql_table: str,
                                                          parts: list[str]) -> None:

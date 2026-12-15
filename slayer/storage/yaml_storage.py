@@ -726,11 +726,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                             legacy: Sequence[str] = ()) -> None:
         root = self._folder_root(data_source)
         with self._folder_lock(data_source):
-            pending = self._pending(data_source) if self._folder_exists(data_source) else None
-            if pending is not None:
-                self._perform(data_source, pending)
-                os.unlink(os.path.join(root, JOURNAL))
-                _fsync_dir(root)
+            self._complete_journal(data_source)
             folder = self._read_folder_sync(data_source)
             raws = {name: self._legacy_raw(data_source=data_source, name=name) for name in legacy}
             write = plan(folder.model_copy(update={"legacy": raws}))
@@ -746,6 +742,15 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                 os.unlink(journal)
                 _fsync_dir(root)
             self._record(data_source, folder=folder, write=write, started=started)
+
+    def _complete_journal(self, data_source: str) -> None:
+        """Finish the write a crash left pending in ``data_source``'s folder; the caller holds its lock."""
+        pending = self._pending(data_source) if self._folder_exists(data_source) else None
+        if pending is not None:
+            root = self._folder_root(data_source)
+            self._perform(data_source, pending)
+            os.unlink(os.path.join(root, JOURNAL))
+            _fsync_dir(root)
 
     def _record(self, data_source: str, *, folder: Folder, write: FolderWrite, started: int) -> None:
         """Publish the folder as ``write`` left it: its files read again only once their stat changes or is racy."""
@@ -877,8 +882,15 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         await self.check_datasource_id_collision(datasource.name)
         path = self._datasource_path(datasource.name)
         data = without_none(datasource.model_dump(mode="json"))
-        self._datasource_cache.pop(path, None)  # Evict before the write
-        _atomic_write_yaml(path=path, data=data)
+        if not self._folder_exists(datasource.name):
+            self._datasource_cache.pop(path, None)  # Evict before the write
+            _atomic_write_yaml(path=path, data=data)
+            return
+        # Under the folder lock, after any pending journal: its later replay would write the config it planned from.
+        with self._folder_lock(datasource.name):
+            self._complete_journal(datasource.name)
+            self._datasource_cache.pop(path, None)
+            _atomic_write_yaml(path=path, data=data)
 
     async def get_datasource(self, name: str) -> DatasourceConfig | None:
         path = self._datasource_path(name)

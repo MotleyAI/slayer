@@ -38,7 +38,8 @@ class MetricSpec:
 
 def metric_spec(raw: dict[str, Any]) -> dict[str, Any]:
     """A metric argument (its ``expression`` a SQL text or an Ossie expression object) as an Ossie metric entity, its
-    SLayer ``label`` as ``display_name`` and its other presentation attributes in ``extended_metadata``."""
+    SLayer ``label`` as ``display_name`` and its other presentation attributes in ``extended_metadata``, an explicit
+    ``False`` or empty value kept so it clears the stored one."""
     expression = raw.get("expression")
     entity = {k: v for k, v in raw.items() if v is not None and k != "label" and k not in METRIC_METADATA}
     entity["expression"] = portable_entity_expression(
@@ -46,10 +47,26 @@ def metric_spec(raw: dict[str, Any]) -> dict[str, Any]:
     if raw.get("label") is not None:
         entity["display_name"] = raw["label"]
     held = {**(entity.get("extended_metadata") or {}),
-            **{k: raw[k] for k in METRIC_METADATA if raw.get(k) not in (None, False, [])}}
+            **{k: raw[k] for k in METRIC_METADATA if raw.get(k) is not None}}
     if held:
         entity["extended_metadata"] = held
     return entity
+
+
+_CLEARED = (None, False, [])
+
+
+def _replaced_core_metric(stored: dict[str, Any], entity: dict[str, Any]) -> dict[str, Any]:
+    """Core metric ``stored`` with ``entity`` written over it, key by key in ``extended_metadata``; a cleared value
+    removes its key."""
+    out = {**stored, **entity}
+    metadata = {k: v for k, v in {**(stored.get("extended_metadata") or {}),
+                                  **(entity.get("extended_metadata") or {})}.items() if v not in _CLEARED}
+    if metadata:
+        out["extended_metadata"] = metadata
+    else:
+        out.pop("extended_metadata", None)
+    return out
 
 
 def _fold(name: Any) -> str:
@@ -94,13 +111,14 @@ def edited_document(doc: dict[str, Any], *, description: Any = UNSET, ai_context
     held = {_fold(m.get("name")): m for m in out.get("metrics") or []}
     for spec in metrics:
         if spec.slayer_only:
-            held = spec.entity.get("extended_metadata") or {}
+            metadata = spec.entity.get("extended_metadata") or {}
             payload.metrics.append(ext.ModelMetricContent(
                 name=spec.name, expression=spec.text, description=spec.entity.get("description"),
                 datatype=spec.entity.get("datatype"), ai_context=spec.entity.get("ai_context"),
-                label=spec.entity.get("display_name"), **{k: held.get(k) for k in METRIC_METADATA}))
+                label=spec.entity.get("display_name"),
+                **{k: None if (v := metadata.get(k)) in _CLEARED else v for k in METRIC_METADATA}))
         else:
-            core.append({**held.get(_fold(spec.name), {}), **spec.entity})
+            core.append(_replaced_core_metric(held.get(_fold(spec.name), {}), spec.entity))
     _set_or_pop(out, key="metrics", value=core)
     with_document_payload(out, payload)
     dropped = {_fold(n) for n in remove_relationships} | {_fold(r.get("name")) for r in relationships}
