@@ -12,9 +12,10 @@ import pytest
 import pytest_asyncio
 
 import tests._ossie_gate_suite as suite
+from slayer.core.errors import DuplicateMetricNameError, OssieQueryError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2446_required_manifest import ROWS, Row
-from tests._ossie_gate import IN_PROCESS, declaration_problems, mark_cell
+from tests._ossie_gate import IN_PROCESS, cell_marks, declaration_problems, gap, mark_cell, passes
 from tests._ossie_gate_fixtures import (
     APPENDIX_TABLES, FileProvider, Table, file_provider, layer1_engine, mixed_case_engine, query_engine, query_fixture,
 )
@@ -93,7 +94,7 @@ async def test_wide_table_case_under_strict(request: pytest.FixtureRequest, prov
 @pytest.mark.parametrize("case", row_cases(), ids=lambda c: c.name)
 async def test_wide_table_row_case_under_the_default(request: pytest.FixtureRequest, provider: FileProvider,
                                                      wide_table: dict[str, SlayerQueryEngine], case: WideCase) -> None:
-    mark_cell(request, case_state(case.name, provider.engine))
+    mark_cell(request, case_state(case.name, provider.engine), "default")
     await check_row_case_under_the_default(wide_table, case, engine_name=provider.engine)
 
 
@@ -122,5 +123,24 @@ def test_every_wide_table_case_is_declared() -> None:
     assert declaration_problems(CASE_STATES, [c.name for c in cases()]) == []
 
 
+def test_the_compile_check_has_one_state_per_case() -> None:
+    assert suite.compile_problems() == []
+
+
+def test_a_gap_names_each_checks_error() -> None:
+    declared = gap("DEV-2666", OssieQueryError, default=DuplicateMetricNameError, compile=AssertionError)
+    assert [m.kwargs["raises"] for check in ("strict", "default", "compile") for m in cell_marks(declared, check)] == [
+        OssieQueryError, DuplicateMetricNameError, AssertionError]
+    assert cell_marks(gap("DEV-2666", AssertionError), "default") == ()
+
+
 def test_every_query_case_is_declared() -> None:
     assert declaration_problems(suite.QUERY_CASE_STATES, [c.name for c in query_cases()]) == []
+
+
+def test_a_gap_is_a_strict_expected_failure_naming_its_issue() -> None:
+    """A gap that starts passing fails the run."""
+    (mark,) = cell_marks(gap("DEV-2666", AssertionError, "duckdb"))
+    assert mark.name == "xfail"
+    assert mark.kwargs == {"strict": True, "raises": AssertionError, "reason": "DEV-2666"}
+    assert cell_marks(passes("duckdb")) == ()

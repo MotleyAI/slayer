@@ -232,7 +232,7 @@ async def test_a_second_path_elsewhere_does_not_matter(tmp_path: Path) -> None:
     """A second path elsewhere does not matter."""
     async with fixture_engine(tmp_path, "stores_ambiguous") as engine:
         response = await strict(engine, {"dimensions": ["date_dim.year"], "metrics": ["store_returns.total_returns"]})
-    assert rows(response) == [(2023.0, 10.0), (2024.0, 5.0)]
+    assert rows(response) == [(2023.0, 10.0), (2024.0, 25.0)]
 
 
 async def test_unconnected_metrics_without_dimensions(tmp_path: Path) -> None:

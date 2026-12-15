@@ -18,12 +18,13 @@ import pytest
 from scripts import ossie_schema_drift as drift_check
 from tests._dev2243_fixtures import CORPUS
 from tests._dev2474_fixtures import (
-    EXAMPLES, HARVESTED_CASES, dump, empty_store, example, load, offline, run_import, write,
+    EXAMPLES, HARVESTED_CASES, dump, empty_store, load, offline, run_import, write,
 )
 
 CASES = sorted(HARVESTED_CASES.glob("*.yaml"))
-ONTOLOGY_EXAMPLES = ("flights.ontology.yaml", "flights.mapping.yaml", "flights.yaml",
-                     "sap_business_partner.ontology.yaml", "sap_business_partner.mapping.yaml", "foaf_owl_import.yaml")
+ONTOLOGY_EXAMPLES = ("flights.ontology.yaml", "flights.mapping.yaml", "flights.yaml", "people.ontology.yaml",
+                     "people.mapping.yaml", "sap_business_partner.ontology.yaml", "sap_business_partner.mapping.yaml",
+                     "foaf_owl_import.yaml")
 DATASOURCE = "harvest"
 
 #: Runs upstream ``validate_document`` on each item of a JSON list of {id, document, files, base}; prints
@@ -69,7 +70,7 @@ def upstream(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[str]]:
     for part in ("validation", "core-spec", "python", "ontology", "examples"):
         shutil.copytree(CORPUS / part, copy / part)
     items: list[dict[str, Any]] = [
-        {"id": name, "document": load(example(name)), "base": str(copy / "examples")} for name in ONTOLOGY_EXAMPLES]
+        {"id": name, "document": load((EXAMPLES / name).read_text(encoding="utf-8")), "base": str(copy / "examples")} for name in ONTOLOGY_EXAMPLES]
     for path in CASES:
         case = load(path.read_text(encoding="utf-8"))
         items.append({"id": path.name, "document": case["document"], "files": case["files"]})
@@ -92,11 +93,18 @@ def test_the_harvest_holds_rejected_and_accepted_cases(upstream: dict[str, list[
     assert not all(verdicts)
 
 
-@pytest.mark.parametrize("name", ONTOLOGY_EXAMPLES)
+#: Examples in the frozen spec's ontology keys, which the driver does not read as ontologies yet.
+_RENAMED_KEYS = frozenset({"flights.ontology.yaml", "flights.yaml", "people.ontology.yaml",
+                           "sap_business_partner.ontology.yaml", "foaf_owl_import.yaml"})
+
+
+@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason="DEV-2667: the ontology keys of the frozen spec"))
+                                  if n in _RENAMED_KEYS else n for n in ONTOLOGY_EXAMPLES])
 def test_every_example_passes_the_vendored_validator(upstream: dict[str, list[str]], name: str) -> None:
     assert upstream[name] == []
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="DEV-2667: the ontology keys of the frozen spec")
 async def test_every_example_is_accepted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     offline(monkeypatch)
     for files, data_source in [

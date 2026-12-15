@@ -8,7 +8,8 @@ query asks for the extension explicitly, so SLayer offers a separate **strict bi
 Ossie's exact behaviour.
 
 Select it with `conformance="ossie-l3"` beside the query, never inside it. The default is `"slayer"`. For SLayer's
-compliance across Ossie's layers, see [Ossie compliance](ossie-compliance.md).
+compliance across Ossie's layers, see [Ossie compliance](ossie-compliance.md). The strict binding does not follow the vendored
+revision in the cases that page lists as planned.
 
 ## Selecting the binding
 
