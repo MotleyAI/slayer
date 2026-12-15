@@ -209,6 +209,8 @@ exclude = ["slayer/flight/_flight_sql_pb2.py", "tests/fixtures/upgrade/*/generat
 [tool.ruff]
 target-version = "py311"
 line-length = 120
+# Vendored upstream files, byte-identical: never linted, and no cache written beside a ruff.toml they ship.
+extend-exclude = ["tests/fixtures/ossie_corpus", "tests/fixtures/ossie_formula", "tests/fixtures/ossie_pre_freeze"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["E402"]

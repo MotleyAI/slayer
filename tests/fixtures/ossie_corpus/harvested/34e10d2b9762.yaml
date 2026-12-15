@@ -1,0 +1,32 @@
+version: 0.3.0.dev0
+name: m
+datasets:
+- name: orders
+  source: db.s.orders
+  fields:
+  - name: customer_id
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: customer_id
+  - name: product_id
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: product_id
+  - name: variant_id
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: variant_id
+relationships: []
+metrics:
+- name: revenue
+  expression:
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: SUM(CASE region WHEN 'EU' THEN amt WHEN 'US' THEN 0 ELSE 1 END)
+    - dialect: SNOWFLAKE
+      expression: SUM(DECODE(region, 'EU', amt, 'US', 0, 1))
+    - dialect: REDSHIFT
+      expression: SUM(CASE WHEN region = 'EU' THEN amt WHEN region = 'US' THEN 0 ELSE 1 END)

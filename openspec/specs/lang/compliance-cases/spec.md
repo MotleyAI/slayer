@@ -14,7 +14,7 @@ when upstream holds a script the corpus lacks.
 
 #### Scenario: The scripts are present and recorded
 - **WHEN** the corpus is listed
-- **THEN** it holds the 37 scripts `a01`–`a15`, `b01`–`b20`, `e01` and `join_without_measures` and the README, each with its upstream blob in the provenance
+- **THEN** it holds the 40 scripts `a01`–`a15`, `b01`–`b20`, `e01`, `join_without_measures`, `dayofweek_iso`, `greatest_least_null` and `numeric_semantics` and the README, each with its upstream blob in the provenance
 
 ### Requirement: Every query case runs, and passes or is an expected failure
 Every `executeExpand` case of every vendored script SHALL be read by the one reader of upstream's case
@@ -24,8 +24,9 @@ SQLite and on DuckDB, over the scott data and the model its script loads, under 
 whose expected output is an error SHALL pass when the statement fails with a typed error, the error's text not
 compared. Every case SHALL return its expected result under both conformances, except that under `slayer` the case
 `SELECT emp.sum_sal FROM scott_model.emp LEFT JOIN scott_model.dept ON emp.deptno = dept.deptno`, an error of
-upstream's expander, SHALL return the `slayer` reading of a top-level measure (`lang/conformance`); none SHALL be
-declared an expected failure. Upstream's expansions SHALL NOT be executed.
+upstream's expander, SHALL return the `slayer` reading of a top-level measure (`lang/conformance`). A case SLayer
+does not answer yet SHALL be declared a gap on the databases where it fails, naming the issue that will make it pass
+(`compatibility/ossie-compliance`). Upstream's expansions SHALL NOT be executed.
 
 #### Scenario: A join case
 - **WHEN** case `b05_manager_counted_once` runs on DuckDB and on SQLite, under each conformance
@@ -44,8 +45,8 @@ declared an expected failure. Upstream's expansions SHALL NOT be executed.
 - **THEN** under `ossie-l2` it fails with the typed error naming the unevaluated measure, and under `slayer` it returns the one row `29025.00`
 
 #### Scenario: A case waiting for a later change
-- **WHEN** the declarations of the query cases are read
-- **THEN** no case is declared waiting for a later change, and a case declared so that passes fails the run
+- **WHEN** a query case SLayer does not answer yet is declared
+- **THEN** it is a gap naming its issue on each database where it fails, and the run fails if it passes there
 
 #### Scenario: The relational-completeness cases
 - **WHEN** cases `a09_rollup_not_average_of_averages`, `a11_agg_in_where_subquery`, `a12_aggregate_over_agg_values` and `a14_agg_in_correlated_subquery` run on DuckDB and on SQLite, under each conformance

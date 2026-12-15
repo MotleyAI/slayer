@@ -4,6 +4,7 @@ exempt:
   - slayer/mcp/server.py
   - tests/fixtures/ossie_corpus/**  # vendored apache/ossie files, byte-identical to upstream
   - tests/fixtures/ossie_formula/**  # vendored apache/ossie and apache/ossie-converters files, byte-identical
+  - tests/fixtures/ossie_pre_freeze/**  # pre-freeze apache/ossie files, byte-identical
 architecture: true
 reviewers:
   sonar:

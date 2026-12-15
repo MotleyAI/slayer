@@ -1,7 +1,9 @@
-"""Compare the vendored Ossie corpus with upstream main, and harvest upstream's validator test documents.
+"""Compare the vendored Ossie corpus with upstream, and harvest upstream's validator test documents.
 
-Run weekly by `.github/workflows/ossie-schema-drift.yml`; the file list comes from the corpus provenance file.
-Exit 0 = all identical, 1 = any file drifted (diffs printed), 2 = any upstream fetch failed.
+Run weekly by `.github/workflows/ossie-schema-drift.yml`: compares the provenance with the managed files of upstream's
+git tree at `--ref` (default `main`), reporting each added, removed, changed or locally missing file. `GITHUB_TOKEN`,
+when set, authenticates the API requests. Exit 0 = no drift, 1 = drift (each file named, diffs printed), 2 = an
+upstream request failed or listed an incomplete tree.
 
 `--harvest <checkout> [--out DIR]` runs upstream `validation/test_validate.py` and `validation/tests/` through
 `uv run` with `ossie_harvest_plugin.py`, writing every semantic-model document they pass to `validate_document` and
@@ -12,8 +14,7 @@ DIR/ontology/. Exit 0 = harvested, 3 = the harvest failed.
 every managed file byte for byte, harvests, then swaps the snapshot in and writes the provenance last; a vendor into the
 default corpus also writes the schema copies the package ships. Exit 0 = vendored, 3 = the harvest failed, 4 = refused
 (a path escaping the checkout, the corpus or the package schemas, a missing or uncommitted managed file) or a write
-failed (rolled back). `--only PATH...` re-vendors only those managed paths, without a harvest, recording their upstream
-commit under the provenance's `scoped`.
+failed (rolled back).
 """
 
 import argparse
@@ -47,7 +48,7 @@ PACKAGED_COPIES = {"ossie-schema.json": SCHEMA_PATH, "ontology.json": "ontology/
 HARVESTED_ONTOLOGY = "ontology"
 HARVEST_PLUGIN = "ossie_harvest_plugin"
 HARVEST_TESTS = ("validation/test_validate.py", "validation/tests")
-COMMITS_URL = f"https://api.github.com/repos/{REPO}/commits?per_page=1"
+API = f"https://api.github.com/repos/{REPO}"
 TIMEOUT = 60.0
 HARVEST_TIMEOUT = 1800
 _YAML_FILES = "*.yaml"
@@ -57,11 +58,13 @@ EXIT_SAME, EXIT_DRIFT, EXIT_FETCH, EXIT_HARVEST, EXIT_VENDOR = 0, 1, 2, 3, 4
 # The managed file set: these files, plus every tracked file under these directories.
 MANAGED_FILES = (
     "LICENSE", "NOTICE", SCHEMA_PATH, "core-spec/spec.md", "core-spec/spec.yaml", "core-spec/expression_language.md",
-    "core-spec/relational_semantics.md", "core-spec/wide_table_semantics.md", "core-spec/spec_layers.md",
-    "compliance/expressions/valid.txt", "compliance/expressions/invalid.txt", "validation/validate.py",
-    "python/src/ossie/_loading.py", "ontology/ontology.json", "ontology/mapping.json", "ontology/ontology.md",
+    "core-spec/extended_metadata.md", "core-spec/relational_semantics.md", "core-spec/wide_table_semantics.md",
+    "core-spec/spec_layers.md", "extensions/function_mappings.md", "compliance/expressions/valid.txt",
+    "compliance/expressions/invalid.txt", "validation/validate.py", "python/src/ossie/_loading.py",
+    "ontology/ontology.json", "ontology/mapping.json", "ontology/ontology.md",
 )
-MANAGED_DIRS = ("examples/", "compliance/portability/", "compliance/wide_table/", "compliance/query/")
+MANAGED_DIRS = ("examples/", "core-spec/grammar/", "compliance/portability/", "compliance/wide_table/",
+                "compliance/query/")
 PROVENANCE_HEADER = (
     "# Provenance of the vendored apache/ossie corpus (byte-identical copies at upstream paths, relative to this"
     " directory).\n# Each file maps to its upstream git blob sha; harvested/ holds documents harvested from upstream"
@@ -69,15 +72,23 @@ PROVENANCE_HEADER = (
 )
 
 
-def raw_url(path: str) -> str:
-    """The raw URL of ``path`` on upstream main."""
-    return f"https://raw.githubusercontent.com/{REPO}/main/{path}"
+def raw_url(path: str, ref: str = "main") -> str:
+    """The raw URL of ``path`` at upstream ``ref``."""
+    return f"https://raw.githubusercontent.com/{REPO}/{ref}/{path}"
+
+
+def tree_url(ref: str) -> str:
+    """The recursive git tree listing of upstream ``ref``."""
+    return f"{API}/git/trees/{ref}?recursive=1"
 
 
 def vendored_files() -> list[tuple[str, Path]]:
     """(upstream path, vendored path) for every file the provenance lists; the corpus keeps upstream's layout."""
-    provenance = yaml.safe_load(PROVENANCE.read_text(encoding="utf-8"))
-    return [(upstream, CORPUS / upstream) for upstream in provenance["files"]]
+    return [(upstream, CORPUS / upstream) for upstream in _listed()]
+
+
+def _listed() -> dict[str, str]:
+    return yaml.safe_load(PROVENANCE.read_text(encoding="utf-8"))["files"]
 
 
 def canonical(schema: Any) -> list[str]:
@@ -95,21 +106,36 @@ def _diff(vendored: list[str], upstream: list[str]) -> list[str]:
 
 
 def _get_text(url: str) -> str:
-    with urllib.request.urlopen(url, timeout=TIMEOUT) as response:  # noqa: S310 — fixed https URLs
+    request = urllib.request.Request(url)
+    token = os.environ.get("GITHUB_TOKEN")
+    if token and url.startswith("https://api.github.com/"):
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # noqa: S310 — fixed https URLs
         return response.read().decode("utf-8")
 
 
-# OSError: URL, timeout and connection errors; ValueError: bad JSON or UTF-8; HTTPException: a truncated body.
+# OSError: URL, timeout and connection errors; ValueError: bad JSON or UTF-8, an incomplete listing; HTTPException: a
+# truncated body.
 _FETCH_ERRORS = (OSError, ValueError, http.client.HTTPException)
 
 
-def _upstream_sha() -> str:
-    """The last upstream commit, or ``unknown``; informational only."""
+def _upstream_sha(ref: str) -> str:
+    """The commit ``ref`` names, or ``unknown``; informational only."""
     try:
-        commits = json.loads(_get_text(COMMITS_URL))
+        commits = json.loads(_get_text(f"{API}/commits?per_page=1&sha={ref}"))
     except _FETCH_ERRORS:
         return "unknown"
-    return commits[0]["sha"] if commits else "unknown"
+    return commits[0]["sha"] if isinstance(commits, list) and commits else "unknown"
+
+
+def upstream_blobs(ref: str) -> dict[str, str]:
+    """Each managed upstream file at ``ref`` and its blob sha; ValueError when the listing is incomplete."""
+    listing = json.loads(_get_text(tree_url(ref)))
+    if not isinstance(listing, dict) or listing.get("truncated") is not False or not isinstance(listing.get("tree"),
+                                                                                                    list):
+        raise ValueError(f"incomplete tree listing of {ref}")
+    return {entry["path"]: entry["sha"] for entry in listing["tree"]
+            if entry.get("type") == "blob" and _is_managed(entry["path"])}
 
 
 def _file_drift(upstream_path: str, local: Path, upstream_text: str) -> list[str]:
@@ -121,25 +147,36 @@ def _file_drift(upstream_path: str, local: Path, upstream_text: str) -> list[str
     return _diff(vendored_text.splitlines(), upstream_text.splitlines()) or ["Line endings differ."]
 
 
-def main() -> int:
-    print(f"Upstream {REPO}@{_upstream_sha()}")
-    failed, drifted = False, False
-    for upstream_path, local in vendored_files():
+def main(*, ref: str = "main") -> int:
+    print(f"Upstream {REPO}@{_upstream_sha(ref)} ({ref})")
+    try:
+        upstream = upstream_blobs(ref)
+    except _FETCH_ERRORS as exc:
+        print(f"Could not list upstream {ref}: {exc}", file=sys.stderr)
+        return EXIT_FETCH
+    listed = _listed()
+    findings = [*(f"Upstream added {p}" for p in sorted(set(upstream) - set(listed))),
+                *(f"Upstream removed {p}" for p in sorted(set(listed) - set(upstream))),
+                *(f"Vendored {p} is missing from the corpus" for p in sorted(listed) if not (CORPUS / p).is_file())]
+    for finding in findings:
+        print(finding)
+    failed = False
+    for path in sorted(p for p in set(listed) & set(upstream) if upstream[p] != listed[p] and (CORPUS / p).is_file()):
         try:
-            diff = _file_drift(upstream_path, local, _get_text(raw_url(upstream_path)))
+            diff = _file_drift(path, CORPUS / path, _get_text(raw_url(path, ref)))
         except _FETCH_ERRORS as exc:
-            print(f"Could not fetch upstream {upstream_path}: {exc}", file=sys.stderr)
+            print(f"Could not fetch upstream {path}: {exc}", file=sys.stderr)
             failed = True
             continue
         if diff:
-            drifted = True
-            print(f"Upstream {upstream_path} drifted from {local.relative_to(ROOT)}:")
+            findings.append(path)
+            print(f"Upstream {path} drifted from {(CORPUS / path).relative_to(ROOT)}:")
             print("\n".join(diff))
     if failed:
         return EXIT_FETCH
-    if drifted:
+    if findings:
         return EXIT_DRIFT
-    print("Every vendored file matches upstream.")
+    print("The corpus matches upstream's managed files.")
     return EXIT_SAME
 
 
@@ -280,25 +317,11 @@ def _previous_listing(out: Path) -> list[str]:
     return listed
 
 
-def _previous_provenance(out: Path) -> dict[str, Any]:
-    provenance = out / PROVENANCE.name
-    if not provenance.is_file():
-        return {}
-    return yaml.safe_load(provenance.read_text(encoding="utf-8")) or {}
-
-
-def _provenance_text(*, commit: str, committed: str, shas: dict[str, str],
-                     scoped: list[dict[str, Any]] | None = None) -> str:
+def _provenance_text(*, commit: str, committed: str, shas: dict[str, str]) -> str:
     body: dict[str, Any] = {"repository": REPO, "commit": commit, "committed": committed,
-                            "harvested": f"{HARVESTED.name}/"}
-    if scoped:
-        body["scoped"] = scoped
-    body["files"] = dict(sorted(shas.items(), key=lambda kv: kv[0].lower()))
+                            "harvested": f"{HARVESTED.name}/",
+                            "files": dict(sorted(shas.items(), key=lambda kv: kv[0].lower()))}
     return PROVENANCE_HEADER + yaml.safe_dump(body, sort_keys=False, width=1000)
-
-
-def _in_scope(path: str, only: tuple[str, ...]) -> bool:
-    return any(path == p or (p.endswith("/") and path.startswith(p)) for p in only)
 
 
 def _package_writes(*, out: Path, files: dict[str, bytes]) -> dict[str, bytes]:
@@ -441,37 +464,6 @@ def _write(*, out: Path, corpus_writes: dict[str, bytes], package_writes: dict[s
     return EXIT_SAME
 
 
-def vendor_scoped(*, checkout: Path, out: Path, only: tuple[str, ...]) -> int:
-    """Re-vendor only the managed paths ``only`` (a file, or a directory ending in ``/``), without a harvest; the
-    provenance keeps its base commit and records the checkout's commit for these paths under ``scoped``."""
-    try:
-        outside = [p for p in only if not _is_managed(p) or ".." in PurePosixPath(p).parts]
-        if outside:
-            raise VendorRefused(f"not managed path(s): {', '.join(outside)}")
-        files = {p: d for p, d in _managed_snapshot(checkout).items() if _in_scope(p, only)}
-        previous = _previous_provenance(out)
-        listed: dict[str, str] = previous.get("files") or {}
-        for path in [*listed, *files, PROVENANCE.name]:
-            _inside(out, path)
-        commit = _git(checkout, "rev-parse", "HEAD").strip()
-        committed = _git(checkout, "log", "-1", "--format=%cI", "HEAD").strip()[:10]
-    except (VendorRefused, OSError, subprocess.CalledProcessError) as exc:
-        print(f"Re-vendor refused: {exc}", file=sys.stderr)
-        return EXIT_VENDOR
-    shas = {**{p: s for p, s in listed.items() if not _in_scope(p, only)},
-            **{p: blob_sha(d) for p, d in files.items()}}
-    scoped = [s for s in previous.get("scoped") or [] if not all(_in_scope(p, only) for p in s["paths"])]
-    scoped.append({"commit": commit, "committed": committed, "paths": list(only)})
-    text = _provenance_text(commit=str(previous.get("commit", "")), committed=str(previous.get("committed", "")),
-                            shas=shas, scoped=scoped)
-    deletes = [p for p in listed if _in_scope(p, only) and p not in files]
-    code = _write(out=out, corpus_writes={**files, PROVENANCE.name: text.encode("utf-8")},
-                  package_writes=_package_writes(out=out, files=files), deletes=deletes)
-    if code == EXIT_SAME:
-        print(f"Vendored {len(files)} file(s) under {', '.join(only)} from {REPO}@{commit} into {out}.")
-    return code
-
-
 def cli(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     mode = parser.add_mutually_exclusive_group()
@@ -479,19 +471,15 @@ def cli(argv: list[str]) -> int:
     mode.add_argument("--vendor", type=Path, metavar="CHECKOUT", help="an apache/ossie checkout to re-vendor from")
     parser.add_argument("--out", type=Path, help="where harvested documents (default: the corpus harvested/) or the "
                                                   "vendored corpus (default: the corpus) go")
-    parser.add_argument("--only", nargs="+", metavar="PATH",
-                        help="with --vendor: re-vendor only these managed files or directories (ending in /)")
+    parser.add_argument("--ref", help="the drift check's upstream revision (default: main)")
     args = parser.parse_args(argv)
-    if args.only and args.vendor is None:
-        parser.error("--only needs --vendor")
+    if args.ref is not None and (args.harvest is not None or args.vendor is not None):
+        parser.error("--ref names the drift check's revision")
     if args.harvest is not None:
         return harvest(checkout=args.harvest.resolve(), out=(args.out or HARVESTED).resolve())
     if args.vendor is not None:
-        out = (args.out or CORPUS).resolve()
-        if args.only:
-            return vendor_scoped(checkout=args.vendor.resolve(), out=out, only=tuple(args.only))
-        return vendor(checkout=args.vendor.resolve(), out=out)
-    return main()
+        return vendor(checkout=args.vendor.resolve(), out=(args.out or CORPUS).resolve())
+    return main(ref=args.ref or "main")
 
 
 if __name__ == "__main__":

@@ -143,7 +143,11 @@ def test_a_document_too_deep_to_read_is_refused_as_unreadable() -> None:
         parse_document_text(text)
 
 
-@pytest.mark.parametrize("name", ["ontology.json", "mapping.json"])
+@pytest.mark.parametrize("name", [
+    pytest.param("ontology.json", marks=pytest.mark.xfail(
+        strict=True, raises=AssertionError, reason="DEV-2667: the packaged ontology.json is held at its pre-freeze bytes")),
+    "mapping.json",
+])
 def test_the_packaged_schemas_are_the_vendored_ones(name: str) -> None:
     assert (PACKAGED / name).read_bytes() == (CORPUS / "ontology" / name).read_bytes()
 

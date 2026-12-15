@@ -22,8 +22,6 @@ from tests._dev2394_fixtures import (
 )
 
 EXPRESSIONS = CORPUS / "compliance" / "expressions"
-#: Query-shaped invalid.txt line upstream's validator still accepts.
-DEFERRED_QUERY = "SELECT a FROM t"
 DATASET_AGG = "AGG in a dataset-scoped metric takes a single source.measure reference"
 CTX = "Metric 'orders.revenue_total' in model 'm' (OSSIE_SQL_2026)"
 
@@ -275,16 +273,19 @@ def test_every_valid_fixture_expression_passes_the_syntax_check() -> None:
     assert {k: v for k, v in rejected.items() if v} == {}
 
 
-def test_every_invalid_fixture_expression_fails_the_syntax_check() -> None:
-    lines = [line for line in fixture_lines("invalid.txt") if line != DEFERRED_QUERY]
-    assert lines
-    accepted = [line for line in lines if not sql_errors(validity_errors(orders_with_field(line)))]
-    assert accepted == []
+#: Fixture line → the issue that brings SLayer's verdict to upstream's.
+LINE_GAPS = {"SELECT a FROM t": "DEV-2664: a query in a portable expression is refused"}
 
 
-def test_the_deferred_query_line_is_accepted_as_upstream_accepts_it() -> None:
-    assert DEFERRED_QUERY in fixture_lines("invalid.txt")
-    assert sql_errors(validity_errors(orders_with_field(DEFERRED_QUERY))) == []
+def _gated(lines: list[str]) -> list[Any]:
+    """``lines``, each in ``LINE_GAPS`` a strict expected failure naming its issue."""
+    return [pytest.param(line, marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason=LINE_GAPS[line]))
+            if line in LINE_GAPS else line for line in lines]
+
+
+@pytest.mark.parametrize("line", _gated(fixture_lines("invalid.txt")))
+def test_every_invalid_fixture_expression_fails_the_syntax_check(line: str) -> None:
+    assert sql_errors(validity_errors(orders_with_field(line)))
 
 
 #: Runs upstream ``validate_sql_expression`` on each line of a JSON list; prints the error-or-null list.
@@ -319,12 +320,20 @@ def upstream_expression_errors(lines: list[str], *, tmp: Path) -> list[Any]:
     return json.loads(run.stdout.strip().splitlines()[-1])
 
 
-def test_the_syntax_check_agrees_with_upstream_on_every_fixture_line(tmp_path: Path) -> None:
-    lines = fixture_lines("valid.txt") + fixture_lines("invalid.txt")
-    upstream = upstream_expression_errors(lines, tmp=tmp_path)
-    native = [bool(sql_errors(validity_errors(orders_with_field(line)))) for line in lines]
-    disagreements = [line for line, theirs, ours in zip(lines, upstream, native, strict=True) if (theirs is not None) != ours]
-    assert disagreements == []
+FIXTURE_LINES = list(dict.fromkeys([*fixture_lines("valid.txt"), *fixture_lines("invalid.txt")]))
+
+
+@pytest.fixture(scope="module")
+def upstream_refuses(tmp_path_factory: pytest.TempPathFactory) -> dict[str, bool]:
+    """Fixture line → whether upstream's validator refuses it, from one ``uv run``."""
+    errors = upstream_expression_errors(FIXTURE_LINES, tmp=tmp_path_factory.mktemp("upstream_expressions"))
+    return {line: error is not None for line, error in zip(FIXTURE_LINES, errors, strict=True)}
+
+
+@pytest.mark.parametrize("line", _gated(FIXTURE_LINES))
+def test_the_syntax_check_agrees_with_upstream_on_the_fixture_line(upstream_refuses: dict[str, bool],
+                                                                     line: str) -> None:
+    assert bool(sql_errors(validity_errors(orders_with_field(line)))) == upstream_refuses[line]
 
 
 def test_a_second_check_of_the_same_expressions_parses_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

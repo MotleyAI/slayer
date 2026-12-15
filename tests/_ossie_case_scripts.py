@@ -1,5 +1,5 @@
-"""The one reader of upstream's case scripts, failing closed: ``compliance/wide_table/<id>.ost`` (``executeLower``)
-and ``compliance/query/<id>.ost`` (``executeExpand``)."""
+"""The one reader of upstream's case scripts, failing closed: ``compliance/wide_table/<id>.ost`` (``executeLower`` or
+``executeJson``) and ``compliance/query/<id>.ost`` (``executeExpand``)."""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ import re
 from collections.abc import Callable, Mapping
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from tests._dev2217_fixtures import DATA, WIDE_TABLE
 from tests._ossie_gate import corpus_root
@@ -40,8 +40,19 @@ class CaseScriptError(ValueError):
     """A case script the reader cannot read."""
 
 
+class JsonColumn(BaseModel):
+    """A column of an expected JSON result binding."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: str
+    expression: str
+    sql_name: str
+
+
 class WideCase(BaseModel):
-    """A wide-table case: its data, model, query, and expected rows or error code."""
+    """A wide-table case: its data, model, query, and expected rows or error code; ``binding`` the result binding its
+    script reads (``executeLower``: sql, ``executeJson``: json), ``json_columns`` a JSON case's expected columns."""
 
     name: str
     data: str
@@ -49,9 +60,11 @@ class WideCase(BaseModel):
     model: str
     model_path: Path
     query: dict[str, Any]
+    binding: Literal["sql", "json"] = "sql"
     header: list[str] = []
     rows: list[list[Cell]] = []
     error: str | None = None
+    json_columns: list[JsonColumn] = []
 
 
 class QueryCase(BaseModel):
@@ -213,7 +226,9 @@ def _read_outputs(script: _Script, pos: int) -> tuple[int, list[_Output]]:
             end = script.line_end(close)
             if not _RAW_TYPE.fullmatch(text, close, end):
                 script.fail("expected ': <type>' after the raw string", script.line(close))
-            outputs.append(_Output(kind="raw", line=line))
+            opened = _RAW_OPEN.match(text, raw.end())
+            assert opened is not None
+            outputs.append(_Output(kind="raw", line=line, lines=[text[opened.end():close - len(opened.group(1)) - 2]]))
         elif text.startswith(("+", "|"), pos):
             if outputs and outputs[-1].kind == "table":
                 outputs[-1].lines.append(text[pos:end].rstrip())
@@ -291,19 +306,64 @@ def _table(script: _Script, table: _Output) -> tuple[list[str], list[list[Cell]]
     return header, rows
 
 
+def _error_code(script: _Script, outputs: list[_Output]) -> dict[str, Any]:
+    """An error line's ``E_`` code; nothing may follow it."""
+    first = outputs[0]
+    match = _ERROR.fullmatch(first.lines[0])
+    if not match:
+        script.fail(f"an error line must start with an E_ code: {first.lines[0]!r}", first.line)
+    if len(outputs) > 1:
+        script.fail("an error case has no further output", outputs[1].line)
+    return {"error": match.group(1)}
+
+
 def _expected(script: _Script, outputs: list[_Output], line: int) -> dict[str, Any]:
     """``executeLower``'s output: one error line, or a raw-string lowering then a table."""
     if not outputs:
         script.fail("executeLower has no expected output", line)
+    if outputs[0].kind == "error":
+        return _error_code(script, outputs)
+    return _expected_table(script, outputs, line)
+
+
+def _json_cell(script: _Script, value: Any, line: int) -> Cell:
+    """JSON ``null`` is NULL, a number its exact value, a boolean its text, a string itself."""
+    if value is None or isinstance(value, (str, Decimal)):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    script.fail(f"a result value must be a scalar, got {value!r}", line)
+
+
+def _expected_json(script: _Script, outputs: list[_Output], line: int) -> dict[str, Any]:
+    """``executeJson``'s output: one error line, or the expected JSON result binding as a raw string."""
+    if not outputs:
+        script.fail("executeJson has no expected output", line)
     first = outputs[0]
     if first.kind == "error":
-        match = _ERROR.fullmatch(first.lines[0])
-        if not match:
-            script.fail(f"an error line must start with an E_ code: {first.lines[0]!r}", first.line)
-        if len(outputs) > 1:
-            script.fail("an error case has no further output", outputs[1].line)
-        return {"error": match.group(1)}
-    return _expected_table(script, outputs, line)
+        return {"binding": "json", **_error_code(script, outputs)}
+    if first.kind != "raw":
+        script.fail("expected the JSON result binding", line)
+    if len(outputs) > 1:
+        script.fail("unexpected output after the JSON result binding", outputs[1].line)
+    try:
+        result = json.loads(first.lines[0], parse_float=Decimal, parse_int=Decimal)
+    except json.JSONDecodeError as error:
+        script.fail(f"the result is not JSON: {error}", first.line)
+    if not isinstance(result, dict) or set(result) != {"columns", "rows"} or not isinstance(result["columns"], list) \
+            or not isinstance(result["rows"], list):
+        script.fail("the result is an object of columns and rows", first.line)
+    try:
+        columns = [JsonColumn.model_validate(c) for c in result["columns"]]
+    except ValidationError as error:
+        script.fail(f"a malformed result column: {error}", first.line)
+    names = [c.name for c in columns]
+    rows: list[list[Cell]] = []
+    for row in result["rows"]:
+        if not isinstance(row, dict) or set(row) != set(names):
+            script.fail(f"a result row must hold exactly the columns {names}: {row!r}", first.line)
+        rows.append([_json_cell(script, row[n], first.line) for n in names])
+    return {"binding": "json", "header": names, "rows": rows, "json_columns": columns}
 
 
 def _expected_table(script: _Script, outputs: list[_Output], line: int) -> dict[str, Any]:
@@ -337,9 +397,10 @@ def _skip_plain_sql(script: _Script, outputs: list[_Output], line: int) -> None:
     _table(script, outputs[0])
 
 
-def _read_script(path: Path, *, execute: str, read: _Execute, known: Mapping[str, str],
+def _read_script(path: Path, *, execute: Mapping[str, _Execute], known: Mapping[str, str],
                  plain_sql: bool = False) -> tuple[str, list[dict[str, Any]]]:
-    """The script's ``connect`` name and its ``execute`` cases; anything unrecognised raises ``CaseScriptError``."""
+    """The script's ``connect`` name and the cases of its ``execute`` commands, each read by its reader; anything
+    unrecognised raises ``CaseScriptError``."""
     script = _Script(path)
     text, pos = script.text, 0
     data: str | None = None
@@ -363,11 +424,11 @@ def _read_script(path: Path, *, execute: str, read: _Execute, known: Mapping[str
         if not parsed:
             script.fail(f"not a command: {command.strip()!r}", line)
         name = parsed.group(1)
-        if name != execute and name not in _SETUP:
+        if name not in execute and name not in _SETUP:
             script.fail(f"unknown command {name}", line)
         pos, outputs = _read_outputs(script, end + 1)
-        if name == execute:
-            found.append(read(script, parsed.group(2), outputs, line, models, found))
+        if name in execute:
+            found.append(execute[name](script, parsed.group(2), outputs, line, models, found))
             continue
         args = _split_args(script, parsed.group(2), line)
         if outputs:
@@ -386,35 +447,47 @@ def _read_script(path: Path, *, execute: str, read: _Execute, known: Mapping[str
             models[model] = path.parent / _string(script, args[1], line) if name == "modelFile" else _raw(
                 script, args[1], line)
     if not found:
-        script.fail(f"no {execute}")
+        script.fail(f"no {' or '.join(execute)}")
     if data is None:
         script.fail("no connect")
     return data, found
 
 
-def _lower(script: _Script, raw: str, outputs: list[_Output], line: int, models: dict[str, Path | str],
-           found: list[dict[str, Any]]) -> dict[str, Any]:
+def _wide_query(script: _Script, raw: str, line: int, models: dict[str, Path | str], found: list[dict[str, Any]],
+                *, command: str) -> dict[str, Any]:
+    """A wide-table command's model and JSON query; a script runs one."""
     if found:
-        script.fail("a second executeLower", line)
+        script.fail(f"a second wide-table query ({command})", line)
     args = _split_args(script, raw, line)
     if len(args) != 2:
-        script.fail("executeLower takes a model and a query", line)
+        script.fail(f"{command} takes a model and a query", line)
     model = _string(script, args[0], line)
     loaded = models.get(model)
     if not isinstance(loaded, Path):
-        script.fail(f"executeLower names model {model!r}, not one modelFile loads", line)
+        script.fail(f"{command} names model {model!r}, not one modelFile loads", line)
     try:
         query = json.loads(args[1])
     except json.JSONDecodeError as error:
         script.fail(f"the query is not JSON: {error}", line)
     if not isinstance(query, dict):
         script.fail("the query is not a JSON object", line)
-    return {"model": model, "model_path": loaded, "query": query, **_expected(script, outputs, line)}
+    return {"model": model, "model_path": loaded, "query": query}
+
+
+def _lower(script: _Script, raw: str, outputs: list[_Output], line: int, models: dict[str, Path | str],
+           found: list[dict[str, Any]]) -> dict[str, Any]:
+    return {**_wide_query(script, raw, line, models, found, command="executeLower"), **_expected(script, outputs, line)}
+
+
+def _json(script: _Script, raw: str, outputs: list[_Output], line: int, models: dict[str, Path | str],
+          found: list[dict[str, Any]]) -> dict[str, Any]:
+    return {**_wide_query(script, raw, line, models, found, command="executeJson"),
+            **_expected_json(script, outputs, line)}
 
 
 def read_case(path: Path) -> WideCase:
     """The wide-table case ``path`` holds."""
-    data, (case,) = _read_script(path, execute="executeLower", read=_lower, known=DATA)
+    data, (case,) = _read_script(path, execute={"executeLower": _lower, "executeJson": _json}, known=DATA)
     return WideCase(name=path.stem, data=data, data_path=WIDE_TABLE / DATA[data], **case)
 
 
@@ -474,7 +547,7 @@ def _expand(script: _Script, raw: str, outputs: list[_Output], line: int, models
 
 def read_query_cases(path: Path) -> list[QueryCase]:
     """Every query case ``path`` holds, in order: the first named for the script, the next ``<script>.2``, …"""
-    data, found = _read_script(path, execute="executeExpand", read=_expand, known=QUERY_DATA, plain_sql=True)
+    data, found = _read_script(path, execute={"executeExpand": _expand}, known=QUERY_DATA, plain_sql=True)
     return [QueryCase(name=path.stem if n == 1 else f"{path.stem}.{n}", script=path.stem, data=data,
                       data_path=QUERY / QUERY_DATA[data], **case)
             for n, case in enumerate(found, start=1)]
