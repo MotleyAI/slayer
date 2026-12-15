@@ -18,6 +18,6 @@
 - [x] 2.4 Native validity check: port upstream's rule 7 (`query_shape_error` and the written-`SELECT` refusal) into `slayer/core/ossie_validity.py` with upstream's messages, for `OSSIE_SQL_2026` only; verify 1.4 and `tests/test_dev2474_upstream_oracle.py` pass
 - [x] 2.5 If a new Layer 1 row fails on an in-process or locally runnable engine (DuckDB, SQLite, Postgres, MySQL, ClickHouse, SQL Server, Trino), fix the dialect; verify the row passes there
 - [x] 2.6 Docs: `docs/concepts/references.md` (`greatest` / `least` bullet; `round` tie rule and one-argument form), `docs/upgrading/2.0.md` bullet amended, `docs/database-support.md` if a per-dialect note changes; the compliance page's planned rows go with the declarations; verify `tests/test_dev2220_compliance_page.py` and `tests/test_doc_examples.py` pass
-- [ ] 2.7 Dispatch `ossie-compliance.yml` on the branch; fix any new-row failure on a server engine, or ask before declaring a gap; verify the run is green
+- [x] 2.7 Dispatch `ossie-compliance.yml` on the branch; fix any new-row failure on a server engine, or ask before declaring a gap; verify the run is green
 - [ ] 2.8 PR description and commit message carry the release-note line: `greatest` / `least` now return NULL when any argument is NULL, and `round` breaks exact floating-point ties away from zero (`round(x)` = `round(x, 0)`); remedy `greatest(coalesce(a, b), coalesce(b, a))`
 - [x] 2.9 Enforcement bundle (`la-arch-check`, LikeC4 validation, type-check ratchet), lint, and the local test scope pass
