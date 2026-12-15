@@ -161,10 +161,11 @@ class EngineStorage(StorageBackend):
         return await self._inner.ignored_entities(data_source)
 
     async def create_semantic_model(self, *, data_source: str, name: str | None = None, content: str | dict[str, Any] | None = None,
-                                    datasets: list[str] | None = None,
+                                    datasets: list[str] | None = None, layout: str | None = None,
                                     warnings_out: list[SlayerWarning] | None = None) -> None:
         await self._sourced(self._inner.create_semantic_model(data_source=data_source, name=name, content=content,
-                                                              datasets=datasets, warnings_out=warnings_out))
+                                                              datasets=datasets, layout=layout,
+                                                              warnings_out=warnings_out))
 
     async def edit_semantic_model(self, name: str, *, data_source: str,
                                   warnings_out: list[SlayerWarning] | None = None, **edits: Any) -> None:

@@ -569,7 +569,7 @@ class _Writer:
             _find(doc["datasets"], self.new.name)["fields"].append(entity)  # type: ignore[index]
         elif not self._keeps_text(entity["expression"], field=field, expression=expression):
             entity["expression"] = expression
-        write_metadata(entity, new=field, old=old, keys=FIELD_METADATA)
+        write_metadata(entity, new=field, keys=FIELD_METADATA)
         if old is None or field.description != old.description:
             _set(entity, "description", field.description)
         if old is None or field.datatype != old.datatype:
@@ -776,7 +776,7 @@ class _Writer:
         if old is None or metric.datatype != old.datatype:
             core_type = metric.datatype.value if metric.datatype is not None else None
             _set(entity, "datatype", core_type if core_type in OSSIE_CORE_TYPES else None)
-        write_metadata(entity, new=metric, old=old, keys=METRIC_METADATA)
+        write_metadata(entity, new=metric, keys=METRIC_METADATA)
         set_slayer(entity, self._metric_entry(metric, core=entity["expression"]) if own else None)
 
     def _new_core_metric(self, name: str, *, expression: dict[str, Any]) -> dict[str, Any]:

@@ -6,7 +6,7 @@ import logging
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 import yaml
 from sqlalchemy.exc import SQLAlchemyError
@@ -133,6 +133,22 @@ class SemanticModelRequest(BaseModel):
     name: str | None = None
     content: str | dict[str, Any] | None = None
     datasets: list[str] | None = None
+    #: ``flat`` or ``split``; unset keeps the default layout.
+    layout: Literal["flat", "split"] | None = None
+
+
+class SemanticModelEditRequest(BaseModel):
+    """Body for ``PATCH /semantic-models/{data_source}/{name}``: an in-place edit; unset keys change nothing."""
+    model_config = ConfigDict(extra="forbid")
+
+    description: str | None = None
+    ai_context: str | dict[str, Any] | None = None
+    metrics: list[dict[str, Any]] | None = None
+    remove_metrics: list[str] | None = None
+    relationships: list[dict[str, Any]] | None = None
+    remove_relationships: list[str] | None = None
+    add_datasets: list[str] | None = None
+    layout: Literal["flat", "split"] | None = None
 
 
 _T = TypeVar("_T")
@@ -690,7 +706,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         notes: list[SlayerWarning] = []
         try:
             await storage.create_semantic_model(data_source=body.data_source, name=body.name, content=body.content,
-                                                datasets=body.datasets, warnings_out=notes)
+                                                datasets=body.datasets, layout=body.layout, warnings_out=notes)
         except ValueError as e:  # SlayerError is a ValueError subclass
             raise HTTPException(status_code=400, detail=str(e))
         return {"status": "created", "warnings": _dumped(notes)}
@@ -706,6 +722,16 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         except ValueError as e:  # SlayerError is a ValueError subclass
             raise HTTPException(status_code=400, detail=str(e))
         return {"status": "replaced", "name": name, "warnings": _dumped(notes)}
+
+    @app.patch("/semantic-models/{data_source}/{name}", responses={400: {"description": "The edit was refused."}})
+    async def edit_semantic_model(data_source: str, name: str, body: SemanticModelEditRequest) -> dict[str, Any]:
+        notes: list[SlayerWarning] = []
+        edits = body.model_dump(exclude_unset=True)
+        try:
+            await storage.edit_semantic_model(name, data_source=data_source, warnings_out=notes, **edits)
+        except ValueError as e:  # SlayerError is a ValueError subclass
+            raise HTTPException(status_code=400, detail=str(e))
+        return {"status": "edited", "name": name, "warnings": _dumped(notes)}
 
     @app.delete("/semantic-models/{data_source}/{name}", responses={
         404: {"description": "Semantic model not found."},

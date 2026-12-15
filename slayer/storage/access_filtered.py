@@ -428,7 +428,7 @@ class AccessFilteredStorage(StorageBackend):
         return [message for message in found if not any(h in message for h in hidden)]
 
     async def create_semantic_model(self, *, data_source: str, name: str | None = None, content: str | dict[str, Any] | None = None,
-                                    datasets: list[str] | None = None,
+                                    datasets: list[str] | None = None, layout: str | None = None,
                                     warnings_out: list[SlayerWarning] | None = None) -> None:
         members: list[str] = []
         if not self._bypass:
@@ -438,7 +438,7 @@ class AccessFilteredStorage(StorageBackend):
             members = [*(str(d.get("name")) for d in entities.get("datasets") or [] if isinstance(d, dict)),
                        *(datasets or [])]
         await self._visible_mismatches(lambda out: self._unbroken(self._inner.create_semantic_model(
-            data_source=data_source, name=name, content=content, datasets=datasets, warnings_out=out),
+            data_source=data_source, name=name, content=content, datasets=datasets, layout=layout, warnings_out=out),
             kind=_SEMANTIC_MODEL, name=str(name or _entities(content, name=name).get("name"))),
             warnings_out=warnings_out, data_source=data_source, datasets=members)
 

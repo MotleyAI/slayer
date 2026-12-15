@@ -482,16 +482,30 @@ class SlayerClient:
 
     async def create_semantic_model(
         self, *, data_source: str, name: str | None = None, content: str | dict[str, Any] | None = None,
-        datasets: list[str] | None = None, warnings_out: list[SlayerWarning] | None = None,
+        datasets: list[str] | None = None, layout: str | None = None,
+        warnings_out: list[SlayerWarning] | None = None,
     ) -> None:
-        """Create a semantic model from Ossie ``content``, or from standalone ``datasets`` moved into it; its ontology
-        mismatches go to ``warnings_out``."""
+        """Create a semantic model from Ossie ``content``, or from standalone ``datasets`` moved into it, stored in
+        ``layout`` (``flat`` or ``split``) when given; its ontology mismatches go to ``warnings_out``."""
         if self._storage is not None:
             await self._storage.create_semantic_model(data_source=data_source, name=name, content=content,
-                                                      datasets=datasets, warnings_out=warnings_out)
+                                                      datasets=datasets, layout=layout, warnings_out=warnings_out)
             return
+        body = {"data_source": data_source, "name": name, "content": content, "datasets": datasets}
         _received(warnings_out, await self._request(method="POST", path="/semantic-models", json={
-            "data_source": data_source, "name": name, "content": content, "datasets": datasets}))
+            **body, **({"layout": layout} if layout is not None else {})}))
+
+    async def edit_semantic_model(
+        self, name: str, *, data_source: str, warnings_out: list[SlayerWarning] | None = None, **edits: Any,
+    ) -> None:
+        """Edit a semantic model in place: ``edits`` are ``edit_semantic_model``'s keywords (``description``,
+        ``ai_context``, ``metrics``, ``remove_metrics``, ``relationships``, ``remove_relationships``,
+        ``add_datasets``, ``layout``)."""
+        if self._storage is not None:
+            await self._storage.edit_semantic_model(name, data_source=data_source, warnings_out=warnings_out, **edits)
+            return
+        _received(warnings_out, await self._request(
+            method="PATCH", path=_semantic_model_path(data_source=data_source, name=name), json=edits))
 
     async def replace_semantic_model(self, name: str, *, data_source: str, content: str | dict[str, Any],
                                      warnings_out: list[SlayerWarning] | None = None) -> None:
@@ -518,10 +532,15 @@ class SlayerClient:
 
     def create_semantic_model_sync(
         self, *, data_source: str, name: str | None = None, content: str | dict[str, Any] | None = None,
-        datasets: list[str] | None = None, warnings_out: list[SlayerWarning] | None = None,
+        datasets: list[str] | None = None, layout: str | None = None,
+        warnings_out: list[SlayerWarning] | None = None,
     ) -> None:
         self._run_sync(self.create_semantic_model(data_source=data_source, name=name, content=content,
-                                                  datasets=datasets, warnings_out=warnings_out))
+                                                  datasets=datasets, layout=layout, warnings_out=warnings_out))
+
+    def edit_semantic_model_sync(self, name: str, *, data_source: str,
+                                 warnings_out: list[SlayerWarning] | None = None, **edits: Any) -> None:
+        self._run_sync(self.edit_semantic_model(name, data_source=data_source, warnings_out=warnings_out, **edits))
 
     def replace_semantic_model_sync(self, name: str, *, data_source: str, content: str | dict[str, Any],
                                     warnings_out: list[SlayerWarning] | None = None) -> None:

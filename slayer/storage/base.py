@@ -171,7 +171,7 @@ from slayer.storage.folder_documents import (
 )
 from slayer.storage.ossie_render import Admission, admission
 from slayer.storage.stored_layout import (
-    Folder, FolderWrite, Layout, Workspace, applied, classify, files_datasets, held_dataset_names, resolve,
+    LAYOUTS, Folder, FolderWrite, Layout, Workspace, applied, classify, files_datasets, held_dataset_names, resolve,
     shared_model,
 )
 from slayer.sql.sql_template import check_aggregation_definition
@@ -2107,12 +2107,21 @@ class StorageBackend(ABC):
         return out
 
     async def create_semantic_model(self, *, data_source: str, name: str | None = None, content: str | dict[str, Any] | None = None,
-                                    datasets: list[str] | None = None,
+                                    datasets: list[str] | None = None, layout: str | None = None,
                                     warnings_out: list[SlayerWarning] | None = None) -> None:
         """Create document ``name`` (default: the content's own ``name``) from Ossie ``content`` (text or mapping), or
-        from the standalone ``datasets``, which move into it under the same names."""
+        from the standalone ``datasets``, which move into it under the same names; ``layout`` (``flat`` or ``split``)
+        stores it so, else content keeps its layout and datasets are split."""
         if (content is None) == (datasets is None):
             raise ValueError("Give a semantic model either its Ossie content or the standalone datasets it takes")
+        self._check_layout(layout)
+        if content is not None and layout is not None:
+            text = content if isinstance(content, str) else yaml.safe_dump(content, sort_keys=False, allow_unicode=True)
+            name = name or _document_name(fresh_document_text(text)[0])
+            await self.create_semantic_model(data_source=data_source, name=name, content=content,
+                                             warnings_out=warnings_out)
+            await self.edit_semantic_model(name, data_source=data_source, layout=layout)
+            return
         if content is not None:
             text = content if isinstance(content, str) else yaml.safe_dump(content, sort_keys=False, allow_unicode=True)
             text, deprecations = fresh_document_text(text)
@@ -2129,7 +2138,8 @@ class StorageBackend(ABC):
             if (data_source, name) in await self.list_semantic_models(data_source):
                 raise NamespaceCollisionError(name=name, owner=f"semantic model {name!r}",
                                               existing=f"semantic model {name!r}", data_source=data_source)
-            await self._move_into(name, data_source=data_source, names=datasets or [], create=True)
+            await self._move_into(name, data_source=data_source, names=datasets or [], create=True,
+                                  then=(lambda model: model.set_layout(layout)) if layout is not None else None)
             report_save_warnings(warnings_out, await self.ontology_mismatches(data_source=data_source,
                                                                               datasets=list(datasets or [])))
             return
@@ -2142,6 +2152,14 @@ class StorageBackend(ABC):
         await self.adopt_semantic_model(data_source=data_source, name=name, replacing=[d.name for d in moved],
                                         text=yaml.safe_dump(doc, sort_keys=False, allow_unicode=True),
                                         warnings_out=warnings_out)
+
+    def _check_layout(self, layout: str | None) -> None:
+        if layout is None:
+            return
+        if layout not in LAYOUTS:
+            raise ValueError(f"layout {layout!r} is not one of {', '.join(LAYOUTS)}")
+        if not self._supports_stored_format():
+            raise ValueError(f"layout {layout!r}: this storage backend keeps no model layout")
 
     async def _refuse_datasource_model_name(self, name: str, *, data_source: str) -> None:
         """A new document may not take the name of the datasource's existing datasource model."""
@@ -2201,11 +2219,12 @@ class StorageBackend(ABC):
                                   remove_metrics: list[str] | None = None,
                                   relationships: list[dict[str, Any]] | None = None,
                                   remove_relationships: list[str] | None = None,
-                                  add_datasets: list[str] | None = None,
+                                  add_datasets: list[str] | None = None, layout: str | None = None,
                                   warnings_out: list[SlayerWarning] | None = None) -> None:
         """Edit document ``name`` in place: its description and AI context, upserted or removed model-scoped metrics and
-        relationships, and datasets moved into it (standalone ones; on the stored format, of any model). Every
-        model-scoped metric written is checked first."""
+        relationships, datasets moved into it (standalone ones; on the stored format, of any model), and its
+        ``layout`` (``flat`` or ``split``). Every model-scoped metric written is checked first."""
+        self._check_layout(layout)
         stored = self._supports_stored_format()
         text = await self._resolved_text(data_source=data_source, name=name)
         datasource = await self.get_datasource(data_source)
@@ -2256,6 +2275,8 @@ class StorageBackend(ABC):
         if stored:
             def then(model: Any) -> None:
                 model.document = edited(model.document)
+                if layout is not None:
+                    model.set_layout(layout)
 
             found = await self.semantic_model_document(name, data_source=data_source)
             before = found[1] if found is not None else {"version": OSSIE_VERSION, "name": name, "datasets": []}

@@ -124,20 +124,28 @@ def metadata_attributes(entity: OssieField | OssieMetric) -> dict[str, Any]:
     return out
 
 
-def write_metadata(entity: dict[str, Any], *, new: Any, old: Any | None, keys: tuple[str, ...]) -> None:
-    """Write ``new``'s display label and extended metadata into Ossie ``entity`` where they differ from ``old``'s
-    (everything when ``old`` is ``None``); an unset or default value removes its key."""
-    if old is None or new.label != old.label:
+def write_metadata(entity: dict[str, Any], *, new: Any, keys: tuple[str, ...]) -> None:
+    """Write ``new``'s display label and extended metadata into Ossie ``entity`` where they differ from what it holds;
+    an unset or default value removes its key, a value it already holds keeps its spelling."""
+    if not _same(entity.get("display_name"), new.label):
         _put(entity, "display_name", new.label)
     held = dict(entity.get("extended_metadata") or {})
     for key in keys:
-        if old is None or getattr(new, key) != getattr(old, key):
+        if not _same(held.get(key), getattr(new, key)):
             _put(held, key, getattr(new, key))
-    _put(entity, "extended_metadata", held)
+    if held != (entity.get("extended_metadata") or {}):
+        _put(entity, "extended_metadata", held)
+
+
+def _same(held: Any, value: Any) -> bool:
+    return held == value or (held in _UNSET and value in _UNSET)
+
+
+_UNSET = (None, False, [], {})
 
 
 def _put(target: dict[str, Any], key: str, value: Any) -> None:
-    if value in (None, False, [], {}):
+    if value in _UNSET:
         target.pop(key, None)
     else:
         target[key] = value

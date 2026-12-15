@@ -1016,13 +1016,15 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 "primary_key, unique (single-field uniqueness other than the primary key), "
                 "allowed_aggregations, filter (a condition masking the field's value "
                 "inside aggregates), granularity (only for a field truly bucketed at that grain), "
-                "label, description, hidden, meta."
+                "label, description, hidden (left out of listings, still queryable), group_labels, "
+                "default_aggregation and default_time_granularity (suggestions only), meta."
             ),
         )] = None,
         metrics: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 'Saved metrics, {"name": "aov", "expression": "sum(revenue) / count(*)"} plus optional '
-                'label, description, meta; queries reference them by dataset ("orders.aov").'
+                'label, description, hidden, group_labels, desired_direction (higher_is_better, lower_is_better '
+                'or neutral), meta; queries reference them by dataset ("orders.aov").'
             ),
         )] = None,
         aggregations: Annotated[list[dict[str, Any]] | None, Field(
@@ -1237,7 +1239,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description=(
                 'Fields to upsert by name; only the given keys change. {"name", "datatype", "element_type", "expression", '
                 '"description", "primary_key", "unique", "hidden", "allowed_aggregations", "filter", '
-                '"label", "granularity"}; datatype String, Integer, Decimal, Float, Boolean, Date, Time, DateTime, '
+                '"label", "granularity", "group_labels", "default_aggregation", "default_time_granularity"}; '
+                'default_aggregation and default_time_granularity are suggestions that never change a result; '
+                'datatype String, Integer, Decimal, Float, Boolean, Date, Time, DateTime, '
                 'DateTimeTz, Opaque, or Array with element_type (one of the others); unique marks '
                 "single-field uniqueness other than the primary key (used for relationship cardinality); set "
                 "granularity only for a field truly bucketed at that grain (null clears it)."
@@ -1246,7 +1250,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         metrics: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 'Saved metrics to upsert by name, {"name": "aov", "expression": "sum(revenue) / '
-                'count(*)"} plus optional label, description, meta; queries use them by dataset (orders.aov).'
+                'count(*)"} plus optional label, description, hidden, group_labels, desired_direction, meta; queries '
+                'use them by dataset (orders.aov).'
             ),
         )] = None,
         aggregations: Annotated[list[dict[str, Any]] | None, Field(
@@ -1856,12 +1861,16 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         datasets: Annotated[list[str] | None, Field(
             description="Standalone datasets of the datasource to move into the new semantic model, instead of content.",
         )] = None,
+        layout: Annotated[Literal["flat", "split"] | None, Field(
+            description="How the model is stored: flat (every dataset inline in one file) or split (one dataset "
+                        "document per dataset). Omit to keep the default.",
+        )] = None,
     ) -> str:
         """Create a semantic model: an Ossie document holding datasets, their relationships and model-scoped metrics (metrics a query names bare). Give its Ossie content, or the standalone datasets it takes over (they keep their names)."""
         notes: list[SlayerWarning] = []
         try:
             await storage.create_semantic_model(data_source=data_source, name=name, content=content, datasets=datasets,
-                                                warnings_out=notes)
+                                                layout=layout, warnings_out=notes)
         except Exception as exc:
             return f"Error creating semantic model '{name}': {type(exc).__name__}: {exc}"
         return (f"Semantic model '{name}' created." + _warning_lines(notes)
@@ -1876,9 +1885,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description="New AI context: instructions text, or {instructions, synonyms, examples}.",
         )] = None,
         metrics: Annotated[list[dict[str, Any]] | None, Field(
-            description='Model-scoped metrics to add or replace, {"name", "expression", "description", "ai_context"}; '
-                        'the expression reads like a query: qualified fields inside aggregates, AGG(dataset.metric), '
-                        'other model-scoped metrics by bare name.',
+            description='Model-scoped metrics to add or replace, {"name", "expression", "description", "ai_context", '
+                        '"label", "hidden", "group_labels", "desired_direction"}; the expression reads like a query: '
+                        'qualified fields inside aggregates, AGG(dataset.metric), other model-scoped metrics by bare '
+                        'name. desired_direction is higher_is_better, lower_is_better or neutral.',
         )] = None,
         remove_metrics: Annotated[list[str] | None, Field(description="Model-scoped metrics to remove.")] = None,
         relationships: Annotated[list[dict[str, Any]] | None, Field(
@@ -1890,6 +1900,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         add_datasets: Annotated[list[str] | None, Field(
             description="Standalone datasets of the datasource to move into the semantic model.",
         )] = None,
+        layout: Annotated[Literal["flat", "split"] | None, Field(
+            description="How the model is stored: flat (every dataset inline in one file) or split (one dataset "
+                        "document per dataset). Omit to keep the default.",
+        )] = None,
     ) -> str:
         """Edit a semantic model in place: its description and AI context, its model-scoped metrics and relationships, and standalone datasets moved into it. Edit its datasets with edit_dataset."""
         edits = {k: v for k, v in {"description": description, "ai_context": ai_context}.items() if v is not None}
@@ -1898,7 +1912,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             await storage.edit_semantic_model(
                 name, data_source=data_source, metrics=metrics, remove_metrics=remove_metrics,
                 relationships=relationships, remove_relationships=remove_relationships, add_datasets=add_datasets,
-                warnings_out=notes, **edits,
+                layout=layout, warnings_out=notes, **edits,
             )
         except Exception as exc:
             return f"Error editing semantic model '{name}': {type(exc).__name__}: {exc}"

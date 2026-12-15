@@ -1023,11 +1023,13 @@ examples:
     # ── semantic-models ──────────────────────────────────────────────
     semantic_models_parser = subparsers.add_parser(
         "semantic-models",
-        help="List, show and delete semantic models (Ossie documents)",
+        help="List, show, create, edit and delete semantic models (Ossie documents)",
         epilog="""\
 examples:
   slayer semantic-models list --datasource shop
   slayer semantic-models show sales --datasource shop
+  slayer semantic-models create sales --datasource shop --datasets orders,customers --layout flat
+  slayer semantic-models edit sales --datasource shop --metrics metrics.yaml --layout split
   slayer semantic-models delete sales --datasource shop --yes
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1042,7 +1044,29 @@ examples:
         sub.add_argument("name", help="Semantic model name")
         sub.add_argument("--datasource", default=None, help="Its datasource (needed when the name is ambiguous)")
     semantic_models_delete_parser.add_argument("--yes", action="store_true", help="Skip the confirmation prompt")
-    for sub in (semantic_models_list_parser, semantic_models_show_parser, semantic_models_delete_parser):
+    semantic_models_create_parser = semantic_models_subparsers.add_parser(
+        "create", help="Create a semantic model from an Ossie document file or from standalone datasets")
+    semantic_models_edit_parser = semantic_models_subparsers.add_parser(
+        "edit", help="Edit a semantic model in place: description, model-scoped metrics, datasets, layout")
+    for sub in (semantic_models_create_parser, semantic_models_edit_parser):
+        sub.add_argument("name", help="Semantic model name")
+        sub.add_argument("--datasource", required=True, help="Its datasource")
+        sub.add_argument("--layout", choices=["flat", "split"], default=None,
+                         help="Store every dataset inline (flat) or as its own dataset document (split)")
+    semantic_models_create_parser.add_argument("--file", default=None, help="An Ossie semantic-model document")
+    semantic_models_create_parser.add_argument("--datasets", default=None,
+                                               help="Comma-separated standalone datasets to move in")
+    semantic_models_edit_parser.add_argument("--description", default=None, help="New description")
+    semantic_models_edit_parser.add_argument(
+        "--metrics", default=None, help="A YAML or JSON file listing model-scoped metrics to add or replace: name, "
+                                        "expression, and optionally description, label, hidden, group_labels, "
+                                        "desired_direction")
+    semantic_models_edit_parser.add_argument("--remove-metrics", default=None,
+                                             help="Comma-separated model-scoped metrics to remove")
+    semantic_models_edit_parser.add_argument("--add-datasets", default=None,
+                                             help="Comma-separated standalone datasets to move in")
+    for sub in (semantic_models_list_parser, semantic_models_show_parser, semantic_models_delete_parser,
+                semantic_models_create_parser, semantic_models_edit_parser):
         _add_storage_arg(sub)
 
     # ── ontologies / ontology-mappings ────────────────────────────────
@@ -2850,7 +2874,34 @@ def _semantic_models_delete(storage: StorageBackend, args) -> None:
     print(f"Deleted semantic model '{args.name}'.")
 
 
+def _names_arg(value: str | None) -> list[str] | None:
+    return [n.strip() for n in value.split(",") if n.strip()] if value else None
+
+
+def _semantic_models_create(storage: StorageBackend, args) -> None:
+    if (args.file is None) == (args.datasets is None):
+        _fail("Give --file or --datasets.")
+    content = Path(args.file).read_text(encoding="utf-8") if args.file else None
+    _refused(storage.create_semantic_model(data_source=args.datasource, name=args.name, content=content,
+                                           datasets=_names_arg(args.datasets), layout=args.layout))
+    print(f"Created semantic model '{args.name}'.")
+
+
+def _semantic_models_edit(storage: StorageBackend, args) -> None:
+    metrics = None
+    if args.metrics:
+        metrics = yaml.safe_load(Path(args.metrics).read_text(encoding="utf-8"))
+        if not isinstance(metrics, list):
+            _fail("--metrics must hold a list of metrics.")
+    edits = {"description": args.description} if args.description is not None else {}
+    _refused(storage.edit_semantic_model(args.name, data_source=args.datasource, metrics=metrics,
+                                         remove_metrics=_names_arg(args.remove_metrics),
+                                         add_datasets=_names_arg(args.add_datasets), layout=args.layout, **edits))
+    print(f"Edited semantic model '{args.name}'.")
+
+
 _SEMANTIC_MODELS_COMMANDS = {"list": _semantic_models_list, "show": _semantic_models_show,
+                             "create": _semantic_models_create, "edit": _semantic_models_edit,
                              "delete": _semantic_models_delete}
 
 
@@ -2858,7 +2909,7 @@ def _run_semantic_models(args):
     storage = _resolve_storage(args)
     handler = _SEMANTIC_MODELS_COMMANDS.get(args.semantic_models_command)
     if handler is None:
-        _fail("usage: slayer semantic-models {list,show,delete}")
+        _fail("usage: slayer semantic-models {list,show,create,edit,delete}")
     handler(storage, args)
 
 

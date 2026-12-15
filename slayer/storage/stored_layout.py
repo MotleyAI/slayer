@@ -23,7 +23,7 @@ from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.ossie_validity import MISSING, Memo
 from slayer.core.errors import ModelResolutionError, UnreadableDocumentError
 
-__all__ = ["DATASET_SUFFIX", "JOURNAL", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
+__all__ = ["DATASET_SUFFIX", "JOURNAL", "LAYOUTS", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
            "Resolved", "Workspace", "applied", "classify", "dump", "file_name", "file_of", "files_datasets",
            "folder_layout", "held_dataset_names", "iri_of", "is_split", "journal_text", "listed_datasets",
            "model_document", "parsed",
@@ -32,6 +32,8 @@ __all__ = ["DATASET_SUFFIX", "JOURNAL", "MODEL_SUFFIX", "Folder", "FolderWrite",
 MODEL_SUFFIX = ".semantic_model.yaml"
 DATASET_SUFFIX = ".dataset.yaml"
 JOURNAL = ".journal.json"
+#: The layouts a stored model is written in.
+LAYOUTS = ("flat", "split")
 DOCUMENT_SUFFIXES = (".yaml", ".yml", ".json")
 _STEM_BYTES = 120
 _DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
@@ -610,6 +612,17 @@ class ModelEdit:
         self.inline.discard(folded)
         return entry, self.refs.pop(folded, None), inline
 
+    def set_layout(self, layout: str) -> None:
+        """Store every dataset inline (``flat``) or as its own dataset document (``split``), from the next plan on."""
+        if layout not in LAYOUTS:
+            raise ValueError(f"layout {layout!r} is not one of {', '.join(LAYOUTS)}")
+        self.split = layout == "split"
+        if self.split:
+            self.inline = set()
+        else:
+            self.refs = {}
+            self.inline = {str(d.get("name")).casefold() for d in self.datasets()}
+
     def give(self, entry: dict[str, Any], *, ref: Ref | None, inline: bool) -> None:
         """Add a dataset moved from another model, stored as it was there."""
         folded = str(entry.get("name")).casefold()
@@ -655,8 +668,7 @@ class Workspace:
         if name in self._deleted or name not in self.layout.models:
             return None
         resolved = shared_model(self.folder, self.layout.models[name])
-        found = ModelEdit(resolved=resolved, name=name, version="",
-                          split=resolved.split or name == self.folder.data_source)
+        found = ModelEdit(resolved=resolved, name=name, version="", split=resolved.split)
         self._models[name] = found
         return found
 
