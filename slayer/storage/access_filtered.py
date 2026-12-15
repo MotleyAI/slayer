@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Hashable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Hashable, Iterable, Mapping, Sequence
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict
@@ -41,6 +41,7 @@ from slayer.storage.model_metric_rules import metric_references, visible_model_m
 from slayer.storage.ontology_documents import StoredMapping, stored_data
 from slayer.storage.semantic_model_edits import metric_spec
 from slayer.storage.semantic_models import holder_text
+from slayer.storage.stored_layout import Folder, resolve
 
 _SEMANTIC_MODEL = "semantic model"
 _ONTOLOGY = "ontology"
@@ -385,15 +386,18 @@ class AccessFilteredStorage(StorageBackend):
         await self._unbroken(self._inner.save_dataset_extensions(dataset), kind="dataset", name=dataset.name)
 
     async def adopt_semantic_model(self, *, data_source: str, name: str, text: str, replacing: list[str],
+                                   datasets: Mapping[str, str] | None = None, file: str | None = None,
                                    warnings_out: list[SlayerWarning] | None = None) -> None:
-        entities = _entities(text, name=name)
+        source = file or "model"
+        entities = resolve(Folder(data_source=data_source, texts={**datasets, source: text}), source).document \
+            if datasets else _entities(text, name=name)
         if not self._bypass:
             await self._refuse_hidden_in_document(data_source=data_source, document=name, entities=entities,
                                                   datasets=replacing)
         members = [*(str(d.get("name")) for d in entities.get("datasets") or [] if isinstance(d, dict)), *replacing]
         await self._visible_mismatches(lambda out: self._unbroken(self._inner.adopt_semantic_model(
-            data_source=data_source, name=name, text=text, replacing=replacing, warnings_out=out),
-            kind=_SEMANTIC_MODEL, name=name),
+            data_source=data_source, name=name, text=text, replacing=replacing, datasets=datasets, file=file,
+            warnings_out=out), kind=_SEMANTIC_MODEL, name=name),
             warnings_out=warnings_out, data_source=data_source, datasets=members)
 
     async def store_split_model(self, *, data_source: str, document: dict[str, Any], merge: bool = False) -> None:

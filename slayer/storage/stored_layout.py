@@ -434,7 +434,9 @@ class _Resolution:
             return
         if not _is_reference(entry):
             iri = entry.get("iri") if isinstance(entry, dict) else None
-            self.reasons.append(f"{label} ({iri!r}) is not a reference: exactly a non-empty name and an iri")
+            extra = sorted(set(entry) - {"name", "iri"}) if isinstance(entry, dict) else []
+            also = f"; it also holds {', '.join(map(repr, extra))}" if extra else ""
+            self.reasons.append(f"{label} ({iri!r}) is not a reference: exactly a non-empty name and an iri{also}")
             return
         found = _referenced_dataset(self.folder, ref=entry, version=self.version, involved=self.involved,
                                     files=self.files)

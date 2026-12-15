@@ -3,11 +3,12 @@ hooks over the folder, and the edits that move datasets between its models."""
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import itertools
 import json
 import threading
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from typing import Any
 
@@ -17,18 +18,21 @@ from slayer.core import slayer_extension as ext
 from slayer.core.errors import ModelResolutionError, OssieDocumentInvalidError, UnreadableDocumentError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import SlayerDataset
+from slayer.core.document_text import edit_text
 from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
 from slayer.storage.document_mapping import (
     dataset_named, document_payload, validity_errors, with_dataset, with_document_payload,
 )
 from slayer.storage.semantic_models import checked_document, document_decomposition
 from slayer.storage.stored_layout import (
-    MODEL_SUFFIX, Folder, FolderWrite, ModelEdit, Resolved, Workspace, applied, classify, file_name, folder_layout,
-    held_dataset_names, model_document, parsed_shared, referenced_files, resolve, rewritten, shared_model,
+    DATASET_SUFFIX, MODEL_SUFFIX, Folder, FolderWrite, ModelEdit, Resolved, Workspace, applied, classify, file_name,
+    file_of, folder_layout, held_dataset_names, iri_of, model_document, parsed_shared, referenced_files, resolve,
+    rewritten, shared_model,
 )
 
 __all__ = ["BATCH", "Batch", "FileVersion", "FolderDocuments", "Reading", "Snapshot", "StaleBatch", "crossing_owners",
-           "dataset_file_patch", "document_text", "merged_document", "move_datasets", "replaced_model", "replacement",
+           "dataset_file_patch", "document_text", "merged_document", "move_datasets", "placed_split", "replaced_model",
+           "replacement",
            "settle_crossing"]
 
 
@@ -162,16 +166,22 @@ def document_text(document: dict[str, Any]) -> str:
     return json.dumps(document, ensure_ascii=False)
 
 
-def replacement(folder: Folder, *, name: str, text: str) -> tuple[str, Resolved]:
-    """The file model ``name`` stored as ``text`` takes (its own, else a new one) and the model resolved;
+def _free(file: str | None, taken: Iterable[str]) -> str | None:
+    return file if file is not None and file.casefold() not in {t.casefold() for t in taken} else None
+
+
+def replacement(folder: Folder, *, name: str, text: str, file: str | None = None,
+                datasets: Mapping[str, str] | None = None) -> tuple[str, Resolved]:
+    """The file model ``name`` stored as ``text`` takes (its own, else ``file`` when free, else a new one) and the
+    model resolved, its references read from ``datasets`` (dataset documents by file name) before the folder's own;
     ``OssieDocumentInvalidError`` when it does not resolve to a valid document."""
     _, reasons = parsed_shared(text)
     if reasons:
         raise OssieDocumentInvalidError(name=name, reasons=reasons)
     layout = classify(folder)
-    file = layout.models.get(name) or layout.unreadable_files.get(name) or file_name(
+    file = layout.models.get(name) or layout.unreadable_files.get(name) or _free(file, folder.entries()) or file_name(
         name, suffix=MODEL_SUFFIX, taken=folder.entries())
-    trial = folder.model_copy(update={"texts": {**folder.texts, file: text}})
+    trial = folder.model_copy(update={"texts": {**folder.texts, **(datasets or {}), file: text}})
     try:
         resolved = resolve(trial, file)
     except ModelResolutionError as exc:
@@ -180,10 +190,12 @@ def replacement(folder: Folder, *, name: str, text: str) -> tuple[str, Resolved]
     return file, resolved
 
 
-def replaced_model(folder: Folder, *, name: str, text: str) -> FolderWrite:
-    """Model ``name`` stored as ``text``; the dataset documents it no longer lists are deleted."""
+def replaced_model(folder: Folder, *, name: str, text: str, file: str | None = None,
+                   datasets: Mapping[str, str] | None = None) -> FolderWrite:
+    """Model ``name`` stored as ``text`` with the dataset documents ``datasets`` (texts by file name); the dataset
+    documents it no longer lists are deleted."""
     layout = classify(folder)
-    file, resolved = replacement(folder, name=name, text=text)
+    file, resolved = replacement(folder, name=name, text=text, file=file, datasets=datasets)
     old: set[str] = set()
     if name in layout.models:
         try:
@@ -196,7 +208,50 @@ def replaced_model(folder: Folder, *, name: str, text: str) -> FolderWrite:
         if other != name:
             data, _ = parsed_shared(folder.texts[other_file])
             others |= referenced_files(data)
-    return FolderWrite(model_writes={file: text}, deletes=sorted(old - kept - others))
+    return FolderWrite(writes=dict(datasets or {}), model_writes={file: text},
+                       deletes=sorted(old - kept - others - set(datasets or {})))
+
+
+def placed_split(folder: Folder, *, name: str, text: str,
+                 datasets: Mapping[str, str]) -> tuple[str, dict[str, str]]:
+    """Split model ``name``'s ``text`` and dataset documents (texts by file name) as ``folder`` stores them: a file
+    name the folder holds for another document gets a store-derived name, its reference's ``iri`` rewritten."""
+    layout = classify(folder)
+    own: set[str] = set()
+    if name in layout.models:
+        own.add(layout.models[name].casefold())
+        with contextlib.suppress(ModelResolutionError):
+            own |= {r.file.casefold() for r in resolve(folder, layout.models[name]).refs.values()}
+    held = {e.casefold() for e in folder.entries()} - own
+    taken = {*folder.entries(), *datasets}
+    renames: dict[str, str] = {}
+    for file, dataset_text in datasets.items():
+        if file.casefold() in held:
+            data, _ = parsed_shared(dataset_text)
+            entity = data.get("dataset") if isinstance(data, dict) else None
+            renames[file] = file_name(str(entity.get("name")) if isinstance(entity, dict) else file,
+                                      suffix=DATASET_SUFFIX, taken=taken)
+            taken.add(renames[file])
+    if not renames:
+        return text, dict(datasets)
+
+    def rewritten_refs(doc: Any) -> Any:
+        entries = []
+        for entry in doc.get("datasets") or []:
+            target = _target(entry)
+            entries.append({**entry, "iri": iri_of(renames[target])} if target in renames else entry)
+        return {**doc, "datasets": entries}
+
+    return edit_text(text, rewritten_refs), {renames.get(f, f): t for f, t in datasets.items()}
+
+
+def _target(entry: Any) -> str | None:
+    if not isinstance(entry, dict) or "iri" not in entry:
+        return None
+    try:
+        return file_of(entry["iri"])
+    except ValueError:
+        return None
 
 
 class FolderDocuments:

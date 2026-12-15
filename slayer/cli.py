@@ -159,6 +159,7 @@ class _ExportOsiArgs(argparse.Namespace):
     datasets: list[str] | None
     out: str
     no_extensions: bool
+    layout: str
 
 
 def _add_storage_arg(parser):
@@ -974,6 +975,7 @@ examples:
 examples:
   slayer export-osi --datasource my_postgres --out shop.osi.yaml
   slayer export-osi --datasource my_pg --datasets orders customers --out shop.osi.json --no-extensions
+  slayer export-osi --datasource my_postgres --layout split --out shop/
   slayer export-osi --ontology Flights --out flights.ontology.yaml
   slayer export-osi --mapping flights_mapping --datasource flights --out flights.mapping.yaml
 """,
@@ -987,7 +989,11 @@ examples:
     export_osi_parser.add_argument("--datasets", nargs="+", default=None,
                                    help="Export only these datasets (default: all of the datasource's datasets)")
     export_osi_parser.add_argument("--out", required=True,
-                                   help="Output file: JSON when it ends in .json, YAML otherwise")
+                                   help="Output file: JSON when it ends in .json, YAML otherwise; with --layout split, "
+                                        "the folder to write the model and dataset documents into")
+    export_osi_parser.add_argument("--layout", choices=["flat", "split"], default="flat",
+                                   help="flat: one document (default); split: one model document plus one dataset "
+                                        "document per dataset (YAML; never overwrites a file)")
     export_osi_parser.add_argument("--no-extensions", action="store_true",
                                    help="Omit the SLAYER non-portable extensions (plain Ossie; SLayer-only content "
                                         "is reported, not exported)")
@@ -2714,6 +2720,18 @@ def _export_document(args: _ExportOsiArgs) -> None:
     print(f"Exported {args.ontology or args.mapping} to {args.out}")
 
 
+def _write_export(result: Any, *, out: str) -> None:
+    """A flat export's document written to ``out``: JSON when it ends in ``.json``, YAML otherwise."""
+    if out.endswith(_JSON_SUFFIX):
+        text = json.dumps(result.document, indent=2, ensure_ascii=False) + "\n"
+    else:
+        text = result.text or dump_yaml(result.document)
+    # The output path is an intended, user-specified CLI location.
+    with open(out, "w", encoding="utf-8") as fh:  # NOSONAR(S8707)
+        fh.write(text)
+    print(f"Exported {len(result.document['datasets'])} datasets to {out}")
+
+
 def _run_export_osi(args: _ExportOsiArgs):
     if args.ontology is not None or args.mapping is not None:
         _export_document(args)
@@ -2721,19 +2739,17 @@ def _run_export_osi(args: _ExportOsiArgs):
     if args.datasource is None:
         _fail("export-osi needs --datasource, --ontology or --mapping.")
     engine = SlayerQueryEngine(storage=_resolve_storage(args))
+    split = args.layout == "split"
     try:
         result = engine.run_sync(export_osi(engine=engine, datasource=args.datasource, datasets=args.datasets,
-                                            extensions=not args.no_extensions))
+                                            extensions=not args.no_extensions, layout=args.layout,
+                                            out=Path(args.out) if split else None))
     except OsiExportError as exc:
         _fail(str(exc))
-    if args.out.endswith(_JSON_SUFFIX):
-        text = json.dumps(result.document, indent=2, ensure_ascii=False) + "\n"
+    if split:
+        print(f"Exported {len(result.document['datasets'])} datasets to {args.out} as {len(result.files)} files")
     else:
-        text = result.text or dump_yaml(result.document)
-    # The output path is an intended, user-specified CLI location.
-    with open(args.out, "w", encoding="utf-8") as fh:  # NOSONAR(S8707)
-        fh.write(text)
-    print(f"Exported {len(result.document['datasets'])} datasets to {args.out}")
+        _write_export(result, out=args.out)
     if result.entries:
         print("\nExport report:")
         print(result.render_report())

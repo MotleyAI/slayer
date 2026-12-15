@@ -167,7 +167,8 @@ from slayer.storage.semantic_models import (
     unevaluable_targets,
 )
 from slayer.storage.folder_documents import (
-    BATCH, Batch, FolderDocuments, Reading, StaleBatch, dataset_file_patch, document_text, merged_document, move_datasets, replaced_model, replacement,
+    BATCH, Batch, FolderDocuments, Reading, StaleBatch, dataset_file_patch, document_text, merged_document, move_datasets, placed_split,
+    replaced_model, replacement,
     settle_crossing, stored_entities, strip_relationships,
 )
 from slayer.storage.ossie_render import Admission, admission
@@ -1953,12 +1954,18 @@ class StorageBackend(ABC):
             name, None) if decomposed is None else scope.with_document(name, decomposed.datasets, decomposed.metrics))
 
     async def adopt_semantic_model(self, *, data_source: str, name: str, text: str, replacing: list[str],
+                                   datasets: Mapping[str, str] | None = None, file: str | None = None,
                                    warnings_out: list[SlayerWarning] | None = None) -> None:
         """Store document ``name`` in place of the standalone datasets ``replacing`` (same names, so references keep
-        resolving); the standalone datasets are restored when the document is refused."""
+        resolving); the standalone datasets are restored when the document is refused. A split ``text`` comes with its
+        dataset documents ``datasets`` (texts by file name) and keeps the file names ``file`` and theirs where free."""
+        if datasets and not self._supports_stored_format():
+            source = file or "model"
+            text = yaml.safe_dump(resolve(Folder(data_source=data_source, texts={**datasets, source: text}),
+                                          source).document, sort_keys=False, allow_unicode=True)
         if self._supports_stored_format():
             stored_names = await self._adopt_into_folder(data_source=data_source, name=name, text=text,
-                                                         replacing=replacing)
+                                                         replacing=replacing, datasets=datasets or {}, file=file)
             report_save_warnings(warnings_out, await self.ontology_mismatches(data_source=data_source,
                                                                               datasets=stored_names))
             return
@@ -1971,12 +1978,17 @@ class StorageBackend(ABC):
         await self._moving_standalone(data_source=data_source, datasets=replaced, write=write)
         report_save_warnings(warnings_out, await self.ontology_mismatches(data_source=data_source, datasets=stored))
 
-    async def _adopt_into_folder(self, *, data_source: str, name: str, text: str, replacing: list[str]) -> list[str]:
+    async def _adopt_into_folder(self, *, data_source: str, name: str, text: str, replacing: list[str],
+                                 datasets: Mapping[str, str], file: str | None) -> list[str]:
         """:meth:`adopt_semantic_model` on the stored format: the replaced datasets leave their models in the write
         that stores the document; the document's dataset names."""
         self._check_model_name(name)
         await self._refuse_datasource_model_name(name, data_source=data_source)
-        _, resolved = replacement(await self._read_folder(data_source), name=name, text=text)
+        if datasets:
+            text, datasets = placed_split(await self._read_folder(data_source), name=name, text=text,
+                                          datasets=datasets)
+        _, resolved = replacement(await self._read_folder(data_source), name=name, text=text, file=file,
+                                  datasets=datasets)
         doc = checked_document(text=document_text(resolved.document), name=name)
         moving = {n.casefold() for n in replacing}
         await self._check_document_namespace(name=name, data_source=data_source, datasets=[d.name for d in doc.datasets],
@@ -1995,8 +2007,11 @@ class StorageBackend(ABC):
                         model.take(member)
                         strip_relationships(model, {member.casefold()})
             first = ws.plan(retired=[d.name for d in legacy.values()])
-            second = replaced_model(applied(folder, first), name=name, text=text)
-            return FolderWrite(writes=first.writes, model_writes={**first.model_writes, **second.model_writes},
+            placed, own = placed_split(applied(folder, first), name=name, text=text, datasets=datasets) \
+                if datasets else (text, {})
+            second = replaced_model(applied(folder, first), name=name, text=placed, file=file, datasets=own)
+            return FolderWrite(writes={**first.writes, **second.writes},
+                               model_writes={**first.model_writes, **second.model_writes},
                                deletes=[*first.deletes, *second.deletes], retired=first.retired)
 
         await self._write_documents(data_source, plan)
