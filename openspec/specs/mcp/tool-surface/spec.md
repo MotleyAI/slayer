@@ -437,7 +437,8 @@ priority list, and derived state (cached field samples, embeddings, search index
   does not count.
 
 The tools, their titles and hints (R = read-only, D = destructive, I = idempotent, O = open-world; `-` = false)
-SHALL be exactly:
+SHALL be exactly the following; on a server started with read-only storage (`cli/read-only-storage`) they SHALL be
+exactly the rows marked R:
 
 | Tool | Title | R | D | I | O |
 |------|-------|---|---|---|---|
@@ -475,6 +476,10 @@ A tool registered without a title or without its four hints SHALL fail the serve
 #### Scenario: Titles and hints match the table
 - **WHEN** a client lists the tools
 - **THEN** the set of tool names equals the table's, and each tool's title and four hints equal its row, none of them null
+
+#### Scenario: A read-only server lists the read-only rows
+- **WHEN** a client lists the tools of a server started with read-only storage
+- **THEN** the set of tool names equals the table's rows marked R, and each tool's title and four hints equal its row
 
 #### Scenario: A tool without metadata cannot be registered
 - **WHEN** the server registers a tool without a title or without its hints

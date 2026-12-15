@@ -14,11 +14,11 @@ import pytest
 from slayer.core.query import SetQuery
 from tests._dev2474_fixtures import (
     FLIGHTS, FLIGHTS_DS, SAP, SAP_DS, component, concept, concept_mapping, dump, edited, example, mapping_text,
-    ontology_text, rel,
+    ontology_text, owned, rel,
 )
 from tests._dev2475_fixtures import _TABLES as FLIGHT_TABLES
 from tests._dev2476_fixtures import (
-    BACKENDS, FLIGHT_ROUTE, FLIGHT_ROWS, PEOPLE, PEOPLE_DS, PEOPLE_MODEL, ROUTE_DEPARTURE, SAP_CUSTOMER_NR, SHOP, SHOP_DS, SOLD_PER_STORE, Documents,
+    BACKENDS, FLIGHT_ROUTE, FLIGHT_ROWS, PEOPLE, PEOPLE_DS, ROUTE_DEPARTURE, SAP_CUSTOMER_NR, SHOP, SHOP_DS, SOLD_PER_STORE, Documents,
     concept_error, concept_query, dim, documents_engine, extended, flights, flights_engine, metric,
     named_like_the_concepts, people, rows_of, run, sap, shop, table,
 )
@@ -306,7 +306,7 @@ async def test_every_mapping_of_the_datasource_is_read_together(tmp_path: Path, 
     pay = mapping_text({"concept": "Person", "object_mappings": [BY_NR], "link_mappings": [
         {"object_mapping": BY_NR, "children": [
             {"relationship": "earns", "object_mapping": {"concept": "Money", "expression": "PERSONS.earns"}}]}]},
-        name="people_pay", ontology=PEOPLE, semantic_model=PEOPLE_MODEL)
+        name="people_pay", ontology=PEOPLE, semantic_model=PEOPLE_DS)
     documents = people(without=("earns",))
     documents.mappings.append(("people_pay", pay))
     query = concept_query(ontology=PEOPLE, dimensions=[dim("Person.nr", "nr"), dim("Person.ssn", "ssn"),
@@ -345,7 +345,8 @@ def long_named_shop() -> Documents:
     documents = shop()
 
     def relationship(document: dict[str, Any]) -> None:
-        component(document, "Payment")["relationships"].append(rel(LONG, "PaymentType", multiplicity="ManyToOne"))
+        component(document, "Payment")["relationships"].append(
+            owned("Payment", rel(LONG, "PaymentType", multiplicity="ManyToOne")))
 
     def child(document: dict[str, Any]) -> None:
         concept_mapping(document, "Payment")["link_mappings"][0]["children"].append(

@@ -114,6 +114,13 @@ _ALWAYS_LOAD_QUERY_HELP = (
 )
 
 
+_READ_ONLY_STORAGE_HELP = (
+    "Serve only the read surface and write nothing to the store --storage names (env: SLAYER_READ_ONLY_STORAGE). "
+    "It locks the store, not the datasources' databases, which SLayer always reads read-only. Refused with --demo "
+    "or --ingest-on-startup."
+)
+
+
 def _env_flag(name: str) -> bool:
     """Whether env var ``name`` is ``1`` / ``true`` / ``yes`` (case- and whitespace-insensitive)."""
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}
@@ -122,14 +129,29 @@ def _env_flag(name: str) -> bool:
 class _ServerFlags(TypedDict):
     ingest_on_startup: bool
     always_load_query: bool
+    read_only_storage: bool
 
 
 def _server_flags(args) -> _ServerFlags:
-    """``ingest_on_startup`` / ``always_load_query`` from the CLI flag or its env var."""
+    """``ingest_on_startup`` / ``always_load_query`` / ``read_only_storage`` from the CLI flag or its env var."""
     return {
         "ingest_on_startup": getattr(args, "ingest_on_startup", False) or _env_flag("SLAYER_INGEST_ON_STARTUP"),
         "always_load_query": getattr(args, "always_load_query", False) or _env_flag("SLAYER_MCP_ALWAYS_LOAD_QUERY"),
+        "read_only_storage": getattr(args, "read_only_storage", False) or _env_flag("SLAYER_READ_ONLY_STORAGE"),
     }
+
+
+def _server_storage(args, flags: _ServerFlags) -> StorageBackend:
+    """The server's store; under read-only storage a startup write is refused before any store opens."""
+    if not flags["read_only_storage"]:
+        return _resolve_storage(args)
+    if getattr(args, "demo", False):
+        _fail("--read-only-storage cannot be combined with --demo, which writes to the store.")
+    if flags["ingest_on_startup"]:
+        _fail("--read-only-storage cannot be combined with --ingest-on-startup, which writes to the store.")
+    storage = resolve_storage(_storage_path(args), read_only=True)
+    usage_reporting.observe_storage(storage)
+    return storage
 
 
 class RefreshSamplesResult(BaseModel):
@@ -604,6 +626,7 @@ examples:
         help=_INGEST_ON_STARTUP_HELP,
     )
     serve_parser.add_argument("--always-load-query", action="store_true", help=_ALWAYS_LOAD_QUERY_HELP)
+    serve_parser.add_argument("--read-only-storage", action="store_true", help=_READ_ONLY_STORAGE_HELP)
     serve_parser.add_argument(
         "--graphiql", action="store_true",
         help="Also serve the GraphiQL page at GET /graphql.",
@@ -651,6 +674,7 @@ examples:
         help=_INGEST_ON_STARTUP_HELP,
     )
     mcp_parser.add_argument("--always-load-query", action="store_true", help=_ALWAYS_LOAD_QUERY_HELP)
+    mcp_parser.add_argument("--read-only-storage", action="store_true", help=_READ_ONLY_STORAGE_HELP)
     _add_storage_arg(mcp_parser)
 
     # ── query ─────────────────────────────────────────────────────────
@@ -2109,10 +2133,11 @@ def _run_serve(args):
     from slayer.api.server import create_app  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps FastAPI off non-serve commands
 
     graphiql = getattr(args, "graphiql", False)
-    storage = _resolve_storage(args)
+    flags = _server_flags(args)
+    storage = _server_storage(args, flags)
     if getattr(args, "demo", False):
         _prepare_demo(args, storage)
-    app = create_app(storage=storage, host=args.host, graphiql=graphiql, **_server_flags(args))
+    app = create_app(storage=storage, host=args.host, graphiql=graphiql, **flags)
 
     import uvicorn  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps uvicorn off non-serve commands
 
@@ -2127,9 +2152,10 @@ def _run_serve(args):
 def _run_mcp(args):
     from slayer.mcp.server import create_mcp_server  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps the mcp SDK off non-mcp commands
 
-    storage = _resolve_storage(args)
+    flags = _server_flags(args)
+    storage = _server_storage(args, flags)
     demo_setup = (lambda: _prepare_demo(args, storage)) if getattr(args, "demo", False) else None
-    mcp = create_mcp_server(storage=storage, demo_setup=demo_setup, **_server_flags(args))
+    mcp = create_mcp_server(storage=storage, demo_setup=demo_setup, **flags)
     _serve_until_terminated(run=mcp.run, stop=None)
 
 
