@@ -112,7 +112,7 @@ unchanged otherwise; `whole_periods_only` and `distinct_dimension_values` SHALL 
 - **THEN** it runs unchanged, with no error
 
 #### Scenario: Filter narrowing a saved window
-- **WHEN** that saved query (which also orders by `revenue` desc with `limit` 2) runs with refinement `{"filter": ["ordered_at >= '2025-02-01'"]}`
+- **WHEN** that saved query (which also orders by `revenue` desc with `limit` 2) runs with refinement `{"filters": ["ordered_at >= '2025-02-01'"]}`
 - **THEN** the single row is 2025-02 → 105
 
 #### Scenario: Clearing a saved limit
