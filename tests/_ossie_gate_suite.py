@@ -9,6 +9,8 @@ from typing import Any, Protocol
 
 import pytest
 
+from sqlalchemy.exc import ProgrammingError
+
 from slayer.core.errors import DuplicateMetricNameError, OssieQueryError, SlayerError
 from slayer.engine.query_engine import SlayerResponse
 from tests._dev2215_fixtures import q
@@ -23,7 +25,9 @@ from tests._ossie_case_scripts import query_cases as query_cases
 from tests._ossie_case_scripts import read_case as read_case
 from tests._ossie_case_scripts import read_query_cases as read_query_cases
 from tests._ossie_case_scripts import row_cases as row_cases
-from tests._ossie_gate import PASS, TIER1, Bracket, Declared, assert_logical, expand, gap, multiset_problem, utc_now
+from tests._ossie_gate import (
+    PASS, TIER1, Bracket, Declared, assert_logical, expand, gap, multiset_problem, passes, utc_now,
+)
 from tests._ossie_gate_fixtures import Provider, Table, gate_tables, select_statement
 
 
@@ -155,7 +159,7 @@ _LAYER3 = "DEV-2666"
 CASE_STATES: dict[str, tuple[Declared, ...]] = {
     **{name: (PASS,) for name in (
         "a01_shared_dimension", "a02_count_empty_input", "a03_three_branches", "a05_groups_from_orders",
-        "a06_groups_from_returns", "a07_dimension_only", "a08_model_metric_components", "a09_aliases",
+        "a06_groups_from_returns", "a07_dimension_only", "a08_model_metric_components",
         "a16_shared_dimensions_stores", "a17_unmatched_home_null_group", "a18_anchor_with_metric", "a19_sales_by_year",
         "a21_single_path_on_ambiguous_model", "a22_step_from_to_side", "a23_unmatched_non_null_key",
         "e01_invalid_query_unknown_key", "e02_invalid_query_null", "e04_name_not_found", "e05_metric_in_dimensions",
@@ -175,6 +179,8 @@ CASE_STATES: dict[str, tuple[Declared, ...]] = {
     **{name: (gap(_LAYER3, OssieQueryError, default=DuplicateMetricNameError, compile=AssertionError),) for name in (
         "a24_duplicate_names_across_branches", "a26_duplicate_names_across_branches",
     )},
+    # SQL Server refuses a field ordered twice, as a09 selects it bare and aliased.
+    "a09_aliases": (gap(_LAYER3, ProgrammingError, "tsql", default=ProgrammingError), passes(*(e for e in TIER1 if e != "tsql"))),
     # The JSON result binding names its columns by their references.
     "a28_json_aliases": (gap(_LAYER3, AssertionError),),
     # The filters list, and Section 8's new codes and order: strict raises another code.
@@ -228,7 +234,9 @@ QUERY_CASE_STATES: dict[str, tuple[Declared, ...]] = {
         "b20_having_on_one_side_measure", "e01_semantic_model_not_a_relation",
         *(f"join_without_measures{suffix}" for suffix in ("", ".2", ".3", ".4", ".5", ".6", ".7", ".8")),
         *(f"dayofweek_iso{suffix}" for suffix in ("", ".2", ".3")),
-        *(f"numeric_semantics{suffix}" for suffix in ("", ".2", ".3", ".4")))},
+        *(f"numeric_semantics{suffix}" for suffix in (".2", ".3", ".4")))},
+    # MySQL's ROUND over a DOUBLE does not round a tie away from zero.
+    "numeric_semantics": (gap("DEV-2664", AssertionError, "mysql"), passes(*(e for e in TIER1 if e != "mysql"))),
     **{name: (gap("DEV-2664", AssertionError),) for name in (
         "greatest_least_null", "greatest_least_null.2", "greatest_least_null.3")},
 }

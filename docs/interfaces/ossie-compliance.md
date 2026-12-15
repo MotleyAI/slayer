@@ -81,7 +81,7 @@ are:
 | SQLite | 59 | 0 | 3 |
 | DuckDB | 59 | 0 | 3 |
 | PostgreSQL | 59 | 0 | 3 |
-| MySQL | 59 | 0 | 3 |
+| MySQL | 58 | 0 | 4 |
 | ClickHouse | 59 | 0 | 3 |
 | SQL Server | 59 | 0 | 3 |
 | Trino | 59 | 0 | 3 |
@@ -94,6 +94,7 @@ are:
 | `greatest_least_null.2` | `GREATEST` and `LEAST` ignore a NULL argument | planned |
 | `greatest_least_null.3` | `GREATEST` and `LEAST` ignore a NULL argument | planned |
 | `l2-exact-numerics` | an aggregate over an exact numeric returns a float | planned |
+| `numeric_semantics` | on MySQL, `ROUND` does not round a tie away from zero | planned |
 
 ## Layer 3: wide-table queries
 
@@ -103,11 +104,12 @@ under the strict binding on its data and model, seeded into each database, each 
 with the script's expected result. Expressions inside a query are subject to the listed Layer 1 gaps.
 
 Layer 3 is not claimed: the vendored revision's `filters` list, result bindings and error order are planned, and the
-cases below fail on every Tier-1 database.
+cases below fail on every Tier-1 database unless the row names one.
 
 | Case | Behaviour | Status |
 |---|---|---|
 | `a04_filter_on_dimension` | a `filters` list with one entry is refused | planned |
+| `a09_aliases` | on SQL Server, a field selected bare and aliased is ordered twice and refused | planned |
 | `a10_filter_without_dimension` | a `filters` list with one entry is refused | planned |
 | `a11_filter_on_home_dataset` | a `filters` list with one entry is refused | planned |
 | `a12_anchor_from_dimensions` | a `filters` list with one entry is refused | planned |
