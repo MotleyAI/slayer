@@ -196,6 +196,14 @@ def test_the_layer3_section_lists_exactly_its_planned_cases() -> None:
     assert not re.search(r"\b[A-Z]{2,5}-\d+\b", layer3), "the page names cases, not issues"
 
 
+def test_the_layer3_section_lists_exactly_its_default_refusals() -> None:
+    """A case whose default-conformance run is a declared refusal is listed refused."""
+    refused = {name for name, cells in layer3_declarations().items()
+               if any(d.default_refusal is not None for d in cells.values())}
+    assert refused
+    assert listed(section(page_text(), "3"), "refused") == refused
+
+
 def test_the_full_layer1_claim_follows_the_gaps() -> None:
     """Full Layer 1 is claimed if and only if no REQUIRED cell is a gap or a refusal."""
     claim = summary_row(page_text(), "1.")[1].lower()

@@ -70,7 +70,7 @@ def _fresh(**fields: Any) -> SlayerQuery:
 class TestVersions:
     def test_versions_bumped(self) -> None:
         assert CURRENT_VERSIONS["SlayerModel"] == 34
-        assert CURRENT_VERSIONS["SlayerQuery"] == 22
+        assert CURRENT_VERSIONS["SlayerQuery"] == 23
         assert CURRENT_VERSIONS["DatasourceConfig"] == 4
         assert CURRENT_VERSIONS["Memory"] == 17
 

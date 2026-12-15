@@ -32,7 +32,7 @@ from tests._stored_upgrade_fixtures import (
 from tests._upgrade_corpus import Corpus, load_all, offline, release_param
 
 PRE = {"SlayerModel": 25, "SlayerQuery": 15, "Memory": 11, "Embedding": 1}
-CURRENT = {"SlayerModel": 34, "SlayerQuery": 22, "Memory": 17, "Embedding": 2}
+CURRENT = {"SlayerModel": 34, "SlayerQuery": 23, "Memory": 17, "Embedding": 2}
 CORPORA = {
     "v0_10_2": Corpus.load(release="v0_10_2", datasources=("shop", "cube", "lite"),
                            data_files=("data.duckdb", "data.sqlite")),
@@ -58,7 +58,7 @@ def stored_query(**extra: Any) -> dict[str, Any]:
 
 
 def assert_new_query_keys(dumped: dict[str, Any]) -> None:
-    assert not {"source_model", "measures", "filters"} & dumped.keys(), dumped
+    assert not {"source_model", "measures", "filter"} & dumped.keys(), dumped
     for entry in dumped.get("metrics") or []:
         assert "formula" not in entry, entry
     for entry in dumped.get("dimensions") or []:

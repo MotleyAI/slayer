@@ -130,7 +130,7 @@ class TestFrameBounds:
 class TestNotice:
     async def test_inclusive_upper_bound_is_announced(self, engine: SlayerQueryEngine) -> None:
         with recorded_warnings() as caught:
-            resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.created_at <= '2024-12-31'"]))
+            resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.created_at <= '2024-12-31'"]))
         assert len(notices(resp)) == 1, resp.warnings
         assert warnings_mentioning(resp, "created_at in '2024-12-31'", "created_at < '2025-01-01'")
         assert future_warnings(caught) == []
@@ -279,7 +279,7 @@ class TestNotice:
         notes: list[Any] = []
         with recorded_warnings() as caught:
             await engine.create_dataset_from_query(
-                query=q(dimensions=["orders.id"], filter=["orders.created_at <= '2024-04-10'"]), name="early_q",
+                query=q(dimensions=["orders.id"], filters=["orders.created_at <= '2024-04-10'"]), name="early_q",
                 warnings_out=notes,
             )
         assert len([n for n in notes if NOTICE in payload_text(n)]) == 1, notes

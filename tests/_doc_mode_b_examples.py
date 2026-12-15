@@ -26,7 +26,7 @@ _DATASET_KEYS = frozenset({
 })
 #: Mode-A subtrees of a dataset: raw SQL, field filters, custom-aggregation templates.
 _DATASET_SKIPPED = frozenset({"sql", "sql_table", "filters", "fields", "aggregations"})
-_QUERY_FIELDS = frozenset({"metrics", "dimensions", "time_dimensions", "filter", "order"})
+_QUERY_FIELDS = frozenset({"metrics", "dimensions", "time_dimensions", "filters", "filter", "order"})
 
 
 class Snippet(BaseModel):
@@ -111,6 +111,7 @@ _FIELD_READERS = {
     "metrics": lambda v: _entries(v, keys=("metric",)),
     "dimensions": lambda v: _entries(v, keys=("field",)),
     "time_dimensions": lambda v: _entries(v, keys=("field",)),
+    "filters": _strings,
     "filter": _strings,
     "order": lambda v: _entries(v, keys=("field",)),
 }

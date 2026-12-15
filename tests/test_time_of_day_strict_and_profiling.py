@@ -59,7 +59,7 @@ class TestStrict:
 
     @pytest.mark.parametrize("filter_text", sorted(FILTERS))
     async def test_the_constructs_in_a_filter(self, engine: SlayerQueryEngine, filter_text: str) -> None:
-        query = {"metrics": ["t.n"], "filter": filter_text}
+        query = {"metrics": ["t.n"], "filters": [filter_text]}
         assert _cells(await strict(engine, query)) == [[FILTERS[filter_text]]]
         assert _cells(await engine.execute({"population": "t", **query})) == [[FILTERS[filter_text]]]
 

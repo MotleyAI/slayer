@@ -268,7 +268,7 @@ async def test_slayer_only_content_is_honoured(tmp_path: Path) -> None:
     async with sql_engine(tmp_path, sql=SQL, datasets=[_customers(), orders]) as engine:
         native = await engine.execute(query)
         response = await strict(engine, query)
-    assert response.columns == ["customer_region", "revenue_share"]
+    assert response.columns == ["orders.customer_region", "orders.revenue_share"]
     assert rows(response) == rows(native, "orders.customer_region", "orders.revenue_share")
 
 

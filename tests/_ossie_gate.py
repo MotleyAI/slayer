@@ -65,7 +65,8 @@ Check = Literal["strict", "default", "compile"]
 
 class Declared(BaseModel):
     """A cell state on ``engines`` (every Tier-1 engine when None); refused and gap carry their error class. A
-    wide-table gap's ``default_error`` and ``compile_error`` are those checks' errors, None where they pass."""
+    wide-table gap's ``default_error`` and ``compile_error`` are those checks' errors, None where they pass; a passing
+    wide-table case's ``default_refusal`` is the typed error its default-conformance run raises."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -75,6 +76,7 @@ class Declared(BaseModel):
     issue: Optional[str] = None
     default_error: Optional[type[BaseException]] = None
     compile_error: Optional[type[BaseException]] = None
+    default_refusal: Optional[type[BaseException]] = None
 
 
 PASS = Declared()
@@ -86,6 +88,11 @@ def passes(*engines: str) -> Declared:
 
 def refused(error: type[BaseException], *engines: str) -> Declared:
     return Declared(state="refused", error=error, engines=frozenset(engines) or None)
+
+
+def refused_by_default(error: type[BaseException], *engines: str) -> Declared:
+    """A wide-table case passing under strict whose default-conformance run is refused with ``error``."""
+    return Declared(default_refusal=error, engines=frozenset(engines) or None)
 
 
 def gap(issue: str, error: type[BaseException], *engines: str, default: Optional[type[BaseException]] = None,
@@ -128,6 +135,8 @@ def declaration_problems(declared: Mapping[str, Sequence[Declared]], discovered:
                 problems.append(f"{item}: only a gap names an issue")
             if state.state != "gap" and (state.default_error or state.compile_error):
                 problems.append(f"{item}: only a gap names a per-check error")
+            if state.default_refusal is not None and state.state != "pass":
+                problems.append(f"{item}: only a passing case is refused by default")
     return problems
 
 

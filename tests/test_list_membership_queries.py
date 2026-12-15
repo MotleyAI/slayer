@@ -143,14 +143,14 @@ async def test_sqlite_refuses_like_contains() -> None:
 
 class TestStrictConformance:
     async def test_in_is_refused(self, engine) -> None:
-        body = {"dimensions": ["contractors.name"], "filter": "'go' IN contractors.skills"}
+        body = {"dimensions": ["contractors.name"], "filters": ["'go' IN contractors.skills"]}
         with pytest.raises(OssieQueryError) as info:
             await engine.execute(body, conformance=STRICT)
         assert info.value.code == "E_INVALID_QUERY", info.value
         assert "IN <list>" in str(info.value), info.value
 
     async def test_control_is_admitted(self, engine) -> None:
-        body = {"dimensions": ["contractors.name"], "filter": "contractors.team = 'A'"}
+        body = {"dimensions": ["contractors.name"], "filters": ["contractors.team = 'A'"]}
         resp = await engine.execute(body, conformance=STRICT)
         assert {r[resp.columns[0]] for r in resp.data} == {"Ann", "Bob"}
 

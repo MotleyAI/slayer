@@ -117,7 +117,7 @@ def texts(query: SlayerQuery) -> dict[str, list[Any]]:
     return {
         "dimensions": [(d.field, d.alias) for d in query.dimensions or []],
         "metrics": [(m.metric, m.alias) for m in query.metrics or []],
-        "filter": list(query.filter or []),
+        "filters": list(query.filter or []),
     }
 
 
@@ -138,9 +138,10 @@ def memory_bytes(*, backend: str, base: str, storage: StorageBackend, memory_id:
 def test_versions_bumped() -> None:
     # Later bumps: SlayerQuery 18 stamps ``population_inferred``; 29/19/14 trust stored relationships; SlayerModel 30
     # unwraps AGG in field expressions; 31 types BigQuery TIMESTAMP fields DateTimeTz; 32/20/15 stamp the Ossie function
-    # and aggregate reservations; 33/21/16 rename derived names; 34/22/17 reserve ``metric``.
+    # and aggregate reservations; 33/21/16 rename derived names; 34/22/17 reserve ``metric``; SlayerQuery 23 renames
+    # ``filter`` to ``filters``.
     assert {entity: CURRENT_VERSIONS[entity] for entity in UPGRADED_AT} == {
-        "SlayerModel": 34, "SlayerQuery": 22, "Memory": 17}
+        "SlayerModel": 34, "SlayerQuery": 23, "Memory": 17}
 
 
 # --------------------------------------------------------------------------- #
@@ -156,7 +157,7 @@ class TestRewrites:
         assert future_warnings(caught) == []
         assert texts(stages_of(dataset)[0]) == {
             "dimensions": [("orders.status", None)], "metrics": [("sum(orders.amount)", None)],
-            "filter": ["customers.region = 'EAST'"],
+            "filters": ["customers.region = 'EAST'"],
         }
         resp = await run(storage, {"population": "sq", "dimensions": ["sq.status", "sq.amount_sum"]})
         assert table(resp, "sq.status", "sq.amount_sum") == {("completed", 150.0), ("open", 200.0)}
@@ -256,7 +257,7 @@ class TestRewrites:
         first, second = (texts(q) for q in stages_of(dataset))
         assert first["metrics"] == [("count(orders.*)", "n")]
         assert second["dimensions"] == [("a.status", None), ("a.n", None)]
-        assert second["filter"] == ["a.n > 1"]
+        assert second["filters"] == ["a.n > 1"]
 
     async def test_a_current_nested_query_is_left_alone(self, tmp_path: Path, seed_ds, backend: str) -> None:
         current = stage(version=UPGRADED_AT["SlayerQuery"], population="orders", dimensions=["orders.status"],
@@ -264,7 +265,7 @@ class TestRewrites:
         storage = await store(tmp_path, seed_ds, backend=backend, models=(saved_doc("cur", current),))
         dataset, _ = await load(storage, "cur")
         assert texts(stages_of(dataset)[0]) == {
-            "dimensions": [("orders.status", None)], "metrics": [("count(orders.*)", "n")], "filter": ["n > 1"],
+            "dimensions": [("orders.status", None)], "metrics": [("count(orders.*)", "n")], "filters": ["n > 1"],
         }
 
     async def test_a_legacy_vocabulary_query_upgrades_through(self, tmp_path: Path, seed_ds, backend: str) -> None:
@@ -275,7 +276,7 @@ class TestRewrites:
         assert mem.query is not None
         assert texts(mem.query) == {
             "dimensions": [("orders.status", None)], "metrics": [("count(orders.*)", "n")],
-            "filter": ["orders.amount > 60"],
+            "filters": ["orders.amount > 60"],
         }
 
 

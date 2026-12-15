@@ -47,7 +47,7 @@ async def orders_engine(base: Path) -> AsyncGenerator[SlayerQueryEngine]:
 
 
 def revenue_query(filter_text: str) -> dict[str, Any]:
-    return {"metrics": ["orders.total_revenue"], "filter": filter_text}
+    return {"metrics": ["orders.total_revenue"], "filters": [filter_text]}
 
 
 @contextlib.asynccontextmanager

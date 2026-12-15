@@ -1,21 +1,21 @@
 ## 1. Tests first (pr-tests)
 
-- [ ] 1.1 Strict query shape tests, in the strict-binding suite: `filters` list; `filter`, a string `filters`, a non-string entry and `null` are each `E_INVALID_QUERY`; an empty list equals no filter (`a24_empty_filters`); each entry judged at row 1 before the count; two entries `E_DEFERRED_MULTIPLE_FILTERS` before rows 3+ (`e27`, `e28`, plus two filters with no dimension or metric); a Python object built with deprecated `filter` is `E_INVALID_QUERY`. Verify: they fail on the current code.
-- [ ] 1.2 Result-binding tests through the embedded engine:
+- [x] 1.1 Strict query shape tests, in the strict-binding suite: `filters` list; `filter`, a string `filters`, a non-string entry and `null` are each `E_INVALID_QUERY`; an empty list equals no filter (`a24_empty_filters`); each entry judged at row 1 before the count; two entries `E_DEFERRED_MULTIPLE_FILTERS` before rows 3+ (`e27`, `e28`, plus two filters with no dimension or metric); a Python object built with deprecated `filter` is `E_INVALID_QUERY`. Verify: they fail on the current code.
+- [x] 1.2 Result-binding tests through the embedded engine:
   - JSON: names, expressions and SQL names per `a27`/`a28`, a quoted `"Order Lines".total` and `"line id"`, column order, every row key, `e29`, `e30`, `foo`/`"FOO"` and `foo`/`"foo"` collisions, `e31` (§8 first), a collision together with a decline.
   - SQL: `a25`, `a26`, `a09` names, repeated names, no renaming, positional `rows` and empty `data`.
   - Selector: `result_binding` refused under `slayer` and for an unknown value, before the query is read.
   Verify: they fail now.
-- [ ] 1.3 Positional-evaluation tests: a saved query run by name (alone, refined, with aliases, with two stored conditions → row 2) follows the run's binding; an entry pair of one field or metric (bare and aliased) answers side by side. Verify: they fail now.
-- [ ] 1.4 Decline tests: a dataset-scoped windowed metric the database cannot window (a `WindowFunctionError`; find a concrete dialect from `docs/database-support.md#window-functions`) raises `E_UNSUPPORTED_QUERY` under strict on run, dry run and explain, naming and chaining the native error, and the native error under `slayer`; a connection failure propagates uncoded. Verify: they fail now.
-- [ ] 1.5 Surface tests:
+- [x] 1.3 Positional-evaluation tests: a saved query run by name (alone, refined, with aliases, with two stored conditions → row 2) follows the run's binding; an entry pair of one field or metric (bare and aliased) answers side by side. Verify: they fail now.
+- [x] 1.4 Decline tests: a dataset-scoped windowed metric the database cannot window (a `WindowFunctionError`; find a concrete dialect from `docs/database-support.md#window-functions`) raises `E_UNSUPPORTED_QUERY` under strict on run, dry run and explain, naming and chaining the native error, and the native error under `slayer`; a connection failure propagates uncoded. Verify: they fail now.
+- [x] 1.5 Surface tests:
   - `E_DEFERRED_MULTIPLE_FILTERS`, `E_UNSUPPORTED_QUERY` and `E_NAME_COLLISION` through the engine, embedded and remote client, REST (400 `detail.code`), MCP and the CLI;
   - `result_binding` on every surface: REST URL parameter, MCP wrapper argument (in every `format`), CLI `--result-binding` (in every output format);
   - per-column formats by position (`Strict results carry their columns in order`);
   - the facade refusal text names the missing SQL query representation.
   Align `tests/` checks of the MCP `query` schema argument list and the CLI help. Verify: they fail now.
-- [ ] 1.6 Native rename tests: `filters` canonical; `filter` converts with one `FutureWarning` and one `deprecated_input` per document (stages and refinement counted once); both refused; the Python `filter` keyword and attribute delegate with a `FutureWarning`; the dump carries `filters`. Stored upgrade: a new v22 fixture (saved query `filter: [...]`, a `source_queries` stage `filter: "..."`) loads silently as `filters` with the same rows; a v23 document round-trips byte for byte; `tests/fixtures/format_freeze/` stays unchanged. Verify: they fail now.
-- [ ] 1.7 Gate:
+- [x] 1.6 Native rename tests: `filters` canonical; `filter` converts with one `FutureWarning` and one `deprecated_input` per document (stages and refinement counted once); both refused; the Python `filter` keyword and attribute delegate with a `FutureWarning`; the dump carries `filters`. Stored upgrade: a new v22 fixture (saved query `filter: [...]`, a `source_queries` stage `filter: "..."`) loads silently as `filters` with the same rows; a v23 document round-trips byte for byte; `tests/fixtures/format_freeze/` stays unchanged. Verify: they fail now.
+- [x] 1.7 Gate:
   - `tests/_ossie_gate_suite.py` runs `executeLower` cases with `result_binding="sql"` (header equal, rows by position) and `executeJson` cases with `json` (names, expressions, `sql_name` where expected, rows by name, every key);
   - `translate()` becomes the identity, and `result_keys` reads positions;
   - remove every DEV-2666 gap from `CASE_STATES`;
@@ -23,7 +23,7 @@
   - declare the default cells of `a24_duplicate_names_across_branches` and `a26_duplicate_names_across_branches` refused (`DuplicateMetricNameError`), adding a refused state for a wide-table default cell if `tests/_ossie_gate.py` lacks one;
   - align `tests/test_ossie_gate.py`'s DEV-2666 `gap` examples, and wire the binding into `tests/test_ossie_gate_compile.py` and the server gate modules.
   Verify: `test_every_wide_table_case_is_declared` passes on SQLite and DuckDB.
-- [ ] 1.8 Align existing tests pinning the retired behaviour (last-segment strict keys, `E_NAME_COLLISION` at row 9, the `FOO` relabel, native `filter` dumps, `filters` deprecation warnings, `a09` scenario names), listing each file for approval in pr-tests per the stopping policy.
+- [x] 1.8 Align existing tests pinning the retired behaviour (last-segment strict keys, `E_NAME_COLLISION` at row 9, the `FOO` relabel, native `filter` dumps, `filters` deprecation warnings, `a09` scenario names), listing each file for approval in pr-tests per the stopping policy.
 
 ## 2. Native `filters` (`slayer/core`, `slayer/storage`)
 

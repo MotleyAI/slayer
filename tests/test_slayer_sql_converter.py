@@ -118,7 +118,7 @@ async def test_one_filter_entry_per_conjunct(scott: SlayerQueryEngine) -> None:
     [query] = await converted(scott, "SELECT emp.deptno, sum(emp.sal) AS s FROM scott_model.emp "
                                      "WHERE emp.job <> 'CLERK' AND (emp.sal > 1000 OR emp.comm > 0) GROUP BY 1 "
                                      "HAVING sum(emp.sal) > 5000 AND AGG(emp.emp_count) > 1")
-    assert len(query["filter"]) == 4
+    assert len(query["filters"]) == 4
 
 
 @MODULE_LOOP
