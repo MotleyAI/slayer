@@ -1,4 +1,4 @@
-Groups 1 to 3 (aggregation arguments) are complete and green before group 4 (query variables) starts, so the pull request reads in two parts. The pull request is one squashed commit.
+Groups 1 to 3 (aggregation arguments) are complete and green before group 4 (query variables) starts, so the pull request reads in two parts. The pull request was opened as one squashed commit; the review amendments of group 8 follow as further commits, which are not squashed.
 
 ## 1. Core: the parameters of an aggregation
 
@@ -50,4 +50,27 @@ Groups 1 to 3 (aggregation arguments) are complete and green before group 4 (que
 - [x] 7.1 Rebase onto upstream main, run 6.3 and 6.4 again, and squash to one commit.
 - [x] 7.2 The description names two differences from the shape the maintainers saw by email: query variables are one `variables` input object and not one root argument for each variable, and each variable is a `Value` and not a typed argument. It gives the reason for each (design decisions 10 and 11).
 - [x] 7.3 The description reports two behaviors of the engine, with the measured answers of `POST /query`: it does not refuse a placeholder in a dataset's SQL or filter that has no value and no default, and it passes no value into a saved metric reached through a relationship (design, Open Questions 1). It says that GraphQL passes both on.
-- [ ] 7.4 Archive the OpenSpec change in the pull request, once review has converged.
+
+## 8. Review amendments
+
+Design decisions 21 to 29. Tests come first and fail before the code of the same group. An existing test that pins the earlier behavior is changed only with the maintainer's approval, file by file: `tests/test_graphql_name_warnings.py` (the collision case expects no warning), `tests/test_dev2215_legacy_spellings.py` (back to its assertion on main), `tests/test_aggregation_eligibility.py` (the names come from the engine; it also holds the parameter tests that task 1.1 names another file for).
+
+- [ ] 8.1 Tests for the engine's parameter list, per dialect: declared parameters first, then placeholders as they first appear; a placeholder in a `/* */` and in a `--` comment is not listed; `{ step }` with spaces is listed; `value` and `window` are never listed; a built-in gives its own parameters; an expression the tokenizer refuses raises the template error. Find such an expression with a probe before writing the test.
+- [ ] 8.2 `slayer/sql/sql_template.py`: an ordered reading of an expression's placeholders. `slayer/engine/`: one public read-only function that returns the parameter names of an aggregation of a dataset for a datasource type, and resolves the dialect as the engine does for an unknown type. Verify: 8.1 passes.
+- [ ] 8.3 `slayer/core/aggregation_eligibility.py`: `aggregation_parameters` describes the names it is given (kind, default, required) and finds none itself; the pattern `_PLACEHOLDER` is removed. `offered_aggregations` is the eligibility of each field only.
+- [ ] 8.4 Tests in `tests/gql/`: the five new scenarios of "Aggregation functions take their parameters as arguments", each of the two value scenarios compared with `POST /query`, and for the two that leave a function out, that every other function and dataset stays.
+- [ ] 8.5 `slayer/graphql/names.py`: `graphql_names` takes the datasource types, and `slayer/graphql/schema.py` passes them. `exposed_functions` decides once which functions are offered: field eligibility, a required field parameter with no field to take, a required parameter GraphQL cannot name (`_meta`: kind `aggregation`, reason `invalid name`), and an expression the engine cannot read (`_meta`: kind `aggregation`, reason `failed to build`). A defaulted parameter GraphQL cannot name is no argument. `slayer/graphql/catalog.py` (`_parameters`) and `slayer/graphql/members.py` (`_stand_ins`) read that decision and decide nothing again. Verify: 8.4 passes.
+- [ ] 8.6 `SaveWarningProvider` in `slayer/engine/query_engine.py` gains the datasource types, read at a save only when a provider is registered; `NameWarnings` passes them to `graphql_names`; `slayer/mcp/server.py` passes providers through unchanged. Tests in `tests/test_graphql_name_warnings.py`: the scenario "An aggregation with a parameter GraphQL cannot name at save", the changed scenario "A field with the name of a parameter at save" (no warning, the `_meta` entry stays), and that the schema and a save decide one function the same way on a dialect whose reading differs.
+- [ ] 8.7 Variables. Tests: the scenario "A declared variable GraphQL cannot name", with the key used and not used by the dataset. `nameable_variable` in `slayer/graphql/names.py` uses `valid_graphql_name`.
+- [ ] 8.8 The list maximum. Tests in `tests/gql/test_where_caps.py`: the scenarios "Nested lists count together" and "A list at the maximum". `slayer/graphql/rules.py`: the count walks every level of a `variables` value.
+- [ ] 8.9 Descriptions. Test: the scenario "A default that is a date", with the dataset given to the schema build as a stored model, not saved through storage. `slayer/graphql/types.py`: the default is written by `encode_json` of `slayer/core/format.py`.
+- [ ] 8.10 The field hidden by a parameter is in `_meta` only: no save warning and no log line at a schema build. `_identity` and the `functions` attribute of `SkippedName` stay as the `_meta` entry needs them.
+- [ ] 8.11 SonarQube: `DatasetEntry.variables` in `catalog.py` and `order_leaves` in `translate.py` below a cognitive complexity of 15, and the `list()` call in `_parameters` removed. `_DatasetTypes` keeps one attribute for its stem.
+- [ ] 8.12 `docs/reference/graphql.md`: the note `!!! note "Illustrative schema"` before the `big_orders` example; the parameter list comes from the engine; a parameter or variable GraphQL cannot name; the field named like a parameter is in `_meta` and gets no save warning; nested lists count against the list maximum. The `_meta` reasons table gains the two aggregation cases.
+- [ ] 8.13 The schema snapshot `tests/gql/golden/shop_schema.graphql` does not change. A difference is a finding to report, not a snapshot to update.
+- [ ] 8.14 The checks of 6.3 and 6.4 again, in the local test scope of the flow, and `la-arch-check` with no new arrow in `architecture/model.c4`.
+- [ ] 8.15 A reply on each of the six CodeRabbit threads of the pull request, naming the commit that fixed it.
+
+## 9. Archive
+
+- [ ] 9.1 Archive the OpenSpec change in the pull request, once review has converged.

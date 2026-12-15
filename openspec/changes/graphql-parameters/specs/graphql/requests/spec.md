@@ -142,7 +142,7 @@ In `where` and `orderBy`, a parameter key of a function's input object SHALL giv
 - **THEN** the request runs, because it holds 100 conditions
 
 ### Requirement: A root field passes query variables
-The fields of a root field's `variables` argument SHALL be the `variables` of that root field's query, by name, and the root field SHALL get the answer `POST /query` gives the same body with those variables. A field that is left out, or is `null`, SHALL send no value, so the dataset's default applies. A value SHALL keep the JSON type the client sent: text, a number, a boolean or a list of those. The `variables` argument SHALL be read with the root field's other arguments, on the variables as GraphQL coerces them, before the root field is translated. A list that holds more elements than the maximum list size of "A where is bounded" SHALL be refused with `INVALID_QUERY`, naming the root field's response path and the limit, before any query runs. The query SHALL carry the client's variables together with the `__slayer_` variables that the translator binds. Each root field of a request SHALL carry its own variables, so two root fields can give one variable two values. A missing non-null field SHALL be refused at validation with `INVALID_QUERY`. A value that the engine refuses SHALL fail that root field with `BAD_QUERY` and the text of `POST /query`.
+The fields of a root field's `variables` argument SHALL be the `variables` of that root field's query, by name, and the root field SHALL get the answer `POST /query` gives the same body with those variables. A field that is left out, or is `null`, SHALL send no value, so the dataset's default applies. A value SHALL keep the JSON type the client sent: text, a number, a boolean or a list of those. The `variables` argument SHALL be read with the root field's other arguments, on the variables as GraphQL coerces them, before the root field is translated. A value of a field whose lists hold, counted through every level of nesting, more elements than the maximum list size of "A where is bounded" SHALL be refused with `INVALID_QUERY`, naming the root field's response path and the limit, before any query runs; a flat list of exactly the maximum SHALL be accepted. The query SHALL carry the client's variables together with the `__slayer_` variables that the translator binds. Each root field of a request SHALL carry its own variables, so two root fields can give one variable two values. A missing non-null field SHALL be refused at validation with `INVALID_QUERY`. A value that the engine refuses SHALL fail that root field with `BAD_QUERY` and the text of `POST /query`.
 
 Scenario data: the variable scenario data of `graphql/schema`, with the rows above.
 
@@ -177,6 +177,14 @@ Scenario data: the variable scenario data of `graphql/schema`, with the rows abo
 #### Scenario: A list variable
 - **WHEN** `orders` has the saved metric `picked = count(*) FILTER (WHERE id IN {ids})` with the default `ids: [1]`, and a client selects `orders(variables: {ids: [1, 2, 3], max_amount: 1000, wanted: "paid"}) { picked }`, and then the same with a list of 1,001 ids
 - **THEN** the first holds `3`, as `POST /query` gives the same `variables`, and the second is refused with `INVALID_QUERY` naming `shop.orders` and the list maximum, and no query runs
+
+#### Scenario: Nested lists count together
+- **WHEN** the list maximum is 1,000, and a client sends `ids` as one list that holds one list of 1,001 ids, and then as two lists of 600 ids each
+- **THEN** each request is refused with `INVALID_QUERY` naming `shop.orders` and the list maximum, and no query runs
+
+#### Scenario: A list at the maximum
+- **WHEN** the list maximum is 1,000, and a client sends `ids` as a flat list of 1,000 ids
+- **THEN** the request is not refused for its size
 
 ### Requirement: A related dataset's variables get the answer of POST /query
 A value that a root field's `variables` argument gives for a query variable in the SQL or a filter of a dataset read through a relationship SHALL reach that dataset, and a variable with a default SHALL take its default when the root field gives no value, as `POST /query` applies both. GraphQL SHALL add no check of its own on the variables of a dataset read through a relationship. A root field that reads such a dataset with no value for a variable that has no default SHALL get the answer of `POST /query` for the same body: rows in which the placeholder was compared as text, or a database error. A saved metric that uses a query variable and is read through a relationship SHALL get the answer of `POST /query`, which passes no value into such a metric, with or without a default and whatever `variables` holds.
