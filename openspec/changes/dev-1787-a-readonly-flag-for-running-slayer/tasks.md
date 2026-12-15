@@ -12,17 +12,17 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `ReadOnlyStorageError` in `slayer/core/errors.py` (a SLayer error, not a `ValueError`); verify 1.3's type assertion
-- [ ] 2.2 `StorageBackend` read-only state and the `__init_subclass__` write guard over every write primitive (design decision 8); verify 1.3
-- [ ] 2.3 YAML/SQLite read-only open mode, the upgrade-needed check and the non-creating embeddings reader (decision 11); verify 1.2
-- [ ] 2.4 CLI: `--read-only-storage` on `serve` and `mcp`, `SLAYER_READ_ONLY_STORAGE` in `_server_flags`, the combination check before `_resolve_storage`, read-only storage resolution (decisions 1, 3, 5, 10); verify 1.1
-- [ ] 2.5 REST: the route-registration helper with the write declaration, `_add_old_routes` carrying it, write routes skipped under read-only storage, the 403 handler, help seeding skipped (decisions 6, 7, 9); verify 1.4
-- [ ] 2.6 MCP: registrar keeps only `readOnlyHint` tools under read-only storage, per-mode description, instructions and result hints with the budget check on the served text, `_seed_help` off, `create_app` passing the flag to the mounted server (decisions 7, 14); verify 1.5
-- [ ] 2.7 Profiling: the read-only sample mode (stored first, held for the process, never saved) in `slayer/engine/profiling.py` (decision 12); verify 1.6
-- [ ] 2.8 Bundled help view: memory reads and the search index see the bundled topics, retired ids absent, nothing persisted (decision 13); verify 1.7 and 1.8
-- [ ] 2.9 `architecture/index.yaml`: `cli` touches += `python.storage`, `python.engine`, `python.memories` (approved); verify `la-arch-check`
-- [ ] 2.10 Docs: `docs/reference/cli.md`, `docs/reference/rest-api.md`, `docs/reference/mcp.md`, `docs/getting-started/mcp.md`, `docs/getting-started/rest-api.md` describe the flag, the env var, the refusals, what is hidden and the sample/help behaviour; verify by grepping docs for `read-only-storage`
-- [ ] 2.11 Local test scope (`la-affected-tests --base origin/main` plus the MCP, REST, storage, profiling and help suites), ruff, basedpyright, `la-arch-check`, `npx -y likec4@1.47.0 validate architecture` all green
+- [x] 2.1 `ReadOnlyStorageError` in `slayer/core/errors.py` (a SLayer error, not a `ValueError`); verify 1.3's type assertion
+- [x] 2.2 `StorageBackend` read-only state and the `__init_subclass__` write guard over every write primitive (design decision 8); verify 1.3
+- [x] 2.3 YAML/SQLite read-only open mode, the upgrade-needed check and the non-creating embeddings reader (decision 11); verify 1.2
+- [x] 2.4 CLI: `--read-only-storage` on `serve` and `mcp`, `SLAYER_READ_ONLY_STORAGE` in `_server_flags`, the combination check before `_resolve_storage`, read-only storage resolution (decisions 1, 3, 5, 10); verify 1.1
+- [x] 2.5 REST: the route-registration helper with the write declaration, `_add_old_routes` carrying it, write routes skipped under read-only storage, the 403 handler, help seeding skipped (decisions 6, 7, 9); verify 1.4
+- [x] 2.6 MCP: registrar keeps only `readOnlyHint` tools under read-only storage, per-mode description, instructions and result hints with the budget check on the served text, `_seed_help` off, `create_app` passing the flag to the mounted server (decisions 7, 14); verify 1.5
+- [x] 2.7 Profiling: the read-only sample mode (stored first, held for the process, never saved) in `slayer/engine/profiling.py` (decision 12); verify 1.6
+- [x] 2.8 Bundled help view: memory reads and the search index see the bundled topics, retired ids absent, nothing persisted (decision 13); verify 1.7 and 1.8
+- [x] 2.9 `architecture/index.yaml`: `cli` touches += `python.storage`, `python.engine`, `python.memories` (approved); verify `la-arch-check`
+- [x] 2.10 Docs: `docs/reference/cli.md`, `docs/reference/rest-api.md`, `docs/reference/mcp.md`, `docs/getting-started/mcp.md`, `docs/getting-started/rest-api.md` describe the flag, the env var, the refusals, what is hidden and the sample/help behaviour; verify by grepping docs for `read-only-storage`
+- [x] 2.11 Local test scope (`la-affected-tests --base origin/main` plus the MCP, REST, storage, profiling and help suites), ruff, basedpyright, `la-arch-check`, `npx -y likec4@1.47.0 validate architecture` all green
 
 ## 3. Landing (pr-review)
 

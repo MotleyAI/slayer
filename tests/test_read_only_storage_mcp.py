@@ -175,7 +175,8 @@ class TestAgentText:
             ))
         async with _client(read_only("yaml", store)) as client:
             text = _text(await client.call_tool("recommend_population", {"items": ["orders.amount"]}))
-        assert "east" in text and "west" in text
+        assert "east" in text
+        assert "west" in text
         assert _hidden_named(text) == []
 
 

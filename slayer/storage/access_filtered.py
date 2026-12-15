@@ -204,6 +204,9 @@ class AccessFilteredStorage(StorageBackend):
         self._memo_fingerprint: str | None = None
         self._lock = asyncio.Lock()
 
+    def opened_read_only(self) -> str | None:
+        return self._inner.opened_read_only()
+
     # ---- the view ---------------------------------------------------------
 
     async def _inner_fingerprint(self) -> str | None:

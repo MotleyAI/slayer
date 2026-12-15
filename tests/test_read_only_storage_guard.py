@@ -251,8 +251,9 @@ class TestRefusals:
     async def test_primitive_is_refused_before_its_arguments(self, tmp_path: Path, kind: str, seeded: Path,
                                                              name: str) -> None:
         before = snapshot(store_root(kind, tmp_path))
+        primitive = getattr(read_only(kind, seeded), name)
         with pytest.raises(ReadOnlyStorageError):
-            await _dummy_call(getattr(read_only(kind, seeded), name))
+            await _dummy_call(primitive)
         assert changed(before, snapshot(store_root(kind, tmp_path))) == []
 
     async def test_cascading_datasource_delete_through_a_filtered_view(self, tmp_path: Path, kind: str,
@@ -262,8 +263,9 @@ class TestRefusals:
         storage = read_only(kind, seeded)
         mapped = await storage.list_ontology_mappings(DS)
         memory = await storage.get_memory(MEMORY_ID)
+        view = AccessFilteredStorage(storage, tags=frozenset(), bypass=False)
         with pytest.raises(ReadOnlyStorageError):
-            await AccessFilteredStorage(storage, tags=frozenset(), bypass=False).delete_datasource(DS)
+            await view.delete_datasource(DS)
         again = read_only(kind, seeded)
         assert await again.get_datasource(DS) is not None
         assert await again.list_ontology_mappings(DS) == mapped
@@ -273,9 +275,10 @@ class TestRefusals:
 
     async def test_refusal_through_an_engine(self, kind: str, seeded: Path) -> None:
         engine = SlayerQueryEngine(storage=read_only(kind, seeded))
+        changed_customers = _changed_customers()
         try:
             with pytest.raises(ReadOnlyStorageError):
-                await engine.save_dataset(_changed_customers())
+                await engine.save_dataset(changed_customers)
         finally:
             await engine.aclose()
             engine.close()

@@ -148,8 +148,9 @@ def test_an_undeclared_route_fails_the_app_build(tmp_path: Path, monkeypatch: py
         return real(app, **kwargs)
 
     monkeypatch.setattr(api_server, "add_graphql_route", with_an_undeclared_route)
+    storage = writable("yaml", tmp_path / "store")
     with pytest.raises(Exception, match="/undeclared"):
-        create_app(storage=writable("yaml", tmp_path / "store"))
+        create_app(storage=storage)
 
 
 def test_a_refused_storage_write_answers_403(seeded: Path) -> None:

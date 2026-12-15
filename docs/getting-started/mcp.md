@@ -18,6 +18,8 @@ claude mcp add slayer -- uvx --from 'motley-slayer[advanced_search]' slayer mcp 
 
 `--ingest-on-startup` walks every configured datasource on boot and runs idempotent auto-ingestion in the background; the handshake answers at once and the agent's first tool call waits until the datasets are in. Drop it to defer ingestion to a manual `ingest_datasource` call.
 
+For an agent that should only query, start it with `--read-only-storage` instead: it lists only the read-only tools and never changes the stored datasets or memories (see [Read-only storage](../reference/cli.md#read-only-storage)).
+
 The `advanced_search` extra enables semantic search over datasets and memories. When it's installed **and** a provider API key is in the environment (`OPENAI_API_KEY` by default; override the embedding model with `SLAYER_EMBEDDING_MODEL=voyage/voyage-3` + `VOYAGE_API_KEY`, etc.), the boot-time ingest pass also refreshes per-entity embeddings — hash-skipped, so steady-state boots make zero embedding API calls. Without the extra (or without a provider key), search and ingest still work; the embedding channel is silently disabled.
 
 For databases other than SQLite, add the driver extra alongside (see [full list](../configuration/datasources.md#database-drivers)):

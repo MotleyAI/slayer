@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +15,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.memories.help_seed import seed_help_memories
 from slayer.memories.service import MemoryService
 from slayer.storage.base import StorageBackend
-from slayer.storage.sqlite_conn import transaction
+from slayer.storage.sqlite_conn import open_connection, transaction
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import dataset, document_text, field
@@ -121,11 +120,8 @@ async def seed_store(kind: str, base: Path, *, help_topics: bool = False) -> Pat
 
 
 def _sqlite_schema(path: Path) -> list[tuple[Any, ...]]:
-    conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
-    try:
+    with open_connection(f"file:{path}?mode=ro&immutable=1", uri=True) as conn:
         return sorted(conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_master").fetchall(), key=repr)
-    finally:
-        conn.close()
 
 
 def snapshot(root: Path) -> Snapshot:
