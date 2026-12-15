@@ -36,6 +36,7 @@ from slayer.database.client import SlayerSQLClient, get_result_column_types_sync
 from slayer.sql.dialects import TrinoDialect, dialect_for_ds_type
 from slayer.sql.dialects import trino as trino_dialect_module
 from slayer.storage.yaml_storage import YAMLStorage
+from tests.integration._container_memory import TRINO_MEMORY
 from tests.integration._json_cells import check_json_cells
 from tests.integration._live_env import skip_unavailable
 from tests._dev1737_fixtures import (
@@ -119,7 +120,7 @@ def trino_container(tmp_path_factory):
     # An empty second memory catalog for the dotted-schema suite, which ingests ``--all-schemas``.
     dotted = tmp_path_factory.mktemp("trino_catalogs") / f"{_DOTTED_CATALOG}.properties"
     dotted.write_text("connector.name=memory\n")
-    trino = TrinoContainer(_IMAGE, container_start_timeout=180)
+    trino = TrinoContainer(_IMAGE, container_start_timeout=180, mem_limit=TRINO_MEMORY)
     trino.with_volume_mapping(str(dotted), f"/etc/trino/catalog/{_DOTTED_CATALOG}.properties")
     with trino as container:
         yield container
@@ -777,7 +778,7 @@ _FED_SEED = [
 def trino_federation_env(tmp_path_factory):
     """A Trino whose ``postgresql`` / ``mysql`` catalogs are live containers, as one SLayer datasource."""
     catalog_dir = tmp_path_factory.mktemp("trino_catalogs")
-    trino = TrinoContainer(_IMAGE, container_start_timeout=180)
+    trino = TrinoContainer(_IMAGE, container_start_timeout=180, mem_limit=TRINO_MEMORY)
     for name, properties in _FED_CATALOGS.items():
         path = catalog_dir / f"{name}.properties"
         path.write_text(properties)

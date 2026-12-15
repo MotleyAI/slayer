@@ -487,12 +487,13 @@ class ClickhouseDialect(SqlDialect):
         """A comparison yields UInt8; its own boolean results (``TRUE``, a predicate) are Bool."""
         return exp.Cast(this=super().number_to_boolean(value), to=exp.DataType(this=exp.DataType.Type.BOOLEAN))
 
-    def build_round(self, value: Expression, digits: Expression) -> Optional[Expression]:
-        """A number literal is exact, though ClickHouse reads it as a Float64 whose ties ``round`` breaks to even."""
+    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+        """``round`` breaks a Float64 tie to even: a DOUBLE takes the exact-tie form; a number literal is exact,
+        though ClickHouse reads it as a Float64."""
         known = literal_int(digits)
         text = number_literal_text(value)
-        if known is None or known < 0 or text is None:
-            return None
+        if text is None or known is None or known < 0:
+            return self.exact_tie_round(value, digits) if floating else None
         if max(Decimal(text).adjusted() + 1, 0) + known + 1 > _DECIMAL128_DIGITS:  # no room for the guard digit
             return None
         return self.round_half_away(value, known)
@@ -554,9 +555,9 @@ class ClickhouseDialect(SqlDialect):
     def text_repeat(self, value: Expression, count: Expression) -> Expression:
         return anon("repeat", value, count)
 
-    def build_extremum(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
-        """``greatest`` / ``least`` propagate NULL before 24.12."""
-        return self.coalesced_extremum(fn, args, spelling="lower")
+    def extremum_call(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
+        """Lower-case ``greatest`` / ``least``; their NULL handling changed at 24.12, so the CASE guard stays."""
+        return anon(fn, *args)
 
     def build_regexp_like(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
         return anon("match", value, self.regex_text(pattern, case_insensitive=case_insensitive))

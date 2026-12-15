@@ -26,7 +26,7 @@ from slayer.sql import connection_policy
 from slayer.sql.schema_spelling import read_schema_spelling
 from slayer.sql.dialects.schema_names import persisted_schema_location
 from slayer.sql.dialects.base import (
-    LIST_POSITION, LIST_VALUE, PORTABLE_LIBRARY, ExtremumFn, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
+    LIST_POSITION, LIST_VALUE, PORTABLE_LIBRARY, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
     case, either,
     element_lambda, lit, operand_copy, setting, text_try_cast,
     iso_text,
@@ -369,8 +369,9 @@ class SnowflakeDialect(SqlDialect):
         """A fixed format: a plain cast follows the session's ``TIME_OUTPUT_FORMAT``."""
         return trimmed_fraction(anon("TO_CHAR", value, lit("HH24:MI:SS.FF6")))
     native_functions: ClassVar[frozenset[NativeFn]] = frozenset({
-        "REPEAT", "LPAD", "RPAD", "REVERSE", "CHR", "SPLIT_PART", "PI", "CBRT",
+        "REPEAT", "LPAD", "RPAD", "REVERSE", "CHR", "SPLIT_PART", "PI", "CBRT", "GREATEST", "LEAST",
     })
+    extremum_propagates_null: ClassVar[bool] = True
 
     def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:
         """The connector returns an ARRAY (type code 10) as JSON text."""
@@ -462,8 +463,9 @@ class SnowflakeDialect(SqlDialect):
         digits = anon("REGEXP_LIKE", anon("TRIM", as_text(value)), lit("[+-]?[0-9]+"))
         return case((digits, exp.Null()), default=converted)
 
-    def build_extremum(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
-        return anon(f"{fn.upper()}_IGNORE_NULLS", *args)
+    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+        """A FLOAT takes the exact-tie form: ``ROUND`` overflows near the maximum and is NaN past ±308 digits."""
+        return self.exact_tie_round(value, digits) if floating else None
 
     def build_regexp_like(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
         """``REGEXP_LIKE`` matches the whole string here; ``REGEXP_INSTR`` finds a partial match."""
