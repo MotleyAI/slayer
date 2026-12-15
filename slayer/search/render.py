@@ -246,8 +246,7 @@ def render_field_text(*, dataset: SlayerDataset, field: DatasetField, concepts: 
         lines.append(f"Description: {field.description}")
     if ai := meta_ai_context_text(field.meta):
         lines.append(f"AI context: {ai}")
-    if field.label:
-        lines.append(f"Label: {field.label}")
+    lines.extend(label_lines(field))
     lines.extend(presentation_lines(field))
     if field.format:
         lines.append(f"Format: {field.format}")
@@ -344,6 +343,13 @@ def render_model_scoped_metric_text(*, metric: ModelScopedMetric) -> str:
     if metric.load_warning:
         lines.append(f"Load warning: {metric.load_warning}")
     return "\n".join(lines)
+
+
+def label_lines(member: Any) -> list[str]:
+    """A field's or metric's display label and its Ossie ``label`` (a categorization), each when set."""
+    out = [f"Label: {member.label}"] if getattr(member, "label", None) else []
+    ossie = (getattr(member, "meta", None) or {}).get("osi_label")
+    return [*out, f"Ossie label: {ossie}"] if ossie else out
 
 
 def presentation_lines(member: Any) -> list[str]:

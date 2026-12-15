@@ -158,6 +158,7 @@ from slayer.storage.document_upgrade import (
     expression_key_conflicts, fresh_document_text, fresh_expression, upgraded_document, uses_earlier_expression_key,
 )
 from slayer.storage.model_metric_rules import DocumentScope, check_model_metric, metric_cycle
+from slayer.storage.label_copy import LABEL_COPY_VERSION, copied_document, with_copied_labels
 from slayer.storage.semantic_model_edits import UNSET, MetricSpec, edited_document, metric_spec, with_datasets
 from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.portable_sql import portable_expression
@@ -1259,7 +1260,7 @@ class StorageBackend(ABC):
             write = batch.combined()
             try:
                 if not write.empty():
-                    await self._write_folder(data_source, batch.checked)
+                    await self._write_documents(data_source, batch.checked)
             except StaleBatch:
                 self._unmark(marks)
                 continue
@@ -1441,7 +1442,7 @@ class StorageBackend(ABC):
         if batch is not None and batch.holds(self, data_source):
             batch.apply(plan)
         else:
-            await self._write_folder(data_source, plan)
+            await self._write_documents(data_source, plan)
         for name in retired:
             self._forget_raw(data_source=data_source, name=name)
         return result[0] if result else None
@@ -1611,6 +1612,35 @@ class StorageBackend(ABC):
                             legacy: Sequence[str] = ()) -> None:
         raise self._unsupported()
 
+    async def _write_documents(self, data_source: str, plan: Callable[[Folder], FolderWrite], *,
+                               legacy: Sequence[str] = ()) -> None:
+        """:meth:`_write_folder`; on a datasource whose labels await their copy, the write first persists it in every
+        document and then stamps the datasource config, so a crash before the stamp leaves the copy pending."""
+        if not await self._labels_pending(data_source):
+            await self._write_folder(data_source, plan, legacy=legacy)
+            return
+        await self._write_folder(data_source, with_copied_labels(plan), legacy=legacy)
+        await self._stamp_labels_copied(data_source)
+
+    async def _labels_pending(self, data_source: str) -> bool:
+        """Whether ``data_source``'s stored config predates the label copy (``label_copy``)."""
+        if not self._supports_stored_format():
+            return False
+        raw = (await self._raw_datasource_dicts()).get(data_source)
+        if not isinstance(raw, dict):
+            return False
+        version = raw.get("version")
+        return not isinstance(version, int) or version < LABEL_COPY_VERSION
+
+    async def _stamp_labels_copied(self, data_source: str) -> None:
+        """Store ``data_source``'s config upgraded, recording that its labels are copied."""
+        raw = (await self._raw_datasource_dicts()).get(data_source)
+        if not isinstance(raw, dict):
+            return
+        datasource, _ = await self._upgraded_datasource(name=data_source, data=copy.deepcopy(raw))
+        await self._write_raw_if_unchanged(kind="datasource", data_source=None, name=data_source, expected=raw,
+                                           data=without_none(datasource.model_dump(mode="json")))
+
     async def _complete_pending(self, data_source: str) -> None:
         """Complete a write a crash left pending in ``data_source``'s documents; a no-op when none is."""
         await asyncio.sleep(0)
@@ -1633,7 +1663,8 @@ class StorageBackend(ABC):
         standalone = [n for ds, n in await self._standalone_identities()
                       if ds == data_source and n.casefold() not in retired]
         datasource = await self.get_datasource(data_source)
-        key = (tuple(standalone), datasource.model_dump_json() if datasource else None)
+        copying = await self._labels_pending(data_source)
+        key = (tuple(standalone), datasource.model_dump_json() if datasource else None, copying)
         cache: dict[str, tuple[Folder, Any, tuple[tuple[str, str], ...], DocumentIndex]] | None = getattr(
             self, "_folder_indexes", None)
         if cache is None:
@@ -1646,9 +1677,12 @@ class StorageBackend(ABC):
             return cached[3]
         layout = classify(folder)
         documents, failures = _resolved_documents(folder, layout)
-        index = build_index(data_source=data_source, documents=documents, standalone=standalone,
+        copied = [(name, copied_document(document)) for name, document in documents] if copying else documents
+        index = build_index(data_source=data_source, documents=copied, standalone=standalone,
                             ds_type=datasource.type if datasource is not None else None,
                             granularities=datasource.granularities if datasource is not None else [])
+        index.upgraded += [name for (name, read), (_, held) in zip(copied, documents)
+                           if read is not held and name not in index.upgraded]
         index.failures.extend(failures)
         _adopt_standalone(index, standalone=standalone, data_source=data_source)
         index.ignored += [Ignored(kind="dataset_document", name=file, reason="no semantic model references it from "
@@ -1965,7 +1999,7 @@ class StorageBackend(ABC):
             return FolderWrite(writes=first.writes, model_writes={**first.model_writes, **second.model_writes},
                                deletes=[*first.deletes, *second.deletes], retired=first.retired)
 
-        await self._write_folder(data_source, plan)
+        await self._write_documents(data_source, plan)
         return [d.name for d in doc.datasets]
 
     async def store_split_model(self, *, data_source: str, document: dict[str, Any], merge: bool = False) -> None:

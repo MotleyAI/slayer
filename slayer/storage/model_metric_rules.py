@@ -269,20 +269,24 @@ def metric_cycle(dependencies: dict[str, set[str]]) -> None:
             visit(start, [start])
 
 
-def _texts(expression: Expression) -> list[str]:
+def _texts(expression: Expression, *, every_form: bool = False) -> list[str]:
     """The text a model-scoped metric runs: its portable ``sql``, else the entry a load translates
-    (``translated_portable``); never another entry's."""
+    (``translated_portable``); with ``every_form``, every text it holds."""
+    entries = expression.nonportable_dialects or [] if isinstance(expression, ExpressionObject) else []
     portable = portable_text(expression)
-    if portable is None and isinstance(expression, ExpressionObject):
-        portable = translated_portable(expression.nonportable_dialects or [])
+    if every_form:
+        return [*([portable] if portable is not None else []), *(e.expression for e in entries)]
+    if portable is None:
+        portable = translated_portable(entries)
     return [portable] if portable is not None else []
 
 
-def metric_references(expression: Expression) -> tuple[set[str], set[str]]:
-    """``(datasets, model-scoped metrics)`` a model-scoped metric's every form names, case-folded."""
+def metric_references(expression: Expression, *, every_form: bool = False) -> tuple[set[str], set[str]]:
+    """``(datasets, model-scoped metrics)`` the text a model-scoped metric runs names, case-folded; with
+    ``every_form``, what any of its texts names (what an access check reads)."""
     datasets: set[str] = set()
     metrics: set[str] = set()
-    for text in _texts(expression):
+    for text in _texts(expression, every_form=every_form):
         tree, _ = parse_slayer_reading(text, _OSSIE_SQL)
         for column in tree.find_all(exp.Column) if tree is not None else []:
             (datasets if column.table else metrics).add((column.table or column.name).casefold())

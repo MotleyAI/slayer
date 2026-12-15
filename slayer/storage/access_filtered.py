@@ -302,7 +302,7 @@ class AccessFilteredStorage(StorageBackend):
         read |= {_fold(r.get(end)) for r in relationships for end in ("from", "to")}
         named = {_fold(n) for n in names} | {_fold(m.get("name")) for m in metrics}
         for expression in [*expressions, *(as_expression(metric_spec(m)["expression"]) for m in metrics)]:
-            read_datasets, read_metrics = metric_references(expression)
+            read_datasets, read_metrics = metric_references(expression, every_form=True)
             read |= read_datasets
             named |= read_metrics
         if read & hidden.datasets or named & (hidden.datasets | hidden.metrics):

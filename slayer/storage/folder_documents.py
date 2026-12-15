@@ -264,7 +264,7 @@ class FolderDocuments:
         return folder.texts[file] if file is not None else None
 
     async def _save_semantic_model_text_impl(self, *, data_source: str, name: str, text: str) -> None:
-        await self._write_folder(data_source, lambda folder: replaced_model(folder, name=name, text=text))
+        await self._write_documents(data_source, lambda folder: replaced_model(folder, name=name, text=text))
 
     async def _delete_semantic_model_row(self, *, data_source: str, name: str) -> bool:
         deleted: list[str] = []
@@ -277,7 +277,7 @@ class FolderDocuments:
             deleted.append(name)
             return ws.plan()
 
-        await self._write_folder(data_source, plan)
+        await self._write_documents(data_source, plan)
         return bool(deleted)
 
     async def _patch_semantic_model_text(self, *, data_source: str, name: str, patch: Callable[[str], str]) -> str:
@@ -290,7 +290,7 @@ class FolderDocuments:
             written.append(patch(folder.texts[file]))
             return FolderWrite(model_writes={file: written[-1]})
 
-        await self._write_folder(data_source, plan)
+        await self._write_documents(data_source, plan)
         return written[0]
 
 

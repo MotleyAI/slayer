@@ -44,6 +44,7 @@ from slayer.memories.resolver import resolve_entity
 from slayer.core.names import match_name
 from slayer.search.render import (
     collect_dataset_entity_pairs,
+    label_lines,
     compact_description_from_learning,
     render_memory_text,
     ai_context_text,
@@ -925,11 +926,13 @@ class InspectService:
         if len(matches) == 1:
             concepts = (await self._dataset_concepts(dataset, max_chars=descriptions_max_chars)).of_field(leaf) \
                 if entity_type == "field" else []
+            member = dataset.get_field(leaf) if entity_type == "field" else dataset.get_metric(leaf) \
+                if entity_type == "metric" else None
             body = self._render_leaf_entry(
                 entry=matches[0], canonical=canonical, entity_type=entity_type,
                 compact=compact, fmt=fmt,
                 descriptions_max_chars=descriptions_max_chars,
-                warnings=warnings, concepts=concepts,
+                warnings=warnings, concepts=concepts, labels=label_lines(member) if member is not None else [],
             )
             return _OneResult(canonical, False, body)
         return _OneResult(canonical, True, self._leaf_lookup_error(
@@ -1083,6 +1086,7 @@ class InspectService:
         descriptions_max_chars: int | None,
         warnings: list[str],
         concepts: list[FieldAnnotation] | None = None,
+        labels: list[str] | None = None,
     ) -> str:
         trunc_desc = _truncate_description(
             text=entry.description, max_chars=descriptions_max_chars,
@@ -1107,6 +1111,7 @@ class InspectService:
             payload["warnings"] = warnings
             return json.dumps(payload)
         body = "\n".join(p for p in [full_text if show_full else (trunc_desc or ""),
+                                     *([] if show_full else labels or []),
                                      *field_concept_lines(concepts or [])] if p)
         return self._markdown_with_warnings(body, warnings)
 
