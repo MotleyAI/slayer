@@ -13,7 +13,7 @@ A `SlayerQuery` specifies what data to retrieve from a dataset.
 | `dimensions` | list[str \| QueryDimension] | No | Fields to group by — dataset-qualified references (`"orders.status"`, `customers.name`), row-level expressions, or `{"field": …, "alias": …, "label": …}` for a result name or label (a [computed expression](#expression-dimensions)). |
 | `time_dimensions` | list[TimeDimension] | No | Time dimensions with granularity |
 | `main_time_dimension` | string | No | Explicit time dimension name for transforms (overrides auto-detection) |
-| `filter` | str \| list[str] | No | A condition, or a list of conditions all of which must hold. Supports `{variable}` placeholders. See [Filters](filters.md#filters). |
+| `filters` | str \| list[str] | No | A condition, or a list of conditions all of which must hold. Supports `{variable}` placeholders. See [Filters](filters.md#filters). |
 | `variables` | dict[str, Any] | No | Values for `{variable}` placeholders. See [Variables](filters.md#variables). |
 | `order` | list[OrderItem] | No | Sort specifications |
 | `limit` | int | No | Maximum rows to return |
@@ -166,7 +166,7 @@ Set `distinct_dimension_values: false` on a query to opt out of the auto-dedup a
 {
   "population": "orders",
   "dimensions": ["orders.status", "orders.amount"],
-  "filter": ["orders.amount > 100"],
+  "filters": ["orders.amount > 100"],
   "order": [{"field": "orders.amount", "direction": "desc"}],
   "limit": 100,
   "distinct_dimension_values": false
@@ -455,7 +455,7 @@ Saving a query-backed dataset writes each inferred stage's dimension anchor, whe
 {
   "population": "orders",
   "metrics": ["count(orders.*)"],
-  "filter": ["orders.status = 'completed' or orders.status = 'pending'"]
+  "filters": ["orders.status = 'completed' or orders.status = 'pending'"]
 }
 ```
 

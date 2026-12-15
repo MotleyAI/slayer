@@ -111,14 +111,14 @@ def _approx(d: dict) -> dict:
 class TestReaggregationInDimensionAndElsewhere:
     async def test_measure_typed_filter(self, exec_engine):
         resp = await exec_engine.execute(sales_q(
-            dimensions=["sales.region", RLEVEL], metrics=[TOT], filter=[f"{R} < sum(sales.amount)"]))
+            dimensions=["sales.region", RLEVEL], metrics=[TOT], filters=[f"{R} < sum(sales.amount)"]))
         got = {(r["sales.region"], r["rlevel"]): r["tot"] for r in resp.data}
         assert got == _approx({("East", "hi"): 180.0, ("Gap", "lo"): 20.0,
                                ("North", "lo"): 90.0, ("South", "hi"): 140.0})
 
     async def test_measure_typed_filter_keeping_nothing(self, exec_engine):
         resp = await exec_engine.execute(sales_q(
-            dimensions=["sales.region", RLEVEL], metrics=[TOT], filter=[f"{R} > sum(sales.amount)"]))
+            dimensions=["sales.region", RLEVEL], metrics=[TOT], filters=[f"{R} > sum(sales.amount)"]))
         assert resp.data == []
 
     async def test_order_target(self, exec_engine):
@@ -136,7 +136,7 @@ class TestReaggregationInDimensionAndElsewhere:
     async def test_filter_by_dimension_name_uses_band(self, exec_engine):
         resp = await exec_engine.execute(sales_q(
             dimensions=["sales.region", RLEVEL], metrics=[TOT, QueryMetric(metric=R, alias="r")],
-            filter=["rlevel = 'hi'"]))
+            filters=["rlevel = 'hi'"]))
         assert _col(resp, "r") == _approx({"South": 70.0, "East": 60.0})
 
 
@@ -159,7 +159,7 @@ class TestTransformOverReaggregationInDimension:
     ])
     async def test_rank_in_filter(self, exec_engine, flt, kept):
         resp = await exec_engine.execute(sales_q(
-            dimensions=["sales.region", TLEVEL], metrics=[TOT], filter=[flt]))
+            dimensions=["sales.region", TLEVEL], metrics=[TOT], filters=[flt]))
         assert set(_regions(resp)) == kept
         assert _col(resp, "tot") == _approx({k: TOT_BY_REGION[k] for k in kept})
 
@@ -204,14 +204,14 @@ class TestFilterOnAggregateOwnedByDimensionTransform:
     async def test_executes_at_query_grain(self, exec_engine):
         resp = await exec_engine.execute(sales_q(
             dimensions=["sales.region", PBAND], metrics=[TOT],
-            filter=["sum(sales.amount, partition_by=sales.region) > 100"]))
+            filters=["sum(sales.amount, partition_by=sales.region) > 100"]))
         assert _col(resp, "tot") == _approx({"South": 140.0, "East": 180.0})
 
     def test_finer_partition_key_types_as_field(self):
         band = {"field": "CASE WHEN rank(sum(sales.amount, partition_by=[sales.city, sales.region]), direction='desc') > 1 "
                               "THEN 'top' ELSE 'rest' END", "alias": "cband"}
         query = sales_q(dimensions=["sales.region", band], metrics=[TOT],
-                        filter=["sum(sales.amount, partition_by=[sales.city, sales.region]) > 50"])
+                        filters=["sum(sales.amount, partition_by=[sales.city, sales.region]) > 50"])
         assert _is_field_over_attached(_planned_filter_typings(query))
 
 
@@ -220,7 +220,7 @@ class TestCrossModelReaggregationInDimension:
         resp = await exec_engine.execute(chain_q(
             dimensions=["customers.regions.name", CL],
             metrics=[QueryMetric(metric="sum(corders.amount)", alias="tot")],
-            filter=[f"{CHAIN_R} < sum(corders.amount)"]))
+            filters=[f"{CHAIN_R} < sum(corders.amount)"]))
         got = [(r["customers.regions.name"], r["cl"], r["tot"])
                for r in resp.data]
         assert got == [("North", "lo", pytest.approx(70.0))]
@@ -240,7 +240,7 @@ class TestCrossModelReaggregationInDimension:
         async for engine in make_exec_engine(_Request(), datasets=datasets):
             resp = await engine.execute(chain_q(
                 dimensions=["customers.regions.name", CL], metrics=[QueryMetric(metric="sum(corders.amount)", alias="tot")],
-                filter=[f"{CHAIN_R} < sum(corders.amount)"]))
+                filters=[f"{CHAIN_R} < sum(corders.amount)"]))
             rows = [(r["customers.regions.name"], r["cl"], r["tot"]) for r in resp.data]
         assert rows == [("North", "lo", pytest.approx(70.0))]
 
@@ -265,8 +265,8 @@ class TestFinerGrainedReaggregationDimension:
 class TestPlainMeasureTypedFilterOverDimensionAggregate:
     def test_same_typing_as_without_dimension(self):
         flt = "sum(sales.amount, partition_by=[sales.city, sales.region]) < sum(sales.amount)"
-        bare = _planned_filter_typings(sales_q(dimensions=["sales.region"], metrics=[TOT], filter=[flt]))
-        banded = _planned_filter_typings(sales_q(dimensions=["sales.region", CITY_BAND], metrics=[TOT], filter=[flt]))
+        bare = _planned_filter_typings(sales_q(dimensions=["sales.region"], metrics=[TOT], filters=[flt]))
+        banded = _planned_filter_typings(sales_q(dimensions=["sales.region", CITY_BAND], metrics=[TOT], filters=[flt]))
         assert _is_field_over_attached(bare)
         assert _is_field_over_attached(banded)
         assert [(ct.typing, ct.stratum) for ct in banded] == [(ct.typing, ct.stratum) for ct in bare]
@@ -326,7 +326,7 @@ class TestReaggregationOuterKeyCarriesTheRule:
     @pytest.mark.parametrize("flt", _FINE_FILTERS)
     def test_filter_types_as_field_over_attached(self, flt, with_dim):
         dims = ["sales.region", FINE_DIM] if with_dim else ["sales.region"]
-        assert _is_field_over_attached(_planned_filter_typings(sales_q(dimensions=dims, metrics=[TOT], filter=flt)))
+        assert _is_field_over_attached(_planned_filter_typings(sales_q(dimensions=dims, metrics=[TOT], filters=flt)))
 
     @pytest.mark.parametrize(("dim", "agg"), [(CITY_BAND, "sum(sales.amount, partition_by=[sales.city, sales.region])"),
                                               (FINE_DIM, FINE)], ids=["plain", "reagg"])

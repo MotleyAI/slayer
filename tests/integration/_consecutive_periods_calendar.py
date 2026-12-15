@@ -67,7 +67,7 @@ async def assert_calendar_streak(
     resp = await engine.execute(SlayerQuery.model_validate({
         "population": "streak_events",
         "time_dimensions": [{"field": f"streak_events.{field}", "granularity": granularity}],
-        "filter": [f"streak_events.series = '{granularity}'"],
+        "filters": [f"streak_events.series = '{granularity}'"],
         "metrics": [{"metric": "consecutive_periods(sum(streak_events.amount) > 0)", "alias": "v"}],
     }))
     rows = sorted(resp.data, key=lambda r: str(r[f"streak_events.{field}"]))

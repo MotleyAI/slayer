@@ -530,7 +530,7 @@ class TestDev1576UnknownVsDisallowed:
             "population": "orders",
             "dimensions": ["orders.status"],
             "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}],
-            "filter": [f"{raw}(orders.amount) > 5"],
+            "filters": [f"{raw}(orders.amount) > 5"],
         })
         sql = await _engine_generate(
             query=query, dataset=_orders_with_status(),

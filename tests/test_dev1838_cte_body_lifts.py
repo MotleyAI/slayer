@@ -189,7 +189,7 @@ class TestNonFinalStage:
     ):
         dialect, engine = exec_backend
         stages = self._banded_stages(
-            dimensions=["banded.region"], filter=["banded.band == 1"],
+            dimensions=["banded.region"], filters=["banded.band == 1"],
             metrics=[QueryMetric(metric="sum(banded.bt)", alias="total")],
         )
         resp = await engine.execute(stages)

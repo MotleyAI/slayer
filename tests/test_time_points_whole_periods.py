@@ -107,7 +107,7 @@ def _two_grain_query(order: list[str]) -> SlayerQuery:
     return SlayerQuery.model_validate({
         "population": "ev", "metrics": [PLAIN],
         "time_dimensions": [{"field": "ev.ts", "granularity": g} for g in order],
-        "filter": ["ev.ts >= '2025-01-15'"], "whole_periods_only": True,
+        "filters": ["ev.ts >= '2025-01-15'"], "whole_periods_only": True,
     })
 
 

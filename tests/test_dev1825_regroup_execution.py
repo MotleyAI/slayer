@@ -73,7 +73,7 @@ class TestNotFilterOnComputedDim:
     async def test_not_band_keeps_only_band_zero_groups(self, exec_engine) -> None:
         resp = await exec_engine.execute(_q(
             dimensions=["orders.region", {"field": BAND, "alias": "band"}],
-            filter=["not (band == 1)"],
+            filters=["not (band == 1)"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         by = {(r["orders.region"], int(r["band"])): float(r["s"])

@@ -194,7 +194,7 @@ class TestLiteralValuesBind:
 
     async def test_a_quote_inside_a_string_literal(self, env: _Env) -> None:
         resp = await env.run(_table_dataset(extra=(_TAGGED,)), SlayerQuery.model_validate({
-            "population": "orders", "dimensions": ["orders.id", "orders.tagged"], "filter": ["orders.id = 1"],
+            "population": "orders", "dimensions": ["orders.id", "orders.tagged"], "filters": ["orders.id = 1"],
             "variables": {"suffix": "O'Brien"},
         }))
         assert [r["orders.tagged"] for r in resp.data] == ["AnnO'Brien"]

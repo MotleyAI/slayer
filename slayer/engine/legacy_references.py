@@ -360,30 +360,30 @@ class _Converter(BaseModel):
         except ValueError:
             return value  # an unparseable text is reported where it binds
 
-    def entries(self, data: Dict[str, Any], source: Any) -> None:
-        """``data`` with the converted entries of ``source`` (a query or refinement) in place of its own."""
-        dims = getattr(source, "dimensions", None)
+    def entries(self, data: Dict[str, Any], source: SlayerQuery | QueryRefinement) -> None:
+        """``data`` with the converted entries of ``source`` in place of its own."""
+        dims = source.dimensions
         if dims:
             data["dimensions"] = [self._dimension(d, own=self.own.get(("dimension", i))) for i, d in enumerate(dims)]
-        tds = getattr(source, "time_dimensions", None)
+        tds = source.time_dimensions
         if tds:
             data["time_dimensions"] = [self._time_dimension(td, own=self.own.get(("time_dimension", i)))
                                        for i, td in enumerate(tds)]
-        metrics = getattr(source, "metrics", None)
+        metrics = source.metrics
         if metrics:
             data["metrics"] = [self._metric(m, own=self.own.get(("metric", i))) for i, m in enumerate(metrics)]
-        flt = getattr(source, "filter", None)
+        flt = source.filters
         if isinstance(flt, str):
-            data["filter"] = self.text(flt)
+            data["filters"] = self.text(flt)
         elif flt:
-            data["filter"] = [self.text(c) for c in flt]
-        order = getattr(source, "order", None)
+            data["filters"] = [self.text(c) for c in flt]
+        order = source.order
         if order:
             data["order"] = [o.model_copy(update={
                 "field": self.text(o.field),
                 **({"raw_expression": self.text(o.raw_expression)} if o.raw_expression else {}),
             }) for o in order]
-        main = getattr(source, "main_time_dimension", None)
+        main = source.main_time_dimension
         if main:
             data["main_time_dimension"] = self.text(main, position="entry")
 
@@ -604,7 +604,7 @@ def _output_names(dataset: SlayerDataset, *, datasets: Mapping[str, SlayerDatase
         return None
 
 
-def _dotted_heads(sources: Sequence[Any]) -> List[Tuple[str, bool]]:
+def _dotted_heads(sources: Sequence[SlayerQuery | QueryRefinement]) -> List[Tuple[str, bool]]:
     """``(first segment, quoted)`` of every dotted reference in the entries of ``sources`` (queries, refinements)."""
     out: List[Tuple[str, bool]] = []
     for text in (t for source in sources for t in _entry_texts(source)):
@@ -616,15 +616,14 @@ def _dotted_heads(sources: Sequence[Any]) -> List[Tuple[str, bool]]:
     return out
 
 
-def _entry_texts(source: Any) -> List[str]:
-    texts = [d.field for d in getattr(source, "dimensions", None) or []]
-    texts += [td.field for td in getattr(source, "time_dimensions", None) or []]
-    texts += [m.metric for m in getattr(source, "metrics", None) or []]
-    flt = getattr(source, "filter", None)
-    texts += [flt] if isinstance(flt, str) else list(flt or [])
-    for o in getattr(source, "order", None) or []:
+def _entry_texts(source: SlayerQuery | QueryRefinement) -> List[str]:
+    texts = [d.field for d in source.dimensions or []]
+    texts += [td.field for td in source.time_dimensions or []]
+    texts += [m.metric for m in source.metrics or []]
+    texts += source.filter_conditions
+    for o in source.order or []:
         texts += [o.field, *([o.raw_expression] if o.raw_expression else [])]
-    main = getattr(source, "main_time_dimension", None)
+    main = source.main_time_dimension
     return [*texts, *([main] if main else [])]
 
 
@@ -1012,10 +1011,10 @@ def _rewritten(
         update["time_dimensions"] = [td.model_copy(update={"field": text(td.field)}) for td in query.time_dimensions]
     if query.metrics:
         update["metrics"] = [m.model_copy(update={"metric": text(m.metric)}) for m in query.metrics]
-    if isinstance(query.filter, str):
-        update["filter"] = text(query.filter)
-    elif query.filter:
-        update["filter"] = [text(c) for c in query.filter]
+    if isinstance(query.filters, str):
+        update["filters"] = text(query.filters)
+    elif query.filters:
+        update["filters"] = [text(c) for c in query.filters]
     if query.order:
         update["order"] = [o.model_copy(update={
             "field": text(o.field), **({"raw_expression": text(o.raw_expression)} if o.raw_expression else {}),

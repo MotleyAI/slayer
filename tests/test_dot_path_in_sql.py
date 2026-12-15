@@ -146,10 +146,10 @@ class TestNormalizeQueryLeavesModeBText:
         m = _orders_with_customers_relationship()
         q = SlayerQuery(
             population="orders",
-            filter=["customers.regions.name = 'EU'"],
+            filters=["customers.regions.name = 'EU'"],
         )
         result = normalize_query(q, dataset=m)
         # Mode-B dotted form preserved verbatim, and no rewrite warning of any
         # kind (DOT_PATH_IN_SQL and FUNC_STYLE_AGG are both retired).
-        assert result.query.filter[0] == "customers.regions.name = 'EU'"
+        assert result.query.filters[0] == "customers.regions.name = 'EU'"
         assert result.warnings == []

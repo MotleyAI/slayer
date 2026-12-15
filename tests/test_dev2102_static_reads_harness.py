@@ -112,7 +112,7 @@ _CORPUS: list[Any] = [
                       "s", relationships=[relationship_to("customers", [["customer_key", "id"]])])])],
                  id="sibling-extension-defined-join-key"),
     pytest.param(q(population="orders", dimensions=["orders.status"], metrics=[_AMOUNT],
-                   filter=["customers.regions.name = 'North'"]), id="filter-through-a-path"),
+                   filters=["customers.regions.name = 'North'"]), id="filter-through-a-path"),
     pytest.param(q(population="shipments", dimensions=["shipments.origin.city", "shipments.dest.city"],
                    metrics=[{"metric": "count(shipments.*)", "alias": "n"}]), id="parallel-edges-one-key-pair"),
     pytest.param(q(population="orders", dimensions=["orders.status"], metrics=[_AMOUNT], extensions=[

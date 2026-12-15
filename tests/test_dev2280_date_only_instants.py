@@ -43,7 +43,7 @@ def notices(resp: SlayerResponse) -> list[Any]:
 
 
 async def _ids(engine: SlayerQueryEngine, *filters: str, **extra: Any) -> set[int]:
-    return ids(await engine.execute(q(dimensions=["orders.id"], filter=list(filters), **extra)))
+    return ids(await engine.execute(q(dimensions=["orders.id"], filters=list(filters), **extra)))
 
 
 # --------------------------------------------------------------------------- #
@@ -73,7 +73,7 @@ class TestInstantReading:
 
     async def test_variable_saved_default(self, engine: SlayerQueryEngine) -> None:
         await engine.create_dataset_from_query(
-            query=q(dimensions=["orders.id"], filter=["orders.created_at <= '{cutoff}'"]), name="early",
+            query=q(dimensions=["orders.id"], filters=["orders.created_at <= '{cutoff}'"]), name="early",
             variables={"cutoff": "2024-04-10"},
         )
         resp = await engine.execute({"population": "early", "dimensions": ["early.id"]})
@@ -88,7 +88,7 @@ class TestInsideMeasures:
 
     @pytest.mark.parametrize("formula", [FILTERED, CASED])
     async def test_query_measure(self, engine: SlayerQueryEngine, formula: str) -> None:
-        resp = await engine.execute(q(metrics=[m(formula)], filter=[FIRST_TWO]))
+        resp = await engine.execute(q(metrics=[m(formula)], filters=[FIRST_TWO]))
         assert int(single(resp)) == 1
 
     @pytest.mark.parametrize("formula", [STORED_FILTERED, STORED_CASED])
@@ -96,7 +96,7 @@ class TestInsideMeasures:
     async def test_saved_measure(self, backend: str, formula: str) -> None:
         model = orders_dataset().model_copy(update={"metrics": [DatasetMetric(name="v", expression=formula)]})
         async with dev2215_engine(backend, datasets=[model, *_others()]) as eng:
-            resp = await eng.execute(q(metrics=["orders.v"], filter=[FIRST_TWO]))
+            resp = await eng.execute(q(metrics=["orders.v"], filters=[FIRST_TWO]))
         assert int(single(resp, "orders.v")) == 1
 
 
@@ -130,7 +130,7 @@ class TestFrameBounds:
 class TestNotice:
     async def test_inclusive_upper_bound_is_announced(self, engine: SlayerQueryEngine) -> None:
         with recorded_warnings() as caught:
-            resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.created_at <= '2024-12-31'"]))
+            resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.created_at <= '2024-12-31'"]))
         assert len(notices(resp)) == 1, resp.warnings
         assert warnings_mentioning(resp, "created_at in '2024-12-31'", "created_at < '2025-01-01'")
         assert future_warnings(caught) == []
@@ -141,7 +141,7 @@ class TestNotice:
         "'2024-12-31' >= orders.created_at",
     ])
     async def test_every_changed_operator_is_announced(self, engine: SlayerQueryEngine, filt: str) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=[filt]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=[filt]))
         assert len(notices(resp)) == 1, resp.warnings
 
     @pytest.mark.parametrize(("period", "op", "everything"), [
@@ -173,7 +173,7 @@ class TestNotice:
 
     async def test_one_notice_per_spelling(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(metrics=[m(TestInsideMeasures.FILTERED)],
-                                      filter=["orders.created_at <= '2024-04-10'", "orders.status = 'paid'"]))
+                                      filters=["orders.created_at <= '2024-04-10'", "orders.status = 'paid'"]))
         assert len(notices(resp)) == 1, resp.warnings
 
     @pytest.mark.parametrize("filt", [
@@ -182,24 +182,24 @@ class TestNotice:
         "orders.created_at <= '2024-12'",
     ])
     async def test_unaffected_comparisons_are_silent(self, engine: SlayerQueryEngine, filt: str) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=[filt]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=[filt]))
         assert notices(resp) == [], resp.warnings
 
     async def test_variable_bound_value_names_the_variable(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=["orders.created_at <= '{cutoff}'"],
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=["orders.created_at <= '{cutoff}'"],
                                       variables={"cutoff": "2024-12-31"}))
         assert len(warnings_mentioning(resp, NOTICE, "cutoff")) == 1, resp.warnings
 
     async def test_variables_sharing_a_value_each_name_their_comparison(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(
-            dimensions=["orders.id"], filter=["orders.created_at <= '{cutoff}'", "orders.shipped_at <= '{ship_cutoff}'"],
+            dimensions=["orders.id"], filters=["orders.created_at <= '{cutoff}'", "orders.shipped_at <= '{ship_cutoff}'"],
             variables={"cutoff": "2024-12-31", "ship_cutoff": "2024-12-31"}))
         assert sorted((w.comparison.split()[0], w.variables) for w in notices(resp)) == [
             ("created_at", ["cutoff"]), ("shipped_at", ["ship_cutoff"])], resp.warnings
 
     async def test_a_literal_equal_to_a_variable_names_no_variable(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(
-            dimensions=["orders.id"], filter=["orders.created_at <= '{cutoff}'", "orders.shipped_at <= '2024-12-31'"],
+            dimensions=["orders.id"], filters=["orders.created_at <= '{cutoff}'", "orders.shipped_at <= '2024-12-31'"],
             variables={"cutoff": "2024-12-31"}))
         assert sorted((w.comparison.split()[0], w.variables) for w in notices(resp)) == [
             ("created_at", ["cutoff"]), ("shipped_at", [])], resp.warnings
@@ -212,14 +212,14 @@ class TestNotice:
         async with dev2215_engine(backend, datasets=[orders_dataset(), customers_dataset(), events]) as eng:
             resp = await eng.execute(q(
                 population="customers", dimensions=["customers.id"],
-                filter=[f"{bound} <= '{{cutoff}}'", "events.updated_at <= '2024-12-31'"],
+                filters=[f"{bound} <= '{{cutoff}}'", "events.updated_at <= '2024-12-31'"],
                 variables={"cutoff": "2024-12-31"}))
         assert sorted((w.comparison.split()[0], w.variables) for w in notices(resp)) == [
             ("events.updated_at", []), ("updated_at", ["cutoff"])], resp.warnings
 
     async def test_a_literal_spelled_the_other_way_names_no_variable(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(
-            dimensions=["orders.id"], filter=["orders.created_at <= '{cutoff}'", "'2024-12-31' >= orders.created_at"],
+            dimensions=["orders.id"], filters=["orders.created_at <= '{cutoff}'", "'2024-12-31' >= orders.created_at"],
             variables={"cutoff": "2024-12-31"}))
         assert sorted(w.variables for w in notices(resp)) == [[], ["cutoff"]], resp.warnings
 
@@ -244,12 +244,12 @@ class TestNotice:
     async def test_a_bucket_finer_than_a_day_is_announced(
         self, engine: SlayerQueryEngine, operand: str, announced: int,
     ) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=[f"{operand} <= '2024-04-10'"]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=[f"{operand} <= '2024-04-10'"]))
         assert len(notices(resp)) == announced, resp.warnings
 
     async def test_one_comparison_bound_by_two_variables_names_both(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(
-            dimensions=["orders.id"], filter=["orders.created_at <= '{cutoff}' or orders.created_at <= '{other}'"],
+            dimensions=["orders.id"], filters=["orders.created_at <= '{cutoff}' or orders.created_at <= '{other}'"],
             variables={"cutoff": "2024-12-31", "other": "2024-12-31"}))
         assert [w.variables for w in notices(resp)] == [["cutoff", "other"]], resp.warnings
 
@@ -279,7 +279,7 @@ class TestNotice:
         notes: list[Any] = []
         with recorded_warnings() as caught:
             await engine.create_dataset_from_query(
-                query=q(dimensions=["orders.id"], filter=["orders.created_at <= '2024-04-10'"]), name="early_q",
+                query=q(dimensions=["orders.id"], filters=["orders.created_at <= '2024-04-10'"]), name="early_q",
                 warnings_out=notes,
             )
         assert len([n for n in notes if NOTICE in payload_text(n)]) == 1, notes

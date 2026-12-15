@@ -139,7 +139,7 @@ class TestScopeClosureInvariant:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(orders.amount)")],
-            filter=["orders.amount > 100"],
+            filters=["orders.amount > 100"],
         )
         sql = await _gen(query, _orders())
         assert "WHERE" in sql
@@ -151,7 +151,7 @@ class TestScopeClosureInvariant:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(orders.amount)")],
-            filter=["customers.region_id > 0"],
+            filters=["customers.region_id > 0"],
         )
         sql = await _gen(query, _orders(), extra_datasets=[_customers(), _regions()])
         assert "LEFT JOIN customers" in sql
@@ -252,7 +252,7 @@ class TestSemanticPinsSqlShape:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(customers.balance)")],
-            filter=["orders.status = 'paid'"],
+            filters=["orders.status = 'paid'"],
         )
         sql = await _gen(query, _orders(), extra_datasets=[_customers(), _regions()])
         cm_body = _cte_body(sql, r"_cm_\w+")

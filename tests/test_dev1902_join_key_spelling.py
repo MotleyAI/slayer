@@ -118,7 +118,7 @@ class TestExecutedRenamedKeys:
         resp = await all_renamed.execute(_query(
             population="customers",
             metrics=[QueryMetric(metric="sum(customers.credit)", alias="cr")],
-            filter=["orders.status = 'new'"]))
+            filters=["orders.status = 'new'"]))
         (row,) = resp.data
         value = next(v for k, v in row.items() if k.endswith("cr"))
         assert float(value) == pytest.approx(CREDIT_WITH_NEW_ORDER)

@@ -182,6 +182,13 @@ class Conformance(StrEnum):
     OSSIE_L3 = "ossie-l3"
 
 
+class ResultBinding(StrEnum):
+    """How a strict Ossie Layer 3 result names its columns: by whole reference (``json``) or as SQL does (``sql``)."""
+
+    JSON = "json"
+    SQL = "sql"
+
+
 class SqlConformance(StrEnum):
     """The rules a SLayer SQL statement runs under: SLayer's superset, or Ossie Layer 2 only."""
 

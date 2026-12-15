@@ -212,7 +212,7 @@ class TestExtensionColumnFilterLiterals:
         storage = await raw_store(backend=backend, base=str(tmp_path / "store"), datasource=shop_ds,
                                   models=[orders_v10(), customers_v10(), qb])
         loaded = await _loaded_stage(storage)
-        assert loaded.filter == [repaired]
+        assert loaded.filters == [repaired]
         _assert_no_extension_columns(loaded)
         resp = await run(storage, {"population": "rev_x", "metrics": ["sum(rev_x.rev)"]})
         assert metric_total(resp, metric="rev_sum") == expected
@@ -222,7 +222,7 @@ class TestExtensionColumnFilterLiterals:
         storage = await raw_store(backend="yaml", base=str(tmp_path / "store"), datasource=shop_ds,
                                   models=[orders_v10(), customers_v10(), qb])
         loaded = await _loaded_stage(storage)
-        assert loaded.filter == ["orders.status = '2024/01/01'"]
+        assert loaded.filters == ["orders.status = '2024/01/01'"]
         _assert_no_extension_columns(loaded)
         resp = await run(storage, {"population": "rev_x", "metrics": ["sum(rev_x.rev)"]})
         assert metric_total(resp, metric="rev_sum") == 60.0
@@ -236,6 +236,6 @@ class TestExtensionColumnFilterLiterals:
                                   models=[orders_v10(), customers_v10()], memories=[memory])
         loaded = await storage.get_memory("m_ext_f")
         assert loaded.query is not None
-        assert loaded.query.filter == ["CAST(CAST(orders.ordered_at AS DATE) AS DATE) >= '2024-01-01'"]
+        assert loaded.query.filters == ["CAST(CAST(orders.ordered_at AS DATE) AS DATE) >= '2024-01-01'"]
         _assert_no_extension_columns(loaded.query)
         assert metric_total(await run(storage, loaded.query), metric="rev") == 200.0

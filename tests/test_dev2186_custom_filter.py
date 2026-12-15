@@ -69,7 +69,7 @@ class TestValues:
 
     async def test_placeholder_only_formula_equals_the_restricted_query(self, engine: SlayerQueryEngine) -> None:
         filtered = await engine.execute(q(metrics=[m(f"wsum(orders.price) FILTER (WHERE {PAID})")]))
-        restricted = await engine.execute(q(metrics=[m("wsum(orders.price)")], filter=[PAID]))
+        restricted = await engine.execute(q(metrics=[m("wsum(orders.price)")], filters=[PAID]))
         assert num(single(filtered)) == pytest.approx(18.0)
         assert num(single(filtered)) == pytest.approx(num(single(restricted)))
 
@@ -89,7 +89,7 @@ class TestComposition:
         assert got == {("EU", "Paris"): 2, ("EU", "Berlin"): 2, ("US", "NYC"): 1, ("US", "LA"): 1, (None, "Rome"): None}
 
     async def test_query_row_filter_and_clause_both_restrict(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(metrics=[m(ROWS_PAID)], filter=["orders.amount > 15"]))
+        resp = await engine.execute(q(metrics=[m(ROWS_PAID)], filters=["orders.amount > 15"]))
         assert num(single(resp)) == 2
 
     async def test_joined_model_condition(self, engine: SlayerQueryEngine) -> None:
@@ -181,7 +181,7 @@ class TestWindow:
 
     async def test_condition_equal_to_a_query_frame_bound(self, engine: SlayerQueryEngine) -> None:
         bound = "orders.created_at >= '2024-02-01'"
-        resp = await engine.execute(q(time_dimensions=MONTH, filter=[bound], metrics=[
+        resp = await engine.execute(q(time_dimensions=MONTH, filters=[bound], metrics=[
             m(f"rows(orders.amount, window='2m') FILTER (WHERE {bound} AND {PAID})"),
             m(f"rows(orders.amount, window='2m') FILTER (WHERE {bound})", "b"),
         ]))
@@ -211,7 +211,7 @@ class TestPositions:
         assert _by_region(resp) == {"EU": 1, "US": 0.5, None: None}
 
     async def test_measure_typed_filter(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.region"], metrics=[m("count(orders.*)")], filter=[f"{ROWS_PAID} > 1"]))
+        resp = await engine.execute(q(dimensions=["orders.region"], metrics=[m("count(orders.*)")], filters=[f"{ROWS_PAID} > 1"]))
         assert set(by_key(resp, "region")) == {"EU"}
 
     @pytest.mark.parametrize(("direction", "expected"), [("desc", ["EU", "US", None]), ("asc", ["US", "EU", None])])

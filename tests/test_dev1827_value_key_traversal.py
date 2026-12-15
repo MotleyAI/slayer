@@ -708,7 +708,7 @@ class TestHavingValidationWiring:
                 granularity=TimeGranularity.MONTH,
             )],
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders._count > 1 and orders.status == 'completed'"],
+            filters=["orders._count > 1 and orders.status == 'completed'"],
         )
         sql = await _engine_generate(query=query, dataset=_status_orders_dataset())
         assert "HAVING" in sql
@@ -723,7 +723,7 @@ class TestHavingValidationWiring:
                 granularity=TimeGranularity.MONTH,
             )],
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders._count > 1 or orders.status == 'completed'"],
+            filters=["orders._count > 1 or orders.status == 'completed'"],
         )
         sql = await _engine_generate(query=query, dataset=_status_orders_dataset())
         assert "WHERE" in sql
@@ -734,7 +734,7 @@ class TestHavingValidationWiring:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders._count > 1 and orders.status == 'completed'"],
+            filters=["orders._count > 1 and orders.status == 'completed'"],
         )
         sql = await _engine_generate(query=query, dataset=_status_orders_dataset())
         assert "HAVING" in sql

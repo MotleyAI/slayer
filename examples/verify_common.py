@@ -149,7 +149,7 @@ def run_common_checks():
         {
             "population": "orders",
             "metrics": [count_metric("orders")],
-            "filter": ["orders.status = 'completed'"],
+            "filters": ["orders.status = 'completed'"],
         },
     )
     check(

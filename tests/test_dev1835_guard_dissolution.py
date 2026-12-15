@@ -177,12 +177,12 @@ class TestWindowedFilters:
         tds, metrics = month_td(), [QueryMetric(metric="sum(orders.amount)", alias="m")]
         got = await engine.execute(q(
             dimensions=["orders.region"], time_dimensions=tds, metrics=metrics,
-            filter=["sum(orders.amount, window='90d') > 40 or orders.status = 'ok'"],
+            filters=["sum(orders.amount, window='90d') > 40 or orders.status = 'ok'"],
         ))
         route = "sum(orders.amount, window='90d', partition_by=orders.region) > 40 or orders.status = 'ok'"
         via = await engine.execute(q(
             dimensions=["orders.region", {"field": f"CASE WHEN {route} THEN 1 ELSE 0 END", "alias": "above"}],
-            time_dimensions=tds, metrics=metrics, filter=["above = 1"],
+            time_dimensions=tds, metrics=metrics, filters=["above = 1"],
         ))
         assert got.data
         assert _by_region_month(got, "m") == _by_region_month(via, "m")

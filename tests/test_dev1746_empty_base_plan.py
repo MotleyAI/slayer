@@ -72,7 +72,7 @@ def _filtered_query() -> SlayerQuery:
         metrics=[QueryMetric(
             metric="sum(customers_v2.lifetime_value)", alias="ltv",
         )],
-        filter=["orders_x.status == 'paid'"],
+        filters=["orders_x.status == 'paid'"],
     )
 
 
@@ -256,7 +256,7 @@ class TestEmptyBaseExecution:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(customers.spend)", alias="total")],
-            filter=["orders.status == 'paid'"],
+            filters=["orders.status == 'paid'"],
         )
         resp = await exec_engine.execute(query)
         assert len(resp.data) == 1, resp.data
@@ -269,7 +269,7 @@ class TestEmptyBaseExecution:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(customers.spend)", alias="total")],
-            filter=["orders.status == 'nonexistent'"],
+            filters=["orders.status == 'nonexistent'"],
         )
         resp = await exec_engine.execute(query)
         assert resp.data == [{"total": None}], resp.data

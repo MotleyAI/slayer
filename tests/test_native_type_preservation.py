@@ -181,7 +181,7 @@ class TestDerivedColumnPreservesNativeType:
         assert "CAST(t.amount * 10 AS INTEGER)" in sql, sql
 
     async def test_filter_on_a_wide_exact_integer_keeps_its_value(self, tmp_path, postgresql_proc):
-        query = SlayerQuery.model_validate({"population": "t", "dimensions": ["t.wide"], "filter": ["t.wide > 0"]})
+        query = SlayerQuery.model_validate({"population": "t", "dimensions": ["t.wide"], "filters": ["t.wide > 0"]})
         with pg_database(postgresql_proc, statements=[
             "CREATE TABLE t (id INTEGER PRIMARY KEY, amount NUMERIC(38,0))",
             "INSERT INTO t VALUES (1, 10000000000000000000)",

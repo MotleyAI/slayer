@@ -169,7 +169,7 @@ def _profile(version: tuple[int, int]):
 
 
 #: Unnests ``skills`` and filters through a correlated semi-join in the same SELECT.
-UNNEST_BESIDE_SEMI_JOIN = query(dimensions=["contractors.team"], filter=["assignments.id = 1"],
+UNNEST_BESIDE_SEMI_JOIN = query(dimensions=["contractors.team"], filters=["assignments.id = 1"],
                                 metrics=[metric("count(contractors.skills.*)", "n")])
 
 

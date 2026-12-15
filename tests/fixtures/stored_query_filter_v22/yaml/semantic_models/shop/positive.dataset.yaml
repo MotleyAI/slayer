@@ -1,0 +1,27 @@
+version: 0.3.0.dev0
+dataset:
+  name: positive
+  source: positive
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: positive
+      fingerprint: 816b5ce3dd03727ca9d66e21e6aa6c935ea266a52a98765d307fc9bc4c954904
+      kind: dataset
+      source:
+        source_queries:
+        - version: 22
+          population: orders
+          metrics:
+          - metric: count(orders.*)
+            alias: n
+          filter: orders.amount > 0
+        query_variables: {}
+      hidden: false
+      access_tags: []
+      aggregations: []
+      fields: []
+      metrics: []
+      relationships: []
+      enforced_keys: []

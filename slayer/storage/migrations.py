@@ -23,7 +23,7 @@ from slayer.core.vocabulary import extension_dataset, is_extension_object
 # Per-entity current version. Bump independently when an entity's schema changes.
 CURRENT_VERSIONS: dict[str, int] = {
     "SlayerModel": 34,
-    "SlayerQuery": 22,
+    "SlayerQuery": 23,
     "DatasourceConfig": 5,
     "Memory": 17,
     "Embedding": 2,
@@ -214,6 +214,14 @@ register_migration(entity="SlayerQuery", source_version=12, stored_only=True)(ho
 @register_migration(entity="SlayerQuery", source_version=17, stored_only=True)
 def _query_v17_to_v18(data: dict) -> dict:
     """v18: ``population_inferred`` (default ``false``), stamp only."""
+    return data
+
+
+@register_migration(entity="SlayerQuery", source_version=22, stored_only=True)
+def _query_v22_to_v23(data: dict) -> dict:
+    """v23: the row filters are ``filters``."""
+    if "filter" in data and "filters" not in data:
+        data["filters"] = data.pop("filter")
     return data
 
 

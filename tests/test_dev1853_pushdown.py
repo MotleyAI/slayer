@@ -51,7 +51,7 @@ class TestPushdownWithoutDeclaredReverseJoin:
     ) -> None:
         resp = await fwd_engine.execute(SlayerQuery.model_validate({
             "population": "orders",
-            "filter": ["orders.status = 'ok'"],
+            "filters": ["orders.status = 'ok'"],
             "metrics": [{"metric": "sum(customers.spend)", "alias": "cs"}],
         }))
         assert len(resp.data) == 1
@@ -63,7 +63,7 @@ class TestAmbiguousCorrelationFailsClosed:
         return SlayerQuery.model_validate({
             "population": "customers",
             "metrics": [{"metric": "sum(regions.pop)", "alias": "rp"}],
-            "filter": ["customers.orders.status = 'ok'"],
+            "filters": ["customers.orders.status = 'ok'"],
             "to_many_handling": to_many_handling,
         })
 
@@ -91,7 +91,7 @@ class TestNamedEdgeTargetPathPushesDown:
         # correlation must invert that exact edge, not re-parse "orders"
         # (which is ambiguous across the billing/shipping pair).
         resp = await named_engine.execute(SlayerQuery(
-            population="orders", filter=["orders.status = 'ok'"],
+            population="orders", filters=["orders.status = 'ok'"],
             metrics=[{"metric": "sum(orders.billing_customer.spend)",
                        "alias": "cs"}]))
         assert len(resp.data) == 1
@@ -107,7 +107,7 @@ class TestNamedEdgeTargetPathPushesDown:
             population="orders",
             metrics=[{"metric": "sum(orders.billing_customer.regions.pop)",
                        "alias": "rp"}],
-            filter=["orders.billing_customer.tier = 'gold'"]))
+            filters=["orders.billing_customer.tier = 'gold'"]))
         assert len(resp.data) == 1
         # Gold billing customers with orders: Alice — North counts once.
         assert resp.data[0]["rp"] == pytest.approx(100.0)
@@ -122,7 +122,7 @@ class TestNamedEdgeCarriesTheCorrelation:
         resp = await named_engine.execute(SlayerQuery.model_validate({
             "population": "customers",
             "metrics": [{"metric": "sum(regions.pop)", "alias": "rp"}],
-            "filter": ["customers.billing_customer.status = 'ok'"],
+            "filters": ["customers.billing_customer.status = 'ok'"],
         }))
         assert len(resp.data) == 1
         assert resp.data[0]["rp"] == \

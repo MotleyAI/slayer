@@ -89,7 +89,7 @@ async def test_collect_over_uuid_on_duckdb() -> None:
 # Postgres: contains_any / contains_all compare canonical array types
 # --------------------------------------------------------------------------- #
 async def _postgres(expr: str) -> str:
-    sql = await emit_contractors(query(dimensions=["contractors.id"], filter=[expr]), dialect="postgres")
+    sql = await emit_contractors(query(dimensions=["contractors.id"], filters=[expr]), dialect="postgres")
     return " ".join(sql.upper().split())
 
 

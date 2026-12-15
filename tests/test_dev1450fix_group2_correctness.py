@@ -164,7 +164,7 @@ async def test_is_null_filter_renders_end_to_end(engine):
             "population": "orders",
             "dimensions": ["customers.region"],
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["customers.region IS NOT NULL"],
+            "filters": ["customers.region IS NOT NULL"],
         })
     )
     # Both seed rows have non-null region; the filter is inert (passes).

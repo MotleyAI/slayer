@@ -455,9 +455,9 @@ async def test_a_hidden_order_key_adds_no_column(local: SlayerQueryEngine) -> No
 async def test_a_root_less_filter_on_a_saved_metric_equals_its_formula(extra: dict[str, Any]) -> None:
     storage = await make_inference_storage()
     async with owned_query_engine(storage=storage) as engine:
-        name = await engine.execute(SlayerQuery.model_validate({**extra, "filter": ["orders.revenue > 100"]}),
+        name = await engine.execute(SlayerQuery.model_validate({**extra, "filters": ["orders.revenue > 100"]}),
                                     dry_run=True)
-        hand = await engine.execute(SlayerQuery.model_validate({**extra, "filter": ["sum(orders.amount) > 100"]}),
+        hand = await engine.execute(SlayerQuery.model_validate({**extra, "filters": ["sum(orders.amount) > 100"]}),
                                     dry_run=True)
     assert name.sql == hand.sql
     assert name.population == hand.population

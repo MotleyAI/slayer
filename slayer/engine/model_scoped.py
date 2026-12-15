@@ -56,7 +56,7 @@ def expand_model_scoped(query: SlayerQuery, *, scope: ModelScope) -> SlayerQuery
     conditions = query.filter_conditions
     filters = [scope.text(c, aliases=aliases) for c in conditions]
     if filters != conditions:
-        update["filter"] = filters
+        update["filters"] = filters
     order = [_order_item(o, scope=scope, aliases=aliases) for o in query.order or []]
     if any(a is not b for a, b in zip(order, query.order or [])):
         update["order"] = order

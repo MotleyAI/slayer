@@ -762,7 +762,7 @@ class TestSavePath:
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
                 "dimensions": ["orders.status"],
-                "filter": ["orders.amount > {threshold}"],
+                "filters": ["orders.amount > {threshold}"],
             })],
         )
         engine, tmp = await _engine()
@@ -794,7 +794,7 @@ class TestSavePath:
                     "population": "orders",
                     "metrics": [{"metric": "sum(orders.amount)"}],
                     "dimensions": ["orders.status"],
-                    "filter": ["orders.amount > {threshold}"],
+                    "filters": ["orders.amount > {threshold}"],
                 }),
                 SlayerQuery(
                     population="filtered",

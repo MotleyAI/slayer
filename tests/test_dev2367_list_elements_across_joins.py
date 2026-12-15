@@ -224,7 +224,7 @@ async def test_clickhouse_builds_position_tuples_after_null_compaction(monkeypat
     SlayerQuery.model_validate(body("contractors", m("count(contractors.skills.*)", "n"),
                                     dimensions=["contractors.skills.value"])),
     SlayerQuery.model_validate({"population": "contractors", "metrics": [m("count(contractors.*)", "n")],
-                                "filter": ["contractors.skills.value = 'go'"]}),
+                                "filters": ["contractors.skills.value = 'go'"]}),
 ], ids=["element-dimension", "element-filter"])
 async def test_no_position_unless_associating(dialect: str, q: SlayerQuery) -> None:
     sql = await emit_contractors(q, dialect=dialect, datasets=all_datasets())

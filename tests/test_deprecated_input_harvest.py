@@ -100,7 +100,7 @@ class TestEngine:
         assert deprecated_in(response.warnings) == [payload]
 
     async def test_runtime_variables_keep_the_report(self, engine: SlayerQueryEngine) -> None:
-        query, payload = _built(strict({**CLEAN, "filter": ["orders.status = '{s}'"]}))
+        query, payload = _built(strict({**CLEAN, "filters": ["orders.status = '{s}'"]}))
         response = await engine.execute(query, variables={"s": "ok"})
         assert deprecated_in(response.warnings) == [payload]
 

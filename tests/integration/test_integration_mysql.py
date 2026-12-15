@@ -396,7 +396,7 @@ class TestMySQLQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed'"],
+            "filters": ["orders.status == 'completed'"],
         })
         result = await mysql_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -405,7 +405,7 @@ class TestMySQLQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.total > 100"],
+            "filters": ["orders.total > 100"],
         })
         result = await mysql_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -418,7 +418,7 @@ class TestMySQLQueries:
         acceptance = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["trunc(orders.total) >= 100"],
+            "filters": ["trunc(orders.total) >= 100"],
         })
         result = await mysql_env.execute(query=acceptance)
         assert result.data[0]["orders._count"] > 0
@@ -428,7 +428,7 @@ class TestMySQLQueries:
         truncates = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["trunc(orders.total / 40.0) == 2"],
+            "filters": ["trunc(orders.total / 40.0) == 2"],
         })
         result = await mysql_env.execute(query=truncates)
         assert result.data[0]["orders._count"] == 1, result.sql
@@ -493,7 +493,7 @@ class TestMySQLQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         })
         result = await mysql_env.execute(query=query)
         assert result.data[0]["orders._count"] == 5
@@ -1355,7 +1355,7 @@ async def test_filter_on_windowed_column_mysql(planets_mysql_env) -> None:
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
-        filter=["planets.rn <= 3"],
+        filters=["planets.rn <= 3"],
     )
     result = await engine.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
@@ -1830,7 +1830,7 @@ class TestMySQLPortableLibrary:
     async def test_comparisons_follow_the_column_collation(self, _mysql_dev2120_storage) -> None:
         engine = SlayerQueryEngine(storage=_mysql_dev2120_storage)
         for filt, expected in (("lib.word = 'ada'", {3, 4}), ("lib.word IN ('paid')", {1, 2}), ("lib.word LIKE 'ada%'", {3, 4})):
-            resp = await engine.execute(lib_query(filter=[filt]))
+            resp = await engine.execute(lib_query(filters=[filt]))
             assert {int(r["lib.id"]) for r in resp.data} == expected, (filt, resp.sql)
 
 
@@ -2350,7 +2350,7 @@ def _shift_query(**fields: Any) -> SlayerQuery:
 
 
 async def _shift_value(engine: SlayerQueryEngine, expression: str) -> Any:
-    resp = await engine.execute(_shift_query(dimensions=[{"field": expression, "alias": "v"}], filter=["shifts.id = 1"]))
+    resp = await engine.execute(_shift_query(dimensions=[{"field": expression, "alias": "v"}], filters=["shifts.id = 1"]))
     assert len(resp.data) == 1, resp.sql
     return resp.data[0]["v"]
 
@@ -2361,7 +2361,7 @@ class TestTimeOfDay:
         rows = await shifts_env.execute(_shift_query(dimensions=["shifts.id", "shifts.starts_at"]))
         ends = await shifts_env.execute(_shift_query(metrics=[{"metric": "min(shifts.starts_at)", "alias": "lo"},
                                                               {"metric": "max(shifts.starts_at)", "alias": "hi"}]))
-        late = await shifts_env.execute(_shift_query(dimensions=["shifts.id"], filter=["shifts.starts_at >= '12:00'"]))
+        late = await shifts_env.execute(_shift_query(dimensions=["shifts.id"], filters=["shifts.starts_at >= '12:00'"]))
         got = {int(r["shifts.id"]): r["shifts.starts_at"] for r in rows.data}
         assert got == {1: time(9, 30), 2: time(17, 0, 0, 250000), 3: None}
         assert all(v is None or type(v) is time for v in got.values()), got
@@ -2400,7 +2400,7 @@ class TestTimeOfDay:
     async def test_a_stored_duration_fails_the_query(self, shifts_env: SlayerQueryEngine, row: int, stored: str) -> None:
         query = SlayerQuery.model_validate({
             "population": "long_shifts", "dimensions": ["long_shifts.starts_at"],
-            "filter": [f"long_shifts.id = {row}"]})
+            "filters": [f"long_shifts.id = {row}"]})
         with pytest.raises(core_errors.SlayerError) as info:
             await shifts_env.execute(query)
         assert "long_shifts.starts_at" in str(info.value)

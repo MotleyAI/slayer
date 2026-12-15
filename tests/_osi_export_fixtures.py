@@ -121,7 +121,7 @@ def monthly_revenue() -> SlayerDataset:
             "population": "orders",
             "time_dimensions": [{"field": "orders.ordered_on", "granularity": "month"}],
             "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue"}],
-            "filter": ["orders.region = '{region}'"],
+            "filters": ["orders.region = '{region}'"],
         })],
         query_variables={"region": "US"},
     )

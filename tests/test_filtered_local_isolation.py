@@ -700,7 +700,7 @@ class TestWidenedLaw3TriggerCrossingInputs:
         q = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "sum(orders.region_pay)"}],
-            "filter": ["orders.amount > 50"],
+            "filters": ["orders.amount > 50"],
         })
         planned = plan_query(query=q, bundle=_s5_bundle())
         (attach,) = [
@@ -719,7 +719,7 @@ class TestWidenedLaw3TriggerCrossingInputs:
         q = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "sum(orders.region_pay)"}],
-            "filter": ["customers.weight > 1"],
+            "filters": ["customers.weight > 1"],
         })
         planned = plan_query(query=q, bundle=_s5_bundle())
         (attach,) = [

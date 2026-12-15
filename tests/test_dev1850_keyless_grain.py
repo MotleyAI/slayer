@@ -160,10 +160,10 @@ async def test_filter_only_cross_model_aggregate_types_as_field(exec_backend) ->
     """A filter-only keyless aggregate is a field over its attached constituent: silver (210) keeps orders 3-5."""
     _, engine = exec_backend
     kw = {"metrics": [QueryMetric(metric="sum(orders.amount)", alias="m")]}
-    direct = await engine.execute(q(dimensions=["orders.status"], filter=[f"{CM_AGG} > 100"], **kw))
+    direct = await engine.execute(q(dimensions=["orders.status"], filters=[f"{CM_AGG} > 100"], **kw))
     via = await engine.execute(q(
         dimensions=["orders.status", _dim(f"CASE WHEN {CM_AGG} > 100 THEN 1 ELSE 0 END", "above")],
-        filter=["above = 1"], **kw,
+        filters=["above = 1"], **kw,
     ))
     assert {r["orders.status"]: r["m"] for r in direct.data} == {"ok": pytest.approx(40.0)}
     assert {r["orders.status"]: r["m"] for r in via.data} == {"ok": pytest.approx(40.0)}
@@ -229,7 +229,7 @@ async def test_keyless_filter_over_own_cross_model_aggregate_row_routes(
     query = q(
         dimensions=[_dim(SPEND_BAND, "sband")],
         metrics=[QueryMetric(metric="sum(orders.amount)", alias="m")],
-        filter=[f"{CM_AGG} > 100"],
+        filters=[f"{CM_AGG} > 100"],
     )
     resp = await engine.execute(query)
     got = {r["sband"]: r["m"] for r in resp.data}
@@ -250,7 +250,7 @@ def test_filter_over_own_cross_model_aggregate_routes_row_not_combined() -> None
     query = q(
         dimensions=[_dim(SPEND_BAND, "sband")],
         metrics=[QueryMetric(metric="sum(orders.amount)", alias="m")],
-        filter=[f"{CM_AGG} > 100"],
+        filters=[f"{CM_AGG} > 100"],
     )
     scope = resolve_scope(bundle=bundle)
     prebound = bind_query_inputs(query=query, bundle=bundle, scope=scope)
@@ -290,7 +290,7 @@ async def test_keyless_filter_over_own_local_aggregate_row_routes(
     resp = await engine.execute(q(
         dimensions=[_dim(LOCAL_BAND, "cband")],
         metrics=[QueryMetric(metric="sum(orders.amount)", alias="m")],
-        filter=[f"{LOCAL_AGG} > 25"],
+        filters=[f"{LOCAL_AGG} > 25"],
     ))
     got = {r["cband"]: r["m"] for r in resp.data}
     assert got == {"hi": pytest.approx(107.0)}

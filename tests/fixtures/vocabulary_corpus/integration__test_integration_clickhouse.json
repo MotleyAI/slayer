@@ -68,7 +68,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "lower(status) = 'completed'"
     ]
    }
@@ -93,7 +93,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "substr(status, 1, 4) = 'comp'"
     ]
    }
@@ -118,7 +118,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "trunc(total) >= 100"
     ]
    }
@@ -143,7 +143,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "trunc(total / 40.0) == 2"
     ]
    }
@@ -214,7 +214,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "status == 'completed'"
     ]
    }
@@ -239,7 +239,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "total > 100"
     ]
    }
@@ -441,7 +441,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "status == 'completed' or status == 'pending'"
     ]
    }
@@ -961,7 +961,7 @@
     "dimensions": [
      "name"
     ],
-    "filter": [
+    "filters": [
      "rn <= 3"
     ]
    }
@@ -1069,7 +1069,7 @@
       "alias": "cm"
      }
     ],
-    "filter": [
+    "filters": [
      "channel = 'app'"
     ]
    }

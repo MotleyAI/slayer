@@ -11,7 +11,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = '{status}'"
     ]
    }
@@ -26,7 +26,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "amount > {min_amt}"
     ]
    }
@@ -41,7 +41,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "rate >= {r}"
     ]
    }
@@ -56,7 +56,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = '{s}'"
     ]
    }
@@ -71,7 +71,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "data = '{{literal}}'"
     ]
    }
@@ -86,7 +86,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "label = '{{{x}}}'"
     ]
    }
@@ -101,7 +101,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "note = '{literal' AND x = 1"
     ]
    }
@@ -116,7 +116,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = '{undefined_var}'"
     ]
    }
@@ -131,7 +131,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = '{bad-name}'"
     ]
    }
@@ -146,7 +146,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "a in ({b})"
     ]
    }
@@ -161,7 +161,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "a in ({b})"
     ]
    }
@@ -176,7 +176,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "a = {b}"
     ]
    }
@@ -191,7 +191,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "a = {b}"
     ]
    }
@@ -213,7 +213,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": []
+    "filters": []
    }
   },
   {
@@ -226,7 +226,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = 'active'"
     ]
    }
@@ -241,7 +241,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = 'active'"
     ]
    }
@@ -256,7 +256,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = '{s}'"
     ]
    }
@@ -269,7 +269,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": []
+    "filters": []
    }
   },
   {
@@ -284,7 +284,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = '{s}'",
      "amount > {m}",
      "literal_only = 1"
@@ -301,7 +301,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = '{s}' AND amount > {m}"
     ]
    }
@@ -340,7 +340,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "status = '{s}'"
     ]
    }
@@ -402,19 +402,6 @@
    "new": {
     "name": "x",
     "expression": "sum(amount)"
-   }
-  },
-  {
-   "kind": "refinement",
-   "old": {
-    "filters": [
-     "status == '{s}'"
-    ]
-   },
-   "new": {
-    "filter": [
-     "status == '{s}'"
-    ]
    }
   },
   {

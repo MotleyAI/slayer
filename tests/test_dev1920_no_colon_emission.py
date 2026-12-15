@@ -102,7 +102,7 @@ def _emitted(query: dict[str, Any]) -> list[str]:
     """Every expression text of a native query a statement lowers to."""
     return [*(_text(d, "field") for d in query.get("dimensions", [])),
             *(_text(m, "metric") for m in query.get("metrics", [])),
-            *query.get("filter", []), *(_text(o, "field") for o in query.get("order", []))]
+            *query.get("filters", []), *(_text(o, "field") for o in query.get("order", []))]
 
 
 def _joined_having(predicate: str) -> str:
@@ -170,7 +170,7 @@ class TestMemoryTokens:
     async def test_query_entities(self, make_store: StoreFactory) -> None:  # noqa: F811
         storage = await make_store()
         query = SlayerQuery.model_validate({
-            "population": "orders", "filter": ["max(orders.price) > 1"],
+            "population": "orders", "filters": ["max(orders.price) > 1"],
             "metrics": ["sum(orders.amount) / count(orders.*)", "count(customers.*)", "sum(customers.regions.population)"],
         })
         resolved = await extract_entities_from_query(query, storage=storage)

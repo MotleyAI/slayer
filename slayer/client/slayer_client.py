@@ -20,10 +20,10 @@ from pydantic import TypeAdapter
 from typing_extensions import deprecated
 
 from slayer.async_utils import run_sync
-from slayer.core.enums import Conformance
+from slayer.core.enums import Conformance, ResultBinding
 from slayer.core.errors import OssieErrorCode, OssieQueryError
 from slayer.core.format import NumberFormat
-from slayer.core.ossie_conformance import parse_conformance
+from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
 from slayer.core.query import QueryRefinement, SetQuery, SlayerQuery, deprecated_inputs_of, query_list_entry
 from slayer.core.recommend import PopulationRecommendation
 from slayer.core.vocabulary import method_twin
@@ -39,6 +39,7 @@ from slayer.engine.query_engine import (
     SlayerResponse,
     resolve_run_input,
 )
+from slayer.engine.response_meta import ResultColumn
 from slayer.inspect.service import InspectService
 from slayer.memories.models import (
     ForgetMemoryResponse,
@@ -77,6 +78,10 @@ QueryInput = (
 )
 Refinement = QueryRefinement | Mapping[str, Any] | None
 Variables = Mapping[str, Any] | None
+
+
+def _strict_params(binding: ResultBinding) -> dict[str, str]:
+    return {"conformance": Conformance.OSSIE_L3.value, "result_binding": binding.value}
 
 
 def _raise_for_status(resp: Any) -> None:
@@ -298,7 +303,7 @@ class SlayerClient:
         if "name" in parts:
             # On the wire a top-level ``name`` runs a saved query; in a query object it is no Ossie part.
             raise OssieQueryError(OssieErrorCode.E_INVALID_QUERY,
-                                  "'name' is not a part of an Ossie query (dimensions, metrics, filter)")
+                                  "'name' is not a part of an Ossie query (dimensions, metrics, filters)")
         return parts
 
     @staticmethod
@@ -355,6 +360,8 @@ class SlayerClient:
         return SlayerResponse(
             data=result["data"],
             columns=result.get("columns") or [],
+            rows=result.get("rows") or [],
+            result_columns=[ResultColumn.model_validate(c) for c in result.get("result_columns") or []],
             sql=result.get("sql"),
             attributes=attributes,
             warnings=[*(result.get("warnings") or []), *(deprecations or [])],
@@ -374,10 +381,13 @@ class SlayerClient:
         dry_run: bool = False,
         explain: bool = False,
         conformance: Conformance | str = Conformance.SLAYER,
+        result_binding: ResultBinding | str | None = None,
     ) -> SlayerResponse:
         """Execute a query. Accepts ``SlayerQuery`` / ``dict`` / list-DAG /
         ``str`` (run-by-name, optionally ``refine``-d) — the same union as ``engine.execute``;
-        ``variables`` are runtime placeholder values; ``conformance="ossie-l3"`` runs the strict Ossie binding."""
+        ``variables`` are runtime placeholder values; ``conformance="ossie-l3"`` runs the strict Ossie binding, its
+        columns named by ``result_binding`` (``json`` or ``sql``)."""
+        binding = parse_result_binding(result_binding, conformance=parse_conformance(conformance))
         if self._engine is not None:
             return await self._engine.execute(
                 query=self._normalize_for_engine(query),
@@ -386,11 +396,12 @@ class SlayerClient:
                 explain=explain,
                 refine=self._normalize_refine(refine),
                 conformance=conformance,
+                result_binding=binding,
             )
-        if parse_conformance(conformance) is Conformance.OSSIE_L3:
+        if binding is not None:
             body = self._strict_body(query, refine=refine, variables=variables, dry_run=dry_run, explain=explain)
             return self._parse_response(await self._request(method="POST", path=_QUERY_PATH, json=body,
-                                                            params={"conformance": Conformance.OSSIE_L3.value}))
+                                                            params=_strict_params(binding)))
         deprecations: list[DeprecatedInputWarning] = []
         body = self._build_query_body(
             query, refine=refine, variables=variables, dry_run=dry_run, explain=explain,
@@ -401,20 +412,21 @@ class SlayerClient:
 
     async def sql(
         self, query: QueryInput, *, refine: Refinement = None, variables: Variables = None,
-        conformance: Conformance | str = Conformance.SLAYER,
+        conformance: Conformance | str = Conformance.SLAYER, result_binding: ResultBinding | str | None = None,
     ) -> str:
         """Generate SQL for a query without executing it (same input union)."""
         sql = (await self.query(query=query, refine=refine, variables=variables, dry_run=True,
-                                conformance=conformance)).sql
+                                conformance=conformance, result_binding=result_binding)).sql
         assert sql is not None  # a dry run always renders SQL
         return sql
 
     async def explain(
         self, query: QueryInput, *, refine: Refinement = None, variables: Variables = None,
-        conformance: Conformance | str = Conformance.SLAYER,
+        conformance: Conformance | str = Conformance.SLAYER, result_binding: ResultBinding | str | None = None,
     ) -> SlayerResponse:
         """Run the database's EXPLAIN on a query (same input union)."""
-        return await self.query(query=query, refine=refine, variables=variables, explain=True, conformance=conformance)
+        return await self.query(query=query, refine=refine, variables=variables, explain=True, conformance=conformance,
+                                result_binding=result_binding)
 
     async def list_datasets(self, data_source: str | None = None) -> list[str]:
         if self._storage is not None:
@@ -883,8 +895,10 @@ class SlayerClient:
         dry_run: bool = False,
         explain: bool = False,
         conformance: Conformance | str = Conformance.SLAYER,
+        result_binding: ResultBinding | str | None = None,
     ) -> SlayerResponse:
         """Execute a query synchronously (same arguments as ``query``)."""
+        binding = parse_result_binding(result_binding, conformance=parse_conformance(conformance))
         if self._engine is not None:
             return self._engine.execute_sync(
                 query=self._normalize_for_engine(query),
@@ -893,11 +907,12 @@ class SlayerClient:
                 explain=explain,
                 refine=self._normalize_refine(refine),
                 conformance=conformance,
+                result_binding=binding,
             )
-        if parse_conformance(conformance) is Conformance.OSSIE_L3:
+        if binding is not None:
             body = self._strict_body(query, refine=refine, variables=variables, dry_run=dry_run, explain=explain)
             return self._parse_response(self._request_sync(method="POST", path=_QUERY_PATH, json=body,
-                                                           params={"conformance": Conformance.OSSIE_L3.value}))
+                                                           params=_strict_params(binding)))
         deprecations: list[DeprecatedInputWarning] = []
         body = self._build_query_body(
             query, refine=refine, variables=variables, dry_run=dry_run, explain=explain,
@@ -908,20 +923,21 @@ class SlayerClient:
 
     def sql_sync(
         self, query: QueryInput, *, refine: Refinement = None, variables: Variables = None,
-        conformance: Conformance | str = Conformance.SLAYER,
+        conformance: Conformance | str = Conformance.SLAYER, result_binding: ResultBinding | str | None = None,
     ) -> str:
         """Generate SQL synchronously (same input union)."""
         sql = self.query_sync(query=query, refine=refine, variables=variables, dry_run=True,
-                              conformance=conformance).sql
+                              conformance=conformance, result_binding=result_binding).sql
         assert sql is not None  # a dry run always renders SQL
         return sql
 
     def explain_sync(
         self, query: QueryInput, *, refine: Refinement = None, variables: Variables = None,
-        conformance: Conformance | str = Conformance.SLAYER,
+        conformance: Conformance | str = Conformance.SLAYER, result_binding: ResultBinding | str | None = None,
     ) -> SlayerResponse:
         """Run the database's EXPLAIN synchronously (same input union)."""
-        return self.query_sync(query=query, refine=refine, variables=variables, explain=True, conformance=conformance)
+        return self.query_sync(query=query, refine=refine, variables=variables, explain=True, conformance=conformance,
+                               result_binding=result_binding)
 
     def inspect_sync(
         self,

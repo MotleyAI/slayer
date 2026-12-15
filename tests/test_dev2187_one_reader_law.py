@@ -263,7 +263,7 @@ async def test_a_quoted_identifier_placeholder_is_refused_and_never_demanded(
 
 def _backing(filter_text: str) -> SlayerDataset:
     return SlayerDataset(name="qbv", data_source="test", source_queries=[SlayerQuery.model_validate(
-        {"population": "orders", "metrics": ["count(orders.*)"], "filter": [filter_text]})])
+        {"population": "orders", "metrics": ["count(orders.*)"], "filters": [filter_text]})])
 
 
 @pytest.mark.parametrize(("filter_text", "required"), [

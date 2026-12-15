@@ -103,7 +103,7 @@ class TestValueSlotExpressionPopulated:
         q = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "sum(orders.amount)"}],
-            "filter": ["orders.amount > 0"],
+            "filters": ["orders.amount > 0"],
         })
         planned = plan_query(query=q, bundle=_bundle())
         # The 'amount' FieldKey is now a hidden slot dep.
@@ -141,7 +141,7 @@ class TestMaskExpressionPopulated:
         q = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "sum(orders.amount)"}],
-            "filter": ["orders.amount > 0"],
+            "filters": ["orders.amount > 0"],
         })
         planned = plan_query(query=q, bundle=_bundle())
         assert len(planned.masks) == 1
@@ -154,7 +154,7 @@ class TestMaskExpressionPopulated:
         q = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "sum(orders.amount)"}],
-            "filter": ["orders.amount > 0"],
+            "filters": ["orders.amount > 0"],
         })
         planned = plan_query(query=q, bundle=_bundle())
         key = _sole_mask_key(planned)
@@ -169,7 +169,7 @@ class TestMaskExpressionPopulated:
         q = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "sum(orders.amount)"}],
-            "filter": ["sum(orders.amount) > 100"],
+            "filters": ["sum(orders.amount) > 100"],
         })
         planned = plan_query(query=q, bundle=_bundle())
         key = _sole_mask_key(planned)

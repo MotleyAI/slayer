@@ -552,7 +552,7 @@ class TestDateRangeFilter:
         q = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "sum(orders.amount)"}],
-            "filter": ["orders.amount > 0"],
+            "filters": ["orders.amount > 0"],
             "time_dimensions": [
                 TimeDimension(
                     field="orders.created_at",

@@ -8,7 +8,7 @@ without any string-building on the client side.
 
 Substitution spans SLayer's [two expression layers](../../concepts/references.md):
 
-- **Mode B — the DSL.** A `{var}` in a query's `filter` binds a literal value
+- **Mode B — the DSL.** A `{var}` in a query's `filters` binds a literal value
   from the query's `variables` (`'{s}'` for text, a bare number or boolean, a list
   as a whole `IN` list), never a name. Metric expressions, computed
   dimensions, `order` expressions, `date_range` bounds and the population's saved

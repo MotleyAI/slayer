@@ -61,8 +61,8 @@ class TestUnknownFunction:
 
     def test_construction_time_custom_filter_deferred(self) -> None:
         query = SlayerQuery.model_validate(
-            {"population": "orders", "metrics": ["count(*)"], "filter": ["my_agg(amount) > 0"]})
-        assert query.filter == ["my_agg(amount) > 0"]
+            {"population": "orders", "metrics": ["count(*)"], "filters": ["my_agg(amount) > 0"]})
+        assert query.filters == ["my_agg(amount) > 0"]
 
 
 class TestCountDistinctParse:

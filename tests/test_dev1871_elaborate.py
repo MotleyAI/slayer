@@ -58,7 +58,7 @@ class TestTypingEnvironment:
             "population": "orders",
             "dimensions": ["orders.status"],
             "metrics": [{"metric": "sum(orders.amount)", "alias": "rev"}],
-            "filter": ["orders.status = 'ok'", "sum(orders.amount) > 5"],
+            "filters": ["orders.status = 'ok'", "sum(orders.amount) > 5"],
             "order": [{"field": "orders.status", "direction": "asc"}],
         })
         elab = elaborate_query(query=query, bundle=_bundle())
@@ -85,7 +85,7 @@ class TestTypingEnvironment:
             "population": "orders",
             "dimensions": ["orders.status"],
             "metrics": [{"metric": "sum(orders.amount)", "alias": "rev"}],
-            "filter": ["sum(orders.amount) > 5"],
+            "filters": ["sum(orders.amount) > 5"],
         })
         elab = elaborate_query(query=query, bundle=_bundle())
         agg_keys = [k for k in elab.terms if isinstance(k, AggregateKey)]
@@ -133,7 +133,7 @@ class TestEntryEquivalence:
             "population": "orders",
             "dimensions": ["orders.status"],
             "metrics": [{"metric": "sum(orders.amount)", "alias": "rev"}],
-            "filter": ["sum(orders.amount) > 5"],
+            "filters": ["sum(orders.amount) > 5"],
             "order": [{"field": "orders.status", "direction": "asc"}],
         })
         bundle = _bundle()

@@ -451,9 +451,11 @@ class QueryTypeError(SlayerError):
 
 
 class OssieErrorCode(StrEnum):
-    """Ossie Layer 3's error codes (``wide_table_semantics.md`` §8), in precedence order."""
+    """Ossie Layer 3's error codes (``wide_table_semantics.md`` §8), in precedence order, then the JSON result
+    binding's."""
 
     E_INVALID_QUERY = "E_INVALID_QUERY"
+    E_DEFERRED_MULTIPLE_FILTERS = "E_DEFERRED_MULTIPLE_FILTERS"
     E_EMPTY_AGGREGATION_QUERY = "E_EMPTY_AGGREGATION_QUERY"
     E_NAME_NOT_FOUND = "E_NAME_NOT_FOUND"
     E_METRIC_IN_DIMENSIONS = "E_METRIC_IN_DIMENSIONS"
@@ -461,7 +463,6 @@ class OssieErrorCode(StrEnum):
     E_AGGREGATE_IN_WHERE = "E_AGGREGATE_IN_WHERE"
     E_WINDOW_IN_WHERE = "E_WINDOW_IN_WHERE"
     E_CROSS_DATASET_FILTER = "E_CROSS_DATASET_FILTER"
-    E_NAME_COLLISION = "E_NAME_COLLISION"
     E_UNAGGREGATED_FINER_GRAIN_REFERENCE = "E_UNAGGREGATED_FINER_GRAIN_REFERENCE"
     E_DEFERRED_WINDOWED_METRIC = "E_DEFERRED_WINDOWED_METRIC"
     E_AMBIGUOUS_MEASURE_GRAIN = "E_AMBIGUOUS_MEASURE_GRAIN"
@@ -470,6 +471,9 @@ class OssieErrorCode(StrEnum):
     E_NO_ANCHOR = "E_NO_ANCHOR"
     E_UNSUPPORTED_FILTER_PATH = "E_UNSUPPORTED_FILTER_PATH"
     E_AMBIGUOUS_PATH = "E_AMBIGUOUS_PATH"
+    E_UNSUPPORTED_QUERY = "E_UNSUPPORTED_QUERY"
+    #: The JSON result binding's error, raised only after every §8 row.
+    E_NAME_COLLISION = "E_NAME_COLLISION"
 
 
 class OssieQueryError(SlayerError):
@@ -519,12 +523,33 @@ class UnknownConformanceError(SlayerError):
         self.value = value
         self.other = other
         layer3 = other == "ossie-l2" and str(value).strip().lower() == "ossie-l3"
-        note = (" Ossie Layer 3 has no SQL binding: the REST API, MCP, the Python client and the CLI take "
-                "conformance 'ossie-l3'.") if layer3 else ""
+        note = (" Ossie Layer 3 has no SQL query representation: the REST API, MCP, the Python client and the CLI "
+                "take conformance 'ossie-l3'.") if layer3 else ""
         super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or {other!r}.{note}")
 
     def __reduce__(self):
         return type(self), (self.value, self.other)
+
+
+class ResultBindingError(SlayerError):
+    """A result binding the run does not take: one other than ``json`` and ``sql``, or one under ``slayer``."""
+
+    def __init__(self, value: Any, *, misplaced: bool = False) -> None:
+        self.value = value
+        self.misplaced = misplaced
+        if misplaced:
+            message = (f"result_binding {value!r} applies only under conformance 'ossie-l3'; drop it, or run the "
+                       "query with conformance 'ossie-l3'.")
+        else:
+            message = f"Unknown result binding {value!r}: use 'json' (the default) or 'sql'."
+        super().__init__(message)
+
+    def __reduce__(self):
+        return _rebuild_result_binding_error, (self.value, self.misplaced)
+
+
+def _rebuild_result_binding_error(value: Any, misplaced: bool) -> ResultBindingError:
+    return ResultBindingError(value, misplaced=misplaced)
 
 
 def _rebuild_query_type_error(cls: "type[SlayerError]", args: tuple, state: dict) -> SlayerError:

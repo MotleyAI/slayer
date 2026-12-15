@@ -43,6 +43,17 @@ class FieldMetadata(BaseModel):
     format: Optional[NumberFormat] = None
 
 
+class ResultColumn(BaseModel):
+    """A strict Ossie Layer 3 result column: its name, reference in the model's spelling, SQL result binding name,
+    label and format."""
+
+    name: str
+    expression: str
+    sql_name: str
+    label: Optional[str] = None
+    format: Optional[NumberFormat] = None
+
+
 class ResponseAttributes(BaseModel):
     dimensions: Dict[str, FieldMetadata] = PydanticField(default_factory=dict)
     metrics: Dict[str, FieldMetadata] = PydanticField(default_factory=dict)

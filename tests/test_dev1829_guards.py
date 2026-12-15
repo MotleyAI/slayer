@@ -72,7 +72,7 @@ class TestDeferredMeasureShapesStillRaise:
         # tests/test_dev1824_partitioned_execution.py::TestFilterOnPartitioned).
         q = _q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )
         assert "__regroup__" not in await gen(q)
@@ -142,7 +142,7 @@ class TestGuardOrderingWithActiveRegroup:
         # no placeholder leak.
         q = _q(
             dimensions=["orders.region", {"field": BAND_CITY, "alias": "band"}],
-            filter=["sum(orders.amount, partition_by=orders.region) > 50"],
+            filters=["sum(orders.amount, partition_by=orders.region) > 50"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )
         assert "__regroup__" not in await gen(q)
@@ -152,7 +152,7 @@ class TestGuardOrderingWithActiveRegroup:
         # is legitimate and must NOT be rejected by the reordered guard.
         q = _q(
             dimensions=["orders.region", {"field": BAND_CITY, "alias": "band"}],
-            filter=["band == 1"],
+            filters=["band == 1"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )
         sql = await gen(q)

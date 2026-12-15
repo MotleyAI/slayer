@@ -26,7 +26,8 @@ from tests._ossie_case_scripts import read_case as read_case
 from tests._ossie_case_scripts import read_query_cases as read_query_cases
 from tests._ossie_case_scripts import row_cases as row_cases
 from tests._ossie_gate import (
-    PASS, TIER1, Bracket, Declared, assert_logical, expand, gap, multiset_problem, passes, utc_now,
+    PASS, TIER1, Bracket, Declared, assert_logical, expand, gap, multiset_problem, passes, refused_by_default,
+    utc_now,
 )
 from tests._ossie_gate_fixtures import Provider, Table, gate_tables, select_statement
 
@@ -64,7 +65,7 @@ async def layer1_value(engine: QueryRunner, row: Row) -> tuple[Any, Bracket]:
     elif row.kind == "window":
         query = q(dimensions=[{"field": "orders.id", "alias": "id"}, {"field": row.expression, "alias": "v"}])
     else:
-        query = q(dimensions=[{"field": row.expression, "alias": "v"}], filter="orders.id = 3")
+        query = q(dimensions=[{"field": row.expression, "alias": "v"}], filters=["orders.id = 3"])
     start = utc_now()
     response = await engine.execute(query)
     end = utc_now()
@@ -104,92 +105,86 @@ async def check_layer1_value(engine: QueryRunner, row: Row, *, engine_name: str)
 # --------------------------------------------------------------------------- #
 # Wide-table cases
 # --------------------------------------------------------------------------- #
-def translate(query: dict[str, Any]) -> dict[str, Any]:
-    """Ossie's JSON binding (wide_table §3.7) as a root-less SLayer query under the default conformance."""
-    out = {key: value for key, value in query.items() if key != "filter"}
-    if "filter" in query:
-        out["filters"] = [query["filter"]]
-    return out
-
-
-def result_keys(query: dict[str, Any]) -> list[str]:
-    """Each entry's native result key, in Ossie's output order: dimensions, then metrics."""
-    keys = []
-    for kind, entries in (("field", query.get("dimensions") or []), ("metric", query.get("metrics") or [])):
-        keys += [entry if isinstance(entry, str) else entry.get("alias") or entry[kind] for entry in entries]
-    return keys
-
-
-def rows_problem(response: SlayerResponse, keys: list[str], case: WideCase, *, engine: str) -> str | None:
-    """Each written key reads the result column it names, ignoring case."""
-    columns = {column.casefold(): column for column in response.columns}
-    missing = [key for key in keys if key not in response.columns and key.casefold() not in columns]
-    if missing:
-        return f"no result column for {missing}: expected {keys}, got {response.columns}"
-    resolved = [key if key in response.columns else columns[key.casefold()] for key in keys]
-    got = [tuple(row[key] for key in resolved) for row in response.data]
+def rows_problem(response: SlayerResponse, case: WideCase, *, engine: str) -> str | None:
+    """The result's rows, read by position, against the case's expected rows."""
+    if len(response.columns) != len(case.header):
+        return f"expected {len(case.header)} columns {case.header}, got {response.columns}"
+    got = [tuple(row[column] for column in response.columns) for row in response.data]
     return multiset_problem(got, case.rows, engine=engine)
 
 
+def json_problem(response: SlayerResponse, case: WideCase, *, engine: str) -> str | None:
+    """The JSON result binding: each column's name, expression and SQL name in order, rows keyed by every name."""
+    want = [(c.name, c.expression, c.sql_name) for c in case.json_columns]
+    got = [(c.name, c.expression, c.sql_name) for c in response.result_columns]
+    if got != want:
+        return f"expected the columns {want}, got {got}"
+    if response.columns != case.header:
+        return f"expected the column names {case.header}, got {response.columns}"
+    if any(list(row) != case.header for row in response.data):
+        return f"expected every row keyed by {case.header}, got {response.data}"
+    return multiset_problem([tuple(row[n] for n in case.header) for row in response.data], case.rows, engine=engine)
+
+
 async def check_case_under_strict(engines: Mapping[str, QueryRunner], case: WideCase, *, engine_name: str) -> None:
-    """Ossie's rows, header and order, or Ossie's error code."""
+    """Ossie's error code, or through the binding its script reads: the SQL binding's header and positional rows,
+    or the JSON binding's columns and keyed rows."""
     engine = engines[case.model]
     if case.error is not None:
         with pytest.raises(OssieQueryError) as raised:
-            await engine.execute(case.query, conformance=STRICT)
+            await engine.execute(case.query, conformance=STRICT, result_binding=case.binding)
         assert raised.value.code == case.error, raised.value
         return
-    response = await engine.execute(case.query, conformance=STRICT)
-    assert response.columns == case.header
-    problem = rows_problem(response, case.header, case, engine=engine_name)
+    response = await engine.execute(case.query, conformance=STRICT, result_binding=case.binding)
+    if case.binding == "json":
+        problem = json_problem(response, case, engine=engine_name)
+    else:
+        assert response.columns == case.header
+        assert response.data == []
+        problem = multiset_problem([tuple(row) for row in response.rows], case.rows, engine=engine_name)
     assert problem is None, f"{problem}\n{response.sql}"
 
 
 async def check_row_case_under_the_default(engines: Mapping[str, QueryRunner], case: WideCase, *,
                                            engine_name: str) -> None:
-    response = await engines[case.model].execute(translate(case.query))
-    keys = result_keys(case.query)
-    assert len(keys) == len(case.header)
-    problem = rows_problem(response, keys, case, engine=engine_name)
+    """The case's query, verbatim, under the default conformance: its rows by position, or its declared refusal."""
+    refusal = case_state(case.name, engine_name).default_refusal
+    if refusal is not None:
+        with pytest.raises(refusal):
+            await engines[case.model].execute(case.query)
+        return
+    response = await engines[case.model].execute(case.query)
+    problem = rows_problem(response, case, engine=engine_name)
     assert problem is None, f"{problem}\n{response.sql}"
 
 
-_LAYER3 = "DEV-2666"
 #: Every upstream wide-table case's state on every Tier-1 engine.
 CASE_STATES: dict[str, tuple[Declared, ...]] = {
     **{name: (PASS,) for name in (
-        "a01_shared_dimension", "a02_count_empty_input", "a03_three_branches", "a05_groups_from_orders",
-        "a06_groups_from_returns", "a07_dimension_only", "a08_model_metric_components",
-        "a16_shared_dimensions_stores", "a17_unmatched_home_null_group", "a18_anchor_with_metric", "a19_sales_by_year",
-        "a21_single_path_on_ambiguous_model", "a22_step_from_to_side", "a23_unmatched_non_null_key",
-        "e01_invalid_query_unknown_key", "e02_invalid_query_null", "e04_name_not_found", "e05_metric_in_dimensions",
-        "e06_field_in_metrics", "e11_unaggregated_field_in_metric", "e12_windowed_metric",
-        "e13_measure_grain_two_datasets", "e14_measure_grain_no_dataset", "e15_no_path",
-        "e16_partial_dimension_reachability", "e17_no_anchor", "e20_order_invalid_before_name", "e22_no_path_stores",
-        "e23_no_anchor_stores", "e24_ambiguous_path_dimension", "e26_no_step_from_one_side", "e29_json_name_collision",
-        "e30_json_repeated_entry",
-    )},
-    # The filters list, and the SQL result binding's repeated names: strict raises E_INVALID_QUERY or E_NAME_COLLISION.
-    **{name: (gap(_LAYER3, OssieQueryError, compile=AssertionError),) for name in (
-        "a04_filter_on_dimension", "a10_filter_without_dimension", "a11_filter_on_home_dataset",
-        "a12_anchor_from_dimensions", "a13_filter_false_with_dimension", "a14_filter_false_without_dimension",
-        "a15_unconnected_filter_false", "a20_filter_on_sale_year", "a23_duplicate_output_names", "a24_empty_filters",
-        "a25_duplicate_output_names", "a27_json_same_metric_name",
-    )},
-    **{name: (gap(_LAYER3, OssieQueryError, default=DuplicateMetricNameError, compile=AssertionError),) for name in (
-        "a24_duplicate_names_across_branches", "a26_duplicate_names_across_branches",
+        "a01_shared_dimension", "a02_count_empty_input", "a03_three_branches", "a04_filter_on_dimension",
+        "a05_groups_from_orders", "a06_groups_from_returns", "a07_dimension_only", "a08_model_metric_components",
+        "a10_filter_without_dimension", "a11_filter_on_home_dataset", "a12_anchor_from_dimensions",
+        "a13_filter_false_with_dimension", "a14_filter_false_without_dimension", "a15_unconnected_filter_false",
+        "a16_shared_dimensions_stores", "a17_unmatched_home_null_group", "a18_anchor_with_metric",
+        "a19_sales_by_year", "a20_filter_on_sale_year", "a21_single_path_on_ambiguous_model",
+        "a22_step_from_to_side", "a23_duplicate_output_names", "a23_unmatched_non_null_key", "a24_empty_filters",
+        "a25_duplicate_output_names", "a27_json_same_metric_name", "a28_json_aliases",
+        "e01_invalid_query_unknown_key", "e02_invalid_query_null", "e03_empty_aggregation_query",
+        "e04_name_not_found", "e05_metric_in_dimensions", "e06_field_in_metrics", "e07_aggregate_in_filter",
+        "e08_window_in_filter", "e09_cross_dataset_filter", "e11_unaggregated_field_in_metric",
+        "e12_windowed_metric", "e13_measure_grain_two_datasets", "e14_measure_grain_no_dataset", "e15_no_path",
+        "e16_partial_dimension_reachability", "e17_no_anchor", "e18_filter_path_from_metric",
+        "e19_filter_path_from_anchor", "e20_order_invalid_before_name", "e21_order_name_before_filter",
+        "e22_no_path_stores", "e23_no_anchor_stores", "e24_ambiguous_path_dimension", "e25_ambiguous_path_filter",
+        "e26_no_step_from_one_side", "e27_deferred_multiple_filters", "e28_order_multiple_filters_before_name",
+        "e29_json_name_collision", "e30_json_repeated_entry", "e31_json_errors_of_section_8_first",
     )},
     # SQL Server refuses a field ordered twice, as a09 selects it bare and aliased.
-    "a09_aliases": (gap("DEV-2677", ProgrammingError, "tsql", default=ProgrammingError), passes(*(e for e in TIER1 if e != "tsql"))),
-    # The JSON result binding names its columns by their references.
-    "a28_json_aliases": (gap(_LAYER3, AssertionError),),
-    # The filters list, and Section 8's new codes and order: strict raises another code.
-    **{name: (gap(_LAYER3, AssertionError, compile=AssertionError),) for name in (
-        "e03_empty_aggregation_query", "e07_aggregate_in_filter", "e08_window_in_filter", "e09_cross_dataset_filter",
-        "e18_filter_path_from_metric", "e19_filter_path_from_anchor", "e21_order_name_before_filter",
-        "e25_ambiguous_path_filter", "e27_deferred_multiple_filters", "e28_order_multiple_filters_before_name",
-        "e31_json_errors_of_section_8_first",
-    )},
+    "a09_aliases": (gap("DEV-2677", ProgrammingError, "tsql", default=ProgrammingError),
+                    passes(*(e for e in TIER1 if e != "tsql"))),
+    # A native result keyed by name cannot hold two entries of one alias.
+    **{name: (refused_by_default(DuplicateMetricNameError),) for name in (
+        "a24_duplicate_names_across_branches", "a26_duplicate_names_across_branches")},
 }
 
 
@@ -338,13 +333,13 @@ MIXED_CASE_QUERY = {
     "population": "invoice", "dimensions": ["customer.externalId"],
     "metrics": [{"metric": "count(customer.externalId)", "alias": "n"},
                 {"metric": "sum(invoice.totalAmount)", "alias": "total"}],
-    "filter": "customer.externalId <> 'EXT-9'",
+    "filters": ["customer.externalId <> 'EXT-9'"],
 }
 #: ``count`` runs over the customer rows, ``sum`` over the invoices.
 MIXED_CASE_ROWS = [("EXT-1", 1, 15), ("EXT-2", 1, 7)]
 ROOTED_QUERY = {"population": "customer", "dimensions": ["customer.externalId"],
                 "metrics": [{"metric": "count(customer.externalId)", "alias": "n"}],
-                "filter": "customer.externalId <> 'EXT-9'"}
+                "filters": ["customer.externalId <> 'EXT-9'"]}
 ROOTED_ROWS = [("EXT-1", 1), ("EXT-2", 1)]
 
 

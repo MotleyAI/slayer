@@ -61,7 +61,7 @@ Pass `client_factory=` to run every database access through your own client — 
 
 Each also takes `variables=` — runtime values for `{placeholders}`, overriding saved defaults.
 
-`query`, `sql` and `explain` (and their sync twins) take `conformance="ossie-l3"` to run the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md); a refusal raises `OssieQueryError`, in remote mode too.
+`query`, `sql` and `explain` (and their sync twins) take `conformance="ossie-l3"` to run the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md), and `result_binding="sql"` beside it for the SQL result binding; a refusal raises `OssieQueryError`, in remote mode too.
 
 ```python
 # Multi-stage DAG
@@ -79,7 +79,7 @@ client.query_sync("rev_by_status", variables={"status": "refunded"})
 client.query_sync({
     "population": "orders",
     "dimensions": ["orders.status", "orders.order_total"],
-    "filter": ["orders.order_total > 100"],
+    "filters": ["orders.order_total > 100"],
     "limit": 100,
     "distinct_dimension_values": False,
 })

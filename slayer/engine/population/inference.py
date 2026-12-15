@@ -670,7 +670,7 @@ def spine_factor_out(query: SlayerQuery) -> SlayerQuery:
     return query.model_copy(update={
         "dimensions": [d for d in query.dimensions or [] if not reads_spine(d.field)] or None,
         "time_dimensions": [td for td in query.time_dimensions or [] if not reads_spine(td.field)] or None,
-        "filter": [f for f in query.filter_conditions if not _spine_only_filter(f)] or None,
+        "filters": [f for f in query.filter_conditions if not _spine_only_filter(f)] or None,
         "metrics": None,
     })
 
@@ -861,7 +861,7 @@ def _respelled_heads(query: SlayerQuery, *, respell: dict[str, str], respell_quo
         "dimensions": [d.model_copy(update={"field": heads(d.field)}) for d in query.dimensions or []] or None,
         "time_dimensions": [td.model_copy(update={"field": heads(td.field)})
                             for td in query.time_dimensions or []] or None,
-        "filter": [heads(f) for f in query.filter_conditions] or None,
+        "filters": [heads(f) for f in query.filter_conditions] or None,
         "metrics": [m.model_copy(update={"metric": heads(m.metric)}) for m in query.metrics or []] or None,
     })
 
@@ -875,8 +875,8 @@ async def _would_infer(
             return not any(isinstance(n, StarSource) for n, _ in walk_references(parse_template(text)))
         except Exception:  # noqa: BLE001
             return False
-    rest = query.model_copy(update={"metrics": None, "filter": [f for f in query.filter_conditions if starless(f)] or None})
-    if not (rest.dimensions or rest.time_dimensions or rest.filter):
+    rest = query.model_copy(update={"metrics": None, "filters": [f for f in query.filter_conditions if starless(f)] or None})
+    if not (rest.dimensions or rest.time_dimensions or rest.filters):
         return None
     try:
         choice = await infer_population(query=rest, storage=storage, data_source=data_source, sibling_stages=siblings)

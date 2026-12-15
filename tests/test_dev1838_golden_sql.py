@@ -41,7 +41,7 @@ def _cases() -> dict:
                 QueryMetric(metric="sum(orders.amount)", alias="m"),
                 QueryMetric(metric="cumsum(sum(orders.amount))", alias="x"),
             ],
-            filter=["cumsum(sum(orders.amount)) > 50"],
+            filters=["cumsum(sum(orders.amount)) > 50"],
         ),
         "fuse/multi_alias": q(
             dimensions=["orders.status"],

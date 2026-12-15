@@ -518,7 +518,7 @@ class TestRunByNameRefine:
     def test_openapi_shows_query_refinement(self, client: TestClient) -> None:
         schemas = client.get("/openapi.json").json()["components"]["schemas"]
         assert "QueryRefinement" in schemas
-        assert {"dimensions", "metrics", "filter", "limit"} <= set(schemas["QueryRefinement"]["properties"])
+        assert {"dimensions", "metrics", "filters", "limit"} <= set(schemas["QueryRefinement"]["properties"])
         assert "population" not in schemas["QueryRefinement"]["properties"]
 
 

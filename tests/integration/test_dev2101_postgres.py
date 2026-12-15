@@ -77,5 +77,5 @@ async def test_parameterised_cast_is_postgres_numeric(pg) -> None:
 @pytest.mark.integration
 async def test_cast_to_json_executes(pg) -> None:
     resp = await pg[0].execute(q(dimensions=["orders.id", {"field": "CAST(orders.payload AS JSON)", "alias": "x"}],
-                                 filter=["orders.id = 1"], distinct_dimension_values=False))
+                                 filters=["orders.id = 1"], distinct_dimension_values=False))
     assert by_key(resp, "id", "x")[1] in ({"a": 1}, '{"a": 1}')

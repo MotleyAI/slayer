@@ -820,7 +820,7 @@ class TestCrossModelRenameFilters:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="sum(customers.revenue)", alias="cust_rev")],
-            filter=["cust_rev > 100"],
+            filters=["cust_rev > 100"],
             to_many_handling="broadcast",
         )
         resp = await engine.execute(query=query, dry_run=True)
@@ -852,7 +852,7 @@ class TestDeferredCrossModelFilterScope:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="sum(customers.revenue)", alias="cust_rev")],
-            filter=["sum(customers.revenue) > 100"],
+            filters=["sum(customers.revenue) > 100"],
             to_many_handling="broadcast",
         )
         resp = await engine.execute(query=query, dry_run=True)

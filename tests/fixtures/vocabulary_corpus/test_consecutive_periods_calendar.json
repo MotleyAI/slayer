@@ -31,7 +31,7 @@
       "granularity": "month"
      }
     ],
-    "filter": [
+    "filters": [
      "customer_id = 1"
     ],
     "metrics": [

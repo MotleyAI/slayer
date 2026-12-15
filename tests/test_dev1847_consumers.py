@@ -106,7 +106,7 @@ class TestFilterOnReaggregated:
             dimensions=["sales.region"], metrics=[reagg("avg", INNER_CR, name="acr")]))
         filtered = await exec_engine.execute(sales_q(
             dimensions=["sales.region"], metrics=[reagg("avg", INNER_CR, name="acr")],
-            filter=[f"avg({INNER_CR}) > 50"]))
+            filters=[f"avg({INNER_CR}) > 50"]))
         survivors = {k[0] for k in region_key(filtered)}
         assert survivors == {"South", "East"}
         ref = {k[0]: v["acr"] for k, v in region_key(unfiltered).items()}
@@ -118,7 +118,7 @@ class TestFilterOnReaggregated:
         restricts the population feeding the inner producer, shifting the value."""
         resp = await exec_engine.execute(sales_q(
             dimensions=["sales.region"], metrics=[reagg("avg", INNER_CR, name="acr")],
-            filter=["sales.product = 'P'"]))
+            filters=["sales.product = 'P'"]))
         vals = {k[0]: v["acr"] for k, v in region_key(resp).items()}
         for region, expected in ROWPHASE_P_AVG_BY_REGION.items():
             assert float(vals[region]) == pytest.approx(expected)

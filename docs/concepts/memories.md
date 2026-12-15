@@ -71,7 +71,7 @@ Persist a memory. `linked_entities` accepts either form:
   references to other memories are also valid (cross-memory linking).
 - **An inline `SlayerQuery` (dict)** — the entity extractor walks
   `population`, `dimensions`, `time_dimensions`, `metrics`, and
-  `filter`; resolution warnings are non-fatal. The query is also
+  `filters`; resolution warnings are non-fatal. The query is also
   stored on the memory.
 
 `id` is optional. Omit it to let the allocator pick the next monotonic
@@ -119,7 +119,7 @@ Query-bearing form:
   "linked_entities": {
     "population": "orders",
     "metrics": ["sum(orders.amount)"],
-    "filter": ["orders.status = 'paid'"]
+    "filters": ["orders.status = 'paid'"]
   }
 }
 ```
