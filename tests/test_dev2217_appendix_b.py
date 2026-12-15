@@ -93,4 +93,4 @@ async def test_appendix_b3_shared_dimensions(tmp_path: Path) -> None:
                                          "metrics": ["store_sales.total_sales", "store_returns.total_returns"]})
     assert response.columns == ["brand", "year", "total_sales", "total_returns"]
     assert rows(response) == [("Acme", 2023.0, 125.0, 10.0), ("Acme", 2024.0, 200.0, None),
-                              ("Beta", 2024.0, 90.0, 5.0)]
+                              ("Beta", 2024.0, 90.0, 5.0), (None, 2024.0, None, 20.0)]

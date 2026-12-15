@@ -9,22 +9,22 @@
 
 ## 2. Script (`scripts/ossie_schema_drift.py`)
 
-- [ ] 2.1 Add `core-spec/extended_metadata.md` and `extensions/function_mappings.md` to `MANAGED_FILES` and `core-spec/grammar/` to `MANAGED_DIRS`; update the module docstring (concise). Verify: 1.2's managed-set test passes.
-- [ ] 2.2 Remove `--only`, `vendor_scoped`, `_in_scope`, the `scoped` provenance key and any reader of it. Verify: 1.2 passes.
-- [ ] 2.3 Rewrite the drift check per design decision 5, with `--ref` and `GITHUB_TOKEN`. Pass `GITHUB_TOKEN: ${{ github.token }}` in `.github/workflows/ossie-schema-drift.yml` and update its header comment. Verify: 1.1 passes, and `test_workflow_installs_pyyaml_from_a_wheel` still passes.
+- [x] 2.1 Add `core-spec/extended_metadata.md` and `extensions/function_mappings.md` to `MANAGED_FILES` and `core-spec/grammar/` to `MANAGED_DIRS`; update the module docstring (concise). Verify: 1.2's managed-set test passes.
+- [x] 2.2 Remove `--only`, `vendor_scoped`, `_in_scope`, the `scoped` provenance key and any reader of it. Verify: 1.2 passes.
+- [x] 2.3 Rewrite the drift check per design decision 5, with `--ref` and `GITHUB_TOKEN`. Pass `GITHUB_TOKEN: ${{ github.token }}` in `.github/workflows/ossie-schema-drift.yml` and update its header comment. Verify: 1.1 passes, and `test_workflow_installs_pyyaml_from_a_wheel` still passes.
 
 ## 3. Re-vendor and the pre-freeze copy
 
-- [ ] 3.1 Fetch apache/ossie and run `poetry run python scripts/ossie_schema_drift.py --vendor <checkout at upstream main HEAD>`. Record the commit; it was `c1ea0dd` at planning. Then restore `slayer/ontology/schemas/ontology.json` to its committed (pre-freeze) bytes. Verify: the provenance names one commit with no `scoped` key, `m0_ansi_qualified.ossie.yaml` and `e10_name_collision.ost` are gone, the new paths and examples are present, and `poetry run python scripts/ossie_schema_drift.py --ref <commit>` exits 0.
-- [ ] 3.2 Create `tests/fixtures/ossie_pre_freeze/`. It holds the `044de3f` bytes (from git history, `git show 17c6b6c43:tests/fixtures/ossie_corpus/<path>`) of exactly the files `tests/_dev2474_fixtures.py`, `_dev2475_fixtures.py`, `_dev2476_fixtures.py` and `_dev2594_fixtures.py`, and any other ontology feature test, load as fixtures, plus a `provenance.yaml` (commit and blob shas). Add it to `living-architecture.yaml` `exempt`, and to the pyproject basedpyright and pytest exclusions if it holds Python. Verify: 1.5 passes.
-- [ ] 3.3 Point the ontology feature tests' fixture helpers at the copy, by design decision 1's rule; corpus checks stay on the corpus. Verify: the ontology feature tests (`test_dev2474_*`, `test_dev2475_*`, `test_dev2476_*`, `test_dev2594_*`, `test_law_concept_queries_are_ordinary.py`, `test_ontology_*`) pass, except the corpus checks attributed to DEV-2667 in 4.4.
+- [x] 3.1 Fetch apache/ossie and run `poetry run python scripts/ossie_schema_drift.py --vendor <checkout at upstream main HEAD>`. Record the commit; it was `c1ea0dd` at planning. Then restore `slayer/ontology/schemas/ontology.json` to its committed (pre-freeze) bytes. Verify: the provenance names one commit with no `scoped` key, `m0_ansi_qualified.ossie.yaml` and `e10_name_collision.ost` are gone, the new paths and examples are present, and `poetry run python scripts/ossie_schema_drift.py --ref <commit>` exits 0.
+- [x] 3.2 Create `tests/fixtures/ossie_pre_freeze/`. It holds the `044de3f` bytes (from git history, `git show 17c6b6c43:tests/fixtures/ossie_corpus/<path>`) of exactly the files `tests/_dev2474_fixtures.py`, `_dev2475_fixtures.py`, `_dev2476_fixtures.py` and `_dev2594_fixtures.py`, and any other ontology feature test, load as fixtures, plus a `provenance.yaml` (commit and blob shas). Add it to `living-architecture.yaml` `exempt`, and to the pyproject basedpyright and pytest exclusions if it holds Python. Verify: 1.5 passes.
+- [x] 3.3 Point the ontology feature tests' fixture helpers at the copy, by design decision 1's rule; corpus checks stay on the corpus. Verify: the ontology feature tests (`test_dev2474_*`, `test_dev2475_*`, `test_dev2476_*`, `test_dev2594_*`, `test_law_concept_queries_are_ordinary.py`, `test_ontology_*`) pass, except the corpus checks attributed to DEV-2667 in 4.4.
 
 ## 4. Gate reader, declarations and gaps
 
-- [ ] 4.1 Teach `tests/_ossie_case_scripts.py` to read `executeJson` per design decision 8, and wire JSON cases into the wide-table suites (`tests/_ossie_gate_suite.py`, `tests/test_ossie_gate.py`, `tests/test_ossie_gate_compile.py`). Verify: 1.3 and 1.4 pass.
-- [ ] 4.2 Fix or move into test bodies every module-level corpus read that fails on the new corpus (design decision 10). Verify: 1.4 passes and the unit suite collects with no error.
-- [ ] 4.3 Declarations: add every new wide-table case (`a23`–`a28`, `e27`–`e31` as upstream names them) and query case (`dayofweek_iso*`, `greatest_least_null*`, `numeric_semantics*`) to `CASE_STATES` / `QUERY_CASE_STATES`, pass or `gap(issue, error, *engines)`, and remove `e10_name_collision`. Verify: `test_every_wide_table_case_is_declared` and `test_every_query_case_is_declared` pass on SQLite and DuckDB.
-- [ ] 4.4 Run the local test scope (`la-affected-tests --base main` plus every test reading the corpus or the ontology fixtures; the plan-time probe list was the 175 files matching `ossie_corpus|_osi_helpers|_dev2243_fixtures|_validity_corpus|_dev2217_fixtures|_ossie_gate|_ossie_case_scripts|_dev2220_compliance|_dev2446_required|ontology|ossie_schema_drift`). Classify each new failure:
+- [x] 4.1 Teach `tests/_ossie_case_scripts.py` to read `executeJson` per design decision 8, and wire JSON cases into the wide-table suites (`tests/_ossie_gate_suite.py`, `tests/test_ossie_gate.py`, `tests/test_ossie_gate_compile.py`). Verify: 1.3 and 1.4 pass.
+- [x] 4.2 Fix or move into test bodies every module-level corpus read that fails on the new corpus (design decision 10). Verify: 1.4 passes and the unit suite collects with no error.
+- [x] 4.3 Declarations: add every new wide-table case (`a23`–`a28`, `e27`–`e31` as upstream names them) and query case (`dayofweek_iso*`, `greatest_least_null*`, `numeric_semantics*`) to `CASE_STATES` / `QUERY_CASE_STATES`, pass or `gap(issue, error, *engines)`, and remove `e10_name_collision`. Verify: `test_every_wide_table_case_is_declared` and `test_every_query_case_is_declared` pass on SQLite and DuckDB.
+- [x] 4.4 Run the local test scope (`la-affected-tests --base main` plus every test reading the corpus or the ontology fixtures; the plan-time probe list was the 175 files matching `ossie_corpus|_osi_helpers|_dev2243_fixtures|_validity_corpus|_dev2217_fixtures|_ossie_gate|_ossie_case_scripts|_dev2220_compliance|_dev2446_required|ontology|ossie_schema_drift`). Classify each new failure:
   - (a) A corpus-pinning test whose data must follow the new corpus: align in place. That covers the `examples/` count, the script counts, `NOT_EVALUABLE` / `REFUSED` / `UNRESOLVED` / `UNPARSEABLE` for new harvested documents, and the Layer 1 spec-table manifest lines.
   - (b) A gap: a strict xfail with `raises=` and the issue, by design decision 14's attribution.
   - (c) A test whose logic must change, e.g. the corpus oracle's dialect-text choice for `harvested/9899247a0a77.yaml`: STOP and ask for approval.
@@ -35,7 +35,7 @@
 
 ## 5. Docs
 
-- [ ] 5.1 `docs/interfaces/ossie-compliance.md`: the new revision, with `REVISION` in `tests/_dev2220_compliance_gaps.py`; the per-engine counts and planned lists; the Layer 3 claim per the declarations. `docs/interfaces/ossie-layer-3.md`: replace "SLayer knows of no deviation" with a pointer to the compliance page's planned list. Verify: `tests/test_dev2220_compliance_page.py` passes.
+- [x] 5.1 `docs/interfaces/ossie-compliance.md`: the new revision, with `REVISION` in `tests/_dev2220_compliance_gaps.py`; the per-engine counts and planned lists; the Layer 3 claim per the declarations. `docs/interfaces/ossie-layer-3.md`: replace "SLayer knows of no deviation" with a pointer to the compliance page's planned list. Verify: `tests/test_dev2220_compliance_page.py` passes.
 
 ## 6. Finish
 

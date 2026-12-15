@@ -1,0 +1,14 @@
+# The pre-freeze apache/ossie fixtures SLayer's ontology feature tests load, byte-identical at upstream paths.
+# Removed once SLayer's ontology support follows the vendored corpus.
+repository: apache/ossie
+commit: 044de3fc02edaed82c86d17ae5ac2d08504c4b43
+committed: '2026-12-01'
+files:
+  examples/flights.ontology.yaml: 053e0fc66fa97d6fb6f9feb88e8e9be494ff37ef
+  examples/flights.semantic_model.yaml: 02e548f2354fbe0874fa2e31ba3fabdf8f652ae7
+  examples/flights.mapping.yaml: eb33ea29d28c4ccdbf27788bdb1cd9a69c33b242
+  examples/sap_business_partner.ontology.yaml: 81c451c1bc7b1af286208c68402130b4d4fe69b4
+  examples/sap_business_partner.semantic_model.yaml: e690dfaafb2ab602b8833ce62c30b84bde07a52f
+  examples/sap_business_partner.mapping.yaml: 7fd4605b7696bc62ef3fcb08af0fce6254a125c6
+  examples/flights.yaml: 7a85867dde7ae99ffc1102df8ab2a8469006752e
+  examples/foaf_owl_import.yaml: 29b990d8f21ff0cc959fed79a388a14b2fa1469c

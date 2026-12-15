@@ -412,7 +412,7 @@ def test_a_case_upstream_skips_reads_its_expected_rows() -> None:
     case = suite.read_case(script)
     assert case.model == "stores_ambiguous_model"
     assert case.header == ["year", "total_returns"]
-    assert case.rows == [[Decimal("2023"), Decimal("10")], [Decimal("2024"), Decimal("5")]]
+    assert case.rows == [[Decimal("2023"), Decimal("10")], [Decimal("2024"), Decimal("25")]]
 
 
 def test_the_json_binding_case_reads_its_expected_result() -> None:

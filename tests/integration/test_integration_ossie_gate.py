@@ -120,7 +120,7 @@ async def test_wide_table_case_under_strict(request: pytest.FixtureRequest, prov
 @pytest.mark.parametrize("case", row_cases(), ids=lambda c: c.name)
 async def test_wide_table_row_case_under_the_default(request: pytest.FixtureRequest, provider: ServerProvider,
                                                      wide_table: dict[str, SlayerQueryEngine], case: WideCase) -> None:
-    mark_cell(request, case_state(case.name, provider.engine))
+    mark_cell(request, case_state(case.name, provider.engine), "default")
     await check_row_case_under_the_default(wide_table, case, engine_name=provider.engine)
 
 

@@ -116,7 +116,7 @@ def test_files_come_from_the_provenance() -> None:
     files = dict(drift_check.vendored_files())
     assert files == {up: CORPUS / up for up in PROVENANCE["files"]}
     assert SCHEMA in files
-    assert len([p for p in files if p.startswith("examples/")]) == 13
+    assert len([p for p in files if p.startswith("examples/")]) == 17
     assert all(path.is_file() for path in files.values())
 
 
@@ -782,8 +782,9 @@ def test_a_partial_vendor_is_refused_by_the_cli(monkeypatch: pytest.MonkeyPatch,
     corpus = _corpus(tmp_path / "corpus", listed={SHOP: b"old\n"})
     before = _tree(corpus)
     _fake_harvest(monkeypatch)
+    argv = ["--vendor", str(checkout), "--out", str(corpus), "--only", "compliance/query/"]
     with pytest.raises(SystemExit) as exited:
-        drift_check.cli(["--vendor", str(checkout), "--out", str(corpus), "--only", "compliance/query/"])
+        drift_check.cli(argv)
     assert exited.value.code == 2
     assert _tree(corpus) == before
 
