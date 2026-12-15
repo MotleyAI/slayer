@@ -369,7 +369,8 @@ class _Importer:
     def entry(self, kind: str, message: str, *, document: str | None = None, entity: str | None = None) -> None:
         self.result.entries.append(ImportEntry(kind=kind, document=document, entity=entity, message=message))
 
-    async def run(self, path: Path) -> OsiImportResult:
+    def _read_all(self, path: Path) -> tuple[list[tuple[Path, str, dict[str, Any], DocumentKind]], list[Path]]:
+        """Every document of ``path`` read, and the dataset documents among them (their models read them)."""
         read: list[tuple[Path, str, dict[str, Any], DocumentKind]] = []
         dataset_files: list[Path] = []
         for file in _files(path):
@@ -382,6 +383,10 @@ class _Importer:
                 dataset_files.append(file)
             else:
                 read.append((file, *found))
+        return read, dataset_files
+
+    async def run(self, path: Path) -> OsiImportResult:
+        read, dataset_files = self._read_all(path)
         for phase, step in (("ontology", self._ontology), ("semantic_model", self._semantic_model),
                             ("mapping", self._mapping)):
             for file, text, data, kind in read:

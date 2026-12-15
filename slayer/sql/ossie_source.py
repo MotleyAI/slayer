@@ -78,14 +78,19 @@ def table_identifier(source: Any) -> list[str] | None:
     return [str(p) for p in parts] if isinstance(parts, list) else []
 
 
+def _structured(parts: list[str]) -> ParsedSource:
+    """A structured source's parts as a parsed source, each part exact."""
+    return ParsedSource(database=".".join(parts[:-2]) or None if len(parts) >= 3 else None,
+                        schema_name=parts[-2] if len(parts) >= 2 else None, schema_quoted=True,
+                        table=parts[-1] if parts else None, table_quoted=True)
+
+
 def parse_source(source: Any, *, dialect: SqlDialect | None = None) -> ParsedSource:
     """Parse an OSI ``Dataset.source``: a string, an identifier read with ``dialect`` (default: Postgres), or a
     structured table source."""
     parts_of = table_identifier(source)
     if parts_of is not None:
-        return ParsedSource(database=".".join(parts_of[:-2]) or None if len(parts_of) >= 3 else None,
-                            schema_name=parts_of[-2] if len(parts_of) >= 2 else None, schema_quoted=True,
-                            table=parts_of[-1] if parts_of else None, table_quoted=True)
+        return _structured(parts_of)
     read = dialect.sqlglot_name if dialect else None
     if _looks_like_query(source, read=read):
         return ParsedSource(is_query=True, query=source.strip())

@@ -136,8 +136,9 @@ async def test_sql_table_is_shown_minimally_quoted(tmp_path: Path, ds_type: str,
 @pytest.mark.parametrize("kind", STORAGES)
 async def test_an_unsupported_kind_is_refused(tmp_path: Path, kind: str) -> None:
     storage = await store_with_datasource(kind, tmp_path)
+    text = sales(entry("vv", {"kind": "view", "identifier": ["v"]}))
     with pytest.raises(OssieDocumentInvalidError) as caught:
-        await store_document(storage, sales(entry("vv", {"kind": "view", "identifier": ["v"]})))
+        await store_document(storage, text)
     assert all(word in str(caught.value) for word in ("vv", "view", "table")), str(caught.value)
 
 

@@ -121,7 +121,8 @@ async def test_a_split_folder_imports(tmp_path: Path, kind: str, monkeypatch: py
     assert texts(kind, tmp_path) == files
     for name in ("orders", "customers"):
         found = await storage.get_dataset(name, data_source=DS)
-        assert found is not None and found.semantic_model == "sales"
+        assert found is not None
+        assert found.semantic_model == "sales"
 
 
 async def test_a_split_model_given_as_its_file_imports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -236,7 +237,8 @@ async def test_a_version_mismatch_is_refused_once(tmp_path: Path, kind: str, mon
     result = await import_osi(storage=storage, path=write_files(tmp_path / "in", files), data_source=DS)
     assert len(result.refused) == 1, result.refused
     [reason] = result.refused[0].reasons
-    assert "sales.semantic_model.yaml" in reason and "orders.dataset.yaml" in reason
+    assert "sales.semantic_model.yaml" in reason
+    assert "orders.dataset.yaml" in reason
     assert texts(kind, tmp_path) == {}
 
 
@@ -271,11 +273,13 @@ async def test_a_clashing_file_name_is_renamed(tmp_path: Path, kind: str, monkey
     assert after["orders.dataset.yaml"] == before["orders.dataset.yaml"]
     [sales_ref] = [e for e in model_documents(kind, tmp_path)["sales"]["datasets"] if e["name"] == "sales_orders"]
     renamed = [f for f, d in dataset_documents(kind, tmp_path).items() if d["dataset"]["name"] == "sales_orders"]
-    assert renamed and renamed[0] != "orders.dataset.yaml"
+    assert renamed
+    assert renamed[0] != "orders.dataset.yaml"
     assert sales_ref["iri"] == iri_of(renamed[0])
     assert after[renamed[0]] == files["orders.dataset.yaml"]
     found = await storage.semantic_model_document("sales", DS)
-    assert found is not None and found[1] == imported
+    assert found is not None
+    assert found[1] == imported
     datasource_model = await storage.semantic_model_document(DS, DS)
     assert datasource_model is not None
     assert [d["name"] for d in datasource_model[1]["datasets"]] == ["orders"]

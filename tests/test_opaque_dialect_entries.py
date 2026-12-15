@@ -56,7 +56,7 @@ def amounts_doc(*, n: dict[str, Any] | None = None, metrics: list[dict[str, Any]
     fields = [field("id", datatype="Integer"), field("amount", datatype="Integer")]
     if n is not None:
         fields.append({"name": "n", "expression": n, "datatype": "Float"})
-    extra = {"metrics": metrics} if metrics is not None else {}
+    extra: dict[str, Any] = {"metrics": metrics} if metrics is not None else {}
     return document_text(datasets=[dataset("orders", primary_key=["id"], fields=fields, **extra)])
 
 
@@ -282,8 +282,9 @@ async def test_a_documents_ossie_only_field_runs_by_translation(dialect: str) ->
 async def test_saving_an_ossie_only_field_through_the_dataset_tools_is_refused() -> None:
     """Spec scenario: An Ossie dialect entry stands in for sql (the dataset tools)."""
     async with engine_with(dialect="duckdb") as (engine, storage, _):
+        refused = slayer_dataset(orders_doc(fld("amount"), fld("n", only(OSSIE, "amount * 2"))))
         with pytest.raises(SlayerError) as caught:
-            await engine.save_dataset(slayer_dataset(orders_doc(fld("amount"), fld("n", only(OSSIE, "amount * 2")))))
+            await engine.save_dataset(refused)
         assert await storage.get_dataset("orders", data_source=DS) is None
     assert_refused(caught.value, "'n'", OSSIE, "`sql`")
 
@@ -295,9 +296,9 @@ def test_an_ossie_sql_2026_entry_is_never_the_portable_form() -> None:
 
 def test_a_metric_whose_only_form_is_an_ossie_entry_has_no_portable_sql() -> None:
     """Spec: A metric is defined by one expression (an OSSIE_SQL_2026 entry is never evaluated as its sql)."""
+    expression = ExpressionObject(nonportable_dialects=[DialectEntry(dialect=OSSIE, expression="SUM(amount)")])
     with pytest.raises(ValueError) as info:
-        DatasetMetric(name="p", expression=ExpressionObject(nonportable_dialects=[
-            DialectEntry(dialect=OSSIE, expression="SUM(amount)")]))
+        DatasetMetric(name="p", expression=expression)
     assert_refused(info.value, "'p'", OSSIE, kind=FieldExpressionError)
 
 

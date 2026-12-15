@@ -85,7 +85,8 @@ async def test_setting_metadata_through_mcp(tmp_path: Path) -> None:
         assert by_name(stored["metrics"])["refunds"].get("extended_metadata") == {"desired_direction": "lower_is_better"}
         shown = await inspected(engine.storage)
     amount = by_name(shown["fields"])["amount"]
-    assert shows(amount, "sum") and shows(amount, ["Revenue"])
+    assert shows(amount, "sum")
+    assert shows(amount, ["Revenue"])
     assert shows_lower_is_better(by_name(shown["metrics"])["refunds"])
 
 
@@ -112,9 +113,11 @@ async def test_a_hidden_model_scoped_metric_is_unlisted_and_queryable(tmp_path: 
     async with seeded(tmp_path) as engine:
         await engine.storage.create_semantic_model(data_source=DS, content=text)
         summary = await mcp_text(engine.storage, "datasets_summary", datasource_name=DS, compact=False)
-        assert "order_total" in summary and "aov" not in summary
+        assert "order_total" in summary
+        assert "aov" not in summary
         found = await mcp_text(engine.storage, "search", question="order value total", datasource=DS)
-        assert "order_total" in found and f"{DS}.aov" not in found
+        assert "order_total" in found
+        assert f"{DS}.aov" not in found
         resp = await engine.execute({"metrics": ["aov"]})
     assert float(resp.data[0]["aov"]) == pytest.approx(35.0 / 3)
 
@@ -156,10 +159,12 @@ async def _read_back(surface: str, *, engine: SlayerQueryEngine, base: Path) -> 
         async with rest(engine) as client:
             got = (await client.get("/datasets/orders", params={"data_source": DS})).json()
         fields, metrics = by_name(got["fields"]), by_name(got["metrics"])
-        assert fields["amount"]["group_labels"] == ["Revenue"] and fields["amount"]["default_aggregation"] == "sum"
+        assert fields["amount"]["group_labels"] == ["Revenue"]
+        assert fields["amount"]["default_aggregation"] == "sum"
         assert fields["ordered_at"]["default_time_granularity"] == "month"
         assert metrics["refunds"]["desired_direction"] == "lower_is_better"
-        assert "ssn" not in fields and "internal_margin" not in metrics
+        assert "ssn" not in fields
+        assert "internal_margin" not in metrics
         return
     if surface == "mcp":
         shown = await inspected(engine.storage)
@@ -233,11 +238,13 @@ async def test_a_refused_value_on_a_surface_leaves_the_dataset_unchanged(tmp_pat
         if surface == "rest":
             async with rest(engine) as client:
                 resp = await client.put("/datasets/orders", json=bad)
-            assert resp.status_code in (400, 422) and "fortnight" in resp.text, resp.text
+            assert resp.status_code in (400, 422), resp.text
+            assert "fortnight" in resp.text, resp.text
         else:
             reply = await mcp_text(engine.storage, "edit_dataset", dataset_name="orders", data_source=DS,
                                    fields=[{"name": "ordered_at", "default_time_granularity": "fortnight"}])
-            assert "fortnight" in reply and "ordered_at" in reply, reply
+            assert "fortnight" in reply, reply
+            assert "ordered_at" in reply, reply
         assert stored_dataset("yaml", tmp_path, "orders") == before
 
 
@@ -278,7 +285,8 @@ async def test_model_scoped_metric_attributes_on_every_surface(tmp_path: Path, s
         stored = by_name(model_documents("yaml", tmp_path)[model].get("metrics") or [])["aov"]
         assert {k: stored.get(k) for k in AOV_CORE} == AOV_CORE
         shown = await mcp_text(engine.storage, "inspect", entity_type="metric", reference=f"{DS}.aov", compact=False)
-        assert "Average Order Value" in shown and "KPIs" in shown
+        assert "Average Order Value" in shown
+        assert "KPIs" in shown
         resp = await engine.execute({"metrics": ["aov"]})
     assert resp.attributes.metrics["aov"].label == "Average Order Value"
 

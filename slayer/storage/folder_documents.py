@@ -10,7 +10,7 @@ import json
 import threading
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
@@ -216,22 +216,7 @@ def placed_split(folder: Folder, *, name: str, text: str,
                  datasets: Mapping[str, str]) -> tuple[str, dict[str, str]]:
     """Split model ``name``'s ``text`` and dataset documents (texts by file name) as ``folder`` stores them: a file
     name the folder holds for another document gets a store-derived name, its reference's ``iri`` rewritten."""
-    layout = classify(folder)
-    own: set[str] = set()
-    if name in layout.models:
-        own.add(layout.models[name].casefold())
-        with contextlib.suppress(ModelResolutionError):
-            own |= {r.file.casefold() for r in resolve(folder, layout.models[name]).refs.values()}
-    held = {e.casefold() for e in folder.entries()} - own
-    taken = {*folder.entries(), *datasets}
-    renames: dict[str, str] = {}
-    for file, dataset_text in datasets.items():
-        if file.casefold() in held:
-            data, _ = parsed_shared(dataset_text)
-            entity = data.get("dataset") if isinstance(data, dict) else None
-            renames[file] = file_name(str(entity.get("name")) if isinstance(entity, dict) else file,
-                                      suffix=DATASET_SUFFIX, taken=taken)
-            taken.add(renames[file])
+    renames = _renames(folder, name=name, datasets=datasets)
     if not renames:
         return text, dict(datasets)
 
@@ -245,6 +230,32 @@ def placed_split(folder: Folder, *, name: str, text: str,
     return edit_text(text, rewritten_refs), {renames.get(f, f): t for f, t in datasets.items()}
 
 
+def _held_by(folder: Folder, *, name: str) -> set[str]:
+    """The files of ``folder`` model ``name`` holds (its model document and dataset documents), case-folded."""
+    layout = classify(folder)
+    if name not in layout.models:
+        return set()
+    own = {layout.models[name].casefold()}
+    with contextlib.suppress(ModelResolutionError):
+        own |= {r.file.casefold() for r in resolve(folder, layout.models[name]).refs.values()}
+    return own
+
+
+def _renames(folder: Folder, *, name: str, datasets: Mapping[str, str]) -> dict[str, str]:
+    """Each of ``datasets``' file names ``folder`` holds for a document model ``name`` does not, to a free one."""
+    held = {e.casefold() for e in folder.entries()} - _held_by(folder, name=name)
+    taken = {*folder.entries(), *datasets}
+    renames: dict[str, str] = {}
+    for file, dataset_text in datasets.items():
+        if file.casefold() in held:
+            data, _ = parsed_shared(dataset_text)
+            entity = data.get("dataset") if isinstance(data, dict) else None
+            renames[file] = file_name(str(entity.get("name")) if isinstance(entity, dict) else file,
+                                      suffix=DATASET_SUFFIX, taken=taken)
+            taken.add(renames[file])
+    return renames
+
+
 def _target(entry: Any) -> str | None:
     if not isinstance(entry, dict) or "iri" not in entry:
         return None
@@ -256,6 +267,10 @@ def _target(entry: Any) -> str | None:
 
 class FolderDocuments:
     """The semantic-model text hooks of a store whose datasource folders hold its documents."""
+
+    if TYPE_CHECKING:  # ``StorageBackend``'s, which every store mixing this in derives from
+        async def _write_documents(self, data_source: str, plan: Callable[[Folder], FolderWrite], *,
+                                   legacy: Sequence[str] = ()) -> None: ...
 
     def _snapshots(self) -> _Snapshots:
         """This instance's snapshots (memory only: a load never writes)."""

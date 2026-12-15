@@ -415,20 +415,21 @@ def _scoped_references(tree: exp.Expr, *, portable: bool, dialect: str, names: s
     stars = (c for c in tree.find_all(exp.Column) if isinstance(c.this, exp.Star) and c.table)
     out = _Scoping()
     for col in (*columns(tree, dialect), *stars):
-        if id(col) in inside_agg:
-            continue
-        parts = [p.name for p in col.parts]
-        first = parts[0].casefold() if parts else ""
-        if len(parts) == 2 and first == _SOURCE:
-            out.uses_source = True
-        elif len(parts) > 1 and parts[0]:
-            # Outside portable sql a declared field or ``source`` starts a nested path the dialect reads.
-            if portable or (first not in names and first != _SOURCE):
-                if parts[0] not in out.qualifiers:
-                    out.qualifiers.append(parts[0])
-        elif parts and first not in names and parts[0] not in out.undeclared:
-            out.undeclared.append(parts[0])
+        if id(col) not in inside_agg:
+            _scope_column([p.name for p in col.parts], out=out, portable=portable, names=names)
     return out
+
+
+def _scope_column(parts: list[str], *, out: _Scoping, portable: bool, names: set[str]) -> None:
+    first = parts[0].casefold() if parts else ""
+    if len(parts) == 2 and first == _SOURCE:
+        out.uses_source = True
+    elif len(parts) > 1 and parts[0]:
+        # Outside portable sql a declared field or ``source`` starts a nested path the dialect reads.
+        if (portable or (first not in names and first != _SOURCE)) and parts[0] not in out.qualifiers:
+            out.qualifiers.append(parts[0])
+    elif parts and first not in names and parts[0] not in out.undeclared:
+        out.undeclared.append(parts[0])
 
 
 def _scoping_of(e: _Expr, names: set[str]) -> _Scoping | None:

@@ -145,11 +145,13 @@ def assert_stored_in_core(entity: dict[str, Any]) -> None:
     for name, keys in STORED_FIELDS.items():
         assert {k: fields[name].get(k) for k in keys} == keys, name
         payload = (slayer_entry(fields[name]) or {}).get("field") or {}
-        assert not payload.get("hidden") and not payload.get("label"), name
+        assert not payload.get("hidden"), name
+        assert not payload.get("label"), name
     for name, keys in STORED_METRICS.items():
         assert {k: metrics[name].get(k) for k in keys} == keys, name
         payload = (slayer_entry(metrics[name]) or {}).get("metric") or {}
-        assert not payload.get("hidden") and not payload.get("label"), name
+        assert not payload.get("hidden"), name
+        assert not payload.get("label"), name
 
 
 # --------------------------------------------------------------------------- #
@@ -169,7 +171,8 @@ async def test_upstreams_extended_metadata_example_round_trips(tmp_path: Path) -
     path.write_text(text, encoding="utf-8")
     storage = await store_with_datasource("yaml", tmp_path)
     result = await import_osi(storage=storage, path=path, data_source=DS)
-    assert result.refused == [] and result.stored == ["extended"], result.render_report()
+    assert result.refused == [], result.render_report()
+    assert result.stored == ["extended"], result.render_report()
     assert await storage.get_semantic_model_text("extended", DS) == text
     orders = await must_get(storage)
     expected_fields = {
@@ -272,9 +275,11 @@ async def test_an_ossie_label_is_read_into_metadata_and_never_written_back(tmp_p
     orders = await must_get(storage)
     await storage.save_dataset(orders.model_copy(update={"description": "Orders."}))
     saved = await storage.get_semantic_model_text("sales", DS)
-    assert saved is not None and "osi_label" not in saved
+    assert saved is not None
+    assert "osi_label" not in saved
     stored = by_name(yaml.safe_load(saved)["datasets"][0]["fields"])["status"]
-    assert stored["label"] == "Finance" and "display_name" not in stored
+    assert stored["label"] == "Finance"
+    assert "display_name" not in stored
 
 
 # --------------------------------------------------------------------------- #
@@ -311,7 +316,8 @@ def test_a_refused_value_leaves_the_field_unchanged() -> None:
     ordered_at.default_time_granularity = "month"  # type: ignore[attr-defined]
     with pytest.raises(ValueError) as info:
         ordered_at.default_time_granularity = "fortnight"  # type: ignore[attr-defined]
-    assert "ordered_at" in str(info.value) and "fortnight" in str(info.value)
+    assert "ordered_at" in str(info.value)
+    assert "fortnight" in str(info.value)
     assert getattr(ordered_at, "default_time_granularity") == "month"
 
 
@@ -348,9 +354,11 @@ async def test_a_hidden_metric_is_unlisted_and_queryable(tmp_path: Path) -> None
         assert "internal_margin" not in _listed_metrics(inspected)
         assert "ssn" not in {f["name"] for f in inspected.get("fields") or []}
         found = await mcp_text(storage, "search", question="margin", datasource=DS)
-        assert "gross_margin" in found and "internal_margin" not in found
+        assert "gross_margin" in found
+        assert "internal_margin" not in found
         summary = await mcp_text(storage, "datasets_summary", datasource_name=DS, compact=False)
-        assert "gross_margin" in summary and "internal_margin" not in summary
+        assert "gross_margin" in summary
+        assert "internal_margin" not in summary
         async with AsyncClient(transport=ASGITransport(app=create_app(storage=storage)), base_url="http://t") as client:
             got = await client.get("/datasets/orders", params={"data_source": DS})
         assert got.status_code == 200, got.text

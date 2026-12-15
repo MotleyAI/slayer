@@ -30,17 +30,17 @@ Base for `la-affected-tests`: `origin/egor/dev-2662-ossie-corpus-re-vendored-at-
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 Source: type `source` as `str | TableSource` in `slayer/core/semantic_model.py` and `slayer/osi/models.py`, with one reader in `slayer/sql/ossie_source.py` for both shapes. Remove every `str(...)` cast. The save path keeps the shape, and the digest covers it (decision 15). Verify 1.3 and the `_STRUCTURED_SOURCE` corpus checks.
-- [ ] 2.2 Opaque entries: remove every `OSSIE_SQL_2026` special case listed in design Context, and add the new candidate order (decisions 11–14). In `ossie_validity`, skip opaque entries and make non-portable qualifier findings warnings. Verify 1.5, 1.6 and the `_OPAQUE_DIALECT` corpus checks.
-- [ ] 2.3 Extended metadata: document models; the `DatasetField`, `DatasetMetric` and `ModelScopedMetric` attributes; one mapping table for load, save and render; `SLAYER` payload field `hidden` and metric label read-only (decision 7); `meta.osi_label` (decision 8). Verify 1.4 and `tests/test_osi_schema.py`.
-- [ ] 2.4 One listing-visibility predicate for fields and metrics, applied in inspect, search, `datasets_summary`, REST, GraphQL and the facade. Lift the extension-field hidden refusal (decisions 9 and 19). Verify 1.4.
-- [ ] 2.5 Surfaces: MCP, REST, CLI and client parameters for the new attributes and for `layout`. Verify 1.4, 1.7 and 1.11.
-- [ ] 2.6 Layout switch as an explicit conversion in `stored_layout.py` and `folder_documents.py`, one journalled write (decision 16). Verify 1.7.
-- [ ] 2.7 `DatasourceConfig` version 5 and the label copy (decision 3). The check reads the stored config version. Verify 1.8.
-- [ ] 2.8 Split import (`slayer/osi/importer.py`, content classification, PR 827 resolution, file-name clash handling; decision 17). Verify 1.9.
-- [ ] 2.9 Split export (`slayer/osi/exporter.py`, CLI `--layout`, Python `layout=`; decision 18). Verify 1.10.
-- [ ] 2.10 Regenerate the format-freeze corpus (`tests/fixtures/format_freeze/build.py`) so it covers the new constructs, and verify `tests/test_format_freeze_corpus.py`.
-- [ ] 2.11 Docs:
+- [x] 2.1 Source: type `source` as `str | TableSource` in `slayer/core/semantic_model.py` and `slayer/osi/models.py`, with one reader in `slayer/sql/ossie_source.py` for both shapes. Remove every `str(...)` cast. The save path keeps the shape, and the digest covers it (decision 15). Verify 1.3 and the `_STRUCTURED_SOURCE` corpus checks.
+- [x] 2.2 Opaque entries: remove every `OSSIE_SQL_2026` special case listed in design Context, and add the new candidate order (decisions 11–14). In `ossie_validity`, skip opaque entries and make non-portable qualifier findings warnings. Verify 1.5, 1.6 and the `_OPAQUE_DIALECT` corpus checks.
+- [x] 2.3 Extended metadata: document models; the `DatasetField`, `DatasetMetric` and `ModelScopedMetric` attributes; one mapping table for load, save and render; `SLAYER` payload field `hidden` and metric label read-only (decision 7); `meta.osi_label` (decision 8). Verify 1.4 and `tests/test_osi_schema.py`.
+- [x] 2.4 One listing-visibility predicate for fields and metrics, applied in inspect, search, `datasets_summary`, REST, GraphQL and the facade. Lift the extension-field hidden refusal (decisions 9 and 19). Verify 1.4.
+- [x] 2.5 Surfaces: MCP, REST, CLI and client parameters for the new attributes and for `layout`. Verify 1.4, 1.7 and 1.11.
+- [x] 2.6 Layout switch as an explicit conversion in `stored_layout.py` and `folder_documents.py`, one journalled write (decision 16). Verify 1.7.
+- [x] 2.7 `DatasourceConfig` version 5 and the label copy (decision 3). The check reads the stored config version. Verify 1.8.
+- [x] 2.8 Split import (`slayer/osi/importer.py`, content classification, PR 827 resolution, file-name clash handling; decision 17). Verify 1.9.
+- [x] 2.9 Split export (`slayer/osi/exporter.py`, CLI `--layout`, Python `layout=`; decision 18). Verify 1.10.
+- [x] 2.10 Regenerate the format-freeze corpus (`tests/fixtures/format_freeze/build.py`) so it covers the new constructs, and verify `tests/test_format_freeze_corpus.py`.
+- [x] 2.11 Docs:
   - `docs/configuration/storage.md`: both layouts, the choice rule and the switch; fix the lock path.
   - `docs/concepts/semantic-models.md`.
   - `docs/concepts/datasets.md`: `display_name` vs `label`, the new attributes, the opaque entry (lines 176 and 213).
@@ -49,7 +49,7 @@ Base for `la-affected-tests`: `origin/egor/dev-2662-ossie-corpus-re-vendored-at-
   - `docs/interfaces/ossie-compliance.md`: remove the closed gaps.
   - The CLI reference for `import-osi`, `export-osi` and `layout`.
   - Keep `zensical.toml` nav current. Verify with `grep` for `.locks/` and `expression.dialects`.
-- [ ] 2.12 Local test scope (`la-affected-tests` against the base above, plus the corpus, format-freeze and stored-format suites), ruff, basedpyright and `la-arch-check` all green.
+- [x] 2.12 Local test scope (`la-affected-tests` against the base above, plus the corpus, format-freeze and stored-format suites), ruff, basedpyright and `la-arch-check` all green.
 
 ## 3. Landing (pr-review)
 

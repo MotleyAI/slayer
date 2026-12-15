@@ -97,9 +97,10 @@ class TestDialectSelection:
         async with engine_with(dialect=dialect) as (engine, storage, _):
             await storage.save_semantic_model_text(data_source=DS, name="sales", text=json.dumps(document))
             assert await by_id(engine, field="n") == [20, 40, 10]
+        refused = dataset(orders_doc(fld("n", n)))
         async with engine_with(dialect=dialect) as (engine, _, _):
             with pytest.raises(SlayerError) as caught:
-                await engine.save_dataset(dataset(orders_doc(fld("n", n))))
+                await engine.save_dataset(refused)
         assert_refused(caught.value, "n", "OSSIE_SQL_2026", "`sql`")
 
     async def test_a_token_matches_whatever_its_case(self) -> None:
