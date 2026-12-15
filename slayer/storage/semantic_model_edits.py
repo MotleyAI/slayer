@@ -10,6 +10,7 @@ from typing import Any
 from slayer.core import slayer_extension as ext
 from slayer.core.models import SlayerDataset
 from slayer.core.portable_sql import portable_entity_expression
+from slayer.core.semantic_model import METRIC_METADATA
 from slayer.storage.document_mapping import document_payload, with_dataset, with_document_payload
 
 __all__ = ["UNSET", "MetricSpec", "edited_document", "metric_spec", "with_datasets"]
@@ -36,11 +37,18 @@ class MetricSpec:
 
 
 def metric_spec(raw: dict[str, Any]) -> dict[str, Any]:
-    """A metric argument (its ``expression`` a SQL text or an Ossie expression object) as an Ossie metric entity."""
+    """A metric argument (its ``expression`` a SQL text or an Ossie expression object) as an Ossie metric entity, its
+    SLayer ``label`` as ``display_name`` and its other presentation attributes in ``extended_metadata``."""
     expression = raw.get("expression")
-    entity = {k: v for k, v in raw.items() if v is not None}
+    entity = {k: v for k, v in raw.items() if v is not None and k != "label" and k not in METRIC_METADATA}
     entity["expression"] = portable_entity_expression(
         {"sql": expression} if isinstance(expression, str) else dict(expression or {}))
+    if raw.get("label") is not None:
+        entity["display_name"] = raw["label"]
+    held = {**(entity.get("extended_metadata") or {}),
+            **{k: raw[k] for k in METRIC_METADATA if raw.get(k) not in (None, False, [])}}
+    if held:
+        entity["extended_metadata"] = held
     return entity
 
 
@@ -86,9 +94,11 @@ def edited_document(doc: dict[str, Any], *, description: Any = UNSET, ai_context
     held = {_fold(m.get("name")): m for m in out.get("metrics") or []}
     for spec in metrics:
         if spec.slayer_only:
+            held = spec.entity.get("extended_metadata") or {}
             payload.metrics.append(ext.ModelMetricContent(
                 name=spec.name, expression=spec.text, description=spec.entity.get("description"),
-                datatype=spec.entity.get("datatype"), ai_context=spec.entity.get("ai_context")))
+                datatype=spec.entity.get("datatype"), ai_context=spec.entity.get("ai_context"),
+                label=spec.entity.get("display_name"), **{k: held.get(k) for k in METRIC_METADATA}))
         else:
             core.append({**held.get(_fold(spec.name), {}), **spec.entity})
     _set_or_pop(out, key="metrics", value=core)

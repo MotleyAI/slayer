@@ -31,7 +31,7 @@ from slayer.core.ossie_validity import (
 )
 from slayer.core.semantic_model import (
     FilteredMetric, MetricProblem, ModelScopedAnalysis, ModelScopedMetric, OssieDataset, OssieExpression,
-    SemanticModelDocument, ossie_validity_errors, validated_document,
+    SemanticModelDocument, metadata_attributes, ossie_validity_errors, validated_document,
 )
 from slayer.sql.dialects import dialect_for_ds_type, ossie_token
 from slayer.sql.ossie_dialects import (
@@ -176,8 +176,8 @@ def _field(field: Any, *, keys: tuple[set[str], set[str]], target: str, notes: l
     built = DatasetField(
         name=field.name, expression=expression,
         datatype=_OSSIE_TYPES[field.datatype] if field.datatype else None,
-        primary_key=field.name in primary, unique=field.name in unique,
-        label=field.label, description=field.description,
+        primary_key=field.name in primary, unique=field.name in unique, description=field.description,
+        **metadata_attributes(field),
     )
     label = f"field {field.name!r} of {dataset!r}"
     entry = read_entry(field.nonportable_extensions, kind="field", entity=field.name,
@@ -196,6 +196,8 @@ def with_ossie_meta(meta: dict[str, Any] | None, entity: Any) -> dict[str, Any] 
     if entity.ai_context is not None:
         ai = entity.ai_context
         out["osi_ai_context"] = ai.model_dump(exclude_none=True) if isinstance(ai, BaseModel) else ai
+    if getattr(entity, "label", None) is not None:
+        out["osi_label"] = entity.label
     foreign = [e.model_dump(exclude_none=True) for e in entity.nonportable_extensions or [] if not ext.is_slayer(e)]
     kept = out.pop("osi_nonportable_extensions", None)  # stashed ones core rejected, from the SLAYER entry
     foreign += [e for e in (kept if isinstance(kept, list) else []) if e not in foreign]
@@ -220,7 +222,8 @@ def _metric(metric: Any, *, target: str, names: set[str]) -> DatasetMetric:
     if reads_source_measure(_portable(metric.expression)):
         warning = SOURCE_MEASURE_REASON
     return DatasetMetric(name=metric.name, expression=expression, description=metric.description,
-                         datatype=_OSSIE_TYPES[metric.datatype] if metric.datatype else None, load_warning=warning)
+                         datatype=_OSSIE_TYPES[metric.datatype] if metric.datatype else None, load_warning=warning,
+                         **metadata_attributes(metric))
 
 
 def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: str, document: str,
@@ -404,13 +407,14 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
             name=m.name, semantic_model=doc.name, data_source=data_source, expression=expression,
             description=m.description, ai_context=m.ai_context,
             datatype=_OSSIE_TYPES[m.datatype] if m.datatype else None,
-            load_warning=problem or _unparseable(portable_text(expression)),
+            load_warning=problem or _unparseable(portable_text(expression)), **metadata_attributes(m),
         ))
     documented = len(metrics)
     if entry is not None:
         metrics += [ModelScopedMetric(name=m.name, semantic_model=doc.name, data_source=data_source,
                                       expression=m.expression, description=m.description, datatype=m.datatype,
-                                      slayer_held=True)
+                                      slayer_held=True, label=m.label, hidden=bool(m.hidden),
+                                      group_labels=m.group_labels, desired_direction=m.desired_direction)
                     for m in entry.payload.metrics]
     names = {m.name.casefold() for m in metrics}
     for i, metric in enumerate(metrics):

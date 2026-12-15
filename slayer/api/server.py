@@ -603,8 +603,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         if dataset is None:
             raise HTTPException(status_code=404, detail=f"Dataset '{name}' not found")
         data = dataset.model_dump(exclude_none=True)
-        if "fields" in data:
-            data["fields"] = [c for c in data["fields"] if not c.get("hidden")]
+        data["fields"] = [f.model_dump(exclude_none=True) for f in dataset.listed_fields]
+        data["metrics"] = [m.model_dump(exclude_none=True) for m in dataset.listed_metrics]
         return data
 
     @app.post(

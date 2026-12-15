@@ -156,8 +156,8 @@ def unexposed_members(
     out: list[SkippedName] = []
     taken: dict[str, str] = {}
     named: list[tuple[str, str, MemberKind]] = [
-        *((f.name, f.name, "field") for f in dataset.fields if not f.hidden),
-        *((m.name, m.name, "metric") for m in dataset.metrics if m.name is not None),
+        *((f.name, f.name, "field") for f in dataset.listed_fields),
+        *((m.name, m.name, "metric") for m in dataset.listed_metrics if m.name is not None),
         *((canonical_token(e), hop_field_name(e), "relationship")
           for e in graphql_hops(dataset, universe=universe, exposed=exposed)),
     ]

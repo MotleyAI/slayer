@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter
 
-from slayer.core.enums import DataType, ObjectKind
+from slayer.core.enums import DataType, DesiredDirection, ObjectKind
 from slayer.core.field_expression import Expression as FieldExpression
 from slayer.core.field_expression import unquoted_identifier
 from slayer.core.format import NumberFormat
@@ -79,10 +79,18 @@ class RelationshipPayload(_Payload):
             "fingerprint": True, "declarations": {"__all__": {"relationship": {"cardinality"}}}})
 
 
+#: A core metric's attributes Ossie holds (``display_name``, ``extended_metadata``), never written to its payload.
+CORE_METRIC_ATTRIBUTES = frozenset({"label", "hidden", "group_labels", "desired_direction"})
+
+
 class MetricPayload(_Payload):
     kind: Literal["metric"] = "metric"
     dataset: str
     metric: DatasetMetric
+
+    def content(self) -> dict[str, Any]:
+        return self.model_dump(mode="json", exclude_none=True, exclude={
+            "fingerprint": True, "metric": set(CORE_METRIC_ATTRIBUTES)})
 
 
 class FieldContent(BaseModel):
@@ -95,7 +103,8 @@ class FieldContent(BaseModel):
     sql: str | None = None
     filter: str | None = None
     datatype: DataType | None = None
-    hidden: bool = False
+    #: Read only: a payload written before this release held the field's hidden flag, now core's.
+    hidden: bool | None = None
     format: NumberFormat | None = None
     granularity: GranularitySpec | None = None
     time_zone: str | None = None
@@ -152,6 +161,10 @@ class ModelMetricContent(BaseModel):
     description: str | None = None
     datatype: DataType | None = None
     ai_context: Any = None
+    label: str | None = None
+    hidden: bool | None = None
+    group_labels: list[str] | None = None
+    desired_direction: DesiredDirection | None = None
 
 
 class RenamedRelationship(BaseModel):
@@ -292,7 +305,9 @@ def decode(data: dict[str, Any]) -> Payload:
     as written); raises ``ValueError`` when malformed or of an unknown version or kind."""
     version = data.get("version")
     if version not in (1, 2, 3):
-        return _ADAPTER.validate_python(data)
+        payload = _ADAPTER.validate_python(data)
+        payload._written = {k: v for k, v in data.items() if k != "fingerprint"}
+        return payload
     upgraded = {**renamed_expression_keys(_version_2(data) if version == 1 else data), "version": PAYLOAD_VERSION}
     legacy: dict[str, str] = {}
     if version != 3 and upgraded.get("kind") == "dataset" and isinstance(upgraded.get("fields"), list):

@@ -170,8 +170,8 @@ class _Stage:
         dataset = self.scope.datasets[owner]
         stored = owner not in self.scope.siblings
         if raw.get("sql") is None:
-            if stored and not _visible(dataset, name):
-                raise UnconvertibleStoredQueryError(f"{what}, which names no visible field of {owner!r}")
+            if stored and not _declared(dataset, name):
+                raise UnconvertibleStoredQueryError(f"{what}, which names no field of {owner!r}")
             return _ExtensionField(owner=owner, name=name, tree=Ref(name=name), derived=False, label=raw.get("label"))
         if stored and dataset.get_field(name) is not None:
             raise UnconvertibleStoredQueryError(f"{what}, named like a field of {owner!r}")
@@ -378,9 +378,9 @@ def extension_field_type(
     return stored_datatype(declared[found].get("type") or declared[found].get("datatype")) or DataType.STRING
 
 
-def _visible(dataset: SlayerDataset, name: str) -> bool:
-    field = dataset.get_field(name)
-    return field is not None and not field.hidden
+def _declared(dataset: SlayerDataset, name: str) -> bool:
+    """Whether ``dataset`` declares field ``name``; a hidden one counts, since hidden is only a listing."""
+    return dataset.get_field(name) is not None
 
 
 def _parts(ref: Any) -> Tuple[str, ...]:

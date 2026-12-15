@@ -22,7 +22,9 @@ from slayer.core.ossie_expression import OSIExpression
 from slayer.core.portable_sql import portable_sql
 from slayer.core.query import SlayerQuery
 from slayer.core.ossie_validity import content_key
-from slayer.core.semantic_model import OssieExpression, OssieRelationship, ossie_validity_errors
+from slayer.core.semantic_model import (
+    FIELD_METADATA, METRIC_METADATA, OssieExpression, OssieRelationship, ossie_validity_errors, write_metadata,
+)
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.warnings import NormalizationWarning, SlayerNormalizationWarning
 from slayer.sql.naming import as_sql_dialect
@@ -49,7 +51,7 @@ def core_datatype(datatype: DataType | None) -> str | None:
     return datatype.value if datatype.value in OSSIE_CORE_TYPES else "Opaque"
 
 
-_FIELD_ONLY = ("hidden", "format", "granularity", "time_zone", "allowed_aggregations", "meta", "filter", "element_type",
+_FIELD_ONLY = ("format", "granularity", "time_zone", "allowed_aggregations", "meta", "filter", "element_type",
                "db_type", "sampled", "sampled_values", "distinct_count")
 
 
@@ -563,12 +565,11 @@ class _Writer:
             entity = {"name": name, "expression": expression}
             lifted = self.lifted.get_field(name) if self.lifted is not None else None
             _lift(entity, lifted.meta if lifted is not None else None,
-                  keys=("ai_context", "is_time", "nonportable_extensions"))
+                  keys=("label", "ai_context", "is_time", "nonportable_extensions"))
             _find(doc["datasets"], self.new.name)["fields"].append(entity)  # type: ignore[index]
         elif not self._keeps_text(entity["expression"], field=field, expression=expression):
             entity["expression"] = expression
-        if old is None or field.label != old.label:
-            _set(entity, "label", field.label)
+        write_metadata(entity, new=field, old=old, keys=FIELD_METADATA)
         if old is None or field.description != old.description:
             _set(entity, "description", field.description)
         if old is None or field.datatype != old.datatype:
@@ -731,7 +732,7 @@ class _Writer:
     @staticmethod
     def _entry_only(metric: DatasetMetric) -> bool:
         """Whether ``metric`` holds content only its ``SLAYER`` entry stores."""
-        return metric.label is not None or metric.meta is not None or (
+        return metric.meta is not None or (
             metric.datatype is not None and metric.datatype.value not in OSSIE_CORE_TYPES)
 
     def _core_metric(self, metric: DatasetMetric, *, old: DatasetMetric | None) -> bool:
@@ -775,6 +776,7 @@ class _Writer:
         if old is None or metric.datatype != old.datatype:
             core_type = metric.datatype.value if metric.datatype is not None else None
             _set(entity, "datatype", core_type if core_type in OSSIE_CORE_TYPES else None)
+        write_metadata(entity, new=metric, old=old, keys=METRIC_METADATA)
         set_slayer(entity, self._metric_entry(metric, core=entity["expression"]) if own else None)
 
     def _new_core_metric(self, name: str, *, expression: dict[str, Any]) -> dict[str, Any]:
@@ -854,7 +856,7 @@ class _Writer:
 
 
 #: The ``osi_*`` stash keys core holds once lifted (``osi_unique_keys`` keeps the keys core rejects).
-_LIFTED = ("osi_ai_context", "osi_is_time", "osi_nonportable_extensions")
+_LIFTED = ("osi_ai_context", "osi_is_time", "osi_label", "osi_nonportable_extensions")
 
 
 def _own_meta(meta: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -962,7 +964,8 @@ def with_metrics_in_slayer(doc: dict[str, Any], *, names: AbstractSet[str]) -> d
     _set(out, "metrics", kept or None)
     payload = document_payload(out)
     payload.metrics.extend(ext.ModelMetricContent(
-        name=m["name"], expression=as_expression(m["expression"]),
-        description=m.get("description"), datatype=m.get("datatype")) for m in moved)
+        name=m["name"], expression=as_expression(m["expression"]), description=m.get("description"),
+        datatype=m.get("datatype"), label=m.get("display_name"),
+        **{k: (m.get("extended_metadata") or {}).get(k) for k in METRIC_METADATA}) for m in moved)
     with_document_payload(out, payload)
     return out

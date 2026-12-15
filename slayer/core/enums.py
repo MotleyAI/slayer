@@ -426,6 +426,12 @@ def to_ossie_cardinality(cardinality: "RelationshipCardinality | None") -> str |
 # YAML/SQLite without an enum-serialisation round-trip.
 ObjectKind = Literal["table", "view", "materialized_view"]
 
+#: Ossie ``extended_metadata`` vocabularies: presentation hints that never change a query result.
+DefaultAggregation = Literal["sum", "avg", "min", "max", "count", "count_distinct", "median", "stddev", "variance",
+                             "none"]
+DefaultTimeGranularity = Literal["day", "week", "month", "quarter", "year", "auto"]
+DesiredDirection = Literal["higher_is_better", "lower_is_better", "neutral"]
+
 
 # ---------------------------------------------------------------------------
 # Aggregation constants

@@ -32,6 +32,7 @@ from tests._stored_format_fixtures import DS, STORAGES, make_storage, slayer_ent
 from tests._stored_upgrade_fixtures import (
     ORDERS_ROWS,
     customers_v10,
+    metric_total,
     orders_v10,
     query_backed_v10,
     raw_store,
@@ -398,7 +399,7 @@ async def test_a_stored_querys_extension_may_name_a_hidden_field(tmp_path: Path)
     ])
     assert await storage.get_dataset("by_status", data_source=DS) is not None
     resp = await run(storage, {"population": "by_status", "metrics": ["sum(by_status.rev)"]})
-    assert float(resp.data[0]["sum(by_status.rev)"]) == pytest.approx(sum(r[4] for r in ORDERS_ROWS))
+    assert metric_total(resp, metric="rev_sum") == pytest.approx(sum(r[4] for r in ORDERS_ROWS))
     public = AccessFilteredStorage(storage, tags=[], bypass=False)
     assert await public.get_dataset("by_status", data_source=DS) is not None
     assert await public.get_dataset("by_region", data_source=DS) is None

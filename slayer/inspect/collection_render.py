@@ -38,7 +38,7 @@ _NO_DATASOURCES = (
 
 
 def _visible_field_count(dataset: SlayerDataset) -> int:
-    return sum(1 for c in dataset.fields if not c.hidden)
+    return len(dataset.listed_fields)
 
 
 def _relationship_targets(
@@ -199,7 +199,7 @@ def _datasets_summary_json(
                 "name": m.name,
                 "description": desc(m.description),
                 "field_count": _visible_field_count(m),
-                "metric_names": [mm.name for mm in m.metrics],
+                "metric_names": [mm.name for mm in m.listed_metrics],
                 "relationships_to": _relationship_targets(m, datasets),
                 **({"semantic_model": m.semantic_model} if m.semantic_model else {}),
                 **_inherited_payload(m, errors),
@@ -218,7 +218,7 @@ def _datasets_summary_json(
                         **({"element_type": str(c.element_type)} if c.element_type is not None else {}),
                         "description": desc(c.description),
                     }
-                    for c in m.fields if not c.hidden
+                    for c in m.listed_fields
                 ],
                 "metrics": [
                     {
@@ -226,7 +226,7 @@ def _datasets_summary_json(
                         "expression": mm.text,
                         "description": desc(mm.description),
                     }
-                    for mm in m.metrics
+                    for mm in m.listed_metrics
                 ],
                 "relationships_to": _relationship_targets(m, datasets),
                 **({"semantic_model": m.semantic_model} if m.semantic_model else {}),
@@ -274,7 +274,7 @@ def _append_compact_dataset_lines(
     all_datasets: list[SlayerDataset] | None = None,
 ) -> None:
     dataset_lines.append(f"Fields: {_visible_field_count(m)}")
-    metric_names = ", ".join(mm.name for mm in m.metrics if mm.name is not None)
+    metric_names = ", ".join(mm.name for mm in m.listed_metrics if mm.name is not None)
     dataset_lines.append(f"Metrics: {metric_names}")
     targets = _relationship_targets(m, all_datasets)
     if targets:
@@ -290,7 +290,7 @@ def _append_verbose_dataset_lines(
 ) -> None:
     col_rows = [
         {"name": c.name, "datatype": field_type_text(c), "description": desc(c.description)}
-        for c in m.fields if not c.hidden
+        for c in m.listed_fields
     ]
     dataset_lines.extend([
         f"**Fields ({len(col_rows)}):**",
@@ -301,7 +301,7 @@ def _append_verbose_dataset_lines(
 
     metric_rows = [
         {"name": mm.name, "expression": mm.text, "description": desc(mm.description)}
-        for mm in m.metrics
+        for mm in m.listed_metrics
     ]
     dataset_lines.extend([
         f"**Metrics ({len(metric_rows)}):**",

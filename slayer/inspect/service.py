@@ -889,7 +889,7 @@ class InspectService:
         descriptions_max_chars: int | None,
         warnings: list[str],
     ) -> _OneResult:
-        if entity_type == "metric" and "." not in reference:
+        if entity_type == "metric" and reference.count(".") <= 1:
             scoped = await self._inspect_model_scoped(reference=reference, fmt=fmt, warnings=warnings)
             if scoped is not None:
                 return scoped
@@ -1016,11 +1016,15 @@ class InspectService:
         return {concept: sorted(ids) for concept, ids in out.items()}
 
     async def _inspect_model_scoped(self, *, reference: str, fmt: str, warnings: list[str]) -> _OneResult | None:
-        """A bare model-scoped metric name, rendered as such; ``None`` when no datasource declares one."""
+        """A model-scoped metric named bare or as ``<datasource>.<name>``, rendered as such; ``None`` when no datasource
+        declares one."""
+        hint, _, bare = reference.rpartition(".")
         found = []
         for ds in await self._storage.list_datasources():
+            if hint and ds != hint:
+                continue
             metrics = await self._storage.list_model_scoped_metrics(ds)
-            name = match_name(name=reference, declared=[m.name for m in metrics], quoted=False)
+            name = match_name(name=bare, declared=[m.name for m in metrics], quoted=False)
             found.extend(m for m in metrics if m.name == name)
         if not found:
             return None

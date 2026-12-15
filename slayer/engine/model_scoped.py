@@ -64,13 +64,15 @@ def expand_model_scoped(query: SlayerQuery, *, scope: ModelScope) -> SlayerQuery
 
 
 def _metric_entry(m: QueryMetric, *, scope: ModelScope, aliases: Sequence[str]) -> QueryMetric:
-    """``m`` expanded; a bare model-scoped metric keys by its declared name."""
+    """``m`` expanded; a bare model-scoped metric keys by its declared name and, unless the entry gives one, takes its
+    display label."""
     own = [a for a in aliases if a != m.alias] if m.alias else aliases
     named = None if m.alias else scope.bare(m.metric, aliases=own)
     expanded = scope.text(m.metric, aliases=own)
     if expanded == m.metric:
         return m
-    return m.model_copy(update={"metric": expanded, **({"alias": named.name} if named else {})})
+    labelled = {"label": named.label} if named is not None and m.label is None and named.label is not None else {}
+    return m.model_copy(update={"metric": expanded, **({"alias": named.name} if named else {}), **labelled})
 
 
 def _without(aliases: Sequence[str], name: Optional[str]) -> Sequence[str]:

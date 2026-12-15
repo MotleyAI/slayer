@@ -44,6 +44,7 @@ from slayer.core.models import (
     DatasetRelationship,
     DatasetMetric,
     SlayerDataset,
+    listed,
 )
 from slayer.core.format import encode_json, encode_text
 from slayer.core.granularity import CustomGranularity
@@ -938,7 +939,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             fmt=fmt,
             compact=compact,
             inherited_errors=inherited_errors,
-            model_metrics=await storage.list_model_scoped_metrics(datasource_name),
+            model_metrics=[m for m in await storage.list_model_scoped_metrics(datasource_name) if listed(m)],
             ignored=await storage.ignored_entities(datasource_name),
         )
 
