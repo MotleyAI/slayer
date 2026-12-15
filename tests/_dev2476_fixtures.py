@@ -28,7 +28,7 @@ from slayer.storage.base import StorageBackend
 from tests._dev2243_fixtures import CORPUS, make_storage
 from tests._dev2474_fixtures import (
     FLIGHTS, FLIGHTS_DS, FLIGHTS_MAPPING, FLIGHTS_MODEL, SAP, SAP_DS, SAP_MAPPING, SAP_MODEL, component, concept,
-    dump, edited, example, mapping_text, ontology_text, rel,
+    dump, edited, example, mapping_text, ontology_text, owned, rel,
 )
 from tests._dev2475_fixtures import _TABLES as FLIGHT_TABLES
 from tests._dev2475_fixtures import flights_model
@@ -196,7 +196,7 @@ def named_like_the_concepts() -> Documents:
 def flights_with(concept_name: str, *relationships: dict[str, Any]) -> str:
     """The flights ontology with ``relationships`` added to ``concept_name``."""
     def change(document: dict[str, Any]) -> None:
-        component(document, concept_name)["relationships"] += list(relationships)
+        component(document, concept_name)["relationships"] += [owned(concept_name, r) for r in relationships]
     return edited(example("flights.ontology.yaml"), change)
 
 

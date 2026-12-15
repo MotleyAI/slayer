@@ -50,7 +50,7 @@ for item in json.loads(open(sys.argv[2], encoding="utf-8").read()):
         if not path.is_absolute() and target.is_relative_to(base.resolve()):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
-    schema = schemas["ontology" if isinstance(document, dict) and "ontology" in document else "mapping"]
+    schema = schemas["ontology" if isinstance(document, dict) and "concepts" in document else "mapping"]
     try:
         found = validate.validate_document(document, schema, base)
     except Exception as exc:
@@ -93,18 +93,11 @@ def test_the_harvest_holds_rejected_and_accepted_cases(upstream: dict[str, list[
     assert not all(verdicts)
 
 
-#: Examples in the frozen spec's ontology keys, which the driver does not read as ontologies yet.
-_RENAMED_KEYS = frozenset({"flights.ontology.yaml", "flights.yaml", "people.ontology.yaml",
-                           "sap_business_partner.ontology.yaml", "foaf_owl_import.yaml"})
-
-
-@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason="DEV-2667: the ontology keys of the frozen spec"))
-                                  if n in _RENAMED_KEYS else n for n in ONTOLOGY_EXAMPLES])
+@pytest.mark.parametrize("name", ONTOLOGY_EXAMPLES)
 def test_every_example_passes_the_vendored_validator(upstream: dict[str, list[str]], name: str) -> None:
     assert upstream[name] == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="DEV-2667: the ontology keys of the frozen spec")
 async def test_every_example_is_accepted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     offline(monkeypatch)
     for files, data_source in [
@@ -112,6 +105,7 @@ async def test_every_example_is_accepted(tmp_path: Path, monkeypatch: pytest.Mon
         (("flights.yaml",), "flights"),
         (("sap_business_partner.ontology.yaml", "sap_business_partner.semantic_model.yaml",
           "sap_business_partner.mapping.yaml"), "sap"),
+        (("people.ontology.yaml", "people.semantic_model.yaml", "people.mapping.yaml"), "people"),
         (("foaf_owl_import.yaml",), "anywhere"),
     ]:
         base = tmp_path / files[0]

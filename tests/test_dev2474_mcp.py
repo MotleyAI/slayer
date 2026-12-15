@@ -19,7 +19,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev2474_fixtures import (
     FLIGHTS, FLIGHTS_DS, FLIGHTS_MAPPING, FLIGHTS_MODEL, component, concept_mapping, edited, empty_store, example,
-    flights_store, load, rel,
+    flights_store, load, owned, rel,
 )
 
 NEW_TOOLS = {
@@ -130,20 +130,20 @@ async def test_an_agent_edits_one_concept(tmp_path: Path) -> None:
     await mcp_text(storage, "edit_ontology", name=FLIGHTS, concepts=[carrier_with_country()])
     after = await storage.get_ontology_text(FLIGHTS)
     assert after is not None
-    head, tail = before.split("\n- concept: Carrier\n")[0], before.split("\n- concept: RouteId\n")[1]
+    head, tail = before.split("\n- name: Carrier\n")[0], before.split("\n- name: RouteId\n")[1]
     assert after.startswith(head)
     assert after.endswith(tail)
     expected = load(before)
-    expected["ontology"] = [carrier_with_country() if c["concept"] == "Carrier" else c for c in expected["ontology"]]
+    expected["concepts"] = [carrier_with_country() if c["name"] == "Carrier" else c for c in expected["concepts"]]
     assert load(after) == expected
     assert await storage.ontology_mapping_problems(FLIGHTS_MAPPING, FLIGHTS_DS) == []
 
 
 async def test_edit_ontology_adds_and_removes_concepts_and_relationships(tmp_path: Path) -> None:
     storage = await flights_store("yaml", tmp_path)
-    gate = {"concept": "Gate", "type": "EntityType", "description": "A boarding gate."}
+    gate = {"name": "Gate", "type": "EntityType", "description": "A boarding gate."}
     await mcp_text(storage, "edit_ontology", name=FLIGHTS, description="Flights, edited.", concepts=[gate],
-                   relationships=[{"concept": "Carrier", "relationship": rel("country", "String")}])
+                   relationships=[{"concept": "Carrier", "relationship": owned("Carrier", rel("country", "String"))}])
     edited_doc = load(await storage.get_ontology_text(FLIGHTS) or "")
     assert edited_doc["description"] == "Flights, edited."
     assert component(edited_doc, "Gate") == gate
@@ -152,8 +152,8 @@ async def test_edit_ontology_adds_and_removes_concepts_and_relationships(tmp_pat
     await mcp_text(storage, "edit_ontology", name=FLIGHTS, remove_concepts=["Gate"],
                    remove_relationships=["Carrier.country"])
     restored = load(await storage.get_ontology_text(FLIGHTS) or "")
-    assert [c["concept"] for c in restored["ontology"]] == [c["concept"] for c in load(example(
-        "flights.ontology.yaml"))["ontology"]]
+    assert [c["name"] for c in restored["concepts"]] == [c["name"] for c in load(example(
+        "flights.ontology.yaml"))["concepts"]]
     assert "country" not in [r["name"] for r in component(restored, "Carrier")["relationships"]]
 
 
@@ -165,7 +165,7 @@ async def test_edit_ontology_document_level_fields(tmp_path: Path) -> None:
     assert document["ai_context"] == "Use for flight delay analysis."
     assert document["prefixes"] == {"ex": "http://example.org/"}
     assert document["requires"] == ["COUNT[Flight] > 0"]
-    assert document["ontology"] == load(example("flights.ontology.yaml"))["ontology"]
+    assert document["concepts"] == load(example("flights.ontology.yaml"))["concepts"]
 
 
 async def test_edit_ontology_mapping_references(tmp_path: Path) -> None:
