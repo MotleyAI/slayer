@@ -26,4 +26,4 @@
 
 ## 3. Landing (pr-review)
 
-- [ ] 3.1 PR into `main` with a green full tier
+- [x] 3.1 PR into `main` with a green full tier
