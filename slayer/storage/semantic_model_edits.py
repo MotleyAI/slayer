@@ -92,6 +92,16 @@ def with_datasets(doc: dict[str, Any], datasets: list[SlayerDataset], *, reader:
     return out
 
 
+def _slayer_only_metric(spec: MetricSpec) -> ext.ModelMetricContent:
+    """``spec`` as the document's ``SLAYER`` entry holds a metric core cannot; a cleared value is left unset."""
+    metadata = spec.entity.get("extended_metadata") or {}
+    kept = {k: metadata.get(k) for k in METRIC_METADATA}
+    return ext.ModelMetricContent(
+        name=spec.name, expression=spec.text, description=spec.entity.get("description"),
+        datatype=spec.entity.get("datatype"), ai_context=spec.entity.get("ai_context"),
+        label=spec.entity.get("display_name"), **{k: None if v in _CLEARED else v for k, v in kept.items()})
+
+
 def edited_document(doc: dict[str, Any], *, description: Any = UNSET, ai_context: Any = UNSET,
                     metrics: Sequence[MetricSpec] = (), remove_metrics: Sequence[str] = (),
                     relationships: Sequence[dict[str, Any]] = (), remove_relationships: Sequence[str] = (),
@@ -111,12 +121,7 @@ def edited_document(doc: dict[str, Any], *, description: Any = UNSET, ai_context
     held = {_fold(m.get("name")): m for m in out.get("metrics") or []}
     for spec in metrics:
         if spec.slayer_only:
-            metadata = spec.entity.get("extended_metadata") or {}
-            payload.metrics.append(ext.ModelMetricContent(
-                name=spec.name, expression=spec.text, description=spec.entity.get("description"),
-                datatype=spec.entity.get("datatype"), ai_context=spec.entity.get("ai_context"),
-                label=spec.entity.get("display_name"),
-                **{k: None if (v := metadata.get(k)) in _CLEARED else v for k in METRIC_METADATA}))
+            payload.metrics.append(_slayer_only_metric(spec))
         else:
             core.append(_replaced_core_metric(held.get(_fold(spec.name), {}), spec.entity))
     _set_or_pop(out, key="metrics", value=core)
