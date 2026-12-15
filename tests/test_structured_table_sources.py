@@ -13,10 +13,12 @@ import pytest
 import sqlalchemy as sa
 import yaml
 
+from slayer.core import slayer_extension as ext
 from slayer.core.errors import OssieDocumentInvalidError
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.live_schema.ingestion import ingest_datasource_idempotent
+from slayer.sql.ossie_dialects import source_digest
 from slayer.storage.base import StorageBackend
 from tests._dev2243_fixtures import DS, STORAGES, document_text, field, make_storage, semantic_model_module, store_document
 from tests._engine_helpers import disposable_engine, owned_query_engine
@@ -248,11 +250,16 @@ async def test_the_slayer_entry_fingerprint_covers_a_structured_source(tmp_path:
     await storage.save_dataset((await must_get(storage, "t")).model_copy(update={"hidden": True}))
     stored = stored_dataset("yaml", tmp_path, "t")
     assert stored["source"] == table("main", "eu.customers")
-    assert slayer_entry(stored) is not None
+    data = slayer_entry(stored)
+    assert data is not None
+    payload = ext.decode(data)
+    assert ext.matches(payload, ossie=source_digest(stored["source"], reader="duckdb"))
+    assert not ext.matches(payload, ossie=source_digest(table("main", "eu.other"), reader="duckdb"))
     assert (await must_get(make_storage("yaml", tmp_path), "t")).hidden is True
     path = folder(tmp_path) / model_file("yaml", tmp_path, "sales")
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     doc["datasets"][0]["source"]["identifier"] = ["main", "eu.other"]
     path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
     edited = await must_get(make_storage("yaml", tmp_path), "t")
-    assert (edited.sql_table, edited.hidden) == ('main."eu.other"', False)
+    # Ossie core has no dataset ``hidden``, so a stale entry still applies it.
+    assert (edited.sql_table, edited.hidden) == ('main."eu.other"', True)

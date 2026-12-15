@@ -123,5 +123,10 @@ def expression_digest(expression: OSIExpression) -> list[Any]:
     ]
 
 
-def source_digest(source: str, *, reader: str) -> str:
-    return _normalized(source, reader)
+def source_digest(source: Any, *, reader: str) -> Any:
+    """A dataset ``source`` normalized: a string through ``reader``, a structured one as its kind and parts."""
+    if isinstance(source, BaseModel):
+        source = source.model_dump()
+    if isinstance(source, dict):
+        return [source.get("kind"), list(source.get("identifier") or [])]
+    return _normalized(str(source), reader)

@@ -1,7 +1,8 @@
 """Parse an OSI ``Dataset.source`` into its physical components.
 
 ``source`` is either a dotted physical identifier (``[catalog.]db.schema.table``,
-optionally quoted per segment) or a raw SQL query. The identifier form is read
+optionally quoted per segment), a raw SQL query, or a structured ``{kind: table,
+identifier: [...]}`` whose parts are exact names. The identifier form is read
 with the datasource dialect's identifier rules, table-last / schema-second-last /
 database-the-rest; the query form is carried through to SLayer sql-mode.
 
@@ -13,6 +14,8 @@ point for future per-database routing.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from typing import Any
 
 from pydantic import BaseModel
 from sqlglot import exp
@@ -65,8 +68,24 @@ def _looks_like_query(s: str, *, read: str | None) -> bool:
     return stripped.startswith("(") or any(ch.isspace() for ch in unquoted) or bool(_SELECT_RE.search(unquoted))
 
 
-def parse_source(source: str, *, dialect: SqlDialect | None = None) -> ParsedSource:
-    """Parse an OSI ``Dataset.source`` string, an identifier read with ``dialect`` (default: Postgres)."""
+def table_identifier(source: Any) -> list[str] | None:
+    """A structured ``source``'s name parts, outermost first; ``None`` for a string source."""
+    if isinstance(source, BaseModel):
+        source = source.model_dump()
+    if not isinstance(source, dict):
+        return None
+    parts = source.get("identifier")
+    return [str(p) for p in parts] if isinstance(parts, list) else []
+
+
+def parse_source(source: Any, *, dialect: SqlDialect | None = None) -> ParsedSource:
+    """Parse an OSI ``Dataset.source``: a string, an identifier read with ``dialect`` (default: Postgres), or a
+    structured table source."""
+    parts_of = table_identifier(source)
+    if parts_of is not None:
+        return ParsedSource(database=".".join(parts_of[:-2]) or None if len(parts_of) >= 3 else None,
+                            schema_name=parts_of[-2] if len(parts_of) >= 2 else None, schema_quoted=True,
+                            table=parts_of[-1] if parts_of else None, table_quoted=True)
     read = dialect.sqlglot_name if dialect else None
     if _looks_like_query(source, read=read):
         return ParsedSource(is_query=True, query=source.strip())
@@ -137,9 +156,38 @@ def ossie_source(sql_table: str, *, dialect: SqlDialect | None = None) -> str:
     return ".".join(out)
 
 
-def source_table(source: str, *, dialect: SqlDialect | None = None) -> str:
-    """A table-form Ossie ``source`` read by Ossie's identifier rule, as the ``sql_table`` SLayer's table-name rule reads
-    as the same table: an unquoted part folded as the database folds it, every other part as written."""
+def _fold(dialect: SqlDialect | None) -> Callable[[str], str]:
+    return dialect.unquoted_identifier if dialect is not None else str.lower
+
+
+def table_name(parts: list[str], *, dialect: SqlDialect | None = None) -> str:
+    """The ``sql_table`` naming exactly the table ``parts``: a part quoted only where SLayer would not read it
+    unquoted as itself."""
+    read, fold = dialect.sqlglot_name if dialect else None, _fold(dialect)
+    return ".".join(exp.Identifier(this=p, quoted=not (_PLAIN.fullmatch(p) and fold(p) == p)).sql(dialect=read)
+                    for p in parts)
+
+
+def structured_source(sql_table: str, *, dialect: SqlDialect | None = None) -> dict[str, Any] | None:
+    """The structured ``source`` naming the table ``sql_table`` reads as: a quoted part as written, an unquoted part
+    as the database folds it; ``None`` when it does not read as a name."""
+    read = dialect.sqlglot_name if dialect else None
+    parts = _parts(sql_table.strip(), read=read)
+    if parts is None:
+        return None
+    quotes = _identifier_quotes(read)
+    fold = _fold(dialect)
+    names = [p[1:-1].replace(quotes[p[0]] * 2, quotes[p[0]]) if quoted else fold(p) for p, quoted in parts]
+    return {"kind": "table", "identifier": names}
+
+
+def source_table(source: Any, *, dialect: SqlDialect | None = None) -> str:
+    """A table-form Ossie ``source`` as the ``sql_table`` SLayer's table-name rule reads as the same table: a string
+    read by Ossie's identifier rule (an unquoted part folded as the database folds it, every other part as written),
+    a structured one by its parts."""
+    parts_of = table_identifier(source)
+    if parts_of is not None:
+        return table_name(parts_of, dialect=dialect)
     stripped = source.strip()
     parts = _parts(stripped, read=dialect.sqlglot_name if dialect else None)
     if parts is None:

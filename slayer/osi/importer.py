@@ -535,7 +535,7 @@ class _Importer:
 
     async def _introspected(self, *, client: Any, dataset: dict[str, Any]) -> SlayerDataset | None:
         """The legacy dataset's introspected source table; ``None`` for a query source."""
-        parsed = parse_source(str(dataset.get("source", "")))
+        parsed = parse_source(dataset.get("source", ""))
         if parsed.is_query or parsed.table is None:
             return None
         try:

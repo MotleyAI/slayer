@@ -27,7 +27,7 @@ from slayer.core.deprecation import outside_stacklevel
 from slayer.core.warnings import NormalizationWarning, SlayerNormalizationWarning
 from slayer.sql.naming import as_sql_dialect
 from slayer.sql.ossie_dialects import ANSI_SQL, OSSIE_SQL, Candidate, expression_digest, read, reader_for, render, source_digest
-from slayer.sql.ossie_source import ossie_source, parse_source, source_table
+from slayer.sql.ossie_source import ossie_source, parse_source, source_table, structured_source, table_identifier
 from slayer.storage.document_extensions import restored_relationship
 from slayer.storage.ossie_render import Admission
 
@@ -302,24 +302,34 @@ def field_payload(field: DatasetField, *, core_expression: dict[str, Any], targe
                       ossie=expression_digest(OSIExpression.model_validate(core_expression)))
 
 
-def core_source(source: str, *, reader: str | None = None) -> tuple[str | None, str | None]:
+def core_source(source: Any, *, reader: str | None = None) -> tuple[str | None, str | None]:
     """``(sql_table, sql)`` an Ossie ``source`` loads as on a ``reader`` (sqlglot name) database: a table read by
-    Ossie's identifier rule, spelled for SLayer's table-name rule."""
+    Ossie's identifier rule (a structured one by its parts), spelled for SLayer's table-name rule."""
     dialect = as_sql_dialect(reader)
+    if table_identifier(source) is not None:
+        return source_table(source, dialect=dialect), None
     parsed = parse_source(source, dialect=dialect)
     return (None, parsed.query) if parsed.is_query else (source_table(source, dialect=dialect), None)
 
 
-def stored_source(dataset: SlayerDataset, *, reader: str | None) -> str:
-    """The core ``source`` a writer stores for ``dataset``: its table spelled for Ossie's identifier rule, its SQL, or
-    (query-backed) its name."""
+def stored_source(dataset: SlayerDataset, *, reader: str | None, held: Any = None) -> str | dict[str, Any]:
+    """The core ``source`` a writer stores for ``dataset``: its table spelled for Ossie's identifier rule (structured
+    when ``held``, the source it replaces, is), its SQL, or (query-backed) its name."""
+    dialect = as_sql_dialect(reader)
+    if dataset.sql_table and table_identifier(held) is not None:
+        structured = structured_source(dataset.sql_table, dialect=dialect)
+        if structured is not None:
+            return structured
     if dataset.sql_table:
-        return ossie_source(dataset.sql_table, dialect=as_sql_dialect(reader))
+        return ossie_source(dataset.sql_table, dialect=dialect)
     return dataset.sql or dataset.name
 
 
-def _names_source(dataset: SlayerDataset, *, source: str, reader: str) -> bool:
+def _names_source(dataset: SlayerDataset, *, source: Any, reader: str) -> bool:
     """Whether core ``source`` reads as ``dataset``'s own table or SQL."""
+    if table_identifier(source) is not None and dataset.sql_table and not dataset.sql:
+        structured = structured_source(dataset.sql_table, dialect=as_sql_dialect(reader))
+        return structured is not None and structured["identifier"] == table_identifier(source)
     sql_table, sql = core_source(source, reader=reader)
     if dataset.sql is not None or sql is not None:
         return (dataset.sql or "").strip() == (sql or "").strip() and not dataset.sql_table
@@ -336,7 +346,7 @@ def _stored_query(query: Any) -> dict[str, Any]:
     return {"version": query.version, **written} if isinstance(query, SlayerQuery) else written
 
 
-def dataset_payload(dataset: SlayerDataset, *, source: str, reader: str, fields: list[DatasetField],
+def dataset_payload(dataset: SlayerDataset, *, source: Any, reader: str, fields: list[DatasetField],
                     metrics: list[DatasetMetric], relationships: list[DatasetRelationship]) -> dict[str, Any] | None:
     """``dataset``'s SLayer-only attributes and members as a ``SLAYER`` entry; ``None`` when it has none."""
     structure = ext.SourceStructure()
@@ -511,7 +521,7 @@ class _Writer:
             _set(entry, "description", self.new.description)
         if self.old is not None and (self.new.sql_table, self.new.sql) != (self.old.sql_table, self.old.sql) and (
                 self.new.sql_table or self.new.sql):
-            entry["source"] = stored_source(self.new, reader=self.reader)
+            entry["source"] = stored_source(self.new, reader=self.reader, held=entry.get("source"))
         self._fields()
         self._keys()
         self._settle_stashed_keys()

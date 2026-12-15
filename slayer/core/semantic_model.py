@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
 from slayer.core.enums import DataType, OssieCardinality
 from slayer.core.errors import OssieErrorCode
@@ -15,7 +15,7 @@ from slayer.core.slayer_extension import checked
 __all__ = [
     "OSSIE_VERSION", "AIContext", "AIContextObject", "DialectExpression", "Dimension", "NonportableExtension",
     "FilteredMetric", "MetricProblem", "ModelScopedAnalysis", "ModelScopedMetric", "OssieDataset", "OssieDatatype",
-    "OssieExpression", "OssieField", "OssieMetric", "OssieRelationship", "SemanticModelDocument",
+    "OssieExpression", "OssieField", "OssieMetric", "OssieRelationship", "SemanticModelDocument", "TableSource",
     "ossie_validity_errors", "shape_problem",
 ]
 
@@ -88,9 +88,22 @@ class OssieMetric(_Extensible):
     ai_context: AIContext | None = None
 
 
+class TableSource(_Strict):
+    """A structured table source: name parts, outermost first, each one name as stored."""
+
+    kind: Literal["table"]
+    identifier: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+
+def _supported_source(value: Any) -> Any:
+    if isinstance(value, dict) and value.get("kind") != "table":
+        raise ValueError(f"source kind {value.get('kind')!r} is not supported; SLayer supports `table`")
+    return value
+
+
 class OssieDataset(_Extensible):
     name: str = Field(min_length=1)
-    source: str = Field(min_length=1)
+    source: Annotated[Annotated[str, Field(min_length=1)] | TableSource, BeforeValidator(_supported_source)]
     primary_key: list[str] | None = Field(default=None, min_length=1)
     unique_keys: list[list[str]] | None = Field(default=None, min_length=1)
     description: str | None = None

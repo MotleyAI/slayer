@@ -34,7 +34,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ingest_report import ConversionReport, ConversionWarning
 from slayer.core import slayer_extension as ext
 from slayer.sql.ossie_dialects import expression_digest, source_digest
-from slayer.sql.ossie_source import ossie_source
+from slayer.sql.ossie_source import ossie_source, source_table, table_identifier
 from slayer.osi.yaml_writer import dump_yaml
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.ossie_validity import parse_ossie_sql
@@ -88,8 +88,9 @@ def _source_changes_core(source: ext.SourceStructure, *, core: Any, dialect: Sql
     """Whether a dataset's ``SLAYER`` source structure means anything but its core ``source``."""
     if source.filters or source.source_queries or source.sql or source.query_variables:
         return True
+    core_table = source_table(core, dialect=dialect) if table_identifier(core) is not None else str(core or "")
     return source.sql_table is not None and ossie_source(source.sql_table, dialect=dialect) != ossie_source(
-        str(core or ""), dialect=dialect)
+        core_table, dialect=dialect)
 
 
 def _dataset_changes_core(entity: dict[str, Any], *, dialect: SqlDialect, members: bool = True) -> bool:
@@ -165,7 +166,7 @@ class _Exporter(OssieRenderer):
         """What core holds of loaded dataset ``name`` as the export renders it."""
         if name not in self._admissions:
             self._admissions[name] = admission(
-                self.datasets[name], config=self.config, source=str(self._entities[name].get("source")),
+                self.datasets[name], config=self.config, source=self._entities[name].get("source"),
                 peers=self.datasets, stored=self._entities)
         return self._admissions[name]
 
@@ -614,7 +615,7 @@ def _member_digest(entity: dict[str, Any]) -> Any:
 
 def exported_dataset(entity: dict[str, Any], *, reader: str) -> dict[str, Any]:
     """A stored dataset entity, its fields and metrics with their ``SLAYER`` entries as an export writes them."""
-    out = _exported_entry(entity, ossie=source_digest(str(entity.get("source")), reader=reader))
+    out = _exported_entry(entity, ossie=source_digest(entity.get("source"), reader=reader))
     for key in ("fields", "metrics"):
         if out.get(key):
             out = {**out, key: [_exported_entry(m, ossie=_member_digest(m)) for m in out[key]]}

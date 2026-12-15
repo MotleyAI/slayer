@@ -121,7 +121,7 @@ class RenderedDataset(BaseModel):
 
     dataset: SlayerDataset
     graph: SlayerDataset
-    source: str
+    source: str | dict[str, Any]
     structure: ext.SourceStructure
     osi_fields: dict[str, dict[str, Any]] = {}
     fields: dict[str, DatasetField] = {}
@@ -1148,7 +1148,7 @@ class Admission(BaseModel):
     unique_keys: list[list[str]] = []
 
 
-def admission(dataset: SlayerDataset, *, config: DatasourceConfig, source: str, peers: Mapping[str, SlayerDataset],
+def admission(dataset: SlayerDataset, *, config: DatasourceConfig, source: str | dict[str, Any], peers: Mapping[str, SlayerDataset],
               stored: Mapping[str, dict[str, Any]]) -> Admission:
     """``dataset`` (stored with core ``source``) rendered among its datasource's other datasets ``peers``, those
     ``stored`` already as their stored entities; a peer is rendered only when the rendering reads it."""

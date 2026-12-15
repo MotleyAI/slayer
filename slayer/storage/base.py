@@ -1420,8 +1420,8 @@ class StorageBackend(ABC):
         if self._supports_stored_format():
             stored = stored_entities(await self._read_folder(data_source))
         reader = dialect_for_ds_type(config.type).sqlglot_name
-        return lambda dataset: admission(dataset, config=config, source=stored_source(dataset, reader=reader),
-                                         peers=peers, stored=stored)
+        return lambda dataset: admission(dataset, config=config, source=stored_source(
+            dataset, reader=reader, held=(stored.get(dataset.name) or {}).get("source")), peers=peers, stored=stored)
 
     async def _edit_folder(self, data_source: str, edit: Callable[[Workspace], Any], *, retired: Sequence[str] = (),
                            patch: Callable[[Folder], FolderWrite | None] | None = None) -> Any:

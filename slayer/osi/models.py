@@ -88,13 +88,22 @@ class OSIMetric(_Extensible):
     ai_context: Optional[OSIAIContext] = None
 
 
+class OSITableSource(BaseModel):
+    """A structured table source: name parts, outermost first."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    kind: str
+    identifier: list[str]
+
+
 class OSIDataset(_Extensible):
     """Logical dataset representing a business entity (fact or dimension table)."""
 
     model_config = ConfigDict(extra="ignore")
 
     name: str
-    source: str
+    source: str | OSITableSource
     primary_key: Optional[list[str]] = None
     unique_keys: Optional[list[list[str]]] = None
     description: Optional[str] = None
