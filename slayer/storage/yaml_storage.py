@@ -36,7 +36,7 @@ try:  # POSIX-only; Windows users get the no-op fallback.
 except ImportError:  # pragma: no cover — Windows
     _fcntl = None  # type: ignore[assignment]
 
-from slayer.core.errors import IdCollisionError, StoredDocumentLoadError
+from slayer.core.errors import IdCollisionError, ReadOnlyOpenError, StoredDocumentLoadError, upgrade_needed
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.memories.models import Memory, _validate_memory_id_charset
 from slayer.storage.atomic_write import _atomic_write_text, _atomic_write_yaml, _fsync_dir
@@ -58,11 +58,12 @@ from slayer.storage.sidecar_embedding_store import (
 )
 from slayer.storage.migrations import stamp_stored
 from slayer.storage.ontology_documents import MAPPING_NAME, ONTOLOGY_NAME
-from slayer.storage.v4_migration import migrate_yaml_layout
+from slayer.storage.v4_migration import flat_dataset_files, migrate_yaml_layout
 from slayer.storage.document_keys import keys_for
 
 
 _LEGACY_RENAMES = ("embeddings.yaml", "counters.yaml")
+_LEGACY_MEMORIES = "memories.yaml"
 _YAML_EXTS = (".yaml", ".yml")  # NOSONAR(S1192) — full filenames in _LEGACY_RENAMES are semantically distinct from this extension tuple
 
 _MD_FENCE = "---\n"
@@ -301,7 +302,7 @@ def migrate_memories_layout(base_dir: str) -> None:
     and deleted. Crash-safe: every ``.md`` is written before the legacy file
     is removed, so a crash mid-run re-migrates cleanly on the next open.
     """
-    legacy = os.path.join(base_dir, "memories.yaml")
+    legacy = os.path.join(base_dir, _LEGACY_MEMORIES)
     if not os.path.exists(legacy):
         return
     normalized = _normalize_legacy_memory_rows(_legacy_memory_rows(legacy))
@@ -330,10 +331,25 @@ def migrate_memories_layout(base_dir: str) -> None:
         pass
 
 
+def _check_read_only_open(base_dir: str) -> None:
+    """Refuse a read-only open of a store that is absent or that a writable open would migrate."""
+    if not os.path.isdir(base_dir):
+        raise ReadOnlyOpenError(store=base_dir, reason="no YAML store exists there")
+    if flat_dataset_files(os.path.join(base_dir, "models")):
+        raise upgrade_needed(store=base_dir, what="it holds datasets in the pre-v4 flat layout")
+    if os.path.exists(os.path.join(base_dir, _LEGACY_MEMORIES)):
+        raise upgrade_needed(store=base_dir, what="it holds memories in the legacy memories.yaml file")
+    for filename in _LEGACY_RENAMES:
+        if os.path.exists(os.path.join(base_dir, filename)) and not os.path.exists(
+                os.path.join(base_dir, filename + ".legacy")):
+            raise upgrade_needed(store=base_dir, what=f"it holds the legacy {filename} file")
+
+
 class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
     _ids_collide_as_filenames = True
 
-    def __init__(self, base_dir: str):
+    def __init__(self, base_dir: str, *, read_only: bool = False):
+        """``read_only`` opens the store without creating or migrating anything, and refuses every write."""
         self.base_dir = base_dir
         self.models_dir = os.path.join(base_dir, "models")
         self.datasources_dir = os.path.join(base_dir, "datasources")
@@ -344,7 +360,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         # Memories are one ``.md`` file per id under ``memories/``.
         # ``_memories_path`` still names the legacy flat file (used only by the
         # one-time migration below to find it).
-        self._memories_path = os.path.join(base_dir, "memories.yaml")
+        self._memories_path = os.path.join(base_dir, _LEGACY_MEMORIES)
         self._memories_dir = os.path.join(base_dir, "memories")
         # Lock file is a SIBLING of memories/ (not inside it, or the ``*.md``
         # glob would trip over it). Reentrant within the process.
@@ -360,6 +376,12 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         self._datasource_cache: dict[
             str, tuple[StatKey, DatasourceConfig]
         ] = {}
+        embeddings_path = os.path.join(base_dir, "embeddings.db")
+        if read_only:
+            _check_read_only_open(base_dir)
+            self._opened_read_only = base_dir
+            self._embeddings_store = SidecarEmbeddingStore(db_path=embeddings_path, read_only=True)
+            return
         os.makedirs(self.datasources_dir, exist_ok=True)
         os.makedirs(self._memories_dir, exist_ok=True)
         # Idempotent — moves any pre-v4 flat files into <data_source>/ subdirs.
@@ -377,9 +399,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             legacy = os.path.join(base_dir, filename + ".legacy")
             if os.path.exists(current) and not os.path.exists(legacy):
                 os.rename(current, legacy)
-        self._embeddings_store = SidecarEmbeddingStore(
-            db_path=os.path.join(base_dir, "embeddings.db"),
-        )
+        self._embeddings_store = SidecarEmbeddingStore(db_path=embeddings_path)
 
     # ---- cache keys --------------------------------------------------------
 
@@ -439,6 +459,8 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
 
     async def _raw_datasource_dicts(self) -> dict[str, dict]:
         out: dict[str, dict] = {}
+        if not os.path.isdir(self.datasources_dir):
+            return out
         for filename in sorted(os.listdir(self.datasources_dir)):
             name = filename.removesuffix(".yaml")
             if name == filename:
@@ -933,6 +955,8 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
 
     async def list_datasources(self) -> list[str]:
         result = []
+        if not os.path.isdir(self.datasources_dir):  # a store opened read-only may lack it
+            return result
         for filename in sorted(os.listdir(self.datasources_dir)):
             if filename.endswith((".yaml", ".yml")):
                 result.append(filename.rsplit(".", 1)[0])

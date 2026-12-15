@@ -35,6 +35,7 @@ _NO_DATASOURCES = (
     "No datasources configured. Use create_datasource to add a database "
     "connection."
 )
+_NO_DATASOURCES_READ_ONLY = "No datasources configured."
 
 
 def _visible_field_count(dataset: SlayerDataset) -> int:
@@ -420,9 +421,10 @@ def render_datasource_list(
     pairs: list[DatasourcePair],
     fmt: str,
     warnings: list[str] | None = None,
+    read_only: bool = False,
 ) -> str:
     """The compact=True datasource collection. In markdown this is byte-identical
-    to the ``list_datasources`` tool (the tool delegates here)."""
+    to the ``list_datasources`` tool (the tool delegates here); ``read_only`` names no write tool."""
     if fmt == "json":
         entries: list[dict[str, Any]] = []
         for name, ds_type in pairs:
@@ -438,7 +440,7 @@ def render_datasource_list(
         }, indent=2)
 
     if not pairs:
-        return _NO_DATASOURCES
+        return _NO_DATASOURCES_READ_ONLY if read_only else _NO_DATASOURCES
     lines = [
         f"- {name} ({ds_type})" if ds_type is not None
         else f"- {name} (ERROR: invalid datasource config)"

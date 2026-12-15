@@ -338,6 +338,27 @@ class ReadOnlyConnectionError(SlayerError):
         ))
 
 
+class ReadOnlyStorageError(Exception):
+    """A write to a store opened read-only; not a ``ValueError``, so no validation handler reports it."""
+
+    def __init__(self, store: str) -> None:
+        self.store = store
+        super().__init__(f"The store {store} is opened read-only (--read-only-storage); it refuses every write.")
+
+
+class ReadOnlyOpenError(SlayerError):
+    """A store that cannot be opened read-only: absent, or needing an open-time upgrade."""
+
+    def __init__(self, *, store: str, reason: str) -> None:
+        self.store = store
+        super().__init__(f"Cannot open the store {store} read-only: {reason}.")
+
+
+def upgrade_needed(*, store: str, what: str) -> ReadOnlyOpenError:
+    """The refusal of a store needing an open-time upgrade."""
+    return ReadOnlyOpenError(store=store, reason=f"{what}; run `slayer storage upgrade` on it first")
+
+
 class ExplainUnsupportedError(SlayerError):
     """An EXPLAIN its dialect, or the client serving it, cannot run."""
 
@@ -1808,7 +1829,7 @@ class UndeterminedDatasourceError(SlayerError):
 
 
 class StoredDocumentLoadError(SlayerError, ValueError):
-    """One stored dataset or memory could not be loaded; the original failure is ``__cause__``. ``datasets``: what a
+    """One stored dataset, memory or ontology could not be loaded; the original failure is ``__cause__``. ``datasets``: what a
     ``semantic_model``'s document lists, empty when unreadable; ``holder``: a ``relationship``'s dataset."""
 
     def __init__(self, *, kind: str, name: str, data_source: str | None, cause: BaseException,
@@ -1825,8 +1846,8 @@ class StoredDocumentLoadError(SlayerError, ValueError):
 
     @property
     def document(self) -> str:
-        """``<data_source>.<name>`` for a dataset, ``memory:<id>`` for a memory."""
-        return f"{self.data_source}.{self.name}" if self.data_source is not None else f"memory:{self.name}"
+        """``<data_source>.<name>`` for a dataset, ``<kind>:<name>`` for a memory or an ontology."""
+        return f"{self.data_source}.{self.name}" if self.data_source is not None else f"{self.kind}:{self.name}"
 
     def __reduce__(self):
         return _rebuild_query_type_error, (type(self), self.args, self.__dict__)

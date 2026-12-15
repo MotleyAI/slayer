@@ -14,7 +14,15 @@ from fastapi.testclient import TestClient
 
 from slayer.api import server
 from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset
+from slayer.core.models import (
+    Aggregation,
+    AggregationParam,
+    DatasetField,
+    DatasetMetric,
+    DatasetRelationship,
+    DatasourceConfig,
+    SlayerDataset,
+)
 from slayer.graphql.schema import LiveSchema
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
@@ -146,6 +154,104 @@ def build_unreachable(base: Path) -> YAMLStorage:
         ))
         await storage.save_dataset(customers_dataset(data_source="down"))
         await storage.save_dataset(orders_dataset(data_source="down"))
+
+    asyncio.run(save())
+    return storage
+
+
+PARAMETER_ORDERS_ROWS = [
+    (1, "paid", 10, 1, 1), (2, "paid", 20, 3, 1), (3, "open", 30, 2, 2),
+    (4, "paid", 40, 1, 2), (5, "open", 150, 5, 3), (6, "paid", 200, 2, 3),
+]
+PARAMETER_CUSTOMERS_ROWS = [(1, "EU"), (2, "US"), (3, "EU")]
+PARAMETER_AGGREGATIONS = [
+    Aggregation(name="trimmed_mean", expression="avg(CASE WHEN {value} BETWEEN {low} AND {high} THEN {value} END)",
+                params=[AggregationParam(name="low", sql="0"), AggregationParam(name="high", sql="1000")]),
+    Aggregation(name="share_above", expression="avg(CASE WHEN {value} >= {threshold} THEN 1.0 ELSE 0.0 END)"),
+    Aggregation(name="capped_sum", expression="sum(LEAST({value}, {cap})) * {factor}",
+                params=[AggregationParam(name="factor", sql="1")]),
+    Aggregation(name="per_unit", expression="sum({value}) / sum({by})",
+                params=[AggregationParam(name="by", sql="quantity")]),
+    Aggregation(name="percentile", params=[AggregationParam(name="p", sql="0.9")]),
+]
+VARIABLE_METRICS = [
+    DatasetMetric(name="big_orders", expression="count(*) FILTER (WHERE amount >= {floor})"),
+    DatasetMetric(name="band_orders", expression="count(*) FILTER (WHERE amount BETWEEN {min_amount} AND {max_amount})"),
+    DatasetMetric(name="status_revenue", expression="sum(amount) FILTER (WHERE status = '{wanted}')"),
+]
+VARIABLE_DEFAULTS = {"floor": 25, "min_amount": 0}
+
+
+def parameter_orders(**update: Any) -> SlayerDataset:
+    """``orders`` of the parameter scenarios: a ``quantity`` and the scenario aggregations; ``update`` replaces
+    attributes."""
+    base = SlayerDataset(
+        name="orders", sql_table="orders", data_source="shop",
+        fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="status", datatype=DataType.STRING),
+            DatasetField(name="amount", datatype=DataType.DECIMAL),
+            DatasetField(name="quantity", datatype=DataType.INTEGER),
+            DatasetField(name="ordered_at", datatype=DataType.TIMESTAMP),
+            DatasetField(name="customer_id", datatype=DataType.INTEGER),
+        ],
+        relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
+        metrics=[DatasetMetric(name="revenue", expression="sum(amount)")],
+        aggregations=PARAMETER_AGGREGATIONS,
+    )
+    return base.model_copy(update=update)
+
+
+def variable_orders(**update: Any) -> SlayerDataset:
+    """``orders`` of the variable scenarios: the three saved metrics that read a query variable, with the defaults
+    ``floor`` and ``min_amount``."""
+    given = {"metrics": [DatasetMetric(name="revenue", expression="sum(amount)"), *VARIABLE_METRICS],
+             "query_variables": dict(VARIABLE_DEFAULTS), **update}
+    return parameter_orders(**given)
+
+
+def region_customers(**update: Any) -> SlayerDataset:
+    """``customers`` with the filter ``region = '{region}'``."""
+    return parameter_customers(**{"filters": ["region = '{region}'"], **update})
+
+
+def parameter_customers(**update: Any) -> SlayerDataset:
+    base = SlayerDataset(
+        name="customers", sql_table="customers", data_source="shop",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="region", datatype=DataType.STRING)],
+    )
+    return base.model_copy(update=update)
+
+
+def build_parameter_shop(
+    base: Path, *, database: str = "duckdb", orders: SlayerDataset | None = None,
+    customers: SlayerDataset | None = None,
+) -> YAMLStorage:
+    """The parameter and variable scenario data on DuckDB or SQLite; ``orders`` and ``customers`` replace the
+    datasets."""
+    storage = YAMLStorage(base_dir=str(base / "store"))
+    db = base / f"shop.{database}"
+    ddl = ("CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT, amount DECIMAL(18,2), quantity INTEGER, "
+           "customer_id INTEGER, ordered_at TIMESTAMP)", "CREATE TABLE customers (id INTEGER PRIMARY KEY, region TEXT)")
+    if database == "duckdb":
+        con = duckdb.connect(str(db))
+        for statement in ddl:
+            con.execute(statement)
+        con.executemany("INSERT INTO orders VALUES (?, ?, ?, ?, ?, NULL)", PARAMETER_ORDERS_ROWS)
+        con.executemany("INSERT INTO customers VALUES (?, ?)", PARAMETER_CUSTOMERS_ROWS)
+        con.close()
+    else:
+        with transaction(str(db)) as lite:
+            for statement in ddl:
+                lite.execute(statement)
+            lite.executemany("INSERT INTO orders VALUES (?, ?, ?, ?, ?, NULL)", PARAMETER_ORDERS_ROWS)
+            lite.executemany("INSERT INTO customers VALUES (?, ?)", PARAMETER_CUSTOMERS_ROWS)
+
+    async def save() -> None:
+        await storage.save_datasource(DatasourceConfig(name="shop", type=database, database=str(db)))
+        await storage.save_dataset(customers or parameter_customers())
+        await storage.save_dataset(orders or parameter_orders())
 
     asyncio.run(save())
     return storage

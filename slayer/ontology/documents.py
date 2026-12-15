@@ -12,7 +12,7 @@ from slayer.core.errors import OntologyDocumentInvalidError, OntologyMappingInva
 from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
 from slayer.core.slayer_extension import checked
 from slayer.ontology.names import identifier_key
-from slayer.ontology.ontology import ontology_problems
+from slayer.ontology.ontology import CONCEPT_NAME, CONCEPTS, old_shape_reason, ontology_problems
 from slayer.ontology.schema import schema_errors
 
 MAPPING_KEYS = ("concept_mappings", "ontology_ref", "semantic_model_ref")
@@ -24,7 +24,7 @@ def document_kind(data: Any) -> DocumentKind | None:
     """Which Ossie document ``data`` is by its root keys; ``None`` for none of them."""
     if not isinstance(data, dict):
         return None
-    if "ontology" in data:
+    if CONCEPTS in data or old_shape_reason(data):
         return "ontology"
     if "datasets" in data or "semantic_model" in data:
         return "semantic_model"
@@ -55,8 +55,11 @@ def _inline_model_problems(data: dict[str, Any]) -> list[str]:
 
 def ontology_reasons(data: Any) -> list[str]:
     """Every reason ``data`` is not a valid ontology document; empty when it is."""
-    if not isinstance(data, dict) or "ontology" not in data:
-        return ["the document has no root `ontology`, so it is not an ontology document"]
+    old = old_shape_reason(data)
+    if old:
+        return [old]
+    if not isinstance(data, dict) or CONCEPTS not in data:
+        return [f"the document has no root `{CONCEPTS}`, so it is not an ontology document"]
     reasons = _version(data) or schema_errors(data, kind="ontology")
     return reasons or ontology_problems(data) + _inline_model_problems(data)
 
@@ -125,6 +128,23 @@ def ref_name(data: Any, key: str) -> str | None:
     return None if name is None else str(name)
 
 
+def _pair(data: Any) -> tuple[str, str] | None:
+    ontology, model = ref_name(data, "ontology_ref"), ref_name(data, "semantic_model_ref")
+    return None if ontology is None or model is None else (identifier_key(ontology), identifier_key(model))
+
+
+def pair_reasons(data: Any, *, others: Iterable[tuple[str, Any]]) -> list[str]:
+    """Why mapping ``data`` cannot sit beside ``others``, the ``(name, data)`` of its datasource's other mappings: one
+    relates the same ontology and semantic model."""
+    pair = _pair(data)
+    clashing = sorted(n for n, d in others if pair is not None and _pair(d) == pair)
+    if not clashing:
+        return []
+    held = f"mapping {clashing[0]!r}" if len(clashing) == 1 else f"mappings {', '.join(map(repr, clashing))}"
+    return [f"the stored {held} already relates ontology {ref_name(data, 'ontology_ref')!r} and semantic model "
+            f"{ref_name(data, 'semantic_model_ref')!r}; at most one mapping relates a semantic model and an ontology"]
+
+
 def document_name(text: str) -> str:
     """The root ``name`` a document's text declares."""
     data, reasons = _read(text)
@@ -141,12 +161,12 @@ def _plain(text: str) -> dict[str, Any]:
     return data
 
 
-def _edited(text: str, doc: dict[str, Any], *, key: str) -> str:
+def _edited(text: str, doc: dict[str, Any], *, key: str, item_key: str) -> str:
     """``text`` rewritten to ``doc``: its other root keys edited in place, then the items of list ``key``."""
     held = _plain(text)
     if {k: v for k, v in held.items() if k != key} != {k: v for k, v in doc.items() if k != key}:
         text = edit_text(text, lambda current: {k: current.get(k, v) if k == key else v for k, v in doc.items()})
-    return edit_list_items(text, key=key, item_key="concept", desired=doc[key])
+    return edit_list_items(text, key=key, item_key=item_key, desired=doc[key])
 
 
 def _set(doc: dict[str, Any], key: str, value: Any) -> None:
@@ -172,7 +192,7 @@ def _missing(kind: str, names: list[str], held: list[Any], *, key: str) -> None:
 
 
 def _relationship_edits(doc: dict[str, Any], *, relationships: list[dict[str, Any]], remove: list[str]) -> None:
-    components = {c.get("concept"): c for c in doc.get("ontology") or [] if isinstance(c, dict)}
+    components = {c.get(CONCEPT_NAME): c for c in doc.get(CONCEPTS) or [] if isinstance(c, dict)}
     for qualified in remove:
         concept, _, name = qualified.partition(".")
         component = components.get(concept)
@@ -202,10 +222,10 @@ def edited_ontology(text: str, *, description: Any = UNSET, ai_context: Any = UN
     for key, value in (("description", description), ("ai_context", ai_context), ("prefixes", prefixes),
                        ("requires", requires)):
         _set(doc, key, value)
-    _missing("concept", remove_concepts or [], doc.get("ontology") or [], key="concept")
-    doc["ontology"] = _upsert(doc.get("ontology") or [], concepts or [], key="concept", remove=remove_concepts or [])
+    _missing("concept", remove_concepts or [], doc.get(CONCEPTS) or [], key=CONCEPT_NAME)
+    doc[CONCEPTS] = _upsert(doc.get(CONCEPTS) or [], concepts or [], key=CONCEPT_NAME, remove=remove_concepts or [])
     _relationship_edits(doc, relationships=relationships or [], remove=remove_relationships or [])
-    return _edited(text, doc, key="ontology")
+    return _edited(text, doc, key=CONCEPTS, item_key=CONCEPT_NAME)
 
 
 def edited_mapping(text: str, *, description: Any = UNSET, ontology_ref: Any = UNSET, semantic_model_ref: Any = UNSET,
@@ -220,4 +240,4 @@ def edited_mapping(text: str, *, description: Any = UNSET, ontology_ref: Any = U
     _missing("concept mapping", remove_concept_mappings or [], doc.get("concept_mappings") or [], key="concept")
     doc["concept_mappings"] = _upsert(doc.get("concept_mappings") or [], concept_mappings or [], key="concept",
                                       remove=remove_concept_mappings or [])
-    return _edited(text, doc, key="concept_mappings")
+    return _edited(text, doc, key="concept_mappings", item_key="concept")

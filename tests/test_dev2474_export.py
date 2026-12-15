@@ -57,7 +57,6 @@ async def test_ontology_export_is_byte_identical(tmp_path: Path, kind: str, monk
     assert (tmp_path / "out.yaml").read_bytes() == source.read_bytes()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="DEV-2667: the ontology keys of the frozen spec")
 async def test_upgraded_embedded_mapping_exports_standalone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Spec scenario: Upgraded embedded mapping exports standalone."""
     offline(monkeypatch)

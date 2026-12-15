@@ -481,7 +481,8 @@ class InspectService:
     ) -> str:
         ds_names = await self._storage.list_datasources()
         if not ds_names:
-            return render_datasource_list(pairs=[], fmt=fmt, warnings=[])
+            return render_datasource_list(pairs=[], fmt=fmt, warnings=[],
+                                          read_only=self._storage.opened_read_only() is not None)
 
         if compact:
             pairs: list[tuple[str, str | None]] = []
@@ -999,7 +1000,8 @@ class InspectService:
         ds, name = found[0]
         text = await (self._storage.get_ontology_text(name) if ds is None
                       else self._storage.get_ontology_mapping_text(name, ds)) or ""
-        problems = await self._storage.ontology_mapping_problems(name, ds) if ds is not None else None
+        problems = await (self._storage.ontology_mapping_problems(name, ds) if ds is not None
+                          else self._storage.stored_ontology_problems(name))
         fields = await self._concept_fields(name) if ds is None else None
         rendered = ontology_document_view(kind=kind, name=name, data_source=ds, text=text, problems=problems,
                                           compact=compact, fmt=fmt, fields=fields)
