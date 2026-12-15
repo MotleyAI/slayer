@@ -59,9 +59,9 @@ Each (Layer 1 row, database), (wide-table case, database), (query case, database
 - **WHEN** the corpus root holds a query script whose case no declaration names, as upstream `main` may in the weekly run
 - **THEN** the gate fails naming the case
 
-#### Scenario: A joined case waits for joined relations on every database
+#### Scenario: A joined case passes on every database
 - **WHEN** case `b01_many_to_one_no_fan_out` runs on any Tier-1 database
-- **THEN** it is a strict expected failure naming the issue that adds joined relations, and the gate fails if it passes
+- **THEN** it returns its expected rows under each conformance
 
 #### Scenario: One alias for two entries is refused only natively
 - **WHEN** case `a26_duplicate_names_across_branches` runs on any Tier-1 database
