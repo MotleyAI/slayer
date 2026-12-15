@@ -59,10 +59,13 @@ def unavailable(engine: str, reason: str) -> NoReturn:
 # Cell states
 # --------------------------------------------------------------------------- #
 State = Literal["pass", "refused", "gap"]
+#: A wide-table case's checks: under strict, under the default conformance, and compiled on every dialect.
+Check = Literal["strict", "default", "compile"]
 
 
 class Declared(BaseModel):
-    """A cell state on ``engines`` (every Tier-1 engine when None); refused and gap carry their error class."""
+    """A cell state on ``engines`` (every Tier-1 engine when None); refused and gap carry their error class. A
+    wide-table gap's ``default_error`` and ``compile_error`` are those checks' errors, None where they pass."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -70,6 +73,8 @@ class Declared(BaseModel):
     engines: Optional[frozenset[str]] = None
     error: Optional[type[BaseException]] = None
     issue: Optional[str] = None
+    default_error: Optional[type[BaseException]] = None
+    compile_error: Optional[type[BaseException]] = None
 
 
 PASS = Declared()
@@ -83,8 +88,11 @@ def refused(error: type[BaseException], *engines: str) -> Declared:
     return Declared(state="refused", error=error, engines=frozenset(engines) or None)
 
 
-def gap(issue: str, error: type[BaseException], *engines: str) -> Declared:
-    return Declared(state="gap", issue=issue, error=error, engines=frozenset(engines) or None)
+def gap(issue: str, error: type[BaseException], *engines: str, default: Optional[type[BaseException]] = None,
+        compile: Optional[type[BaseException]] = None) -> Declared:
+    """A gap failing with ``error``; for a wide-table case, ``default`` and ``compile`` are its other checks' errors."""
+    return Declared(state="gap", issue=issue, error=error, engines=frozenset(engines) or None, default_error=default,
+                    compile_error=compile)
 
 
 def expand(item: str, declarations: Sequence[Declared]) -> dict[str, Declared]:
@@ -118,19 +126,23 @@ def declaration_problems(declared: Mapping[str, Sequence[Declared]], discovered:
                 problems.append(f"{item}: gap names no issue")
             if state.state != "gap" and state.issue:
                 problems.append(f"{item}: only a gap names an issue")
+            if state.state != "gap" and (state.default_error or state.compile_error):
+                problems.append(f"{item}: only a gap names a per-check error")
     return problems
 
 
-def cell_marks(declared: Declared) -> tuple[Any, ...]:
-    """A gap is a strict expected failure raising its error class."""
-    if declared.state == "gap":
-        return (pytest.mark.xfail(strict=True, raises=declared.error, reason=declared.issue or ""),)
+def cell_marks(declared: Declared, check: Check = "strict") -> tuple[Any, ...]:
+    """A gap is a strict expected failure of ``check`` raising that check's error class; a check it names no error
+    for passes."""
+    error = {"strict": declared.error, "default": declared.default_error, "compile": declared.compile_error}[check]
+    if declared.state == "gap" and error is not None:
+        return (pytest.mark.xfail(strict=True, raises=error, reason=declared.issue or ""),)
     return ()
 
 
-def mark_cell(request: pytest.FixtureRequest, declared: Declared) -> None:
-    """Mark the running test with its cell's state (the engine is a fixture parameter)."""
-    for mark in cell_marks(declared):
+def mark_cell(request: pytest.FixtureRequest, declared: Declared, check: Check = "strict") -> None:
+    """Mark the running test with its cell's state for ``check`` (the engine is a fixture parameter)."""
+    for mark in cell_marks(declared, check):
         request.applymarker(mark)
 
 

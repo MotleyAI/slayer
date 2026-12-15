@@ -1,0 +1,31 @@
+version: 0.3.0.dev0
+name: Dataset sources
+datasets:
+- name: customers
+  source: crm.public.customers
+  primary_key:
+  - customer_id
+  fields:
+  - name: customer_id
+    expression:
+      sql: customer_id
+- name: eu_customers
+  source:
+    kind: table
+    identifier:
+    - prod
+    - sales
+    - eu.customers
+  fields:
+  - name: customer_id
+    expression:
+      sql: customer_id
+- name: refunds
+  source:
+    kind: table
+    identifier:
+    - refunds
+  fields:
+  - name: refund_id
+    expression:
+      sql: refund_id

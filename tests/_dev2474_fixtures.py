@@ -21,6 +21,8 @@ from slayer.storage.base import StorageBackend
 from tests._dev2243_fixtures import CORPUS, error, importer_module, make_storage
 
 EXAMPLES = CORPUS / "examples"
+#: The pre-freeze examples the ontology feature tests load; corpus checks read ``EXAMPLES``.
+PRE_FREEZE_EXAMPLES = CORPUS.parent / "ossie_pre_freeze" / "examples"
 HARVESTED_CASES = CORPUS / "harvested" / "ontology"
 FLIGHTS_DS = "flights"
 SAP_DS = "sap"
@@ -35,7 +37,8 @@ DEP_DELAY_PATH = "concept_mappings -> 8 -> link_mappings -> 2 -> children -> 1 -
 
 
 def example(name: str) -> str:
-    return (EXAMPLES / name).read_text(encoding="utf-8")
+    """A pre-freeze example, as an ontology feature test's fixture."""
+    return (PRE_FREEZE_EXAMPLES / name).read_text(encoding="utf-8")
 
 
 def load(text: str) -> Any:

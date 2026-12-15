@@ -34,10 +34,12 @@ from tests._osi_export_fixtures import BASIC_METRICS, DATASOURCE as EXPORT_DS, E
 
 EXAMPLES = CORPUS / "examples"
 SHOP_EXAMPLE = Path(__file__).parent.parent / "docs" / "examples" / "13_osi_import" / "shop.osi.yaml"
-CORE_EXAMPLES = ["flights.semantic_model.yaml", "minimal.json", "minimal.yaml", "renamed_fields.yaml",
-                 "sap_business_partner.semantic_model.yaml", "tpcds_semantic_model.yaml"]
-ONTOLOGY_EXAMPLES = ["flights.yaml", "flights.ontology.yaml", "flights.mapping.yaml",
-                     "sap_business_partner.ontology.yaml", "sap_business_partner.mapping.yaml", "foaf_owl_import.yaml"]
+CORE_EXAMPLES = ["dataset_sources.yaml", "flights.semantic_model.yaml", "minimal.json", "minimal.yaml",
+                 "people.semantic_model.yaml", "renamed_fields.yaml", "sap_business_partner.semantic_model.yaml",
+                 "tpcds_semantic_model.yaml"]
+ONTOLOGY_EXAMPLES = ["flights.yaml", "flights.ontology.yaml", "flights.mapping.yaml", "people.ontology.yaml",
+                     "people.mapping.yaml", "sap_business_partner.ontology.yaml", "sap_business_partner.mapping.yaml",
+                     "foaf_owl_import.yaml"]
 
 RENAMED_DDL = [
     "CREATE SCHEMA public",
@@ -812,7 +814,9 @@ async def _loaded_dataset_names(storage: StorageBackend) -> list[str]:
     return sorted(d.name for d in loaded)
 
 
-@pytest.mark.parametrize("name", CORE_EXAMPLES)
+@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="DEV-2663: a structured table source")) if n == "dataset_sources.yaml"
+    else n for n in CORE_EXAMPLES])
 async def test_core_example_imports_natively_and_loads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                        name: str) -> None:
     storage = await offline_storage("yaml", tmp_path, monkeypatch)

@@ -9,7 +9,9 @@ from typing import Any, Protocol
 
 import pytest
 
-from slayer.core.errors import OssieQueryError, SlayerError
+from sqlalchemy.exc import ProgrammingError
+
+from slayer.core.errors import DuplicateMetricNameError, OssieQueryError, SlayerError
 from slayer.engine.query_engine import SlayerResponse
 from tests._dev2215_fixtures import q
 from tests._dev2217_fixtures import STRICT
@@ -23,7 +25,9 @@ from tests._ossie_case_scripts import query_cases as query_cases
 from tests._ossie_case_scripts import read_case as read_case
 from tests._ossie_case_scripts import read_query_cases as read_query_cases
 from tests._ossie_case_scripts import row_cases as row_cases
-from tests._ossie_gate import PASS, Bracket, Declared, assert_logical, expand, multiset_problem, utc_now
+from tests._ossie_gate import (
+    PASS, TIER1, Bracket, Declared, assert_logical, expand, gap, multiset_problem, passes, utc_now,
+)
 from tests._ossie_gate_fixtures import Provider, Table, gate_tables, select_statement
 
 
@@ -117,7 +121,13 @@ def result_keys(query: dict[str, Any]) -> list[str]:
 
 
 def rows_problem(response: SlayerResponse, keys: list[str], case: WideCase, *, engine: str) -> str | None:
-    got = [tuple(row[key] for key in keys) for row in response.data]
+    """Each written key reads the result column it names, ignoring case."""
+    columns = {column.casefold(): column for column in response.columns}
+    missing = [key for key in keys if key not in response.columns and key.casefold() not in columns]
+    if missing:
+        return f"no result column for {missing}: expected {keys}, got {response.columns}"
+    resolved = [key if key in response.columns else columns[key.casefold()] for key in keys]
+    got = [tuple(row[key] for key in resolved) for row in response.data]
     return multiset_problem(got, case.rows, engine=engine)
 
 
@@ -144,28 +154,60 @@ async def check_row_case_under_the_default(engines: Mapping[str, QueryRunner], c
     assert problem is None, f"{problem}\n{response.sql}"
 
 
+_LAYER3 = "DEV-2666"
 #: Every upstream wide-table case's state on every Tier-1 engine.
-CASE_STATES: dict[str, tuple[Declared, ...]] = {name: (PASS,) for name in (
-    "a01_shared_dimension", "a02_count_empty_input", "a03_three_branches", "a04_filter_on_dimension",
-    "a05_groups_from_orders", "a06_groups_from_returns", "a07_dimension_only", "a08_model_metric_components",
-    "a09_aliases", "a10_filter_without_dimension", "a11_filter_on_home_dataset", "a12_anchor_from_dimensions",
-    "a13_filter_false_with_dimension", "a14_filter_false_without_dimension", "a15_unconnected_filter_false",
-    "a16_shared_dimensions_stores", "a17_unmatched_home_null_group", "a18_anchor_with_metric", "a19_sales_by_year",
-    "a20_filter_on_sale_year", "a21_single_path_on_ambiguous_model", "a22_step_from_to_side",
-    "e01_invalid_query_unknown_key", "e02_invalid_query_null", "e03_empty_aggregation_query", "e04_name_not_found",
-    "e05_metric_in_dimensions", "e06_field_in_metrics", "e07_aggregate_in_filter", "e08_window_in_filter",
-    "e09_cross_dataset_filter", "e10_name_collision", "e11_unaggregated_field_in_metric", "e12_windowed_metric",
-    "e13_measure_grain_two_datasets", "e14_measure_grain_no_dataset", "e15_no_path",
-    "e16_partial_dimension_reachability", "e17_no_anchor", "e18_filter_path_from_metric",
-    "e19_filter_path_from_anchor", "e20_order_invalid_before_name", "e21_order_name_before_filter",
-    "e22_no_path_stores", "e23_no_anchor_stores", "e24_ambiguous_path_dimension", "e25_ambiguous_path_filter",
-    "e26_no_step_from_one_side",
-)}
+CASE_STATES: dict[str, tuple[Declared, ...]] = {
+    **{name: (PASS,) for name in (
+        "a01_shared_dimension", "a02_count_empty_input", "a03_three_branches", "a05_groups_from_orders",
+        "a06_groups_from_returns", "a07_dimension_only", "a08_model_metric_components",
+        "a16_shared_dimensions_stores", "a17_unmatched_home_null_group", "a18_anchor_with_metric", "a19_sales_by_year",
+        "a21_single_path_on_ambiguous_model", "a22_step_from_to_side", "a23_unmatched_non_null_key",
+        "e01_invalid_query_unknown_key", "e02_invalid_query_null", "e04_name_not_found", "e05_metric_in_dimensions",
+        "e06_field_in_metrics", "e11_unaggregated_field_in_metric", "e12_windowed_metric",
+        "e13_measure_grain_two_datasets", "e14_measure_grain_no_dataset", "e15_no_path",
+        "e16_partial_dimension_reachability", "e17_no_anchor", "e20_order_invalid_before_name", "e22_no_path_stores",
+        "e23_no_anchor_stores", "e24_ambiguous_path_dimension", "e26_no_step_from_one_side", "e29_json_name_collision",
+        "e30_json_repeated_entry",
+    )},
+    # The filters list, and the SQL result binding's repeated names: strict raises E_INVALID_QUERY or E_NAME_COLLISION.
+    **{name: (gap(_LAYER3, OssieQueryError, compile=AssertionError),) for name in (
+        "a04_filter_on_dimension", "a10_filter_without_dimension", "a11_filter_on_home_dataset",
+        "a12_anchor_from_dimensions", "a13_filter_false_with_dimension", "a14_filter_false_without_dimension",
+        "a15_unconnected_filter_false", "a20_filter_on_sale_year", "a23_duplicate_output_names", "a24_empty_filters",
+        "a25_duplicate_output_names", "a27_json_same_metric_name",
+    )},
+    **{name: (gap(_LAYER3, OssieQueryError, default=DuplicateMetricNameError, compile=AssertionError),) for name in (
+        "a24_duplicate_names_across_branches", "a26_duplicate_names_across_branches",
+    )},
+    # SQL Server refuses a field ordered twice, as a09 selects it bare and aliased.
+    "a09_aliases": (gap("DEV-2677", ProgrammingError, "tsql", default=ProgrammingError), passes(*(e for e in TIER1 if e != "tsql"))),
+    # The JSON result binding names its columns by their references.
+    "a28_json_aliases": (gap(_LAYER3, AssertionError),),
+    # The filters list, and Section 8's new codes and order: strict raises another code.
+    **{name: (gap(_LAYER3, AssertionError, compile=AssertionError),) for name in (
+        "e03_empty_aggregation_query", "e07_aggregate_in_filter", "e08_window_in_filter", "e09_cross_dataset_filter",
+        "e18_filter_path_from_metric", "e19_filter_path_from_anchor", "e21_order_name_before_filter",
+        "e25_ambiguous_path_filter", "e27_deferred_multiple_filters", "e28_order_multiple_filters_before_name",
+        "e31_json_errors_of_section_8_first",
+    )},
+}
 
 
 def case_state(case: str, engine: str) -> Declared:
     """An undeclared case runs as pass; the declaration check reports it."""
     return expand(case, CASE_STATES.get(case, (PASS,)))[engine]
+
+
+def compile_state(case: str) -> Declared:
+    """The case's state for the compile check, which runs every dialect at once: its first engine's."""
+    return case_state(case, TIER1[0])
+
+
+def compile_problems() -> list[str]:
+    """Cases whose Tier-1 declarations disagree on the compile check."""
+    return [f"{c.name}: the compile check has more than one state" for c in cases()
+            if len({(d.issue, d.compile_error) if d.compile_error else None
+                    for d in (case_state(c.name, e) for e in TIER1)}) > 1]
 
 
 # --------------------------------------------------------------------------- #
@@ -190,7 +232,13 @@ QUERY_CASE_STATES: dict[str, tuple[Declared, ...]] = {
         "b14_ratio_across_relations", "b15_left_join_changes_ratio", "b16_on_filter_keeps_left_rows",
         "b17_left_join_empty_group", "b18_filter_restricts_one_side_measure", "b19_nonunique_filter_no_fan_out",
         "b20_having_on_one_side_measure", "e01_semantic_model_not_a_relation",
-        *(f"join_without_measures{suffix}" for suffix in ("", ".2", ".3", ".4", ".5", ".6", ".7", ".8")))},
+        *(f"join_without_measures{suffix}" for suffix in ("", ".2", ".3", ".4", ".5", ".6", ".7", ".8")),
+        *(f"dayofweek_iso{suffix}" for suffix in ("", ".2", ".3")),
+        *(f"numeric_semantics{suffix}" for suffix in (".2", ".3", ".4")))},
+    # MySQL's ROUND over a DOUBLE does not round a tie away from zero.
+    "numeric_semantics": (gap("DEV-2664", AssertionError, "mysql"), passes(*(e for e in TIER1 if e != "mysql"))),
+    **{name: (gap("DEV-2664", AssertionError),) for name in (
+        "greatest_least_null", "greatest_least_null.2", "greatest_least_null.3")},
 }
 #: Each generated Layer 2 query family's state on every Tier-1 engine.
 GENERATED_FAMILY_STATES: dict[str, tuple[Declared, ...]] = {

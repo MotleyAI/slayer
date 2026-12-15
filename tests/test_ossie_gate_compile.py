@@ -22,10 +22,10 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._checked_setup import checked_setup
 from tests._dev2217_fixtures import STRICT
 from tests._dev2243_fixtures import store_document
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1, cell_marks
 from tests._ossie_gate_fixtures import MIXED_CASE_DS, WIDE_TABLE_DS, Placement, mixed_case_datasets, placed_model
 from tests._module_engines import MODULE_LOOP
-from tests._ossie_gate_suite import MIXED_CASE_QUERY, ROOTED_QUERY, WideCase, cases
+from tests._ossie_gate_suite import MIXED_CASE_QUERY, ROOTED_QUERY, WideCase, cases, compile_state
 
 #: The datasource type each Tier-1 engine is configured as.
 DS_TYPE = {"tsql": "mssql"}
@@ -75,7 +75,8 @@ async def _outcome(engine: SlayerQueryEngine, case: WideCase) -> str:
 
 
 @MODULE_LOOP
-@pytest.mark.parametrize("case", cases(), ids=lambda c: c.name)
+@pytest.mark.parametrize("case", [pytest.param(c, id=c.name, marks=cell_marks(compile_state(c.name), "compile"))
+                                  for c in cases()])
 async def test_every_wide_table_case_compiles_alike_on_every_dialect(
         wide_table: dict[str, dict[str, SlayerQueryEngine]], case: WideCase) -> None:
     outcomes = {engine: await _outcome(wide_table[engine][case.model], case) for engine in TIER1}
