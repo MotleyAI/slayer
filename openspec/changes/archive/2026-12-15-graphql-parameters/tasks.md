@@ -69,8 +69,8 @@ Design decisions 21 to 29. Tests come first and fail before the code of the same
 - [x] 8.12 `docs/reference/graphql.md`: the note `!!! note "Illustrative schema"` before the `big_orders` example; the parameter list comes from the engine; a parameter or variable GraphQL cannot name; the field named like a parameter is in `_meta` and gets no save warning; nested lists count against the list maximum. The `_meta` reasons table gains the two aggregation cases.
 - [x] 8.13 The schema snapshot `tests/gql/golden/shop_schema.graphql` does not change. A difference is a finding to report, not a snapshot to update.
 - [x] 8.14 The checks of 6.3 and 6.4 again, in the local test scope of the flow, and `la-arch-check` with no new arrow in `architecture/model.c4`.
-- [ ] 8.15 A reply on each of the six CodeRabbit threads of the pull request, naming the commit that fixed it.
+- [x] 8.15 A reply on each of the six CodeRabbit threads of the pull request, naming the commit that fixed it.
 
 ## 9. Archive
 
-- [ ] 9.1 Archive the OpenSpec change in the pull request, once review has converged.
+- [x] 9.1 Archive the OpenSpec change in the pull request, once review has converged.
