@@ -165,7 +165,7 @@ async def _delete_ontology(storage: StorageBackend) -> None:
 
 async def _replace_ontology(storage: StorageBackend) -> None:
     await storage.save_ontology_text(name=FLIGHTS, text=edited(
-        example("flights.ontology.yaml"), lambda d: d["ontology"].remove(component(d, "Delay"))))
+        example("flights.ontology.yaml"), lambda d: d["concepts"].remove(component(d, "Delay"))))
 
 
 async def _replace_model(storage: StorageBackend) -> None:
@@ -225,7 +225,8 @@ async def test_a_refusal_lists_every_broken_mapping(tmp_path: Path) -> None:
     storage = await flights_store("yaml", tmp_path)
     await storage.save_ontology_mapping_text(data_source=FLIGHTS_DS, name="second_mapping",
                                              text=edited(example("flights.mapping.yaml"),
-                                                         lambda d: d.update(name="second_mapping")))
+                                                         lambda d: d.update(name="second_mapping",
+                                                                            semantic_model_ref={"name": FLIGHTS_DS})))
     with raises_refusal(BREAK) as info:
         await storage.delete_ontology(FLIGHTS)
     found = refusal(info.value)

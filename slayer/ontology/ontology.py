@@ -13,6 +13,13 @@ from slayer.ontology.names import identifier_key
 BUILT_INS = ("Any", "Boolean", "Date", "DateTime", "Decimal", "Float", "Integer", "String")
 ENTITY_TYPE = "EntityType"
 VALUE_TYPE = "ValueType"
+#: The root list of an ontology document, and the key each of its concepts declares its name in.
+CONCEPTS = "concepts"
+CONCEPT_NAME = "name"
+_OLD_ROOT = "ontology"
+OLD_SHAPE_REASON = ("the document is an ontology in the shape before Ossie 0.3.0: its root `ontology` is now `concepts`, "
+                    "and a concept declares its name in `name`, not `concept`")
+_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
 _URI_SCHEMES = frozenset({"http", "https", "urn", "mailto", "tel", "file", "ftp", "data", "did", "doi", "geo", "ldap",
                           "news", "sms", "tag"})
@@ -79,6 +86,16 @@ def _strings(value: Any) -> list[str]:
     return [v for v in _items(value) if isinstance(v, str)]
 
 
+def concepts(data: Any) -> list[dict[str, Any]]:
+    """The concept entries of ontology document ``data``."""
+    return list(_dicts(data.get(CONCEPTS))) if isinstance(data, dict) else []
+
+
+def old_shape_reason(data: Any) -> str | None:
+    """Why ``data`` is refused as an ontology in the shape before Ossie 0.3.0; ``None`` when it is not one."""
+    return OLD_SHAPE_REASON if isinstance(data, dict) and _OLD_ROOT in data and CONCEPTS not in data else None
+
+
 class Ontology(BaseModel):
     """The concepts, supertypes and relationships an ontology document declares (first declaration wins)."""
 
@@ -95,8 +112,8 @@ class Ontology(BaseModel):
     @classmethod
     def of(cls, data: dict[str, Any]) -> Ontology:
         out = cls(name=str(data.get("name")), document_requires=_strings(data.get("requires")))
-        for component in _dicts(data.get("ontology")):
-            concept = component.get("concept")
+        for component in concepts(data):
+            concept = component.get(CONCEPT_NAME)
             if not isinstance(concept, str):
                 continue
             if concept not in out.kinds and isinstance(component.get("description"), str):
@@ -231,7 +248,7 @@ def _cycles(supertypes: dict[str, list[str]]) -> list[list[str]]:
 
 
 def _role_problems(component: dict[str, Any], relationship: dict[str, Any], *, declared: set[str]) -> list[str]:
-    concept = str(component.get("concept"))
+    concept = str(component.get(CONCEPT_NAME))
     label = f"{concept}.{relationship.get('name')}"
     out: list[str] = []
     effective = [concept]
@@ -242,7 +259,36 @@ def _role_problems(component: dict[str, Any], relationship: dict[str, Any], *, d
         effective.append(str(role.get("name") or played))
     out += [f"Relationship '{label}' repeats the role name '{name}'; name the roles apart"
             for name in _duplicates(effective)]
-    return out
+    return out + _verbalization_problems(concept, relationship, label=label)
+
+
+def _placeholder(concept: str, name: Any) -> str:
+    return f"{{{concept}:{name}}}" if isinstance(name, str) else f"{{{concept}}}"
+
+
+def _verbalization_problems(concept: str, relationship: dict[str, Any], *, label: str) -> list[str]:
+    """Each ``verbalizes`` pattern naming a role more than once, a role not at all, or a placeholder that is no role."""
+    roles = [(concept, None), *((str(r.get("concept")), r.get("name") if isinstance(r.get("name"), str) else None)
+                                for r in _dicts(relationship.get("roles")))]
+    return [problem for position, pattern in enumerate(_items(relationship.get("verbalizes")))
+            if isinstance(pattern, str) for problem in _pattern_problems(pattern, roles=roles,
+                                                                         where=f"'{label}' verbalization {position}")]
+
+
+def _pattern_problems(pattern: str, *, roles: list[tuple[str, str | None]], where: str) -> list[str]:
+    """``pattern``'s problems against ``roles`` (each ``(concept, name)``), each message prefixed ``Relationship <where>``."""
+    counts = dict.fromkeys(roles, 0)
+    out: list[str] = []
+    for match in _PLACEHOLDER.finditer(pattern):
+        played, colon, name = (part.strip() for part in match.group(1).partition(":"))
+        role = (played, name if colon else None)
+        if role in counts:
+            counts[role] += 1
+        else:
+            out.append(f"Relationship {where} has the placeholder {match.group(0)}, which names no role of it")
+    return out + [f"Relationship {where} names the role {_placeholder(*role)} "
+                  f"{'more than once' if count else 'nowhere'}; name each role once"
+                  for role, count in counts.items() if count != 1]
 
 
 def _type_problems(ontology: Ontology, concept: str, *, cyclic: set[str]) -> list[str]:
@@ -261,7 +307,7 @@ def _type_problems(ontology: Ontology, concept: str, *, cyclic: set[str]) -> lis
 
 
 def _identifier_problems(ontology: Ontology, component: dict[str, Any]) -> list[str]:
-    concept = str(component.get("concept"))
+    concept = str(component.get(CONCEPT_NAME))
     out: list[str] = []
     for identifier in _items(component.get("identify_by")):
         found = ontology.find(concept, identifier) if isinstance(identifier, str) else None
@@ -274,7 +320,7 @@ def _identifier_problems(ontology: Ontology, component: dict[str, Any]) -> list[
 
 
 def _iri_problems(component: dict[str, Any], *, prefixes: dict[str, Any]) -> list[str]:
-    concept = str(component.get("concept"))
+    concept = str(component.get(CONCEPT_NAME))
     out: list[str] = []
     prefix = undeclared_prefix(component.get("iri"), prefixes)
     if prefix:
@@ -289,17 +335,17 @@ def _iri_problems(component: dict[str, Any], *, prefixes: dict[str, Any]) -> lis
 def ontology_problems(data: dict[str, Any]) -> list[str]:
     """Every problem of a schema-valid ontology document: Ossie's validator's checks, then SLayer's own."""
     ontology = Ontology.of(data)
-    components = list(_dicts(data.get("ontology")))
+    components = concepts(data)
     raw_prefixes = data.get("prefixes")
     prefixes: dict[str, Any] = raw_prefixes if isinstance(raw_prefixes, dict) else {}
     out = [f"Prefix '{p}' has an invalid IRI value" for p, iri in prefixes.items() if not _absolute_iri(iri)]
     out += [f"Duplicate concept '{c}' in ontology '{ontology.name}'"
-            for c in _duplicates([str(c.get("concept")) for c in components])]
+            for c in _duplicates([str(c.get(CONCEPT_NAME)) for c in components])]
     declared = {*ontology.kinds, *BUILT_INS}
     cycles = _cycles(ontology.supertypes)
     cyclic = {c for cycle in cycles for c in cycle}
     for component in components:
-        concept = str(component.get("concept"))
+        concept = str(component.get(CONCEPT_NAME))
         out += [f"Duplicate relationship '{r}' in concept '{concept}'"
                 for r in _duplicates([str(r.get("name")) for r in _dicts(component.get("relationships"))])]
         out += [f"Concept '{concept}' extends unknown concept '{s}'" for s in _items(component.get("extends"))

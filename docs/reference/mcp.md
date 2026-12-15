@@ -27,6 +27,8 @@ claude mcp add slayer -- uvx --from 'motley-slayer[postgres]' slayer mcp --inges
 
 `--ingest-on-startup` runs idempotent auto-ingestion across every configured datasource before the stdio channel opens, so datasets are available on the agent's first tool call. Drop it (or set `SLAYER_INGEST_ON_STARTUP=0`) to defer ingestion to a manual `ingest_datasource` call.
 
+`--read-only-storage` (or `SLAYER_READ_ONLY_STORAGE=1`) lists only the tools whose `readOnlyHint` is true (`query`, `inspect`, `search`, `describe_datasource`, `validate_datasets`, `datasets_summary`, `list_datasources`, `get_datasource_priority`, `recommend_population`) and writes nothing to the store; a call to any other tool fails as an unknown tool. See [Read-only storage](cli.md#read-only-storage).
+
 `--always-load-query` (or `SLAYER_MCP_ALWAYS_LOAD_QUERY=1`) marks the `query` tool with Claude Code's `anthropic/alwaysLoad` flag, so it is never deferred behind tool search.
 
 Set `SLAYER_NOW` (e.g. `2025-07-15T12:00:00`) in the server's environment to pin the "now" that relative time filters like `'last 3 months'` resolve against, for reproducible answers over a fixed dataset.
@@ -135,7 +137,7 @@ A [semantic model](../concepts/semantic-models.md) is an Ossie document holding 
 | Tool | Description |
 |------|-------------|
 | `create_ontology` | Store an ontology under its own name. Params: `content` (a whole Ossie `0.3.0.dev0` ontology document, as YAML/JSON text or an object). |
-| `edit_ontology` | Edit an ontology in place, the rest of its text kept. Params: `name`, `description`, `ai_context`, `prefixes`, `requires`, `concepts` (whole concepts to add or replace by name), `remove_concepts`, `relationships` (`{"concept", "relationship"}` to add or replace), `remove_relationships` (`Concept.name`). |
+| `edit_ontology` | Edit an ontology in place, the rest of its text kept. Params: `name`, `description`, `ai_context`, `prefixes`, `requires`, `concepts` (whole entries of the root `concepts` list to add or replace by `name`), `remove_concepts`, `relationships` (`{"concept", "relationship"}` to add or replace), `remove_relationships` (`Concept.name`). |
 | `delete_ontology` | Delete an ontology; refused while a mapping resolves against it. Params: `name`. |
 | `create_ontology_mapping` | Store a mapping of a datasource under its own name. Params: `data_source`, `content`. |
 | `edit_ontology_mapping` | Edit a mapping in place. Params: `name`, `data_source`, `description`, `ontology_ref`, `semantic_model_ref`, `concept_mappings` (to add or replace by concept), `remove_concept_mappings`. |

@@ -35,7 +35,7 @@ async def markdown(storage: StorageBackend, reference: str, entity_type: str, **
 
 
 def concept_entry(payload: dict[str, Any], concept: str) -> dict[str, Any]:
-    [hit] = [c for c in payload["concept_graph"] if c["concept"] == concept]
+    [hit] = [c for c in payload["concept_graph"] if c["name"] == concept]
     return hit
 
 
@@ -268,7 +268,7 @@ async def test_requires_readings_in_the_concept_graph(tmp_path: Path) -> None:
     grouped = "COUNT[Flight WHERE Flight.route(Route) GROUP BY Route] > 0"
 
     def added(document: dict[str, Any]) -> None:
-        [route] = [c for c in document["ontology"] if c["concept"] == "Route"]
+        [route] = [c for c in document["concepts"] if c["name"] == "Route"]
         route["requires"] = [grouped]
 
     storage = await flights_store("yaml", tmp_path)

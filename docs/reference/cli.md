@@ -37,6 +37,7 @@ slayer serve --ingest-on-startup     # run idempotent ingest over every configur
 | `--ingest-on-startup` | off | Walk every configured datasource and run idempotent auto-ingestion before the port opens. Per-datasource errors are logged to stderr and never abort startup. Also enabled by `SLAYER_INGEST_ON_STARTUP=1`. |
 | `--always-load-query` | off | Mark the MCP `query` tool with Claude Code's `anthropic/alwaysLoad` flag so it is never deferred behind tool search. Also enabled by `SLAYER_MCP_ALWAYS_LOAD_QUERY=1`. |
 | `--graphiql` | off | Also serve the GraphiQL page at `GET /graphql`. See [GraphQL API](graphql.md). |
+| `--read-only-storage` | off | Serve only the read surface and write nothing to the store `--storage` names; see [Read-only storage](#read-only-storage). Also enabled by `SLAYER_READ_ONLY_STORAGE=1`. |
 
 ### `slayer mcp`
 
@@ -58,6 +59,19 @@ For MCP over HTTP (SSE), use `slayer serve` instead — it exposes MCP at `/mcp/
 | `--demo` | off | Generate and ingest the bundled Jaffle Shop demo in the background (idempotent); tool calls wait for it. |
 | `--ingest-on-startup` | off | Walk every configured datasource and run idempotent auto-ingestion in the background, after the demo; tool calls wait for it. Per-datasource errors are logged to stderr and never abort startup. Also enabled by `SLAYER_INGEST_ON_STARTUP=1`. |
 | `--always-load-query` | off | Mark the MCP `query` tool with Claude Code's `anthropic/alwaysLoad` flag so it is never deferred behind tool search. Also enabled by `SLAYER_MCP_ALWAYS_LOAD_QUERY=1`. |
+| `--read-only-storage` | off | Serve only the read surface and write nothing to the store `--storage` names; see [Read-only storage](#read-only-storage). Also enabled by `SLAYER_READ_ONLY_STORAGE=1`. |
+
+### Read-only storage
+
+`slayer serve --read-only-storage` and `slayer mcp --read-only-storage` (or `SLAYER_READ_ONLY_STORAGE=1`) start a server that cannot change the semantic layer. It locks the store `--storage` names, not the datasources' databases, which SLayer always reads read-only.
+
+- **Hidden, not refused:** REST registers no write route (a request to one answers 405, or 404 where the path serves no read), and neither the OpenAPI schema nor MCP's tool list shows one. MCP lists only the tools whose `readOnlyHint` is true, and its instructions and tool texts name no other tool.
+- **Nothing is written:** the store is opened without creating, migrating or renaming anything, and every write that a missed path might reach fails with `ReadOnlyStorageError` (REST answers 403).
+- **Refused at startup:** with `--demo`, `--ingest-on-startup` or `SLAYER_INGEST_ON_STARTUP`, on a missing store, and on a store needing an open-time upgrade (run `slayer storage upgrade` on it first).
+- **Sampled values** of fields without a stored sample are profiled once per process and held in memory, never saved; run `slayer datasources refresh-samples` on the writable store first to avoid it.
+- **Help topics** are served from the installed SLayer, never seeded.
+
+`slayer pg-serve` and `slayer flight-serve` do not take the flag: they refuse write statements, and only their `--demo` writes to the store.
 
 ### `slayer pg-serve`
 

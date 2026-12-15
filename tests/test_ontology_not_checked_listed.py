@@ -32,7 +32,7 @@ def with_extra_requires(document: dict[str, Any]) -> None:
 
 def every_requires(document: dict[str, Any]) -> set[str]:
     out = set(document.get("requires") or [])
-    for concept in document["ontology"]:
+    for concept in document["concepts"]:
         out |= set(concept.get("requires") or [])
         for relationship in concept.get("relationships") or []:
             out |= set(relationship.get("requires") or [])

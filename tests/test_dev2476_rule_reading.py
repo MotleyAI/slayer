@@ -183,7 +183,7 @@ def test_each_entry_of_a_list_is_read() -> None:
 def test_a_rule_reads_a_derived_relationship_whatever_the_order() -> None:
     """Spec scenario: A rule over a derived relationship."""
     def delayed(document: dict[str, Any]) -> None:
-        [airport] = [c for c in document["ontology"] if c["concept"] == "Airport"]
+        [airport] = [c for c in document["concepts"] if c["name"] == "Airport"]
         airport["relationships"].insert(0, derived("is_delayed", rules=[IS_DELAYED_RULE]))
 
     document = load(example("flights.ontology.yaml"))
@@ -246,7 +246,7 @@ def test_a_relationship_rule_reads_its_concept() -> None:
 
 
 def test_a_concept_rule_not_on_its_supertype_is_outside_the_subset() -> None:
-    text = ontology_text(*load(shop_ontology())["ontology"],
+    text = ontology_text(*load(shop_ontology())["concepts"],
                          concept("Big", extends=["Payment"], identify_by=["id"], derived_by=["Store.nr > 1"]),
                          name="Shop")
     assert forms(text, "Big") == [(None, "outside_subset")]
@@ -269,7 +269,7 @@ def test_every_entry_of_every_vendored_example_has_one_reading() -> None:
 @pytest.mark.parametrize("rule", ["Payment.id > 1e9999999999999999999", "Payment.id > " + " + ".join(["1"] * 1500)])
 def test_a_rule_out_of_range_is_unparseable(rule: str) -> None:
     document = load(shop_ontology())
-    [card] = [c for c in document["ontology"] if c["concept"] == "Card"]
+    [card] = [c for c in document["concepts"] if c["name"] == "Card"]
     card["derived_by"] = [rule]
     found = [r for r in rules_module().read_rules(Ontology.of(document)) if r.concept == "Card"]
     assert [getattr(r.reason, "value", r.reason) for r in found] == ["unparseable"]
