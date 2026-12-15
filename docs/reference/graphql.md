@@ -393,6 +393,8 @@ A dataset can use query variables: a `{floor}` in a saved metric, or a `{region}
 field passes their values in `variables`, an object with one key for each variable:
 
 !!! note "Illustrative schema"
+    The dataset `shop.orders` is not part of the demo datasets: its saved metric `big_orders` reads `{floor}`, and
+    `status_revenue` reads `{wanted}`.
 
 ```
 {
@@ -400,6 +402,7 @@ field passes their values in `variables`, an object with one key for each variab
     orders(variables: {floor: 100, wanted: "paid"}) {
       status
       big_orders
+      status_revenue
     }
   }
 }

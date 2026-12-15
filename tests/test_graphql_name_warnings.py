@@ -30,7 +30,7 @@ from slayer.core.warnings import SlayerGraphQLNameWarning
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._graphql_fixtures import build_shop, customers_dataset, gql, orders_dataset
+from tests._graphql_fixtures import build_shop, customers_dataset, gql, orders_dataset, rebuilt
 
 
 def _with_fields(*fields: DatasetField, **update: Any) -> dict[str, Any]:
@@ -233,7 +233,9 @@ def test_a_field_with_the_name_of_a_parameter_at_save(tmp_path: Path) -> None:
     weighted = dataset.model_copy(update={
         "fields": [*dataset.fields, DatasetField(name="weight", datatype=DataType.INTEGER, expression="customer_id")]})
     with TestClient(create_app(storage=build_shop(tmp_path))) as client:
+        rebuilt(client)  # the startup build ends before the save, so the next build reads the saved dataset
         assert _put(client, weighted) == []
+        rebuilt(client)
         body = gql(client, "{ _meta { skipped { dataset member kind reason } } }").json()
     assert {"dataset": "orders", "member": "weight", "kind": "field", "reason": "collision"} in \
         body["data"]["_meta"]["skipped"]
@@ -262,7 +264,9 @@ def test_the_schema_and_a_save_read_a_parameter_on_the_datasource_dialect(
     asyncio.run(setup())
     hashed = Aggregation(name="hashed", expression="sum({value}) # {__x}")
     with TestClient(create_app(storage=storage)) as client:
+        rebuilt(client)
         found = _put(client, orders_dataset().model_copy(update={"aggregations": [hashed]}))
+        rebuilt(client)
         body = gql(client, "{ _meta { skipped { member reason } } __type(name: \"shop_orders_AggregateFunctions\") "
                            "{ fields { name args { name } } } }").json()
     assert [(w["member"], w["reason"]) for w in found] == ([("hashed", "invalid name")] if read else [])
