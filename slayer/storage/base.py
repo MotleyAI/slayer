@@ -46,6 +46,7 @@ from slayer.core.errors import (
     OntologyDocumentInvalidError,
     OntologyMappingInvalidError,
     OssieDocumentInvalidError,
+    ReadOnlyStorageError,
     RelationshipTargetCaseError,
     UndeterminedDatasourceError,
     UnreadableDocumentError,
@@ -1112,6 +1113,45 @@ def _reported(outcomes: list[tuple[SlayerDataset, Exception | None, list[warning
 _DOCUMENT_WRAPPERS = {"get_dataset": _documents_first, "_list_all_dataset_identities": _with_document_identities,
                       "update_field_sampled": _sampled_into_documents}
 
+#: Every operation that writes the store: its public writes, then the write hooks every write reaches.
+WRITE_OPERATIONS = (
+    "save_dataset", "save_datasets", "delete_dataset", "save_dataset_extensions", "save_datasource",
+    "delete_datasource", "set_datasource_priority", "update_field_sampled", "save_semantic_model_text",
+    "create_semantic_model", "adopt_semantic_model", "store_split_model", "store_upgraded_model",
+    "edit_semantic_model", "delete_semantic_model", "save_ontology_text", "edit_ontology", "delete_ontology",
+    "save_ontology_mapping_text", "edit_ontology_mapping", "delete_ontology_mapping", "save_memory", "delete_memory",
+    "strip_dangling_entities_from_memories", "save_embedding", "save_embeddings", "delete_embeddings_for_canonical",
+    "_save_dataset_impl", "_delete_dataset_row", "_save_datasource_impl", "_delete_datasource_row",
+    "_set_datasource_priority_raw", "_save_memory_row", "_delete_memory_row", "_next_memory_seq",
+    "_save_semantic_model_text_impl", "_delete_semantic_model_row", "_patch_semantic_model_text",
+    "_save_ontology_text_impl", "_delete_ontology_row", "_save_ontology_mapping_text_impl",
+    "_delete_ontology_mapping_row", "_write_folder", "_complete_pending", "_write_raw_dataset_dict",
+    "_write_raw_datasource_dict", "_write_raw_memory_dict", "_write_raw_if_unchanged",
+)
+#: The pre-2.0 names of write operations, which a 1.x override still binds.
+_LEGACY_WRITE_OPERATIONS = tuple(old for old, new in HOOK_RENAMES.items() if new in WRITE_OPERATIONS)
+
+
+def _refused_when_read_only(write: Callable[..., Any]) -> Callable[..., Any]:
+    """``write`` raising ``ReadOnlyStorageError`` before it runs while its store is opened read-only."""
+
+    @functools.wraps(write)
+    async def guarded(self: StorageBackend, *args: Any, **kwargs: Any) -> Any:
+        store = self.opened_read_only()
+        if store is not None:
+            raise ReadOnlyStorageError(store)
+        return await write(self, *args, **kwargs)
+
+    setattr(guarded, "__write_guard__", True)
+    return guarded
+
+
+def _guard_writes(cls: type) -> None:
+    for name in (*WRITE_OPERATIONS, *_LEGACY_WRITE_OPERATIONS):
+        found = getattr(cls, name, None)
+        if found is not None and not getattr(found, "__write_guard__", False):
+            setattr(cls, name, _refused_when_read_only(found))
+
 
 class StorageBackend(ABC):
     """Abstract async storage backend keyed by ``(data_source, name)``. Concrete backends implement the composite-key CRUD; this class supplies shared validation and the priority-aware bare-name resolver."""
@@ -1122,16 +1162,22 @@ class StorageBackend(ABC):
     _instance_identity: str | None = None
     #: A wrapper whose dataset reads already see its inner store's documents.
     _delegates_documents = False
+    #: The store's name while it is opened read-only.
+    _opened_read_only: str | None = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         bridge_renamed_hooks(cls, HOOK_RENAMES, arguments=HOOK_ARGUMENTS)
-        if cls.__dict__.get("_delegates_documents", False):
-            return
-        for attr, wrap in _DOCUMENT_WRAPPERS.items():
-            own = cls.__dict__.get(attr)
-            if own is not None and not getattr(own, "__documents__", False):
-                setattr(cls, attr, wrap(own))
+        if not cls.__dict__.get("_delegates_documents", False):
+            for attr, wrap in _DOCUMENT_WRAPPERS.items():
+                own = cls.__dict__.get(attr)
+                if own is not None and not getattr(own, "__documents__", False):
+                    setattr(cls, attr, wrap(own))
+        _guard_writes(cls)
+
+    def opened_read_only(self) -> str | None:
+        """The store's name while it is opened read-only, else ``None``."""
+        return self._opened_read_only
 
     @method_twin("get_dataset")
     @deprecated("get_model is deprecated; use get_dataset", category=None)
@@ -3857,23 +3903,26 @@ def register_storage(scheme: str, factory: Callable[[str], StorageBackend]) -> N
     _STORAGE_REGISTRY[scheme.lower().strip()] = factory
 
 
-def resolve_storage(path: str) -> StorageBackend:
-    """Create a ``StorageBackend`` from a path/URI: a registered URI scheme first, then ``.db``/``.sqlite``/``.sqlite3`` → SQLite, else a YAML directory. Third-party backends register via ``register_storage()``."""
+def resolve_storage(path: str, *, read_only: bool = False) -> StorageBackend:
+    """Create a ``StorageBackend`` from a path/URI: a registered URI scheme first, then ``.db``/``.sqlite``/``.sqlite3`` → SQLite, else a YAML directory. Third-party backends register via ``register_storage()``; ``read_only`` opens the store read-only."""
     if "://" in path:
         scheme, _, remainder = path.partition("://")
         scheme = scheme.lower()
         if scheme in _STORAGE_REGISTRY:
-            return _STORAGE_REGISTRY[scheme](remainder)
+            storage = _STORAGE_REGISTRY[scheme](remainder)
+            if read_only:
+                storage._opened_read_only = path
+            return storage
         if scheme == "yaml":
             from slayer.storage.yaml_storage import YAMLStorage  # ALLOW(import-not-top): circular — backend modules import from this module
 
-            return YAMLStorage(base_dir=remainder)
+            return YAMLStorage(base_dir=remainder, read_only=read_only)
         if scheme == "sqlite":
             from slayer.storage.sqlite_storage import SQLiteStorage  # ALLOW(import-not-top): circular — backend modules import from this module
 
             # ///abs → "/abs" (absolute); //rel → "rel" (relative)
             db_path = remainder if remainder.startswith("/") else remainder.lstrip("/")
-            return SQLiteStorage(db_path=db_path)
+            return SQLiteStorage(db_path=db_path, read_only=read_only)
         raise ValueError(
             f"Unknown storage scheme '{scheme}'. "
             f"Built-in: yaml, sqlite. "
@@ -3884,11 +3933,11 @@ def resolve_storage(path: str) -> StorageBackend:
     if path.endswith((".db", ".sqlite", ".sqlite3")):
         from slayer.storage.sqlite_storage import SQLiteStorage  # ALLOW(import-not-top): circular — backend modules import from this module
 
-        return SQLiteStorage(db_path=path)
+        return SQLiteStorage(db_path=path, read_only=read_only)
 
     from slayer.storage.yaml_storage import YAMLStorage  # ALLOW(import-not-top): circular — backend modules import from this module
 
-    return YAMLStorage(base_dir=path)
+    return YAMLStorage(base_dir=path, read_only=read_only)
 
 
 def _check_joined_populations(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset]) -> None:

@@ -35,6 +35,8 @@ from slayer.storage.atomic_write import _atomic_write_yaml
 from slayer.storage.migrations import register_migration
 from slayer.storage.sqlite_conn import transaction
 
+_YAML_SUFFIXES = (".yaml", ".yml")
+
 
 # ---------------------------------------------------------------------------
 # Dict-level v3 → v4 converter
@@ -96,7 +98,7 @@ def _yaml_list_datasource_names(datasources_dir: str) -> list[str]:
     return [
         f.rsplit(".", 1)[0]
         for f in os.listdir(datasources_dir)
-        if f.endswith((".yaml", ".yml"))
+        if f.endswith(_YAML_SUFFIXES)
     ]
 
 
@@ -116,7 +118,7 @@ def _check_layout_case_collisions(
             continue
         ds_by_key[entry.casefold()] = entry
         for f in os.listdir(entry_path):
-            if f.endswith((".yaml", ".yml")):
+            if f.endswith(_YAML_SUFFIXES):
                 file_by_key[(entry.casefold(), f.casefold())] = os.path.join(entry, f)
     for path, _data, ds, filename in planned:
         prior_ds = ds_by_key.get(ds.casefold())
@@ -139,6 +141,18 @@ def _check_layout_case_collisions(
         file_by_key[key] = target_rel
 
 
+def flat_dataset_files(models_dir: str) -> list[str]:
+    """The pre-v4 dataset files at the root of ``models_dir``, which the layout migration moves."""
+    if not os.path.isdir(models_dir):
+        return []
+    return [
+        f
+        for f in os.listdir(models_dir)
+        if f.endswith(_YAML_SUFFIXES)
+        and os.path.isfile(os.path.join(models_dir, f))
+    ]
+
+
 def migrate_yaml_layout(base_dir: str) -> None:
     """Move flat ``models/<name>.yaml`` files into ``models/<data_source>/``.
 
@@ -148,15 +162,7 @@ def migrate_yaml_layout(base_dir: str) -> None:
     """
     models_dir = os.path.join(base_dir, "models")
     datasources_dir = os.path.join(base_dir, "datasources")
-    if not os.path.isdir(models_dir):
-        return
-
-    flat_files = [
-        f
-        for f in os.listdir(models_dir)
-        if f.endswith((".yaml", ".yml"))
-        and os.path.isfile(os.path.join(models_dir, f))
-    ]
+    flat_files = flat_dataset_files(models_dir)
     if not flat_files:
         return
 
@@ -213,6 +219,12 @@ def migrate_yaml_layout(base_dir: str) -> None:
 def _sqlite_datasets_has_data_source_field(conn: sqlite3.Connection) -> bool:
     rows = conn.execute("PRAGMA table_info(models)").fetchall()
     return any(r[1] == "data_source" for r in rows)
+
+
+def sqlite_schema_pending(conn: sqlite3.Connection) -> bool:
+    """Whether ``migrate_sqlite_schema`` would rebuild the ``models`` table."""
+    held = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='models'").fetchone()
+    return held is not None and not _sqlite_datasets_has_data_source_field(conn)
 
 
 def _sqlite_list_datasource_names(conn: sqlite3.Connection) -> list[str]:
