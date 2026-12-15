@@ -675,6 +675,9 @@ def _numeric_semantics_cases() -> list[Case]:
            every(lambda r: None if r["fh"] is None else 0)),
         _v("round|double-column-digits-left-of-every-digit", ["round"], "round(lib.fh, lib.k - 400)",
            every(lambda r: None if r["fh"] is None or r["k"] is None else 0)),
+        _v("round|double-column-digits-far-left", ["round"], "round(lib.fh, lib.k - 300)", only({1: 0, 2: 0, 3: 0})),
+        _v("round|double-column-negative-digits-tie", ["round"], "round(lib.fh * 10, lib.k - 6)",
+           only({1: 30, 2: 0, 3: 0})),
     ]
 
 

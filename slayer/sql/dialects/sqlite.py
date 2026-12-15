@@ -578,6 +578,8 @@ def _half_away(exact: Decimal, digits: int) -> Decimal:
 
 def _round(x, digits):
     """``round(x, digits)``, ties away from zero; a negative ``digits`` rounds left of the decimal point."""
+    if isinstance(x, float) and math.isinf(x) and digits is not None:
+        return x
     exact = _exact(x) if isinstance(x, (int, float)) else None
     if exact is None or digits is None:
         return None

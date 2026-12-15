@@ -571,7 +571,7 @@ UNEVALUABLE = document_text(
     name="ledger",
     datasets=[dataset("sales", fields=[field("order_id"), field("amount", datatype="Float"),
                                        field("order_date", datatype="Date"),
-                                       field("flag", "(SELECT 1)", datatype="Integer")])],
+                                       field("flag", "(" * 100 + "amount" + ")" * 100, datatype="Integer")])],
     metrics=[metric("total", "SUM(sales.amount)"), metric("bare", "sales.amount * 2"),
              metric("row_window", "SUM(sales.amount) OVER ()")],
 )

@@ -1443,7 +1443,6 @@ def nullable_disc_env(_nullable_disc_storage) -> SlayerQueryEngine:
     return SlayerQueryEngine(storage=_nullable_disc_storage)
 
 
-@pytest.mark.integration
 class TestGreatestLeastNullSemantics:
     async def _values(self, engine, expression):
         result = await engine.execute(query=SlayerQuery(

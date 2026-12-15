@@ -21,3 +21,4 @@
 - [x] 2.7 Dispatch `ossie-compliance.yml` on the branch; fix any new-row failure on a server engine, or ask before declaring a gap; verify the run is green
 - [x] 2.8 PR description and commit message carry the release-note line: `greatest` / `least` now return NULL when any argument is NULL, and `round` breaks exact floating-point ties away from zero (`round(x)` = `round(x, 0)`); remedy `greatest(coalesce(a, b), coalesce(b, a))`
 - [x] 2.9 Enforcement bundle (`la-arch-check`, LikeC4 validation, type-check ratchet), lint, and the local test scope pass
+- [x] 2.10 Align tests/test_dev2264_not_evaluable.py and tests/test_dev2243_documents.py: an unparseable portable expression is over-deep nesting, not a subquery, which rule 7 refuses

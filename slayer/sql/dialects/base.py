@@ -1291,8 +1291,8 @@ class SqlDialect(BaseModel):
         """``DECIMAL(precision, scale)`` in this database's spelling."""
         return exp.DataType.build(f"DECIMAL({precision}, {scale})")
 
-    def build_round(  # NOSONAR(S1172) — hook signature
-        self, value: Expression, digits: Expression, *, floating: bool,
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool,  # NOSONAR(S1172) — hook signature
     ) -> Optional[Expression]:
         """``round(value, digits)``; ``floating``: ``value`` is a DOUBLE. ``None``: the database's own ``ROUND`` has
         the reference meaning."""
@@ -1311,19 +1311,23 @@ class SqlDialect(BaseModel):
             return value.copy()
         if known is not None and known < -limit:
             return left_of_every_digit
-        rounded = self._exact_tie_formula(value, digits, known)
+        rounded = self._exact_tie_rounded(value, digits, known)
         if known is not None:
             return rounded
         return case((exp.GT(this=digits.copy(), expression=lit(limit)), value.copy()),
                     (exp.LT(this=digits.copy(), expression=lit(-limit)), left_of_every_digit), default=rounded)
 
-    def _exact_tie_formula(self, value: Expression, digits: Expression, known: Optional[int]) -> Expression:
-        scaled_up = known is None or known >= 0
+    def _exact_tie_rounded(self, value: Expression, digits: Expression, known: Optional[int]) -> Expression:
         if known is None:
-            factor: Expression = exp.Pow(this=lit(10), expression=digits.copy())
-        else:
-            # Exact as an integer up to 10^22; past it a double literal, not a long one.
-            factor = lit(10 ** abs(known)) if abs(known) <= 22 else exp.Literal.number(f"1E{abs(known)}")
+            up = self._tie_at(value, exp.Pow(this=lit(10), expression=digits.copy()), scaled_up=True)
+            down = self._tie_at(value, exp.Pow(this=lit(10), expression=exp.Neg(this=operand_copy(digits))),
+                                scaled_up=False)
+            return case((exp.GTE(this=digits.copy(), expression=lit(0)), up), default=down)
+        # Exact as an integer up to 10^22; past it a double literal, not a long one.
+        factor = lit(10 ** abs(known)) if abs(known) <= 22 else exp.Literal.number(f"1E{abs(known)}")
+        return self._tie_at(value, factor, scaled_up=known >= 0)
+
+    def _tie_at(self, value: Expression, factor: Expression, *, scaled_up: bool) -> Expression:
         magnitude = exp.Abs(this=value.copy())
         y = (exp.Mul(this=magnitude, expression=factor.copy()) if scaled_up
              else exp.Div(this=magnitude, expression=factor.copy()))

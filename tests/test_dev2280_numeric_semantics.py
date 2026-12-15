@@ -38,6 +38,20 @@ async def test_a_decimal_argument_keeps_the_native_round(dialect: str) -> None:
     assert sqlglot.parse_one(sql, dialect=dialect).find(exp.Round) is not None, sql
 
 
+@pytest.mark.parametrize("expr", ["round(lib.fh, 2)", "round(lib.fh * 1E307, 2)", "round(lib.fh, lib.k - 400)"])
+async def test_snowflake_float_round_takes_the_exact_tie_form(expr: str) -> None:
+    """Snowflake's ``ROUND`` of a FLOAT overflows near the maximum and is NaN past ±308 digits."""
+    sql = await emit_lib(lib_query(expr), dialect="snowflake")
+    assert sqlglot.parse_one(sql, dialect="snowflake").find(exp.Round) is None, sql
+
+
+@pytest.mark.parametrize("expr", ["round(lib.fh * 1E308 * 10)", "round(lib.fh * 1E308 * 10, 2)"])
+async def test_sqlite_round_keeps_an_infinity(expr: str) -> None:
+    async with lib_engine("sqlite") as engine:
+        got = lib_values(await engine.execute(lib_query(expr, filter=["lib.id in (1, 2)"])))
+    assert got == {1: math.inf, 2: -math.inf}
+
+
 @pytest.mark.parametrize("expr", ["round(lib.d, 0)", "round(lib.e, 2)"])
 async def test_decimal_round_returns_an_exact_value(expr: str) -> None:
     async with lib_engine("duckdb") as engine:
@@ -76,7 +90,8 @@ def test_exact_tie_round_past_every_digit(value: str, digits: str, expected: flo
     """The exact-tie form keeps an infinity, and a column's digits past ±308 never divide by an underflowed power."""
     node = MysqlDialect().exact_tie_round(_parsed(value), _parsed(digits))
     got = duckdb.sql(f"SELECT {node.sql(dialect='duckdb')} FROM (SELECT -400 AS d)").fetchone()
-    assert got is not None and got[0] == expected
+    assert got is not None
+    assert got[0] == expected
 
 
 def _parsed(sql: str) -> Expression:

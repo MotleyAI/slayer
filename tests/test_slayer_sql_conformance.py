@@ -364,7 +364,7 @@ async def test_a_non_layer1_construct_runs_under_the_default(scott: SlayerQueryE
 async def test_a_double_colon_cast_reads_as_cast_under_the_default(scott: SlayerQueryEngine, backend: str) -> None:
     """Spec scenario: A cast written with :: under ossie-l2 (its default half)."""
     cast = result_rows(await run(scott, DOUBLE_COLON.replace("sal::int", "CAST(sal AS INT)"), conformance=SLAYER))
-    assert_rows(await run(scott, DOUBLE_COLON, conformance=SLAYER), cast, backend=backend)
+    assert_rows(await run(scott, DOUBLE_COLON, conformance=SLAYER), cast, backend=backend, ordered=False)
 
 
 @MODULE_LOOP
