@@ -668,6 +668,13 @@ def _numeric_semantics_cases() -> list[Case]:
         _v("round|decimal-quotient-tie", ["round", "/"], "round(lib.d * 500 / 100, 0)", only({1: 13, 2: -13})),
         _v("round|one-argument-double", ["round"], "round(lib.fh)", only({1: 3, 2: -3, 3: 0, 4: 2})),
         _v("round|one-argument-int", ["round"], "round(lib.i)", every(lambda r: r["i"])),
+        _v("round|double-near-max", ["round"], "round(lib.fh * 1E307, 2)",
+           every(lambda r: None if r["fh"] is None else r["fh"] * 1e307)),
+        _v("round|double-past-every-digit", ["round"], "round(lib.fh, 400)", every(lambda r: r["fh"])),
+        _v("round|double-left-of-every-digit", ["round"], "round(lib.fh, -400)",
+           every(lambda r: None if r["fh"] is None else 0)),
+        _v("round|double-column-digits-left-of-every-digit", ["round"], "round(lib.fh, lib.k - 400)",
+           every(lambda r: None if r["fh"] is None or r["k"] is None else 0)),
     ]
 
 
