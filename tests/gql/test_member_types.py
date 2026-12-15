@@ -27,7 +27,7 @@ from slayer.core.models import (
 )
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.graphql.members import TypeCache, _representatives, returned_types
-from slayer.graphql.names import graphql_names
+from slayer.graphql.names import OfferedFunction, graphql_names
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.storage.base import StorageBackend
 from tests._dev2476_fixtures import concept_query, dim, flights_engine
@@ -216,9 +216,9 @@ def test_a_load_warned_field_stands_only_for_itself() -> None:
             a.model_copy(update={"load_warning": "cannot run"}) if warned else a,
             DatasetField(name="b", datatype=DataType.STRING)])
 
-    shared = _representatives(dataset(warned=False), functions={"max": ["a", "b"]})
+    shared = _representatives(dataset(warned=False), functions={"max": OfferedFunction(fields=["a", "b"])}, left_out=set())
     assert len(set(shared.values())) == 1
-    alone = _representatives(dataset(warned=True), functions={"max": ["a", "b"]})
+    alone = _representatives(dataset(warned=True), functions={"max": OfferedFunction(fields=["a", "b"])}, left_out=set())
     assert len(alone) == 2
     assert alone == {call: call for call in alone}
 
