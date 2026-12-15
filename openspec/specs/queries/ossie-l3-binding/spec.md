@@ -1,7 +1,7 @@
 # queries/ossie-l3-binding Specification
 
 ## Purpose
-The strict Ossie Layer 3 binding: a query run with `conformance="ossie-l3"` is accepted only in the shape of Ossie's wide-table query interface (`wide_table_semantics.md` §3.7), refused with Ossie's §8 error codes in their order, and answered with Ossie's rows and output names, on every query surface.
+The strict Ossie Layer 3 binding: a query run with `conformance="ossie-l3"` is accepted only in the shape of Ossie's wide-table query interface (`wide_table_semantics.md` §3.7), refused with Ossie's §8 error codes in their order, and answered with Ossie's rows through its SQL or JSON result binding, on every query surface.
 
 ## Requirements
 
