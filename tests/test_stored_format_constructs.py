@@ -658,8 +658,8 @@ async def test_a_slayer_only_edit_of_a_third_party_metric_derives_its_core(tmp_p
     await storage.save_semantic_model_text(data_source=DS, name=SALES, text=yaml.safe_dump(doc, sort_keys=False))
     loaded = await storage.get_dataset("orders", data_source=DS)
     assert loaded is not None
-    labelled = [m.model_copy(update={"label": "Flagged"}) for m in loaded.metrics]
-    await storage.save_dataset(loaded.model_copy(update={"metrics": labelled}), _validate=False)
+    owned = [m.model_copy(update={"meta": {"owner": "finance"}}) for m in loaded.metrics]
+    await storage.save_dataset(loaded.model_copy(update={"metrics": owned}), _validate=False)
     stored = _stored_metric(kind, tmp_path, "flagged")
     assert "CAST" in _text(stored).upper(), stored
     payload = slayer_entry(stored)
