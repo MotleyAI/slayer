@@ -180,7 +180,7 @@ CASE_STATES: dict[str, tuple[Declared, ...]] = {
         "a24_duplicate_names_across_branches", "a26_duplicate_names_across_branches",
     )},
     # SQL Server refuses a field ordered twice, as a09 selects it bare and aliased.
-    "a09_aliases": (gap(_LAYER3, ProgrammingError, "tsql", default=ProgrammingError), passes(*(e for e in TIER1 if e != "tsql"))),
+    "a09_aliases": (gap("DEV-2677", ProgrammingError, "tsql", default=ProgrammingError), passes(*(e for e in TIER1 if e != "tsql"))),
     # The JSON result binding names its columns by their references.
     "a28_json_aliases": (gap(_LAYER3, AssertionError),),
     # The filters list, and Section 8's new codes and order: strict raises another code.

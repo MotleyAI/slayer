@@ -61,9 +61,9 @@ Each (Layer 1 row, database), (wide-table case, database), (query case, database
 - **WHEN** the corpus root holds a query script whose case no declaration names, as upstream `main` may in the weekly run
 - **THEN** the gate fails naming the case
 
-#### Scenario: A joined case waits for joined relations on every database
+#### Scenario: A joined case passes on every database
 - **WHEN** case `b01_many_to_one_no_fan_out` runs on any Tier-1 database
-- **THEN** it is a strict expected failure naming the issue that adds joined relations, and the gate fails if it passes
+- **THEN** it returns its expected rows under each conformance
 
 ### Requirement: The Layer 1 table covers the spec in both directions
 Every construct the spec as read lists under a heading marked REQUIRED or RECOMMENDED, at any heading depth — every table row, every listed syntax form, every supported date part, cast target and frame clause — SHALL have a row, and every row SHALL name a construct the spec lists. Each row's argument counts SHALL match the spec's syntax. A line inside a REQUIRED or RECOMMENDED section that the check cannot classify SHALL fail the check rather than be skipped. Sections marked EXPERIMENTAL SHALL have no rows.
@@ -106,7 +106,7 @@ Every suite of the gate SHALL read the corpus from `$SLAYER_OSSIE_CORPUS` when i
 - **THEN** the completeness check, the wide-table suite and the corpus suites each collect the added item
 
 ### Requirement: The compliance page states what the gate proves
-The compliance page SHALL claim full Ossie Layer 3 under `conformance="ossie-l3"` on every Tier-1 database, stating that expressions inside a query are subject to the listed Layer 1 gaps. For Layer 1 it SHALL report, per database, the counts of pass, refused and gap cells, and list every refused and gap construct. It SHALL claim full Layer 1 if and only if no REQUIRED cell is a gap or a refusal. For Layer 2 it SHALL report, per database, the counts of pass, refused and gap query-case cells; list every planned or refused query case, Appendix A example and generated join family; and list each open claim condition (exact results for aggregates over exact numerics) as planned. It SHALL state that measures are discoverable through standard metadata on the SQL API and Flight SQL (`facade/discovery`, `lang/discovery`), and SHALL NOT list measure discovery as an open claim condition. It SHALL claim Layer 2 under `conformance="ossie-l2"` on a database if and only if every Layer 2 cell on that database passes and no claim condition is open, and SHALL otherwise state that Layer 2 is not claimed. The page SHALL name the corpus revision it was measured against. A check SHALL assert that the page's lists, counts and claims equal the gate's declarations.
+The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie-l3"` on a database if and only if every wide-table cell on that database passes, stating that expressions inside a query are subject to the listed Layer 1 gaps, and SHALL otherwise state that Layer 3 is not claimed there and list every planned wide-table case. For Layer 1 it SHALL report, per database, the counts of pass, refused and gap cells, and list every refused and gap construct. It SHALL claim full Layer 1 if and only if no REQUIRED cell is a gap or a refusal. For Layer 2 it SHALL report, per database, the counts of pass, refused and gap query-case cells; list every planned or refused query case, Appendix A example and generated join family; and list each open claim condition (exact results for aggregates over exact numerics) as planned. It SHALL state that measures are discoverable through standard metadata on the SQL API and Flight SQL (`facade/discovery`, `lang/discovery`), and SHALL NOT list measure discovery as an open claim condition. It SHALL claim Layer 2 under `conformance="ossie-l2"` on a database if and only if every Layer 2 cell on that database passes and no claim condition is open, and SHALL otherwise state that Layer 2 is not claimed. The page SHALL name the corpus revision it was measured against. A check SHALL assert that the page's lists, counts and claims equal the gate's declarations.
 
 #### Scenario: The full Layer 1 claim follows the gaps
 - **WHEN** the last REQUIRED gap is declared pass
@@ -114,7 +114,11 @@ The compliance page SHALL claim full Ossie Layer 3 under `conformance="ossie-l3"
 
 #### Scenario: The Layer 3 claim names every database
 - **WHEN** the page check reads the Layer 3 row
-- **THEN** it claims conformance on all nine Tier-1 databases
+- **THEN** it names exactly the Tier-1 databases on which every wide-table cell passes, all nine when no wide-table cell is a gap
+
+#### Scenario: Layer 3 is not claimed while a case is planned
+- **WHEN** a wide-table case is declared gap on a database
+- **THEN** the page states that Layer 3 is not claimed on that database and lists the case as planned
 
 #### Scenario: Layer 2 is not claimed while a case is planned
 - **WHEN** a query case is declared gap on any database, or a claim condition is open
@@ -139,7 +143,7 @@ Each generated query's result SHALL equal the result of Layer 2's reference eval
 - each group is correlated on every grouping expression with null-safe equality;
 - a query with no grouping returns exactly one row, holding each aggregate's empty-input value when no source row survives.
 
-Results SHALL be compared by upstream's rules: exact numerics by value with no tolerance; a column that is an average, or an expression over an average or a division, after rounding to 2 decimal places, halves away from zero; rows as a multiset. For every set of generated queries that share relations, filters and grouping and differ only in their measures (none, one or two), the grouping tuples each query returns SHALL equal the grouping domain computed by a field-only grouped query over the source tables. Each generated query SHALL run under both conformances. Joined queries SHALL be strict expected failures naming the issue that adds joined relations until it lands.
+Results SHALL be compared by upstream's rules: exact numerics by value with no tolerance; a column that is an average, or an expression over an average or a division, after rounding to 2 decimal places, halves away from zero; rows as a multiset. For every set of generated queries that share relations, filters and grouping and differ only in their measures (none, one or two), the grouping tuples each query returns SHALL equal the grouping domain computed by a field-only grouped query over the source tables. Each generated query SHALL run under both conformances.
 
 #### Scenario: An empty grand total returns one row
 - **WHEN** a generated query evaluates `AGG(emp_count)` and `AGG(sum_sal)` over `scott_model.emp` with no grouping and a filter that keeps no row
@@ -151,7 +155,7 @@ Results SHALL be compared by upstream's rules: exact numerics by value with no t
 
 #### Scenario: A fan-out join counts each source row once
 - **WHEN** a generated query joins `emp` to `pet` on `empno` and evaluates `AGG(sum_sal)` per department
-- **THEN** its reference counts each employee's salary once per department, and SLayer's result is a strict expected failure until joined relations land
+- **THEN** its reference counts each employee's salary once per department, and SLayer's result equals it
 
 #### Scenario: The sides of a self-join keep their own rows
 - **WHEN** a generated query joins `emp e` to `emp m` on `e.mgr = m.empno` and evaluates a measure of each side
@@ -162,7 +166,7 @@ Results SHALL be compared by upstream's rules: exact numerics by value with no t
 - **THEN** each returns the same `mgr` values, NULL included, equal to the field-only grouped query's values
 
 ### Requirement: Appendix A returns its rows
-Each worked example A.1–A.7 of Layer 2's Appendix A SHALL run on every Tier-1 database under both conformances, over a fixture of `orders`, `order_items`, `sales`, `tickets` and `regions` whose data includes an order with several items, a region with sales and no tickets, and an order with no state. Each example SHALL return the exact rows its test states, and those rows SHALL equal the reference evaluation strategy's rows for the example on DuckDB. Where an example's rows are asserted in order, its query SHALL order them totally. A.7's view SHALL run as a CTE defining `sales_per_ticket` as a measure, read once on its own and once joined to a further relation. A.1 SHALL return its rows; every other example SHALL be a strict expected failure naming the issue or issues that will make it pass.
+Each worked example A.1–A.7 of Layer 2's Appendix A SHALL run on every Tier-1 database under both conformances, over a fixture of `orders`, `order_items`, `sales`, `tickets` and `regions` whose data includes an order with several items, a region with sales and no tickets, and an order with no state. Each example SHALL return the exact rows its test states, and those rows SHALL equal the reference evaluation strategy's rows for the example on DuckDB. Where an example's rows are asserted in order, its query SHALL order them totally. A.7's view SHALL run as a CTE defining `sales_per_ticket` as a measure, read once on its own and once joined to a further relation. None SHALL be declared an expected failure.
 
 #### Scenario: A.1 returns its rows
 - **WHEN** A.1 runs on any Tier-1 database under each conformance
@@ -174,7 +178,7 @@ Each worked example A.1–A.7 of Layer 2's Appendix A SHALL run on every Tier-1 
 
 #### Scenario: A.6's left join keeps a region without tickets
 - **WHEN** A.6's left-join query runs
-- **THEN** the region with sales and no tickets is returned with a ticket count of `0`, and the example is a strict expected failure until joined relations land
+- **THEN** the region with sales and no tickets is returned with a ticket count of `0`
 
 ### Requirement: The gate runs on pull requests, on a nightly schedule and on a weekly schedule
 Pull requests SHALL run the gate's in-process suites on the vendored snapshot: the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A and the mixed-case column on SQLite and DuckDB, the corpus and wide-table cases compiled in every Tier-1 dialect, the completeness check and the compliance-page check. A nightly workflow SHALL run the gate's database suites (the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A and the mixed-case column) on every server Tier-1 database on the vendored snapshot. A weekly workflow SHALL fetch apache/ossie `main` and run every suite on every Tier-1 database with the fetched copy as corpus root. Each scheduled workflow SHALL fail unless every database's run passes; a run that skips a database, including for missing credentials, SHALL fail the workflow. The compliance-page check, which pins the vendored revision, SHALL NOT run against the fetched copy.
@@ -190,3 +194,60 @@ Pull requests SHALL run the gate's in-process suites on the vendored snapshot: t
 #### Scenario: The weekly run reads upstream's query cases
 - **WHEN** the weekly run fetches apache/ossie `main`
 - **THEN** the query cases, their declaration check, the generated queries and Appendix A run on every Tier-1 database with the fetched copy as corpus root
+
+### Requirement: The corpus is vendored at one upstream commit
+The corpus provenance SHALL name exactly one apache/ossie commit, and every vendored file SHALL be that commit's blob at its path. Re-vendoring SHALL refresh every managed path at once; no re-vendor of a part of the corpus SHALL exist. The schema copies the package ships SHALL equal the corpus's copies, except a copy held at an earlier revision while the issue that aligns SLayer with it is open; that copy's identity check SHALL be a strict expected failure naming the issue.
+
+#### Scenario: One commit
+- **WHEN** the provenance is read
+- **THEN** it names one commit and no other revision, and every listed file's blob sha matches its vendored bytes
+
+#### Scenario: A held packaged schema
+- **WHEN** the packaged `ontology.json` is held at its pre-freeze bytes while the Layer 4 alignment is open
+- **THEN** its identity check with the corpus copy is a strict expected failure naming that issue, which fails the run once the two copies agree
+
+### Requirement: The corpus drift check compares the managed set
+The drift check SHALL compare the corpus provenance with the managed set at an upstream revision, `main` unless one is named: every upstream file under a managed path that the corpus lacks, every vendored file upstream no longer has, every vendored file whose upstream content differs and every listed file missing from the corpus SHALL each be reported by path, and any of them SHALL fail the check as drift. A difference in the schema's formatting alone SHALL NOT be drift. The check SHALL fail as a fetch failure, distinct from drift, only when an upstream request fails or returns an incomplete listing.
+
+#### Scenario: A file upstream removed
+- **WHEN** a vendored file is absent from upstream's tree at the compared revision
+- **THEN** the check reports the file as removed upstream and fails as drift, not as a fetch failure
+
+#### Scenario: A file upstream added
+- **WHEN** upstream holds a file under a managed path that the corpus lacks
+- **THEN** the check reports the file as added upstream and fails as drift
+
+#### Scenario: A changed file
+- **WHEN** a vendored file's upstream content differs
+- **THEN** the check prints the file's diff and fails as drift
+
+#### Scenario: A reformatted schema
+- **WHEN** upstream's schema differs from the vendored one only in key order or whitespace
+- **THEN** the check reports no drift
+
+#### Scenario: A named revision
+- **WHEN** the check runs against the commit the provenance names
+- **THEN** it compares with that commit's tree and content and reports no drift
+
+#### Scenario: A vendored file missing locally
+- **WHEN** a file the provenance lists is missing from the corpus
+- **THEN** the check reports it by path and fails as drift
+
+#### Scenario: An upstream request fails
+- **WHEN** the tree request fails, or returns a truncated listing
+- **THEN** the check fails as a fetch failure
+
+### Requirement: A re-vendor surfaces each new failure as a gap
+Every check of the vendored corpus that a re-vendor newly fails, and that SLayer does not meet yet, SHALL be a strict expected failure naming the issue that will make it pass, asserted by error class; such a check that passes SHALL fail the run. No check SHALL fail while the gate's suites are collected. A check that pins the corpus's contents (counts, manifests, declarations) SHALL be updated to the new contents where SLayer's behaviour is the specified one, never marked an expected failure.
+
+#### Scenario: A new failure names its issue
+- **WHEN** a corpus document that uses a structured table source fails to load after the re-vendor
+- **THEN** each check it fails is a strict expected failure naming the Layer 1 documents issue
+
+#### Scenario: A gap that starts passing
+- **WHEN** a check declared an expected failure passes
+- **THEN** the run fails until the expected failure is removed
+
+#### Scenario: Collection succeeds
+- **WHEN** the gate's suites are collected over the re-vendored corpus
+- **THEN** no collection error occurs
