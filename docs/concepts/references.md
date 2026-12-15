@@ -187,7 +187,7 @@ than being passed through verbatim. `length(x)` counts trailing spaces on SQL Se
 `substr(x, 1, 5)` emits `SUBSTRING(x FROM 1 FOR 5)` on Postgres, and
 `ifnull(x, 0)` emits `COALESCE(x, 0)` on backends without `IFNULL`.
 
-Five consequences worth knowing:
+Six consequences worth knowing:
 
 * **`concat` follows SQL string-concatenation semantics.** On dialects whose
   natural spelling is the `||` operator (Postgres, DuckDB, SQLite), `concat(a, b)`
@@ -200,7 +200,9 @@ Five consequences worth knowing:
     {"filters": ["concat(ifnull(customers.first_name, ''), ifnull(customers.last_name, '')) = 'AdaLovelace'"]}
     ```
 
-* **`greatest` / `least` ignore `NULL` arguments on every backend** (NULL only when every argument is NULL); on SQL Server they need 2022 or later.
+* **`greatest` / `least` are `NULL` when any argument is `NULL`**, on every backend, as Ossie defines them; to skip NULLs write `greatest(coalesce(a, b), coalesce(b, a))`. On SQL Server they need 2022 or later.
+
+* **`round` breaks a tie away from zero on every backend** (`round(2.5)` is `3`, `round(-0.125, 2)` is `-0.13`), a floating-point one when the value is exactly halfway as stored; a binary value that is not (such as `2.675`) rounds as the database computes it. `round(x)` is `round(x, 0)`.
 
 * **`log10` / `log2` keep their single-argument form** on the backends that
   provide one, rather than becoming the generic two-argument `LOG(base, x)`.

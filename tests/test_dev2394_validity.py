@@ -273,17 +273,7 @@ def test_every_valid_fixture_expression_passes_the_syntax_check() -> None:
     assert {k: v for k, v in rejected.items() if v} == {}
 
 
-#: Fixture line → the issue that brings SLayer's verdict to upstream's.
-LINE_GAPS = {"SELECT a FROM t": "DEV-2664: a query in a portable expression is refused"}
-
-
-def _gated(lines: list[str]) -> list[Any]:
-    """``lines``, each in ``LINE_GAPS`` a strict expected failure naming its issue."""
-    return [pytest.param(line, marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason=LINE_GAPS[line]))
-            if line in LINE_GAPS else line for line in lines]
-
-
-@pytest.mark.parametrize("line", _gated(fixture_lines("invalid.txt")))
+@pytest.mark.parametrize("line", fixture_lines("invalid.txt"))
 def test_every_invalid_fixture_expression_fails_the_syntax_check(line: str) -> None:
     assert sql_errors(validity_errors(orders_with_field(line)))
 
@@ -330,10 +320,77 @@ def upstream_refuses(tmp_path_factory: pytest.TempPathFactory) -> dict[str, bool
     return {line: error is not None for line, error in zip(FIXTURE_LINES, errors, strict=True)}
 
 
-@pytest.mark.parametrize("line", _gated(FIXTURE_LINES))
+@pytest.mark.parametrize("line", FIXTURE_LINES)
 def test_the_syntax_check_agrees_with_upstream_on_the_fixture_line(upstream_refuses: dict[str, bool],
                                                                      line: str) -> None:
     assert bool(sql_errors(validity_errors(orders_with_field(line)))) == upstream_refuses[line]
+
+
+# --------------------------------------------------------------------------- #
+# A query in a portable expression (upstream rule 7, query_shape_error)
+# --------------------------------------------------------------------------- #
+NOT_A_QUERY = "an expression is an aggregate or scalar expression over fields, not a query"
+#: Metric ``sql`` that is a query → what upstream's error says made it one.
+QUERY_SHAPES = {
+    "SELECT a FROM t": f"contains a FROM clause; {NOT_A_QUERY}",
+    "SELECT SUM(total_usd)": f"is written as a SELECT; {NOT_A_QUERY}",
+    "SUM(total_usd) FROM orders": f"contains a FROM clause; {NOT_A_QUERY}",
+    "SUM(total_usd) WHERE customer_id = 1": f"contains a WHERE clause; {NOT_A_QUERY}",
+    "SUM(total_usd), SUM(order_id)": "holds 2 expressions; an expression is one aggregate or scalar expression over fields, "
+                             "not a projection list",
+    "SUM(total_usd) UNION SELECT 1": f"is a set operation (UNION); {NOT_A_QUERY}",
+    "VALUES (1)": f"is a VALUES list; {NOT_A_QUERY}",
+    "total_usd > (SELECT AVG(total_usd) FROM orders)": "contains a subquery",
+    "EXISTS (SELECT 1 FROM orders)": "contains a subquery",
+    "customer_id IN (SELECT customer_id FROM orders)": "contains a subquery",
+}
+MODIFIERS = [
+    orders_metrics(revenue_total="SUM(total_usd) FILTER (WHERE customer_id = 1)"),
+    orders_with_field("SUM(total_usd) OVER (PARTITION BY customer_id ORDER BY order_id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)"),
+]
+
+
+@pytest.mark.parametrize(("expression", "detail"), list(QUERY_SHAPES.items()), ids=list(QUERY_SHAPES))
+def test_a_query_in_portable_sql_is_refused(expression: str, detail: str) -> None:
+    """Spec scenario: A query in portable sql is refused."""
+    errors = sql_errors(validity_errors(orders_metrics(revenue_total=expression)))
+    assert len(errors) == 1, errors
+    assert errors[0].startswith(f"[SQL] {CTX}: {detail}"), errors
+
+
+@pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE"])
+def test_a_query_in_another_dialect_is_not_checked(dialect: str) -> None:
+    doc = renamed_model()
+    doc["datasets"][0]["metrics"] = [{"name": "revenue_total", "expression": {
+        "nonportable_dialects": [{"dialect": dialect, "expression": "amount > (SELECT AVG(amount) FROM orders)"}]}}]
+    assert sql_errors(validity_errors(doc)) == []
+
+
+@pytest.mark.parametrize("doc", MODIFIERS, ids=["filter-where", "window-frame"])
+def test_expression_modifiers_are_not_clauses(doc: dict[str, Any]) -> None:
+    """Spec scenario: Expression modifiers are not clauses."""
+    assert validity_errors(doc) == []
+
+
+@pytest.fixture(scope="module")
+def upstream_query_errors(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    """Expression → upstream's error for it (context ``ctx``), from one ``uv run``."""
+    lines = [*QUERY_SHAPES, MODIFIERS[0]["datasets"][0]["metrics"][0]["expression"]["sql"],
+             MODIFIERS[1]["datasets"][0]["fields"][-1]["expression"]["sql"]]
+    errors = upstream_expression_errors(lines, tmp=tmp_path_factory.mktemp("upstream_queries"))
+    return dict(zip(lines, errors, strict=True))
+
+
+@pytest.mark.parametrize("expression", list(QUERY_SHAPES))
+def test_a_query_gets_upstreams_error(upstream_query_errors: dict[str, Any], expression: str) -> None:
+    upstream = upstream_query_errors[expression]
+    assert upstream is not None
+    assert sql_errors(validity_errors(orders_metrics(revenue_total=expression))) == [
+        upstream.replace("[SQL] ctx: ", f"[SQL] {CTX}: ", 1)]
+
+
+def test_upstream_accepts_the_modifiers(upstream_query_errors: dict[str, Any]) -> None:
+    assert [upstream_query_errors[e] for e in list(upstream_query_errors)[len(QUERY_SHAPES):]] == [None, None]
 
 
 def test_a_second_check_of_the_same_expressions_parses_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

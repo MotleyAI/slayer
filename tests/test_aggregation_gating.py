@@ -6,6 +6,8 @@ whitelist. Today the cross-dataset path checks only ``NUMERIC_ONLY_AGGREGATIONS`
 against string fields, silently passing PK/type/whitelist violations through.
 """
 
+from collections.abc import Awaitable
+
 import pytest
 
 from slayer.core.enums import DataType
@@ -549,7 +551,7 @@ class TestDev1576RoundAbsGeneration:
         sql = await _generate_sql(
             orders=_orders_dataset(),
             customers=_customers_dataset(),
-            metrics=[{"metric": "round(sum(orders.amount), 2)", "alias": "r"}],
+            metrics=[{"metric": "round(CAST(sum(orders.amount) AS DECIMAL(18, 2)), 2)", "alias": "r"}],
             dialect="postgres",
         )
         up = sql.upper()
@@ -569,17 +571,11 @@ class TestDev1576RoundAbsGeneration:
         # No numeric cast injected — these backends round DOUBLE natively.
         assert "ROUND(CAST(" not in up
 
-    async def test_round_one_arg_postgres_no_cast(self) -> None:
-        # 1-arg round(double precision) exists on Postgres — no cast needed.
-        sql = await _generate_sql(
-            orders=_orders_dataset(),
-            customers=_customers_dataset(),
-            metrics=[{"metric": "round(sum(orders.amount))", "alias": "r"}],
-            dialect="postgres",
-        )
-        up = sql.upper()
-        assert "ROUND(" in up
-        assert "ROUND(CAST(" not in up
+    async def test_round_one_arg_postgres_is_zero_digits(self) -> None:
+        def sql(metric: str) -> Awaitable[str]:
+            return _generate_sql(orders=_orders_dataset(), customers=_customers_dataset(),
+                                 metrics=[{"metric": metric, "alias": "r"}], dialect="postgres")
+        assert await sql("round(sum(orders.amount))") == await sql("round(sum(orders.amount), 0)")
 
     @pytest.mark.parametrize("dialect", ["postgres", "sqlite", "duckdb"])
     async def test_abs_generates_unchanged(self, dialect: str) -> None:

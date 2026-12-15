@@ -209,6 +209,8 @@ class TestConditionals:
         (f"ifnull({END}, {START})", {1: time(17, 0), 2: time(9, 30), 3: time(23, 0, 0, 250000)}),
         (f"greatest({START}, TIME '10:00')", {1: time(10, 0), 2: time(10, 0), 3: time(17, 0)}),
         (f"least({START}, TIME '10:00')", {1: time(9, 30), 2: time(9, 30), 3: time(10, 0)}),
+        (f"greatest({START}, {END})", {1: time(17, 0), 2: None, 3: time(23, 0, 0, 250000)}),
+        (f"least({START}, {END})", {1: time(9, 30), 2: None, 3: time(17, 0)}),
         (f"nullif({START}, TIME '09:30')", {1: None, 2: None, 3: time(17, 0)}),
         (f"iif(shifts.id = 1, TIME '08:00', {START})", {1: time(8, 0), 2: time(9, 30), 3: time(17, 0)}),
         (f"CASE WHEN {END} IS NULL THEN {START} ELSE {END} END",

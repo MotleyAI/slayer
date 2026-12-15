@@ -810,7 +810,8 @@ class TestB5ScalarCallPolicy:
         Unifying must not lose it."""
         key = ScalarCallKey(
             name="round",
-            args=(FieldKey(leaf="amount"), LiteralKey(value=Decimal(0))),
+            args=(CastKey(source=FieldKey(leaf="amount"), type_text="DECIMAL(18, 2)", data_type=DataType.DECIMAL),
+                  LiteralKey(value=Decimal(0))),
         )
         out = _sql(render_value_key(key=key, ctx=_filter_ctx("postgres")), "postgres")
         assert "CAST" in out.upper(), out
@@ -1766,7 +1767,7 @@ class TestScalarArity:
 
     @pytest.mark.parametrize(
         "name,argc",
-        [("round", 1), ("round", 2), ("lower", 1), ("substr", 2), ("substr", 3),
+        [("round", 1), ("lower", 1), ("substr", 2), ("substr", 3),
          ("replace", 3), ("coalesce", 1), ("coalesce", 4), ("concat", 3)],
     )
     def test_accepted_arities_still_render(self, name, argc) -> None:

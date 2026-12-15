@@ -32,15 +32,15 @@ cases are:
 
 | Database | Pass | Refused | Gap |
 |---|---|---|---|
-| SQLite | 209 | 0 | 0 |
-| DuckDB | 209 | 0 | 0 |
-| PostgreSQL | 209 | 0 | 0 |
-| MySQL | 208 | 1 | 0 |
-| ClickHouse | 209 | 0 | 0 |
-| SQL Server | 205 | 4 | 0 |
-| Trino | 209 | 0 | 0 |
-| Snowflake | 209 | 0 | 0 |
-| BigQuery | 209 | 0 | 0 |
+| SQLite | 229 | 0 | 0 |
+| DuckDB | 229 | 0 | 0 |
+| PostgreSQL | 229 | 0 | 0 |
+| MySQL | 228 | 1 | 0 |
+| ClickHouse | 229 | 0 | 0 |
+| SQL Server | 225 | 4 | 0 |
+| Trino | 229 | 0 | 0 |
+| Snowflake | 229 | 0 | 0 |
+| BigQuery | 229 | 0 | 0 |
 
 | Construct | Example | Status |
 |---|---|---|
@@ -71,30 +71,26 @@ on several databases.
   (`tests/test_ossie_l2_differential.py`);
 - the worked examples of Layer 2's Appendix A, with exact rows (`tests/test_ossie_l2_appendix.py`).
 
-Layer 2 is not claimed: the cases and the condition below are planned. Measures are discoverable through standard metadata on the
+Layer 2 is not claimed: the condition below is planned. Measures are discoverable through standard metadata on the
 [SQL API](pg-facade.md#discovery) and [Flight SQL](flight-sql.md#discovery), which read SLayer SQL: `DESCRIBE`,
 `information_schema.columns` and Flight field metadata mark each measure column. Per database, upstream's query cases
 are:
 
 | Database | Pass | Refused | Gap |
 |---|---|---|---|
-| SQLite | 59 | 0 | 3 |
-| DuckDB | 59 | 0 | 3 |
-| PostgreSQL | 59 | 0 | 3 |
-| MySQL | 58 | 0 | 4 |
-| ClickHouse | 59 | 0 | 3 |
-| SQL Server | 59 | 0 | 3 |
-| Trino | 59 | 0 | 3 |
-| Snowflake | 59 | 0 | 3 |
-| BigQuery | 59 | 0 | 3 |
+| SQLite | 62 | 0 | 0 |
+| DuckDB | 62 | 0 | 0 |
+| PostgreSQL | 62 | 0 | 0 |
+| MySQL | 62 | 0 | 0 |
+| ClickHouse | 62 | 0 | 0 |
+| SQL Server | 62 | 0 | 0 |
+| Trino | 62 | 0 | 0 |
+| Snowflake | 62 | 0 | 0 |
+| BigQuery | 62 | 0 | 0 |
 
 | Case | Behaviour | Status |
 |---|---|---|
-| `greatest_least_null` | `GREATEST` and `LEAST` ignore a NULL argument | planned |
-| `greatest_least_null.2` | `GREATEST` and `LEAST` ignore a NULL argument | planned |
-| `greatest_least_null.3` | `GREATEST` and `LEAST` ignore a NULL argument | planned |
 | `l2-exact-numerics` | an aggregate over an exact numeric returns a float | planned |
-| `numeric_semantics` | on MySQL, `ROUND` does not round a tie away from zero | planned |
 
 ## Layer 3: wide-table queries
 

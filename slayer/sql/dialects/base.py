@@ -237,6 +237,8 @@ def case(*branches: tuple[Expression, Expression], default: Optional[Expression]
 
 #: Zeros a shift pads with at most: past it the value overflows, or rounds to zero, at any DECIMAL precision.
 _SHIFT_PAD_LIMIT = 40
+#: Rounding a finite double past this many digits keeps it; this far left of the point it is 0.
+_DOUBLE_DECIMAL_EXPONENT = 308
 
 
 def _exponent_shifted(text: Expression, *, convert: Callable[[Expression, exp.DataType], Expression],
@@ -1289,9 +1291,57 @@ class SqlDialect(BaseModel):
         """``DECIMAL(precision, scale)`` in this database's spelling."""
         return exp.DataType.build(f"DECIMAL({precision}, {scale})")
 
-    def build_round(self, value: Expression, digits: Expression) -> Optional[Expression]:  # NOSONAR(S1172) — hook signature
-        """Two-argument ``round``; ``None``: the database's own ``ROUND`` has the reference meaning."""
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool,  # NOSONAR(S1172) — hook signature
+    ) -> Optional[Expression]:
+        """``round(value, digits)``; ``floating``: ``value`` is a DOUBLE. ``None``: the database's own ``ROUND`` has
+        the reference meaning."""
         return None
+
+    def exact_tie_round(self, value: Expression, digits: Expression) -> Expression:
+        """Ossie's floating-point ``round``: ``SIGN(x) * (FLOOR(y) + (y - FLOOR(y) >= 0.5)) / f``, ``y = ABS(x) * f``,
+        so a tie exact as stored rounds away from zero (negative digits divide by an exact power of ten instead). A
+        value already whole at the scale (``y`` ≥ 2^52, infinity included) stays itself, so ``y`` never overflows; past
+        a double's ±308 decimal exponents a finite value is itself, or 0 to the left."""
+        known = literal_int(digits)
+        limit = _DOUBLE_DECIMAL_EXPONENT
+        finite = exp.LTE(this=exp.Abs(this=value.copy()), expression=exp.Literal.number("1.7976931348623157E308"))
+        left_of_every_digit = case((finite, exp.Mul(this=operand_copy(value), expression=lit(0))), default=value.copy())
+        if known is not None and known > limit:
+            return value.copy()
+        if known is not None and known < -limit:
+            return left_of_every_digit
+        rounded = self._exact_tie_rounded(value, digits, known)
+        if known is not None:
+            return rounded
+        return case((exp.GT(this=digits.copy(), expression=lit(limit)), value.copy()),
+                    (exp.LT(this=digits.copy(), expression=lit(-limit)), left_of_every_digit), default=rounded)
+
+    def _exact_tie_rounded(self, value: Expression, digits: Expression, known: Optional[int]) -> Expression:
+        if known is None:
+            up = self._tie_at(value, exp.Pow(this=lit(10), expression=digits.copy()), scaled_up=True)
+            down = self._tie_at(value, exp.Pow(this=lit(10), expression=exp.Neg(this=operand_copy(digits))),
+                                scaled_up=False)
+            return case((exp.GTE(this=digits.copy(), expression=lit(0)), up), default=down)
+        # Exact as an integer up to 10^22; past it a double literal, not a long one.
+        factor = lit(10 ** abs(known)) if abs(known) <= 22 else exp.Literal.number(f"1E{abs(known)}")
+        return self._tie_at(value, factor, scaled_up=known >= 0)
+
+    def _tie_at(self, value: Expression, factor: Expression, *, scaled_up: bool) -> Expression:
+        magnitude = exp.Abs(this=value.copy())
+        y = (exp.Mul(this=magnitude, expression=factor.copy()) if scaled_up
+             else exp.Div(this=magnitude, expression=factor.copy()))
+        whole = exp.Floor(this=y.copy())
+        fraction = exp.Sub(this=y, expression=whole.copy())
+        step = case((exp.GTE(this=fraction, expression=exp.Literal.number("0.5")), lit(1)), default=lit(0))
+        units = exp.Paren(this=exp.Add(this=whole, expression=step))
+        back = exp.Div(this=units, expression=factor.copy()) if scaled_up else exp.Mul(this=units, expression=factor.copy())
+        rounded = exp.Mul(this=exp.Sign(this=value.copy()), expression=exp.Paren(this=back))
+        if not scaled_up:
+            return rounded
+        whole_already = exp.GTE(this=exp.Abs(this=value.copy()),
+                                expression=exp.Div(this=exp.Literal.number("4503599627370496E0"), expression=factor))
+        return case((whole_already, value.copy()), default=rounded)
 
     def build_trunc(self, value: Expression, digits: Expression, *, integer: bool) -> Expression:  # NOSONAR(S1172) — hook signature
         """``value`` truncated toward zero to ``digits`` fractional digits (negative: left of the point);
@@ -1618,22 +1668,15 @@ class SqlDialect(BaseModel):
         return self.rewrite_target_ast(exp.Ln(this=value.copy()))
 
     def build_extremum(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
-        """``greatest`` / ``least`` of the non-NULL arguments; NULL only when all are NULL."""
-        name = _EXTREMUM_NAMES[fn]
+        """``greatest`` / ``least``: NULL when any argument is NULL."""
+        call = self.extremum_call(fn, args)
         if self.extremum_propagates_null:
-            self.native(name)
-            return self.coalesced_extremum(fn, args, spelling="upper")
-        return self.native(name, *args)
+            return call
+        return case((any_null(*args), exp.Null()), default=call)
 
-    def coalesced_extremum(
-        self, fn: ExtremumFn, args: tuple[Expression, ...], *, spelling: Literal["upper", "lower", "min_max"],
-    ) -> Expression:
-        """``GREATEST(COALESCE(a, b, c), COALESCE(b, a, c), …)`` for an engine whose function propagates NULL
-        (``min_max``: the scalar ``MAX`` / ``MIN``)."""
-        terms = [exp.Coalesce(this=a.copy(), expressions=[o.copy() for j, o in enumerate(args) if j != i])
-                 for i, a in enumerate(args)]
-        name = {"upper": fn.upper(), "lower": fn, "min_max": "MAX" if fn == "greatest" else "MIN"}[spelling]
-        return anon(name, *terms)
+    def extremum_call(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
+        """The engine's own ``GREATEST`` / ``LEAST`` call."""
+        return self.native(_EXTREMUM_NAMES[fn], *args)
 
     def build_modulo(self, left: Expression, right: Expression, integer: bool) -> Expression:  # NOSONAR(S1172) — hook parameter read by dialect overrides
         """``left % right`` truncated (the result takes the dividend's sign); ``integer``: both are integers."""
