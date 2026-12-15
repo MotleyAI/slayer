@@ -234,11 +234,8 @@ QUERY_CASE_STATES: dict[str, tuple[Declared, ...]] = {
         "b20_having_on_one_side_measure", "e01_semantic_model_not_a_relation",
         *(f"join_without_measures{suffix}" for suffix in ("", ".2", ".3", ".4", ".5", ".6", ".7", ".8")),
         *(f"dayofweek_iso{suffix}" for suffix in ("", ".2", ".3")),
-        *(f"numeric_semantics{suffix}" for suffix in (".2", ".3", ".4")))},
-    # MySQL's ROUND over a DOUBLE does not round a tie away from zero.
-    "numeric_semantics": (gap("DEV-2664", AssertionError, "mysql"), passes(*(e for e in TIER1 if e != "mysql"))),
-    **{name: (gap("DEV-2664", AssertionError),) for name in (
-        "greatest_least_null", "greatest_least_null.2", "greatest_least_null.3")},
+        *(f"numeric_semantics{suffix}" for suffix in ("", ".2", ".3", ".4")),
+        *(f"greatest_least_null{suffix}" for suffix in ("", ".2", ".3")))},
 }
 #: Each generated Layer 2 query family's state on every Tier-1 engine.
 GENERATED_FAMILY_STATES: dict[str, tuple[Declared, ...]] = {

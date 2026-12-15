@@ -566,18 +566,74 @@ def portable_construct_problem(tree: exp.Expr, text: str | None = None) -> str |
     return None
 
 
+_NOT_A_QUERY = ("an expression is an aggregate or scalar expression over fields, not a query "
+                "(expression_language.md, Not Supported in Expressions)")
+#: How a root ``SELECT``'s argument is named as a clause, where its name does not read as one (upstream's table).
+_CLAUSE_NAMES = {
+    "with": "WITH", "with_": "WITH", "from": "FROM", "from_": "FROM", "joins": "JOIN", "group": "GROUP BY",
+    "order": "ORDER BY", "distinct": "DISTINCT", "windows": "WINDOW", "laterals": "LATERAL VIEW",
+    "cluster": "CLUSTER BY", "sort": "SORT BY", "distribute": "DISTRIBUTE BY", "hint": "hint", "locks": "locking",
+}
+_STATEMENT = "expected an expression, found a statement"
+
+
+def _clause_name(arg: str) -> str:
+    return _CLAUSE_NAMES.get(arg, arg.rstrip("_").replace("_", " ").upper())
+
+
+def query_shape_problem(tree: exp.Expr) -> str | None:
+    """Why a parsed portable expression is a query (upstream's ``query_shape_error``), if it is one."""
+    if isinstance(tree, exp.SetOperation):
+        return f"is a set operation ({tree.key.upper()}); {_NOT_A_QUERY}"
+    if isinstance(tree, exp.Values):
+        return f"is a VALUES list; {_NOT_A_QUERY}"
+    inner = [tree]
+    if isinstance(tree, exp.Select):
+        clause = next((_clause_name(arg) for arg, value in tree.args.items() if value and arg != "expressions"), None)
+        if clause is not None:
+            return f"contains {'an' if clause[0] in 'AEIOU' else 'a'} {clause} clause; {_NOT_A_QUERY}"
+        if len(tree.expressions) != 1:
+            return (f"holds {len(tree.expressions)} expressions; an expression is one aggregate or scalar expression "
+                    "over fields, not a projection list (expression_language.md, Not Supported in Expressions)")
+        inner = list(tree.expressions)
+    if any(node.find(exp.Query, exp.Values) is not None for node in inner):
+        return ("contains a subquery; the expression language does not support subqueries "
+                "(expression_language.md, Not Supported in Expressions)")
+    return None
+
+
+@lru_cache(maxsize=8192)
+def _portable_syntax_problem(text: str) -> str | None:
+    """Why ``text`` is not a valid ``OSSIE_SQL_2026`` expression, in upstream's order of checks."""
+    tree, problem = _shared_parse(text, PORTABLE_DIALECT)
+    if tree is None:
+        if problem != _STATEMENT:
+            return problem
+        try:
+            wrapped = sqlglot.parse_one(f"SELECT {text}")
+        except (ParseError, TokenError, RecursionError):
+            return problem
+        return query_shape_problem(wrapped) or problem
+    if isinstance(tree, exp.Select):
+        return query_shape_problem(tree) or f"is written as a SELECT; {_NOT_A_QUERY}"
+    wrapper = tree.parent
+    if isinstance(wrapper, exp.Select) and not _bare_projection(wrapper):
+        return query_shape_problem(wrapper)
+    return portable_construct_problem(tree, text) or query_shape_problem(tree)
+
+
 def portable_problem(text: str) -> str | None:
     """Why ``text`` is not a valid ``OSSIE_SQL_2026`` expression, if it is not."""
-    tree, problem = parse_ossie_sql(text, PORTABLE_DIALECT)
-    return problem if tree is None else portable_construct_problem(tree, text)
+    return _portable_syntax_problem(text)
 
 
 def _sql_syntax_of(e: _Expr, model: str) -> list[str]:
     if e.opaque:
         return []
-    tree, problem = _shared_parse(e.text, e.dialect)
-    if tree is not None and e.portable:
-        problem = portable_construct_problem(tree, e.text)
+    if e.portable:
+        problem = _portable_syntax_problem(e.text)
+    else:
+        problem = _shared_parse(e.text, e.dialect)[1]
     return [f"[SQL] {e.label(model)}: {problem}"] if problem is not None else []
 
 
