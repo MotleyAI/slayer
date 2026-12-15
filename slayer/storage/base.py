@@ -176,16 +176,16 @@ from slayer.storage.stored_layout import (
 )
 from slayer.sql.sql_template import check_aggregation_definition
 from slayer.ontology.documents import (
-    checked_mapping_shape, colliding_name_reasons, edited_mapping, edited_ontology, read_ontology, ref_name,
-    stored_name_reasons,
+    checked_mapping_shape, colliding_name_reasons, edited_mapping, edited_ontology, pair_reasons, read_ontology,
+    ref_name, stored_name_reasons,
 )
-from slayer.ontology.ontology import Ontology
+from slayer.ontology.ontology import CONCEPTS, Ontology
 from slayer.ontology.readings import entry_warnings, mapping_findings
 from slayer.ontology.scope import check_mapping
 from slayer.ontology.use import MappingDocument, StoredUse, UnresolvedMapping, model_findings
 from slayer.core.datasource_scope import DatasourceScope
 from slayer.storage.ontology_documents import (
-    MAPPING_NAME, ONTOLOGY_NAME, StoredMapping, broken_mappings, stored_data,
+    MAPPING_NAME, ONTOLOGY_NAME, StoredMapping, StoredOntology, broken_mappings, loaded_ontology, stored_data,
 )
 from slayer.storage.dependents import broken_model_metrics, report_broken
 from slayer.live_schema.type_refinement import (
@@ -2435,7 +2435,7 @@ class StorageBackend(ABC):
         data, reasons = read_ontology(text)
         reasons = reasons or stored_name_reasons(data, name=name) or colliding_name_reasons(
             name, stored=await self._list_ontology_names())
-        if isinstance(data, dict) and "ontology" in data:
+        if isinstance(data, dict) and CONCEPTS in data:
             await self._guard_dependents(change=f"Saving ontology {name!r}", own=reasons,
                                        changed=lambda scope: scope.with_ontology(name, data))
         if reasons:
@@ -2448,10 +2448,12 @@ class StorageBackend(ABC):
         """Delete ontology ``name``; refused while a stored mapping resolves against it; ``False`` when absent."""
         self._require_ontologies()
         _validate_path_component(name, kind=ONTOLOGY_NAME)
-        if await self._get_ontology_text_impl(name=name) is None:
+        text = await self._get_ontology_text_impl(name=name)
+        if text is None:
             return False
-        await self._guard_dependents(change=f"Deleting ontology {name!r}",
-                                   changed=lambda scope: scope.with_ontology(name, None))
+        if loaded_ontology(text)[0] is not None:
+            await self._guard_dependents(change=f"Deleting ontology {name!r}",
+                                       changed=lambda scope: scope.with_ontology(name, None))
         return await self._delete_ontology_row(name=name)
 
     async def edit_ontology(self, name: str, *, warnings_out: list[SlayerWarning] | None = None, **edits: Any) -> None:
@@ -2459,6 +2461,9 @@ class StorageBackend(ABC):
         text = await self.get_ontology_text(name)
         if text is None:
             raise ValueError(f"Ontology {name!r} not found")
+        unloadable = loaded_ontology(text)[1]
+        if unloadable is not None:
+            raise OntologyDocumentInvalidError(name=name, reasons=[unloadable])
         await self.save_ontology_text(name=name, text=edited_ontology(text, **edits), warnings_out=warnings_out)
 
     async def list_ontology_mappings(self, data_source: str | None = None) -> list[tuple[str, str]]:
@@ -2485,9 +2490,10 @@ class StorageBackend(ABC):
             raise ValueError(f"Datasource {data_source!r} not found; a mapping belongs to a stored datasource")
         data = checked_mapping_shape(text, name=name, data_source=data_source)
         resolution = check_mapping(data, scope=await self._datasource_scope(data_source))
-        if resolution.problems:
-            raise OntologyMappingInvalidError(name=name, data_source=data_source,
-                                              reasons=[str(p) for p in resolution.problems])
+        reasons = [str(p) for p in resolution.problems] + pair_reasons(
+            data, others=await self._other_mappings(data_source, name=name))
+        if reasons:
+            raise OntologyMappingInvalidError(name=name, data_source=data_source, reasons=reasons)
         await self._save_ontology_mapping_text_impl(data_source=data_source, name=name, text=text)
         report_save_warnings(warnings_out, await self.ontology_mismatches(data_source=data_source, mapping=name))
         note = resolution.note(name)
@@ -2517,26 +2523,40 @@ class StorageBackend(ABC):
         return await self._stored_mapping_problems(text, data_source=data_source, name=name)
 
     async def _stored_mapping_problems(self, text: str, *, data_source: str, name: str,
-                                       scope: DatasourceScope | None = None) -> list[str]:
+                                       scope: DatasourceScope | None = None,
+                                       others: list[tuple[str, Any]] | None = None) -> list[str]:
         try:
             data = checked_mapping_shape(text, name=name, data_source=data_source)
         except OntologyMappingInvalidError as exc:
             return exc.reasons
         resolution = check_mapping(data, scope=scope or await self._datasource_scope(data_source))
-        return [str(p) for p in resolution.problems]
+        if others is None:
+            others = await self._other_mappings(data_source, name=name)
+        return [str(p) for p in resolution.problems] + pair_reasons(data, others=others)
+
+    async def _stored_mappings(self, data_source: str) -> list[tuple[str, Any]]:
+        """The ``(name, data)`` of every stored mapping of ``data_source``."""
+        return [(n, stored_data(await self._get_ontology_mapping_text_impl(data_source=d, name=n)))
+                for d, n in await self._list_ontology_mapping_identities() if d == data_source]
+
+    async def _other_mappings(self, data_source: str, *, name: str) -> list[tuple[str, Any]]:
+        return [(n, d) for n, d in await self._stored_mappings(data_source) if n != name]
 
     async def load_ontology_mappings(self, *, data_source: str | None = None) -> Loaded[StoredMapping]:
         """Every stored mapping that resolves (of ``data_source`` when given), and the ones that do not."""
         loaded: list[StoredMapping] = []
         errors: list[StoredDocumentLoadError] = []
         scopes: dict[str, DatasourceScope] = {}
+        peers: dict[str, list[tuple[str, Any]]] = {}
         for ds, name in await self.list_ontology_mappings(data_source):
             text = await self._get_ontology_mapping_text_impl(data_source=ds, name=name)
             if text is None:
                 continue
             if ds not in scopes:
                 scopes[ds] = await self._datasource_scope(ds)
-            problems = await self._stored_mapping_problems(text, data_source=ds, name=name, scope=scopes[ds])
+                peers[ds] = await self._stored_mappings(ds)
+            problems = await self._stored_mapping_problems(text, data_source=ds, name=name, scope=scopes[ds],
+                                                           others=[(n, d) for n, d in peers[ds] if n != name])
             if problems:
                 errors.append(StoredDocumentLoadError(kind="ontology_mapping", name=name, data_source=ds,
                                                       cause=ValueError("; ".join(problems))))
@@ -2544,12 +2564,35 @@ class StorageBackend(ABC):
                 loaded.append(StoredMapping(name=name, data_source=ds, text=text))
         return loaded, errors
 
+    async def load_ontologies(self) -> Loaded[StoredOntology]:
+        """Every stored ontology that loads, and the ones that do not; a load never rewrites one."""
+        loaded: list[StoredOntology] = []
+        errors: list[StoredDocumentLoadError] = []
+        for name in await self.list_ontologies():
+            text = await self.get_ontology_text(name)
+            if text is None:
+                continue
+            data, reason = loaded_ontology(text)
+            if data is not None:
+                loaded.append(StoredOntology(name=name, data=data))
+            else:
+                errors.append(StoredDocumentLoadError(kind="ontology", name=name, data_source=None,
+                                                      cause=ValueError(reason)))
+        return loaded, errors
+
+    async def stored_ontology_problems(self, name: str) -> list[str]:
+        """Why stored ontology ``name`` cannot be loaded; empty when it can."""
+        text = await self.get_ontology_text(name)
+        if text is None:
+            raise ValueError(f"Ontology {name!r} not found")
+        reason = loaded_ontology(text)[1]
+        return [reason] if reason else []
+
     async def ontology_use(self, data_source: str) -> StoredUse:
         """``data_source``'s mappings, the ontologies and semantic models they read, as this storage's caller sees
         them."""
         loaded, errors = await self.load_ontology_mappings(data_source=data_source)
-        ontologies = {n: data for n in await self.list_ontologies()
-                      if isinstance(data := stored_data(await self.get_ontology_text(n)), dict)}
+        ontologies = {o.name: o.data for o in (await self.load_ontologies())[0]}
         datasets, _ = await self.load_datasets(data_source=data_source)
         documents = {n: [d for d in datasets if d.semantic_model == n]
                      for _, n in await self.list_semantic_models(data_source)}
@@ -2586,10 +2629,16 @@ class StorageBackend(ABC):
     async def _datasource_scope(self, data_source: str) -> DatasourceScope:
         """What a mapping of ``data_source`` resolves against now."""
         ontologies: dict[str, dict[str, Any]] = {}
+        unloadable: dict[str, str] = {}
         for name in await self._list_ontology_names():
-            data = stored_data(await self._get_ontology_text_impl(name=name))
-            if isinstance(data, dict):
+            text = await self._get_ontology_text_impl(name=name)
+            if text is None:
+                continue
+            data, reason = loaded_ontology(text)
+            if data is not None:
                 ontologies[name] = data
+            elif reason is not None:
+                unloadable[name] = reason
         index = await self._document_index(data_source)
         documents: dict[str, list[SlayerDataset]] = {
             n: [] for ds, n in (await self._list_semantic_model_identities() if self._supports_semantic_models() else [])
@@ -2598,7 +2647,8 @@ class StorageBackend(ABC):
             documents.setdefault(index.owners[key], []).append(dataset)
         loaded, _ = await self._peers(data_source=data_source)
         return DatasourceScope(data_source=data_source, ontologies=ontologies, documents=documents, datasets=loaded,
-                               metrics={n: index.stored_metrics.get(n, []) for n in documents})
+                               metrics={n: index.stored_metrics.get(n, []) for n in documents},
+                               unloadable_ontologies=unloadable)
 
     async def _guard_dependents(self, *, change: str, changed: Callable[[DatasourceScope], DatasourceScope],
                                 data_source: str | None = None, own: list[str] | None = None) -> list[BrokenDependent]:

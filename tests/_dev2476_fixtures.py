@@ -37,7 +37,7 @@ from tests._engine_helpers import owned_query_engine
 BACKENDS = ("sqlite", "duckdb")
 #: Files vendored beside the managed corpus: the People example and upstream's formula-parser fixtures.
 FORMULA_FIXTURES = CORPUS.parent / "ossie_formula"
-PEOPLE_EXAMPLE = FORMULA_FIXTURES / "ossie" / "examples"
+PEOPLE_EXAMPLE = CORPUS / "examples"
 Tables = dict[str, list[tuple[str, str]]]
 Rows = dict[str, list[tuple[Any, ...]]]
 

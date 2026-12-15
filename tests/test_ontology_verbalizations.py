@@ -77,8 +77,13 @@ async def test_a_unary_relationship_names_its_concept(tmp_path: Path) -> None:
     await accepted(tmp_path, flagged("{Store} is closed"))
 
 
-async def test_a_relationship_without_verbalizations(tmp_path: Path) -> None:
-    await accepted(tmp_path, ontology_text(concept("Store", relationships=[{"name": "closed"}])))
+async def test_a_relationship_without_verbalizations_is_refused(tmp_path: Path) -> None:
+    storage = await empty_store("yaml", tmp_path)
+    with raises_refusal(INVALID) as info:
+        await storage.save_ontology_text(name="shop", text=ontology_text(
+            concept("Store", relationships=[{"name": "closed"}])))
+    assert "verbalizes" in refusal(info.value)
+    assert await storage.list_ontologies() == []
 
 
 # --------------------------------------------------------------------------- #

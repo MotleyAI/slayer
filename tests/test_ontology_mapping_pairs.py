@@ -54,7 +54,7 @@ async def test_an_edit_making_a_second_mapping_of_a_pair_is_refused(tmp_path: Pa
     await storage.save_ontology_mapping_text(data_source=FLIGHTS_DS, name=DELAYS, text=own)
     with raises_refusal(INVALID) as info:
         await storage.edit_ontology_mapping(DELAYS, data_source=FLIGHTS_DS,
-                                            semantic_model_ref={"name": FLIGHTS_MODEL.upper()})
+                                            semantic_model_ref={"name": FLIGHTS_MODEL})
     assert FLIGHTS_MAPPING in refusal(info.value)
     assert await storage.get_ontology_mapping_text(DELAYS, FLIGHTS_DS) == own
 
@@ -90,7 +90,7 @@ def embedded(*map_names: str) -> str:
     """Ontology ``shop`` embedding one deprecated ``ontology_mappings`` entry per name, each of semantic model
     ``orders``."""
     concept_mappings = load(order_mapping())["concept_mappings"]
-    model = {"name": "orders", "datasets": [d for d in shop_datasets() if d["name"] == "orders"]}
+    model = {"version": "0.3.0.dev0", "name": "orders", "datasets": [d for d in shop_datasets() if d["name"] == "orders"]}
     return dump({**load(SHOP_ONTOLOGY), "ontology_mappings": [
         {"name": name, "semantic_model": model, "concept_mappings": concept_mappings} for name in map_names]})
 
@@ -124,7 +124,7 @@ async def test_duplicates_already_stored(tmp_path: Path, kind: str) -> None:
     storage = await shop_store(kind, tmp_path)
     for name in ("a_mapping", "b_mapping"):
         await storage._save_ontology_mapping_text_impl(
-            data_source="shop", name=name, text=order_mapping(name=name, ontology="Shop", semantic_model="shop"))
+            data_source="shop", name=name, text=order_mapping(name=name, ontology="shop", semantic_model="shop"))
     loaded, errors = await storage.load_ontology_mappings(data_source="shop")
     assert loaded == []
     assert sorted(e.name for e in errors) == ["a_mapping", "b_mapping"]
@@ -136,5 +136,5 @@ async def test_a_lone_stored_mapping_of_the_pair_resolves(tmp_path: Path) -> Non
     storage = await shop_store("yaml", tmp_path)
     await storage._save_ontology_mapping_text_impl(
         data_source="shop", name="a_mapping",
-        text=order_mapping(name="a_mapping", ontology="Shop", semantic_model="shop"))
+        text=order_mapping(name="a_mapping", ontology="shop", semantic_model="shop"))
     assert await storage.ontology_mapping_problems("a_mapping", "shop") == []

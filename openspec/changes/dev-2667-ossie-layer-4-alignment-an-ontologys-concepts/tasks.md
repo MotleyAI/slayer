@@ -44,23 +44,23 @@
 
 ## 2. Keys (slayer/ontology)
 
-- [ ] 2.1 Name the root key and the concept-name key once in `slayer.ontology` and route every reader and writer through them (design decision 5): `Ontology.of`, `ontology_problems` and its helpers, `document_kind`, `ontology_reasons`, `edited_ontology` and its helpers, `ontology_render`, `StorageBackend.save_ontology_text`, `slayer/osi/importer.py`. Update the `edit_ontology` MCP field descriptions. Verify: 1.1 passes, and no other site in `slayer/` names `"ontology"` as a document key.
-- [ ] 2.2 The shared old-shape reason (design decision 6), used by the save path, the importer, stored-ontology loading (a new `load_ontologies`, read by `ontology_use`), inspect, datasource scopes and mapping resolution. Verify: 1.2 passes, and storage's `tests/test_law_load_never_writes.py` still passes.
+- [x] 2.1 Name the root key and the concept-name key once in `slayer.ontology` and route every reader and writer through them (design decision 5): `Ontology.of`, `ontology_problems` and its helpers, `document_kind`, `ontology_reasons`, `edited_ontology` and its helpers, `ontology_render`, `StorageBackend.save_ontology_text`, `slayer/osi/importer.py`. Update the `edit_ontology` MCP field descriptions. Verify: 1.1 passes, and no other site in `slayer/` names `"ontology"` as a document key.
+- [x] 2.2 The shared old-shape reason (design decision 6), used by the save path, the importer, stored-ontology loading (a new `load_ontologies`, read by `ontology_use`), inspect, datasource scopes and mapping resolution. Verify: 1.2 passes, and storage's `tests/test_law_load_never_writes.py` still passes.
 
 ## 3. Checks
 
-- [ ] 3.1 The verbalization rule in `ontology_problems` (design decision 10). Verify: 1.3 passes.
-- [ ] 3.2 The mapping-pair check in the mapping save path, plus duplicates already stored reported unresolved (design decisions 7 to 9). Verify: 1.4 passes.
+- [x] 3.1 The verbalization rule in `ontology_problems` (design decision 10). Verify: 1.3 passes.
+- [x] 3.2 The mapping-pair check in the mapping save path, plus duplicates already stored reported unresolved (design decisions 7 to 9). Verify: 1.4 passes.
 
 ## 4. Corpus and packaged schema
 
-- [ ] 4.1 Copy `tests/fixtures/ossie_corpus/ontology/ontology.json` to `slayer/ontology/schemas/ontology.json`. Verify: `test_the_packaged_schemas_are_the_vendored_ones` passes for every schema.
-- [ ] 4.2 Delete `tests/fixtures/ossie_pre_freeze/`, its `living-architecture.yaml` exemption (and any pyproject exclusion naming it), and `tests/test_ossie_pre_freeze_copy.py`. Verify: no reference to `ossie_pre_freeze` remains (`git grep`), `poetry run la-arch-check` passes, and 1.5 and 1.6 pass.
+- [x] 4.1 Copy `tests/fixtures/ossie_corpus/ontology/ontology.json` to `slayer/ontology/schemas/ontology.json`. Verify: `test_the_packaged_schemas_are_the_vendored_ones` passes for every schema.
+- [x] 4.2 Delete `tests/fixtures/ossie_pre_freeze/`, its `living-architecture.yaml` exemption (and any pyproject exclusion naming it), and `tests/test_ossie_pre_freeze_copy.py`. Verify: no reference to `ossie_pre_freeze` remains (`git grep`), `poetry run la-arch-check` passes, and 1.5 and 1.6 pass.
 
 ## 5. Docs
 
-- [ ] 5.1 Write the new keys in `docs/concepts/ontologies.md`, `docs/reference/mcp.md`, `docs/concepts/search.md` and `docs/osi/osi_import.md`. Add one sentence to `docs/concepts/ontologies.md` saying an old-shape document is refused, and update `docs/interfaces/ossie-compliance.md`'s Layer 4 statement if it names these gaps. Verify: `git grep` shows no `- concept:` ontology entry or root `ontology:` list in `docs/`.
+- [x] 5.1 Write the new keys in `docs/concepts/ontologies.md`, `docs/reference/mcp.md`, `docs/concepts/search.md` and `docs/osi/osi_import.md`. Add one sentence to `docs/concepts/ontologies.md` saying an old-shape document is refused, and update `docs/interfaces/ossie-compliance.md`'s Layer 4 statement if it names these gaps. Verify: `git grep` shows no `- concept:` ontology entry or root `ontology:` list in `docs/`.
 
 ## 6. Finish
 
-- [ ] 6.1 Run the local test scope (`la-affected-tests --base <PR base>` plus every test reading the corpus or ontology fixtures), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline) and `poetry run la-arch-check`. Verify: all pass.
+- [x] 6.1 Run the local test scope (`la-affected-tests --base <PR base>` plus every test reading the corpus or ontology fixtures), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline) and `poetry run la-arch-check`. Verify: all pass.

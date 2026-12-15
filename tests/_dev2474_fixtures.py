@@ -76,7 +76,7 @@ def ontology_text(*components: dict[str, Any], name: str = "shop", **top: Any) -
 
 
 #: ``rel``'s placeholder for the first role, named by ``owned`` once the declaring concept is known.
-OWNER = "{_}"
+OWNER = "{<owner>}"
 
 
 def owned(owner: str, relationship: dict[str, Any]) -> dict[str, Any]:

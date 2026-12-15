@@ -26,6 +26,7 @@ from slayer.core.semantic_model import OSSIE_VERSION, OssieRelationship, ossie_v
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.live_schema.ingestion import introspect_table_to_dataset
 from slayer.ontology.documents import DocumentKind, document_kind, ontology_reasons
+from slayer.ontology.ontology import CONCEPTS
 from slayer.osi.yaml_writer import dump_yaml
 from slayer.sql.ossie_source import parse_source
 from slayer.storage.document_extensions import restored_relationship
@@ -303,7 +304,7 @@ def _read(file: Path) -> tuple[str, dict[str, Any], DocumentKind]:
     kind = document_kind(data)
     if kind is None or not isinstance(data, dict):
         raise _Refused("the file is none of a semantic-model document (root `datasets` or a legacy "
-                       "`semantic_model`), an ontology document (root `ontology`) or a mapping document (root "
+                       f"`semantic_model`), an ontology document (root `{CONCEPTS}`) or a mapping document (root "
                        "`concept_mappings`, `ontology_ref` and `semantic_model_ref`)")
     return text, data, kind
 

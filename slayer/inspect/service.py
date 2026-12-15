@@ -988,7 +988,8 @@ class InspectService:
         ds, name = found[0]
         text = await (self._storage.get_ontology_text(name) if ds is None
                       else self._storage.get_ontology_mapping_text(name, ds)) or ""
-        problems = await self._storage.ontology_mapping_problems(name, ds) if ds is not None else None
+        problems = await (self._storage.ontology_mapping_problems(name, ds) if ds is not None
+                          else self._storage.stored_ontology_problems(name))
         fields = await self._concept_fields(name) if ds is None else None
         rendered = ontology_document_view(kind=kind, name=name, data_source=ds, text=text, problems=problems,
                                           compact=compact, fmt=fmt, fields=fields)

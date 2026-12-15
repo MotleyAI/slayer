@@ -83,8 +83,9 @@ async def test_an_old_shape_ontology_is_refused_on_save(tmp_path: Path, kind: st
 async def test_the_python_client_refuses_it(tmp_path: Path) -> None:
     reason = await the_reason(tmp_path / "reason")
     storage = await empty_store("yaml", tmp_path / "store")
+    client = SlayerClient(storage=storage)
     with pytest.raises(ValueError) as info:
-        await SlayerClient(storage=storage).create_ontology(content=OLD_FLIGHTS)
+        await client.create_ontology(content=OLD_FLIGHTS)
     assert reason in str(info.value)
     assert await storage.list_ontologies() == []
 
