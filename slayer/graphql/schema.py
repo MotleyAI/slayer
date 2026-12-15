@@ -46,8 +46,8 @@ class StoredDatasets(BaseModel):
     failed: list[SkippedName] = Field(default_factory=list)
 
     @property
-    def database_types(self) -> dict[str, str]:
-        return {name: str(config.type) for name, config in self.datasources.items()}
+    def database_types(self) -> dict[str, str | None]:
+        return {name: config.type for name, config in self.datasources.items()}
 
 
 async def load_stored(storage: StorageBackend) -> StoredDatasets:
@@ -127,7 +127,7 @@ async def _built_from(stored: StoredDatasets, *, state: _BuildState, resolve: Re
         datasources=stored.datasources, datasets=stored.datasets, model_scoped=stored.model_scoped,
         priority=stored.priority, ontologies=stored.ontologies, mappings=stored.mappings, uses=stored.uses))
     try:
-        names = graphql_names(stored.datasets, rules=state.rules)
+        names = graphql_names(stored.datasets, data_source_types=stored.database_types, rules=state.rules)
         returned = await returned_types(engine, datasets_by_datasource=stored.datasets, names=names,
                                         database_types=stored.database_types, kept=state.typed)
         return build_schema(datasets_by_datasource=stored.datasets, names=names, returned=returned,
@@ -244,7 +244,7 @@ class LiveSchema:
 
     def _log_new_skips(self, meta: SchemaMeta) -> None:
         """Log each skipped name that the previous build did not skip."""
-        skipped = set(meta.skipped)
+        skipped = set(filter(lambda s: not s.functions, meta.skipped))  # a field a parameter hides stays in the API
         for skip in sorted(skipped - self._logged, key=_log_order):
             logger.warning("GraphQL schema: %s %r skipped; datasource %r, dataset %r; %s: %s", skip.kind,
                            skip.member or skip.dataset or skip.datasource, skip.datasource, skip.dataset, skip.reason,

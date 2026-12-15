@@ -294,10 +294,12 @@ ClientFactory = Callable[[DatasourceConfig], SqlClient]
 
 
 class SaveWarningProvider(Protocol):
-    """Extra warnings for a dataset save, from the stored datasets by datasource before and after it."""
+    """Extra warnings for a dataset save, from the stored datasets by datasource before and after it, and the type of
+    each of those datasources that loads."""
 
     def __call__(
         self, *, before: Dict[str, List[SlayerDataset]], after: Dict[str, List[SlayerDataset]], saved: SlayerDataset,
+        data_source_types: Mapping[str, Optional[str]],
     ) -> Sequence[SlayerWarning]: ...
 
 REFINE_REQUIRES_NAME = (
@@ -4159,7 +4161,7 @@ class SlayerQueryEngine:
         unique = list({n.message: n for n in notices}.values())
         mismatches = await self.storage.ontology_mismatches(data_source=dataset.data_source, datasets=[dataset.name]) \
             if dataset.data_source else []
-        provided = self._provided_warnings(loaded=loaded, prior=prior, saved=dataset) \
+        provided = await self._provided_warnings(loaded=loaded, prior=prior, saved=dataset) \
             if self.save_warning_providers else []
         _report_saved_dataset_warnings(
             notices=unique, payloads=payloads, mismatches=mismatches,
@@ -4167,20 +4169,33 @@ class SlayerQueryEngine:
         )
         return dataset
 
-    def _provided_warnings(
+    async def _provided_warnings(
         self, *, loaded: List[SlayerDataset], prior: Optional[SlayerDataset], saved: SlayerDataset,
     ) -> List[SlayerWarning]:
         """The save-warning providers' warnings; a provider that raises is logged and skipped."""
         others = [d for d in loaded if (d.data_source, d.name) != (saved.data_source, saved.name)]
         before = _by_datasource([*others, *([prior] if prior else [])])
         after = _by_datasource(loaded)
+        types = await self._data_source_types(sorted({*before, *after}))
         found: List[SlayerWarning] = []
         for provider in self.save_warning_providers:
             try:
-                found.extend(provider(before=before, after=after, saved=saved))
+                found.extend(provider(before=before, after=after, saved=saved, data_source_types=types))
             except Exception:  # a provider never fails a save that already happened
                 logger.exception("A save-warning provider failed for dataset %r", saved.name)
         return found
+
+    async def _data_source_types(self, names: List[str]) -> Dict[str, Optional[str]]:
+        """The type of each of the datasources ``names`` that loads."""
+        out: Dict[str, Optional[str]] = {}
+        for name in names:
+            try:
+                config = await self.storage.get_datasource(name)
+            except ValueError:  # a datasource that does not load has no type to read with
+                continue
+            if config is not None:
+                out[name] = config.type
+        return out
 
     async def _prior_data_source(self, dataset: SlayerDataset) -> Optional[str]:
         """A query-backed dataset's stored datasource, so a move cleans up its stale entry; ``None`` when ambiguous, so
