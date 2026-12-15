@@ -103,7 +103,7 @@ error suggesting an alias.
 
 ### Requirement: Raw-formula references resolve to the derived column
 
-A `filter` or `order` entry referencing an unnamed formula measure by its raw
+A `filters` or `order` entry referencing an unnamed formula measure by its raw
 formula text SHALL resolve to that measure's result column.
 
 #### Scenario: Order by raw formula text

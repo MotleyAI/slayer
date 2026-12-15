@@ -44,7 +44,7 @@ order entry that names none of its expressions, an aggregate whose argument hold
 string literal, or a `{name}`, `{{` or `}}` inside one.
 
 #### Scenario: A grouped query
-- **WHEN** `{"population": "emp", "dimensions": ["emp.deptno"], "time_dimensions": [{"field": "emp.hiredate", "granularity": "year", "alias": "y", "date_range": ["1981", "1982"]}], "metrics": [{"metric": "emp.sum_sal", "alias": "s", "label": "Payroll"}, "count(emp.*)"], "filter": ["emp.job <> 'PRESIDENT'", "sum(emp.sal) > 1000"], "order": [{"field": "s", "direction": "desc"}], "limit": 5, "time_zone": "UTC"}` is printed
+- **WHEN** `{"population": "emp", "dimensions": ["emp.deptno"], "time_dimensions": [{"field": "emp.hiredate", "granularity": "year", "alias": "y", "date_range": ["1981", "1982"]}], "metrics": [{"metric": "emp.sum_sal", "alias": "s", "label": "Payroll"}, "count(emp.*)"], "filters": ["emp.job <> 'PRESIDENT'", "sum(emp.sal) > 1000"], "order": [{"field": "s", "direction": "desc"}], "limit": 5, "time_zone": "UTC"}` is printed
 - **THEN** up to whitespace it is `SELECT emp.deptno, date_trunc('year', emp.hiredate) AS y WITH (date_range = ['1981', '1982']), AGG(emp.sum_sal) AS s WITH (label = 'Payroll'), count(emp.*) FROM emp WHERE emp.job <> 'PRESIDENT' GROUP BY 1, 2 HAVING sum(emp.sal) > 1000 ORDER BY s DESC NULLS DEFAULT LIMIT 5 WITH (time_zone = 'UTC', native_names = TRUE)`
 
 #### Scenario: Dimension-only queries
