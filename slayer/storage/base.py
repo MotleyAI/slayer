@@ -1388,7 +1388,8 @@ class StorageBackend(ABC):
         return (await self._document_index(data_source)).owners.get(name)
 
     async def save_dataset_extensions(self, dataset: SlayerDataset) -> None:
-        """Write a document dataset's SLayer content as ``SLAYER`` entries, leaving its document's Ossie core as it is."""
+        """Write a document dataset's SLayer content as ``SLAYER`` entries, leaving its document's Ossie core as it is
+        but for a field's label and extended metadata, which only core holds."""
         check_whole(dataset)
         dataset = await self._without_repointed_enforced_keys(dataset)
         check_enforced_keys(dataset)
@@ -2881,6 +2882,20 @@ class StorageBackend(ABC):
         datasources alone, read once per top-level load; every load applies them in memory."""
         return (await self._stored_datasource_facts())[0]
 
+    def _warn_pending_renames(self, name: str, data: Any) -> None:
+        """Warn once per backend for each custom granularity of datasource ``name`` a library name now reserves."""
+        logged: set[tuple[str, str]] | None = getattr(self, "_logged_granularity_renames", None)
+        if logged is None:
+            logged = set()
+            setattr(self, "_logged_granularity_renames", logged)
+        for old, new in pending_renames(data).items():
+            if (name, old) not in logged:
+                logged.add((name, old))
+                logging.getLogger(__name__).warning(
+                    "datasource %r: custom granularity %r is now a reserved library name; read as %r with every "
+                    "reference to it (`slayer storage upgrade` stores the rename)", name, old, new,
+                )
+
     async def _stored_datasource_facts(self) -> tuple[Mapping[str, Renames], frozenset[str]]:
         """The granularity rename table and the datasources whose stored config predates the label copy, from one
         read of the stored datasources per top-level load."""
@@ -2889,23 +2904,13 @@ class StorageBackend(ABC):
             return memo[self]
         table: dict[str, Renames] = {}
         pending: set[str] = set()
-        logged: set[tuple[str, str]] | None = getattr(self, "_logged_granularity_renames", None)
-        if logged is None:
-            logged = set()
-            setattr(self, "_logged_granularity_renames", logged)
         for name, data in (await self._raw_datasource_dicts()).items():
             if isinstance(data, dict) and not (isinstance(v := data.get("version"), int) and v >= LABEL_COPY_VERSION):
                 pending.add(name)
             renames = datasource_renames(data)
             if renames:
                 table[name] = renames
-            for old, new in pending_renames(data).items():
-                if (name, old) not in logged:
-                    logged.add((name, old))
-                    logging.getLogger(__name__).warning(
-                        "datasource %r: custom granularity %r is now a reserved library name; read as %r with every "
-                        "reference to it (`slayer storage upgrade` stores the rename)", name, old, new,
-                    )
+            self._warn_pending_renames(name, data)
         facts = (table, frozenset(pending))
         if memo is not None:
             memo[self] = facts

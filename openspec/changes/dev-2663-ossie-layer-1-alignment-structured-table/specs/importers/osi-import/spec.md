@@ -15,6 +15,13 @@
 - **WHEN** the imported TPC-DS document is queried over a small fixture of `store_sales`, `date_dim`, `store` and `item` for `cumulative_sales` by `date_dim.d_date`, `brand_rank_in_store` by `store.s_store_sk` and `item.i_brand`, and `monthly_sales_change` by `date_dim.d_year` and `date_dim.d_moy`
 - **THEN** each returns the values the metric's SQL gives when run by hand over the grouped fixture, and each queried without the grouping its window names fails with a typed error naming the missing key
 
+### Requirement: Re-import replaces datasets converted in 1.x
+When a document is imported into a datasource holding standalone datasets that a 1.x import created from a document of the same `name`, the import SHALL replace those datasets with the native document. Each model-scoped metric the 1.x import attached to an anchor dataset SHALL become the document's model-scoped metric and SHALL be listed in the report as moved. SLayer-only content of a replaced dataset that the new document does not express SHALL be carried into `SLAYER` entries of the corresponding document entity, and a field's hidden flag into its core `extended_metadata`, never dropped; content that names an entity the new document no longer declares SHALL be listed in the report. References to the replaced datasets by name SHALL keep resolving.
+
+#### Scenario: An anchored metric moves into the document scope
+- **WHEN** a 1.x import stored `orders.revenue_per_customer` from a document whose top-level metric `revenue_per_customer` it anchored on `orders`, and that document is imported again
+- **THEN** `revenue_per_customer` answers by bare name, `orders.revenue_per_customer` no longer exists, and the report lists the move
+
 ## ADDED Requirements
 
 ### Requirement: Split models import

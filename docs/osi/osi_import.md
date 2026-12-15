@@ -84,7 +84,7 @@ Whether SLayer can evaluate an entity is never checked at import: upstream's TPC
 SLayer 1.x converted each document into standalone datasets and attached each model-level metric to an anchor dataset. Importing the same document again replaces those datasets with the native document:
 
 - each anchored metric becomes the document's model-scoped metric, queried by bare name (`revenue_per_customer`, no longer `orders.revenue_per_customer`), and the report lists the move;
-- SLayer-only settings added to the replaced datasets (formats, hidden flags, row filters, access tags, custom aggregations, extra metrics) are carried into `SLAYER` entries of the document;
+- SLayer-only settings added to the replaced datasets (formats, row filters, access tags, custom aggregations, extra metrics) are carried into `SLAYER` entries of the document, and fields' hidden flags into their core `extended_metadata`;
 - dataset names are kept, so saved queries, stages and memories referring to them keep resolving.
 
 Until re-imported, 1.x-converted datasets keep loading unchanged.

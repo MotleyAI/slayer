@@ -981,6 +981,26 @@ async def test_reimport_carries_slayer_only_content_into_slayer_entries(legacy_1
                         "orders.max_amount") == pytest.approx(300.0)
 
 
+async def test_reimport_carries_a_hidden_flag_into_core(legacy_1x: SlayerQueryEngine, tmp_path: Path) -> None:
+    storage = legacy_1x.storage
+    orders_1x = await storage.get_dataset("orders", data_source=DS)
+    assert orders_1x is not None
+    customer_id = orders_1x.get_field("customer_id")
+    assert customer_id is not None
+    customer_id.hidden = True
+    await storage.save_dataset(orders_1x)
+    await _reimport(legacy_1x, tmp_path)
+    orders_ds = await storage.get_dataset("orders", data_source=DS)
+    assert orders_ds is not None
+    reread = orders_ds.get_field("customer_id")
+    assert reread is not None
+    assert reread.hidden is True
+    doc = yaml.safe_load(await storage.get_semantic_model_text("sales", DS) or "")
+    [orders_doc] = [d for d in doc["datasets"] if d["name"] == "orders"]
+    [stored] = [f for f in orders_doc["fields"] if f["name"] == "customer_id"]
+    assert stored["extended_metadata"] == {"hidden": True}
+
+
 async def test_reimport_lists_content_naming_undeclared_entities(legacy_1x: SlayerQueryEngine, tmp_path: Path) -> None:
     result = await _reimport(legacy_1x, tmp_path)
     assert any(mentions(e, "status") for e in kinds(result, "unexpressed"))

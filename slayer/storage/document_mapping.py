@@ -449,7 +449,8 @@ class _Writer:
         self._checked: tuple[str, set[str]] | None = None
         #: The datasource's dataset names, as stored: tells another model's case twin from a dataset of this model.
         self.known = known
-        #: Whether Ossie core may change; otherwise everything new or changed goes to SLAYER entries.
+        #: Whether Ossie core may change; otherwise everything new or changed goes to SLAYER entries, but for a
+        #: field's label and extended metadata, which only core holds.
         self.core = core
         self.old = old
         self.new = new
@@ -604,7 +605,9 @@ class _Writer:
             return True
         if held is None:
             return False
-        # Held in core but not valid there: the core keeps its text, the SLAYER entry the whole definition.
+        # Held in core but not valid there (or core frozen): the core keeps its text, the SLAYER entry the whole
+        # definition; the label and extended metadata live only in core, so they are written there.
+        write_metadata(held, new=field, keys=FIELD_METADATA)
         content = ext.FieldContent(expression=field.expression, datatype=field.datatype,
                                    **{k: getattr(field, k) for k in _FIELD_ONLY})
         set_slayer(held, ext.encode(ext.FieldPayload(entity=name, field=content),
@@ -881,7 +884,7 @@ def with_dataset(doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerD
                  core: bool = True, dialect_known: bool = True, admission: Admission | None = None,
                  known: Collection[str] = (), warn: bool = True) -> dict[str, Any]:
     """``doc`` with ``new`` written over ``old`` (its decomposed current form; ``None`` adds it); ``core=False`` keeps
-    Ossie core as it is, writing every change as ``SLAYER`` entries. The ``osi_*`` stash goes into core, but for the
+    Ossie core as it is, writing every change as ``SLAYER`` entries but a field's label and extended metadata. The ``osi_*`` stash goes into core, but for the
     entries core rejects, which stay in ``SLAYER`` metadata with a warning (unless not ``warn``)."""
     if warn:
         _warn_rejected_stash(old=old, new=new)
