@@ -40,6 +40,10 @@ CAST_HINT = "CAST(x AS type)"
 INT_FIELD_DOC = document_text(datasets=[dataset("orders", primary_key=["order_id"], fields=[
     field("order_id"), field("amount", datatype="Float"), field("amount_int", "amount::int", datatype="Integer")])])
 AMOUNT_INTS = {"O1": 100, "O2": 200, "O3": 50}
+QUERY_FIELD_DOC = document_text(datasets=[dataset("orders", primary_key=["order_id"], fields=[
+    field("order_id"), field("amount", datatype="Float"),
+    field("above_average", "amount > (SELECT AVG(amount) FROM orders)", datatype="Boolean")])])
+SUBQUERY = "contains a subquery"
 
 
 def sql_errors(errors: list[str]) -> list[str]:
@@ -141,6 +145,28 @@ async def test_a_hand_placed_document_with_vendor_syntax_is_unloadable(tmp_path:
     assert "amount_int" in causes["sales"], causes
     assert CAST_HINT in causes["sales"], causes
     assert path.read_text(encoding="utf-8") == INT_FIELD_DOC
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_saving_a_document_with_a_query_is_refused(tmp_path: Path, kind: str) -> None:
+    storage = make_storage(kind, tmp_path)
+    with pytest.raises(error("OssieDocumentInvalidError")) as info:
+        await storage.save_semantic_model_text(data_source=DS, name="sales", text=QUERY_FIELD_DOC)
+    assert "above_average" in str(info.value)
+    assert SUBQUERY in str(info.value)
+    assert await storage.list_semantic_models(DS) == []
+
+
+async def test_a_hand_placed_document_with_a_query_is_unloadable(tmp_path: Path) -> None:
+    path = place_document(tmp_path, QUERY_FIELD_DOC, name="sales")
+    storage = make_storage("yaml", tmp_path)
+    await storage.save_datasource(DatasourceConfig(name=DS, type="duckdb", database=str(tmp_path / "absent.duckdb")))
+    loaded, errs = await storage.load_datasets(data_source=DS)
+    assert "orders" not in {d.name for d in loaded}
+    causes = {e.name: e.cause_text for e in errs if e.kind == "semantic_model"}
+    assert "above_average" in causes["sales"], causes
+    assert SUBQUERY in causes["sales"], causes
+    assert path.read_text(encoding="utf-8") == QUERY_FIELD_DOC
 
 
 # --------------------------------------------------------------------------- #

@@ -213,8 +213,7 @@ def _states(name: str) -> set[tuple[str, str | None, type[BaseException] | None]
 
 def test_every_case_passes() -> None:
     passing = {name for name in suite.QUERY_CASE_STATES if _states(name) == {("pass", None, None)}}
-    gaps = {"greatest_least_null", "greatest_least_null.2", "greatest_least_null.3", "numeric_semantics"}
-    assert passing == {case.name for case in CASES} - gaps
+    assert passing == {case.name for case in CASES}
     assert set(suite.QUERY_CASE_STATES) <= {case.name for case in CASES}
 
 

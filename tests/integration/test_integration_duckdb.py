@@ -1404,16 +1404,14 @@ class TestDev1728DerivedSharedGrain:
 
 
 # ---------------------------------------------------------------------------
-# Greatest/least NULL-ignoring witness (GREATEST-native backend).
+# Greatest/least NULL witness (an engine whose native GREATEST skips NULLs).
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
-def _dev1753_storage(tmp_path_factory):
-    """A DuckDB with a nullable ``disc`` column: DuckDB's ``GREATEST``/``LEAST``
-    IGNORE NULLs (the ratified Postgres-side of the divergence), the
-    counterpart to SQLite's propagating ``MAX(a,b)``."""
-    tmp_path = tmp_path_factory.mktemp("dev1753")
+def _nullable_disc_storage(tmp_path_factory):
+    """A DuckDB with a nullable ``disc`` column; DuckDB's native ``GREATEST`` / ``LEAST`` skip NULLs."""
+    tmp_path = tmp_path_factory.mktemp("nullable_disc")
     db_path = tmp_path / "nulls.duckdb"
     conn = duckdb.connect(str(db_path))
     conn.execute(
@@ -1441,12 +1439,12 @@ def _dev1753_storage(tmp_path_factory):
 
 
 @pytest.fixture
-def dev1753_env(_dev1753_storage) -> SlayerQueryEngine:
-    return SlayerQueryEngine(storage=_dev1753_storage)
+def nullable_disc_env(_nullable_disc_storage) -> SlayerQueryEngine:
+    return SlayerQueryEngine(storage=_nullable_disc_storage)
 
 
 @pytest.mark.integration
-class TestDev1753GreatestLeastIgnoreNulls:
+class TestGreatestLeastNullSemantics:
     async def _values(self, engine, expression):
         result = await engine.execute(query=SlayerQuery(
             population="orders",
@@ -1455,24 +1453,19 @@ class TestDev1753GreatestLeastIgnoreNulls:
         ))
         return {int(r["orders.id"]): r["g"] for r in result.data}
 
-    async def test_greatest_ignores_null(self, dev1753_env) -> None:
-        got = await self._values(dev1753_env, "greatest(max(orders.amount), max(orders.disc))")
-        # id 1/3: the non-null operand wins; id 4: both NULL -> NULL.
-        assert got[1] == pytest.approx(10.0)
+    async def test_greatest_is_null_on_a_null_argument(self, nullable_disc_env) -> None:
+        got = await self._values(nullable_disc_env, "greatest(max(orders.amount), max(orders.disc))")
         assert got[2] == pytest.approx(20.0)
-        assert got[3] == pytest.approx(30.0)
-        assert got[4] is None
+        assert [got[i] for i in (1, 3, 4)] == [None, None, None]
 
-    async def test_least_ignores_null(self, dev1753_env) -> None:
-        got = await self._values(dev1753_env, "least(max(orders.amount), max(orders.disc))")
-        assert got[1] == pytest.approx(10.0)
+    async def test_least_is_null_on_a_null_argument(self, nullable_disc_env) -> None:
+        got = await self._values(nullable_disc_env, "least(max(orders.amount), max(orders.disc))")
         assert got[2] == pytest.approx(5.0)
-        assert got[3] == pytest.approx(30.0)
-        assert got[4] is None
+        assert [got[i] for i in (1, 3, 4)] == [None, None, None]
 
-    async def test_trunc_executes(self, dev1753_env) -> None:
+    async def test_trunc_executes(self, nullable_disc_env) -> None:
         """DuckDB ``TRUNC`` toward zero on a live server."""
-        result = await dev1753_env.execute(query=SlayerQuery(
+        result = await nullable_disc_env.execute(query=SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
             filter=["trunc(orders.amount) == 10"],
