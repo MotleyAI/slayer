@@ -23,6 +23,7 @@ from slayer.core.ossie_validity import agg_calls, columns, is_agg_call, parse_os
 from slayer.core.models import SlayerDataset
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.syntax import WindowCall, parse_expr, unwindowable_function, walk_parsed
+from slayer.sql.ossie_dialects import translated_portable
 
 __all__ = ["DocumentScope", "aggregate_call", "aggregate_window_key", "chain_warning", "check_model_metric",
            "metric_cycle", "metric_references", "unevaluable_chain", "unresolved_metrics", "unresolved_references",
@@ -269,10 +270,12 @@ def metric_cycle(dependencies: dict[str, set[str]]) -> None:
 
 
 def _texts(expression: Expression) -> list[str]:
-    """A model-scoped metric's portable text, else every dialect entry's."""
+    """The text a model-scoped metric runs: its portable ``sql``, else the entry a load translates
+    (``translated_portable``); never another entry's."""
     portable = portable_text(expression)
-    return [portable] if portable is not None else [
-        e.expression for e in (expression.nonportable_dialects or [] if isinstance(expression, ExpressionObject) else [])]
+    if portable is None and isinstance(expression, ExpressionObject):
+        portable = translated_portable(expression.nonportable_dialects or [])
+    return [portable] if portable is not None else []
 
 
 def metric_references(expression: Expression) -> tuple[set[str], set[str]]:

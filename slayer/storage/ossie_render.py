@@ -18,7 +18,7 @@ from slayer.core.errors import (
 )
 from slayer.core.granularity import CustomGranularity
 from slayer.core.names import match_name
-from slayer.core.field_expression import OSSIE_SQL, ExpressionObject, dialect_entries, portable_text, token
+from slayer.core.field_expression import ExpressionObject, dialect_entries, portable_text, token
 from slayer.core.enums import RANKED_AGGREGATIONS, RelationshipCardinality, to_ossie_cardinality
 from slayer.core.relationship_walker import (
     aggregation_owner, dataset_field_type, terminal_dataset, unique_key_sets, walk,
@@ -570,7 +570,7 @@ class OssieRenderer:
         portable = self._portable(ds.dataset, stored, seen=frozenset())
         others = [{"dialect": e.dialect, "expression": e.expression} for e in (
             stored.expression.nonportable_dialects or [] if isinstance(stored.expression, ExpressionObject) else [])
-            if token(e.dialect) not in (self.token, OSSIE_SQL)]
+            if token(e.dialect) != self.token]
         portable = _valid_portable(portable)
         out: dict[str, Any] = {"sql": portable} if portable is not None else {}
         if portable is None or own or stored.sql is not None:

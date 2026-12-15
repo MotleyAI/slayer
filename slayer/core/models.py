@@ -761,8 +761,8 @@ class DatasetMetric(MetricBase, DatasetPart):
     _TEXT: ClassVar[str] = "expression"
     expression: Expression = Field(
         description=(
-            "Same syntax as the query object's metrics, as a string or {sql, nonportable_dialects}; only sql (or an "
-            "OSSIE_SQL_2026 entry) is evaluated. source.x reads the dataset's source column."
+            "Same syntax as the query object's metrics, as a string or {sql, nonportable_dialects}; only sql is "
+            "evaluated. source.x reads the dataset's source column."
         ),
     )
     name: str = Field(description="The metric's name; queries, filters and order reference it.")
@@ -790,7 +790,7 @@ class DatasetMetric(MetricBase, DatasetPart):
         if text is None:
             carried = ", ".join(dialect_tokens(self.expression)) or "none"
             raise FieldExpressionError(owner=f"Metric {self.name!r}", reason=f"has no portable sql (dialects carried: "
-                                       f"{carried}); only sql or an OSSIE_SQL_2026 entry is evaluated.")
+                                       f"{carried}); only sql is evaluated.")
         return self
 
     @property

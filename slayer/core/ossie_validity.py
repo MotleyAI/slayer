@@ -24,7 +24,7 @@ from slayer.core.syntax import filtered_spans
 
 __all__ = ["PORTABLE_DIALECT", "SOURCE_MEASURE_REASON", "SQLGLOT_DIALECTS", "agg_arguments", "agg_calls", "columns",
            "is_agg_call", "parse_ossie_sql", "portable_construct_problem", "portable_problem", "reads_source_measure",
-           "semantic_errors", "source_measure", "unwindowed_aggregates"]
+           "foreign_qualifiers", "nonportable_qualifiers", "semantic_errors", "source_measure", "unwindowed_aggregates", "validity_warnings"]
 
 PORTABLE_DIALECT = "OSSIE_SQL_2026"
 #: Ossie dialect tokens upstream syntax-checks, each with its sqlglot reader (``None`` = the default reader).
@@ -46,7 +46,10 @@ class _Expr(BaseModel):
     name: str
     dialect: str
     text: str
-    superseded: bool = False
+    #: The top-level ``sql``: the only ``OSSIE_SQL_2026`` text the portable rules check.
+    portable: bool = False
+    #: A ``nonportable_dialects`` entry labelled ``OSSIE_SQL_2026``: carried, never read.
+    opaque: bool = False
 
     def label(self, model: str) -> str:
         what = {"field": f"Field '{self.dataset}.{self.name}'", "dataset_metric": f"Metric '{self.dataset}.{self.name}'"}
@@ -146,10 +149,10 @@ def _expressions(member: dict[str, Any], kind: str, dataset: str) -> Iterator[_E
     expression = member["expression"]
     sql = expression.get("sql")
     if sql is not None:
-        yield _Expr(kind=kind, dataset=dataset, name=member["name"], dialect=PORTABLE_DIALECT, text=sql)
+        yield _Expr(kind=kind, dataset=dataset, name=member["name"], dialect=PORTABLE_DIALECT, text=sql, portable=True)
     for entry in expression.get("nonportable_dialects") or []:
         yield _Expr(kind=kind, dataset=dataset, name=member["name"], dialect=entry["dialect"],
-                    text=entry["expression"], superseded=entry["dialect"] == PORTABLE_DIALECT and sql is not None)
+                    text=entry["expression"], opaque=entry["dialect"] == PORTABLE_DIALECT)
 
 
 def _all_expressions(data: dict[str, Any]) -> Iterator[_Expr]:
@@ -364,7 +367,7 @@ def _source_agg_problem(call: exp.Expr, args: list[exp.Expr], *, field_names: se
 
 def _expression_agg_errors(e: _Expr, *, model: str, fields: dict[str, set[str]],
                            dataset_metrics: dict[str, set[str]], model_metrics: dict[str, str]) -> list[str]:
-    if e.dialect != PORTABLE_DIALECT or e.superseded:
+    if not e.portable:
         return []
     tree, _ = _shared_parse(e.text, e.dialect)
     if tree is None:
@@ -398,48 +401,112 @@ def _agg_rules(data: dict[str, Any], model: str) -> list[str]:
     return out
 
 
-def _scoped_references(tree: exp.Expr, *, dialect: str, names: set[str]) -> tuple[set[str], set[str], bool]:
-    """A dataset-scoped metric's qualifiers, undeclared fields and whether it reads ``source.column``, outside AGG."""
-    inside_agg = {id(c) for call, _ in agg_calls(tree) for c in call.find_all(exp.Column)} \
-        if dialect == PORTABLE_DIALECT else set()
+class _Scoping(BaseModel):
+    """A dataset-scoped metric's references outside AGG: its qualifiers (each first part as written, nested-path
+    readings excluded outside portable ``sql``), undeclared fields and whether it reads ``source.column``."""
+
+    qualifiers: list[str] = []
+    undeclared: list[str] = []
+    uses_source: bool = False
+
+
+def _scoped_references(tree: exp.Expr, *, portable: bool, dialect: str, names: set[str]) -> _Scoping:
+    inside_agg = {id(c) for call, _ in agg_calls(tree) for c in call.find_all(exp.Column)} if portable else set()
     stars = (c for c in tree.find_all(exp.Column) if isinstance(c.this, exp.Star) and c.table)
-    qualifiers: set[str] = set()
-    undeclared: set[str] = set()
-    uses_source = False
+    out = _Scoping()
     for col in (*columns(tree, dialect), *stars):
         if id(col) in inside_agg:
             continue
         parts = [p.name for p in col.parts]
-        if len(parts) == 2 and parts[0].casefold() == _SOURCE:
-            uses_source = True
+        first = parts[0].casefold() if parts else ""
+        if len(parts) == 2 and first == _SOURCE:
+            out.uses_source = True
         elif len(parts) > 1 and parts[0]:
-            qualifiers.add(parts[0])
-        elif parts and parts[0].casefold() not in names:
-            undeclared.add(parts[0])
-    return qualifiers, undeclared, uses_source
+            # Outside portable sql a declared field or ``source`` starts a nested path the dialect reads.
+            if portable or (first not in names and first != _SOURCE):
+                if parts[0] not in out.qualifiers:
+                    out.qualifiers.append(parts[0])
+        elif parts and first not in names and parts[0] not in out.undeclared:
+            out.undeclared.append(parts[0])
+    return out
+
+
+def _scoping_of(e: _Expr, names: set[str]) -> _Scoping | None:
+    if e.kind != "dataset_metric" or e.opaque:
+        return None
+    tree, _ = _shared_parse(e.text, e.dialect)
+    return _scoped_references(tree, portable=e.portable, dialect=e.dialect, names=names) if tree is not None else None
+
+
+def _scope_prefix(e: _Expr, model: str) -> str:
+    return f"Dataset-scoped metric '{e.dataset}.{e.name}' in model '{model}' ({e.dialect})"
 
 
 def _metric_scoping(data: dict[str, Any], model: str) -> list[str]:
     out: list[str] = []
     declared = {d["name"]: _field_names(d) for d in data["datasets"]}
     for e in _all_expressions(data):
-        if e.kind != "dataset_metric" or e.superseded:
+        found = _scoping_of(e, declared.get(e.dataset, set()))
+        if found is None:
             continue
-        tree, _ = _shared_parse(e.text, e.dialect)
-        if tree is None:
-            continue
-        names = declared[e.dataset]
-        qualifiers, undeclared, uses_source = _scoped_references(tree, dialect=e.dialect, names=names)
-        prefix = f"[Scope] Dataset-scoped metric '{e.dataset}.{e.name}' in model '{model}' ({e.dialect})"
-        if qualifiers:
-            out.append(f"{prefix} uses qualified reference(s) {', '.join(repr(q) for q in sorted(qualifiers))}. A "
-                       "dataset-scoped metric references the dataset's fields by unqualified name and its source "
+        prefix = f"[Scope] {_scope_prefix(e, model)}"
+        if found.qualifiers and e.portable:
+            out.append(f"{prefix} uses qualified reference(s) {', '.join(repr(q) for q in sorted(found.qualifiers))}. "
+                       "A dataset-scoped metric references the dataset's fields by unqualified name and its source "
                        "columns as source.column; a metric reading another dataset belongs in the model metrics.")
-        if undeclared:
-            out.append(f"{prefix} references undeclared field(s) {', '.join(repr(n) for n in sorted(undeclared))}.")
-        if uses_source and _SOURCE in names:
+        if found.undeclared:
+            out.append(f"{prefix} references undeclared field(s) "
+                       f"{', '.join(repr(n) for n in sorted(found.undeclared))}.")
+        if found.uses_source and _SOURCE in declared.get(e.dataset, set()):
             out.append(f"{prefix} uses source.column, but dataset '{e.dataset}' declares a field named 'source', "
                        "which takes precedence over the source qualifier.")
+    return out
+
+
+def foreign_qualifiers(text: str, *, names: set[str]) -> list[str]:
+    """The qualifiers a dataset-scoped metric's non-portable ``text`` (read as Ossie SQL) uses that are neither a
+    declared field (``names``, case-folded) nor ``source``."""
+    tree, _ = _shared_parse(text, PORTABLE_DIALECT)
+    return _scoped_references(tree, portable=False, dialect=PORTABLE_DIALECT, names=names).qualifiers \
+        if tree is not None else []
+
+
+def nonportable_qualifiers(data: dict[str, Any]) -> dict[tuple[str, str], list[str]]:
+    """Each dataset-scoped metric's non-portable-entry qualifiers that are neither a declared field nor ``source``,
+    by ``(dataset, metric)``."""
+    declared = {d["name"]: _field_names(d) for d in data["datasets"]}
+    out: dict[tuple[str, str], list[str]] = {}
+    for e in _all_expressions(data):
+        found = None if e.portable else _scoping_of(e, declared.get(e.dataset, set()))
+        if found is not None and found.qualifiers:
+            held = out.setdefault((e.dataset, e.name), [])
+            held += [q for q in found.qualifiers if q not in held]
+    return out
+
+
+#: Dialect tokens of languages other than SQL, which no check reads.
+NON_SQL_DIALECTS = frozenset({"MDX", "TABLEAU", "MAQL", "SIGMA", "THOUGHTSPOT", "DAX"})
+
+
+def validity_warnings(data: dict[str, Any]) -> list[str]:
+    """Upstream's warnings for a valid document: dialect entries the check does not read (an ``OSSIE_SQL_2026`` entry
+    is opaque) and dataset-scoped metric qualifiers in non-portable entries."""
+    model = data["name"]
+    datasets = {str(d["name"]).casefold() for d in data["datasets"]}
+    unchecked: dict[str, int] = {}
+    for e in _all_expressions(data):
+        if not e.portable and e.dialect not in NON_SQL_DIALECTS and (e.opaque or e.dialect not in SQLGLOT_DIALECTS):
+            unchecked[e.dialect] = unchecked.get(e.dialect, 0) + 1
+    opaque = f" (an {PORTABLE_DIALECT} entry is opaque: only the top-level sql is portable)"
+    out = [f"[SQL] Warning: dialect '{d}' is not checked{opaque if d == PORTABLE_DIALECT else ''}; {n} "
+           f"expression{'s' if n != 1 else ''} not syntax-checked" for d, n in sorted(unchecked.items())]
+    for (dataset, metric), qualifiers in nonportable_qualifiers(data).items():
+        for qualifier in qualifiers:
+            what = "a dataset this model declares" if qualifier.casefold() in datasets else (
+                f"neither a declared field of dataset '{dataset}' nor a dataset this model declares")
+            out.append(f"[Scope] Warning: Dataset-scoped metric '{dataset}.{metric}' in model '{model}' uses the "
+                       f"qualified reference {qualifier!r}, which names {what}; its dialect is opaque, so it does not "
+                       "fail the document.")
     return out
 
 
@@ -505,10 +572,10 @@ def portable_problem(text: str) -> str | None:
 
 
 def _sql_syntax_of(e: _Expr, model: str) -> list[str]:
-    if e.superseded:
+    if e.opaque:
         return []
     tree, problem = _shared_parse(e.text, e.dialect)
-    if tree is not None and e.dialect == PORTABLE_DIALECT:
+    if tree is not None and e.portable:
         problem = portable_construct_problem(tree, e.text)
     return [f"[SQL] {e.label(model)}: {problem}"] if problem is not None else []
 
@@ -563,7 +630,7 @@ def unwindowed_aggregates(tree: exp.Expr) -> list[str]:
 def _field_aggregates(data: dict[str, Any], model: str) -> list[str]:
     out: list[str] = []
     for e in _all_expressions(data):
-        if e.kind != "field" or e.dialect != PORTABLE_DIALECT or e.superseded:
+        if e.kind != "field" or not e.portable:
             continue
         tree, _ = _shared_parse(e.text, e.dialect)
         names = unwindowed_aggregates(tree) if tree is not None else []

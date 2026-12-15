@@ -26,7 +26,9 @@ from slayer.core.semantic_model import OssieExpression, OssieRelationship, ossie
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.warnings import NormalizationWarning, SlayerNormalizationWarning
 from slayer.sql.naming import as_sql_dialect
-from slayer.sql.ossie_dialects import ANSI_SQL, OSSIE_SQL, Candidate, expression_digest, read, reader_for, render, source_digest
+from slayer.sql.ossie_dialects import (
+    Candidate, expression_digest, read, reader_for, render, source_digest, translation_order,
+)
 from slayer.sql.ossie_source import ossie_source, parse_source, source_table, structured_source, table_identifier
 from slayer.storage.document_extensions import restored_relationship
 from slayer.storage.ossie_render import Admission
@@ -217,26 +219,22 @@ def _slayer_payload(entity: dict[str, Any]) -> ext.Payload | None:
 
 
 def portable_form(expression: OssieExpression) -> str | None:
-    """An expression's portable SQL: its ``sql``, else its ``OSSIE_SQL`` entry."""
-    if expression.sql:
-        return expression.sql
-    return next((d.expression for d in expression.nonportable_dialects or [] if token(d.dialect) == OSSIE_SQL), None)
+    """An expression's portable SQL: its top-level ``sql`` only."""
+    return expression.sql or None
 
 
 def runnable_field(expression: OssieExpression, *, target: str) -> tuple[Expression, str | None]:
     """A field ``expression`` as SLayer runs it on ``target`` (an Ossie dialect token), and why it cannot run, if so.
-    One with no portable or target entry gets an in-memory ``target`` entry translated from a readable one."""
+    One with no portable or target entry gets an in-memory ``target`` entry translated from its first readable one
+    (``translation_order``)."""
     entries = [DialectEntry(dialect=d.dialect, expression=d.expression) for d in expression.nonportable_dialects or []]
     if expression.sql is not None and not entries:
         return expression.sql, None
     obj = ExpressionObject(sql=expression.sql, nonportable_dialects=entries or None)
     if portable_form(expression) is not None or any(token(e.dialect) == target for e in entries):
         return obj, None
-    readable = [e for e in entries if reader_for(e.dialect) is not None]
-    ordered = [e for e in readable if token(e.dialect) == ANSI_SQL] + [e for e in readable
-                                                                     if token(e.dialect) != ANSI_SQL]
     target_reader = reader_for(target)
-    for entry in ordered:
+    for entry in translation_order(entries):
         candidate = Candidate(dialect=entry.dialect, text=entry.expression)
         try:
             text = render(candidate, read(candidate), target=target_reader) if target_reader else entry.expression

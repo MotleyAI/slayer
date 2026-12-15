@@ -20,7 +20,7 @@ from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.enums import DataType
 from slayer.core.errors import OssieDocumentInvalidError, UnreadableDocumentError
 from slayer.core.models import DatasetField, SlayerDataset
-from slayer.core.ossie_validity import columns, parse_ossie_sql
+from slayer.core.ossie_validity import columns, parse_ossie_sql, validity_warnings
 from slayer.core.portable_sql import portable_entity_expression
 from slayer.core.semantic_model import OSSIE_VERSION, OssieRelationship, ossie_validity_errors
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -122,7 +122,7 @@ def _metric_text(expression: dict[str, Any]) -> tuple[str, str] | None:
     if expression.get("sql"):
         return "sql", expression["sql"]
     for entry in expression.get("nonportable_dialects") or []:
-        if str(entry.get("dialect", "")).upper() in ("ANSI_SQL", "OSSIE_SQL_2026"):
+        if str(entry.get("dialect", "")).upper() == "ANSI_SQL":
             return entry["dialect"], entry["expression"]
     return None
 
@@ -576,6 +576,8 @@ class _Importer:
         except Exception as exc:  # noqa: BLE001 — a store refusal (a name collision) refuses this document only
             raise _Refused(str(exc).splitlines()[0]) from exc
         self.result.stored.append(name)
+        for warning in validity_warnings(data):
+            self.entry("validity_warning", warning, document=name)
         for old in replaced:
             await self._carry(name, data, old)
         await self._report_unevaluable(name)
