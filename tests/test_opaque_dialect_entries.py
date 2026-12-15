@@ -295,10 +295,10 @@ def test_an_ossie_sql_2026_entry_is_never_the_portable_form() -> None:
 
 def test_a_metric_whose_only_form_is_an_ossie_entry_has_no_portable_sql() -> None:
     """Spec: A metric is defined by one expression (an OSSIE_SQL_2026 entry is never evaluated as its sql)."""
-    with pytest.raises(FieldExpressionError) as info:
+    with pytest.raises(ValueError) as info:
         DatasetMetric(name="p", expression=ExpressionObject(nonportable_dialects=[
             DialectEntry(dialect=OSSIE, expression="SUM(amount)")]))
-    assert "'p'" in str(info.value)
+    assert_refused(info.value, "'p'", OSSIE, kind=FieldExpressionError)
 
 
 def test_a_metrics_evaluated_text_is_its_sql_never_its_ossie_entry() -> None:
