@@ -48,8 +48,8 @@
 
 ## 5. Gate calibration
 
-- [ ] 5.1 Run the local test scope (`la-affected-tests --base main`, plus the gate, strict-binding, vocabulary, stored-upgrade, MCP, CLI and client suites). Verify: green, with every remaining strict xfail naming DEV-2677.
-- [ ] 5.2 Dispatch `ossie-compliance.yml` on the branch (`gh workflow run ossie-compliance.yml --ref <branch> -f corpus=vendored`). A server cell that newly fails is a finding to fix, or to raise with the user if no issue owns it. Failures that also occur on `main` (BigQuery, DEV-2669) are left undeclared. Verify: every server job passes except those pre-existing failures.
+- [x] 5.1 Run the local test scope (`la-affected-tests --base main`, plus the gate, strict-binding, vocabulary, stored-upgrade, MCP, CLI and client suites). Verify: green, with every remaining strict xfail naming DEV-2677.
+- [x] 5.2 Dispatch `ossie-compliance.yml` on the branch (`gh workflow run ossie-compliance.yml --ref <branch> -f corpus=vendored`). A server cell that newly fails is a finding to fix, or to raise with the user if no issue owns it. Failures that also occur on `main` (BigQuery, DEV-2669) are left undeclared. Verify: every server job passes except those pre-existing failures.
 
 ## 6. Docs
 
@@ -59,4 +59,4 @@
 
 ## 7. Finish
 
-- [ ] 7.1 `openspec validate dev-2666-ossie-layer-3-alignment-a-filters-list-result --strict`, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `poetry run la-arch-check`. Before archiving, archive DEV-2662 first and re-validate (design: Risks). Verify: all green.
+- [x] 7.1 `openspec validate dev-2666-ossie-layer-3-alignment-a-filters-list-result --strict`, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `poetry run la-arch-check`. Before archiving, archive DEV-2662 first and re-validate (design: Risks). Verify: all green.
