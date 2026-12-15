@@ -544,27 +544,31 @@ class FolderWrite(BaseModel):
     model_writes: dict[str, str] = {}
     deletes: list[str] = []
     retired: list[str] = []
+    #: The datasource's stored config to write last (its version stamped), when the write upgrades it.
+    datasource: dict[str, Any] | None = None
 
     def ordered_writes(self) -> list[tuple[str, str]]:
         return [*self.writes.items(), *self.model_writes.items()]
 
     def steps(self) -> int:
-        return len(self.writes) + len(self.model_writes) + len(self.deletes) + len(self.retired)
+        return (len(self.writes) + len(self.model_writes) + len(self.deletes) + len(self.retired)
+                + (self.datasource is not None))
 
     def empty(self) -> bool:
         return self.steps() == 0
 
 
 def journal_text(write: FolderWrite) -> str:
-    return json.dumps({"writes": dict(write.ordered_writes()), "deletes": write.deletes, "retired": write.retired},
-                      ensure_ascii=False)
+    return json.dumps({"writes": dict(write.ordered_writes()), "deletes": write.deletes, "retired": write.retired,
+                       "datasource": write.datasource}, ensure_ascii=False)
 
 
 def pending_journal(text: str) -> FolderWrite | None:
     """A journal's write; ``None`` when it does not read (a crash while writing it leaves no journal)."""
     try:
         data = json.loads(text)
-        return FolderWrite(writes=dict(data["writes"]), deletes=list(data["deletes"]), retired=list(data["retired"]))
+        return FolderWrite(writes=dict(data["writes"]), deletes=list(data["deletes"]), retired=list(data["retired"]),
+                           datasource=data.get("datasource"))
     except (ValueError, KeyError, TypeError):
         return None
 

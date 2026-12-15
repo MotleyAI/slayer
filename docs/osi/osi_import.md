@@ -28,6 +28,8 @@ print(result.render_report())
 
 **Current documents.** A flat document declaring `version: 0.3.0.dev0` (`version`, `name`, `datasets`, and optionally `description`, `ai_context`, `relationships`, `metrics`, `nonportable_extensions`) is checked for Ossie validity and stored with its text unchanged, comments included.
 
+**Split models.** A split model document (a `datasets` entry that is a reference, `{name, iri}`) imports with the dataset documents it references, given as its file or within its folder. It is resolved as Ossie's multi-file models define it: each `iri` names a file of the model document's own folder, compared exactly; that file is a dataset document (exactly `version`, equal to the model's, and `dataset`, named like the reference); and the resolved document must be valid. Any resolution error refuses the model whole, naming the files involved, and stores none of its files. The model is stored split, each text unchanged under its own file name; a name the datasource's folder already holds for another document is replaced by one the store derives, and the reference's `iri` is rewritten to it. A dataset document no imported model references is reported (`not_imported`) and not imported.
+
 **Earlier flat documents.** A flat document declaring `1.0`, `0.1.0`, `0.1.1` or `0.2.0.dev0` is upgraded as Ossie's migration guidance prescribes (its `version` set to `0.3.0.dev0`, root-level `dialects` and `vendors` removed), then validated and stored. The report lists each change. Any other version is refused.
 
 **Legacy wrapper documents.** A document whose models sit under `semantic_model` (an array or a single object) is split into one flat document per model. A legacy dataset exposed every source column, so the importer introspects each one and declares every source column no field declares as a field, typed from the database; this upgrade alone needs a reachable datasource. A model-level metric's bare reference that exactly one dataset declares is qualified (`SUM(amount)` becomes `SUM(orders.amount)`); an ambiguous one is stored as written and reported as not evaluable. The report lists each split, added field and rewritten metric.
@@ -70,6 +72,8 @@ Each report entry names its document and entity:
 | `unexpressed` | a field of a replaced 1.x dataset that the document no longer declares; its settings were not carried |
 | `standalone` | a dataset of a merged export stored as a standalone dataset |
 | `not_checked` | a mapping's expressions whose type is unknown, so not checked against their concepts |
+| `validity_warning` | an upstream validator warning: a dialect entry no check reads (an `OSSIE_SQL_2026` entry is opaque), or a dataset-scoped metric qualifier in a non-portable entry |
+| `not_imported` | a dataset document no imported semantic model references |
 
 Whether SLayer can evaluate an entity is never checked at import: upstream's TPC-DS example, for instance, is stored whole, and its window-function metrics evaluate. A `FIRST_VALUE` / `LAST_VALUE` window keeps its form: it is never rewritten into SLayer's `first` / `last`, which skip NULL ranking keys.
 

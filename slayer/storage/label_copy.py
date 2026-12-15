@@ -62,8 +62,10 @@ def label_copy_write(folder: Folder) -> FolderWrite:
     return write
 
 
-def with_copied_labels(plan: Callable[[Folder], FolderWrite]) -> Callable[[Folder], FolderWrite]:
-    """``plan`` run on the folder as the copy leaves it, the copy's own writes merged before its."""
+def with_copied_labels(plan: Callable[[Folder], FolderWrite], *,
+                       datasource: dict[str, Any]) -> Callable[[Folder], FolderWrite]:
+    """``plan`` run on the folder as the copy leaves it, the copy's own writes merged before its, and the datasource's
+    config ``datasource`` (stamped) written last, in the same write."""
 
     def planned(folder: Folder) -> FolderWrite:
         copy = label_copy_write(folder)
@@ -74,6 +76,6 @@ def with_copied_labels(plan: Callable[[Folder], FolderWrite]) -> Callable[[Folde
                     **write.writes},
             model_writes={**{f: t for f, t in copy.model_writes.items() if f not in gone and f not in write.writes},
                           **write.model_writes},
-            deletes=write.deletes, retired=write.retired)
+            deletes=write.deletes, retired=write.retired, datasource=datasource)
 
     return planned

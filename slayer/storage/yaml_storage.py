@@ -793,6 +793,10 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                 emptied.add(os.path.dirname(path))
         for dir_path in sorted(emptied):  # durable before the journal goes
             _fsync_dir(dir_path)
+        if write.datasource is not None:
+            path = self._datasource_path(data_source)
+            self._datasource_cache.pop(path, None)
+            _atomic_write_yaml(path=path, data=write.datasource)
 
     # ---- ontology and mapping documents ------------------------------------
 

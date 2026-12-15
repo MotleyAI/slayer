@@ -1615,13 +1615,13 @@ class StorageBackend(ABC):
 
     async def _write_documents(self, data_source: str, plan: Callable[[Folder], FolderWrite], *,
                                legacy: Sequence[str] = ()) -> None:
-        """:meth:`_write_folder`; on a datasource whose labels await their copy, the write first persists it in every
-        document and then stamps the datasource config, so a crash before the stamp leaves the copy pending."""
-        if not await self._labels_pending(data_source):
+        """:meth:`_write_folder`; on a datasource whose labels await their copy, the same write persists it in every
+        document and stores the datasource config stamped, last."""
+        stamped = await self._labels_stamped(data_source)
+        if stamped is None:
             await self._write_folder(data_source, plan, legacy=legacy)
             return
-        await self._write_folder(data_source, with_copied_labels(plan), legacy=legacy)
-        await self._stamp_labels_copied(data_source)
+        await self._write_folder(data_source, with_copied_labels(plan, datasource=stamped), legacy=legacy)
 
     async def _labels_pending(self, data_source: str) -> bool:
         """Whether ``data_source``'s stored config predates the label copy (``label_copy``)."""
@@ -1633,14 +1633,14 @@ class StorageBackend(ABC):
         version = raw.get("version")
         return not isinstance(version, int) or version < LABEL_COPY_VERSION
 
-    async def _stamp_labels_copied(self, data_source: str) -> None:
-        """Store ``data_source``'s config upgraded, recording that its labels are copied."""
-        raw = (await self._raw_datasource_dicts()).get(data_source)
-        if not isinstance(raw, dict):
-            return
+    async def _labels_stamped(self, data_source: str) -> dict[str, Any] | None:
+        """``data_source``'s stored config upgraded (recording that its labels are copied) when its labels await their
+        copy; ``None`` otherwise."""
+        if not await self._labels_pending(data_source):
+            return None
+        raw = (await self._raw_datasource_dicts())[data_source]
         datasource, _ = await self._upgraded_datasource(name=data_source, data=copy.deepcopy(raw))
-        await self._write_raw_if_unchanged(kind="datasource", data_source=None, name=data_source, expected=raw,
-                                           data=without_none(datasource.model_dump(mode="json")))
+        return without_none(datasource.model_dump(mode="json"))
 
     async def _complete_pending(self, data_source: str) -> None:
         """Complete a write a crash left pending in ``data_source``'s documents; a no-op when none is."""

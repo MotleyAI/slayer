@@ -114,7 +114,10 @@ text = await client.get_semantic_model("sales", data_source="mydb")  # the store
 
 # From an Ossie document (YAML/JSON text or a dict; name defaults to its own), or by moving standalone datasets in
 await client.create_semantic_model(data_source="mydb", content=open("sales.yaml").read())
-await client.create_semantic_model(data_source="mydb", name="sales", datasets=["orders", "customers"])
+await client.create_semantic_model(data_source="mydb", name="sales", datasets=["orders", "customers"], layout="flat")
+await client.edit_semantic_model("sales", data_source="mydb", layout="split",
+                                 metrics=[{"name": "aov", "expression": "SUM(orders.amount) / COUNT(orders.id)",
+                                           "label": "Average order value", "desired_direction": "higher_is_better"}])
 
 await client.replace_semantic_model("sales", data_source="mydb", content=new_text)
 await client.delete_semantic_model("sales", data_source="mydb")  # deletes its datasets too; False when absent
