@@ -19,7 +19,7 @@ SLayer's versioning of what it stores SHALL be the `version` of each `SLAYER` pa
 - `relationship`: `declarations`, each a `dataset` (the relationship's `from`) and a `relationship` carrying no cardinality, its fingerprint covering the core `cardinality` (absent read as `ManyToOne`);
 - `semantic_model`: `metrics` (model-scoped metrics core cannot hold), `relationships` (relationships whose `from` dataset it holds and whose `to` dataset another model holds) and `documents` (boundaries of a merged export).
 
-A payload SLayer writes SHALL be minimal: it SHALL hold no key whose value is the key's default (`false`, an empty list or mapping, or an unset value), at any depth, the members of its `fields`, `metrics` and `relationships` included. An entity SHALL get no `SLAYER` entry when its entry would hold nothing core does not already hold: a relationship whose SLayer settings are all defaults, or a dataset metric whose content core holds entirely. The `fingerprint` SHALL be fingerprint version 2, computed over the payload's minimal form and the entity's core content, so a fuller payload and its minimal form have one fingerprint version-2 value; a fingerprint version 1, as 2.x wrote it, SHALL keep verifying as it did.
+A payload SLayer writes SHALL be minimal: it SHALL hold no key whose value is the key's default (the value it has when unset, such as `false` or an empty list), at any depth, the members of its `fields`, `metrics` and `relationships` included. An entity SHALL get no `SLAYER` entry when its entry would hold nothing core does not already hold: a named relationship whose SLayer settings are all defaults, or a dataset metric whose content core holds entirely. The `fingerprint` SHALL be fingerprint version 2, computed over the payload's minimal form and the entity's core content, so a fuller payload and its minimal form have one fingerprint version-2 value; a fingerprint version 1, as 2.x wrote it, SHALL keep verifying as it did.
 
 A version-3 payload SHALL read as version 4 without `source_kind`, each embedded expression's `dialects` key read as `nonportable_dialects`; a field payload's `hidden` and a metric payload's label, as a payload written before this release holds them, SHALL read as the entity's `extended_metadata.hidden` and `display_name`, which a save of the entity writes in core; a field payload's `sql`, as payload versions 1 and 2 hold it, SHALL read as its expression; a payload holding default values SHALL read as its minimal form; a version 1–3 relationship payload SHALL read as `models/stored-upgrade` › Released relationship entries upgrade to the core cardinality specifies.
 
@@ -42,8 +42,8 @@ This shape SHALL NOT change without a new payload version that every later relea
 - **THEN** its `SLAYER` entry holds the field's `time_zone` and the filter, and no `hidden: false`, no empty list or mapping and no `query_variables` key at any depth
 
 #### Scenario: A relationship with default settings has no SLAYER entry
-- **WHEN** a one-to-many relationship is saved with no name, a left join and default trust
-- **THEN** it is stored in core with its `cardinality` and no `SLAYER` entry, and it loads with the same join type and trust
+- **WHEN** a one-to-many relationship named `customers_orders` is saved with a left join and default trust
+- **THEN** it is stored in core with its `cardinality` and no `SLAYER` entry, and it loads with the same name, join type and trust
 
 #### Scenario: A plain dataset metric has no SLAYER entry
 - **WHEN** a dataset metric `total` with expression `SUM(amount)` and no SLayer-only attribute is saved

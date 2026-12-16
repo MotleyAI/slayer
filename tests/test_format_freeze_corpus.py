@@ -359,7 +359,9 @@ def _repeats_core(data: dict[str, Any], entity: dict[str, Any]) -> bool:
     if kind == "field":
         return not data.get("field")
     if kind == "relationship":
-        return all(set(d.get("relationship") or {}) <= {"to", "from_columns", "to_columns", "join_type", "trusted"}
+        return all(set(d.get("relationship") or {}) <= {"name", "to", "from_columns", "to_columns", "join_type",
+                                                        "trusted"}
+                   and d["relationship"].get("name") == entity.get("name")
                    and (d["relationship"].get("join_type") in (None, "left"))
                    and not d["relationship"].get("trusted") for d in data.get("declarations") or [])
     if kind == "metric":

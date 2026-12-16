@@ -613,15 +613,13 @@ async def test_retyping_a_field_rewrites_the_core_of_an_unchanged_metric_over_it
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-async def test_a_metric_saved_in_the_rendered_spelling_carries_its_slayer_entry(tmp_path: Path, kind: str) -> None:
+async def test_a_metric_saved_in_the_rendered_spelling_has_no_slayer_entry(tmp_path: Path, kind: str) -> None:
     base = table_dataset("orders", fields=["id", "amount"])
     await _saved_orders(kind, tmp_path, fields=_with_field(base, "amount", datatype=DataType.FLOAT).fields,
                         metrics=[DatasetMetric(name="total", expression="SUM(amount)")])
     stored = _stored_metric(kind, tmp_path, "total")
     assert stored["expression"] == {"sql": "SUM(amount)"}
-    payload = slayer_entry(stored)
-    assert payload is not None
-    assert (payload["kind"], payload["dataset"], payload["metric"]["expression"]) == ("metric", "orders", "SUM(amount)")
+    assert slayer_entry(stored) is None
 
 
 THIRD_PARTY_DOC: dict[str, Any] = {

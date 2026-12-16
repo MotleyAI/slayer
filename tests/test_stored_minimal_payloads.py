@@ -117,16 +117,30 @@ async def test_a_payload_holds_no_defaults(tmp_path: Path, kind: str) -> None:
 async def test_a_relationship_with_default_settings_has_no_slayer_entry(tmp_path: Path, kind: str) -> None:
     """Spec scenario: A relationship with default settings has no SLAYER entry."""
     storage = await store_with_datasource(kind, tmp_path)
-    link = DatasetRelationship(to="orders", from_columns=["customer_id"], to_columns=["customer_id"],
-                               cardinality=RelationshipCardinality.ONE_TO_MANY)
+    link = DatasetRelationship(name="customers_orders", to="orders", from_columns=["customer_id"],
+                               to_columns=["customer_id"], cardinality=RelationshipCardinality.ONE_TO_MANY)
     await storage.save_dataset(orders(), _validate=False)
     await storage.save_dataset(customers(relationships=[link]), _validate=False)
     [stored] = [r for doc in model_documents(kind, tmp_path).values() for r in doc.get("relationships") or []]
     assert stored["cardinality"] == "OneToMany"
     assert slayer_entry(stored) is None
     [back] = (await loaded(reopen(kind, tmp_path), "customers")).relationships
-    assert (back.to, back.join_type, back.trusted, back.cardinality) == (
-        "orders", JoinType.LEFT, False, RelationshipCardinality.ONE_TO_MANY)
+    assert (back.name, back.to, back.join_type, back.trusted, back.cardinality) == (
+        "customers_orders", "orders", JoinType.LEFT, False, RelationshipCardinality.ONE_TO_MANY)
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_an_unnamed_relationship_keeps_its_entry_and_loads_unnamed(tmp_path: Path, kind: str) -> None:
+    """Core names every relationship; only the entry says it had no name, which its query columns depend on."""
+    storage = await store_with_datasource(kind, tmp_path)
+    link = DatasetRelationship(to="orders", from_columns=["customer_id"], to_columns=["customer_id"],
+                               cardinality=RelationshipCardinality.ONE_TO_MANY)
+    await storage.save_dataset(orders(), _validate=False)
+    await storage.save_dataset(customers(relationships=[link]), _validate=False)
+    [stored] = [r for doc in model_documents(kind, tmp_path).values() for r in doc.get("relationships") or []]
+    assert slayer_entry(stored) is not None
+    [back] = (await loaded(reopen(kind, tmp_path), "customers")).relationships
+    assert (back.name, back.to) == (None, "orders")
 
 
 @pytest.mark.parametrize("kind", STORAGES)
@@ -157,6 +171,18 @@ async def test_a_field_payload_writes_only_frozen_keys(tmp_path: Path, kind: str
     assert set(time_zoned) == {"time_zone"}
 
 
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_field_allowing_no_aggregation_keeps_it(tmp_path: Path, kind: str) -> None:
+    """An empty ``allowed_aggregations`` (none allowed) is not the unset default (all allowed)."""
+    storage = await store_with_datasource(kind, tmp_path)
+    dataset = orders()
+    fields = [f.model_copy(update={"allowed_aggregations": []}) if f.name == "amount" else f for f in dataset.fields]
+    await storage.save_dataset(dataset.model_copy(update={"fields": fields}), _validate=False)
+    amount = (await loaded(reopen(kind, tmp_path), "orders")).get_field("amount")
+    assert amount is not None
+    assert amount.allowed_aggregations == []
+
+
 # --------------------------------------------------------------------------- #
 # A fuller payload, as 2.x and earlier builds wrote it
 # --------------------------------------------------------------------------- #
@@ -168,7 +194,7 @@ def fuller_document() -> str:
     amount = _core_field("amount", "Integer")
     amount["nonportable_extensions"] = [field_entry({
         "version": 4, "entity": "amount", "kind": "field",
-        "field": {"hidden": False, "allowed_aggregations": [], "format": {"type": "currency"}}},
+        "field": {"hidden": False, "format": {"type": "currency"}}},
         core_expression=amount["expression"])]
     relationship = {"name": "customers_orders", "from": "customers", "to": "orders", "from_columns": ["customer_id"],
                     "to_columns": ["customer_id"], "cardinality": "OneToMany"}

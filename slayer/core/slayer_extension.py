@@ -29,7 +29,10 @@ VENDOR = "SLAYER"
 PAYLOAD_VERSION = 4
 #: Every payload version ``decode`` reads.
 KNOWN_VERSIONS = (1, 2, 3, PAYLOAD_VERSION)
-_FINGERPRINT_VERSION = 1
+#: Fingerprint version 1 (2.x) hashes the payload as written; version 2 its minimal form.
+_FINGERPRINT_VERSION = 2
+#: The keys every payload holds, whatever its content.
+COMMON_KEYS = ("version", "entity", "kind")
 
 
 class _Payload(BaseModel):
@@ -54,9 +57,22 @@ class _Payload(BaseModel):
     def written_version(self) -> int:
         return self._written_version
 
+    def _excluded(self) -> Any:
+        return {"fingerprint"}
+
     def content(self) -> dict[str, Any]:
         """The payload as written, its fingerprint left out."""
-        return self.model_dump(mode="json", exclude={"fingerprint"}, exclude_none=True)
+        return self.model_dump(mode="json", exclude=self._excluded(), exclude_none=True)
+
+    def minimal(self) -> dict[str, Any]:
+        """The payload without any key at its default, at any depth; its common keys always held."""
+        rest = self.model_dump(mode="json", exclude=self._excluded(), exclude_none=True, exclude_defaults=True)
+        common = {k: getattr(self, k) for k in COMMON_KEYS}
+        return {**common, **{k: v for k, v in rest.items() if k not in common}}
+
+    def holds_nothing(self) -> bool:
+        """Whether the minimal payload holds only its common keys."""
+        return set(self.minimal()) <= set(COMMON_KEYS)
 
 
 class RelationshipDeclaration(BaseModel):
@@ -74,9 +90,8 @@ class RelationshipPayload(_Payload):
     kind: Literal["relationship"] = "relationship"
     declarations: list[RelationshipDeclaration]
 
-    def content(self) -> dict[str, Any]:
-        return self.model_dump(mode="json", exclude_none=True, exclude={
-            "fingerprint": True, "declarations": {"__all__": {"relationship": {"cardinality"}}}})
+    def _excluded(self) -> Any:
+        return {"fingerprint": True, "declarations": {"__all__": {"relationship": {"cardinality"}}}}
 
 
 #: A core metric's attributes Ossie holds (``display_name``, ``extended_metadata``), never written to its payload.
@@ -88,9 +103,8 @@ class MetricPayload(_Payload):
     dataset: str
     metric: DatasetMetric
 
-    def content(self) -> dict[str, Any]:
-        return self.model_dump(mode="json", exclude_none=True, exclude={
-            "fingerprint": True, "metric": set(CORE_METRIC_ATTRIBUTES)})
+    def _excluded(self) -> Any:
+        return {"fingerprint": True, "metric": set(CORE_METRIC_ATTRIBUTES)}
 
 
 class FieldContent(BaseModel):
@@ -138,7 +152,7 @@ class SourceStructure(BaseModel):
 
 class DatasetPayload(_Payload):
     kind: Literal["dataset"] = "dataset"
-    source: SourceStructure
+    source: SourceStructure = SourceStructure()
     hidden: bool = False
     access_tags: list[str] = []
     default_time_dimension: str | None = None
@@ -233,23 +247,22 @@ def relationship_matches(payload: RelationshipPayload, *, relationship: Mapping[
     return matches(payload, ossie=digest if payload.written_version >= PAYLOAD_VERSION else digest[:4])
 
 
-def _hash(*, ossie: Any, content: dict[str, Any]) -> str:
-    blob = json.dumps({"v": _FINGERPRINT_VERSION, "ossie": ossie, "content": content}, sort_keys=True,
-                      separators=(",", ":"))
+def _hash(*, ossie: Any, content: dict[str, Any], version: int = _FINGERPRINT_VERSION) -> str:
+    blob = json.dumps({"v": version, "ossie": ossie, "content": content}, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def fingerprint(payload: _Payload, *, ossie: Any) -> str:
-    """A versioned hash over the entity's normalized Ossie content and the payload's content as written."""
-    return _hash(ossie=ossie, content=_content(payload))
+    """A versioned hash over the entity's normalized Ossie content and the payload's minimal form."""
+    return _hash(ossie=ossie, content=payload.minimal())
 
 
 def encode(payload: _Payload, *, ossie: Any) -> dict[str, Any]:
-    """``payload`` in the current version, fingerprinted against ``ossie``, as a ``SLAYER`` non-portable extension
-    entry."""
-    content = payload.content()
+    """``payload`` in the current version and its minimal form, fingerprinted against ``ossie``, as a ``SLAYER``
+    non-portable extension entry."""
+    content = payload.minimal()
     head = {"version": content.pop("version"), "entity": content.pop("entity"),
-            "fingerprint": _hash(ossie=ossie, content=payload.content())}
+            "fingerprint": fingerprint(payload, ossie=ossie)}
     return {"vendor_name": VENDOR, "data": {**head, **content}}
 
 
@@ -332,7 +345,9 @@ def _without_sql(field: dict[str, Any], legacy: dict[str, str]) -> dict[str, Any
 
 
 def matches(payload: _Payload, *, ossie: Any) -> bool:
-    return payload.fingerprint == fingerprint(payload, ossie=ossie)
+    """Whether ``payload``'s fingerprint, version 2 or (as 2.x wrote it) version 1, holds against ``ossie``."""
+    return payload.fingerprint in (fingerprint(payload, ossie=ossie),
+                                   _hash(ossie=ossie, content=_content(payload), version=1))
 
 
 def renamed_relationship(entity: dict[str, Any], *, name: str) -> dict[str, Any]:
