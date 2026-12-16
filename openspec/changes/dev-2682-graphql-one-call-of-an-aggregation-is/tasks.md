@@ -1,14 +1,14 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 `Call.of` unit tests: a null argument is absent; `1` and `1.0` give equal calls; argument order does not
+- [x] 1.1 `Call.of` unit tests: a null argument is absent; `1` and `1.0` give equal calls; argument order does not
   matter; no arguments give empty `arguments`; a call with a number argument and one with a field argument are
   hashable and usable as dict keys — verify they fail before `Call` exists
-- [ ] 1.2 Translation test: one function under distinct arguments in the selection (two aliases), in `where` and in
+- [x] 1.2 Translation test: one function under distinct arguments in the selection (two aliases), in `where` and in
   `orderBy`, plus a parameterless function — the shaped rows key each function object by its `Call`, the query is
   the one the text key gives today, and error and warning wording names the call by its function
-- [ ] 1.3 Choices test: `exposed_functions` carries each field parameter's choices on `OfferedFunction`, and the
+- [x] 1.3 Choices test: `exposed_functions` carries each field parameter's choices on `OfferedFunction`, and the
   schema's field enum lists exactly them
-- [ ] 1.4 Test that `call_segment` and `split_segment` are gone from `slayer.graphql`
+- [x] 1.4 Test that `call_segment` and `split_segment` are gone from `slayer.graphql`
 
 ## 2. Typed call key (pr-implement)
 
