@@ -9,7 +9,7 @@ import difflib
 import json
 import warnings
 from collections.abc import Awaitable, Mapping, Sequence
-from typing import Any, Final, Literal, NoReturn, cast
+from typing import Any, Final, Literal, cast
 
 import yaml
 from pydantic import BaseModel
@@ -27,6 +27,7 @@ from slayer.storage.base import (
     one_upgrade_pass, without_none,
 )
 from slayer.storage.document_loading import Loaded
+from slayer.storage.read_only import ReadOnlyBackend
 from slayer.storage.instant_field_migration import awaits_datasource_type
 from slayer.storage.document_upgrade import expression_key_conflicts, upgraded_document
 from slayer.storage.semantic_model_edits import with_datasets
@@ -450,12 +451,10 @@ async def upgrade_store(
     return StoreUpgradeReport(outcomes=outcomes)
 
 
-def _read_only(what: str) -> NoReturn:
-    raise RuntimeError(f"upgrade_datasets writes nothing: {what}")
-
-
-class _Snapshot(StorageBackend):
+class _Snapshot(ReadOnlyBackend):
     """One datasource's stored dataset documents, read as a store holding only them; every write refused."""
+
+    reader = "upgrade_datasets"
 
     def __init__(self, *, documents: Mapping[str, dict[str, Any]], data_source: str,
                  datasource: DatasourceConfig | None) -> None:
@@ -489,50 +488,17 @@ class _Snapshot(StorageBackend):
     async def get_datasource_priority(self) -> list[str]:
         return []
 
-    async def _save_dataset_impl(self, dataset: SlayerDataset) -> None:
-        _read_only("saving a dataset")
-
-    async def _delete_dataset_row(self, *, data_source: str, name: str) -> bool:
-        _read_only("deleting a dataset")
-
-    async def update_field_sampled(self, **_: Any) -> None:
-        _read_only("recording a field sample")
-
-    async def _save_datasource_impl(self, datasource: DatasourceConfig) -> None:
-        _read_only("saving a datasource")
-
-    async def _delete_datasource_row(self, name: str) -> bool:
-        _read_only("deleting a datasource")
-
-    async def _set_datasource_priority_raw(self, priority: list[str]) -> None:
-        _read_only("setting the datasource priority")
-
-    async def _save_memory_row(self, memory: Memory) -> None:
-        _read_only("saving a memory")
-
     async def _get_memory_row(self, memory_id: str) -> Memory | None:
         return None
 
     async def _list_memories_rows(self, *, entities: list[str] | None) -> Loaded[Memory]:
         return [], []
 
-    async def _delete_memory_row(self, memory_id: str) -> bool:
-        _read_only("deleting a memory")
-
-    async def _next_memory_seq(self) -> str:
-        _read_only("allocating a memory id")
-
-    async def save_embedding(self, row: Embedding) -> None:
-        _read_only("saving an embedding")
-
     async def get_embedding(self, *, canonical_id: str, embedding_model_name: str) -> Embedding | None:
         return None
 
     async def list_embeddings(self, *, embedding_model_name: str) -> list[Embedding]:
         return []
-
-    async def delete_embeddings_for_canonical(self, *, canonical_id_prefix: str) -> int:
-        _read_only("deleting embeddings")
 
 
 def _data_source_of(documents: Sequence[dict[str, Any]], datasource: DatasourceConfig | None) -> str:
