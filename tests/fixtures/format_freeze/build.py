@@ -42,17 +42,26 @@ SALES = {
                 nonportable_extensions=[{"vendor_name": "SNOWFLAKE", "data": {"masking_policy": "pii"}}]),
              _f("line", datatype="Integer"), _f("code"), _f("region", ai_context={"synonyms": ["area"]}),
              _f("period", datatype="Integer", dimension={"is_time": True}),
-             _f("ordered_on", datatype="Date", dimension={"is_time": False}),
+             _f("ordered_on", datatype="Date", dimension={"is_time": False},
+                extended_metadata={"default_time_granularity": "month"}),
              _f("shipped_on", datatype="Date"),
              {"name": "amount", "datatype": "Decimal", "expression": {"nonportable_dialects": [
                  {"dialect": "ANSI_SQL", "expression": "amount"},
-                 {"dialect": "BIGQUERY", "expression": "SAFE_CAST(amount AS NUMERIC)"}]}},
+                 {"dialect": "BIGQUERY", "expression": "SAFE_CAST(amount AS NUMERIC)"}]},
+              "display_name": "Amount",
+              "extended_metadata": {"group_labels": ["Revenue"], "default_aggregation": "sum"}},
+             {"name": "quarter_amount", "datatype": "Float", "expression": {"nonportable_dialects": [
+                 {"dialect": "OSSIE_SQL_2026", "expression": "amount / 4"}]}},
              _f("at_time", datatype="Time"), _f("at_tz", datatype="DateTimeTz"),
              {"name": "fx", "datatype": "Float", "expression": {"nonportable_dialects": [
                  {"dialect": "SNOWFLAKE", "expression": "TRY_TO_DOUBLE(fx)"}]}},
          ],
          "metrics": [{"name": "total", "expression": {"sql": "SUM(amount)"}, "ai_context": "Gross revenue.",
+                      "display_name": "Total",
+                      "extended_metadata": {"group_labels": ["Revenue"], "desired_direction": "higher_is_better"},
                       "nonportable_extensions": [{"vendor_name": "DBT", "data": {"meta": {"owner": "finance"}}}]}]},
+        {"name": "eu_customers", "source": {"kind": "table", "identifier": ["main", "eu.customers"]},
+         "primary_key": ["code"], "fields": [_f("code")]},
         {"name": "customers", "source": "SELECT code, segment FROM customers", "primary_key": ["code"],
          "fields": [_f("code"), _f("segment")]},
     ],
@@ -61,7 +70,8 @@ SALES = {
                        "nonportable_extensions": [{"vendor_name": "DBT", "data": {"tests": ["relationships"]}}]}],
     "metrics": [{"name": "revenue_per_customer",
                  "expression": {"sql": "SUM(orders.amount) / COUNT(DISTINCT customers.code)"},
-                 "ai_context": {"synonyms": ["ARPU"]}}],
+                 "ai_context": {"synonyms": ["ARPU"]}, "display_name": "Revenue per customer",
+                 "extended_metadata": {"hidden": True}}],
 }
 
 
@@ -70,7 +80,7 @@ def _datasource_model_datasets() -> list[SlayerDataset]:
     tagged = SlayerDataset(
         name="tickets", data_source=DS, sql_table="tickets", filters=["status <> 'test'"],
         fields=[DatasetField(name="ticket_id", datatype=DataType.STRING, primary_key=True),
-                DatasetField(name="status", datatype=DataType.STRING),
+                DatasetField(name="status", datatype=DataType.STRING, hidden=True, group_labels=["Triage"]),
                 DatasetField(name="labels", datatype=DataType.ARRAY, element_type=DataType.STRING)],
         metrics=[DatasetMetric(name="ticket_count", expression="COUNT(*)", label="Tickets")])
     backed = SlayerDataset(name="open_tickets", data_source=DS,

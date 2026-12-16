@@ -137,13 +137,13 @@ def _stand_ins(
 def dimensions(
     dataset: SlayerDataset, *, granularities: list[CustomGranularity], defined: list[CustomGranularity],
 ) -> list[Member]:
-    """Each non-hidden field, in dataset order; a time field offers ``granularities`` beside the built-ins, its stamp
+    """Each listed field, in dataset order; a time field offers ``granularities`` beside the built-ins, its stamp
     read from the ``defined`` ones."""
     return [
         Member(kind="dimension", name=f.name, expression=_ref(f.name), data_type=f.datatype,
                element_type=f.element_type, grains=_grains(f, customs=granularities, defined=defined),
                description=describe(label=f.label, description=f.description))
-        for f in dataset.fields if not f.hidden
+        for f in dataset.listed_fields
     ]
 
 
@@ -169,10 +169,10 @@ def _needs_time(dataset: SlayerDataset, *, name: str, seen: frozenset[str] = fro
 
 
 def saved_metrics(dataset: SlayerDataset, *, returned: dict[str, ReturnedType]) -> list[Member]:
-    """Each named saved metric, in dataset order; one that needs a time dimension says so last in its
+    """Each named listed saved metric, in dataset order; one that needs a time dimension says so last in its
     description."""
     out: list[Member] = []
-    for m in dataset.metrics:
+    for m in dataset.listed_metrics:
         if m.name is None:
             continue
         note = TIME_NOTE if _needs_time(dataset, name=m.name) else None
@@ -365,7 +365,7 @@ async def returned_types(
             if dataset.name not in by_name:
                 continue
             left_out = names.left_out(datasource=datasource, dataset=dataset.name)
-            metrics = [m.name for m in dataset.metrics if m.name is not None and ("metric", m.name) not in left_out]
+            metrics = [m.name for m in dataset.listed_metrics if m.name is not None and ("metric", m.name) not in left_out]
             stands_for = _representatives(dataset, functions=names.offered(datasource=datasource, dataset=dataset.name),
                                           left_out=left_out)
             calls = list(dict.fromkeys(stands_for.values()))

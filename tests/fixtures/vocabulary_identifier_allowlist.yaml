@@ -82,6 +82,7 @@ carve_outs:
   - {name: model_metrics, file: slayer/core/ossie_validity.py, reason: "Ossie's semantic model (the document)"}
   - {name: reads_source_measure, file: slayer/core/ossie_validity.py, reason: "Ossie's source measure (AGG(source.measure))"}
   - {name: source_measure, file: slayer/core/ossie_validity.py, reason: "Ossie's source measure (AGG(source.measure))"}
+  - {name: _scope_column, file: slayer/core/ossie_validity.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: ColumnFilterRuleset, file: slayer/core/policy.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
   - {name: JoinFilterRule, file: slayer/core/policy.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
   - {name: JoinFilterRuleset, file: slayer/core/policy.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
@@ -760,6 +761,8 @@ carve_outs:
   - {name: get_semantic_model, file: slayer/api/server.py, reason: "Ossie's semantic model (the document)"}
   - {name: list_semantic_models, file: slayer/api/server.py, reason: "Ossie's semantic model (the document)"}
   - {name: replace_semantic_model, file: slayer/api/server.py, reason: "Ossie's semantic model (the document)"}
+  - {name: SemanticModelEditRequest, file: slayer/api/server.py, reason: "Ossie's semantic model (the document)"}
+  - {name: edit_semantic_model, file: slayer/api/server.py, reason: "Ossie's semantic model (the document)"}
   - {name: _SEMANTIC_MODELS_COMMANDS, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: _run_semantic_models, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: _semantic_models_delete, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
@@ -770,6 +773,10 @@ carve_outs:
   - {name: semantic_models_parser, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_models_show_parser, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_models_subparsers, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _semantic_models_create, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _semantic_models_edit, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
+  - {name: semantic_models_create_parser, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
+  - {name: semantic_models_edit_parser, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: _semantic_model_path, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
   - {name: create_semantic_model, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
   - {name: create_semantic_model_sync, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
@@ -781,6 +788,8 @@ carve_outs:
   - {name: list_semantic_models_sync, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
   - {name: replace_semantic_model, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
   - {name: replace_semantic_model_sync, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
+  - {name: edit_semantic_model, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
+  - {name: edit_semantic_model_sync, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
   - {name: ModelMetricNameError, file: slayer/core/errors.py, reason: "Ossie's semantic model (the document)"}
   - {name: ModelMetricReferenceError, file: slayer/core/errors.py, reason: "Ossie's semantic model (the document)"}
   - {name: UnqualifiedModelMetricReferenceError, file: slayer/core/errors.py, reason: "Ossie's semantic model (the document)"}
@@ -790,6 +799,7 @@ carve_outs:
   - {name: MeasureTypeError, file: slayer/core/errors.py, reason: "Ossie Layer 2's measure column"}
   - {name: SlayerSqlColumnError, file: slayer/core/errors.py, reason: "Ossie Layer 2's relation column"}
   - {name: UnsupportedJoinError, file: slayer/core/errors.py, reason: "SQL JOIN as an operation"}
+  - {name: SemanticModelNotFoundError, file: slayer/core/errors.py, reason: "Ossie's semantic model (the document)"}
   - {name: _AggregatedMeasureRef, file: slayer/core/formula.py, reason: "deprecated twin until 3.0"}
   - {name: _parse_formula, file: slayer/core/formula.py, reason: "deprecated twin until 3.0"}
   - {name: formula, file: slayer/core/formula.py, reason: "deprecated twin until 3.0"}
@@ -903,9 +913,12 @@ carve_outs:
   - {name: model, file: slayer/storage/upgrade.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_text, file: slayer/storage/upgrade.py, reason: "Ossie's semantic model (the document)"}
   - {name: model, file: slayer/osi/exporter.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model_file, file: slayer/osi/exporter.py, reason: "Ossie's semantic model (the document)"}
   - {name: _store_datasource_model, file: slayer/osi/importer.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _split_model, file: slayer/osi/importer.py, reason: "Ossie's semantic model (the document)"}
   - {name: _model_being_edited, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
   - {name: _model_in, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _edit_stored_model, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
   - {name: _source_models, file: slayer/storage/folder_documents.py, reason: "Ossie's semantic model (the document)"}
   - {name: _target_model, file: slayer/storage/folder_documents.py, reason: "Ossie's semantic model (the document)"}
   - {name: model, file: slayer/storage/folder_documents.py, reason: "Ossie's semantic model (the document)"}

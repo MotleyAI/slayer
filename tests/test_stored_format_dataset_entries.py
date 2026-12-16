@@ -378,6 +378,6 @@ async def test_a_model_holding_a_reference_entry_does_not_export_verbatim(tmp_pa
         assert doc["datasets"][-1] == reference("returns")
         split = await export_osi(engine=engine, datasource=DS)
     assert split.text != texts("yaml", tmp_path)[model_file("yaml", tmp_path, "sales")]
-    assert [d["name"] for d in split.document["datasets"]] == ["customers", "orders", "returns"]
+    assert [d["name"] for d in split.document["datasets"]] == ["orders", "customers", "returns"]
     assert not [d for d in split.document["datasets"] if "iri" in d]
     assert "dataset_refs" not in split.document

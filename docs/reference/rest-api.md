@@ -169,10 +169,11 @@ GET    /semantic-models                        # List: [{"data_source", "name"}]
 GET    /semantic-models/{data_source}/{name}   # {"data_source", "name", "text"}: the stored text
 POST   /semantic-models                        # Create
 PUT    /semantic-models/{data_source}/{name}   # Replace the document's text
+PATCH  /semantic-models/{data_source}/{name}   # Edit it in place
 DELETE /semantic-models/{data_source}/{name}   # Delete it and its datasets
 ```
 
-`POST` takes `{"data_source", "name", "content"}`, where `content` is an Ossie `0.3.0.dev0` document as YAML/JSON text or an object, or `{"data_source", "name", "datasets": [...]}` to move standalone datasets into a new document. `PUT` takes `{"content"}`. A refused document, or a delete that would break a stored dependent, returns 400 with the reasons; an unknown document returns 404. See [Semantic models](../concepts/semantic-models.md).
+`POST` takes `{"data_source", "name", "content"}`, where `content` is an Ossie `0.3.0.dev0` document as YAML/JSON text or an object, or `{"data_source", "name", "datasets": [...]}` to move standalone datasets into a new document; either takes `"layout": "flat" | "split"`. `PUT` takes `{"content"}` and optionally `layout`. `PATCH` takes any of `description`, `ai_context`, `metrics` (model-scoped metrics to add or replace, each optionally with `label`, `hidden`, `group_labels`, `desired_direction`), `remove_metrics`, `relationships`, `remove_relationships`, `add_datasets` and `layout`. A refused document, or a delete that would break a stored dependent, returns 400 with the reasons; an unknown document returns 404. See [Semantic models](../concepts/semantic-models.md).
 
 ```bash
 curl -X POST http://localhost:5143/semantic-models \

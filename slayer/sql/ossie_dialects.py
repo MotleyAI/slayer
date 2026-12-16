@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import Any, Protocol, TypeVar
 
 import sqlglot
 from pydantic import BaseModel
@@ -14,7 +14,7 @@ from slayer.core.ossie_expression import OSIExpression
 from slayer.sql.dialects import SQLGLOT_NAMES, ossie_token
 
 __all__ = ["ANSI_SQL", "OSSIE_SQL", "PORTABLE_READER", "Candidate", "Selection", "expression_digest", "is_native",
-           "ossie_token", "read", "reader_for", "render", "select_expression", "source_digest"]
+           "ossie_token", "read", "reader_for", "render", "select_expression", "source_digest", "translated_portable", "translation_order"]
 
 OSSIE_SQL = "OSSIE_SQL_2026"
 ANSI_SQL = "ANSI_SQL"
@@ -22,6 +22,17 @@ ANSI_SQL = "ANSI_SQL"
 PORTABLE_READER = "snowflake"
 # Each SLayer dialect's Ossie token: its sqlglot name, upper-cased.
 _READERS: dict[str, str] = {name.upper(): name for name in SQLGLOT_NAMES}
+
+
+class _Dialected(Protocol):
+    @property
+    def dialect(self) -> str: ...
+
+    @property
+    def expression(self) -> str: ...
+
+
+_Entry = TypeVar("_Entry", bound=_Dialected)
 
 
 class Candidate(BaseModel):
@@ -60,8 +71,30 @@ def _first(step: list[Candidate]) -> Selection:
     return Selection(candidate=step[0], notes=notes)
 
 
+def translation_order(entries: Sequence[_Entry]) -> list[_Entry]:
+    """The readable dialect ``entries`` in the order a load translates from: ``ANSI_SQL``, then the rest as written."""
+    readable = [e for e in entries if reader_for(e.dialect) is not None]
+    return [e for e in readable if _token(e.dialect) == ANSI_SQL] + [e for e in readable
+                                                                    if _token(e.dialect) != ANSI_SQL]
+
+
+def translated_portable(entries: Sequence[_Dialected], *, target: str | None = None) -> str | None:
+    """The portable text a load gives a metric with no ``sql``: an ``ANSI_SQL`` entry, else one native to ``target``
+    (an Ossie token), as written; else its first readable entry (``translation_order``) rendered as Ossie SQL."""
+    native = [e for e in entries if target is not None and _token(e.dialect) == _token(target)]
+    for entry in [*(e for e in entries if _token(e.dialect) == ANSI_SQL), *native, *translation_order(entries)]:
+        if _token(entry.dialect) == ANSI_SQL or entry in native:
+            return entry.expression
+        candidate = Candidate(dialect=entry.dialect, text=entry.expression)
+        try:
+            return render(candidate, read(candidate), target=PORTABLE_READER)
+        except SqlglotError:
+            continue
+    return None
+
+
 def select_expression(expression: OSIExpression, *, override: str | None, target: str) -> Selection:
-    """Apply the selection order: override, top-level ``sql``, OSSIE_SQL_2026, ANSI_SQL, target-native, other."""
+    """Apply the selection order: override, top-level ``sql``, ANSI_SQL, target-native, other."""
     entries = [Candidate(dialect=d.dialect, text=d.expression) for d in expression.nonportable_dialects]
     readable = [c for c in entries if reader_for(c.dialect) is not None]
 
@@ -74,7 +107,6 @@ def select_expression(expression: OSIExpression, *, override: str | None, target
     if expression.sql:
         steps.append([Candidate(dialect=OSSIE_SQL, text=expression.sql)])
     steps += [
-        matching(lambda t: t == OSSIE_SQL),
         matching(lambda t: t == ANSI_SQL),
         matching(lambda t: _native(t, target)),
     ]
@@ -123,5 +155,10 @@ def expression_digest(expression: OSIExpression) -> list[Any]:
     ]
 
 
-def source_digest(source: str, *, reader: str) -> str:
-    return _normalized(source, reader)
+def source_digest(source: Any, *, reader: str) -> Any:
+    """A dataset ``source`` normalized: a string through ``reader``, a structured one as its kind and parts."""
+    if isinstance(source, BaseModel):
+        source = source.model_dump()
+    if isinstance(source, dict):
+        return [source.get("kind"), list(source.get("identifier") or [])]
+    return _normalized(str(source), reader)

@@ -42,6 +42,7 @@ from slayer.core.errors import (
     UnknownKeyError,
 )
 from slayer.core.granularity import GranularitySpec, granularity_key
+from slayer.core.query_scoped_metric import QueryScopedMetricSchema
 from slayer.core.models import (
     DatasetMetric,
     DatasetRelationship,
@@ -1351,7 +1352,7 @@ class DatasetExtension(QueryInput):
     _WHAT: ClassVar[str] = "an extension"
 
     dataset: str                                # Dataset/stage to extend
-    metrics: list[DatasetMetric] | None = None
+    metrics: list[Annotated[DatasetMetric, QueryScopedMetricSchema()]] | None = None
     relationships: list[DatasetRelationship] | None = None
 
     @model_validator(mode="wrap")

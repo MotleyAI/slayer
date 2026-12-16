@@ -98,6 +98,15 @@ class DatasetNotFoundError(SlayerError):
         super().__init__(f"{context}: dataset '{name}' not found" if context else f"Dataset '{name}' not found")
 
 
+class SemanticModelNotFoundError(SlayerError):
+    """A semantic model does not exist in its datasource."""
+
+    def __init__(self, name: str, *, data_source: str) -> None:
+        self.name = name
+        self.data_source = data_source
+        super().__init__(f"Semantic model {name!r} not found in datasource {data_source!r}")
+
+
 class MemoryNotFoundError(SlayerError):
     """A memory id does not exist in storage."""
 

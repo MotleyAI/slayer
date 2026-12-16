@@ -11,7 +11,7 @@ from sqlglot.errors import SqlglotError
 from sqlglot.tokenizer_core import Token, TokenType
 
 from slayer.core.enums import TimeGranularity
-from slayer.core.field_expression import OSSIE_SQL, Expression, ExpressionObject, token
+from slayer.core.field_expression import Expression
 from slayer.core.syntax import parse_template
 
 __all__ = ["portable_entity_expression", "portable_expression", "portable_sql"]
@@ -210,21 +210,15 @@ def portable_expression(expression: Expression) -> Expression:
     if isinstance(expression, str):
         return portable_sql(expression)
     sql = portable_sql(expression.sql) if expression.sql is not None else None
-    dialects = [d.model_copy(update={"expression": portable_sql(d.expression)}) if token(d.dialect) == OSSIE_SQL else d
-                for d in expression.nonportable_dialects] if expression.nonportable_dialects is not None else None
-    return ExpressionObject(sql=sql, nonportable_dialects=dialects) if (sql, dialects) != (expression.sql, expression.nonportable_dialects) \
-        else expression
+    return expression.model_copy(update={"sql": sql}) if sql != expression.sql else expression
 
 
 def portable_entity_expression(expression: Any) -> Any:
-    """An Ossie expression object (a mapping) with its portable text in the canonical writer's spelling."""
+    """An Ossie expression object (a mapping) with its portable ``sql`` in the canonical writer's spelling; dialect
+    entries are kept as written."""
     if not isinstance(expression, dict):
         return expression
     out = dict(expression)
     if isinstance(out.get("sql"), str):
         out["sql"] = portable_sql(out["sql"])
-    if isinstance(out.get("nonportable_dialects"), list):
-        out["nonportable_dialects"] = [{**d, "expression": portable_sql(d["expression"])}
-                           if isinstance(d, dict) and isinstance(d.get("expression"), str)
-                           and token(str(d.get("dialect", ""))) == OSSIE_SQL else d for d in out["nonportable_dialects"]]
     return out
