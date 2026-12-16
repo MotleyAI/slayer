@@ -112,6 +112,10 @@ To run with no direct database credentials at all, implement every member of the
 your gateway (extend nothing, or extend `DelegatingSqlClient` and override everything). SLayer then
 opens no connection of its own for that datasource.
 
+On BigQuery, a gateway whose `execute` runs a statement itself, in either form, must run each statement reading
+`GRAPH_EXPAND` with cached results disabled (`use_query_cache=False`): `execute` receives only the SQL text, and a
+cached result can miss a change to the graph.
+
 ## Passing the factory
 
 `client_factory` is accepted by `SlayerQueryEngine`, `SlayerClient` in local mode (remote mode

@@ -384,6 +384,16 @@ def test_a_connected_datasets_own_default_gets_no_stand_in(tmp_path: Path) -> No
     assert typed["shop"]["orders"]["regions"].data_type == DataType.INTEGER
 
 
+def test_the_stand_in_is_the_typed_datasets_default_not_a_connected_ones(tmp_path: Path) -> None:
+    storage = build_parameter_shop(tmp_path, orders=variable_orders(filters=["status <> '{region}'"]),
+                                   customers=region_customers(query_variables={"region": "EU"}))
+    _, queries = _typing(storage)
+    for variables in _variables(queries, population="orders"):
+        assert variables == {"max_amount": 0, "wanted": 0, "region": 0}
+    for variables in _variables(queries, population="customers"):
+        assert variables == {"max_amount": 0, "wanted": 0, "region": "EU"}
+
+
 def test_a_variable_of_a_fields_portable_expression(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     scaled = DatasetField(name="scaled", expression="amount * {factor}", datatype=DataType.FLOAT)
     storage = build_parameter_shop(tmp_path, orders=variable_orders(fields=[*variable_orders().fields, scaled]))
