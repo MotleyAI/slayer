@@ -31,10 +31,9 @@ from slayer.storage.sqlite_conn import transaction as sqlite_transaction
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev1737_fixtures import TableSpec
 from tests._dev2215_fixtures import DS_FIELDS, NOW, TABLES, dev2215_datasets
-from tests._dev2217_fixtures import DATA, WIDE_TABLE
 from tests._dev2243_fixtures import store_document
 from tests._engine_helpers import owned_query_engine
-from tests._ossie_case_scripts import QUERY, QUERY_DATA, cases
+from tests._ossie_case_scripts import cases, fixture_inventory, fixture_sql, model_entry
 from tests._time_points_fixtures import PinnedClock
 
 Kind = Literal["INT", "DOUBLE", "TEXT", "BOOLEAN", "DATE", "TIMESTAMP", "DECIMAL"]
@@ -42,8 +41,6 @@ LAYER1_DS = "test"
 WIDE_TABLE_DS = "wide_table"
 MIXED_CASE_DS = "mixed"
 QUERY_DS = "query"
-#: Query fixture name → its model, per upstream's query README.
-QUERY_MODELS = {"scott": "scott/scott_model.ossie.yaml"}
 
 
 class Table(BaseModel):
@@ -185,22 +182,26 @@ APPENDIX_TABLES = (
 )
 
 
-def wide_table_fixture(name: str) -> tuple[Table, ...]:
-    """The tables of upstream's data a case script ``connect``s to as ``name``."""
-    return parse_fixture_sql((WIDE_TABLE / DATA[name]).read_text(encoding="utf-8"))
-
-
 @functools.cache
+def fixture_tables(name: str) -> tuple[Table, ...]:
+    """The tables of upstream's data a case script ``connect``s to as ``name``."""
+    return parse_fixture_sql(fixture_sql(name).read_text(encoding="utf-8"))
+
+
 def query_fixture(name: str = "scott") -> tuple[Table, ...]:
-    """The tables of upstream's data a query script ``connect``s to as ``name``."""
-    return parse_fixture_sql((QUERY / QUERY_DATA[name]).read_text(encoding="utf-8"))
+    return fixture_tables(name)
+
+
+def model_text(name: str) -> str:
+    """The text of upstream's model ``name``, as the case scripts load it."""
+    return model_entry(name).model_path.read_text(encoding="utf-8")
 
 
 def gate_tables() -> dict[str, tuple[Table, ...]]:
-    """Every seeded fixture: Layer 1, upstream's wide-table and query data, Appendix A, mixed case."""
-    return {"layer1": tuple(from_table_spec(t) for t in TABLES), **{name: wide_table_fixture(name) for name in DATA},
-            **{name: query_fixture(name) for name in QUERY_DATA}, "appendix": APPENDIX_TABLES,
-            "mixed_case": (CUSTOMER, INVOICE)}
+    """Every seeded fixture: Layer 1, every fixture the case scripts connect to, Appendix A, mixed case."""
+    connected = dict.fromkeys(e.connect for e in fixture_inventory())
+    return {"layer1": tuple(from_table_spec(t) for t in TABLES), **{name: fixture_tables(name) for name in connected},
+            "appendix": APPENDIX_TABLES, "mixed_case": (CUSTOMER, INVOICE)}
 
 
 # --------------------------------------------------------------------------- #
@@ -457,7 +458,7 @@ async def query_engine(provider: Provider, base: Path, *, name: str = "scott", d
                        policy: Optional[SessionPolicy] = None) -> AsyncGenerator[SlayerQueryEngine]:
     """An engine over query fixture ``name``'s model, placed on ``provider``'s tables, plus ``documents`` and
     ``datasets``."""
-    model = placed_model((QUERY / QUERY_MODELS[name]).read_text(encoding="utf-8"), provider.placement)
+    model = placed_model(model_text(f"{name}_model"), provider.placement)
     async with gate_engine(provider, base, data_source=QUERY_DS, documents=[model, *documents], datasets=datasets,
                            policy=policy) as engine:
         yield engine

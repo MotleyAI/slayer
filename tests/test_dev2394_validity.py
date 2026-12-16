@@ -16,12 +16,12 @@ import pytest
 import sqlglot
 
 from scripts import ossie_schema_drift as drift_check
-from tests._dev2243_fixtures import CORPUS
 from tests._dev2394_fixtures import (
     model_metric_over_order_revenue, orders_metrics, orders_with_field, renamed_model, validity_errors,
 )
+from tests._ossie_gate import corpus_root
 
-EXPRESSIONS = CORPUS / "compliance" / "expressions"
+EXPRESSIONS = corpus_root() / "compliance" / "expressions"
 DATASET_AGG = "AGG in a dataset-scoped metric takes a single source.measure reference"
 CTX = "Metric 'orders.revenue_total' in model 'm' (OSSIE_SQL_2026)"
 
@@ -294,7 +294,7 @@ def upstream_expression_errors(lines: list[str], *, tmp: Path) -> list[Any]:
         pytest.skip("uv is not on PATH; upstream's validator runs through `uv run`")
     copy = tmp / "ossie"
     for part in ("validation", "core-spec", "python"):
-        shutil.copytree(CORPUS / part, copy / part)
+        shutil.copytree(corpus_root() / part, copy / part)
     validate = copy / "validation" / "validate.py"
     driver = tmp / "driver.py"
     driver.write_text(_UPSTREAM_DRIVER, encoding="utf-8")

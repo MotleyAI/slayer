@@ -27,7 +27,6 @@ def collection() -> subprocess.CompletedProcess[str]:
 def test_the_selection_holds_the_gate_suites(collection: subprocess.CompletedProcess[str]) -> None:
     files = {line.split("::", 1)[0] for line in collection.stdout.splitlines() if "::" in line}
     assert {"tests/test_ossie_gate.py", "tests/test_ossie_query_cases.py", "tests/test_dev2243_corpus.py"} <= files
-    assert not any(f.startswith("tests/integration/") for f in files)
 
 
 def test_the_gate_suites_collect_over_the_corpus(collection: subprocess.CompletedProcess[str]) -> None:

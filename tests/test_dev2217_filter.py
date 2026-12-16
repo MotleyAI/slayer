@@ -18,7 +18,7 @@ from slayer.core.syntax import call_spans
 from slayer.database.client import SlayerSQLClient
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2217_fixtures import DS, fixture_engine, rows, sql_engine, strict, strict_error
-from tests._dev2243_fixtures import CORPUS
+from tests._ossie_gate import corpus_root
 
 SQL = """
 CREATE TABLE customers (customer_id VARCHAR PRIMARY KEY, region VARCHAR);
@@ -282,7 +282,7 @@ GRAMMAR_REFUSALS = {
 
 
 def test_every_grammar_refusal_has_a_filter() -> None:
-    text = (CORPUS / "compliance" / "expressions" / "invalid.txt").read_text(encoding="utf-8")
+    text = (corpus_root() / "compliance" / "expressions" / "invalid.txt").read_text(encoding="utf-8")
     section = text.split("# Constructs the grammar has no token or rule for\n", 1)[1].split("\n#", 1)[0]
     assert [line for line in section.splitlines() if line.strip()] == list(GRAMMAR_REFUSALS)[:-1]
 

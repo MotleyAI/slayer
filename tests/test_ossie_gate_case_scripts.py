@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import tests._ossie_gate_suite as suite
-from tests._dev2217_fixtures import WIDE_TABLE
+from tests._ossie_case_scripts import WIDE_TABLE
 
 PREAMBLE = ('# A synthetic case.\nconnect("retail");\nset("doubleDigits", 2);\n\n'
             'modelFile("retail_model", "retail/retail_model.ossie.yaml");\n\n')
@@ -36,6 +36,10 @@ TABLE = _table(["total_revenue"], ["650"])
 
 
 def _script(tmp_path: Path, text: str, name: str = "a01_case") -> Path:
+    """``text`` as ``tmp_path / <name>.ost``, the corpus fixtures it may connect to linked beside it."""
+    for fixture in ("retail", "stores"):
+        if not (tmp_path / fixture).exists():
+            (tmp_path / fixture).symlink_to(WIDE_TABLE / fixture, target_is_directory=True)
     path = tmp_path / f"{name}.ost"
     path.write_text(text, encoding="utf-8")
     return path
@@ -99,7 +103,7 @@ def test_data_and_model_come_from_the_script(tmp_path: Path) -> None:
     script = _script(tmp_path, text)
     case = suite.read_case(script)
     assert case.data == "stores"
-    assert case.data_path == WIDE_TABLE / "stores" / "stores.sql"
+    assert case.data_path == script.parent / "stores" / "stores.sql"
     assert case.model == "stores_ambiguous_model"
     assert case.model_path == script.parent / "stores" / "stores_ambiguous_model.ossie.yaml"
 

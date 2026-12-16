@@ -16,13 +16,13 @@
 
 ## 3. Gate harness
 
-- [ ] 3.1 Build the fixture inventory from the case scripts under the corpus root; delete `DATA` / `FIXTURES` in `tests/_dev2217_fixtures.py`; seeding, `fixture_engine`, the wide-table oracle, the compile check and the server providers read only the inventory; verify 2.1 passes and the upstream `history` cases collect
-- [ ] 3.2 Move every corpus reader to `corpus_root()`, remove `tests._dev2243_fixtures.CORPUS` (re-vendor script and drift self-tests excepted), derive the `ossie_corpus` marker in `tests/conftest.py` from each module's import closure, add the bypass check and the suite guard; register the marker in pytest config; verify 2.2 passes
+- [x] 3.1 Build the fixture inventory from the case scripts under the corpus root; delete `DATA` / `FIXTURES` in `tests/_dev2217_fixtures.py`; seeding, `fixture_engine`, the wide-table oracle, the compile check and the server providers read only the inventory; verify 2.1 passes and the upstream `history` cases collect
+- [x] 3.2 Move every corpus reader to `corpus_root()`, remove `tests._dev2243_fixtures.CORPUS` (re-vendor script and drift self-tests excepted), derive the `ossie_corpus` marker in `tests/conftest.py` from each module's import closure, add the bypass check and the suite guard; register the marker in pytest config; verify 2.2 passes
 
 ## 4. Product fixes
 
 - [ ] 4.1 Port upstream #1038's chained-comparison rule into `slayer/core/ossie_validity.py` with upstream's message; verify 2.5 passes and every line of upstream's current `valid.txt` / `invalid.txt` gets the expected verdict
-- [ ] 4.2 Set `a09_aliases` to pass in `CASE_STATES` if the merge from `main` has not; verify 2.6 passes
+- [x] 4.2 Set `a09_aliases` to pass in `CASE_STATES` if the merge from `main` has not; verify 2.6 passes
 - [ ] 4.3 Fix every other failure the re-vendor of 1.3 shows (including `a30` / `a31` once DEV-2666 is merged in); no new gap is declared; stop and ask if a fix is large
 
 ## 5. Workflows and drift tool

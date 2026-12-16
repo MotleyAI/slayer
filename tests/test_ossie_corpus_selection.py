@@ -65,7 +65,7 @@ def test_the_selection_holds_the_known_gate_suites() -> None:
 def test_the_marker_is_applied_at_collection() -> None:
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "--strict-markers",
-         "-m", SELECTION, "tests/test_dev2394_validity.py", "tests/test_default_result_order.py"],
+         "-m", SELECTION, "tests/test_dev2394_validity.py", "tests/test_sql_generator.py"],
         cwd=REPO, capture_output=True, text=True, check=False, timeout=300)
     assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
     collected = [line for line in run.stdout.splitlines() if "::" in line]

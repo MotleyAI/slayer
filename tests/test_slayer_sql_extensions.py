@@ -20,9 +20,18 @@ from slayer.engine.slayer_sql import convert
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import store_document
 from tests._engine_helpers import owned_query_engine
-from tests._ossie_gate_fixtures import QUERY, QUERY_DS, QUERY_MODELS
+from tests._ossie_gate_fixtures import QUERY_DS, model_text
 from tests._slayer_sql_fixtures import (
-    BASE_ERROR, MODULE_LOOP, SYNTAX_ERROR, assert_rows, converted, error, parse_statement, refused, result_rows, run,
+    BASE_ERROR,
+    MODULE_LOOP,
+    SYNTAX_ERROR,
+    assert_rows,
+    converted,
+    error,
+    parse_statement,
+    refused,
+    result_rows,
+    run,
     scott_fixtures,
 )
 from tests._tier2_connect import minimal_fields
@@ -606,7 +615,7 @@ async def _sqlserver_engine(base: Path) -> AsyncGenerator[SlayerQueryEngine]:
     storage = YAMLStorage(base_dir=str(base))
     datasource = DatasourceConfig.model_validate({"name": QUERY_DS, "type": "tsql", **minimal_fields("tsql")})
     async with owned_query_engine(storage=storage, datasources=[datasource]) as engine:
-        await store_document(storage, (QUERY / QUERY_MODELS["scott"]).read_text(encoding="utf-8"), data_source=QUERY_DS)
+        await store_document(storage, model_text("scott_model"), data_source=QUERY_DS)
         yield engine
 
 

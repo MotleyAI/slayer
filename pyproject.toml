@@ -182,6 +182,7 @@ markers = [
     "nightly: runs nightly on main and on PRs touching its paths (.github/workflows/nightly.yml), not in the PR unit run",
     "abandons_async_engines: the test abandons closed loops' async engines (tests/_async_engine_release_law.py)",
     "no_slayer_sql_harvest: the SLayer SQL round-trip harvest skips the test (tests/_slayer_sql_harvest.py)",
+    "ossie_corpus: the module reads the Ossie corpus; applied at collection from its imports (tests/_ossie_corpus_readers.py)",
 ]
 asyncio_mode = "auto"
 # Resource-ownership gate: a leaked sqlite connection / undisposed engine is an error on
