@@ -17,6 +17,7 @@ from slayer.core.document_text import parse_document_text
 from slayer.core.errors import ModelResolutionError, UnreadableDocumentError
 from slayer.core.semantic_model import ossie_validity_errors
 from slayer.storage.stored_layout import classify, resolve
+from tests._ossie_gate import corpus_root
 from tests._per_file_fixtures import stored_yaml
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -30,9 +31,9 @@ def _documents() -> Iterator[tuple[str, Any]]:
             yield f"format_freeze/{name}", resolve(freeze, file).document
         except ModelResolutionError:
             continue
-    for path in sorted((FIXTURES / "ossie_corpus").rglob("*.yaml")):
+    for path in sorted(corpus_root().rglob("*.yaml")):
         try:
-            yield str(path.relative_to(FIXTURES)), parse_document_text(path.read_text(encoding="utf-8"))
+            yield f"ossie_corpus/{path.relative_to(corpus_root())}", parse_document_text(path.read_text(encoding="utf-8"))
         except (UnreadableDocumentError, UnicodeDecodeError):
             continue
 

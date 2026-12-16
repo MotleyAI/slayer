@@ -47,8 +47,9 @@ from slayer.storage.sqlite_conn import transaction
 from tests._dev1737_fixtures import TableSpec, seed_backend
 from tests._dev2215_fixtures import BACKENDS, dev2215_datasets, dev2215_engine, m, num, q, single, sorted_rows
 from tests._dev2217_fixtures import fixture_engine, rows, strict, strict_error
-from tests._dev2243_fixtures import CORPUS, DS, STORAGES, dataset, document_text, field, make_storage, metric
+from tests._dev2243_fixtures import DS, STORAGES, dataset, document_text, field, make_storage, metric
 from tests._engine_helpers import owned_query_engine
+from tests._ossie_gate import corpus_root
 
 TYPINGS = ("typed", "untyped")
 
@@ -453,7 +454,7 @@ def upstream_validator(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
     """The vendored upstream ``validate.py``, loaded from a copy (it writes beside its loader)."""
     copy = tmp_path_factory.mktemp("ossie_validator")
     for part in ("validation", "core-spec", "python"):
-        shutil.copytree(CORPUS / part, copy / part)
+        shutil.copytree(corpus_root() / part, copy / part)
     spec = importlib.util.spec_from_file_location("ossie_upstream_validate", copy / "validation" / "validate.py")
     assert spec is not None
     assert spec.loader is not None

@@ -23,8 +23,7 @@ from slayer.pg_facade.types import pg_type_oid
 from slayer.storage.access_filtered import AccessFilteredStorage
 from tests._dev2172_fixtures import FacadeStore, Servers, serve
 from tests._dev2243_fixtures import dataset, document_text, field, metric, store_document
-from tests._ossie_case_scripts import QUERY
-from tests._ossie_gate_fixtures import QUERY_DS, QUERY_MODELS, Table
+from tests._ossie_gate_fixtures import QUERY_DS, Table, model_text
 from tests._wire_fixtures import (
     EMP_FIELDS,
     EMP_MEASURES,
@@ -47,7 +46,7 @@ from tests._wire_fixtures import (
 )
 from tests.facade._served_catalog import add_datasets
 
-SCOTT = yaml.safe_load((QUERY / QUERY_MODELS["scott"]).read_text(encoding="utf-8"))
+SCOTT = yaml.safe_load(model_text("scott_model"))
 EMP = next(d for d in SCOTT["datasets"] if d["name"] == "emp")
 #: An Ossie datatype → the type name ``information_schema`` gives it.
 UDT = {"Integer": "int8", "String": "text", "Decimal": "float8", "Float": "float8", "Date": "date"}

@@ -2,12 +2,12 @@
 # Each file maps to its upstream git blob sha; harvested/ holds documents harvested from upstream validation/tests.
 # Written by `python scripts/ossie_schema_drift.py --vendor <checkout>`.
 repository: apache/ossie
-commit: 772bcd4b9d806c892bb47bbef182cf20f582e386
-committed: '2026-12-14'
+commit: 225f0d1b666db3e32137b899aff8777097f5d960
+committed: '2026-12-15'
 harvested: harvested/
 files:
-  compliance/expressions/invalid.txt: 26ea1a71bddd0e6e491ea34422f825e209db88ba
-  compliance/expressions/valid.txt: 598a8ec5701c10f7e120ccfc68ba4d82b1139f0a
+  compliance/expressions/invalid.txt: 023886b6c4d916d13a8a06ad855af63b3f3bcc94
+  compliance/expressions/valid.txt: 65270fce3178248a1bbddfeffe202cf511519c4e
   compliance/portability/grader/.gitignore: 7a60b85e148f80966a550e5ab6a762a907c69ca6
   compliance/portability/grader/grade.py: e34be5077c815b04024d94dbbae9c80d20cbae09
   compliance/portability/grader/README.md: a663d80a9ec4ab00e6d712a6fd0bfc1ea18372ca
@@ -94,14 +94,15 @@ files:
   compliance/wide_table/a20_filter_on_sale_year.ost: a625ec3b4d529a76e34461b6f0ceaaeef93e348a
   compliance/wide_table/a21_single_path_on_ambiguous_model.ost: a5a8b525c9d8d27803b06a7a0d3f1a0cbf5534a9
   compliance/wide_table/a22_step_from_to_side.ost: a53c9f9ddf539bf51fe4c8cfa7c865acce218d7d
-  compliance/wide_table/a23_duplicate_output_names.ost: 3cb831cd6f9970b1de8a9a984e924da49ab804be
   compliance/wide_table/a23_unmatched_non_null_key.ost: 5b09f896f6962cb9b7403ceb08ab696d787fb781
-  compliance/wide_table/a24_duplicate_names_across_branches.ost: 3ee2f4720be77bdc1822d33ae0e6a606e1d68f68
   compliance/wide_table/a24_empty_filters.ost: 7decd485f5c3ed97fc2f19ebb814852ebe058455
-  compliance/wide_table/a25_duplicate_output_names.ost: bfbf8838abeafb2a681d2896a5fb30f18dc7da51
-  compliance/wide_table/a26_duplicate_names_across_branches.ost: 20389d962af64b9f8167e97ff21121b87434c1a4
+  compliance/wide_table/a25_duplicate_output_names.ost: a6ebae9fe32c9b7ae590bfa682f57d1d1ea93bd5
+  compliance/wide_table/a26_duplicate_names_across_branches.ost: 071e4486b1934bda32709cc6f92ff2f2c4e8508f
   compliance/wide_table/a27_json_same_metric_name.ost: 1db810d0d19fc033f0857eae5428630deb5e2c17
   compliance/wide_table/a28_json_aliases.ost: d4cd07fb17f7469a93dfedf8d253a24c9862706a
+  compliance/wide_table/a29_cardinality_violated_by_group.ost: 5d1ec33b091a8bc57ed93f0af3c86a9c0631314b
+  compliance/wide_table/a30_cardinality_violated_by_filter.ost: 7aa049e5fb3e5aebef3abbc66d97bad9cfae2201
+  compliance/wide_table/a31_cardinality_violated_by_group_and_filter.ost: fba2a3a0fc21ac044e34f16c79ff388b840180a9
   compliance/wide_table/e01_invalid_query_unknown_key.ost: 22c4732babe5c2d83571660c61016e28c9ab6d87
   compliance/wide_table/e02_invalid_query_null.ost: 6532bd1d79edc8b27d5343ca838e2554cec29cc7
   compliance/wide_table/e03_empty_aggregation_query.ost: d6970d4a7a4b91cae3eae9da8fdd6a58daac7743
@@ -132,7 +133,9 @@ files:
   compliance/wide_table/e29_json_name_collision.ost: 704005408936e294e3501d26ab683390b3ec99e4
   compliance/wide_table/e30_json_repeated_entry.ost: c84ad18d21dd39e17e15400c95a775e71d3dfa67
   compliance/wide_table/e31_json_errors_of_section_8_first.ost: e9e9460c242d05cdeca09f009f03cff067c0dd7a
-  compliance/wide_table/README.md: 08e6165825a985aa98d5b5a88a94e9411b69428f
+  compliance/wide_table/history/history.sql: bfa2ce4074c9e550252aff9896968b4b14018747
+  compliance/wide_table/history/history_model.ossie.yaml: 32d82cfbf34e7c98186960c4b562c91826db1e07
+  compliance/wide_table/README.md: 761a46120cb4af745a4a39502a098fbd3f9f18af
   compliance/wide_table/retail/retail.sql: c78df7a7c5c6be5cc0fdee2f4f236f4cbcd3459b
   compliance/wide_table/retail/retail_model.ossie.yaml: 5f337e5db07618b467792fb959cfaea50638722c
   compliance/wide_table/stores/stores.sql: 2d792783bca78fa3d668fb87fe39cd0c41aeaffd
@@ -167,7 +170,7 @@ files:
   examples/sap_business_partner.mapping.yaml: 7fd4605b7696bc62ef3fcb08af0fce6254a125c6
   examples/sap_business_partner.ontology.yaml: 10fc672274ade8a81d2372c806fdbeebdeeeb9fa
   examples/sap_business_partner.semantic_model.yaml: e690dfaafb2ab602b8833ce62c30b84bde07a52f
-  examples/tpcds_semantic_model.yaml: daa513a21a12ed616d52cb33a4e87ae325d5ff25
+  examples/tpcds_semantic_model.yaml: 8d61f06970ab2aec64fc25666b1fbd7cb45f591a
   extensions/function_mappings.md: 114acdd4a35f6b8517c48860d6e584e27e114783
   LICENSE: 261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64
   NOTICE: e4bc78e2bb5c7e6df4f7692daa419da3076a9bc5
@@ -175,4 +178,4 @@ files:
   ontology/ontology.json: 36f17b5d9627df40f09c93ddf331b7e489ad5874
   ontology/ontology.md: 69428b4fabb2391516b55d001b744510aa56a04f
   python/src/ossie/_loading.py: fb889e0a4da45023d2edba1a0972ae619c552c35
-  validation/validate.py: 3ca6ba5dc452b53a63544bb95a436cd0a3b24e6b
+  validation/validate.py: 99a7a1e9a4245b62ec07cf19143d34f2b644c44f
