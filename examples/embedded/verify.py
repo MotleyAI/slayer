@@ -125,7 +125,7 @@ def main():
         query=SlayerQuery(
             population="orders",
             metrics=[COUNT_METRIC],
-            filter=["orders.status = 'completed'"],
+            filters=["orders.status = 'completed'"],
         )
     )
     check(name=f"filtered completed = {STATUS_COUNTS['completed']}", condition=result.data[0][COUNT_KEY] == STATUS_COUNTS["completed"])

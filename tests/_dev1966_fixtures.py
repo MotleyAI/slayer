@@ -157,7 +157,7 @@ def ok_rev_dataset() -> SlayerDataset:
     return _qb(
         "ok_rev",
         query(name="x", population="orders", dimensions=["orders.customer_id", "orders.status"],
-              metrics=[m("sum(orders.amount)", "amt")], filter=["orders.status = 'ok'"]),
+              metrics=[m("sum(orders.amount)", "amt")], filters=["orders.status = 'ok'"]),
         query(population="x", dimensions=["x.customer_id"], metrics=[m("sum(x.amt)", "ok_rev")]),
     )
 
@@ -347,8 +347,8 @@ def explicit_splice(
             update["dimensions"] = [d.model_copy(update={"field": anchor(d.field)}) for d in stage.dimensions]
         if rename and stage.metrics:
             update["metrics"] = [mt.model_copy(update={"metric": anchor(mt.metric)}) for mt in stage.metrics]
-        if rename and isinstance(stage.filter, list):
-            update["filter"] = [anchor(f) for f in stage.filter]
+        if rename and isinstance(stage.filters, list):
+            update["filters"] = [anchor(f) for f in stage.filters]
         out.append(stage.model_copy(update=update))
     return out
 

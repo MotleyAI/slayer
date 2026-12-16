@@ -58,7 +58,7 @@ class TestFilterRenamedMeasureRemap:
             metrics=[
                 QueryMetric(metric="count_distinct(orders.customer_id)", alias="num_customers"),
             ],
-            filter=["count_distinct(orders.customer_id) >= 5"],
+            filters=["count_distinct(orders.customer_id) >= 5"],
         )
         sql = await _generate(query, model)
 
@@ -86,7 +86,7 @@ class TestFilterRenamedMeasureRemap:
             metrics=[
                 QueryMetric(metric="count_distinct(orders.customer_id)", alias="num_customers"),
             ],
-            filter=["num_customers >= 5"],
+            filters=["num_customers >= 5"],
         )
         sql = await _generate(query, model)
 
@@ -104,7 +104,7 @@ class TestFilterRenamedMeasureRemap:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="count_distinct(orders.customer_id)")],
-            filter=["count_distinct(orders.customer_id) >= 5"],
+            filters=["count_distinct(orders.customer_id) >= 5"],
         )
         sql = await _generate(query, model)
 
@@ -126,7 +126,7 @@ class TestFilterRenamedMeasureRemap:
                 QueryMetric(metric="sum(orders.amount)", alias="revenue"),
                 QueryMetric(metric="count_distinct(orders.customer_id)"),
             ],
-            filter=["sum(orders.amount) / count_distinct(orders.customer_id) > 100"],
+            filters=["sum(orders.amount) / count_distinct(orders.customer_id) > 100"],
         )
         sql = await _generate(query, model)
 
@@ -158,7 +158,7 @@ class TestFilterRenamedMeasureRemap:
             metrics=[
                 QueryMetric(metric="count_distinct(orders.customer_id)", alias="num_customers"),
             ],
-            filter=["count_distinct(orders.customer_id) >= 5"],
+            filters=["count_distinct(orders.customer_id) >= 5"],
         )
         sql = await _generate(query, model)
         having = _having_text(sql)
@@ -248,7 +248,7 @@ class TestRemapEdgeCases:
             metrics=[
                 QueryMetric(metric="first(orders.country)", alias="primary_country"),
             ],
-            filter=["first(orders.country) = 'country_first'"],
+            filters=["first(orders.country) = 'country_first'"],
         )
         sql = await _generate(query, model)
         # The literal 'country_first' must still appear in the emitted

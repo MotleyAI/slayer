@@ -221,7 +221,7 @@ class TestConstructionAccepts:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["orders.amount > 100"],
+            filters=["orders.amount > 100"],
             distinct_dimension_values=False,
         )
         assert q.distinct_dimension_values is False
@@ -242,7 +242,7 @@ class TestConstructionAccepts:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["orders.amount > {threshold}"],
+            filters=["orders.amount > {threshold}"],
             variables={"threshold": 100},
             distinct_dimension_values=False,
         )
@@ -255,7 +255,7 @@ class TestConstructionAccepts:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["orders.status == 'a:b'"],
+            filters=["orders.status == 'a:b'"],
             distinct_dimension_values=False,
         )
         assert q.distinct_dimension_values is False
@@ -273,7 +273,7 @@ class TestCompileAccepts:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["orders.status == 'a:b'"],
+            filters=["orders.status == 'a:b'"],
             distinct_dimension_values=False,
         )
         sql = await _engine_generate(query=q, dataset=model)
@@ -286,7 +286,7 @@ class TestCompileAccepts:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["orders.amount > {threshold}"],
+            filters=["orders.amount > {threshold}"],
             variables={"threshold": 100},
             distinct_dimension_values=False,
         )
@@ -314,7 +314,7 @@ class TestCompileRejects:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["sum(orders.amount) > 100"],
+            filters=["sum(orders.amount) > 100"],
             distinct_dimension_values=False,
         )
         msg = await self._expect_reject(q, model)
@@ -326,7 +326,7 @@ class TestCompileRejects:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["count(orders.*) > 0"],
+            filters=["count(orders.*) > 0"],
             distinct_dimension_values=False,
         )
         await self._expect_reject(q, model)
@@ -337,7 +337,7 @@ class TestCompileRejects:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["rank(sum(orders.amount), direction='desc') <= 5"],
+            filters=["rank(sum(orders.amount), direction='desc') <= 5"],
             distinct_dimension_values=False,
         )
         await self._expect_reject(q, model)
@@ -348,7 +348,7 @@ class TestCompileRejects:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["sum(orders.amount) / orders.amount > 0"],
+            filters=["sum(orders.amount) / orders.amount > 0"],
             distinct_dimension_values=False,
         )
         await self._expect_reject(q, model)
@@ -385,7 +385,7 @@ class TestCompileRejects:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["orders.aov > 100"],
+            filters=["orders.aov > 100"],
             distinct_dimension_values=False,
         )
         await self._expect_reject(q, model)
@@ -408,7 +408,7 @@ class TestCompileRejects:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["weighted_revenue(orders.amount, weight=orders.amount) > 0"],
+            filters=["weighted_revenue(orders.amount, weight=orders.amount) > 0"],
             distinct_dimension_values=False,
         )
         with pytest.raises(DistinctDimensionValuesError):
@@ -449,7 +449,7 @@ class TestCompileRejects:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["{agg_filter}"],
+            filters=["{agg_filter}"],
             variables={"agg_filter": "sum(orders.amount) > 100"},
             distinct_dimension_values=False,
         )
@@ -469,7 +469,7 @@ class TestErrorMessage:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["sum(orders.amount) > 100"],
+            filters=["sum(orders.amount) > 100"],
             distinct_dimension_values=False,
         )
         with pytest.raises(DistinctDimensionValuesError) as exc:
@@ -483,7 +483,7 @@ class TestErrorMessage:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["sum(orders.amount) > 100"],
+            filters=["sum(orders.amount) > 100"],
             distinct_dimension_values=False,
         )
         with pytest.raises(DistinctDimensionValuesError) as exc:
@@ -574,7 +574,7 @@ class TestSQLGeneration:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["orders.amount > 100"],
+            filters=["orders.amount > 100"],
             distinct_dimension_values=False,
         )
         sql = await _engine_generate(query=q, dataset=model)

@@ -11,7 +11,7 @@ all nine weekly against upstream's `main`. ClickHouse is measured on server 25.1
 |---|---|---|
 | 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning; some constructs are refused or planned | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
 | 2. SQL queries | not claimed | — |
-| 3. Wide-table queries | not claimed | — |
+| 3. Wide-table queries | full, under `conformance="ossie-l3"` | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, Trino, Snowflake, BigQuery |
 | 4. Ontologies and mappings | not claimed: Ossie defines no Layer 4 compliance suite | — |
 | Semantic-model format | the vendored corpus loads, round-trips and grades portable, except the documents listed below | DuckDB |
 
@@ -94,48 +94,29 @@ are:
 
 ## Layer 3: wide-table queries
 
-Under `conformance="ossie-l3"`, SLayer answers Ossie's wide-table queries with Ossie's rows, output names and error
+Under `conformance="ossie-l3"`, SLayer answers Ossie's wide-table queries with Ossie's rows, result bindings and error
 codes: see [Ossie Layer 3](ossie-layer-3.md). Every case script of upstream's `compliance/wide_table` runs verbatim
 under the strict binding on its data and model, seeded into each database, each answer and each error code compared
-with the script's expected result. Expressions inside a query are subject to the listed Layer 1 gaps.
+with the script's expected result: a JSON case's columns by name, expression and SQL name, a SQL case's header and
+positional rows. Expressions inside a query are subject to the listed Layer 1 gaps.
 
-Layer 3 is not claimed: the vendored revision's `filters` list, result bindings and error order are planned, and the
-cases below fail on every Tier-1 database unless the row names one.
+Layer 3 is not claimed on SQL Server, where one case is planned:
 
 | Case | Behaviour | Status |
 |---|---|---|
-| `a04_filter_on_dimension` | a `filters` list with one entry is refused | planned |
 | `a09_aliases` | on SQL Server, a field selected bare and aliased is ordered twice and refused | planned |
-| `a10_filter_without_dimension` | a `filters` list with one entry is refused | planned |
-| `a11_filter_on_home_dataset` | a `filters` list with one entry is refused | planned |
-| `a12_anchor_from_dimensions` | a `filters` list with one entry is refused | planned |
-| `a13_filter_false_with_dimension` | a `filters` list with one entry is refused | planned |
-| `a14_filter_false_without_dimension` | a `filters` list with one entry is refused | planned |
-| `a15_unconnected_filter_false` | a `filters` list with one entry is refused | planned |
-| `a20_filter_on_sale_year` | a `filters` list with one entry is refused | planned |
-| `a23_duplicate_output_names` | two columns of the same output name raise `E_NAME_COLLISION` | planned |
-| `a24_duplicate_names_across_branches` | two columns of the same output name raise `E_NAME_COLLISION` | planned |
-| `a24_empty_filters` | an empty `filters` list is refused | planned |
-| `a25_duplicate_output_names` | two columns of the same output name raise `E_NAME_COLLISION` | planned |
-| `a26_duplicate_names_across_branches` | two columns of the same output name raise `E_NAME_COLLISION` | planned |
-| `a27_json_same_metric_name` | two columns of the same output name raise `E_NAME_COLLISION` | planned |
-| `a28_json_aliases` | the JSON result binding's column names are not returned | planned |
-| `e03_empty_aggregation_query` | a `filters` list raises `E_INVALID_QUERY` before its own error | planned |
-| `e07_aggregate_in_filter` | a `filters` list raises `E_INVALID_QUERY` before its own error | planned |
-| `e08_window_in_filter` | a `filters` list raises `E_INVALID_QUERY` before its own error | planned |
-| `e09_cross_dataset_filter` | a `filters` list raises `E_INVALID_QUERY` before its own error | planned |
-| `e18_filter_path_from_metric` | a `filters` list raises `E_INVALID_QUERY` before its own error | planned |
-| `e19_filter_path_from_anchor` | a `filters` list raises `E_INVALID_QUERY` before its own error | planned |
-| `e21_order_name_before_filter` | a `filters` list raises `E_INVALID_QUERY` before its own error | planned |
-| `e25_ambiguous_path_filter` | a `filters` list raises `E_INVALID_QUERY` before its own error | planned |
-| `e27_deferred_multiple_filters` | two filters raise `E_INVALID_QUERY`, not `E_DEFERRED_MULTIPLE_FILTERS` | planned |
-| `e28_order_multiple_filters_before_name` | two filters raise `E_INVALID_QUERY`, not `E_DEFERRED_MULTIPLE_FILTERS` | planned |
-| `e31_json_errors_of_section_8_first` | a `filters` list raises `E_INVALID_QUERY` before its own error | planned |
 
 Under the default binding (`conformance="slayer"`), SLayer's own query language is a superset: every Ossie query
 answers with Ossie's rows (each row case of upstream's corpus runs under the default too), and SLayer also answers
-queries Ossie refuses, with warnings. Result columns carry Ossie's output names only under the strict binding; by
-default they keep SLayer's dotted names. A model-scoped metric is referenced by its bare name.
+queries Ossie refuses, with warnings. By default result columns keep SLayer's dotted names, keyed by name, so a query
+giving two entries one alias is refused there with `DuplicateMetricNameError`; the strict binding answers it:
+
+| Case | Behaviour | Status |
+|---|---|---|
+| `a24_duplicate_names_across_branches` | under the default binding, two entries of one alias are refused | refused |
+| `a26_duplicate_names_across_branches` | under the default binding, two entries of one alias are refused | refused |
+
+A model-scoped metric is referenced by its bare name.
 
 ## Layer 4: ontologies and mappings
 

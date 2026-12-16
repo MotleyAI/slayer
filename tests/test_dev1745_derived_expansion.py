@@ -199,7 +199,7 @@ class TestDerivedOfDerivedEmission:
             "population": "orders",
             "dimensions": [{"field": "orders.status", "alias": "status"}],
             "metrics": [{"metric": "sum(orders.amount)", "alias": "m0"}],
-            "filter": ["orders.deep_pop > 100"],
+            "filters": ["orders.deep_pop > 100"],
         }))
         assert "pop_x2" not in sql, f"dangling derived reference:\n{sql}"
         assert "customers__regions.population" in sql

@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
+from slayer.core.query import SlayerQuery
 from slayer.core.syntax import MAX_NESTING
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._graphql_fixtures import build_shop, gql, orders_dataset, serving
@@ -31,10 +32,12 @@ def _rest(client: TestClient, body: dict[str, Any]) -> list[dict[str, Any]]:
     return response.json()["data"]
 
 
-def _body(runs: list[dict[str, Any]]) -> Any:
+def _body(runs: list[dict[str, Any]]) -> SlayerQuery:
     """The query body of the one root field that ran."""
     [run] = runs
-    return run["body"]
+    body = run["body"]
+    assert isinstance(body, SlayerQuery)
+    return body
 
 
 @pytest.mark.parametrize(("dataset", "field", "quoted"), [
@@ -94,7 +97,7 @@ def test_tie_breakers_follow_an_order_by_in_document_order(spied: TestClient, ru
     _rows(gql(spied, "{ shop { orders(orderBy: [{revenue: DESC}]) { status ordered_at { month } "
                      "customers { region } aggregate { count } } } }"), "shop", "orders")
     body = _body(runs)
-    assert [(o.field, o.direction) for o in body.order] == [
+    assert [(o.field, o.direction) for o in body.order or []] == [
         ("orders.revenue", "desc"), ("orders.status", "asc"), ("date_trunc('month', orders.ordered_at)", "asc"),
         ("orders.customers.region", "asc")]
 
@@ -140,7 +143,7 @@ def test_a_double_not_is_removed(spied: TestClient, runs: list[dict[str, Any]]) 
     found = _rows(gql(spied, '{ shop { orders(where: {not: {not: {status: {eq: "paid"}}}}) { id } } }'),
                   "shop", "orders")
     assert sorted(r["id"] for r in found) == [1, 2, 4]
-    assert "not" not in " ".join(str(f) for f in _body(runs).filter).lower()
+    assert "not" not in " ".join(_body(runs).filter_conditions).lower()
 
 
 def test_graphql_runs_without_a_zone(tmp_path: Path) -> None:

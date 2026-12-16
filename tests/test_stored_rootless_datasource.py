@@ -119,7 +119,7 @@ async def run_in(storage: StorageBackend, query: SlayerQuery, *, data_source: st
 
 def fields(query: SlayerQuery) -> tuple[list[str], list[str], list[str]]:
     return ([d.field for d in query.dimensions or []], [m.metric for m in query.metrics or []],
-            list(query.filter or []))
+            list(query.filters or []))
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -159,7 +159,7 @@ async def test_rootless_memory_legacy_literal_is_repaired(
     base = str(tmp_path / f"store-{backend}")
     before = raw_documents(backend=backend, base=base)["memories/m"]
     query = await loaded(storage)
-    assert query.filter == ["orders.ordered_at >= '2024-01-01'"]
+    assert query.filters == ["orders.ordered_at >= '2024-01-01'"]
     assert metric_total(await run(storage, query), metric="rev") == 200.0
     assert raw_documents(backend=backend, base=base)["memories/m"] == before
 
@@ -176,7 +176,7 @@ async def test_rootless_memory_literal_is_typed_in_the_datasource_it_is_read_in(
     memory = rootless_memory("ordered_at >= '2024/01/01'", entities=[f"{pinned}.orders"])
     storage = await store(tmp_path=tmp_path, backend=backend, datasources=[shop_datasource(DS), shop_datasource(DS2)],
                           models=[*shop(DS), text_orders, in_datasource(customers_v10(), DS2)], memories=[memory])
-    assert (await loaded(storage)).filter == [f"orders.ordered_at >= {literal}"]
+    assert (await loaded(storage)).filters == [f"orders.ordered_at >= {literal}"]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -262,7 +262,7 @@ async def test_rootless_memory_custom_granularity_bucket_is_rewritten(tmp_path: 
     base = str(tmp_path / f"gstore-{backend}")
     before = raw_documents(backend=backend, base=base)["memories/m"]
     query = await loaded(storage)
-    assert query.filter == [MID_MONTH_FILTER]
+    assert query.filters == [MID_MONTH_FILTER]
     assert buckets(await run(storage, query)) == {"2025-02-15": EXPECTED_BUCKETS["2025-02-15"]}
     assert raw_documents(backend=backend, base=base)["memories/m"] == before
 
@@ -290,7 +290,7 @@ async def test_entity_pinned_memory_custom_granularities_follow_its_datasource(t
     )
     loaded_query = await loaded(storage)
     assert granularity_of(loaded_query) == "left_granularity"
-    assert loaded_query.filter == [MID_MONTH_FILTER]
+    assert loaded_query.filters == [MID_MONTH_FILTER]
     resp = await run_in(storage, loaded_query, data_source="g2")
     assert buckets(resp) == {"2025-02-15": EXPECTED_BUCKETS["2025-02-15"]}
 
@@ -324,7 +324,7 @@ def fresh_spine(granularity: str, *filters: str) -> SlayerQuery:
     return SlayerQuery.model_validate({
         "population": "time_spine", "metrics": [{"metric": "sum(events.amount)", "alias": "s"}],
         "time_dimensions": [{"field": "time_spine.timestamp", "granularity": granularity, "date_range": SPINE_RANGE}],
-        "filter": list(filters)})
+        "filters": list(filters)})
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -341,7 +341,7 @@ async def test_spine_memory_custom_granularity_bucket_is_rewritten(tmp_path: Pat
     storage = await granularity_store(tmp_path=tmp_path, backend=backend, granularity="mid_month",
                                       query=spine_bucket("month", "events.created_at:mid_month >= '2025-02-01'"))
     query = await loaded(storage)
-    assert query.filter == [MID_MONTH_FILTER]
+    assert query.filters == [MID_MONTH_FILTER]
     assert rows(await run(storage, query)) == rows(await run(storage, fresh_spine("month", MID_MONTH_FILTER)))
 
 

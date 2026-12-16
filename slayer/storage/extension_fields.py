@@ -268,7 +268,7 @@ class _Stage:
             "time_dimensions": [self._time_dimension(td, root=host) for td in q.time_dimensions]
             if q.time_dimensions else q.time_dimensions,
             "metrics": [self._metric(m, root=host) for m in q.metrics] if q.metrics else q.metrics,
-            "filter": map_filter(q.filter, lambda f: self._text(f, root=host) or f),
+            "filters": map_filter(q.filters, lambda f: self._text(f, root=host) or f),
             "order": [self._order(o, root=host) for o in q.order] if q.order else q.order,
             "extensions": [self._extension(e) for e in q.extensions] if q.extensions else q.extensions,
         }

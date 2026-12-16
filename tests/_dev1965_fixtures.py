@@ -81,7 +81,7 @@ MODE_A_OR = "status = 'a' OR status = 'b'"
 
 def where_having_query() -> SlayerQuery:
     """Same-phase WHERE / HAVING conjuncts, two of them ORs."""
-    return q(dimensions=["orders.region"], metrics=["sum(orders.amount)"], filter=[
+    return q(dimensions=["orders.region"], metrics=["sum(orders.amount)"], filters=[
         "orders.amount > 15",
         "orders.region == 'US' or orders.region == 'EU'",
         "sum(orders.amount) > 55 or count(orders.amount) > 2",

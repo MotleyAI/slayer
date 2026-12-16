@@ -20,7 +20,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "lower(name) = 'a'",
      "regexp_like(name, 'a')",
      "payload ->> 'k' = 'v'",
@@ -74,7 +74,7 @@
     "metrics": [
      "sum(amount)"
     ],
-    "filter": [
+    "filters": [
      "length(name) > 3"
     ],
     "order": [
@@ -195,7 +195,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "year(ordered_at) = 2024"
     ]
    }
@@ -216,7 +216,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "date_trunc('month', ordered_at) = '2024-01-01'"
     ]
    }
@@ -237,7 +237,7 @@
     "metrics": [
      "sum(amount)::int"
     ],
-    "filter": [
+    "filters": [
      "lower(status) = 'paid'"
     ]
    }

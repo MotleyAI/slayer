@@ -991,7 +991,7 @@ def test_dev1645_mixed_case_column_executes(sf_dev1645_storage) -> None:
     result = run_sync(engine.execute(SlayerQuery(
         population="dev1645_accounts",
         metrics=[QueryMetric(metric="count(dev1645_accounts.*)", alias="cnt")],
-        filter=["dev1645_accounts.is_inactive == True"],
+        filters=["dev1645_accounts.is_inactive == True"],
     )))
     assert result.data[0]["cnt"] == 2
 

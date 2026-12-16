@@ -160,7 +160,7 @@
     "dimensions": [
      "status"
     ],
-    "filter": [
+    "filters": [
      "date_diff('day', last_at, now()) > 0"
     ],
     "metrics": [
@@ -216,7 +216,7 @@
    },
    "new": {
     "population": "s1",
-    "filter": [
+    "filters": [
      "date_part('year', status) = 1"
     ],
     "metrics": [

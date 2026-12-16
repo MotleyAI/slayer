@@ -43,7 +43,7 @@ async def _run(engine: SlayerQueryEngine, **body: Any) -> SlayerResponse:
 
 
 async def _ids(engine: SlayerQueryEngine, *, source: str, filters: list[str] | None = None) -> set[int]:
-    return ids(await _run(engine, population=source, dimensions=[f"{source}.id"], filter=filters or []), source)
+    return ids(await _run(engine, population=source, dimensions=[f"{source}.id"], filters=filters or []), source)
 
 
 def _month(value: Any) -> str:
@@ -68,7 +68,7 @@ class TestJoinTargetReadsFilteredRows:
 
     async def test_pushdown_under_aggregation(self, engine):
         resp = await _run(engine, population="orders", dimensions=["orders.status"],
-                          metrics=[{"metric": "count(orders.*)", "alias": "n"}], filter=["late_returns.id is null"])
+                          metrics=[{"metric": "count(orders.*)", "alias": "n"}], filters=["late_returns.id is null"])
         assert {r["orders.status"]: int(r["n"]) for r in resp.data} == {"done": 2, "open": 1}
 
     async def test_stage_source(self, engine):

@@ -223,7 +223,7 @@ def bucket_text(value: Any) -> str:
 async def ids(engine: SlayerQueryEngine, *filters: str, dataset: str = "ev", **extra: Any) -> set[int]:
     """Row ids of ``dataset`` passing ``filters`` (plus any extra query fields)."""
     resp = await engine.execute(SlayerQuery.model_validate({
-        "population": dataset, "dimensions": [f"{dataset}.id"], "filter": list(filters), **extra,
+        "population": dataset, "dimensions": [f"{dataset}.id"], "filters": list(filters), **extra,
     }))
     return {int(r[f"{dataset}.id"]) for r in resp.data}
 
@@ -250,7 +250,7 @@ async def monthly(
         td["date_range"] = date_range
     resp = await engine.execute(SlayerQuery.model_validate({
         "population": dataset, "metrics": metrics, "time_dimensions": [td],
-        "filter": filters or [], "whole_periods_only": whole_periods_only,
+        "filters": filters or [], "whole_periods_only": whole_periods_only,
     }))
     names = [m["alias"] if isinstance(m, dict) else m for m in metrics]
     return {

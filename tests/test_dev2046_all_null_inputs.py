@@ -37,12 +37,12 @@ def _metrics(source: str, *, suffix: str = "") -> List[QueryMetric]:
 EXPECTED = {**EMPTY, "bsum": None, "bmax": None}
 
 LOCATIONS: Dict[str, Callable[[], object]] = {
-    "local": lambda: orders_q(dimensions=["orders.region"], metrics=_metrics("orders.amount"), filter=WEST),
+    "local": lambda: orders_q(dimensions=["orders.region"], metrics=_metrics("orders.amount"), filters=WEST),
     "partition": lambda: orders_q(
-        dimensions=["orders.region", "orders.status"], metrics=_metrics("orders.amount", suffix=", partition_by=orders.region"), filter=WEST,
+        dimensions=["orders.region", "orders.status"], metrics=_metrics("orders.amount", suffix=", partition_by=orders.region"), filters=WEST,
     ),
     "window": lambda: orders_q(
-        time_dimensions=month_td(), metrics=_metrics("orders.amount", suffix=", window='30d'"), filter=WEST,
+        time_dimensions=month_td(), metrics=_metrics("orders.amount", suffix=", window='30d'"), filters=WEST,
     ),
     "cross_model": lambda: orders_q(metrics=_metrics("customers.score")),
     "stage": lambda: [

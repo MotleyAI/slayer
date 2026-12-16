@@ -352,7 +352,7 @@ def _render_field_value(v: Any) -> str:
 
 def _render_stage_field_list(key: str, val: Any) -> str:
     """Render a stage's entry list (dimensions / metrics / time dimensions) or its filter."""
-    if key == "filter":
+    if key == "filters":
         return "; ".join(f"`{f}`" for f in filter_conditions(val))
     return "; ".join(_render_field_value(v) for v in val)
 
@@ -375,7 +375,7 @@ def _render_stage(i: int, stage: dict, total: int) -> list[str]:
     for line in (_render_source_dataset(stage.get("population")), _render_extensions(stage.get("extensions"))):
         if line:
             out.append(line)
-    for key in ("dimensions", "time_dimensions", "metrics", "filter"):
+    for key in ("dimensions", "time_dimensions", "metrics", "filters"):
         val = stage.get(key)
         if not val:
             continue

@@ -63,7 +63,7 @@ def _query(*filters: str) -> SlayerQuery:
         "population": "orders",
         "dimensions": [QueryDimension(field="customers.regions.name")],
         "metrics": [{"metric": "sum(orders.amount)", "alias": "rev"}, _CROSS_DATASET_METRIC],
-        "filter": list(filters) or None,
+        "filters": list(filters) or None,
     })
 
 
@@ -205,7 +205,7 @@ class TestMixedOrPushes:
                 {"metric": "sum(customers.spend)", "alias": "cs"},
                 {"metric": "sum(customers.regions.population)", "alias": "pop"},
             ],
-            filter=[FILTER_MIXED_OR],
+            filters=[FILTER_MIXED_OR],
         )
         with tempfile.TemporaryDirectory() as d:
             db = os.path.join(d, "dev1747.db")
@@ -240,7 +240,7 @@ class TestMixedOrPushes:
             "population": "orders",
             "dimensions": [QueryDimension(field="customers.regions.name")],
             "metrics": [{"metric": "sum(orders.amount)", "alias": "rev"}, _CROSS_DATASET_METRIC],
-            "filter": [
+            "filters": [
                 "customers.tier == 'gold' or orders.status == 'A'",
                 "customers.tier == 'silver' or orders.status == 'B'",
             ],
@@ -571,7 +571,7 @@ class TestRowPhaseFiltersAlwaysApplyAtTheHost:
             {"metric": "sum(customers.spend)", "alias": "cs"},
             {"metric": "sum(customers.regions.population)", "alias": "pop"},
         ],
-        filter=[FILTER_REACHABLE],
+        filters=[FILTER_REACHABLE],
     )
 
     def test_the_fixture_really_mixes_the_two_routes(self) -> None:
@@ -600,7 +600,7 @@ class TestRowPhaseFiltersAlwaysApplyAtTheHost:
             "population": "orders",
             "dimensions": [QueryDimension(field="customers.regions.name")],
             "metrics": [{"metric": "sum(orders.amount)", "alias": "rev"}],
-            "filter": [FILTER_REACHABLE],
+            "filters": [FILTER_REACHABLE],
         })
         plain_rows = await self._rows(plain)
         mixed_rows = await self._rows(self._MIXED_ROUTES)
@@ -622,7 +622,7 @@ class TestRowPhaseFiltersAlwaysApplyAtTheHost:
                 {"metric": "sum(orders.amount)", "alias": "rev"},
                 {"metric": "count(order_tags.id)", "alias": "tags"},
             ],
-            filter=["order_tags.name == 'rush'"],
+            filters=["order_tags.name == 'rush'"],
         ))
         by_status = {r["orders.status"]: r for r in rows}
         assert sorted(by_status) == ["A"], (

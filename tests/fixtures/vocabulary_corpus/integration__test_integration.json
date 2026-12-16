@@ -1520,7 +1520,7 @@
     "dimensions": [
      "name"
     ],
-    "filter": [
+    "filters": [
      "rn <= 3"
     ]
    }

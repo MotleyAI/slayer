@@ -657,7 +657,7 @@ class TestRefresh:
         original_key = QueryCache.make_key(original_sql, fp)
 
         # Mutate the caller's query object in place.
-        q.filter = ["amount > 60"]
+        q.filters = ["amount > 60"]
 
         clk.advance(200)  # TTL expired → refresh replays the stored copy
         await engine.refresh()
@@ -762,7 +762,7 @@ class TestMultiStageAndByName:
                         population="orders",
                         metrics=[QueryMetric(metric="sum(orders.amount)")],
                         dimensions=[QueryDimension(field="orders.status")],
-                        filter=["orders.status != 'pending'"],
+                        filters=["orders.status != 'pending'"],
                     )
                 ],
             )

@@ -19,7 +19,7 @@ class TestRawRowsHaveNoMeasurePosition:
         query = q(
             dimensions=["orders.status"],
             distinct_dimension_values=False,
-            filter=["sum(orders.amount) > 100"],
+            filters=["sum(orders.amount) > 100"],
         )
         with pytest.raises(DistinctDimensionValuesError) as ei:
             await exec_engine.execute(query)

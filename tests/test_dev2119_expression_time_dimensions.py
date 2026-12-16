@@ -163,7 +163,7 @@ class TestTimePositions:
                                                              expected: dict) -> None:
         resp = await engine.execute(_count(
             time_dimensions=[td(dimension)], whole_periods_only=True,
-            filter=[f"'2025-01-15' <= {dimension}", f"{dimension} <= '2025-03-10'"],
+            filters=[f"'2025-01-15' <= {dimension}", f"{dimension} <= '2025-03-10'"],
         ))
         assert by_bucket(resp, key, "v") == expected
 
@@ -189,7 +189,7 @@ class TestTimePositions:
 
     @pytest.mark.parametrize("bound", [f"{EFF} >= '2025-02'", f"date_trunc('month', {EFF}) >= '2025-02-01'"])
     async def test_filter_on_the_expression_is_a_frame_bound(self, engine, bound: str) -> None:
-        resp = await engine.execute(q(time_dimensions=[td(EFF)], filter=[bound],
+        resp = await engine.execute(q(time_dimensions=[td(EFF)], filters=[bound],
                                       metrics=[m("sum(orders.amount, window='3m')", "w")]))
         assert by_bucket(resp, KEY, "w") == FEB_APR_WINDOW
 

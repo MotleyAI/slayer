@@ -89,7 +89,7 @@ class TestTransformFilterAndOrderPositions:
         base = dict(dimensions=["customers.tier"], time_dimensions=month_td(),
                     metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")])
         plain = keyed_by_month(await exec_engine.execute(q(**base)), TIER)
-        by = keyed_by_month(await exec_engine.execute(q(**base, filter=[f"{RANK} = 1"])), TIER)
+        by = keyed_by_month(await exec_engine.execute(q(**base, filters=[f"{RANK} = 1"])), TIER)
         assert set(by) == {k for k in TIER_MONTHS if k[0] == "gold"}
         for key, row in by.items():
             assert row["s"] == plain[key]["s"]
@@ -97,7 +97,7 @@ class TestTransformFilterAndOrderPositions:
     async def test_transform_as_order_target(self, exec_engine) -> None:
         resp = await exec_engine.execute(q(
             dimensions=["customers.tier"], time_dimensions=month_td(),
-            filter=["customers.tier is not null"],
+            filters=["customers.tier is not null"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
             order=[{"field": RANK, "direction": "asc"}],
         ))
@@ -109,7 +109,7 @@ class TestSharedInnerAcrossConsumers:
     async def test_transform_and_filter_share_one_inner(self, exec_engine) -> None:
         resp = await exec_engine.execute(q(
             dimensions=["customers.tier"], time_dimensions=month_td(),
-            filter=[f"{CM_PART_TIER} > 100"],
+            filters=[f"{CM_PART_TIER} > 100"],
             metrics=[QueryMetric(metric=RANK, alias="r")],
         ))
         by = keyed_by_month(resp, TIER)

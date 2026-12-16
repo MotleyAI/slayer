@@ -45,7 +45,7 @@ def _typings(query: SlayerQuery) -> list:
 
 
 def _only(filter_text: str, *, dimensions: Sequence[Any] = ("orders.region",), time_dimensions: Optional[list] = None):
-    pairs = _typings(q(dimensions=list(dimensions), time_dimensions=time_dimensions, metrics=[N], filter=[filter_text]))
+    pairs = _typings(q(dimensions=list(dimensions), time_dimensions=time_dimensions, metrics=[N], filters=[filter_text]))
     assert len(pairs) == 1
     return pairs[0]
 
@@ -146,7 +146,7 @@ async def widgets_engine(request):
 class TestRefusalsKept:
     async def test_row_level_read_across_an_unrelated_dataset(self, widgets_engine) -> None:
         query = q(dimensions=["orders.region"], metrics=[N],
-                  filter=["widgets.weight > avg(orders.amount, partition_by=orders.region)"])
+                  filters=["widgets.weight > avg(orders.amount, partition_by=orders.region)"])
         with pytest.raises(PositionTypingError) as ei:
             await widgets_engine.execute(query)
         msg = str(ei.value)
@@ -155,7 +155,7 @@ class TestRefusalsKept:
         assert any(w in msg.lower() for w in ("home", "unrelated", "join path")), msg
 
     async def test_raw_rows_refuse_a_filter_over_an_attached_value(self, exec_engine) -> None:
-        query = q(dimensions=["orders.region"], distinct_dimension_values=False, filter=[ABOVE_REGION_AVG])
+        query = q(dimensions=["orders.region"], distinct_dimension_values=False, filters=[ABOVE_REGION_AVG])
         with pytest.raises(DistinctDimensionValuesError):
             await exec_engine.execute(query)
 

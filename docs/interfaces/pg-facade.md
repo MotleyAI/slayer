@@ -179,7 +179,7 @@ RESET slayer.conformance;   -- back to the value the connection started with
 
 To start a connection under a conformance, pass the startup option `options=-c slayer.conformance=ossie-l2`.
 `current_setting('slayer.conformance')` returns the current value. Any other value is refused with SQLSTATE `22023`;
-`ossie-l3` is refused too, because Ossie Layer 3 has no SQL binding — the REST API, MCP, the Python client and the CLI
+`ossie-l3` is refused too, because Ossie Layer 3 has no SQL query representation — the REST API, MCP, the Python client and the CLI
 take it. The conformance never changes what the catalog lists.
 
 ## Session settings

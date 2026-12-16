@@ -7091,7 +7091,7 @@
                 "code": "reportOptionalSubscript",
                 "range": {
                     "startColumn": 15,
-                    "endColumn": 34,
+                    "endColumn": 35,
                     "lineCount": 1
                 }
             },
@@ -7099,7 +7099,7 @@
                 "code": "reportOptionalMemberAccess",
                 "range": {
                     "startColumn": 28,
-                    "endColumn": 34,
+                    "endColumn": 35,
                     "lineCount": 1
                 }
             }
@@ -10581,7 +10581,7 @@
                 "code": "reportOptionalSubscript",
                 "range": {
                     "startColumn": 15,
-                    "endColumn": 34,
+                    "endColumn": 35,
                     "lineCount": 1
                 }
             },
@@ -10589,7 +10589,7 @@
                 "code": "reportOptionalMemberAccess",
                 "range": {
                     "startColumn": 28,
-                    "endColumn": 34,
+                    "endColumn": 35,
                     "lineCount": 1
                 }
             },

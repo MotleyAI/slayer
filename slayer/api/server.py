@@ -25,17 +25,18 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from slayer import usage_reporting
 from slayer import otel
 from slayer.mcp.server import check_opened_read_only, create_mcp_server
-from slayer.core.enums import Conformance
+from slayer.core.enums import Conformance, ResultBinding
 from slayer.core.errors import (
     AmbiguousDatasetError,
     MemoryNotFoundError,
     OssieErrorCode,
     OssieQueryError,
     ReadOnlyStorageError,
+    ResultBindingError,
     SchemaDriftError,
     UnknownConformanceError,
 )
-from slayer.core.ossie_conformance import parse_conformance
+from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
 from slayer.core.format import NumberFormat, encode_json
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.vocabulary import deprecated_spelling
@@ -43,6 +44,7 @@ from slayer.core.warnings import SlayerWarning
 from slayer.async_utils import run_sync
 from slayer.live_schema import ingestion as engine_ingestion
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine
+from slayer.engine.response_meta import ResultColumn
 from slayer.database.client import SqlClientError
 from slayer.database.errors import DATABASE_FAILURES, database_failure_kind
 from slayer.graphql import register_name_warnings
@@ -90,6 +92,10 @@ class QueryResponse(BaseModel):
     data: list[dict[str, Any]]
     row_count: int
     columns: list[str]
+    # A strict SQL result binding's rows by position (``data`` then empty).
+    rows: list[list[Any]] = []
+    # A strict result's columns in order.
+    result_columns: list[ResultColumn] = []
     sql: str | None = None
     attributes: AttributesResponse | None = None
     # The effective population dataset and whether it was inferred.
@@ -469,7 +475,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    async def _strict_query(body: Any, *, request: Any) -> tuple[Any, dict[str, bool]]:
+    async def _strict_query(body: Any, *, request: Any, binding: ResultBinding) -> tuple[Any, dict[str, bool]]:
         """A strict request: the run's wrapper keys, the rest of the body the query as submitted; the execution flags
         as ``request`` validated them."""
         wrapper: dict[str, Any] = {}
@@ -486,8 +492,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             usage_reporting.mark_dry_run()
         usage_reporting.observe_query(run_query)
         result = await engine.execute(query=run_query, variables=wrapper.get("variables"), refine=wrapper.get("refine"),
-                                      conformance=Conformance.OSSIE_L3, dry_run=flags["dry_run"],
-                                      explain=flags["explain"])
+                                      conformance=Conformance.OSSIE_L3, result_binding=binding,
+                                      dry_run=flags["dry_run"], explain=flags["explain"])
         usage_reporting.observe_executed(result)
         return result, flags
 
@@ -507,6 +513,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             data=result.data,
             row_count=result.row_count,
             columns=result.columns,
+            rows=result.rows,
+            result_columns=result.result_columns,
             attributes=attributes,
             warnings=[w.model_dump(mode="json") for w in [*(result.warnings or []), *deprecations]],
             population=result.population,
@@ -516,18 +524,20 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         )
         if dry_run or explain:
             response.sql = result.sql
-        body = {"data": response.data, **response.model_dump(mode="json", exclude={"data"})}
+        body = {"data": response.data, "rows": response.rows,
+                **response.model_dump(mode="json", exclude={"data", "rows"})}
         return Response(content=encode_json(body), media_type="application/json")
 
     @app.exception_handler(RequestValidationError)
     async def _strict_malformed(request: Request, exc: RequestValidationError) -> Any:
         """Under the strict binding a query body that does not validate is malformed (``E_INVALID_QUERY``)."""
-        conformance = request.query_params.get("conformance") if request.url.path == "/query" else None
-        if conformance is not None:
-            # The conformance is chosen before the body is judged: an unknown one is refused as such.
+        params = request.query_params if request.url.path == "/query" else {}
+        if params.get("conformance") is not None or params.get("result_binding") is not None:
+            # The conformance and result binding are chosen before the body is judged: a bad one is refused as such.
             try:
-                chosen = parse_conformance(conformance)
-            except UnknownConformanceError as unknown:
+                chosen = parse_conformance(params.get("conformance", Conformance.SLAYER.value))
+                parse_result_binding(params.get("result_binding"), conformance=chosen)
+            except (UnknownConformanceError, ResultBindingError) as unknown:
                 return JSONResponse(status_code=400, content={"detail": str(unknown)})
             if chosen is Conformance.OSSIE_L3:
                 refusal = OssieQueryError(OssieErrorCode.E_INVALID_QUERY,
@@ -563,10 +573,12 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         request: QueryRequest | QueryListRequest,
         http_request: Request,
         conformance: str = Conformance.SLAYER.value,
+        result_binding: str | None = None,
     ) -> Response:
         try:
-            if parse_conformance(conformance) is Conformance.OSSIE_L3:
-                result, flags = await _strict_query(await http_request.json(), request=request)
+            binding = parse_result_binding(result_binding, conformance=parse_conformance(conformance))
+            if binding is not None:
+                result, flags = await _strict_query(await http_request.json(), request=request, binding=binding)
                 return _query_response(result, **flags)
             run = await run_query(engine=engine, body=request)
             return _query_response(run.result, dry_run=run.dry_run, explain=run.explain,

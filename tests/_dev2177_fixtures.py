@@ -99,7 +99,7 @@ async def check_boolean_weight_windowed(engine: SlayerQueryEngine) -> None:
         m(f"weighted_avg(orders.amount, weight={PAID}, window='90d')"),
     ]))
     restricted = await engine.execute(q(time_dimensions=MONTH, metrics=[m("avg(orders.amount, window='90d')")],
-                                         filter=[PAID]))
+                                         filters=[PAID]))
     got = {str(r["orders.order_date"])[:7]: num(r["v"]) for r in resp.data}
     want = {str(r["orders.order_date"])[:7]: num(r["v"]) for r in restricted.data}
     assert want, (got, want)

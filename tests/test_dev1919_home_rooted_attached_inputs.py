@@ -253,7 +253,7 @@ class TestFilterAndOrderPositions:
             mode_q(None, dimensions=["customers.tier"], metrics=[AMOUNT]))
         pruned = await orders_engine.execute(mode_q(
             None, dimensions=["customers.tier"], metrics=[AMOUNT],
-            filter=[f"{HEADLINE} > 50"]))
+            filters=[f"{HEADLINE} > 50"]))
         kept = tier_vals(pruned, "a")
         assert set(kept) == {"gold", "silver"}  # 63.75, 138.33 > 50; bronze 40, NULL out
         for tier, value in kept.items():
@@ -302,7 +302,7 @@ class TestWindowedOuter:
 
         pruned = await orders_engine.execute(mode_q(
             None, time_dimensions=signup_month_td(), metrics=[AMOUNT],
-            filter=[f"{WINDOWED_PARAM} > 110"]))
+            filters=[f"{WINDOWED_PARAM} > 110"]))
         assert_cells(month_vals(pruned, "a"), {"2024-02": 55})
         for row in pruned.data:
             assert set(row) == {"a", "customers.signup_at"}

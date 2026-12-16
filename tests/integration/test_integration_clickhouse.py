@@ -364,7 +364,7 @@ class TestClickHouseQueries:
         lowered = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["lower(orders.status) = 'completed'"],
+            "filters": ["lower(orders.status) = 'completed'"],
         })
         result = await clickhouse_env.execute(query=lowered)
         assert result.data[0]["orders._count"] > 0
@@ -373,7 +373,7 @@ class TestClickHouseQueries:
         subs = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["substr(orders.status, 1, 4) = 'comp'"],
+            "filters": ["substr(orders.status, 1, 4) = 'comp'"],
         })
         result = await clickhouse_env.execute(query=subs)
         assert result.data[0]["orders._count"] > 0
@@ -391,7 +391,7 @@ class TestClickHouseQueries:
         acceptance = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["trunc(orders.total) >= 100"],
+            "filters": ["trunc(orders.total) >= 100"],
         })
         result = await clickhouse_env.execute(query=acceptance)
         assert result.data[0]["orders._count"] > 0
@@ -401,7 +401,7 @@ class TestClickHouseQueries:
         truncates = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["trunc(orders.total / 40.0) == 2"],
+            "filters": ["trunc(orders.total / 40.0) == 2"],
         })
         result = await clickhouse_env.execute(query=truncates)
         assert result.data[0]["orders._count"] == 1, result.sql
@@ -428,7 +428,7 @@ class TestClickHouseQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed'"],
+            "filters": ["orders.status == 'completed'"],
         })
         result = await clickhouse_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -437,7 +437,7 @@ class TestClickHouseQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.total > 100"],
+            "filters": ["orders.total > 100"],
         })
         result = await clickhouse_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -500,7 +500,7 @@ class TestClickHouseQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         })
         result = await clickhouse_env.execute(query=query)
         assert result.data[0]["orders._count"] == 5
@@ -1130,7 +1130,7 @@ async def test_filter_on_windowed_column_clickhouse(planets_clickhouse_env) -> N
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
-        filter=["planets.rn <= 3"],
+        filters=["planets.rn <= 3"],
     )
     result = await engine.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
@@ -1807,7 +1807,7 @@ _SHARD_ROWS = {
 _SEMI_JOIN_QUERY = SlayerQuery.model_validate({
     "population": "sj_orders", "dimensions": ["sj_customers.org"],
     "metrics": [{"metric": "sum(sj_orders.amount)", "alias": "m"}, {"metric": "sum(sj_customers.spend)", "alias": "cm"}],
-    "filter": ["sj_orders.channel = 'app'"],
+    "filters": ["sj_orders.channel = 'app'"],
 })
 _SEMI_JOIN_ROWS = [{"sj_customers.org": "A", "m": 5.0, "cm": 100.0}]
 
@@ -2480,7 +2480,7 @@ class TestClickHouseTimeZones:
     async def test_a_filter_literal_is_zoned(self, clickhouse_tz_env: SlayerQueryEngine) -> None:
         resp = await clickhouse_tz_env.execute(SlayerQuery.model_validate({
             "population": "orders", "time_zone": TZ_NY, "dimensions": ["orders.id"],
-            "filter": ["orders.ordered_at in '2024-12-31'"],
+            "filters": ["orders.ordered_at in '2024-12-31'"],
         }))
         assert {int(r["orders.id"]) for r in resp.data} == {1}, resp.sql
         assert resp.sql is not None
@@ -2519,7 +2519,7 @@ class TestClickHouseTimeZones:
         resp = await clickhouse_tz_env.execute(SlayerQuery.model_validate({
             "population": "orders", "time_zone": TZ_NY,
             "dimensions": ["orders.id", {"field": "greatest(orders.ordered_at, orders.local_slot)", "alias": "v"}],
-            "filter": ["orders.ordered_at < orders.local_slot"],
+            "filters": ["orders.ordered_at < orders.local_slot"],
         }))
         got = {int(r["orders.id"]): _wall(r["v"]) for r in resp.data}
         slots = {i: datetime.fromisoformat(TZ_ROWS[i][2]) for i in TZ_ROWS}
@@ -2542,7 +2542,7 @@ class TestClickHouseTimeZones:
                     "'2024-11-03 06:30:00')"))
         resp = await clickhouse_tz_env.execute(SlayerQuery.model_validate({
             "population": "orders", "time_zone": TZ_NY, "dimensions": ["orders.id"],
-            "filter": ["orders.ordered_at = orders.local_slot"],
+            "filters": ["orders.ordered_at = orders.local_slot"],
         }))
         assert len({int(r["orders.id"]) for r in resp.data} & {5, 6}) == 1, resp.sql
 
@@ -2614,7 +2614,7 @@ class TestVersionedTimeOfDay:
     @pytest.mark.parametrize("expression", _TIME_CONSTRUCTS)
     async def test_a_construct_runs_from_25_6_and_is_refused_below(self, clickhouse_shifts, expression: str) -> None:
         version, container, db_name = clickhouse_shifts
-        query = _shift_query(dimensions=[{"field": expression, "alias": "v"}], filter=["shifts.id = 1"])
+        query = _shift_query(dimensions=[{"field": expression, "alias": "v"}], filters=["shifts.id = 1"])
         with _user_datasource(container, db_name, settings="readonly = 0") as ds:
             engine = _shifts_engine(ds)
             if version == "25.4":
@@ -2646,7 +2646,7 @@ class TestVersionedTimeOfDay:
                 "field": "date_part('hour', shifts.starts_at)", "alias": "h"}]))
             ends = await engine.execute(_shift_query(metrics=[{"metric": "min(shifts.starts_at)", "alias": "lo"},
                                                                {"metric": "max(shifts.starts_at)", "alias": "hi"}]))
-            late = await engine.execute(_shift_query(dimensions=["shifts.id"], filter=["shifts.starts_at >= '12:00'"]))
+            late = await engine.execute(_shift_query(dimensions=["shifts.id"], filters=["shifts.starts_at >= '12:00'"]))
         assert {int(r["shifts.id"]): (r["shifts.starts_at"], int(r["h"])) for r in rows.data} == {
             1: (time(9, 30), 9), 2: (time(17, 0), 17)}
         assert ends.data == [{"lo": time(9, 30), "hi": time(17, 0)}], ends.sql
@@ -2658,7 +2658,7 @@ class TestVersionedTimeOfDay:
         _from_25_6(version)
         with _user_datasource(container, db_name, settings="readonly = 0") as ds:
             resp = await _shifts_engine(ds).execute(_shift_query(
-                dimensions=[{"field": f"TRY_CAST('{text}' AS TIME)", "alias": "v"}], filter=["shifts.id = 1"]))
+                dimensions=[{"field": f"TRY_CAST('{text}' AS TIME)", "alias": "v"}], filters=["shifts.id = 1"]))
         assert resp.data == [{"v": None}], resp.sql
 
     async def test_a_stored_duration_fails_the_query(self, clickhouse_shifts) -> None:

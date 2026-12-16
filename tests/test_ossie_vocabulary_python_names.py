@@ -324,7 +324,7 @@ def _keyed_fields() -> list[DatasetField]:
 
 
 def _query() -> SlayerQuery:
-    return SlayerQuery.model_validate({"population": "orders", "metrics": ["count(orders.*)"], "filter": ["orders.amount > 1"]})
+    return SlayerQuery.model_validate({"population": "orders", "metrics": ["count(orders.*)"], "filters": ["orders.amount > 1"]})
 
 
 _EXT_METRIC = {"name": "aov", "expression": "sum(amount) / count(*)"}
@@ -378,13 +378,13 @@ ATTRIBUTES: dict[str, AttributeCase] = {
     "query.measures": AttributeCase(
         make=_query, old="measures", new="metrics",
         assign=lambda: SlayerQuery.model_validate({"population": "orders", "metrics": ["sum(orders.amount)"]}).metrics),
-    "query.filters": AttributeCase(make=_query, old="filters", new="filter", assign=lambda: ["amount > 2"]),
+    "query.filter": AttributeCase(make=_query, old="filter", new="filters", assign=lambda: ["amount > 2"]),
     "query.source_model_name": AttributeCase(make=_query, old="source_model_name", new="population_name"),
     "refinement.measures": AttributeCase(
         make=lambda: QueryRefinement.model_validate({"metrics": ["count(*)"]}), old="measures", new="metrics",
         assign=lambda: QueryRefinement.model_validate({"metrics": ["sum(amount)"]}).metrics),
-    "refinement.filters": AttributeCase(
-        make=lambda: QueryRefinement.model_validate({"filter": ["amount > 1"]}), old="filters", new="filter",
+    "refinement.filter": AttributeCase(
+        make=lambda: QueryRefinement.model_validate({"filters": ["amount > 1"]}), old="filter", new="filters",
         assign=lambda: ["amount > 2"]),
     "time_dimension.dimension": AttributeCase(
         make=lambda: TimeDimension.model_validate({"field": "created_at", "granularity": "day"}),

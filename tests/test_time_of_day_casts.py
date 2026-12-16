@@ -106,7 +106,7 @@ class TestToTime:
 
     async def test_in_a_filter(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(dimensions=["shifts.id"],
-                                      filter=["CAST(shifts.created_at AS TIME) > TIME '09:00:00'"]))
+                                      filters=["CAST(shifts.created_at AS TIME) > TIME '09:00:00'"]))
         assert {int(r["shifts.id"]) for r in resp.data} == {1, 3}
 
 
@@ -134,7 +134,7 @@ class TestInvalidText:
                                       "TRY_CAST('24:00:00' AS TIME)", "TRY_CAST('10:60:00' AS TIME)",
                                       "TRY_CAST(shifts.label AS TIME)", "TRY_CAST(CAST(NULL AS VARCHAR) AS TIME)"])
     async def test_try_cast_is_null(self, engine: SlayerQueryEngine, text: str) -> None:
-        resp = await engine.execute(q(dimensions=[d(text)], filter=["shifts.id = 1"]))
+        resp = await engine.execute(q(dimensions=[d(text)], filters=["shifts.id = 1"]))
         assert [r["v"] for r in resp.data] == [None], resp.sql
 
     @pytest.mark.parametrize("text", ["CAST('bogus' AS TIME)", "'25:00:00'::TIME", "CAST('24:00:00' AS TIME)",

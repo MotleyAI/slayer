@@ -192,7 +192,7 @@ MUTUAL_W = document_text(name="mutual", datasets=[
 async def test_a_filter_no_anchor_reaches_precedes_anchor_ambiguity(tmp_path: Path) -> None:
     """Row 16 before row 17: neither qualifying anchor reaches the filter's dataset."""
     async with sql_engine(tmp_path, sql=MUTUAL_W_SQL, documents=[MUTUAL_W]) as engine:
-        query = {"dimensions": ["x.v", {"field": "y.v", "alias": "y_v"}], "filter": "w.tag = 'a'"}
+        query = {"dimensions": ["x.v", {"field": "y.v", "alias": "y_v"}], "filters": ["w.tag = 'a'"]}
         await strict_error(engine, query, "E_UNSUPPORTED_FILTER_PATH")
 
 

@@ -258,7 +258,7 @@ def _v_datasets(*, source: Optional[str], inner: Optional[str], outer: Optional[
     v_inner = SlayerDataset(
         name="v_inner", data_source="test",
         source_queries=[query(
-            population="orders_v", dimensions=[f"orders_v.{d}" for d in dims], filter=["orders_v.amount >= {th}"],
+            population="orders_v", dimensions=[f"orders_v.{d}" for d in dims], filters=["orders_v.amount >= {th}"],
             metrics=[m("sum(orders_v.amount)", "rev")], variables={"th": stage} if stage else {})],
         query_variables={"th": inner} if inner else {})
     v_outer = SlayerDataset(

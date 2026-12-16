@@ -44,7 +44,7 @@ class TestMaskEntries:
     def test_planned_query_exposes_typed_masks_per_conjunct(self) -> None:
         planned = plan(q(
             dimensions=["orders.region"],
-            filter=["sum(orders.amount) > 100", "orders.status = 'ok'"],
+            filters=["sum(orders.amount) > 100", "orders.status = 'ok'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         assert hasattr(planned, "masks"), "PlannedQuery must carry typed mask entries"
@@ -60,7 +60,7 @@ class TestMaskEntries:
     def test_mask_slots_are_hidden(self) -> None:
         planned = plan(q(
             dimensions=["orders.region"],
-            filter=["sum(orders.amount) > 100", "orders.status = 'ok'"],
+            filters=["sum(orders.amount) > 100", "orders.status = 'ok'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         assert hasattr(planned, "masks")
@@ -73,7 +73,7 @@ class TestMaskEntries:
     def test_mask_slot_ids_are_stable_across_planning(self) -> None:
         query = q(
             dimensions=["orders.region"],
-            filter=["sum(orders.amount) > 100", "orders.status = 'ok'"],
+            filters=["sum(orders.amount) > 100", "orders.status = 'ok'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )
         first, second = plan(query), plan(query)
@@ -83,7 +83,7 @@ class TestMaskEntries:
     def test_field_conjunct_is_stratum_zero(self) -> None:
         planned = plan(q(
             dimensions=["orders.region"],
-            filter=["orders.status = 'ok'"],
+            filters=["orders.status = 'ok'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         assert hasattr(planned, "masks")
@@ -104,14 +104,14 @@ class TestDev1840DispositionUnchanged:
     def test_root_local_filter_stays_inline(self) -> None:
         att = _dev1840_attach(plan_query(query=_dev1840_q(
             dimensions=["customers.tier"], metrics=[_DEV1840_CM],
-            filter=["customers.tier = 'gold'"],
+            filters=["customers.tier = 'gold'"],
         ), bundle=_dev1840_bundle()), "customers")
         assert list(att.producer_plan.semi_join_filters) == []
 
     def test_unsafe_reverse_hop_pushes_one_semi_join(self) -> None:
         att = _dev1840_attach(plan_query(query=_dev1840_q(
             dimensions=["customers.tier"], metrics=[_DEV1840_CM],
-            filter=["orders.channel = 'app'"],
+            filters=["orders.channel = 'app'"],
         ), bundle=_dev1840_bundle()), "customers")
         (sj,) = att.producer_plan.semi_join_filters
         assert [h.to for h in sj.hops] == ["orders"]

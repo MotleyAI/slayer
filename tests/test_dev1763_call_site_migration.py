@@ -144,19 +144,19 @@ _FILTER_SHAPES = {
         population="orders",
         dimensions=[QueryDimension(field="status")],
         metrics=[QueryMetric(metric="count(*)")],
-        filter=["ifnull(disc, 0) > 1"],
+        filters=["ifnull(disc, 0) > 1"],
     ),
     "host_where_derived": SlayerQuery(
         population="orders",
         dimensions=[QueryDimension(field="status")],
         metrics=[QueryMetric(metric="count(*)")],
-        filter=["net > 5"],
+        filters=["net > 5"],
     ),
     "host_having_aggregate": SlayerQuery(
         population="orders",
         dimensions=[QueryDimension(field="status")],
         metrics=[QueryMetric(metric="sum(qty)", alias="q")],
-        filter=["sum(qty) > 5"],
+        filters=["sum(qty) > 5"],
     ),
     "shifted_cte_where": SlayerQuery(
         population="orders",
@@ -165,7 +165,7 @@ _FILTER_SHAPES = {
             QueryMetric(metric="sum(orders.amount)", alias="amt"),
             QueryMetric(metric="time_shift(sum(orders.amount), -1, 'month')", alias="prev"),
         ],
-        filter=["status = 'new'"],
+        filters=["status = 'new'"],
     ),
     "shifted_cte_where_mixed_case": SlayerQuery(
         population="orders",
@@ -174,7 +174,7 @@ _FILTER_SHAPES = {
             QueryMetric(metric="sum(orders.amount)", alias="amt"),
             QueryMetric(metric="time_shift(sum(orders.amount), -1, 'month')", alias="prev"),
         ],
-        filter=["orders.MixedCol > 5"],
+        filters=["orders.MixedCol > 5"],
     ),
 }
 

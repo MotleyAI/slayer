@@ -169,7 +169,7 @@ class TestUnreadFrame:
             population=None, dimensions=["orders.region"], time_dimensions=[_spine_month(SPINE_RANGE)],
             metrics=[QueryMetric(metric="sum(orders.amount, window='90d')", alias="w"), SHIFT],
         )
-        rendered = await plan_and_render(exec_engine, q(filter=[predicate], **kw))
+        rendered = await plan_and_render(exec_engine, q(filters=[predicate], **kw))
         assert len(producer_identities(rendered.planned_list, agg="avg", leaf="amount")) == 1
         assert twins(rendered.statement) == []
         await assert_same_as_oracle(exec_engine, predicate=predicate, kept=kept, **kw)
@@ -185,7 +185,7 @@ class TestUnreadFrame:
     ) -> None:
         def shape(date_range: List[str], *metrics: QueryMetric) -> SlayerQuery:
             return q(population=None, dimensions=["orders.region"], time_dimensions=[_spine_month(date_range)],
-                     metrics=list(metrics), filter=list(extra))
+                     metrics=list(metrics), filters=list(extra))
 
         value = QueryMetric(metric=inner, alias="v")
         shifted = shape(SPINE_RANGE, value, QueryMetric(metric=f"time_shift({inner}, -1)", alias="prev"))

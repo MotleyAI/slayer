@@ -116,7 +116,7 @@ class TestNonMemberRejected:
 
     async def test_filter(self, engine):
         query = sales_q(
-            dimensions=CRP, metrics=[AMOUNT], filter=[f"{NONMEMBER} <= 2"])
+            dimensions=CRP, metrics=[AMOUNT], filters=[f"{NONMEMBER} <= 2"])
         with pytest.raises(ValueError) as ei:
             await engine.execute(query)
         _assert_membership_error(msg=str(ei.value), key="'product'", grain="city, region")

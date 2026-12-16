@@ -158,10 +158,10 @@ def _qualified_stage(stage: _Stage, query: SlayerQuery) -> SlayerQuery:
         data["time_dimensions"] = [_qualified_time_dimension(stage, td) for td in query.time_dimensions]
     if query.metrics:
         data["metrics"] = [_qualified_metric(stage, m) for m in query.metrics]
-    if isinstance(query.filter, str):
-        data["filter"] = stage.text(query.filter, position="filter")[0]
-    elif query.filter:
-        data["filter"] = [stage.text(c, position="filter")[0] for c in query.filter]
+    if isinstance(query.filters, str):
+        data["filters"] = stage.text(query.filters, position="filter")[0]
+    elif query.filters:
+        data["filters"] = [stage.text(c, position="filter")[0] for c in query.filters]
     if query.order:
         data["order"] = [o.model_copy(update={
             "field": stage.text(o.field, position="filter")[0],

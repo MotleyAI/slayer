@@ -146,7 +146,7 @@ class TestSiblingFilterBindsTheHostInstance:
                 population="policy",
                 dimensions=[QueryDimension(field="policy.policy_number")],
                 metrics=[CM],
-                filter=[condition],
+                filters=[condition],
             )
 
         for condition in ("party.code = 'X'", "policy.party.code = 'X'"):

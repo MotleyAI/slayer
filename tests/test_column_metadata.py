@@ -211,7 +211,7 @@ async def test_formula_text_naming_two_coercions_is_refused(engine: SlayerQueryE
     query = _q(
         metrics=[{"metric": "sum(orders.amount)", "alias": "as_int", "datatype": "Integer"},
                  {"metric": "sum(orders.amount)", "alias": "as_dec", "datatype": "Decimal"}],
-        filter=["sum(orders.amount) > 10"])
+        filters=["sum(orders.amount) > 10"])
     with pytest.raises(QueryTypeError) as ei:
         await engine.execute(query)
     assert "as_int" in str(ei.value)

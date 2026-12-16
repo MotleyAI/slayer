@@ -455,7 +455,7 @@ async def test_dev2120_zoned_timestamp_column(bq_dev2120_storage: StorageBackend
     for column in ("zoned_ts", "wall_ts"):
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "events", "dimensions": ["events.id", {"field": f"date_add(events.{column}, 1, 'day')", "alias": "v"}],
-            "filter": [f"events.{column} < now()", f"events.{column} > date_add(now(), -36500, 'day')"],
+            "filters": [f"events.{column} < now()", f"events.{column} > date_add(now(), -36500, 'day')"],
         }))
         got = {int(r["events.id"]): r["v"] for r in resp.data}
         assert got == {1: datetime(2024, 3, 1, 10, 0), 2: datetime(2025, 6, 2, 23, 30)}, (column, resp.sql)

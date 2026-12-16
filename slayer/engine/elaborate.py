@@ -109,7 +109,7 @@ def typing_bind(
 ) -> Tuple[PreboundQuery, AggregateHomes]:
     """``query``'s dimensions and metrics bound and their aggregates homed, its filters and order left out and nothing
     checked: what an inferred stage's row plan reads."""
-    bare = query.model_copy(update={"filter": None, "order": None})
+    bare = query.model_copy(update={"filters": None, "order": None})
     prebound = bind_query_inputs(query=bare, bundle=bundle, scope=resolve_scope(bundle=bundle), checks=False)
     prebound = database_windows(prebound, bundle=bundle)
     return prebound, resolve_homes(prebound, bundle=bundle, scope=resolve_scope(bundle=bundle))

@@ -217,7 +217,7 @@ def _norm(value: Any) -> Any:
 async def _run(engine: SlayerQueryEngine, *, metrics: dict[str, str], dimensions: Sequence[str] = (),
                filters: Sequence[str] = (), population: str = "pq") -> SlayerResponse:
     return await engine.execute(SlayerQuery.model_validate({
-        "population": population, "dimensions": list(dimensions), "filter": list(filters),
+        "population": population, "dimensions": list(dimensions), "filters": list(filters),
         "metrics": [QueryMetric(metric=text, alias=alias) for alias, text in metrics.items()],
     }))
 

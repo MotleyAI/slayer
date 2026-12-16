@@ -560,7 +560,7 @@ _COUNT_K = Aggregation(
 
 async def _star_sql(expression: str, *, filters: list[str] | None = None) -> str:
     query = SlayerQuery(
-        population="orders", metrics=[QueryMetric(metric=expression, alias="m")], filter=filters,
+        population="orders", metrics=[QueryMetric(metric=expression, alias="m")], filters=filters,
     )
     return " ".join((await _engine_generate(query=query, dataset=_orders((_COUNT_K,)))).split())
 

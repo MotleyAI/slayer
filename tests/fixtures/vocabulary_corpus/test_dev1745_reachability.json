@@ -119,7 +119,7 @@
       "alias": "p90"
      }
     ],
-    "filter": [
+    "filters": [
      "percentile(amount, p=0.9) > 100"
     ]
    }
@@ -158,7 +158,7 @@
       "alias": "eu"
      }
     ],
-    "filter": [
+    "filters": [
      "sum(eu_amount) > 100"
     ]
    }

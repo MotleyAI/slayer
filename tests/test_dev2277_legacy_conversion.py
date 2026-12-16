@@ -121,8 +121,8 @@ POSITIONS: dict[str, tuple[dict, dict, set[tuple[str, str]]]] = {
         {AMOUNT},
     ),
     "filter": (
-        {"metrics": ["count(orders.*)"], "filter": ["amount > 15"]},
-        {"metrics": ["count(orders.*)"], "filter": ["orders.amount > 15"]},
+        {"metrics": ["count(orders.*)"], "filters": ["amount > 15"]},
+        {"metrics": ["count(orders.*)"], "filters": ["orders.amount > 15"]},
         {AMOUNT},
     ),
     "order": (
@@ -157,8 +157,8 @@ async def test_a_legacy_spelling_converts_in_every_position(engine: SlayerQueryE
     ({"dimensions": ["buyer.name"], "metrics": ["count(orders.*)"]},
      {"dimensions": ["orders.buyer.name"], "metrics": ["count(orders.*)"]}),
     ({"metrics": [m("avg(buyer.score)", "s")]}, {"metrics": [m("avg(orders.buyer.score)", "s")]}),
-    ({"metrics": ["count(orders.*)"], "filter": ["buyer.name = 'ann'"]},
-     {"metrics": ["count(orders.*)"], "filter": ["orders.buyer.name = 'ann'"]}),
+    ({"metrics": ["count(orders.*)"], "filters": ["buyer.name = 'ann'"]},
+     {"metrics": ["count(orders.*)"], "filters": ["orders.buyer.name = 'ann'"]}),
 ], ids=["dimension", "aggregation-argument", "filter"])
 async def test_an_edge_first_path_converts(backend: str, legacy: dict, qualified: dict) -> None:
     async with orders_engine(backend, edge_name="buyer") as eng:
@@ -241,9 +241,9 @@ async def test_each_stage_converts_against_its_own_population(engine: SlayerQuer
 async def test_a_form_used_twice_warns_once(engine: SlayerQueryEngine) -> None:
     await assert_converts(
         engine,
-        _orders(dimensions=["status"], metrics=["count(*)"], filter=["status = 'paid'"],
+        _orders(dimensions=["status"], metrics=["count(*)"], filters=["status = 'paid'"],
                 order=[{"field": "status"}]),
-        _orders(dimensions=["orders.status"], metrics=["count(orders.*)"], filter=["orders.status = 'paid'"],
+        _orders(dimensions=["orders.status"], metrics=["count(orders.*)"], filters=["orders.status = 'paid'"],
                 order=[{"field": "orders.status"}]),
         {STATUS, COUNT},
     )
@@ -254,9 +254,9 @@ async def test_an_entry_aliased_as_its_own_field_converts(engine: SlayerQueryEng
     await assert_converts(
         engine,
         _orders(dimensions=[{"field": "status", "alias": "status"}], metrics=[m("sum(amount)", "total")],
-                filter=["status <> 'x'"]),
+                filters=["status <> 'x'"]),
         _orders(dimensions=["orders.status"], metrics=[m("sum(orders.amount)", "total")],
-                filter=["orders.status <> 'x'"]),
+                filters=["orders.status <> 'x'"]),
         {STATUS, AMOUNT},
     )
 
@@ -293,8 +293,8 @@ async def test_a_metric_reads_the_population_metric_a_sibling_alias_shares(engin
 async def test_a_filter_reads_a_population_field_before_an_alias_of_the_same_name(engine: SlayerQueryEngine) -> None:
     resp = await assert_converts(
         engine,
-        _orders(metrics=[m("sum(amount)", "amount")], filter=["amount > 15"]),
-        _orders(metrics=[m("sum(orders.amount)", "amount")], filter=["orders.amount > 15"]),
+        _orders(metrics=[m("sum(amount)", "amount")], filters=["amount > 15"]),
+        _orders(metrics=[m("sum(orders.amount)", "amount")], filters=["orders.amount > 15"]),
         {AMOUNT},
     )
     assert _column(resp, "amount") == [90.0]
@@ -303,8 +303,8 @@ async def test_a_filter_reads_a_population_field_before_an_alias_of_the_same_nam
 async def test_a_filter_reads_an_alias_the_population_does_not_declare(engine: SlayerQueryEngine) -> None:
     resp = await assert_converts(
         engine,
-        _orders(dimensions=["status"], metrics=[m("count(*)", "n")], filter=["n > 1"]),
-        _orders(dimensions=["orders.status"], metrics=[m("count(orders.*)", "n")], filter=["n > 1"]),
+        _orders(dimensions=["status"], metrics=[m("count(*)", "n")], filters=["n > 1"]),
+        _orders(dimensions=["orders.status"], metrics=[m("count(orders.*)", "n")], filters=["n > 1"]),
         {STATUS, COUNT},
     )
     assert [r["orders.status"] for r in resp.data] == ["paid"]
@@ -334,8 +334,8 @@ async def test_the_main_time_dimension_reads_a_population_field_before_an_alias(
 async def test_a_quoted_alias_matches_only_its_exact_spelling(engine: SlayerQueryEngine) -> None:
     resp = await assert_converts(
         engine,
-        _orders(dimensions=["status"], metrics=[m("count(*)", "Amount")], filter=['"Amount" > 1']),
-        _orders(dimensions=["orders.status"], metrics=[m("count(orders.*)", "Amount")], filter=['"Amount" > 1']),
+        _orders(dimensions=["status"], metrics=[m("count(*)", "Amount")], filters=['"Amount" > 1']),
+        _orders(dimensions=["orders.status"], metrics=[m("count(orders.*)", "Amount")], filters=['"Amount" > 1']),
         {STATUS, COUNT},
     )
     assert [r["orders.status"] for r in resp.data] == ["paid"]
@@ -346,8 +346,8 @@ async def test_a_stage_population_offers_its_output_columns_as_fields(engine: Sl
           "metrics": [m("sum(orders.amount)", "rev")]}
     resp = await assert_converts(
         engine,
-        [s1, {"population": "s1", "metrics": [m("sum(rev)", "rev")], "filter": ["rev > 25"]}],
-        [s1, {"population": "s1", "metrics": [m("sum(s1.rev)", "rev")], "filter": ["s1.rev > 25"]}],
+        [s1, {"population": "s1", "metrics": [m("sum(rev)", "rev")], "filters": ["rev > 25"]}],
+        [s1, {"population": "s1", "metrics": [m("sum(s1.rev)", "rev")], "filters": ["s1.rev > 25"]}],
         {("rev", "s1.rev")},
     )
     assert _column(resp, "rev") == [70.0]
@@ -359,8 +359,8 @@ async def test_a_stage_population_spelled_in_another_case_offers_its_output_colu
           "metrics": [m("sum(orders.amount)", "rev")]}
     resp = await assert_converts(
         engine,
-        [s1, {"population": "S1", "metrics": [m("sum(rev)", "rev")], "filter": ["rev > 25"]}],
-        [s1, {"population": "S1", "metrics": [m("sum(S1.rev)", "rev")], "filter": ["S1.rev > 25"]}],
+        [s1, {"population": "S1", "metrics": [m("sum(rev)", "rev")], "filters": ["rev > 25"]}],
+        [s1, {"population": "S1", "metrics": [m("sum(S1.rev)", "rev")], "filters": ["S1.rev > 25"]}],
         {("rev", "S1.rev")},
     )
     assert _column(resp, "rev") == [70.0]
@@ -383,15 +383,15 @@ async def test_an_extension_metric_is_read_only_by_the_stage_declaring_it(engine
 async def test_a_query_backed_population_offers_its_output_columns_as_fields(engine: SlayerQueryEngine) -> None:
     resp = await assert_converts(
         engine,
-        {"population": "qb", "metrics": [m("sum(tot)", "tot")], "filter": ["tot > 50"]},
-        {"population": "qb", "metrics": [m("sum(qb.tot)", "tot")], "filter": ["qb.tot > 50"]},
+        {"population": "qb", "metrics": [m("sum(tot)", "tot")], "filters": ["tot > 50"]},
+        {"population": "qb", "metrics": [m("sum(qb.tot)", "tot")], "filters": ["qb.tot > 50"]},
         {("tot", "qb.tot")},
     )
     assert _column(resp, "tot") == [80.0]
 
 
 async def test_a_root_relative_spelling_used_twice_in_one_query(seed: SlayerQueryEngine) -> None:
-    _resp, caught = await execute_recording(seed, _orders(metrics=["count(*)"], filter=["count(*) > 1"]))
+    _resp, caught = await execute_recording(seed, _orders(metrics=["count(*)"], filters=["count(*) > 1"]))
     texts = future_warnings(caught)
     assert len(texts) == 1
     assert all(token in texts[0] for token in ("count(*)", "count(orders.*)", "SLayer 3.0"))
@@ -522,7 +522,7 @@ async def test_a_converted_query_shares_its_twins_cached_result(seed: SlayerQuer
 async def test_the_changed_reference_notice_emits_no_future_warning(backend: str) -> None:
     async with cycle_engine(backend) as eng:
         resp, caught = await execute_recording(eng, {"population": "x", "metrics": ["count(x.*)"],
-                                                     "filter": ["z.amount > 0"]})
+                                                     "filters": ["z.amount > 0"]})
     assert future_warnings(caught) == []
     assert len(notices(resp, "z.amount", "x.z.amount")) == 1
 

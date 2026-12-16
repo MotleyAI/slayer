@@ -17,7 +17,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "my_agg(amount) > 0"
     ]
    }

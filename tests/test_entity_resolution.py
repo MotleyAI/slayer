@@ -616,7 +616,7 @@ class TestExtractEntitiesFromQuery:
     ) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["orders.status = 'paid'", "orders.amount > 100"],
+            filters=["orders.status = 'paid'", "orders.amount > 100"],
             metrics=[QueryMetric(metric="count(orders.*)")],
         )
         result = await extract_entities_from_query(q, storage=storage)
@@ -628,7 +628,7 @@ class TestExtractEntitiesFromQuery:
     ) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["orders.status = '{status_val}'"],
+            filters=["orders.status = '{status_val}'"],
             metrics=[QueryMetric(metric="count(orders.*)")],
             variables={"status_val": "paid"},
         )
@@ -643,7 +643,7 @@ class TestExtractEntitiesFromQuery:
         q = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.amount")],
-            filter=["orders.amount > 100"],
+            filters=["orders.amount > 100"],
             metrics=[QueryMetric(metric="sum(orders.amount)")],
         )
         result = await extract_entities_from_query(q, storage=storage)
@@ -669,7 +669,7 @@ class TestExtractEntitiesFromQuery:
     ) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["orders.nonexistent_col > 100"],
+            filters=["orders.nonexistent_col > 100"],
             metrics=[QueryMetric(metric="count(orders.*)")],
         )
         with pytest.raises(EntityResolutionError):

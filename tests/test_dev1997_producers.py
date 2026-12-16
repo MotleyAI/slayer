@@ -91,7 +91,7 @@ class TestTimeShift:
         # January's North rows compare with January's average (15): row 2 (20) feeds February's shifted value.
         predicate = "orders.amount > avg(orders.amount, partition_by=[orders.region, orders.ordered_at])"
         got = table(await run(
-            exec_engine, dimensions=[REGION], time_dimensions=month_td(), metrics=[S, SHIFT], filter=[predicate],
+            exec_engine, dimensions=[REGION], time_dimensions=month_td(), metrics=[S, SHIFT], filters=[predicate],
         ))
         assert {(r["orders.region"], r["orders.ordered_at"]): (r["s"], r["prev"]) for r in got} == {
             ("North", "2024-01"): (20.0, None), ("North", "2024-02"): (40.0, 20.0),
@@ -121,13 +121,13 @@ class TestMultiStage:
         upstream = _stage(
             name="ord", dimensions=["orders.id", "orders.region"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="amt")],
-            filter=["orders.amount <= avg(orders.amount, partition_by=orders.customer_id)"],
+            filters=["orders.amount <= avg(orders.amount, partition_by=orders.customer_id)"],
         )
         downstream = _stage(
             population="ord", dimensions=["ord.region"],
             metrics=[QueryMetric(metric="count(ord.*)", alias="n"), QueryMetric(metric="sum(ord.amt)", alias="s"),
                      QueryMetric(metric="sum(ord.amt, partition_by=[])", alias="grand")],
-            filter=["ord.amt >= avg(ord.amt, partition_by=ord.region)"],
+            filters=["ord.amt >= avg(ord.amt, partition_by=ord.region)"],
         )
         got = table(await exec_engine.execute([upstream, downstream]))
         assert {r["ord.region"]: (r["n"], r["s"], r["grand"]) for r in got} == {
@@ -144,7 +144,7 @@ class TestMultiStage:
             population="sp", dimensions=["sp.region"],
             metrics=[QueryMetric(metric="count(sp.*)", alias="n"), QueryMetric(metric="sum(sp.amt)", alias="s"),
                      QueryMetric(metric="sum(sp.amt, partition_by=[])", alias="grand")],
-            filter=["sp.amt > avg(sp.amt, partition_by=sp.region)"],
+            filters=["sp.amt > avg(sp.amt, partition_by=sp.region)"],
         )
         got = table(await exec_engine.execute([upstream, downstream]))
         assert got == [{"sp.region": "North", "n": 1, "s": 70.0, "grand": 70.0}]

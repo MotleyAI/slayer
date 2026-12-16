@@ -379,7 +379,7 @@ class TestOrderOnlyTransform:
             population="orders",
             time_dimensions=_MONTH,
             metrics=[QueryMetric(metric="cumsum(sum(orders.amount))", alias="cs")],
-            filter=["cs > 5"],
+            filters=["cs > 5"],
             order=[OrderItem.model_validate({"field": "rank(sum(orders.amount), direction='desc')", "direction": "desc"})],
         )
         sql = await _sql(engine, query)
@@ -811,7 +811,7 @@ class TestWindowedOrderOnly:
                 date_range=["2025-02-01", "2025-02-28"],
             )],
             metrics=[QueryMetric(metric="count(orders.id)")],
-            filter=["orders.status = 'paid'"],
+            filters=["orders.status = 'paid'"],
             order=[OrderItem.model_validate({"field": "sum(orders.amount, window='90d')", "direction": "desc"})],
         )
         sql = await _sql(engine, query)
@@ -840,7 +840,7 @@ class TestWindowedOrderOnly:
             population="orders",
             time_dimensions=_MONTH,
             metrics=[QueryMetric(metric="sum(orders.amount, window='90d')", alias="w90")],
-            filter=["w90 > 0"],
+            filters=["w90 > 0"],
             order=[OrderItem.model_validate({"field": "sum(orders.amount, window='90d')", "direction": "desc"})],
         )
         sql = await _sql(engine, query)

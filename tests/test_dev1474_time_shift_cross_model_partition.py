@@ -439,7 +439,7 @@ class TestShiftedCteJoinedFilter:
                 QueryMetric(metric="sum(orders.order_total)"),
                 QueryMetric(metric="time_shift(sum(orders.order_total), -1)", alias="prev"),
             ],
-            filter=["stores.name = 'North'"],
+            filters=["stores.name = 'North'"],
         )
         sql = await _gen(query, _orders(), extra_datasets=[_stores(), _regions()])
         shifted = _shifted_body(sql)

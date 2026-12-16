@@ -234,7 +234,7 @@ class TestPostgresQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed'"],
+            "filters": ["orders.status == 'completed'"],
         })
         result = await pg_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -243,7 +243,7 @@ class TestPostgresQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.total > 100"],
+            "filters": ["orders.total > 100"],
         })
         result = await pg_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3  # 200, 150, 300
@@ -308,7 +308,7 @@ class TestPostgresQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         })
         result = await pg_env.execute(query=query)
         assert result.data[0]["orders._count"] == 5  # 3 completed + 2 pending
@@ -1114,7 +1114,7 @@ async def test_filter_on_windowed_column_postgres(planets_pg_env):
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
-        filter=["planets.rn <= 3"],
+        filters=["planets.rn <= 3"],
     )
     result = await engine.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
@@ -1355,7 +1355,7 @@ class TestDev1645ValidPostgres:
         query = SlayerQuery.model_validate({
             "population": "accounts",
             "metrics": [{"metric": "count(accounts.*)", "alias": "cnt"}],
-            "filter": ["accounts.is_inactive == True"],
+            "filters": ["accounts.is_inactive == True"],
         })
         result = await pg_dev1645.execute(query=query)
         assert result.data[0]["cnt"] == 2  # two Dormant rows
@@ -1566,7 +1566,7 @@ class TestPostgresReservedWordModel:
             "population": "grant",
             "dimensions": ["grant.namespace"],
             "metrics": [{"metric": "sum(grant.amount)"}],
-            "filter": ["grant.amount > 60"],
+            "filters": ["grant.amount > 60"],
         })
         result = await pg_reserved.execute(query=query)
         by_ns = {r["grant.namespace"]: float(r["grant.amount_sum"]) for r in result.data}

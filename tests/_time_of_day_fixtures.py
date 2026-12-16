@@ -105,12 +105,12 @@ def ids(resp: SlayerResponse) -> set[int]:
 
 
 async def filtered_ids(engine: SlayerQueryEngine, *filters: str, **extra: Any) -> set[int]:
-    return ids(await engine.execute(q(dimensions=["shifts.id"], filter=list(filters), **extra)))
+    return ids(await engine.execute(q(dimensions=["shifts.id"], filters=list(filters), **extra)))
 
 
 async def value_of(engine: SlayerQueryEngine, expression: str, *, row: int = 1, **extra: Any) -> Any:
     """``expression`` as a dimension at ``shifts.id = row``."""
-    resp = await engine.execute(q(dimensions=[d(expression)], filter=[f"shifts.id = {row}"], **extra))
+    resp = await engine.execute(q(dimensions=[d(expression)], filters=[f"shifts.id = {row}"], **extra))
     assert len(resp.data) == 1, resp.data
     return resp.data[0]["v"]
 

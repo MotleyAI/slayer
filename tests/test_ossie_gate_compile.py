@@ -68,7 +68,7 @@ async def wide_table(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator
 
 async def _outcome(engine: SlayerQueryEngine, case: WideCase) -> str:
     try:
-        await engine.execute(case.query, conformance=STRICT, dry_run=True)
+        await engine.execute(case.query, conformance=STRICT, result_binding=case.binding, dry_run=True)
     except OssieQueryError as error:
         return error.code
     return "sql"

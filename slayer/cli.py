@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field, ValidationError
 from slayer import usage_reporting
 from slayer import otel
 from slayer.async_utils import run_sync
-from slayer.core.enums import Conformance
+from slayer.core.enums import Conformance, ResultBinding
 from slayer.core.deprecation import deprecations_on_one_line, unshown
 from slayer.core.document_text import parse_document_text
 from slayer.core.errors import OssieQueryError, SlayerError
@@ -727,7 +727,13 @@ examples:
         "--conformance",
         choices=[c.value for c in Conformance],
         default=Conformance.SLAYER.value,
-        help="slayer (default) or ossie-l3: accept only Ossie Layer 3 queries, with Ossie's error codes and output names",
+        help="slayer (default) or ossie-l3: accept only Ossie Layer 3 queries, with Ossie's error codes and result names",
+    )
+    query_parser.add_argument(
+        "--result-binding",
+        choices=[b.value for b in ResultBinding],
+        default=None,
+        help="Under ossie-l3: json (default; columns named by whole reference) or sql (names may repeat)",
     )
     query_parser.add_argument(
         "--refine",
@@ -2066,6 +2072,7 @@ def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straigh
         explain=bool(args.explain),
         refine=refine,
         conformance=args.conformance,
+        result_binding=getattr(args, "result_binding", None),
     )
     usage_reporting.observe_executed(result)
 
@@ -2076,20 +2083,21 @@ def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straigh
         return
 
     if args.format == "json":
-        print(encode_json(result.data, indent=2))
+        positional = getattr(args, "result_binding", None) == ResultBinding.SQL.value
+        print(encode_json({"columns": result.columns, "rows": result.rows} if positional else result.data, indent=2))
     else:
         if args.explain:
             print(f"SQL:\n{result.sql}\n")
             print("Query Plan:")
-        if not result.data:
+        if not result.data and not result.rows:
             print("No results.")
             return
         header = " | ".join(result.columns)
         separator = " | ".join("-" * len(c) for c in result.columns)
         print(header)
         print(separator)
-        for row in result.data:
-            print(" | ".join(result._format_value(column=c, value=row.get(c, "")) for c in result.columns))
+        for cells in result.formatted_rows():
+            print(" | ".join(cells))
         if not args.explain:
             print(f"\n{result.row_count} row(s)")
 

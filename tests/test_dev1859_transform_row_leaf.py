@@ -141,7 +141,7 @@ class TestGrainRefiningLeafRejected:
 
     async def test_filter_position(self, exec_engine):
         q = _q(time_dimensions=month_td(),
-               filter=["cumsum(sales.weight) > 0"],
+               filters=["cumsum(sales.weight) > 0"],
                metrics=[QueryMetric(metric="sum(sales.revenue)", alias="r")])
         with pytest.raises(ValueError) as ei:
             await exec_engine.execute(q)
@@ -257,7 +257,7 @@ class TestLastOverShiftComposition:
             time_dimensions=month_td(), dimensions=["sales.store"],
             metrics=["sum(sales.revenue)",
                       QueryMetric(metric="change(sum(sales.revenue))", alias="ch")],
-            filter=["last(change(sum(sales.revenue))) < 0"]))
+            filters=["last(change(sum(sales.revenue))) < 0"]))
         rows = [(r["sales.store"], month_key(r["sales.ordered_at"]), r["ch"])
                 for r in resp.data]
         assert len(rows) == 3  # no duplicate broadcast rows

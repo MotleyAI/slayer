@@ -519,7 +519,7 @@ async def test_a_bare_alias_reads_as_the_native_query_reads_it(scott: SlayerQuer
     text = ("SELECT emp.deptno, sum(emp.sal) AS total FROM scott_model.emp GROUP BY 1 HAVING total > 9000 ORDER BY 1 "
             "WITH (native_names = TRUE)")
     native = {"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric": "sum(emp.sal)", "alias": "total"}],
-              "filter": ["total > 9000"], "order": [{"field": "emp.deptno"}]}
+              "filters": ["total > 9000"], "order": [{"field": "emp.deptno"}]}
     assert_rows(await run(scott, text), [(20, 10875), (30, 9400)], backend=backend)
     assert_rows(await run(scott, text), await _rows(scott, native), backend=backend)
 
@@ -536,7 +536,7 @@ async def test_native_names_keeps_each_written_conjunct(scott: SlayerQueryEngine
                                                         filters: list[str]) -> None:
     [query] = await converted(scott, f"SELECT emp.deptno, count(emp.*) AS n FROM emp WHERE {where} GROUP BY 1 "
                                      "WITH (native_names = TRUE)")
-    assert query["filter"] == filters
+    assert query["filters"] == filters
 
 
 @MODULE_LOOP

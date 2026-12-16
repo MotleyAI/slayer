@@ -82,7 +82,7 @@ class TestLoweringOnEveryDialect:
     async def test_having_lowers_like_projection(self, dialect: str) -> None:
         """The post-aggregation filter path applies the same lowering."""
         tree = await _statement(
-            dialect, "count(orders.*)", dimensions=["orders.region"], filter=["sum(orders.flag) > 1", "max(orders.flag) = true"],
+            dialect, "count(orders.*)", dimensions=["orders.region"], filters=["sum(orders.flag) > 1", "max(orders.flag) = true"],
         )
         having = _nodes(tree, exp.Having)[0]
         for agg in (*_nodes(having, exp.Sum), *_nodes(having, exp.Max)):
@@ -147,7 +147,7 @@ class TestBooleansInNumericPositions:
     async def test_compared_with_numeric_expressions(self, dialect: str) -> None:
         """A boolean compared with a numeric scalar or aggregate reads as its integer."""
         tree = await _statement(
-            dialect, "count(orders.*)", dimensions=["orders.region"], filter=["orders.flag = abs(orders.amount)", "max(orders.flag) = count(orders.*)"],
+            dialect, "count(orders.*)", dimensions=["orders.region"], filters=["orders.flag = abs(orders.amount)", "max(orders.flag) = count(orders.*)"],
         )
         assert _bare_flags(_nodes(tree, exp.Where)[0]) == [], tree.sql(dialect=dialect)
         having = _nodes(tree, exp.Having)[0].this
@@ -157,7 +157,7 @@ class TestBooleansInNumericPositions:
 
     @pytest.mark.parametrize("dialect", SQLGLOT_NAMES)
     async def test_boolean_compared_with_a_boolean_stays_boolean(self, dialect: str) -> None:
-        tree = await _statement(dialect, "count(orders.*)", filter=["orders.flag = true"])
+        tree = await _statement(dialect, "count(orders.*)", filters=["orders.flag = true"])
         where = _nodes(tree, exp.Where)[0]
         assert not [c for c in where.find_all(exp.Cast) if _int_cast(c)], where.sql(dialect=dialect)
 
@@ -165,7 +165,7 @@ class TestBooleansInNumericPositions:
     @pytest.mark.parametrize("dialect", SQLGLOT_NAMES)
     async def test_having_boolean_compared_with_a_boolean_stays_boolean(self, dialect: str) -> None:
         """``max(flag) = true`` compares two booleans: neither side reads as an integer."""
-        tree = await _statement(dialect, "count(orders.*)", dimensions=["orders.region"], filter=["max(orders.flag) = true"])
+        tree = await _statement(dialect, "count(orders.*)", dimensions=["orders.region"], filters=["max(orders.flag) = true"])
         having = _nodes(tree, exp.Having)[0]
         # Only the aggregate's own lowering / restore casts may appear (SQLite / MySQL spell BOOLEAN as an int).
         stray = [c for c in having.find_all(exp.Cast) if not isinstance(c.parent, exp.Max) and not isinstance(c.this, exp.Max)]
@@ -264,7 +264,7 @@ class TestSqlServerPredicateValues:
     async def test_conditions_stay_bare(self) -> None:
         tree = await _statement(
             "tsql", "sum(orders.amount) > 50", "sum(orders.amount)", dimensions=["orders.region"],
-            filter=["orders.amount > 15", "sum(orders.amount) > 50"],
+            filters=["orders.amount > 15", "sum(orders.amount) > 50"],
         )
         assert isinstance(_nodes(tree, exp.Where)[0].this, exp.GT)
         assert isinstance(_nodes(tree, exp.Having)[0].this, exp.GT)

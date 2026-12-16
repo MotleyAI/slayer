@@ -54,7 +54,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "max(price) > 1"
     ],
     "metrics": [

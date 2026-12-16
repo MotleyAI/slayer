@@ -73,7 +73,7 @@ class TestErrorModeRefusesExcludedFilters:
         _, engine = exec_backend
         resp = await engine.execute(error_q(
             dimensions=["customers.tier"], metrics=[CM],
-            filter=["customers.tier = 'bronze' OR orders.channel = 'app'"]))
+            filters=["customers.tier = 'bronze' OR orders.channel = 'app'"]))
         by = rows_by(resp, "customers.tier")
         for tier, spend in {"gold": 160.0, "silver": 230.0, "bronze": 40.0}.items():
             assert float(by[(tier,)]["cm"]) == pytest.approx(spend), tier
@@ -82,7 +82,7 @@ class TestErrorModeRefusesExcludedFilters:
         """An ambiguous correlation hop fails closed in every mode — not an
         error-mode concern, but it must not be masked by it."""
         _, engine = exec_backend_amb
-        query = error_q(population="tickets", metrics=[SM], filter=["tickets.effort > 2"])
+        query = error_q(population="tickets", metrics=[SM], filters=["tickets.effort > 2"])
         with pytest.raises(UnresolvableDimensionRelationshipError):
             await engine.execute(query)
 
