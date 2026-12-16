@@ -238,7 +238,6 @@ REFUSED: dict[tuple[str, str], tuple[str, Clause]] = {
     ("harvested/afa57e915030.yaml", "revenue"): ("UnknownMetricError", OPAQUE_ENTRY),
     ("harvested/9ce985c625be.yaml", "now_metric"): ("NoRowSourceError", MODEL_METRICS_AGGREGATE),
     ("harvested/f1524852a37b.yaml", "revenue"): ("NoRowSourceError", OPAQUE_ENTRY),
-    ("harvested/e247f65fd38d.yaml", "revenue"): ("NoRowSourceError", OPAQUE_ENTRY),
     ("harvested/3c80d6be079f.yaml", "revenue"): ("NoRowSourceError", OPAQUE_ENTRY),
     ("compliance/wide_table/retail/retail_model.ossie.yaml", "order_less_return"): (
         "UnsafeRelationshipInputError", SEVERAL_DATASETS),
@@ -253,9 +252,9 @@ UNRESOLVED: dict[tuple[str, str], str] = {
     ("harvested/a672210fdf80.yaml", "revenue"): "orders.status",
 }
 
-#: (document, metric) whose runnable form SLayer's expression reader rejects: loaded not evaluable.
+#: (document, metric) with a dialect entry SLayer's expression reader rejects: loaded not evaluable.
 UNPARSEABLE: set[tuple[str, str]] = {(f"harvested/{doc}.yaml", "revenue") for doc in (
-    "b5acc1610458", "acc7a45ea12d", "9899247a0a77")}
+    "b5acc1610458", "acc7a45ea12d", "9899247a0a77", "e247f65fd38d")}
 
 
 def expected_outcomes(data: dict[str, Any]) -> dict[str, str]:
@@ -454,14 +453,15 @@ NOT_EVALUABLE: set[tuple[str, str, str]] = {
     ("harvested/c1d8d6238f23.yaml", "revenue_per_customer", "source measure"),
     ("harvested/13d4887cf5b6.yaml", "total_revenue", _UNQUALIFIED),
     ("harvested/d487d9238326.yaml", "total_amount", _UNQUALIFIED),
-    ("harvested/b5acc1610458.yaml", "revenue", "unparseable"),
     ("harvested/0d953c32cf7a.yaml", "order_count", "no readable SQL"),
     ("harvested/84cb40a0fc81.yaml", "total", "foreign qualifier"),
     ("harvested/c5158d8027e8.yaml", "total", "foreign qualifier"),
     ("harvested/c1e71971c4ef.yaml", "order_count", "no readable SQL"),
-    *((f"harvested/{doc}.yaml", "revenue", "unparseable") for doc in (
-        "9899247a0a77", "d73907c70f5d", "19c13d899302", "acc7a45ea12d", "fbd2c1ccc056", "1bcbbc65593d")),
-    *((f"harvested/{doc}.yaml", "revenue", "aggregate over no dataset") for doc in ("607603b390ae", "c5cd9d21b9c8")),
+    *((f"harvested/{doc}.yaml", "revenue", "no readable SQL") for doc in (
+        "b5acc1610458", "d73907c70f5d", "19c13d899302", "acc7a45ea12d", "fbd2c1ccc056", "1bcbbc65593d",
+        "607603b390ae", "e247f65fd38d", "32bbf7739824", "5f145e78dd1b", "602fcc763476", "a386ff594ee6",
+        "fbe9b0606816")),
+    ("harvested/c5cd9d21b9c8.yaml", "revenue", "aggregate over no dataset"),
     *((f"harvested/{doc}.yaml", "revenue", _UNQUALIFIED) for doc in (
         "f1eda0024d1a", "daec32e3d2ec", "d259b9d60554", "30ddcef290d0", "50d8833ec195", "ed3f53ed8879",
         "6bf82eab971e", "28ad41d158ec", "5706ee5aedaa", "ae8c03d47ec9", "035a9d1df08a", "e4d18fcce227",
@@ -470,15 +470,14 @@ NOT_EVALUABLE: set[tuple[str, str, str]] = {
         "83f3e7992b72", "dd6b8d250d41", "29395a1b21b6", "b85758e95e82", "1c6e2e00025b", "e4278950a21a",
         "57a09196ed46", "79e7beb0014a", "107eccdd69ec", "1df99c9581d4", "31bfc0f71c24", "33b0cb4d3fee",
         "45f6332b94bf", "7de0c0e27cf9", "9ab30c23b055", "be0935ac40ec", "fe7da6ef0d64", "06849716867d",
-        "0e2af618b283", "18fb2412c724", "292170c3b129", "32bbf7739824", "34e10d2b9762", "356f8f33695b",
+        "0e2af618b283", "18fb2412c724", "292170c3b129", "34e10d2b9762", "356f8f33695b", "9899247a0a77",
         "357824d0a0b3", "4013493a18ed", "413dc03bc11a", "4b9f6d5c6278", "4f5bcc3e4847", "4f83685e21d1",
         "5173cd3c22dd", "51a76e761eeb", "532d61214f24", "53ec7e873eba", "5d8c5996b36f", "5da81e7c65c9",
-        "5dbeaf905007", "5ddaf8d13c1b", "5f145e78dd1b", "602fcc763476", "697e28e2e488", "7257579f74f4",
+        "5dbeaf905007", "5ddaf8d13c1b", "697e28e2e488", "7257579f74f4",
         "7bd2eb5bd462", "7c84560c6c7a", "8011327b3775", "85a9a67bf6cf", "8f1b5e456ed9", "9647077bfcb3",
-        "9e31c3178969", "a0ad84cb05d9", "a283c3e9b787", "a30d6a728717", "a386ff594ee6", "aa2cb19c5b40",
+        "9e31c3178969", "a0ad84cb05d9", "a283c3e9b787", "a30d6a728717", "aa2cb19c5b40",
         "c394d4ee5052", "c6a3be256a76", "cb9828975b2d", "d00459855f17", "d19f58a5773d", "d2d7a380f9bf",
-        "d660e555350d", "dddc135592bc", "e3301ecdcf9f", "e5ff6b0b40a2", "ed394307fc70", "f33f04cc73d1",
-        "fbe9b0606816")),
+        "d660e555350d", "dddc135592bc", "e3301ecdcf9f", "e5ff6b0b40a2", "ed394307fc70", "f33f04cc73d1")),
 }
 
 

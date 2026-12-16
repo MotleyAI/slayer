@@ -38,9 +38,7 @@ from slayer.sql.dialects import dialect_for_ds_type, ossie_token
 from slayer.sql.naming import as_sql_dialect
 from slayer.sql.ossie_source import measure_relation_of
 from slayer.sql.root_scope import qualified_siblings
-from slayer.sql.ossie_dialects import (
-    OSSIE_SQL, source_digest, translated_portable,
-)
+from slayer.sql.ossie_dialects import OSSIE_SQL, metric_translation, source_digest
 from slayer.storage.document_mapping import (
     core_field_expression, core_source, named_as_unset, portable_form, validity_errors,
 )
@@ -145,18 +143,17 @@ _portable = portable_form
 
 
 def runnable_metric(expression: OssieExpression, *, target: str) -> tuple[Expression, str | None]:
-    """A metric runs its portable ``sql``: one without it gets an in-memory one (``translated_portable``)."""
+    """A metric runs its portable ``sql``: one without it gets an in-memory one (``metric_translation``)."""
     entries = [DialectEntry(dialect=d.dialect, expression=d.expression) for d in expression.nonportable_dialects or []]
     if expression.sql is not None and not entries:
         return expression.sql, None
     obj = ExpressionObject(sql=expression.sql, nonportable_dialects=entries or None)
     if _portable(expression) is not None:
         return obj, None
-    text = translated_portable(entries, target=target)
-    if text is not None:
-        return obj.model_copy(update={"sql": text}), None
-    found = ", ".join(dict.fromkeys(e.dialect for e in entries)) or "none"
-    return obj, f"has no readable SQL expression (dialects: {found})"
+    translation = metric_translation(entries, target=target)
+    if translation.text is None:
+        return obj, translation.reason
+    return obj.model_copy(update={"sql": translation.text}), None
 
 
 def _source(dataset: OssieDataset, *, reader: str) -> dict[str, Any]:
