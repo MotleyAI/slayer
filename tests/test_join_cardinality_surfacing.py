@@ -67,7 +67,7 @@ class TestModelRender:
             join = payload["relationships"][0]
             assert join["cardinality"] == "many_to_one"
 
-    async def test_json_columns_carry_unique(self) -> None:
+    async def test_json_carries_unique_keys(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             storage = YAMLStorage(base_dir=tmp)
             await storage.save_datasource(
@@ -80,8 +80,7 @@ class TestModelRender:
                 dataset=model, storage=storage, engine=None, format="json"
             )
             payload = json.loads(out)
-            email = next(c for c in payload["fields"] if c["name"] == "email")
-            assert email["unique"] is True
+            assert payload["unique_keys"] == [["email"]]
 
     async def test_markdown_shows_cardinality(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

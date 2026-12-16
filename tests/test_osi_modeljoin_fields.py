@@ -76,9 +76,7 @@ async def test_yaml_roundtrip_preserves_join_fields() -> None:
         loaded = await storage.get_dataset("orders", data_source="testds")
         assert loaded is not None
         assert loaded.relationships[0].description == "Each order has one customer."
-        assert loaded.relationships[0].meta == {
-            "osi_ai_context": {"instructions": "Each order has one customer."}
-        }
+        assert loaded.relationships[0].ai_context == {"instructions": "Each order has one customer."}
 
 
 async def test_sqlite_roundtrip_preserves_join_fields() -> None:
@@ -88,6 +86,4 @@ async def test_sqlite_roundtrip_preserves_join_fields() -> None:
         loaded = await storage.get_dataset("orders", data_source="testds")
         assert loaded is not None
         assert loaded.relationships[0].description == "Each order has one customer."
-        assert loaded.relationships[0].meta["osi_ai_context"]["instructions"] == (
-            "Each order has one customer."
-        )
+        assert loaded.relationships[0].ai_context == {"instructions": "Each order has one customer."}

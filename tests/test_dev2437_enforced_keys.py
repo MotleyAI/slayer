@@ -300,13 +300,12 @@ class TestDrift:
 # Save validation
 # --------------------------------------------------------------------------- #
 class TestSaveValidation:
-    @pytest.mark.parametrize("key", [["customer_id"], ["tier"]], ids=["primary_key", "unique_field"])
-    async def test_a_declared_key_is_accepted(self, key: list[str]) -> None:
-        """A primary key or a unique field may be recorded as enforced."""
+    @pytest.mark.parametrize(("key", "declared"), [(["customer_id"], {}), (["tier"], {"unique_keys": [["tier"]]})],
+                             ids=["primary_key", "unique_field"])
+    async def test_a_declared_key_is_accepted(self, key: list[str], declared: dict[str, Any]) -> None:
+        """A primary key or a unique key may be recorded as enforced."""
         async with engine("duckdb", CLEAN) as eng:
-            customers = customers_dataset(enforced_keys=[key])
-            customers = customers.model_copy(update={"fields": [
-                f.model_copy(update={"unique": True}) if f.name == "tier" else f for f in customers.fields]})
+            customers = customers_dataset(enforced_keys=[key], **declared)
             await eng.storage.save_dataset(customers)
             stored = await _stored(eng, "customers", data_source=DS)
         assert stored.enforced_keys == [key]
@@ -322,7 +321,7 @@ class TestSaveValidation:
         assert stored.enforced_keys == [["customer_id"]]
 
     @pytest.mark.parametrize("backing", [
-        pytest.param({"sql": "SELECT * FROM customers"}, id="sql"),
+        pytest.param({"source": "SELECT * FROM customers"}, id="query"),
         pytest.param({"source_queries": [{"population": "customers",
                                           "dimensions": ["customers.customer_id", "customers.region"]}]},
                      id="backing-query"),
@@ -337,9 +336,9 @@ class TestSaveValidation:
             assert await eng.storage.get_dataset("customers_sql", data_source=DS) is None
 
     @pytest.mark.parametrize("update", [
-        pytest.param({"sql_table": "customers_v2"}, id="sql_table"),
-        pytest.param({"sql_table": None, "sql": "SELECT * FROM customers_v2"}, id="sql"),
-        pytest.param({"sql_table": None, "source_queries": [
+        pytest.param({"source": "customers_v2"}, id="table"),
+        pytest.param({"source": "SELECT * FROM customers_v2"}, id="query"),
+        pytest.param({"source": None, "source_queries": [
             {"population": "customers", "dimensions": ["customers.customer_id", "customers.region"]}]},
             id="backing-query"),
     ])
@@ -354,7 +353,7 @@ class TestSaveValidation:
             assert stored.enforced_keys == [["customer_id"]]
             await eng.storage.save_dataset(SlayerDataset.model_validate({**stored.model_dump(), **update}))
             repointed = await _stored(eng, "customers", data_source=DS)
-        assert (repointed.sql_table, repointed.sql) == (update.get("sql_table"), update.get("sql"))
+        assert repointed.source == update["source"]
         assert bool(repointed.source_queries) == ("source_queries" in update)
         assert repointed.enforced_keys == []
 

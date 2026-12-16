@@ -1455,8 +1455,8 @@ async def test_a_fields_ai_context_reaches_inspect_and_search(tmp_path: Path, ki
     orders = await must_get(storage, "orders")
     amount = orders.get_field("amount")
     assert amount is not None
-    assert amount.meta is not None
-    assert amount.meta["osi_nonportable_extensions"] == [{"vendor_name": "SNOWFLAKE", "data": {"unit": "usd"}}]
+    assert amount.ai_context == {"instructions": "Gross order value.", "synonyms": ["revenue", "gross"]}
+    assert amount.nonportable_extensions == [{"vendor_name": "SNOWFLAKE", "data": {"unit": "usd"}}]
     await storage.save_dataset(orders)
     assert await text_of(storage) == AI_AMOUNT
     await storage.save_dataset(orders.model_copy(update={"description": "One row per order."}))

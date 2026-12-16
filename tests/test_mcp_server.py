@@ -48,6 +48,7 @@ from slayer.mcp.server import (
 )
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._dataset_access_fixtures import outcome
 from tests._usage_reporting_helpers import free_port
 
 
@@ -221,7 +222,7 @@ DatasetField(name="revenue", expression="amount", label="Revenue", description="
         assert result.startswith("# Dataset: `test`")
         assert "A test model used in unit tests." in result
         assert "**data_source:** `test`" in result
-        assert "**sql_table:** `public.t`" in result
+        assert "**source:** `public.t`" in result
         assert "## Filters (dataset-level)" in result
         assert "`deleted_at IS NULL`" in result
         assert "## Fields (3)" in result
@@ -647,8 +648,7 @@ DatasetField(name="val", expression="val", filter="val > 0", datatype=DataType.F
             "entity_type": "dataset", "reference": "jsqlshow", "compact": False, "format": "json", "num_rows": 0, "show_sql": True,
         })
         parsed = json.loads(result)
-        assert "sql" in parsed
-        assert parsed["sql"] == "SELECT id, val FROM raw_table"
+        assert parsed["source"] == "SELECT id, val FROM raw_table"
         for c in parsed["fields"]:
             assert "sql" in c
             assert "filter" in c
@@ -856,21 +856,16 @@ class TestInspectModelSectionGating:
         assert "reachable_dimensions" not in parsed
         assert "reachable_measures" not in parsed
 
-    async def test_reachable_fields_depth_kwarg_has_no_effect(self, mcp_server, storage: YAMLStorage) -> None:
-        """The removed ``reachable_fields_depth`` kwarg is silently dropped and has
-        no effect: output is byte-identical to the call without it, no ## Reachable."""
+    async def test_reachable_fields_depth_kwarg_is_refused(self, mcp_server, storage: YAMLStorage) -> None:
+        """The removed ``reachable_fields_depth`` kwarg is refused, naming it and the tool."""
         await self._save_rich_dataset(storage)
-        result_with = await _call(
-            mcp_server, name="inspect",
-            arguments={"entity_type": "dataset", "reference": "rich", "compact": False, "reachable_fields_depth": 5},
-        )
-        result_without = await _call(
-            mcp_server, name="inspect",
-            arguments={"entity_type": "dataset", "reference": "rich", "compact": False},
-        )
-        assert result_with == result_without
-        assert "## Reachable" not in result_with
-        assert "Reachable via joins" not in result_with
+        with pytest.raises(ToolError) as exc_info:
+            await _call(
+                mcp_server, name="inspect",
+                arguments={"entity_type": "dataset", "reference": "rich", "compact": False, "reachable_fields_depth": 5},
+            )
+        assert "reachable_fields_depth" in str(exc_info.value)
+        assert "inspect" in str(exc_info.value)
 
     async def test_no_reachable_via_joins_heading_anywhere(self, mcp_server, storage: YAMLStorage) -> None:
         """Invariant: ## Reachable via joins and reachable_* JSON keys never appear,
@@ -1437,10 +1432,6 @@ class TestCreateModel:
             "name": "orders",
             "sql_table": "public.orders",
             "data_source": "test_ds",
-            "dimensions": [
-                {"name": "id", "sql": "id", "type": "number", "primary_key": "true"},
-                {"name": "status", "sql": "status", "type": "string"},
-            ],
             "metrics": [
                 {"name": "revenue", "sql": "amount"},
             ],
@@ -1496,7 +1487,7 @@ class TestCreateModel:
         })
         assert "Error" in result
         assert "query" in result
-        assert "sql_table" in result
+        assert "source" in next(line for line in result.splitlines() if line.startswith("Error"))
 
     async def test_create_from_query_rejects_data_source(self, mcp_server) -> None:
         result = await _call(mcp_server, name="create_dataset", arguments={
@@ -1516,7 +1507,6 @@ class TestCreateModel:
         result = await _call(mcp_server, name="create_dataset", arguments={
             "name": "summary",
             "query": {"population": "orders", "metrics": ["sum(orders.amount)"]},
-            "dimensions": [],
             "metrics": [],
         })
         # Should route to query path (fails on missing datasource), not mixed-param error
@@ -2044,12 +2034,12 @@ class TestEditModel:
         await storage.save_dataset(SlayerDataset(
             name="orders", sql_table="t", data_source="test"
         ))
-        result = await _call(mcp_server, name="edit_dataset", arguments={
+        _, result = await outcome(_call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
             "sql_table": "new_t",
             "sql": "SELECT 1",
-        })
-        assert "mutually exclusive" in result or "Specify at most one" in result
+        }))
+        assert "`sql_table`" in result and "`sql`" in result
 
     # --- meta round-trip pins ---
 

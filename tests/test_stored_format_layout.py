@@ -624,8 +624,8 @@ async def test_a_merged_import_keeps_a_crossing_relationships_ossie_content(tmp_
     result = await import_osi(storage=storage, path=path, data_source=DS)
     assert result.refused == []
     [rel] = (await must_get(storage, "tickets")).relationships
-    assert (rel.meta or {}).get("osi_ai_context") == "Each ticket's order."
-    assert (rel.meta or {}).get("osi_nonportable_extensions") == [foreign]
+    assert rel.ai_context == "Each ticket's order."
+    assert rel.nonportable_extensions == [foreign]
 
 
 async def test_a_merged_import_reports_the_datasource_model_stored(tmp_path: Path) -> None:

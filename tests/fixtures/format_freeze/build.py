@@ -116,8 +116,9 @@ def _datasource_model_datasets() -> list[SlayerDataset]:
         access_tags=["support"], default_time_dimension="opened_at", meta={"team": "support"},
         aggregations=[Aggregation(name="trimmed_sum", expression="SUM(CASE WHEN {value} < 100 THEN {value} END)")],
         enforced_keys=[["ticket_id", "status"]],
+        primary_key=["ticket_id"], unique_keys=[["agent_team", "ticket_id"]],
         fields=[
-            _field("ticket_id", primary_key=True), _field("agent_id"), _field("queue_id"), _field("site_id"),
+            _field("ticket_id"), _field("agent_id"), _field("queue_id"), _field("site_id"),
             _field("return_id"),
             _field("status", hidden=True, group_labels=["Triage"]),
             _field("labels", DataType.ARRAY, element_type=DataType.STRING),
@@ -148,6 +149,11 @@ def _datasource_model_datasets() -> list[SlayerDataset]:
                            query_variables={"state": "open"},
                            fields=[DatasetField(name="status", datatype=DataType.STRING)])
     sites = SlayerDataset(name="sites", data_source=DS, sql_table="sites", fields=[_field("site_id", primary_key=True)])
+    shifts = SlayerDataset(name="shifts", data_source=DS, sql_table="shifts", primary_key=["shift_day", "agent_team"],
+                           fields=[_field("shift_day"), _field("agent_id"), _field("agent_team", expression="agents.team")],
+                           relationships=[DatasetRelationship(to="agents", from_columns=["agent_id"],
+                                                              to_columns=["agent_id"],
+                                                              cardinality=RelationshipCardinality.MANY_TO_ONE)])
     oddly = SlayerDataset(name="tickets/2024 Q1", data_source=DS, sql_table="Tickets2024",
                           fields=[_field("ticket_id")])
     long = SlayerDataset(name=LONG_NAME, data_source=DS, sql_table="ticket_history", fields=[_field("ticket_id")])
@@ -155,7 +161,7 @@ def _datasource_model_datasets() -> list[SlayerDataset]:
                             fields=[_field("return_id", primary_key=True), _field("order_id"), _field("line")],
                             relationships=[DatasetRelationship(to="orders", from_columns=["order_id", "line"],
                                                                to_columns=["order_id", "line"])])
-    return [agents, queues, sites, tickets, backed, oddly, long, returns]
+    return [agents, queues, sites, shifts, tickets, backed, oddly, long, returns]
 
 
 def _ledger_text() -> str:

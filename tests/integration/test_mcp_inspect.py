@@ -260,7 +260,7 @@ class TestInspectModelEndToEnd:
         assert result.startswith("# Dataset: `orders`")
         assert "Orders model used in integration tests." in result
         assert "**data_source:** `test_sqlite`" in result
-        assert "**sql_table:** `orders`" in result
+        assert "**source:** `orders`" in result
         assert "**row_count:** 6" in result
 
         # Fields table (7 declared; v2 has a unified fields table).

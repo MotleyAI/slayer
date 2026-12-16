@@ -43,8 +43,9 @@ Facts the plan rests on (surveyed 2026-12-16):
 17. **Stage outputs declare a composite grain as the stage's `primary_key` and a one-field grain as a `unique_keys` entry**, the existing contract of `models/join-cardinality` › Stage outputs carry their provable uniqueness. `(codex)`
 18. **A legacy `sql` Ossie's rule would read as a table name converts to `SELECT * FROM <text>`.** `(codex)`
 19. **The undeclared-argument refusal is proven with a raw `tools/call`**; the check sits wherever that test shows the arguments are still visible. `(codex)`
-20. **Payload version 5** — rejected `(codex)`: decision 6; the freeze corpus holds no flag-carrying member and gains the two new keys.
-21. **A REST freshness contract for bodies carrying `version`** — rejected `(codex)`: "stored = carries `version`" is the DEV-1607 ruling.
+20. **Every SLayer call site and test is respelled to the Ossie keys; files testing the old spellings keep them as input dicts.** Weighed: a typed constructor declaring the old keywords as deprecated. Taken because the type checker refuses an undeclared keyword, and restating every field in a signature until 3.0 costs more than one respelling. `(user)`
+21. **Payload version 5** — rejected `(codex)`: decision 6; the freeze corpus holds no flag-carrying member and gains the two new keys.
+22. **A REST freshness contract for bodies carrying `version`** — rejected `(codex)`: "stored = carries `version`" is the DEV-1607 ruling.
 
 ## Risks / Trade-offs
 

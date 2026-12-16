@@ -14,7 +14,7 @@ import pytest
 from sqlglot import exp
 
 from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.cube.converter import CubeToSlayerConverter
 from slayer.cube.models import CubeProject
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -96,6 +96,17 @@ def _v_dataset(name: str, *, sql_table: str) -> SlayerDataset:
                          fields=[DatasetField(name="v", datatype=DataType.INTEGER)])
 
 
+def _field_2_0(name: str, datatype: str, *, primary_key: bool = False) -> dict[str, Any]:
+    return {"name": name, "datatype": datatype, "primary_key": primary_key, "unique": False, "hidden": False}
+
+
+def _dataset_2_0(name: str, *, sql_table: str, fields: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
+    """A dataset as 2.x stored it standalone."""
+    return {"version": 34, "name": name, "sql_table": sql_table, "query_variables": {}, "data_source": DS,
+            "fields": fields, "metrics": [], "aggregations": [], "relationships": [], "enforced_keys": [],
+            "filters": [], "hidden": False, "access_tags": [], **extra}
+
+
 def _orders_document(source: str) -> str:
     return document_text(datasets=[dataset("orders", source=source, fields=[field("v", datatype="Integer")])])
 
@@ -154,7 +165,7 @@ async def test_qualified_names_keep_every_part(pg: DatasourceConfig, tmp_path: P
 
 @pytest.mark.parametrize("kind", STORAGES)
 async def test_a_migrated_mixed_case_table_still_reads_it(pg: DatasourceConfig, tmp_path: Path, kind: str) -> None:
-    legacy = _v_dataset("artifacts", sql_table="ArtifactsCore").model_dump(mode="json", exclude_none=True)
+    legacy = _dataset_2_0("artifacts", sql_table="ArtifactsCore", fields=[_field_2_0("v", "Integer")])
     storage = await raw_store(backend=kind, base=str(tmp_path / "store") if kind == "yaml" else str(tmp_path),
                               datasource=pg, models=[legacy])
     async with owned_query_engine(storage=storage) as engine:
@@ -169,19 +180,17 @@ async def test_a_migrated_mixed_case_table_still_reads_it(pg: DatasourceConfig, 
 @pytest.mark.parametrize("kind", STORAGES)
 async def test_a_2_0_postgres_store_upgrades(pg: DatasourceConfig, tmp_path: Path, kind: str) -> None:
     """Spec scenario: A 2.0 store upgrades."""
-    orders = SlayerDataset(
-        name="orders", data_source=DS, sql_table="public.Orders",
-        fields=[DatasetField(name="order_id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="customer_id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="amount", datatype=DataType.INTEGER)],
-        relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
+    orders = _dataset_2_0(
+        "orders", sql_table="public.Orders",
+        fields=[_field_2_0("order_id", "Integer", primary_key=True), _field_2_0("customer_id", "Integer", primary_key=True),
+                _field_2_0("amount", "Integer")],
+        relationships=[{"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"], "join_type": "left",
+                        "trusted": False}],
         meta={"osi_ai_context": {"instructions": "one row per order line"}})
-    customers = SlayerDataset(name="customers", data_source=DS, sql_table="public.customers",
-                              fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                                      DatasetField(name="region")])
+    customers = _dataset_2_0("customers", sql_table="public.customers",
+                             fields=[_field_2_0("id", "Integer", primary_key=True), _field_2_0("region", "String")])
     storage = await raw_store(backend=kind, base=str(tmp_path / "store") if kind == "yaml" else str(tmp_path),
-                              datasource=pg, models=[d.model_dump(mode="json", exclude_none=True)
-                                                     for d in (orders, customers)])
+                              datasource=pg, models=[orders, customers])
     query = {"population": "orders", "dimensions": ["customers.region"], "metrics": ["sum(orders.amount)"]}
     async with owned_query_engine(storage=storage) as engine:
         before = (await engine.execute(query)).data

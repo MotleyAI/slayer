@@ -1,6 +1,6 @@
 ## 1. Tests (pr-tests stage)
 
-- [ ] 1.1 Ask approval to align each existing test that pins the retired shape, naming file and change; known so far: `tests/test_dev2243_documents.py::test_a_multi_field_unique_key_is_kept_and_not_a_proof` (pins the drop at load), `tests/test_osi_export_edges.py` (one-field flag from `unique_keys`), `tests/test_dev2475_model_checks.py` ("cannot be declared"), and every test asserting `sql_table`, a dataset `sql`, field flags or `meta["osi_*"]` in serialized output. Tests that only build datasets with the old spellings keep passing through conversion; decide per file whether they become the old-spelling corpus or are respelled.
+- [x] 1.1 Ask approval to align each existing test that pins the retired shape, naming file and change; known so far: `tests/test_dev2243_documents.py::test_a_multi_field_unique_key_is_kept_and_not_a_proof` (pins the drop at load), `tests/test_osi_export_edges.py` (one-field flag from `unique_keys`), `tests/test_dev2475_model_checks.py` ("cannot be declared"), and every test asserting `sql_table`, a dataset `sql`, field flags or `meta["osi_*"]` in serialized output. Tests that only build datasets with the old spellings keep passing through conversion; decide per file whether they become the old-spelling corpus or are respelled.
 - [ ] 1.2 `models/dataset-keys`: key checks at save; the six executed scenarios on DuckDB and SQLite through `make_exec_engine` (`tests/_dev1739_fixtures.py`); key removal through `edit_dataset`, drift and a full replacement; ingestion of a composite `UNIQUE` on DuckDB and SQLite, re-ingestion, drift of the dropped constraint.
 - [ ] 1.3 `compatibility/ossie-vocabulary`: serialized shape on `model_dump`, REST `GET`, CLI `datasets show`, `inspect` JSON and markdown, search text; each old spelling on Python, REST, CLI and MCP (converts, one warning, stored in the new keys); both-spellings refusals; the Python twins (read, assign, `.assign`, not serialized); a released store (`tests/fixtures/upgrade/v2_3_0`) converts silently; MCP tool arguments; a given `SLAYER` entry (applied, conflicting, not verifying).
 - [ ] 1.4 `mcp/tool-surface`: a raw `tools/call` with an unknown argument, for every registered tool. Run it first as a probe: it decides where the check can live (decision 19).
@@ -18,6 +18,7 @@
 - [ ] 2.4 The deprecated twins as properties with assignment, `.assign` included (decision 15).
 - [ ] 2.5 One key API (the dataset's key sets) replacing `unique_key_sets`, `is_identifier`'s flag count and every per-field flag read; key checks at validation and save.
 - [ ] 2.6 A given `SLAYER` entry is read by the document loader's reader (decision 5); mind core P7 when placing it.
+- [ ] 2.7 Respell every construction site under `slayer/` and `tests/` to the Ossie keys (decision 20), with a throwaway script plus hand fixes; `model_copy(update=...)` sites included.
 
 ## 3. Consumers
 
@@ -46,3 +47,4 @@
 
 - [ ] 6.1 Local test scope (`la-affected-tests`), `ruff`, `la-typecheck`, `la-arch-check`, `npx -y likec4@1.47.0 validate architecture`.
 - [ ] 6.2 `trmv:rename-move` for any pure rename that falls out (decision 11).
+- [ ] 6.3 Regenerate `tests/fixtures/format_freeze/` (`build.py`, once it holds keys over a SLayer-only field) and `tests/fixtures/per_file_goldens.json` (`python -m tests._per_file_goldens`) on the implemented code.

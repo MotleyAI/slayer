@@ -1,5 +1,7 @@
 """Ossie export: dataset sources, fields, datatypes and time role, keys."""
 
+import json
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +11,7 @@ from sqlglot import exp
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField
+from slayer.core.warnings import SlayerWarning
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.sql.ossie_source import parse_source
 from slayer.database import engine_factory
@@ -18,7 +21,7 @@ from tests._osi_export_fixtures import (
 )
 from tests._osi_export_helpers import (
     norm_value, dataset, dataset_names, eval_field, export, export_datasets, expression_sql, field, make_env,
-    mentions, reimport, rows, run_sql, same_sql, save,
+    mentions, payload, reimport, rows, run_sql, same_sql, save,
 )
 from tests._osi_helpers import ds, f, flat
 
@@ -235,15 +238,22 @@ async def test_composite_primary_key(env) -> None:
     assert dataset((await export_datasets(env, model)).document, "orders")["primary_key"] == ["id", "customer_id"]
 
 
-async def test_unique_keys_deduplicated(env) -> None:
-    model = customers(meta={"osi_unique_keys": [["email"], ["segment", "email"], ["segment", "email"]]})
-    keys = dataset((await export_datasets(env, model)).document, "customers")["unique_keys"]
-    assert sorted(keys) == [["email"], ["segment", "email"]]
+async def test_restated_unique_keys_are_kept_and_reported(env) -> None:
+    keys = [["email"], ["segment", "email"], ["segment", "email"]]
+    model = customers().model_copy(update={"unique_keys": keys})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = await export_datasets(env, model)
+    assert dataset(result.document, "customers")["unique_keys"] == keys
+    found = [p for w in caught if isinstance(p := getattr(w.message, "payload", None), SlayerWarning)]
+    restated = [p for p in found if "segment" in json.dumps(p.model_dump(mode="json"))]
+    assert len(restated) == 1, [str(w.message) for w in caught]
 
 
 async def test_key_on_filtered_column_is_reported(env) -> None:
-    model = customers(meta={"osi_unique_keys": [["masked_email"]]})
+    model = customers()
     model.fields.append(col("masked_email", DataType.STRING, "email", filter="segment = 'b2b'"))
+    model = model.model_copy(update={"unique_keys": [["email"], ["masked_email"]]})
     result = await export_datasets(env, model)
     cust = dataset(result.document, "customers")
     assert ["masked_email"] not in cust.get("unique_keys", [])
@@ -251,9 +261,11 @@ async def test_key_on_filtered_column_is_reported(env) -> None:
     assert mentions(result, "masked_email", severity="dropped")
 
 
-async def test_key_on_slayer_only_column_is_reported(env) -> None:
-    model = orders(metrics=BASIC_METRICS, meta={"osi_unique_keys": [["id", "segment"]]})
-    model.fields.append(col("segment", DataType.STRING, "customers.segment"))
+async def test_key_on_slayer_only_column_is_stored_in_the_slayer_entry(env) -> None:
+    model = orders(metrics=BASIC_METRICS, fields=[*orders_fields(), col("segment", DataType.STRING, "customers.segment")],
+                   meta={"osi_unique_keys": [["id", "segment"]]})
     result = await export_datasets(env, customers(), model)
-    assert ["id", "segment"] not in dataset(result.document, "orders").get("unique_keys", [])
-    assert mentions(result, "segment", severity="dropped")
+    exported = dataset(result.document, "orders")
+    assert ["id", "segment"] not in exported.get("unique_keys", [])
+    assert payload(exported).get("unique_keys") == [["id", "segment"]]
+    assert not mentions(result, "segment", severity="dropped")

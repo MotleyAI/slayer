@@ -46,7 +46,7 @@ def assert_ossie_document(doc: dict[str, Any]) -> None:
 
 
 def assert_kept_keys(doc: dict[str, Any]) -> None:
-    assert (doc["sql_table"], doc["data_source"], doc["filters"]) == ("orders", DS, [KEPT_FILTER])
+    assert (doc["source"], doc["data_source"], doc["filters"]) == ("orders", DS, [KEPT_FILTER])
     [aggregation] = doc["aggregations"]
     assert aggregation["expression"] == "SUM({value}) * 2"
     assert {"from_columns", "to_columns"} <= doc["relationships"][0].keys()

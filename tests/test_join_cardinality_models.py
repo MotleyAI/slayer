@@ -120,10 +120,9 @@ def test_column_accepts_unique() -> None:
     assert c.unique is True
 
 
-def test_column_unique_serializes() -> None:
+def test_column_unique_is_not_serialized() -> None:
     c = DatasetField(name="email", datatype=DataType.STRING, unique=True)
-    assert c.model_dump()["unique"] is True
-    assert DatasetField.model_validate(c.model_dump()).unique is True
+    assert "unique" not in c.model_dump()
 
 
 # ---------------------------------------------------------------------------

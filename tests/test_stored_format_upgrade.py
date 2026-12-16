@@ -75,9 +75,38 @@ def _returns() -> SlayerDataset:
                          fields=[DatasetField(name="order_id", datatype=DataType.INTEGER, primary_key=True)])
 
 
-def legacy(dataset: SlayerDataset) -> dict[str, Any]:
-    """``dataset`` as 2.0 stored it standalone."""
-    return dataset.model_dump(mode="json", exclude_none=True)
+def _legacy_field(name: str, datatype: str, *, primary_key: bool = False, **extra: Any) -> dict[str, Any]:
+    return {"name": name, "datatype": datatype, "primary_key": primary_key, "unique": False, "hidden": False, **extra}
+
+
+def _legacy_dataset(name: str, *, sql_table: str, fields: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
+    return {"version": 34, "name": name, "sql_table": sql_table, "query_variables": {}, "data_source": DS,
+            "fields": fields, "metrics": [], "aggregations": [], "relationships": [], "enforced_keys": [],
+            "filters": [], "hidden": False, "access_tags": [], **extra}
+
+
+def legacy(name: str) -> dict[str, Any]:
+    """``_orders()``, ``_customers()`` or ``_returns()`` as 2.0 stored it standalone."""
+    if name == "orders":
+        return _legacy_dataset(
+            "orders", sql_table="orders",
+            fields=[_legacy_field("order_id", "Integer", primary_key=True),
+                    _legacy_field("customer_id", "Integer", primary_key=True),
+                    _legacy_field("status", "String", meta={"osi_ai_context": "order status"}),
+                    _legacy_field("ordered_at", "DateTime", meta={"osi_is_time": False}),
+                    _legacy_field("amount", "Float")],
+            metrics=[{"expression": "sum(amount)", "name": "revenue"}],
+            relationships=[{"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"],
+                            "join_type": "left", "cardinality": "many_to_one", "trusted": False}],
+            meta={"osi_ai_context": {"synonyms": ["sales"]}, "osi_unique_keys": [["order_id", "status"]],
+                  "osi_nonportable_extensions": [DBT_ENTRY]})
+    if name == "customers":
+        return _legacy_dataset(
+            "customers", sql_table="customers",
+            fields=[_legacy_field("id", "Integer", primary_key=True), _legacy_field("name", "String"),
+                    _legacy_field("region", "String")])
+    assert name == "returns"
+    return _legacy_dataset("returns", sql_table="orders", fields=[_legacy_field("order_id", "Integer", primary_key=True)])
 
 
 def store_root(kind: str, tmp: Path) -> Path:
@@ -96,10 +125,10 @@ def shop_datasource(tmp: Path) -> DatasourceConfig:
     return DatasourceConfig(name=DS, type="duckdb", database=seeded_db(tmp))
 
 
-async def legacy_store(kind: str, tmp: Path, *datasets: SlayerDataset) -> StorageBackend:
-    """A 2.0 store over the seeded shop database holding ``datasets`` standalone."""
+async def legacy_store(kind: str, tmp: Path, *documents: dict[str, Any]) -> StorageBackend:
+    """A 2.0 store over the seeded shop database holding the 2.0 dataset ``documents`` standalone."""
     return await su.raw_store(backend=kind, base=str(store_root(kind, tmp)), datasource=shop_datasource(tmp),
-                              models=[legacy(d) for d in datasets or (_orders(), _customers())])
+                              models=list(documents or (legacy("orders"), legacy("customers"))))
 
 
 def place_2_0_document(kind: str, tmp: Path, text: str, *, name: str) -> None:
@@ -236,9 +265,10 @@ async def test_a_2_0_store_upgrades(tmp_path: Path, kind: str) -> None:
 async def test_a_relationship_with_no_cardinality_upgrades_into_its_datasets_slayer_entry(tmp_path: Path,
                                                                                          kind: str) -> None:
     """Spec scenario: A relationship with no cardinality upgrades into its dataset's SLAYER entry."""
-    unset = _orders().model_copy(update={"relationships": [
-        DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])]})
-    storage = await legacy_store(kind, tmp_path, unset, _customers())
+    unset = {**legacy("orders"), "relationships": [
+        {"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"], "join_type": "left",
+         "trusted": False}]}
+    storage = await legacy_store(kind, tmp_path, unset, legacy("customers"))
     result = await asyncio.to_thread(upgrade, store_path(storage))
     assert result.code == 0, result
     assert not model_documents(kind, tmp_path)[DS].get("relationships")
@@ -270,7 +300,7 @@ async def test_loading_before_the_upgrade_writes_nothing(tmp_path: Path, kind: s
 
 @pytest.mark.parametrize("kind", STORAGES)
 async def test_a_store_holding_both_forms_reads_correctly(tmp_path: Path, kind: str) -> None:
-    storage = await legacy_store(kind, tmp_path, _returns())
+    storage = await legacy_store(kind, tmp_path, legacy("returns"))
     await storage.save_dataset(_orders(), _validate=False)
     await storage.save_dataset(_customers(), _validate=False)
     assert {dataset_documents(kind, tmp_path)[f]["dataset"]["name"] for f in dataset_documents(kind, tmp_path)} == {
@@ -307,7 +337,7 @@ datasets:
 @pytest.mark.parametrize("kind", STORAGES)
 async def test_a_same_named_document_is_adopted(tmp_path: Path, kind: str) -> None:
     """Spec scenario: A same-named document is adopted."""
-    storage = await legacy_store(kind, tmp_path, _returns())
+    storage = await legacy_store(kind, tmp_path, legacy("returns"))
     place_2_0_document(kind, tmp_path, DOCUMENT_SHOP, name=DS)
     result = await asyncio.to_thread(upgrade, store_path(storage))
     assert result.code == 0, result
@@ -355,7 +385,7 @@ async def test_a_concurrent_edit_of_a_legacy_dataset_is_not_overwritten(tmp_path
     """Spec scenario: A concurrent edit is not overwritten."""
     storage = await legacy_store("yaml", tmp_path)
     path = legacy_folder(tmp_path) / "orders.yaml"
-    edited = yaml.safe_dump({**legacy(_orders()), "description": "edited meanwhile"}, sort_keys=False)
+    edited = yaml.safe_dump({**legacy("orders"), "description": "edited meanwhile"}, sort_keys=False)
     customers = (legacy_folder(tmp_path) / "customers.yaml").read_bytes()
     with edited_after_first_read(path, text=edited) as done:
         result = await asyncio.to_thread(upgrade, store_path(storage))
@@ -375,7 +405,7 @@ async def test_a_concurrent_edit_of_a_legacy_row_is_not_overwritten(tmp_path: Pa
                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
     """Spec scenario: A concurrent edit is not overwritten."""
     storage = await legacy_store("sqlite", tmp_path)
-    edited = json.dumps({**legacy(_orders()), "description": "edited meanwhile"})
+    edited = json.dumps({**legacy("orders"), "description": "edited meanwhile"})
     read = SQLiteStorage._load_raw_dataset_dict
     edits: list[str] = []
 
@@ -401,7 +431,7 @@ async def test_a_concurrent_edit_of_a_legacy_row_is_not_overwritten(tmp_path: Pa
 
 
 def test_a_member_another_model_declared_meanwhile_is_a_conflict() -> None:
-    raw = legacy(_returns())
+    raw = legacy("returns")
     sales = yaml.safe_dump({"version": "0.3.0.dev0", "name": "sales", "datasets": [
         {"name": "returns", "source": "orders", "fields": [{"name": "order_id", "expression": {"sql": "order_id"}}]}]})
     folder_read = Folder(data_source=DS, texts={"sales.semantic_model.yaml": sales}, legacy={"returns": raw})
@@ -414,7 +444,7 @@ def test_a_member_another_model_declared_meanwhile_is_a_conflict() -> None:
 async def test_a_concurrent_edit_of_the_model_document_is_not_overwritten(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Spec scenario: A concurrent edit is not overwritten."""
-    storage = await legacy_store("yaml", tmp_path, _returns())
+    storage = await legacy_store("yaml", tmp_path, legacy("returns"))
     place_2_0_document("yaml", tmp_path, DOCUMENT_SHOP, name=DS)
     path = folder(tmp_path) / "shop.yaml"
     edited = DOCUMENT_SHOP.replace("# kept by hand", "description: edited meanwhile")
@@ -443,7 +473,7 @@ async def test_a_concurrent_edit_of_the_model_document_is_not_overwritten(
 async def test_a_concurrent_edit_of_the_model_document_row_is_not_overwritten(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Spec scenario: A concurrent edit is not overwritten."""
-    storage = await legacy_store("sqlite", tmp_path, _returns())
+    storage = await legacy_store("sqlite", tmp_path, legacy("returns"))
     place_2_0_document("sqlite", tmp_path, DOCUMENT_SHOP, name=DS)
     edited = DOCUMENT_SHOP.replace("# kept by hand", "description: edited meanwhile")
     read = SQLiteStorage._get_semantic_model_text_impl
@@ -484,7 +514,7 @@ def _layout(tmp: Path) -> dict[str, bytes]:
 async def test_an_interrupted_upgrade_converges(tmp_path: Path) -> None:
     reference = tmp_path / "reference"
     reference.mkdir()
-    storage = await legacy_store("yaml", reference, _orders(), _customers(), _returns())
+    storage = await legacy_store("yaml", reference, legacy("orders"), legacy("customers"), legacy("returns"))
     with file_ops(reference / "store") as ops:
         assert (await asyncio.to_thread(upgrade, store_path(storage))).code == 0
     expected = _layout(reference)
@@ -494,7 +524,7 @@ async def test_an_interrupted_upgrade_converges(tmp_path: Path) -> None:
         run_dir = tmp_path / f"run{n}"
         run_dir.mkdir()
         shutil.copy(reference / "shop.duckdb", run_dir / "shop.duckdb")
-        interrupted = await legacy_store("yaml", run_dir, _orders(), _customers(), _returns())
+        interrupted = await legacy_store("yaml", run_dir, legacy("orders"), legacy("customers"), legacy("returns"))
         with file_ops(run_dir / "store", stop_after=n), contextlib.suppress(Interrupted):
             await asyncio.to_thread(upgrade, store_path(interrupted))
         gc.collect()
@@ -592,10 +622,10 @@ async def test_a_custom_backend_keeps_standalone_datasets() -> None:
 
 
 def test_the_public_entry_point_returns_dataset_dicts() -> None:
-    result = upgrade_datasets(documents=[legacy(_orders()), legacy(_customers())], datasource_type="duckdb")
+    result = upgrade_datasets(documents=[legacy("orders"), legacy("customers")], datasource_type="duckdb")
     assert result.refused == []
     assert sorted(d["name"] for d in result.documents) == ["customers", "orders"]
     for document in result.documents:
         assert document["data_source"] == DS
         assert "dataset" not in document
-        assert SlayerDataset.model_validate(document).sql_table == document["sql_table"]
+        assert SlayerDataset.model_validate(document).source == document["source"]

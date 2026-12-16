@@ -1667,7 +1667,8 @@ class TestJoinKeyColumns:
         (join,) = orders.relationships
         assert (join.to, join.to_columns) == ("customers", ["id_raw"])
         key = next(f for f in customers.model_dump(mode="json", exclude_none=True)["fields"] if f["name"] == "id_raw")
-        assert (key.get("hidden"), key.get("primary_key"), key.get("expression")) == (True, True, "id")
+        assert (key.get("hidden"), key.get("expression")) == (True, "id")
+        assert customers.primary_key == ["id_raw"]
         dim = customers.get_field("id")
         assert dim is not None
         assert dim.primary_key is False
