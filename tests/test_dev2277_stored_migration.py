@@ -139,9 +139,9 @@ def test_versions_bumped() -> None:
     # Later bumps: SlayerQuery 18 stamps ``population_inferred``; 29/19/14 trust stored relationships; SlayerModel 30
     # unwraps AGG in field expressions; 31 types BigQuery TIMESTAMP fields DateTimeTz; 32/20/15 stamp the Ossie function
     # and aggregate reservations; 33/21/16 rename derived names; 34/22/17 reserve ``metric``; SlayerQuery 23 renames
-    # ``filter`` to ``filters``.
+    # ``filter`` to ``filters``; 35/24/18 keep a stored ``ARRAY_AGG(DISTINCT x)`` as ``collect(x)``.
     assert {entity: CURRENT_VERSIONS[entity] for entity in UPGRADED_AT} == {
-        "SlayerModel": 34, "SlayerQuery": 23, "Memory": 17}
+        "SlayerModel": 35, "SlayerQuery": 24, "Memory": 18}
 
 
 # --------------------------------------------------------------------------- #

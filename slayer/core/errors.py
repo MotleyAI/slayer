@@ -690,6 +690,39 @@ class UnsupportedServerFunctionError(QueryTypeError):
     """A library function the connected database cannot yet run with its portable meaning."""
 
 
+class ArrayAggUnsupportedError(UnsupportedServerFunctionError):
+    """``ARRAY_AGG`` on a database whose lists cannot hold its value (a NULL element, a NULL list)."""
+
+    def __init__(self, *, database: str, argument: str | None = None, native_lists: bool = True) -> None:
+        self.database, self.native_lists = database, native_lists
+        value = argument or "x"
+        suggestion = (f"collect({value}) is the list aggregate that runs on {database}: its distinct non-NULL values, "
+                      f"sorted.") if native_lists else (
+            f"{database} has no native lists, so collect({value}) does not run there either; run it on a database "
+            f"with list fields (Postgres, DuckDB, Trino, Presto or Snowflake).")
+        super().__init__(
+            summary=f"ARRAY_AGG is not supported on {database}: it cannot hold SQL's ARRAY_AGG value (NULL elements, "
+                    f"NULL over no rows).",
+            suggestion=suggestion,
+        )
+
+    def with_argument(self, argument: str | None) -> "ArrayAggUnsupportedError":
+        """This refusal offering ``collect`` over ``argument``."""
+        return ArrayAggUnsupportedError(database=self.database, argument=argument, native_lists=self.native_lists)
+
+
+class ArrayAggOrderError(SlayerError):
+    """A DISTINCT ``ARRAY_AGG`` ordered by a key other than its argument."""
+
+    def __init__(self, *, expression: str) -> None:
+        self.expression = expression
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"{expression}: a DISTINCT ARRAY_AGG orders only by its argument.",
+            suggestion="Write ARRAY_AGG(DISTINCT x ORDER BY x), or drop DISTINCT to order by another key.",
+        ))
+
+
 class TimeOfDayValueError(SlayerError):
     """A result cell of a time-of-day column holding a value that is no time of day."""
 
@@ -1994,6 +2027,61 @@ class UnevaluableEntityError(SlayerError):
         self.entity = entity
         self.reason = reason
         super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"{entity} {reason}."))
+
+
+class DatasetSourceError(SlayerError, ValueError):
+    """A dataset ``source`` string that is neither a name nor a query."""
+
+    def __init__(self, *, source: str, dataset: str | None = None) -> None:
+        self.source = source
+        self.dataset = dataset
+        owner = f"Dataset {dataset!r}: its source" if dataset else "The source"
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"{owner} {source!r} is neither a table name nor a query.",
+            suggestion=f"Write it as a query: SELECT * FROM {source}",
+        ))
+
+    def named(self, dataset: str) -> DatasetSourceError:
+        """This error naming ``dataset``."""
+        return DatasetSourceError(source=self.source, dataset=dataset)
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class MeasureCatalogError(SlayerError):
+    """The engine's description of a measure relation could not be read."""
+
+    def __init__(self, *, data_source: str, graph: str, cause: str) -> None:
+        self.data_source = data_source
+        self.graph = graph
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Datasource {data_source!r} could not describe the measures of graph {graph!r}: {cause}",
+            suggestion="Check that the graph exists and the datasource can reach it.",
+        ))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+
+class MeasureReadError(SlayerError, ValueError):
+    """A read of a source measure outside ``AGG`` (Ossie Metric Scoping rule 9)."""
+
+    def __init__(self, *, entity: str, measure: str, construct: str | None = None) -> None:
+        self.entity = entity
+        self.measure = measure
+        how = f"through {construct}" if construct else "outside AGG"
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"{entity} reads the source measure {measure!r} {how}; a measure is read only as "
+                    f"AGG(source.{measure}).",
+            suggestion=f"Read it in a dataset metric as AGG(source.{measure}).",
+        ))
+
+    def __reduce__(self):
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
 
 
 def _listed(reasons: Sequence[str]) -> str:

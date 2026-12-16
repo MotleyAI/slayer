@@ -19,7 +19,7 @@ from tests._tier2_connect import NEW_FIELDS, make_pki
 _FIXTURE = Path(__file__).parent / "fixtures" / "stored_datasource_1x_tier2.yaml"
 
 _VERSION_BEFORE = 4
-_CURRENT_VERSION = 5
+_CURRENT_VERSION = 6
 
 _EVERY_NEW_FIELD: dict[str, Any] = {
     "catalog": "main", "http_path": "/sql/1", "client_id": "sp-id", "client_secret": "sp-secret",

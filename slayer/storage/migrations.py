@@ -22,10 +22,10 @@ from slayer.core.vocabulary import extension_dataset, is_extension_object
 
 # Per-entity current version. Bump independently when an entity's schema changes.
 CURRENT_VERSIONS: dict[str, int] = {
-    "SlayerModel": 34,
-    "SlayerQuery": 23,
-    "DatasourceConfig": 5,
-    "Memory": 17,
+    "SlayerModel": 35,
+    "SlayerQuery": 24,
+    "DatasourceConfig": 6,
+    "Memory": 18,
     "Embedding": 2,
 }
 
@@ -143,6 +143,13 @@ def _datasource_v3_to_v4(data: dict) -> dict:
 def _datasource_v4_to_v5(data: dict) -> dict:
     """v5: per-doc no-op; the documents' field labels are copied into ``display_name`` in the storage load path,
     gated on the stored version (``slayer.storage.label_copy``)."""
+    return data
+
+
+@register_migration(entity="DatasourceConfig", source_version=5)
+def _datasource_v5_to_v6(data: dict) -> dict:
+    """v6: per-doc no-op; a document's ``ARRAY_AGG(DISTINCT x)`` keeps ``collect(x)``'s meaning through a ``SLAYER``
+    override set in the storage load path, gated on the stored version (``slayer.storage.array_agg_documents``)."""
     return data
 
 
@@ -333,3 +340,4 @@ from slayer.storage import instant_field_migration  # noqa: E402, F401  # ALLOW(
 from slayer.storage import ossie_functions_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
 from slayer.storage import ossie_catch_up_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
 from slayer.storage import derived_names_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import array_agg_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here

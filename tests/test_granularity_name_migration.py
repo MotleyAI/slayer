@@ -130,7 +130,7 @@ def _names_rename(texts: list[str], *, old: str, new: str) -> bool:
 
 
 def test_datasource_version_bumped() -> None:
-    assert CURRENT_VERSIONS["DatasourceConfig"] == 5
+    assert CURRENT_VERSIONS["DatasourceConfig"] == 6
 
 
 class TestLeft:

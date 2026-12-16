@@ -21,7 +21,6 @@ from slayer.core.query import SlayerQuery, query_stages
 from slayer.core.vocabulary import stored_query
 from slayer.storage import granularity_rename
 from slayer.storage.base import StorageBackend
-from slayer.storage.label_copy import LABEL_COPY_VERSION
 from slayer.storage.document_keys import CURRENT_KEYS, dataset_in
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.sqlite_conn import transaction
@@ -193,7 +192,7 @@ class TestGate:
         storage, base = await _store(tmp_path, backend=backend, legacy=["left"])
         assert (await upgrade_store(storage)).complete
         stored = _stored_datasource(backend=backend, base=base)
-        assert stored["version"] == LABEL_COPY_VERSION
+        assert stored["version"] == CURRENT_VERSIONS["DatasourceConfig"]
         assert [(g["name"], g.get("renamed_from")) for g in stored["granularities"]] == [("left_granularity", "left")]
         await write_raw_store(backend=backend, base=base, datasources=[],
                               datasets=[query_backed_doc(name="late", stage=bucket_stage("left"))])
