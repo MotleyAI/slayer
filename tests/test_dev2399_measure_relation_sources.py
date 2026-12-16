@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
+from sqlglot.dialects.dialect import Dialect
 
 from slayer.core.enums import DataType
 from slayer.core.errors import AggArgumentError, StoredDocumentLoadError, UnevaluableEntityError
@@ -67,6 +68,25 @@ def test_parse_source_refuses_a_bare_call_on_every_dialect(ds_type: str, source:
     message = str(info.value)
     assert source.strip() in message
     assert f"SELECT * FROM {source.strip()}" in message
+
+
+#: The datasource types whose string literals take a backslash escape.
+BACKSLASH_TYPES = tuple(t for t in ALL_TYPES if "\\" in Dialect.get_or_raise(
+    dialect_for_ds_type(t).sqlglot_name).tokenizer_class.STRING_ESCAPES)
+
+
+@pytest.mark.parametrize("ds_type", BACKSLASH_TYPES)
+def test_a_backslash_escaped_quote_stays_inside_its_literal(ds_type: str) -> None:
+    dialect = dialect_for_ds_type(ds_type)
+    with pytest.raises(_source_error()):
+        parse_source(r"my_tvf('it\'s select * from x')", dialect=dialect)
+
+
+@pytest.mark.parametrize("source", ["my_tvf('''it's select''')", 'my_tvf("""a "b" select""")'])
+def test_a_bigquery_triple_quoted_literal_is_one_literal(source: str) -> None:
+    dialect = dialect_for_ds_type("bigquery")
+    with pytest.raises(_source_error()):
+        parse_source(source, dialect=dialect)
 
 
 @pytest.mark.parametrize("ds_type", ALL_TYPES)

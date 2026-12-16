@@ -49,25 +49,34 @@ def _outside_quotes(s: str, *, read: str | None, strings: bool = False) -> str:
     """``s`` with its quoted identifier spans (``read``'s identifier quotes) removed, and its string literals too
     when ``strings``."""
     tokenizer = Dialect.get_or_raise(read).tokenizer_class
-    pairs = [q if isinstance(q, tuple) else (q, q) for q in tokenizer.IDENTIFIERS]
-    if strings:
-        pairs += [q if isinstance(q, tuple) else (q, q) for q in tokenizer.QUOTES]
-    quotes = {o: c for o, c in pairs if len(o) == 1}
+    identifiers = dict(q if isinstance(q, tuple) else (q, q) for q in tokenizer.IDENTIFIERS)
+    literals = dict(q if isinstance(q, tuple) else (q, q) for q in tokenizer.QUOTES) if strings else {}
+    # Longest opener first, so a triple-quoted literal is not read as three; an identifier quote wins a tie.
+    opens = sorted({**literals, **identifiers}.items(), key=lambda pair: -len(pair[0]))
+    backslash = "\\" in tokenizer.STRING_ESCAPES
     out: list[str] = []
     close: str | None = None
+    in_string = False
     i = 0
     while i < len(s):
-        ch = s[i]
-        if close is not None and ch == close:
-            if s[i + 1:i + 2] == close:  # a doubled closing quote escapes it
+        if close is None:
+            opener = next(((o, c) for o, c in opens if s.startswith(o, i)), None)
+            if opener is None:
+                out.append(s[i])
                 i += 1
             else:
+                close, in_string = opener[1], opener[0] not in identifiers
+                i += len(opener[0])
+        elif in_string and backslash and s[i] == "\\":
+            i += 2  # the escaped character stays inside the literal
+        elif s.startswith(close, i):
+            if len(close) == 1 and s[i + 1:i + 2] == close:  # a doubled closing quote escapes it
+                i += 2
+            else:
+                i += len(close)
                 close = None
-        elif close is None and ch in quotes:
-            close = quotes[ch]
-        elif close is None:
-            out.append(ch)
-        i += 1
+        else:
+            i += 1
     return "".join(out)
 
 
