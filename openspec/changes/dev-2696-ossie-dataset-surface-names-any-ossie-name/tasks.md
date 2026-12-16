@@ -1,32 +1,32 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 List every existing test that pins a behaviour this change retires (a refused non-regular name, an
+- [x] 1.1 List every existing test that pins a behaviour this change retires (a refused non-regular name, an
       inert dotted name, a sanitised key such as `Full_Name` or `e_1st`, the `MetricCycleError` on case) and
       ask for approval to align each, naming file and change, before editing any.
-- [ ] 1.2 Name rule (`queries/identifier-case` › Any non-empty string is a name): parameterised DuckDB and
+- [x] 1.2 Name rule (`queries/identifier-case` › Any non-empty string is a name): parameterised DuckDB and
       SQLite execution, one case per name class (space, dot, colon, double quote, non-ASCII, keyword, leading
       digit) and per reference position (dimension, metric, filter, order, `partition_by`, relationship path,
       dataset metric expression, model-scoped metric expression, SLayer SQL). Authoring through the dataset
       tools, REST and MCP.
-- [ ] 1.3 Physical readers (`models/field-expressions`): quoted non-regular columns as base fields,
+- [x] 1.3 Physical readers (`models/field-expressions`): quoted non-regular columns as base fields,
       relationship keys, expressions, filters and dialect entries; drift by exact name.
-- [ ] 1.4 Isolation (`models/field-expressions` › A field that cannot be resolved fails only its readers).
-- [ ] 1.5 Result keys, collisions and unchanged regular keys (`queries/references`); SLayer SQL and strict
+- [x] 1.4 Isolation (`models/field-expressions` › A field that cannot be resolved fails only its readers).
+- [x] 1.5 Result keys, collisions and unchanged regular keys (`queries/references`); SLayer SQL and strict
       `ossie-l3` names unchanged.
-- [ ] 1.6 Derived keys (`queries/measure-naming`), fold-then-quote included.
-- [ ] 1.7 Aliases: bare, quoted text, embedded quote, for metric, dimension and time dimension; empty alias
+- [x] 1.6 Derived keys (`queries/measure-naming`), fold-then-quote included.
+- [x] 1.7 Aliases: bare, quoted text, embedded quote, for metric, dimension and time dimension; empty alias
       refused; strict binding refuses a non-identifier alias.
-- [ ] 1.8 Stage columns, stage over stage, query-backed datasets, flatten collisions.
-- [ ] 1.9 Old keys as deprecated spellings: fresh input warns, stored content migrates silently, current
+- [x] 1.8 Stage columns, stage over stage, query-backed datasets, flatten collisions.
+- [x] 1.9 Old keys as deprecated spellings: fresh input warns, stored content migrates silently, current
       meaning wins.
-- [ ] 1.10 Metric dependencies: two cases of one metric, quoted exact names, a real cycle, model-scoped and
+- [x] 1.10 Metric dependencies: two cases of one metric, quoted exact names, a real cycle, model-scoped and
        dataset-scoped mixes.
-- [ ] 1.11 Entity references on inspect, search and memories: printed references read back, regular ids
+- [x] 1.11 Entity references on inspect, search and memories: printed references read back, regular ids
        byte-identical, a memory stored with a raw-joined non-regular id resolves.
-- [ ] 1.12 Stored format: every name class round-trips on the YAML and SQLite stores; a `__slayer_` name loads
+- [x] 1.12 Stored format: every name class round-trips on the YAML and SQLite stores; a `__slayer_` name loads
        inert and is refused on authoring.
-- [ ] 1.13 One execution case with non-regular names in the Tier-1 Ossie gate matrix (`tests/_ossie_gate_suite.py`).
-- [ ] 1.14 A law test that no module outside `slayer/core/names.py` and `slayer/core/syntax.py` decides by
+- [x] 1.13 One execution case with non-regular names in the Tier-1 Ossie gate matrix (`tests/_ossie_gate_suite.py`).
+- [x] 1.14 A law test that no module outside `slayer/core/names.py` and `slayer/core/syntax.py` decides by
        regex whether text is an identifier (extends the one-reader law tests).
 
 ## 2. One name rule (core)
@@ -39,7 +39,9 @@
       `name` / `quoted` payloads.
 - [ ] 2.3 Read an identifier through the Mode B reader in `unquoted_identifier`, `is_base_field_sql`,
       `physical_column_sql`, `physical_quoted`, `slayer/importers/physical.py`,
-      `slayer/live_schema/schema_drift.py`; retire `IDENTIFIER_RE` and `IDENT_OR_PATH_RE` from name decisions.
+      `slayer/live_schema/schema_drift.py` (and `_bare_field_refs` in `slayer/sql/sql_predicate.py`, which drift
+      and the dataset-filter check read), `slayer/core/date_only.py` (operands from the `core.syntax` tree and its
+      spans); retire `IDENTIFIER_RE` and `IDENT_OR_PATH_RE` from name decisions.
 - [ ] 2.4 Aliases: read identifier text or the exact name for metric, dimension and time-dimension aliases and
       stage names (`slayer/core/query.py`); the strict binding's `_alias` stays.
 

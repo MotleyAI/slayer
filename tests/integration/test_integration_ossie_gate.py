@@ -19,12 +19,13 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2446_required_manifest import NO_REGEX, ROWS, Row
 from tests._dev2501_fixtures import self_join
 from tests._ossie_gate import mark_cell, multiset_problem, selected_servers
-from tests._ossie_gate_fixtures import Table, layer1_engine, mixed_case_engine, query_engine
+from tests._ossie_gate_fixtures import Table, layer1_engine, mixed_case_engine, odd_names_engine, query_engine
 from tests._ossie_gate_fixtures import wide_table_engines as open_wide_table_engines
 from tests._ossie_gate_suite import (
-    MIXED_CASE_QUERY, MIXED_CASE_ROWS, QUERY_CONFORMANCES, ROOTED_QUERY, ROOTED_ROWS, QueryCase, case_state, cases,
-    check_case_under_strict, check_layer1, check_layer1_value, check_query_case, check_row_case_under_the_default,
-    check_rows, check_seeded, query_cases, row_cases, seeded_tables, WideCase,
+    MIXED_CASE_QUERY, MIXED_CASE_ROWS, ODD_NAMES_COLUMNS, ODD_NAMES_QUERY, ODD_NAMES_ROWS, QUERY_CONFORMANCES,
+    ROOTED_QUERY, ROOTED_ROWS, QueryCase, case_state, cases, check_case_under_strict, check_layer1, check_layer1_value,
+    check_named_rows, check_query_case, check_row_case_under_the_default, check_rows, check_seeded, query_cases,
+    row_cases, seeded_tables, WideCase,
 )
 from tests._ossie_l2_differential import GeneratedQuery, check_generated_and_closure, generated_queries, generated_state
 from tests.integration._ossie_gate_servers import SQLSERVER_2025, ServerProvider, server_provider, sqlserver_provider
@@ -63,6 +64,13 @@ async def wide_table(provider: ServerProvider,
 async def mixed_case(provider: ServerProvider,
                      tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
     async with mixed_case_engine(provider, tmp_path_factory.mktemp("mixed_case")) as engine:
+        yield engine
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def odd_names(provider: ServerProvider,
+                    tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+    async with odd_names_engine(provider, tmp_path_factory.mktemp("odd_names")) as engine:
         yield engine
 
 
@@ -134,6 +142,13 @@ async def test_a_mixed_case_column_read_through_a_relationship(provider: ServerP
 @MODULE_LOOP
 async def test_a_mixed_case_column_on_its_own_root(provider: ServerProvider, mixed_case: SlayerQueryEngine) -> None:
     await check_rows(mixed_case, ROOTED_QUERY, ROOTED_ROWS, engine_name=provider.engine)
+
+
+@MODULE_LOOP
+async def test_names_that_are_not_identifiers(provider: ServerProvider, odd_names: SlayerQueryEngine) -> None:
+    """Dataset, field and metric names with spaces, dots, a leading digit and a keyword, over such columns."""
+    await check_named_rows(odd_names, ODD_NAMES_QUERY, ODD_NAMES_COLUMNS, ODD_NAMES_ROWS,
+                           engine_name=provider.engine)
 
 
 @MODULE_LOOP

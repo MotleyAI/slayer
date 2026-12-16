@@ -26,7 +26,7 @@ import pytest
 from sqlglot import exp
 
 from slayer.core.enums import TimeGranularity
-from slayer.core.query import FieldRef, OrderItem, QueryDimension, SlayerQuery, TimeDimension
+from slayer.core.query import OrderItem, QueryDimension, SlayerQuery, TimeDimension
 from tests._dev1747_fixtures import (
     cte_map,
     dev1747_bundle,
@@ -225,27 +225,22 @@ class TestOrderTargetMatrix:
 
     async def test_ordinal_looking_alias_is_not_read_as_a_position(self) -> None:
         """A digit-led alias would make ``ORDER BY <alias>`` ambiguous with
-        SQL's positional form, which silently sorts by whatever is first.
-
-        ``ColumnRef`` forbids a leading digit outright, so the truly ordinal
-        case is unreachable — pinned here so a future relaxation of that
-        validator cannot open the hole silently. The nearest REACHABLE shape
-        (``_1``) must still emit a quoted identifier, not a bare token."""
-
-        with pytest.raises(pydantic.ValidationError):
-            FieldRef(name="1")
-
-        sql = await _sql(SlayerQuery.model_validate({
-            "population": "orders",
-            "dimensions": [QueryDimension(field="orders.status")],
-            "metrics": [{"metric": "sum(orders.amount)", "alias": "_1"}],
-            "order": [OrderItem(field="_1", direction="asc")],
-        }))
-        for term in order_terms(sql):
-            stripped = term.strip()
-            assert not stripped[0].isdigit(), (
-                f"sort term reads as a positional reference:\n{sql}"
-            )
+        SQL's positional form, which silently sorts by whatever is first: each
+        sort term must be a quoted identifier, never a bare digit."""
+        for alias, reference in (("1", '"1"'), ("_1", "_1")):
+            sql = await _sql(SlayerQuery.model_validate({
+                "population": "orders",
+                "dimensions": [QueryDimension(field="orders.status")],
+                "metrics": [{"metric": "sum(orders.amount)", "alias": alias}],
+                "order": [OrderItem(field=reference, direction="asc")],
+            }))
+            terms = order_terms(sql)
+            assert terms, sql
+            for term in terms:
+                stripped = term.strip()
+                assert not stripped[0].isdigit(), (
+                    f"sort term reads as a positional reference:\n{sql}"
+                )
 
     async def test_transformed_measure_orders_at_the_chain_outer_wrap(self) -> None:
         sql = await _sql(SlayerQuery.model_validate({"population": "orders", "time_dimensions": [TimeDimension(

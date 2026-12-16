@@ -490,8 +490,9 @@ def test_an_exact_lookup_never_takes_the_normalized_form() -> None:
 
 
 def test_a_quoted_segment_prefers_the_exact_spelling() -> None:
-    assert match_path(parts=("X", "AMOUNT"), declared=["x.AMOUNT", "x.amount"], quoted=(False, True)) == "x.AMOUNT"
-    assert match_path(parts=("X", "AMOUNT"), declared=["x.amount"], quoted=(False, True)) == "x.amount"
+    assert match_path(parts=("X", "AMOUNT"), declared=[("x", "AMOUNT"), ("x", "amount")],
+                      quoted=(False, True)) == ("x", "AMOUNT")
+    assert match_path(parts=("X", "AMOUNT"), declared=[("x", "amount")], quoted=(False, True)) == ("x", "amount")
 
 
 def _edge(*, to: str, name: str | None = None) -> OrientedRelationship:

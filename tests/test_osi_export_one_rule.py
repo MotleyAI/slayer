@@ -209,7 +209,7 @@ async def test_the_merged_export_is_deterministic(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 # Subsets, inert datasets and stale entries
 # --------------------------------------------------------------------------- #
-INERT = dataset("a:b", source="customers", fields=[field("customer_id")])
+INERT = dataset("__slayer_ab", source="customers", fields=[field("customer_id")])
 ORDERS = dataset("orders", primary_key=["order_id"], fields=[field("order_id"), field("customer_id"),
                                                               field("amount", datatype="Float")])
 CUSTOMERS = dataset("customers", primary_key=["customer_id"], fields=[field("customer_id"), field("region")])
@@ -234,7 +234,7 @@ async def test_an_explicit_selection_of_every_runnable_dataset_is_a_subset(tmp_p
     async with engine_over(tmp_path, seeded_config(tmp_path), documents=(text,)) as engine:
         full = await export_osi(engine=engine, datasource=DS)
         chosen = await export_osi(engine=engine, datasource=DS, datasets=["orders"])
-    assert names(full.document) == ["a:b", "orders"]
+    assert names(full.document) == ["__slayer_ab", "orders"]
     assert names(chosen.document) == ["orders"]
 
 
@@ -244,7 +244,7 @@ async def test_a_model_whose_datasets_all_load_inert_is_exported(tmp_path: Path)
                                                                         odd)) as engine:
         result = await export_osi(engine=engine, datasource=DS)
     assert_valid(result.document)
-    assert names(result.document) == ["a:b", "orders"]
+    assert names(result.document) == ["__slayer_ab", "orders"]
     payload = slayer_entry(result.document)
     assert payload is not None
     assert sorted(b["name"] for b in payload["documents"]) == ["odd", "sales"]
@@ -260,16 +260,16 @@ def test_cleaning_keeps_an_entry_its_entity_no_longer_matches() -> None:
 
 @pytest.mark.parametrize("merged", [False, True], ids=["one-model", "merged"])
 async def test_an_inert_datasets_access_tags_refuse_it_without_extensions(tmp_path: Path, merged: bool) -> None:
-    tagged = ext.encode(ext.DatasetPayload(entity="a:b", source=ext.SourceStructure(), access_tags=["hr"]),
+    tagged = ext.encode(ext.DatasetPayload(entity="__slayer_ab", source=ext.SourceStructure(), access_tags=["hr"]),
                         ossie=source_digest("customers", reader="duckdb"))
     text = document_text(datasets=[ORDERS, {**INERT, "nonportable_extensions": [tagged]}])
     async with engine_over(tmp_path, seeded_config(tmp_path), documents=(text,),
                            datasets=(STORES.model_copy(update={"relationships": []}),) if merged else ()) as engine:
         kept = await export_osi(engine=engine, datasource=DS, extensions=True)
         plain = await export_osi(engine=engine, datasource=DS, extensions=False)
-    assert "a:b" in names(kept.document)
-    assert "a:b" not in names(plain.document)
-    assert any(w.category == "access" and "a:b" in w.message for w in plain.warnings), plain.warnings
+    assert "__slayer_ab" in names(kept.document)
+    assert "__slayer_ab" not in names(plain.document)
+    assert any(w.category == "access" and "__slayer_ab" in w.message for w in plain.warnings), plain.warnings
 
 
 async def test_a_dialect_only_model_metric_reading_a_left_out_dataset_is_reported(tmp_path: Path) -> None:
