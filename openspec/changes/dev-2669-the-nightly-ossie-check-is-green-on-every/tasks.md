@@ -40,5 +40,5 @@
 
 ## 7. Close-out
 
-- [ ] 7.1 Open the pull request, body `Fixes DEV-2669`
-- [ ] 7.2 Post on DEV-2669 the BigQuery diagnosis (design Context) and the post-merge acceptance checklist: three consecutive green scheduled nightlies with DuckDB, one green weekly run once upstream tags 0.3.0, the drift workflow green
+- [x] 7.1 Open the pull request, body `Fixes DEV-2669`
+- [x] 7.2 Post on DEV-2669 the BigQuery diagnosis (design Context) and the post-merge acceptance checklist: three consecutive green scheduled nightlies with DuckDB, one green weekly run once upstream tags 0.3.0, the drift workflow green
