@@ -13,7 +13,7 @@ from typing import AbstractSet, Any, Callable, Dict, Hashable, List, Mapping, No
 
 from pydantic import BaseModel, Field
 
-from slayer.core.errors import QueryBackedCycleError, VariableError
+from slayer.core.errors import QueryBackedCycleError
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import observe_traversals
 from slayer.core.models import DatasetMetric, SlayerDataset
@@ -835,10 +835,13 @@ def zoned_bundle(bundle: ResolvedSourceBundle, *, zone: Optional[str]) -> Resolv
     return bundle.model_copy(update={"time_zone": zone, "now": wall_clock(reading, zone)})
 
 
-def bind_dataset(dataset: SlayerDataset, *, layers: Mapping[str, Any], bundle: ResolvedSourceBundle) -> SlayerDataset:
+def bind_dataset(
+    dataset: SlayerDataset, *, layers: Mapping[str, Any], bundle: ResolvedSourceBundle, strict_mode_b: bool = True,
+) -> SlayerDataset:
     """``dataset``'s ``{var}`` bound under its own defaults and the query's ``layers`` (never another dataset's
     defaults): a query-backed dataset's saved metrics only, a rendered dataset unchanged. A block-bearing dataset
-    always runs, so its ``{? ?}`` collapse."""
+    always runs, so its ``{? ?}`` collapse; without ``strict_mode_b`` portable field expressions lacking a value stay
+    unbound."""
     if dataset.source_dataset_origin is not None:
         return dataset
     variables = {**(dataset.query_variables or {}), **layers}
@@ -847,6 +850,7 @@ def bind_dataset(dataset: SlayerDataset, *, layers: Mapping[str, Any], bundle: R
     dialect = dialect_for_ds_type(bundle.datasource_type) if bundle.datasource_type else get_dialect(bundle.dialect)
     return substitute_dataset_sql_surfaces(
         dataset=dataset, variables=variables, bind_mode_a=partial(bind_mode_a, dialect=dialect),
+        strict_mode_b=strict_mode_b, runs=dialect.sqlglot_name,
     )
 
 
@@ -860,20 +864,22 @@ def resolve_rebound(dataset: SlayerDataset, *, bundle: ResolvedSourceBundle) -> 
                             live=bundle.live_source_types.get(dataset.name, {}))
 
 
-def bind_read_datasets(
-    bundle: ResolvedSourceBundle, *, layers: Mapping[str, Any], strict_population: bool = False,
-) -> ResolvedSourceBundle:
+def bind_read_datasets(bundle: ResolvedSourceBundle, *, layers: Mapping[str, Any]) -> ResolvedSourceBundle:
     """``bundle`` with its population and every dataset it reads, query-backed ones included, bound under ``layers``
-    from their unbound definitions, which it keeps for a stage that rebinds under its own. A joined dataset whose
-    Mode-A variables the layers do not all supply binds only its metrics (the universe holds datasets no statement
-    reads); with ``strict_population`` the population raises instead. A metric missing a value never raises here."""
+    from their unbound definitions, which it keeps for a stage that rebinds under its own. A Mode-A surface or saved
+    metric lacking a value carries its ``binding_error`` to where it is read; the population's own ``sql``,
+    ``filters`` and portable field expressions raise here, another dataset's portable field expressions stay
+    unbound."""
     unbound = dict(bundle.unbound_datasets)
     rebuilt: Dict[str, SlayerDataset] = {}
 
-    def bound(dataset: SlayerDataset, *, strict: bool = False) -> SlayerDataset:
-        return _bound_read(dataset, layers=layers, bundle=bundle, unbound=unbound, rebuilt=rebuilt, strict=strict)
+    def bound(dataset: SlayerDataset, *, population: bool = False) -> SlayerDataset:
+        return _bound_read(dataset, layers=layers, bundle=bundle, unbound=unbound, rebuilt=rebuilt,
+                           population=population)
 
-    population = None if bundle.population is None else bound(bundle.population, strict=strict_population)
+    population = None if bundle.population is None else bound(bundle.population, population=True)
+    if population is not None and population.binding_error is not None:
+        raise population.binding_error
 
     def read(dataset: SlayerDataset) -> SlayerDataset:
         return population if population is not None and dataset.name == population.name else bound(dataset)
@@ -890,18 +896,12 @@ def bind_read_datasets(
 
 def _bound_read(
     dataset: SlayerDataset, *, layers: Mapping[str, Any], bundle: ResolvedSourceBundle,
-    unbound: Dict[str, SlayerDataset], rebuilt: Dict[str, SlayerDataset], strict: bool,
+    unbound: Dict[str, SlayerDataset], rebuilt: Dict[str, SlayerDataset], population: bool,
 ) -> SlayerDataset:
-    """``dataset`` bound under ``layers`` from its unbound definition, recorded in ``unbound`` and ``rebuilt``; on a
-    missing Mode-A value only its metrics bind, unless ``strict``."""
+    """``dataset`` bound under ``layers`` from its unbound definition, recorded in ``unbound`` and ``rebuilt``."""
     stored = unbound.get(dataset.name)
     base = dataset if stored is None else stored
-    try:
-        out = bind_dataset(base, layers=layers, bundle=bundle)
-    except VariableError:
-        if strict:
-            raise
-        out = bind_dataset_metrics(base, variables={**(base.query_variables or {}), **layers})
+    out = bind_dataset(base, layers=layers, bundle=bundle, strict_mode_b=population)
     if out is not base:
         unbound.setdefault(dataset.name, base)
     if stored is not None:

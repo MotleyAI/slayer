@@ -13,7 +13,9 @@ from fastapi.testclient import TestClient
 from graphql import GraphQLInputObjectType
 
 from slayer.api.server import create_app
-from slayer.core.models import DatasetMetric
+from slayer.core.enums import DataType
+from slayer.core.models import DatasetField, DatasetMetric
+from slayer.database.client import SlayerSQLClient
 from slayer.graphql.names import graphql_names
 from slayer.graphql.types import build_schema
 from tests._graphql_fixtures import (
@@ -27,8 +29,10 @@ from tests._graphql_fixtures import (
     serving,
     variable_orders,
 )
+from tests._field_builders import native
 
 _GIVEN = 'max_amount: 1000, wanted: "paid"'
+_BOTH = ("SQLITE", "DUCKDB")
 #: The variables input fields that only ``orders``' saved metrics use: all nullable.
 _METRIC_ONLY = {"floor": "Value", "min_amount": "Value", "max_amount": "Value", "wanted": "Value"}
 
@@ -342,11 +346,15 @@ def test_the_variable_has_a_default(tmp_path: Path, runs: list[dict[str, Any]]) 
     assert got == _by_region(client) == _by_region(client, region="EU")
 
 
-def test_the_variable_is_missing(regional: TestClient, runs: list[dict[str, Any]]) -> None:
-    rows = _rows(regional, _BY_REGION % _GIVEN)
-    assert "region" not in _ran(runs)["variables"]
-    assert [[r["customers"]["region"], r["big_orders"]] for r in rows] == _by_region(regional)
-    assert {r["customers"]["region"] for r in rows} == {None}
+def test_the_variable_is_missing(regional: TestClient) -> None:
+    message = _bad_query_running_no_sql(regional, _BY_REGION % _GIVEN)
+    rest = regional.post("/query", json={
+        "population": "orders", "dimensions": ["orders.customers.region"], "metrics": ["orders.big_orders"],
+        "order": [{"field": "orders.customers.region", "direction": "asc"}],
+        "variables": {"max_amount": 1000, "wanted": "paid"}})
+    assert rest.status_code == 400, rest.text
+    assert "Undefined variable 'region'" in rest.text
+    assert "Undefined variable 'region'" in message
 
 
 def test_the_related_dataset_is_not_read(regional: TestClient, runs: list[dict[str, Any]]) -> None:
@@ -401,3 +409,49 @@ def test_a_metric_without_a_variable_through_a_relationship(regional: TestClient
 def test_parameter_customers_have_no_variables(tmp_path: Path) -> None:
     client = _client(tmp_path, customers=parameter_customers())
     assert "region" not in (_input(client, "orders") or {})
+
+
+# --- a variable that only a field uses ---
+
+
+def _bad_query_running_no_sql(client: TestClient, selection: str, *, field: str = "orders") -> str:
+    """The message of the ``BAD_QUERY`` error ``selection`` gets; no SQL reaches the database."""
+    executed: list[Any] = []
+
+    async def _spy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        executed.append(args)
+        raise AssertionError("SQL executed")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SlayerSQLClient, "execute", _spy)
+        body = gql(client, "{ shop { %s } }" % selection).json()
+    assert executed == []
+    assert body["data"]["shop"][field] is None, body
+    [error] = body["errors"]
+    assert (error["extensions"]["code"], error["path"]) == ("BAD_QUERY", ["shop", field])
+    return error["message"]
+
+
+def _with_field(dataset: Any, name: str, sql: str) -> Any:
+    field = DatasetField(name=name, datatype=DataType.STRING, expression=native(sql, _BOTH))
+    return dataset.model_copy(update={"fields": [*dataset.fields, field]})
+
+
+def test_a_related_field_that_uses_a_variable(tmp_path: Path) -> None:
+    client = _client(tmp_path, customers=_with_field(parameter_customers(), "tagged", "region || '{tag}'"))
+    rows = _rows(client, _BY_REGION % _GIVEN)
+    assert [[r["customers"]["region"], r["big_orders"]] for r in rows] == _by_region(client)
+    message = _bad_query_running_no_sql(client, "orders(variables: {%s}) { customers { tagged } big_orders }" % _GIVEN)
+    assert "Undefined variable 'tag'" in message
+
+
+def test_a_variable_that_only_a_field_uses_is_optional(tmp_path: Path) -> None:
+    client = _client(tmp_path, orders=_with_field(variable_orders(), "scaled", "amount * {k}"))
+    assert (_input(client, "orders") or {})["k"] == "Value"
+    assert len(_rows(client, "orders(variables: {%s}) { status }" % _GIVEN)) == 2
+    message = _bad_query_running_no_sql(client, "orders(variables: {%s}) { scaled }" % _GIVEN)
+    rest = client.post("/query", json={"population": "orders", "dimensions": ["orders.scaled"],
+                                       "variables": {"max_amount": 1000, "wanted": "paid"}})
+    assert rest.status_code == 400, rest.text
+    assert "Undefined variable 'k'" in rest.text
+    assert "Undefined variable 'k'" in message
