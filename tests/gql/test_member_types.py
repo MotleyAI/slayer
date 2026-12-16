@@ -337,7 +337,9 @@ def _filtered_and_plain(
 
     typed = []
     for label, (o, c) in (("filtered", (orders, customers)), ("plain", (plain(orders), plain(customers)))):
-        storage = _placeholder(build_parameter_shop(tmp_path / label, orders=o, customers=c), database=database)
+        local = database if database in ("sqlite", "duckdb") else "duckdb"
+        storage = _placeholder(build_parameter_shop(tmp_path / label, database=local, orders=o, customers=c),
+                               database=database)
         typed.append(_typing(storage)[0])
     return typed[0], typed[1]
 
