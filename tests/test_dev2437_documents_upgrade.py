@@ -115,9 +115,9 @@ def extension_relationships(query: SlayerQuery) -> list[DatasetRelationship]:
 def test_versions_bumped() -> None:
     # SlayerModel 30 then unwraps AGG in field expressions; 31 types BigQuery TIMESTAMP fields DateTimeTz; 32/20/15 stamp
     # the Ossie function and aggregate reservations; 33/21/16 rename derived names; 34/22/17 reserve ``metric``;
-    # SlayerQuery 23 renames ``filter`` to ``filters``.
-    assert {entity: CURRENT_VERSIONS[entity] for entity in UPGRADED_AT} == {"SlayerModel": 34, "SlayerQuery": 23,
-                                                                            "Memory": 17}
+    # SlayerQuery 23 renames ``filter`` to ``filters``; 35/24/18 give ``ARRAY_AGG`` SQL's meaning.
+    assert {entity: CURRENT_VERSIONS[entity] for entity in UPGRADED_AT} == {"SlayerModel": 35, "SlayerQuery": 24,
+                                                                            "Memory": 18}
 
 
 @pytest.mark.parametrize("kind", STORE_KINDS)

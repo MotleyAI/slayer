@@ -47,6 +47,10 @@ from slayer.sql.dialects import SnowflakeDialect
 from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
 from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._array_agg_fixtures import body as array_agg_body
+from tests._array_agg_fixtures import check_array_agg
+from tests._array_agg_fixtures import orders_dataset as array_agg_orders
+from tests._array_agg_fixtures import orders_statements as array_agg_statements
 from tests._cast_fixtures import check_author_casts, check_try_cast_targets
 from tests._dotted_schema import (
     ORDER_ROWS,
@@ -1167,6 +1171,43 @@ def test_lists(sf_lists) -> None:
 
 def test_mixed_numeric_lists(sf_lists) -> None:
     run_sync(check_mixed_numbers(SlayerQueryEngine(storage=sf_lists[0])))
+
+
+@pytest.fixture(scope="module")
+def _sf_array_agg_table(sf_transient_schema: str):
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        cur.execute(f"USE SCHEMA {sf_transient_schema}")
+        for stmt in array_agg_statements(dialect="snowflake", table="array_agg_orders"):
+            cur.execute(stmt)
+        conn.commit()
+        yield
+    finally:
+        try:
+            cur.execute("DROP TABLE IF EXISTS array_agg_orders")
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+
+
+def test_array_agg_same_value(_sf_array_agg_table, sf_datasource: DatasourceConfig, tmp_path) -> None:
+    """Spec: Same value on every supporting database; NULL elements and NULL lists decode from Snowflake's JSON."""
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    run_sync(storage.save_datasource(sf_datasource))
+    run_sync(storage.save_dataset(array_agg_orders(data_source="sf_test", sql_table="array_agg_orders")))
+    run_sync(check_array_agg(SlayerQueryEngine(storage=storage)))
+
+
+def test_array_agg_null_elements_through_list_functions(_sf_array_agg_table, sf_datasource: DatasourceConfig,
+                                                         tmp_path) -> None:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    run_sync(storage.save_datasource(sf_datasource))
+    run_sync(storage.save_dataset(array_agg_orders(data_source="sf_test", sql_table="array_agg_orders")))
+    resp = run_sync(SlayerQueryEngine(storage=storage).execute(SlayerQuery.model_validate(array_agg_body(
+        "length(ARRAY_AGG(orders.status))", "contains(ARRAY_AGG(orders.status), 'open')"))))
+    assert {r["r"]: (int(r["v0"]), bool(r["v1"])) for r in resp.data} == {"N": (2, True), "S": (1, False)}
 
 
 def test_untyped_array_elements_inferred(sf_lists, sf_datasource: DatasourceConfig) -> None:

@@ -31,6 +31,7 @@ from slayer.core.enums import (
 )
 from slayer.core.errors import (
     AggregationFilterError,
+    ArrayAggUnsupportedError,
     AmbiguousRelationshipPathError,
     AmbiguousReferenceError,
     AssociationError,
@@ -64,6 +65,7 @@ from slayer.core.granularity import CustomGranularity, Granularity, nests_into, 
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.keys import (
     Phase,
+    filters_rows,
     is_row_leaf,
     WindowKey,
     window_operand_grain,
@@ -2098,6 +2100,9 @@ def _list_display(key: object) -> str:
 
 def _check_native_lists(key: ValueKey, *, typing: ListTyping) -> None:
     construct = _list_construct(key, typing=typing)
+    if construct is not None and not typing.native_lists and isinstance(key, AggregateKey) and filters_rows(key):
+        raise ArrayAggUnsupportedError(database=typing.database, argument=_operand_display(key.source),
+                                       native_lists=False)
     if construct is not None and not typing.native_lists:
         raise ListTypeError(
             summary=f"{construct} needs a database with native lists; {typing.database} has none.",

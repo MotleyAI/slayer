@@ -86,7 +86,7 @@ def test_custom_aggregations_follow_the_gates(tmp_path: Path) -> None:
     offered = offered_aggregations(next(d for d in datasets if d.name == "orders"))
     assert offered["capped"] == ["sum", "geomean"]
     assert {"geomean", "trimmed", "weighted_avg"} <= set(offered["amount"])
-    assert offered["id"] == ["collect", "count_distinct", "count_distinct_approx", "max", "min"]
+    assert offered["id"] == ["array_agg", "collect", "count_distinct", "count_distinct_approx", "max", "min"]
     assert {"first", "last"} <= set(offered["note"])
     assert "count" not in {agg for aggs in offered.values() for agg in aggs}
     assert {"percentile", "corr", "covar_samp", "covar_pop"} <= set(offered["amount"])
