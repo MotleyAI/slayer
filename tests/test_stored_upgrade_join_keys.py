@@ -88,7 +88,7 @@ class TestSourceSide:
         doc = await raw_ossie(storage, "orders")
         assert_current(doc)
         [key] = [f for f in doc["dataset"]["fields"] if f["name"] == "customer_id"]
-        assert (slayer_payload(key).get("field") or {}).get("hidden") is True
+        assert (key.get("extended_metadata") or {}).get("hidden") is True
         assert key["datatype"] == "Integer"
 
     @pytest.mark.parametrize("backend", BACKENDS)

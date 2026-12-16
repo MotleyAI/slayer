@@ -23,7 +23,7 @@ from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.ossie_validity import MISSING, Memo
 from slayer.core.errors import ModelResolutionError, UnreadableDocumentError
 
-__all__ = ["DATASET_SUFFIX", "JOURNAL", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
+__all__ = ["DATASET_SUFFIX", "JOURNAL", "LAYOUTS", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
            "Resolved", "Workspace", "applied", "classify", "dump", "file_name", "file_of", "files_datasets",
            "folder_layout", "held_dataset_names", "iri_of", "is_split", "journal_text", "listed_datasets",
            "model_document", "parsed",
@@ -32,6 +32,8 @@ __all__ = ["DATASET_SUFFIX", "JOURNAL", "MODEL_SUFFIX", "Folder", "FolderWrite",
 MODEL_SUFFIX = ".semantic_model.yaml"
 DATASET_SUFFIX = ".dataset.yaml"
 JOURNAL = ".journal.json"
+#: The layouts a stored model is written in.
+LAYOUTS = ("flat", "split")
 DOCUMENT_SUFFIXES = (".yaml", ".yml", ".json")
 _STEM_BYTES = 120
 _DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
@@ -432,7 +434,9 @@ class _Resolution:
             return
         if not _is_reference(entry):
             iri = entry.get("iri") if isinstance(entry, dict) else None
-            self.reasons.append(f"{label} ({iri!r}) is not a reference: exactly a non-empty name and an iri")
+            extra = sorted(set(entry) - {"name", "iri"}) if isinstance(entry, dict) else []
+            also = f"; it also holds {', '.join(map(repr, extra))}" if extra else ""
+            self.reasons.append(f"{label} ({iri!r}) is not a reference: exactly a non-empty name and an iri{also}")
             return
         found = _referenced_dataset(self.folder, ref=entry, version=self.version, involved=self.involved,
                                     files=self.files)
@@ -540,27 +544,31 @@ class FolderWrite(BaseModel):
     model_writes: dict[str, str] = {}
     deletes: list[str] = []
     retired: list[str] = []
+    #: The datasource's stored config to write last (its version stamped), when the write upgrades it.
+    datasource: dict[str, Any] | None = None
 
     def ordered_writes(self) -> list[tuple[str, str]]:
         return [*self.writes.items(), *self.model_writes.items()]
 
     def steps(self) -> int:
-        return len(self.writes) + len(self.model_writes) + len(self.deletes) + len(self.retired)
+        return (len(self.writes) + len(self.model_writes) + len(self.deletes) + len(self.retired)
+                + (self.datasource is not None))
 
     def empty(self) -> bool:
         return self.steps() == 0
 
 
 def journal_text(write: FolderWrite) -> str:
-    return json.dumps({"writes": dict(write.ordered_writes()), "deletes": write.deletes, "retired": write.retired},
-                      ensure_ascii=False)
+    return json.dumps({"writes": dict(write.ordered_writes()), "deletes": write.deletes, "retired": write.retired,
+                       "datasource": write.datasource}, ensure_ascii=False)
 
 
 def pending_journal(text: str) -> FolderWrite | None:
     """A journal's write; ``None`` when it does not read (a crash while writing it leaves no journal)."""
     try:
         data = json.loads(text)
-        return FolderWrite(writes=dict(data["writes"]), deletes=list(data["deletes"]), retired=list(data["retired"]))
+        return FolderWrite(writes=dict(data["writes"]), deletes=list(data["deletes"]), retired=list(data["retired"]),
+                           datasource=data.get("datasource"))
     except (ValueError, KeyError, TypeError):
         return None
 
@@ -610,6 +618,17 @@ class ModelEdit:
         self.inline.discard(folded)
         return entry, self.refs.pop(folded, None), inline
 
+    def set_layout(self, layout: str) -> None:
+        """Store every dataset inline (``flat``) or as its own dataset document (``split``), from the next plan on."""
+        if layout not in LAYOUTS:
+            raise ValueError(f"layout {layout!r} is not one of {', '.join(LAYOUTS)}")
+        self.split = layout == "split"
+        if self.split:
+            self.inline = set()
+        else:
+            self.refs = {}
+            self.inline = {str(d.get("name")).casefold() for d in self.datasets()}
+
     def give(self, entry: dict[str, Any], *, ref: Ref | None, inline: bool) -> None:
         """Add a dataset moved from another model, stored as it was there."""
         folded = str(entry.get("name")).casefold()
@@ -655,8 +674,7 @@ class Workspace:
         if name in self._deleted or name not in self.layout.models:
             return None
         resolved = shared_model(self.folder, self.layout.models[name])
-        found = ModelEdit(resolved=resolved, name=name, version="",
-                          split=resolved.split or name == self.folder.data_source)
+        found = ModelEdit(resolved=resolved, name=name, version="", split=resolved.split)
         self._models[name] = found
         return found
 

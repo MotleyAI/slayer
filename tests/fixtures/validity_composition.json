@@ -26,7 +26,7 @@
  ],
  "format_freeze/sales#reordered": [],
  "format_freeze/sales#semantic": [
-  "[Unique] Duplicate dataset name 'orders' in model 'sales'",
+  "[Unique] Duplicate dataset name 'customers' in model 'sales'",
   "[Reference] Relationship 'probe' in model 'sales': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'orders'.",
   "[Reference] Relationship 'probe' in model 'sales' references unknown dataset 'nowhere'",
   "[Arity] Relationship 'probe' in model 'sales': from_columns (1) and to_columns (2) must have the same number of columns"
@@ -366,27 +366,21 @@
   "[Reference] Relationship 'probe' in model 'stores_model' references unknown dataset 'nowhere'",
   "[Arity] Relationship 'probe' in model 'stores_model': from_columns (1) and to_columns (2) must have the same number of columns"
  ],
- "ossie_corpus/examples/dataset_sources.yaml": [
-  "dataset 'eu_customers': source: Input should be a valid string",
-  "dataset 'refunds': source: Input should be a valid string"
- ],
+ "ossie_corpus/examples/dataset_sources.yaml": [],
  "ossie_corpus/examples/dataset_sources.yaml#shape": [
   "datasets: Input should be a valid list"
  ],
  "ossie_corpus/examples/dataset_sources.yaml#schema": [
   "extension 'SLAYER': data: Input should be a valid dictionary",
   "dataset 'customers': fields: Input should be a valid list",
-  "dataset 'customers': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it",
-  "dataset 'eu_customers': source: Input should be a valid string",
-  "dataset 'refunds': source: Input should be a valid string"
+  "dataset 'customers': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it"
  ],
- "ossie_corpus/examples/dataset_sources.yaml#reordered": [
-  "dataset 'refunds': source: Input should be a valid string",
-  "dataset 'eu_customers': source: Input should be a valid string"
- ],
+ "ossie_corpus/examples/dataset_sources.yaml#reordered": [],
  "ossie_corpus/examples/dataset_sources.yaml#semantic": [
-  "dataset 'eu_customers': source: Input should be a valid string",
-  "dataset 'refunds': source: Input should be a valid string"
+  "[Unique] Duplicate dataset name 'customers' in model 'Dataset sources'",
+  "[Reference] Relationship 'probe' in model 'Dataset sources': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'customers'.",
+  "[Reference] Relationship 'probe' in model 'Dataset sources' references unknown dataset 'nowhere'",
+  "[Arity] Relationship 'probe' in model 'Dataset sources': from_columns (1) and to_columns (2) must have the same number of columns"
  ],
  "ossie_corpus/examples/flights.mapping.yaml": [
   "the document has no `datasets`, so it is not a semantic-model document"
@@ -1711,9 +1705,7 @@
   "[Reference] Relationship 'probe' in model 'm' references unknown dataset 'nowhere'",
   "[Arity] Relationship 'probe' in model 'm': from_columns (1) and to_columns (2) must have the same number of columns"
  ],
- "ossie_corpus/harvested/84cb40a0fc81.yaml": [
-  "[Scope] Dataset-scoped metric 'orders.total' in model 'm' (DATABRICKS) uses qualified reference(s) 'custmers'. A dataset-scoped metric references the dataset's fields by unqualified name and its source columns as source.column; a metric reading another dataset belongs in the model metrics."
- ],
+ "ossie_corpus/harvested/84cb40a0fc81.yaml": [],
  "ossie_corpus/harvested/84cb40a0fc81.yaml#shape": [
   "datasets: Input should be a valid list"
  ],
@@ -1722,15 +1714,12 @@
   "dataset 'orders': fields: Input should be a valid list",
   "dataset 'orders': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it"
  ],
- "ossie_corpus/harvested/84cb40a0fc81.yaml#reordered": [
-  "[Scope] Dataset-scoped metric 'orders.total' in model 'm' (DATABRICKS) uses qualified reference(s) 'custmers'. A dataset-scoped metric references the dataset's fields by unqualified name and its source columns as source.column; a metric reading another dataset belongs in the model metrics."
- ],
+ "ossie_corpus/harvested/84cb40a0fc81.yaml#reordered": [],
  "ossie_corpus/harvested/84cb40a0fc81.yaml#semantic": [
   "[Unique] Duplicate dataset name 'customers' in model 'm'",
   "[Reference] Relationship 'probe' in model 'm': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'orders'.",
   "[Reference] Relationship 'probe' in model 'm' references unknown dataset 'nowhere'",
-  "[Arity] Relationship 'probe' in model 'm': from_columns (1) and to_columns (2) must have the same number of columns",
-  "[Scope] Dataset-scoped metric 'orders.total' in model 'm' (DATABRICKS) uses qualified reference(s) 'custmers'. A dataset-scoped metric references the dataset's fields by unqualified name and its source columns as source.column; a metric reading another dataset belongs in the model metrics."
+  "[Arity] Relationship 'probe' in model 'm': from_columns (1) and to_columns (2) must have the same number of columns"
  ],
  "ossie_corpus/harvested/85a9a67bf6cf.yaml": [],
  "ossie_corpus/harvested/85a9a67bf6cf.yaml#shape": [
@@ -2228,9 +2217,7 @@
   "[Reference] Relationship 'probe' in model 'm' references unknown dataset 'nowhere'",
   "[Arity] Relationship 'probe' in model 'm': from_columns (1) and to_columns (2) must have the same number of columns"
  ],
- "ossie_corpus/harvested/c5158d8027e8.yaml": [
-  "[Scope] Dataset-scoped metric 'orders.total' in model 'm' (DATABRICKS) uses qualified reference(s) 'customers'. A dataset-scoped metric references the dataset's fields by unqualified name and its source columns as source.column; a metric reading another dataset belongs in the model metrics."
- ],
+ "ossie_corpus/harvested/c5158d8027e8.yaml": [],
  "ossie_corpus/harvested/c5158d8027e8.yaml#shape": [
   "datasets: Input should be a valid list"
  ],
@@ -2239,16 +2226,12 @@
   "dataset 'orders': fields: Input should be a valid list",
   "dataset 'orders': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it"
  ],
- "ossie_corpus/harvested/c5158d8027e8.yaml#reordered": [
-  "[Scope] Dataset-scoped metric 'orders.total' in model 'm' (DATABRICKS) uses qualified reference(s) 'customers'. A dataset-scoped metric references the dataset's fields by unqualified name and its source columns as source.column; a metric reading another dataset belongs in the model metrics."
- ],
+ "ossie_corpus/harvested/c5158d8027e8.yaml#reordered": [],
  "ossie_corpus/harvested/c5158d8027e8.yaml#semantic": [
   "[Unique] Duplicate dataset name 'orders' in model 'm'",
   "[Reference] Relationship 'probe' in model 'm': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'orders'.",
   "[Reference] Relationship 'probe' in model 'm' references unknown dataset 'nowhere'",
-  "[Arity] Relationship 'probe' in model 'm': from_columns (1) and to_columns (2) must have the same number of columns",
-  "[Scope] Dataset-scoped metric 'orders.total' in model 'm' (DATABRICKS) uses qualified reference(s) 'customers'. A dataset-scoped metric references the dataset's fields by unqualified name and its source columns as source.column; a metric reading another dataset belongs in the model metrics.",
-  "[Scope] Dataset-scoped metric 'ORDERS.total' in model 'm' (DATABRICKS) uses qualified reference(s) 'customers'. A dataset-scoped metric references the dataset's fields by unqualified name and its source columns as source.column; a metric reading another dataset belongs in the model metrics."
+  "[Arity] Relationship 'probe' in model 'm': from_columns (1) and to_columns (2) must have the same number of columns"
  ],
  "ossie_corpus/harvested/c5cd9d21b9c8.yaml": [],
  "ossie_corpus/harvested/c5cd9d21b9c8.yaml#shape": [
@@ -2810,28 +2793,21 @@
   "[Reference] Relationship 'probe' in model 'sales' references unknown dataset 'nowhere'",
   "[Arity] Relationship 'probe' in model 'sales': from_columns (1) and to_columns (2) must have the same number of columns"
  ],
- "ossie_corpus/harvested/faf02042c9b6.yaml": [
-  "dataset 'eu_customers': source: Input should be a valid string",
-  "dataset 'refunds': source: Input should be a valid string"
- ],
+ "ossie_corpus/harvested/faf02042c9b6.yaml": [],
  "ossie_corpus/harvested/faf02042c9b6.yaml#shape": [
   "datasets: Input should be a valid list"
  ],
  "ossie_corpus/harvested/faf02042c9b6.yaml#schema": [
   "extension 'SLAYER': data: Input should be a valid dictionary",
   "dataset 'customers': fields: Input should be a valid list",
-  "dataset 'customers': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it",
-  "dataset 'eu_customers': source: Input should be a valid string",
-  "dataset 'refunds': source: Input should be a valid string"
+  "dataset 'customers': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it"
  ],
- "ossie_corpus/harvested/faf02042c9b6.yaml#reordered": [
-  "dataset 'refunds': source: Input should be a valid string",
-  "dataset 'eu_customers': source: Input should be a valid string"
- ],
+ "ossie_corpus/harvested/faf02042c9b6.yaml#reordered": [],
  "ossie_corpus/harvested/faf02042c9b6.yaml#semantic": [
-  "dataset 'eu_customers': source: Input should be a valid string",
-  "dataset 'refunds': source: Input should be a valid string",
-  "dataset 'REFUNDS': source: Input should be a valid string"
+  "[Unique] Duplicate dataset name 'refunds' in model 'Dataset sources'",
+  "[Reference] Relationship 'probe' in model 'Dataset sources': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'customers'.",
+  "[Reference] Relationship 'probe' in model 'Dataset sources' references unknown dataset 'nowhere'",
+  "[Arity] Relationship 'probe' in model 'Dataset sources': from_columns (1) and to_columns (2) must have the same number of columns"
  ],
  "ossie_corpus/harvested/fbd2c1ccc056.yaml": [],
  "ossie_corpus/harvested/fbd2c1ccc056.yaml#shape": [

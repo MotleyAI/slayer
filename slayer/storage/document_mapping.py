@@ -22,12 +22,16 @@ from slayer.core.ossie_expression import OSIExpression
 from slayer.core.portable_sql import portable_sql
 from slayer.core.query import SlayerQuery
 from slayer.core.ossie_validity import content_key
-from slayer.core.semantic_model import OssieExpression, OssieRelationship, ossie_validity_errors
+from slayer.core.semantic_model import (
+    FIELD_METADATA, METRIC_METADATA, OssieExpression, OssieRelationship, ossie_validity_errors, write_metadata,
+)
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.warnings import NormalizationWarning, SlayerNormalizationWarning
 from slayer.sql.naming import as_sql_dialect
-from slayer.sql.ossie_dialects import ANSI_SQL, OSSIE_SQL, Candidate, expression_digest, read, reader_for, render, source_digest
-from slayer.sql.ossie_source import ossie_source, parse_source, source_table
+from slayer.sql.ossie_dialects import (
+    Candidate, expression_digest, read, reader_for, render, source_digest, translation_order,
+)
+from slayer.sql.ossie_source import ossie_source, parse_source, source_table, structured_source, table_identifier
 from slayer.storage.document_extensions import restored_relationship
 from slayer.storage.ossie_render import Admission
 
@@ -47,7 +51,7 @@ def core_datatype(datatype: DataType | None) -> str | None:
     return datatype.value if datatype.value in OSSIE_CORE_TYPES else "Opaque"
 
 
-_FIELD_ONLY = ("hidden", "format", "granularity", "time_zone", "allowed_aggregations", "meta", "filter", "element_type",
+_FIELD_ONLY = ("format", "granularity", "time_zone", "allowed_aggregations", "meta", "filter", "element_type",
                "db_type", "sampled", "sampled_values", "distinct_count")
 
 
@@ -217,26 +221,22 @@ def _slayer_payload(entity: dict[str, Any]) -> ext.Payload | None:
 
 
 def portable_form(expression: OssieExpression) -> str | None:
-    """An expression's portable SQL: its ``sql``, else its ``OSSIE_SQL`` entry."""
-    if expression.sql:
-        return expression.sql
-    return next((d.expression for d in expression.nonportable_dialects or [] if token(d.dialect) == OSSIE_SQL), None)
+    """An expression's portable SQL: its top-level ``sql`` only."""
+    return expression.sql or None
 
 
 def runnable_field(expression: OssieExpression, *, target: str) -> tuple[Expression, str | None]:
     """A field ``expression`` as SLayer runs it on ``target`` (an Ossie dialect token), and why it cannot run, if so.
-    One with no portable or target entry gets an in-memory ``target`` entry translated from a readable one."""
+    One with no portable or target entry gets an in-memory ``target`` entry translated from its first readable one
+    (``translation_order``)."""
     entries = [DialectEntry(dialect=d.dialect, expression=d.expression) for d in expression.nonportable_dialects or []]
     if expression.sql is not None and not entries:
         return expression.sql, None
     obj = ExpressionObject(sql=expression.sql, nonportable_dialects=entries or None)
     if portable_form(expression) is not None or any(token(e.dialect) == target for e in entries):
         return obj, None
-    readable = [e for e in entries if reader_for(e.dialect) is not None]
-    ordered = [e for e in readable if token(e.dialect) == ANSI_SQL] + [e for e in readable
-                                                                     if token(e.dialect) != ANSI_SQL]
     target_reader = reader_for(target)
-    for entry in ordered:
+    for entry in translation_order(entries):
         candidate = Candidate(dialect=entry.dialect, text=entry.expression)
         try:
             text = render(candidate, read(candidate), target=target_reader) if target_reader else entry.expression
@@ -302,24 +302,34 @@ def field_payload(field: DatasetField, *, core_expression: dict[str, Any], targe
                       ossie=expression_digest(OSIExpression.model_validate(core_expression)))
 
 
-def core_source(source: str, *, reader: str | None = None) -> tuple[str | None, str | None]:
+def core_source(source: Any, *, reader: str | None = None) -> tuple[str | None, str | None]:
     """``(sql_table, sql)`` an Ossie ``source`` loads as on a ``reader`` (sqlglot name) database: a table read by
-    Ossie's identifier rule, spelled for SLayer's table-name rule."""
+    Ossie's identifier rule (a structured one by its parts), spelled for SLayer's table-name rule."""
     dialect = as_sql_dialect(reader)
+    if table_identifier(source) is not None:
+        return source_table(source, dialect=dialect), None
     parsed = parse_source(source, dialect=dialect)
     return (None, parsed.query) if parsed.is_query else (source_table(source, dialect=dialect), None)
 
 
-def stored_source(dataset: SlayerDataset, *, reader: str | None) -> str:
-    """The core ``source`` a writer stores for ``dataset``: its table spelled for Ossie's identifier rule, its SQL, or
-    (query-backed) its name."""
+def stored_source(dataset: SlayerDataset, *, reader: str | None, held: Any = None) -> str | dict[str, Any]:
+    """The core ``source`` a writer stores for ``dataset``: its table spelled for Ossie's identifier rule (structured
+    when ``held``, the source it replaces, is), its SQL, or (query-backed) its name."""
+    dialect = as_sql_dialect(reader)
+    if dataset.sql_table and table_identifier(held) is not None:
+        structured = structured_source(dataset.sql_table, dialect=dialect)
+        if structured is not None:
+            return structured
     if dataset.sql_table:
-        return ossie_source(dataset.sql_table, dialect=as_sql_dialect(reader))
+        return ossie_source(dataset.sql_table, dialect=dialect)
     return dataset.sql or dataset.name
 
 
-def _names_source(dataset: SlayerDataset, *, source: str, reader: str) -> bool:
+def _names_source(dataset: SlayerDataset, *, source: Any, reader: str) -> bool:
     """Whether core ``source`` reads as ``dataset``'s own table or SQL."""
+    if table_identifier(source) is not None and dataset.sql_table and not dataset.sql:
+        structured = structured_source(dataset.sql_table, dialect=as_sql_dialect(reader))
+        return structured is not None and structured["identifier"] == table_identifier(source)
     sql_table, sql = core_source(source, reader=reader)
     if dataset.sql is not None or sql is not None:
         return (dataset.sql or "").strip() == (sql or "").strip() and not dataset.sql_table
@@ -336,7 +346,7 @@ def _stored_query(query: Any) -> dict[str, Any]:
     return {"version": query.version, **written} if isinstance(query, SlayerQuery) else written
 
 
-def dataset_payload(dataset: SlayerDataset, *, source: str, reader: str, fields: list[DatasetField],
+def dataset_payload(dataset: SlayerDataset, *, source: Any, reader: str, fields: list[DatasetField],
                     metrics: list[DatasetMetric], relationships: list[DatasetRelationship]) -> dict[str, Any] | None:
     """``dataset``'s SLayer-only attributes and members as a ``SLAYER`` entry; ``None`` when it has none."""
     structure = ext.SourceStructure()
@@ -439,7 +449,8 @@ class _Writer:
         self._checked: tuple[str, set[str]] | None = None
         #: The datasource's dataset names, as stored: tells another model's case twin from a dataset of this model.
         self.known = known
-        #: Whether Ossie core may change; otherwise everything new or changed goes to SLAYER entries.
+        #: Whether Ossie core may change; otherwise everything new or changed goes to SLAYER entries, but for a
+        #: field's label and extended metadata, which only core holds.
         self.core = core
         self.old = old
         self.new = new
@@ -511,7 +522,7 @@ class _Writer:
             _set(entry, "description", self.new.description)
         if self.old is not None and (self.new.sql_table, self.new.sql) != (self.old.sql_table, self.old.sql) and (
                 self.new.sql_table or self.new.sql):
-            entry["source"] = stored_source(self.new, reader=self.reader)
+            entry["source"] = stored_source(self.new, reader=self.reader, held=entry.get("source"))
         self._fields()
         self._keys()
         self._settle_stashed_keys()
@@ -555,12 +566,11 @@ class _Writer:
             entity = {"name": name, "expression": expression}
             lifted = self.lifted.get_field(name) if self.lifted is not None else None
             _lift(entity, lifted.meta if lifted is not None else None,
-                  keys=("ai_context", "is_time", "nonportable_extensions"))
+                  keys=("label", "ai_context", "is_time", "nonportable_extensions"))
             _find(doc["datasets"], self.new.name)["fields"].append(entity)  # type: ignore[index]
         elif not self._keeps_text(entity["expression"], field=field, expression=expression):
             entity["expression"] = expression
-        if old is None or field.label != old.label:
-            _set(entity, "label", field.label)
+        write_metadata(entity, new=field, keys=FIELD_METADATA)
         if old is None or field.description != old.description:
             _set(entity, "description", field.description)
         if old is None or field.datatype != old.datatype:
@@ -595,7 +605,9 @@ class _Writer:
             return True
         if held is None:
             return False
-        # Held in core but not valid there: the core keeps its text, the SLAYER entry the whole definition.
+        # Held in core but not valid there (or core frozen): the core keeps its text, the SLAYER entry the whole
+        # definition; the label and extended metadata live only in core, so they are written there.
+        write_metadata(held, new=field, keys=FIELD_METADATA)
         content = ext.FieldContent(expression=field.expression, datatype=field.datatype,
                                    **{k: getattr(field, k) for k in _FIELD_ONLY})
         set_slayer(held, ext.encode(ext.FieldPayload(entity=name, field=content),
@@ -723,7 +735,7 @@ class _Writer:
     @staticmethod
     def _entry_only(metric: DatasetMetric) -> bool:
         """Whether ``metric`` holds content only its ``SLAYER`` entry stores."""
-        return metric.label is not None or metric.meta is not None or (
+        return metric.meta is not None or (
             metric.datatype is not None and metric.datatype.value not in OSSIE_CORE_TYPES)
 
     def _core_metric(self, metric: DatasetMetric, *, old: DatasetMetric | None) -> bool:
@@ -767,6 +779,7 @@ class _Writer:
         if old is None or metric.datatype != old.datatype:
             core_type = metric.datatype.value if metric.datatype is not None else None
             _set(entity, "datatype", core_type if core_type in OSSIE_CORE_TYPES else None)
+        write_metadata(entity, new=metric, keys=METRIC_METADATA)
         set_slayer(entity, self._metric_entry(metric, core=entity["expression"]) if own else None)
 
     def _new_core_metric(self, name: str, *, expression: dict[str, Any]) -> dict[str, Any]:
@@ -846,7 +859,7 @@ class _Writer:
 
 
 #: The ``osi_*`` stash keys core holds once lifted (``osi_unique_keys`` keeps the keys core rejects).
-_LIFTED = ("osi_ai_context", "osi_is_time", "osi_nonportable_extensions")
+_LIFTED = ("osi_ai_context", "osi_is_time", "osi_label", "osi_nonportable_extensions")
 
 
 def _own_meta(meta: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -871,7 +884,7 @@ def with_dataset(doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerD
                  core: bool = True, dialect_known: bool = True, admission: Admission | None = None,
                  known: Collection[str] = (), warn: bool = True) -> dict[str, Any]:
     """``doc`` with ``new`` written over ``old`` (its decomposed current form; ``None`` adds it); ``core=False`` keeps
-    Ossie core as it is, writing every change as ``SLAYER`` entries. The ``osi_*`` stash goes into core, but for the
+    Ossie core as it is, writing every change as ``SLAYER`` entries but a field's label and extended metadata. The ``osi_*`` stash goes into core, but for the
     entries core rejects, which stay in ``SLAYER`` metadata with a warning (unless not ``warn``)."""
     if warn:
         _warn_rejected_stash(old=old, new=new)
@@ -954,7 +967,8 @@ def with_metrics_in_slayer(doc: dict[str, Any], *, names: AbstractSet[str]) -> d
     _set(out, "metrics", kept or None)
     payload = document_payload(out)
     payload.metrics.extend(ext.ModelMetricContent(
-        name=m["name"], expression=as_expression(m["expression"]),
-        description=m.get("description"), datatype=m.get("datatype")) for m in moved)
+        name=m["name"], expression=as_expression(m["expression"]), description=m.get("description"),
+        datatype=m.get("datatype"), label=m.get("display_name"),
+        **{k: (m.get("extended_metadata") or {}).get(k) for k in METRIC_METADATA}) for m in moved)
     with_document_payload(out, payload)
     return out

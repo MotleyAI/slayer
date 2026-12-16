@@ -52,6 +52,10 @@ shared or mis-named file, an `iri` leaving the folder, a different `version`) is
 files involved, and the datasource's other models load. A dataset document no model references is ignored, with a
 warning naming its file.
 
+**Flat and split.** A model SLayer creates is split; a model stored from text you give keeps that text's layout, and
+every model keeps its layout until you switch it with `layout: flat` or `layout: split` on create or edit (see
+[Storage](../configuration/storage.md#yamlstorage-default)).
+
 **The datasource model.** The model named exactly like its datasource holds every dataset no other model holds, each
 as a dataset document. `create_dataset` without `semantic_model` adds to it; it is created by its first dataset and
 deleted with its last. It is a semantic model like any other: listed, inspected, edited (description, `ai_context`,
@@ -65,7 +69,7 @@ Only Ossie's `0.3.0.dev0` shape loads. A key Ossie does not define, at any level
 
 ## What a document becomes
 
-**Datasets.** Each Ossie dataset is a native [dataset](datasets.md) of the datasource, exposing exactly its declared fields: a source column no field declares is not on the dataset. Its `source` is a table or a query; a table's unquoted parts fold as the database folds them (Ossie's identifier rule), and SLayer writes every part it reads exactly, such as a mixed-case table name, quoted. `primary_key` marks each named field (a composite key marks every member, and none is a sole identifier). A one-field `unique_keys` entry marks that field `unique`; a composite one stays in the document but proves nothing. `dimension.is_time`, or Ossie's default for the field's `datatype`, sets the time role. Dataset-scoped `metrics` are the dataset's metrics.
+**Datasets.** Each Ossie dataset is a native [dataset](datasets.md) of the datasource, exposing exactly its declared fields: a source column no field declares is not on the dataset. Its `source` is a table or a query; a table's unquoted parts fold as the database folds them (Ossie's identifier rule), and SLayer writes every part it reads exactly, such as a mixed-case table name, quoted. A structured source, `{kind: table, identifier: [main, eu.customers]}`, names its table by its parts, each one exact name; an edit that changes the table keeps that shape, and SLayer's own writers store strings. Each field's and metric's `display_name` is its display label, and its `extended_metadata` (`hidden`, `group_labels`, `default_aggregation`, `default_time_granularity`, `desired_direction`) its presentation attributes; an Ossie `label` is a categorization, kept as written and shown by `inspect`. `primary_key` marks each named field (a composite key marks every member, and none is a sole identifier). A one-field `unique_keys` entry marks that field `unique`; a composite one stays in the document but proves nothing. `dimension.is_time`, or Ossie's default for the field's `datatype`, sets the time role. Dataset-scoped `metrics` are the dataset's metrics.
 
 **Relationships.** Each top-level relationship becomes a named LEFT relationship on its `from` dataset, of its `cardinality` (`ManyToOne`, `OneToMany` or `OneToOne`, measured from `from` to `to`; absent means `ManyToOne`). A core relationship names only datasets of its own model; one into another model's dataset is held in the `SLAYER` entry of the model holding its `from` dataset. A many-to-many or unset-cardinality relationship, which Ossie cannot express, is held in its declaring dataset's `SLAYER` entry.
 
@@ -126,11 +130,11 @@ A field that declares no `datatype` loads with an unknown type. Before the first
 
 ## Ossie metadata
 
-Each dataset's, field's, dataset metric's and relationship's `ai_context`, and its other vendors' `nonportable_extensions`, are read into its `meta` as `osi_ai_context` and `osi_nonportable_extensions`, so `inspect` and search show them. They stay in the document as written; a save never writes these `meta` keys back, except stashed Ossie content core rejects (a malformed extension, a key on a filtered field), which stays in the `SLAYER` entry with a warning and which export reports.
+Each dataset's, field's, dataset metric's and relationship's `ai_context`, and its other vendors' `nonportable_extensions`, are read into its `meta` as `osi_ai_context` and `osi_nonportable_extensions`, and each field's Ossie `label` as `osi_label`, so `inspect` and search show them. They stay in the document as written; a save never writes these `meta` keys back, except stashed Ossie content core rejects (a malformed extension, a key on a filtered field), which stays in the `SLAYER` entry with a warning and which export reports.
 
 ## SLAYER entries
 
-Settings Ossie has no place for travel in a `nonportable_extensions` entry with `vendor_name: SLAYER` on the entity they belong to: row filters, `hidden`, access tags, custom aggregations, query-backed and `sql`-mode sources, field formats and granularities, a relationship's join type or `trusted` flag, a many-to-many or unset-cardinality relationship, a dataset's `enforced_keys`, and any definition that is not valid Ossie in its position. A relationship's cardinality is its core `cardinality` key. A document without a `SLAYER` entry loads as plain Ossie: each relationship as an untrusted one of its core cardinality, each dataset with no enforced keys.
+Settings Ossie has no place for travel in a `nonportable_extensions` entry with `vendor_name: SLAYER` on the entity they belong to: row filters, a dataset's `hidden`, access tags, custom aggregations, query-backed and `sql`-mode sources, field formats and granularities, a relationship's join type or `trusted` flag, a many-to-many or unset-cardinality relationship, a dataset's `enforced_keys`, and any definition that is not valid Ossie in its position. A relationship's cardinality is its core `cardinality` key. A document without a `SLAYER` entry loads as plain Ossie: each relationship as an untrusted one of its core cardinality, each dataset with no enforced keys.
 
 `SLAYER` entries are read on every load. An entry that repeats core content applies only while that content is unchanged: after a hand edit of the core, the core wins and `inspect` shows a load warning naming the entity. A malformed entry is ignored with a load warning and affects no other entity, as is a relationship's entry declaring more than one relationship.
 
@@ -142,6 +146,8 @@ A valid document can hold entities SLayer cannot evaluate yet:
 - a model-scoped metric reading a field unqualified or outside an aggregate;
 - a model-scoped aggregate naming no dataset, such as `COUNT(*)`;
 - a dataset-scoped metric evaluating a source measure with `AGG(source.measure)`;
+- a dataset-scoped metric whose only runnable form is a non-portable entry qualifying a name by another dataset or by
+  a name the document does not declare (Ossie makes that a warning, not an error);
 - a model-scoped metric reaching any of these, directly or through other model-scoped metrics, whose warning names the chain.
 
 Such an entity loads with a warning shown by `inspect`, `datasets_summary`, search and the import report.
@@ -159,7 +165,7 @@ A query without a population whose metrics read no dataset (`NOW()`) fails with 
 
 **Text fidelity.** A save patches only what it changes: comments, key order, quoting, blank lines and formatting of untouched parts are kept, in YAML and SQLite storage alike. Writes to a datasource's documents are serialised and a multi-file write is journaled, so no edit is lost and a crash never leaves a half-done move. A document edited by hand is picked up on the next query.
 
-**The document itself.** Create, edit and delete documents through MCP (`create_semantic_model`, `edit_semantic_model`, `delete_semantic_model`), REST (`/semantic-models`), the [Python client](../reference/python-client.md#semantic-models) or the [CLI](../reference/cli.md#slayer-semantic-models). `create_semantic_model(datasets=[...])` and `edit_semantic_model(add_datasets=[...])` move datasets of any model of the datasource (the datasource model included) into a model by their reference: a dataset document's text stays as it is, and each relationship it takes part in moves to the model holding its `from` dataset. A dataset a save adds to a flat model is written inline; one added to a split model (the datasource model always is) gets its own dataset document.
+**The document itself.** Create, edit and delete documents through MCP (`create_semantic_model`, `edit_semantic_model`, `delete_semantic_model`), REST (`/semantic-models`), the [Python client](../reference/python-client.md#semantic-models) or the [CLI](../reference/cli.md#slayer-semantic-models). `create_semantic_model(datasets=[...])` and `edit_semantic_model(add_datasets=[...])` move datasets of any model of the datasource (the datasource model included) into a model by their reference: a dataset document's text stays as it is, and each relationship it takes part in moves to the model holding its `from` dataset. A dataset a save adds to a flat model is written inline; one added to a split model gets its own dataset document. `layout` switches a model between the two.
 
 **Deleting.** Deleting a document dataset runs the usual dataset cascade (embeddings, memory links, relationships into it) and removes its relationships from the document. Deleting a document deletes all its datasets and model-scoped metrics.
 
@@ -171,5 +177,6 @@ A save judges only what it adds or changes, plus whatever depends on that, so a 
 
 ## Import and export
 
-- [Importing Ossie documents](../osi/osi_import.md): `slayer import-osi` stores documents natively.
-- [Exporting to Ossie](../osi/osi_export.md): `slayer export-osi` writes one document per datasource.
+- [Importing Ossie documents](../osi/osi_import.md): `slayer import-osi` stores documents natively, flat or split.
+- [Exporting to Ossie](../osi/osi_export.md): `slayer export-osi` writes one document per datasource, or with
+  `--layout split` a model folder.

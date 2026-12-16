@@ -167,7 +167,7 @@ async def test_retypable_strings_quoted_outside_payloads(env, tmp_path: Path) ->
     assert yaml.safe_load(text) == _yaml12(text)
     x = field(dataset(_yaml12(text), "orders"), "x1e3")
     assert x is not None
-    assert (x["label"], x["description"]) == ("1e3", "0o17")
+    assert (x["display_name"], x["description"]) == ("1e3", "0o17")
 
 
 # ──────────────────────────────── round trips ──────────────────────────────

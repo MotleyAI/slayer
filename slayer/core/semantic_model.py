@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
-from slayer.core.enums import DataType, OssieCardinality
+from slayer.core.enums import (
+    DataType, DefaultAggregation, DefaultTimeGranularity, DesiredDirection, OssieCardinality,
+)
 from slayer.core.errors import OssieErrorCode
 from slayer.core.field_expression import Expression
 from slayer.core.ossie_validity import MISSING, Memo, content_key, semantic_errors
@@ -15,7 +17,9 @@ from slayer.core.slayer_extension import checked
 __all__ = [
     "OSSIE_VERSION", "AIContext", "AIContextObject", "DialectExpression", "Dimension", "NonportableExtension",
     "FilteredMetric", "MetricProblem", "ModelScopedAnalysis", "ModelScopedMetric", "OssieDataset", "OssieDatatype",
-    "OssieExpression", "OssieField", "OssieMetric", "OssieRelationship", "SemanticModelDocument",
+    "OssieExpression", "OssieField", "OssieMetric", "OssieRelationship", "SemanticModelDocument", "TableSource",
+    "FIELD_METADATA", "FieldExtendedMetadata", "METRIC_METADATA", "MetricExtendedMetadata", "metadata_attributes",
+    "write_metadata",
     "ossie_validity_errors", "shape_problem",
 ]
 
@@ -70,27 +74,99 @@ class _Extensible(_Strict):
     nonportable_extensions: list[NonportableExtension] | None = None
 
 
+class _ExtendedMetadata(_Strict):
+    hidden: bool | None = None
+    group_labels: list[str] | None = None
+
+
+class FieldExtendedMetadata(_ExtendedMetadata):
+    default_aggregation: DefaultAggregation | None = None
+    default_time_granularity: DefaultTimeGranularity | None = None
+
+
+class MetricExtendedMetadata(_ExtendedMetadata):
+    desired_direction: DesiredDirection | None = None
+
+
 class OssieField(_Extensible):
     name: str = Field(min_length=1)
     expression: OssieExpression
     dimension: Dimension | None = None
     label: str | None = None
+    display_name: str | None = None
     description: str | None = None
     datatype: OssieDatatype | None = None
     ai_context: AIContext | None = None
+    extended_metadata: FieldExtendedMetadata | None = None
 
 
 class OssieMetric(_Extensible):
     name: str = Field(min_length=1)
     expression: OssieExpression
+    display_name: str | None = None
     description: str | None = None
     datatype: OssieDatatype | None = None
     ai_context: AIContext | None = None
+    extended_metadata: MetricExtendedMetadata | None = None
+
+
+#: The SLayer attributes each entity kind keeps in Ossie ``extended_metadata``, by key; ``label`` is ``display_name``.
+FIELD_METADATA = ("hidden", "group_labels", "default_aggregation", "default_time_granularity")
+METRIC_METADATA = ("hidden", "group_labels", "desired_direction")
+
+
+def metadata_attributes(entity: OssieField | OssieMetric) -> dict[str, Any]:
+    """The SLayer attributes ``entity``'s ``display_name`` and ``extended_metadata`` read as (unset ones left out)."""
+    keys = FIELD_METADATA if isinstance(entity, OssieField) else METRIC_METADATA
+    out: dict[str, Any] = {"label": entity.display_name} if entity.display_name is not None else {}
+    held = entity.extended_metadata
+    out.update({k: v for k in keys if held is not None and (v := getattr(held, k)) is not None})
+    return out
+
+
+def write_metadata(entity: dict[str, Any], *, new: Any, keys: tuple[str, ...]) -> None:
+    """Write ``new``'s display label and extended metadata into Ossie ``entity`` where they differ from what it holds;
+    an unset or default value removes its key, a value it already holds keeps its spelling."""
+    if not _same(entity.get("display_name"), new.label):
+        _put(entity, "display_name", new.label)
+    held = dict(entity.get("extended_metadata") or {})
+    for key in keys:
+        if not _same(held.get(key), getattr(new, key)):
+            _put(held, key, getattr(new, key))
+    if held != (entity.get("extended_metadata") or {}):
+        _put(entity, "extended_metadata", held)
+
+
+def _same(held: Any, value: Any) -> bool:
+    return held == value or (held in _UNSET and value in _UNSET)
+
+
+_UNSET = (None, False, [], {})
+
+
+def _put(target: dict[str, Any], key: str, value: Any) -> None:
+    if value in _UNSET:
+        target.pop(key, None)
+    else:
+        target[key] = value
+
+
+class TableSource(_Strict):
+    """A structured table source: name parts, outermost first, each one name as stored."""
+
+    kind: Literal["table"]
+    identifier: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+
+def _supported_source(value: Any) -> Any:
+    if isinstance(value, dict) and value.get("kind") != "table":
+        raise ValueError(f"source kind {value.get('kind')!r} is not supported; SLayer supports `table`")
+    return value
 
 
 class OssieDataset(_Extensible):
     name: str = Field(min_length=1)
-    source: str = Field(min_length=1)
+    source: Annotated[Annotated[str, Field(min_length=1)] | TableSource, BeforeValidator(_supported_source)]
     primary_key: list[str] | None = Field(default=None, min_length=1)
     unique_keys: list[list[str]] | None = Field(default=None, min_length=1)
     description: str | None = None
@@ -164,6 +240,10 @@ class ModelScopedMetric(BaseModel):
     description: str | None = None
     ai_context: AIContext | None = None
     datatype: DataType | None = None
+    label: str | None = None
+    hidden: bool = False
+    group_labels: list[str] | None = None
+    desired_direction: DesiredDirection | None = None
     #: Why SLayer cannot evaluate it yet; set on load, read when a query names it.
     load_warning: str | None = None
     analysis: ModelScopedAnalysis = ModelScopedAnalysis()

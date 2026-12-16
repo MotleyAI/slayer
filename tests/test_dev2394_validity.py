@@ -102,20 +102,18 @@ def test_agg_in_a_model_scoped_metric_is_accepted() -> None:
     assert validity_errors(model_metric_over_order_revenue("AGG(orders.order_revenue)")) == []
 
 
-def test_a_superseded_portable_entry_is_not_checked() -> None:
+def test_an_ossie_entry_beside_sql_is_not_checked() -> None:
     doc = renamed_model()
     doc["datasets"][0]["metrics"] = [{"name": "revenue_total", "expression": {
         "sql": "COUNT(*)", "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "AGG(total_usd)"}]}}]
     assert validity_errors(doc) == []
 
 
-def test_an_unsuperseded_portable_entry_is_checked() -> None:
+def test_an_ossie_entry_alone_is_not_checked() -> None:
     doc = renamed_model()
     doc["datasets"][0]["metrics"] = [{"name": "revenue_total", "expression": {
         "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "AGG(total_usd)"}]}}]
-    errors = validity_errors(doc)
-    assert len(errors) == 1, errors
-    assert DATASET_AGG in errors[0]
+    assert validity_errors(doc) == []
 
 
 def test_vendor_dialects_are_unaffected() -> None:
@@ -152,12 +150,12 @@ def test_a_portable_construct_outside_the_language_is_refused(expression: str, d
     assert detail in errors[0]
 
 
-def test_a_construct_in_an_unsuperseded_portable_entry_is_refused() -> None:
+def test_a_construct_in_an_ossie_entry_alone_is_not_checked() -> None:
     doc = orders_with_field({"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "x IN ()"}]})
-    assert any("IN list must contain at least one value" in e for e in sql_errors(validity_errors(doc)))
+    assert validity_errors(doc) == []
 
 
-def test_a_construct_in_a_superseded_portable_entry_is_not_checked() -> None:
+def test_a_construct_in_an_ossie_entry_beside_sql_is_not_checked() -> None:
     doc = orders_with_field({"sql": "total_cents",
                              "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "x IN ()"}]})
     assert validity_errors(doc) == []
@@ -237,15 +235,15 @@ def test_field_aggregates_skip_other_dialects(dialect: str) -> None:
         == []
 
 
-def test_field_aggregates_read_an_unsuperseded_portable_entry() -> None:
+def test_field_aggregates_skip_an_ossie_entry_alone() -> None:
     doc = orders_with_field({"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]})
-    assert len(validity_errors(doc)) == 1
+    assert validity_errors(doc) == []
 
 
-def test_field_aggregates_check_the_top_level_sql_over_a_superseded_entry() -> None:
-    superseded = {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]}
-    assert validity_errors(orders_with_field({"sql": "total_cents", **superseded})) == []
-    errors = validity_errors(orders_with_field({"sql": "MAX(total_cents)", **superseded}))
+def test_field_aggregates_check_the_top_level_sql_beside_an_ossie_entry() -> None:
+    ossie = {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(total_cents)"}]}
+    assert validity_errors(orders_with_field({"sql": "total_cents", **ossie})) == []
+    errors = validity_errors(orders_with_field({"sql": "MAX(total_cents)", **ossie}))
     assert len(errors) == 1, errors
     assert "calls MAX without an OVER clause" in errors[0]
 
