@@ -140,7 +140,8 @@ def _write_text(kind: str, tmp: Path, *, file: str, text: str) -> None:
 def _edit_elsewhere(kind: str, tmp: Path, *, old: str, new: str) -> None:
     """Replace the one stored occurrence of ``old``, as another tool editing the core text would."""
     hits = [(f, t) for f, t in texts(kind, tmp).items() if old in t]
-    assert len(hits) == 1 and hits[0][1].count(old) == 1, hits
+    assert len(hits) == 1, hits
+    assert hits[0][1].count(old) == 1, hits
     _write_text(kind, tmp, file=hits[0][0], text=hits[0][1].replace(old, new))
 
 

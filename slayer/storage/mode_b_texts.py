@@ -3,6 +3,7 @@ fields, nested stages, inline datasets and extensions, and a memory's query. Mod
 ``sql_table``, dataset ``filters``, aggregation expressions) is never visited."""
 
 import contextlib
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -89,3 +90,19 @@ def renamed_calls(text: str, *, old: str, new: str) -> str:
             cursor = call.start + len(call.callee)
     return "".join(out) + text[cursor:]
 
+
+_DISTINCT_HEAD = re.compile(r"\s*distinct\b", re.IGNORECASE)
+
+
+def distinct_array_aggs_as_collect(text: str) -> str:
+    """``text`` with each ``ARRAY_AGG(DISTINCT x)`` (any case) spelled ``collect(x)``, every other byte kept: its
+    meaning before ``ARRAY_AGG`` took SQL's."""
+    while True:
+        calls = [c for c in call_spans(text) if not c.quoted and c.name.casefold() == "array_agg"
+                 and _DISTINCT_HEAD.match(text, c.paren + 1)]
+        if not calls:
+            return text
+        call = max(calls, key=lambda c: c.start)
+        head = _DISTINCT_HEAD.match(text, call.paren + 1)
+        assert head is not None
+        text = f"{text[:call.start]}collect({text[head.end():call.end - 1].strip()}){text[call.end:]}"

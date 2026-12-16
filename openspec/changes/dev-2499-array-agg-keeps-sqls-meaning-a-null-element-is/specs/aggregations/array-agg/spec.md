@@ -72,7 +72,7 @@ In every Mode B position — native expressions and queries, a document's `sql` 
 
 #### Scenario: List functions over the result
 - **WHEN** a query grouped by `region` measures `length(ARRAY_AGG(status))` and `contains(ARRAY_AGG(status), 'open')`
-- **THEN** N returns `3` and `true`, and S returns `1` and `false`
+- **THEN** N returns `2` and `true` (its element set: `'open'`, `'paid'`), and S returns `1` and `false`
 
 #### Scenario: JSON result
 - **WHEN** the query measuring `ARRAY_AGG(DISTINCT status ORDER BY status)` filtered to region N runs through the MCP `query` tool with JSON output

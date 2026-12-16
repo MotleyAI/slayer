@@ -140,7 +140,7 @@ def _unparseable_field(expression: Expression | None, *, target: str, owner: str
 _portable = portable_form
 
 
-def _runnable_metric(expression: OssieExpression, *, target: str) -> tuple[Expression, str | None]:
+def runnable_metric(expression: OssieExpression, *, target: str) -> tuple[Expression, str | None]:
     """A metric runs its portable ``sql``: one without it gets an in-memory one (``translated_portable``)."""
     entries = [DialectEntry(dialect=d.dialect, expression=d.expression) for d in expression.nonportable_dialects or []]
     if expression.sql is not None and not entries:
@@ -217,7 +217,7 @@ def _foreign_reason(metric: Any, expression: Expression, *, names: set[str]) -> 
 
 
 def _metric(metric: Any, *, target: str, names: set[str]) -> DatasetMetric:
-    expression, problem = _runnable_metric(metric.expression, target=target)
+    expression, problem = runnable_metric(metric.expression, target=target)
     warning = problem or _foreign_reason(metric, expression, names=names) or _unparseable(portable_text(expression))
     if reads_source_measure(_portable(metric.expression)):
         warning = SOURCE_MEASURE_REASON
@@ -401,8 +401,14 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
     _crossing_relationships(datasets, entry)
     restore_metrics(datasets, restored=restored, dialect=reader, granularities=defined)
     metrics = []
+    restored_names: set[str] = set()  # SLayer's own text, read as SLAYER-held metrics are
     for m in doc.metrics or []:
-        expression, problem = _runnable_metric(m.expression, target=target)
+        expression, problem = runnable_metric(m.expression, target=target)
+        held = read_entry(m.nonportable_extensions, kind="metric", entity=m.name, ossie=entry_digest(m.expression),
+                          label=f"metric {m.name!r} of semantic model {doc.name!r}", notes=notes)
+        if held is not None and held.matched:
+            expression, problem = held.payload.metric.expression, None
+            restored_names.add(m.name)
         metrics.append(ModelScopedMetric(
             name=m.name, semantic_model=doc.name, data_source=data_source, expression=expression,
             description=m.description, ai_context=m.ai_context,
@@ -419,7 +425,7 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
     names = {m.name.casefold() for m in metrics}
     for i, metric in enumerate(metrics):
         metric.analysis = analyse_model_scoped(metric.expression, metric_names=names)
-        if i < documented and metric.load_warning is None:
+        if i < documented and metric.load_warning is None and metric.name not in restored_names:
             metric.load_warning = load_problem(metric.analysis)
     chained = warn_unevaluable_dependents(metrics, datasets=list(datasets.values()))
     return Decomposition(name=doc.name, data_source=data_source, datasets=list(datasets.values()), metrics=metrics,

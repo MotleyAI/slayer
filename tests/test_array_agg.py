@@ -129,8 +129,9 @@ class TestOrder:
             parse_expr(text)
 
     async def test_distinct_ordered_by_another_key_in_a_query(self, engine) -> None:
+        query = body("ARRAY_AGG(DISTINCT orders.status ORDER BY orders.placed)")
         with pytest.raises(SlayerError, match=r"(?is)distinct.*argument"):
-            await run(engine, body("ARRAY_AGG(DISTINCT orders.status ORDER BY orders.placed)"))
+            await engine.execute(query)
 
     @pytest.mark.parametrize("text", ["SUM(amount ORDER BY placed)", "count(amount ORDER BY placed)",
                                       "collect(status ORDER BY status)", "upper(status ORDER BY status)"])
@@ -177,7 +178,7 @@ class TestListResult:
     async def test_list_functions_over_the_result(self, engine) -> None:
         """Spec: List functions over the result."""
         resp = await run(engine, body("length(ARRAY_AGG(orders.status))", "contains(ARRAY_AGG(orders.status), 'open')"))
-        assert {r["r"]: (int(r["v0"]), bool(r["v1"])) for r in resp.data} == {"N": (3, True), "S": (1, False)}
+        assert {r["r"]: (int(r["v0"]), bool(r["v1"])) for r in resp.data} == {"N": (2, True), "S": (1, False)}
 
     async def test_list_functions_over_a_null_list(self, engine) -> None:
         resp = await run(engine, body("length(ARRAY_AGG(orders.status) FILTER (WHERE orders.amount > 45))"))
@@ -191,7 +192,7 @@ class TestListResult:
                             {"field": "contains(s.v0, 'paid')", "alias": "p"}]},
         ]
         resp = await engine.execute(stages)
-        assert {r["r"]: (int(r["n"]), bool(r["p"])) for r in resp.data} == {"N": (3, True), "S": (1, False)}
+        assert {r["r"]: (int(r["n"]), bool(r["p"])) for r in resp.data} == {"N": (2, True), "S": (1, False)}
 
     async def test_json_result(self, engine) -> None:
         """Spec: JSON result."""
@@ -250,14 +251,16 @@ class TestDatabaseSupport:
     async def test_refused_on_clickhouse_and_bigquery(self, dialect: str) -> None:
         """Spec: Refused on ClickHouse and BigQuery."""
         q = SlayerQuery.model_validate(body("ARRAY_AGG(DISTINCT orders.status)"))
+        dataset = orders_dataset()
         with pytest.raises(SlayerError, match=_refusal_pattern(REFUSING_DATABASES[dialect])):
-            await _engine_generate(query=q, dataset=orders_dataset(), dialect=dialect)
+            await _engine_generate(query=q, dataset=dataset, dialect=dialect)
 
     async def test_refused_without_lists(self) -> None:
         """Spec: Refused without lists."""
+        query = SlayerQuery.model_validate(body("ARRAY_AGG(orders.status)"))
         async with orders_engine("sqlite") as eng:
             with pytest.raises(SlayerError, match=_refusal_pattern("SQLite")):
-                await run(eng, body("ARRAY_AGG(orders.status)"))
+                await eng.execute(query)
 
     @pytest.mark.parametrize("dialect", sorted(REFUSING_DATABASES))
     @pytest.mark.parametrize("expression", ["ARRAY_AGG(orders.status)", "ARRAY_AGG(DISTINCT orders.status)",
@@ -265,8 +268,9 @@ class TestDatabaseSupport:
                                             "ARRAY_AGG(orders.status) FILTER (WHERE orders.amount > 1)"])
     async def test_every_refusing_database(self, dialect: str, expression: str) -> None:
         q = SlayerQuery.model_validate(body(expression))
+        dataset = orders_dataset()
         with pytest.raises(SlayerError, match=_refusal_pattern(REFUSING_DATABASES[dialect])):
-            await _engine_generate(query=q, dataset=orders_dataset(), dialect=dialect)
+            await _engine_generate(query=q, dataset=dataset, dialect=dialect)
 
     @pytest.mark.parametrize("dialect", ["duckdb", "postgres", "trino", "presto", "snowflake"])
     async def test_supporting_databases_emit(self, dialect: str) -> None:
@@ -278,7 +282,7 @@ class TestDatabaseSupport:
     async def test_native_filter_on_rows(self, dialect: str) -> None:
         q = SlayerQuery.model_validate(body("ARRAY_AGG(orders.status) FILTER (WHERE orders.amount > 45)"))
         sql = re.sub(r"\s+", " ", await _engine_generate(query=q, dataset=orders_dataset(), dialect=dialect)).upper()
-        assert re.search(r"ARRAY_AGG\([^()]*\) FILTER \(WHERE", sql), sql
+        assert re.search(r"ARRAY_AGG\([^()]*\) FILTER ?\(WHERE", sql), sql
         assert "IS NOT NULL" not in sql, sql
 
     async def test_snowflake_keeps_null_inputs_as_json_nulls(self) -> None:
@@ -288,6 +292,15 @@ class TestDatabaseSupport:
         assert "PARSE_JSON('NULL')" in upper, sql
         assert "COUNT_IF" in upper, sql
         assert " FILTER " not in upper, sql
+
+    @pytest.mark.parametrize(("order", "move"), [
+        ("orders.status NULLS FIRST", "ARRAY_PREPEND"), ("orders.status DESC NULLS LAST", "ARRAY_APPEND"),
+        ("orders.status", None), ("orders.status DESC", None)])
+    async def test_snowflake_distinct_moves_a_json_null_against_its_sort(self, order: str, move: str | None) -> None:
+        """A JSON null sorts last ascending, first descending: another placement moves it."""
+        q = SlayerQuery.model_validate(body(f"ARRAY_AGG(DISTINCT orders.status ORDER BY {order})"))
+        upper = (await _engine_generate(query=q, dataset=orders_dataset(), dialect="snowflake")).upper()
+        assert [m for m in ("ARRAY_PREPEND", "ARRAY_APPEND") if m in upper] == ([move] if move else []), upper
 
     async def test_snowflake_orders_within_group(self) -> None:
         q = SlayerQuery.model_validate(body("ARRAY_AGG(orders.status ORDER BY orders.placed DESC)"))

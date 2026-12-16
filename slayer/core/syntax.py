@@ -45,6 +45,7 @@ from slayer.core.enums import (
 )
 from slayer.core.errors import (
     AggArgumentError,
+    ArrayAggOrderError,
     CallArgumentError,
     ColonSpellingError,
     GranularityCallError,
@@ -172,6 +173,9 @@ class AggCall(_BaseNode):
     filter: Any = None
     # A library-named call ill-formed as the library function: its error, raised unless the owner defines ``agg``.
     library_error: Optional[str] = None
+    # ``ARRAY_AGG``'s leading ``DISTINCT`` and in-call ``ORDER BY``.
+    distinct: bool = False
+    order: Tuple["OrderItem", ...] = ()
 
 
 class TransformCall(_BaseNode):
@@ -263,7 +267,7 @@ class BoolOp(_BaseNode):
 
 
 class OrderItem(_BaseNode):
-    """One ``ORDER BY`` item of a window: ``value [ASC|DESC] [NULLS FIRST|LAST]``."""
+    """One ``ORDER BY`` item of a window or an ``ARRAY_AGG``: ``value [ASC|DESC] [NULLS FIRST|LAST]``."""
 
     value: Any
     descending: bool = False
@@ -349,11 +353,13 @@ _OPTIONAL_BLOCKS = (
     "Optional blocks '{? ... ?}' are supported only on raw-SQL dataset surfaces, not in Mode-B expressions."
 )
 _DISTINCT_ONLY = ("DISTINCT is supported only over one value other than *, as count(distinct x), sum(distinct x), "
-                  "avg(distinct x), min(distinct x), max(distinct x) and array_agg(distinct x), i.e. count_distinct(x), "
-                  "sum_distinct(x), avg_distinct(x), min(x), max(x) and collect(x)")
+                  "avg(distinct x), min(distinct x) and max(distinct x), i.e. count_distinct(x), sum_distinct(x), "
+                  "avg_distinct(x), min(x) and max(x), and as array_agg(distinct x)")
 #: Calls taking a leading DISTINCT, and the aggregation each spells.
-_DISTINCT_CALLS = {"count": "count_distinct", "sum": "sum_distinct", "avg": "avg_distinct", "min": "min", "max": "max",
-                   "array_agg": "collect"}
+_DISTINCT_CALLS = {"count": "count_distinct", "sum": "sum_distinct", "avg": "avg_distinct", "min": "min", "max": "max"}
+#: SQL's list aggregate: it keeps its DISTINCT and takes an in-call ORDER BY.
+ARRAY_AGG = "array_agg"
+_CALL_ORDER_ONLY = "ORDER BY inside a call's parentheses is supported only in ARRAY_AGG(x ORDER BY …)"
 #: The DISTINCT calls Ossie Layer 1 defines.
 _OSSIE_DISTINCT_CALLS = frozenset({"count", "sum"})
 #: Ordered-set aggregates (``F(p) WITHIN GROUP (ORDER BY x)``), and the aggregation each spells.
@@ -798,8 +804,27 @@ def _callee_is_scalar(toks: pp.ParseResults) -> bool:
     return name in SCALAR_FUNCTIONS or name in DATE_PART_ALIASES
 
 
+def _order_item(toks: List[Any]) -> OrderItem:
+    words = [t.lower() for t in toks[1:]]
+    descending = "desc" in words
+    # Omitted, NULL sorts as the largest value (Ossie): last ascending, first descending.
+    nulls = next((w for w in words if w in ("first", "last")), "first" if descending else "last")
+    return OrderItem(value=toks[0], descending=descending, nulls=nulls)
+
+
+_ORDER_ITEM = _on(
+    expr + pp.Optional(_kw("asc", "desc"))
+    + pp.Optional(pp.Suppress(_kw("nulls")) + _need(_kw("first", "last"), "NULLS needs FIRST or LAST.")),
+    _order_item,
+)
+_ORDER = _on(
+    pp.Suppress(_kw("order")) + _need(pp.Suppress(_kw("by")), "ORDER needs BY.")
+    + _need(pp.Group(pp.DelimitedList(_ORDER_ITEM)), "ORDER BY needs a value."),
+    lambda toks: ("order", tuple(toks[0])),
+)
+
 _SCALAR_CALL = _PATH.copy().add_condition(_callee_is_scalar) + LPAR + _arg_list(_POSITIONAL_ARG, _POSITIONAL_ARG) + RPAR
-_OTHER_CALL = _PATH + LPAR + _arg_list(_ANY_ARG, _ANY_ARG) + RPAR
+_OTHER_CALL = _PATH + LPAR + _arg_list(_ANY_ARG, _ANY_ARG) + pp.Optional(_ORDER) + RPAR
 _CALL = _SCALAR_CALL | _OTHER_CALL
 
 
@@ -828,13 +853,16 @@ class _PendingCall:
     """A parsed call at ``text[start:end]``, dispatched once its postfix is known (a trailing ``OVER (`` rejects
     first, or picks a window function's reading)."""
 
-    __slots__ = ("words", "items", "start", "end")
+    __slots__ = ("words", "items", "start", "end", "order")
 
-    def __init__(self, words: List[_Word], items: List[Any], start: int, end: int) -> None:
+    def __init__(self, words: List[_Word], items: List[Any], start: int, end: int,
+                 order: Optional[Tuple[OrderItem, ...]] = None) -> None:
         self.words = words
         self.items = items
         self.start = start
         self.end = end
+        #: An in-call ``ORDER BY``, read only by ``ARRAY_AGG``.
+        self.order = order
 
 
 def _resolve(node: Any) -> Any:
@@ -850,29 +878,56 @@ def _record_call(call: _PendingCall) -> None:
     )
 
 
+def _is_array_agg(words: List[_Word]) -> bool:
+    return len(words) == 1 and words[0].name.lower() == ARRAY_AGG
+
+
 def _dispatch_pending(call: _PendingCall) -> Any:
     words = call.words
     name = words[-1].name
     args, kwargs, distinct = _split_args(call.items, call=name)
+    if call.order is not None and not _is_array_agg(words):
+        raise _Problem(f"{_CALL_ORDER_ONLY}.")
     if distinct:
         values = [a for a in args if not isinstance(a, NamedArg)]
-        if (name.lower() not in _DISTINCT_CALLS or len(words) > 1 or len(values) != 1
-                or isinstance(args[0], (StarSource, NamedArg))):
+        known = name.lower() in _DISTINCT_CALLS or name.lower() == ARRAY_AGG
+        if not known or len(words) > 1 or len(values) != 1 or isinstance(args[0], (StarSource, NamedArg)):
             raise _Problem(f"{_DISTINCT_ONLY}.")
-        if name.lower() not in _OSSIE_DISTINCT_CALLS:
+        if name.lower() not in _OSSIE_DISTINCT_CALLS and name.lower() != ARRAY_AGG:
             _spelled(f"{name.upper()}(DISTINCT …)")
-        name = _DISTINCT_CALLS[name.lower()]
+        name = _DISTINCT_CALLS.get(name.lower(), name)
     if len(words) > 1:
         return _method_call(
             path=tuple(w.name for w in words[:-1]), name=name, args=args, kwargs=kwargs, span=(call.start, call.end),
         )
     _record_call(call)
-    return _dispatch_call(name, args=args, kwargs=kwargs, original=_STATE.text)
+    node = _dispatch_call(name, args=args, kwargs=kwargs, original=_STATE.text)
+    if _is_array_agg(words) and (distinct or call.order):
+        node = _array_agg_node(node, distinct=distinct, order=call.order or ())
+    return node
 
 
-_CALL_ATOM = _on(pp.Located(_CALL), lambda toks: _PendingCall(
-    words=list(toks[1][0]), items=list(toks[1][1]), start=toks[0], end=toks[2],
-))
+def sql_array_agg(call: AggCall) -> bool:
+    """Whether ``call`` is SQL's ``ARRAY_AGG`` whatever its owner defines: it writes ``DISTINCT`` or ``ORDER BY``."""
+    return call.distinct or bool(call.order)
+
+
+def _array_agg_node(node: Any, *, distinct: bool, order: Tuple[OrderItem, ...]) -> AggCall:
+    """``node`` (an ``array_agg`` call) with its ``DISTINCT`` and in-call ``ORDER BY``."""
+    if not isinstance(node, AggCall) or node.args or node.kwargs:
+        raise _Problem("ARRAY_AGG takes one value: ARRAY_AGG([DISTINCT] x [ORDER BY …]).")
+    if distinct and any(item.value != node.source for item in order):
+        raise ArrayAggOrderError(expression=_STATE.text)
+    return node.model_copy(update={"agg": ARRAY_AGG, "distinct": distinct, "order": order})
+
+
+def _pending_call(toks: List[Any]) -> _PendingCall:
+    words, items, *rest = toks[1]
+    return _PendingCall(words=list(words), items=list(items), start=toks[0], end=toks[2],
+                        order=rest[0][1] if rest else None)
+
+
+_CALL_ATOM = _on(pp.Located(_CALL), _pending_call)
 
 _COLON_SOURCE = (_on(pp.Suppress(STAR), lambda _toks: StarSource())
                  | _on(_PATH_STAR.copy(), lambda toks: _star_path_node(toks[0][0]))
@@ -1144,26 +1199,6 @@ _PARTITION = _on(
 )
 
 
-def _order_item(toks: List[Any]) -> OrderItem:
-    words = [t.lower() for t in toks[1:]]
-    descending = "desc" in words
-    # Omitted, NULL sorts as the largest value (Ossie): last ascending, first descending.
-    nulls = next((w for w in words if w in ("first", "last")), "first" if descending else "last")
-    return OrderItem(value=toks[0], descending=descending, nulls=nulls)
-
-
-_ORDER_ITEM = _on(
-    expr + pp.Optional(_kw("asc", "desc"))
-    + pp.Optional(pp.Suppress(_kw("nulls")) + _need(_kw("first", "last"), "NULLS needs FIRST or LAST.")),
-    _order_item,
-)
-_ORDER = _on(
-    pp.Suppress(_kw("order")) + _need(pp.Suppress(_kw("by")), "ORDER needs BY.")
-    + _need(pp.Group(pp.DelimitedList(_ORDER_ITEM)), "ORDER BY needs a value."),
-    lambda toks: ("order", tuple(toks[0])),
-)
-
-
 def _frame_bound(toks: List[Any]) -> Tuple[str, Optional[Decimal]]:
     head, side = toks[0], toks[-1].lower()
     if not isinstance(head, Literal):
@@ -1232,7 +1267,7 @@ _PRIMARY = pp.Located(
 def _ordered_set(call: Any, within: _WithinGroup) -> AggCall:
     """SQL ``PERCENTILE_CONT|DISC(p) WITHIN GROUP (ORDER BY x)`` as ``percentile|percentile_disc(x, p=p)``."""
     name = call.words[0].name.lower() if isinstance(call, _PendingCall) and len(call.words) == 1 else None
-    if name not in _ORDERED_SET_CALLS:
+    if name not in _ORDERED_SET_CALLS or call.order is not None:
         raise _Problem(f"{_ORDERED_SET_ONLY}.")
     try:
         args, _, distinct = _split_args(call.items, call=name)
@@ -1252,6 +1287,8 @@ def _window_function(call: _PendingCall) -> ScalarCall:
     """An Ossie ranking or offset call under ``OVER``, undispatched."""
     word = call.words[0]
     name = word.name.lower()
+    if call.order is not None:
+        raise _Problem(f"{_CALL_ORDER_ONLY}.")
     args, _, distinct = _split_args(call.items, call=word.name)
     if distinct:
         raise _Problem(f"{_DISTINCT_ONLY}.")
@@ -2371,7 +2408,7 @@ def _metric_children(node: Any) -> List[Any]:
 
 def _aggregation_input_problem(node: AggCall, *, scope: _MetricScope) -> Optional[str]:
     """The first name an aggregation reads that is neither a field nor a relationship path; unchecked without fields."""
-    inputs = [node.source, node.filter, *node.args, *(v for _, v in node.kwargs)]
+    inputs = [node.source, node.filter, *node.args, *(v for _, v in node.kwargs), *(i.value for i in node.order)]
     return _inputs_problem(inputs, reader=f"aggregation {node.agg!r}", scope=scope)
 
 
@@ -2551,7 +2588,7 @@ class _OntoPath:
         if isinstance(node, AggCall):
             return node.model_copy(update={
                 "source": self.node(node.source), "args": self.node(node.args), "filter": self.node(node.filter),
-                "kwargs": self._keywords(node.kwargs, keep=_is_word_argument),
+                "kwargs": self._keywords(node.kwargs, keep=_is_word_argument), "order": self.node(node.order),
             })
         return node.model_copy(update={f: self.node(getattr(node, f)) for f in type(node).model_fields})
 
@@ -2600,6 +2637,7 @@ def _aggregation_children(node: AggCall) -> Iterator[Tuple[Any, Optional[str]]]:
     yield node.args, None
     yield from ((value, None) for name, value in node.kwargs if not _is_word_argument(name))
     yield node.filter, None
+    yield node.order, None
 
 
 def map_partition_keys(node: Any, *, spell: Callable[[Any], Any]) -> Any:
@@ -3695,12 +3733,16 @@ def _window_text(parsed: WindowCall, *, style: _Style) -> str:
     if parsed.partition:
         spec.append("PARTITION BY " + ", ".join(_render(v, style=style) for v in parsed.partition))
     if parsed.order:
-        spec.append("ORDER BY " + ", ".join(
-            f"{_render(i.value, style=style)}{' DESC' if i.descending else ''} NULLS {i.nulls.upper()}"
-            for i in parsed.order))
+        spec.append("ORDER BY " + _order_items_text(parsed.order, style=style))
     if parsed.frame is not None:
         spec.append(_frame_text(parsed.frame))
     return f"{head} OVER ({' '.join(spec)})"
+
+
+def _order_items_text(items: Tuple[OrderItem, ...], *, style: _Style) -> str:
+    """``ORDER BY`` items, each one's NULL placement stated."""
+    return ", ".join(f"{_render(i.value, style=style)}{' DESC' if i.descending else ''} NULLS {i.nulls.upper()}"
+                     for i in items)
 
 
 def _window_head_text(call: ParsedExpr, *, style: _Style) -> str:
@@ -3731,7 +3773,9 @@ def _canonical_agg_text(parsed: AggCall, *, style: _Style) -> str:
     parts = [_argument_text(parsed.source, style=style)]
     parts += [_argument_text(a, style=style) for a in parsed.args]
     parts += [f"{k}={_canonical_kwarg_text(v, style=style)}" for k, v in parsed.kwargs]
-    text = f"{parsed.agg}({', '.join(parts)})"
+    head = "DISTINCT " if parsed.distinct else ""
+    order = f" ORDER BY {_order_items_text(parsed.order, style=style)}" if parsed.order else ""
+    text = f"{parsed.agg}({head}{', '.join(parts)}{order})"
     if parsed.filter is not None:
         text += f" FILTER (WHERE {_render(parsed.filter, style=style)})"
     return text
@@ -5927,6 +5971,7 @@ __all__ = [
     "Extend", "ExtendMetric", "ExtendRelationship", "ITEM_OPTION_KEYS", "SETTING_KEYS", "SqlOption", "SqlOptions",
     "binds_in_strings", "option_key", "render_statement", "sql_name_text", "sql_value_text", "written_conjuncts",
     "written_date_trunc",
+    "ARRAY_AGG", "sql_array_agg", "OrderItem",
     "AggCall", "ArrayLit", "Arith", "BoolOp", "CallSource", "Cast", "Cmp", "DottedRef", "Literal", "ParsedExpr",
     "BoundVariable", "Placeholder", "Ref", "ScalarCall", "StarSource", "TemporalLiteral", "TransformCall", "TupleLit", "UnaryOp",
     "CallSpan", "DateTrunc", "MappingExpression", "NamedArg", "DATE_TRUNC_FORM", "call_spans", "legacy_spans",

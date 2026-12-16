@@ -105,7 +105,7 @@ async def test_an_upgraded_saved_query_is_persisted_with_filters(tmp_path: Path,
     assert dataset is not None
     await storage.save_dataset(dataset, _validate=False)
     (stage,) = _stored_stages(yaml.safe_load(_text(storage, "paid_by_status")))
-    assert stage["version"] == 23
+    assert stage["version"] == 24
     assert stage["filters"] == ["orders.status = 'paid'"]
     assert "filter" not in stage
 
@@ -119,7 +119,7 @@ async def test_a_current_stored_query_round_trips(tmp_path: Path, backend: str) 
                                     "filters": ["orders.status = 'paid'"]})]), _validate=False)
     before = _text(storage, "paid_now")
     (stage,) = _stored_stages(yaml.safe_load(before))
-    assert (stage["version"], stage["filters"]) == (23, ["orders.status = 'paid'"])
+    assert (stage["version"], stage["filters"]) == (24, ["orders.status = 'paid'"])
     loaded = await storage.get_dataset("paid_now", data_source=DS)
     assert loaded is not None
     await storage.save_dataset(loaded, _validate=False)

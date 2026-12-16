@@ -34,7 +34,7 @@ from slayer.core.enums import (
     DesiredDirection,
     GRANULARITY_NAMES,
     JoinType,
-    LIST_AGGREGATIONS,
+    EMPTY_LIST_AGGREGATIONS,
     ObjectKind,
     PRIMARY_KEY_AGGREGATIONS,
     RANKED_AGGREGATIONS,
@@ -1072,7 +1072,7 @@ def empty_value(*, agg: str, definition: Aggregation | None, element_type: DataT
     overrides the built-in's."""
     if not builtin_semantics(definition):
         return None
-    if agg in LIST_AGGREGATIONS:
+    if agg in EMPTY_LIST_AGGREGATIONS:
         return EmptyList(element_type=element_type)
     return builtin_empty_value(agg)
 

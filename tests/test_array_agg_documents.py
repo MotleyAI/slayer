@@ -52,7 +52,8 @@ def assert_not_an_ossie_function(reason: str) -> None:
     low = reason.lower()
     assert "array_agg" in low, reason
     assert "function" in low, reason
-    assert "does not parse" not in low and "syntax" not in low, reason
+    assert "does not parse" not in low, reason
+    assert "syntax" not in low, reason
 
 
 # --------------------------------------------------------------------------- #
@@ -74,8 +75,9 @@ async def test_an_ossie_l3_filter_refuses_array_agg(engine: SlayerQueryEngine, f
                          ids=["select", "having"])
 async def test_an_ossie_l2_statement_refuses_array_agg(engine: SlayerQueryEngine, form: str, clause: str) -> None:
     """Spec: Refused under strict conformance."""
+    statement = clause.format(a=STRICT_FORMS[form][1])
     with pytest.raises(OssieL2RefusalError) as refused:
-        await engine.execute_slayer_sql(clause.format(a=STRICT_FORMS[form][1]), conformance="ossie-l2")
+        await engine.execute_slayer_sql(statement, conformance="ossie-l2")
     assert_not_an_ossie_function(str(refused.value).replace(refused.value.construct, ""))
 
 

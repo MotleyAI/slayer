@@ -30,6 +30,7 @@ from slayer.storage.instant_field_migration import awaits_datasource_type
 from slayer.storage.document_upgrade import expression_key_conflicts, upgraded_document
 from slayer.storage.semantic_model_edits import with_datasets
 from slayer.storage.semantic_models import checked_document
+from slayer.storage.array_agg_documents import held_collect_write
 from slayer.storage.label_copy import label_copy_write
 from slayer.storage.stored_layout import Folder, FolderWrite, Workspace, classify
 
@@ -212,6 +213,33 @@ async def _label_outcomes(storage: StorageBackend, *, data_source: str | None,
         await storage._write_documents(ds, lambda _folder: FolderWrite())
         out += [DocumentOutcome(kind=SEMANTIC_MODEL, name=f"{ds}.{names.get(file, file)}", status="upgraded",
                                 detail="field labels copied into display_name") for file, _ in changed]
+    return out
+
+
+async def _held_collect_outcomes(storage: StorageBackend, *, data_source: str | None,
+                                 dry_run: bool) -> list[DocumentOutcome]:
+    """Each in-scope datasource's held ``ARRAY_AGG(DISTINCT x)`` readings stored in its documents' ``SLAYER`` entries
+    and its config stamped (``array_agg_documents``); a dry run shows them."""
+    out: list[DocumentOutcome] = []
+    for ds in await storage._folder_data_sources():
+        if data_source not in (None, ds) or not await storage._collects_pending(ds):
+            continue
+        folder = await storage._read_folder(ds)
+        names = {file: name for name, file in classify(folder).models.items()}
+        if dry_run:
+            datasource = await storage.get_datasource(ds)
+            write = held_collect_write(folder, ds_type=datasource.type if datasource is not None else None,
+                                       reader=await storage._reader(ds))
+            out += [DocumentOutcome(kind=SEMANTIC_MODEL, name=f"{ds}.{names.get(file, file)}", status=WOULD_UPGRADE,
+                                    detail="\n" + "".join(difflib.unified_diff(
+                                        folder.texts[file].splitlines(keepends=True), text.splitlines(keepends=True),
+                                        fromfile=f"{file} (stored)", tofile=f"{file} (ARRAY_AGG readings held)")))
+                    for file, text in write.ordered_writes()]
+            continue
+        await storage._complete_pending(ds)
+        out += [DocumentOutcome(kind=SEMANTIC_MODEL, name=f"{ds}.{names.get(file, file)}", status="upgraded",
+                                detail="ARRAY_AGG(DISTINCT x) keeps collect(x)'s meaning in its SLAYER entry")
+                for file in await storage._store_held_collects(ds)]
     return out
 
 
@@ -404,6 +432,7 @@ async def upgrade_store(
         with warnings.catch_warnings(), one_upgrade_pass():
             warnings.simplefilter("ignore", SlayerStoredUpgradeNeededWarning)
             copied = await _label_outcomes(storage, data_source=data_source, dry_run=dry_run)
+            copied += await _held_collect_outcomes(storage, data_source=data_source, dry_run=dry_run)
             baselines = await _baselines(storage, data_source=data_source, dry_run=dry_run)
             plans, outcomes = await _plans(storage, data_source=data_source)
             outcomes = copied + outcomes

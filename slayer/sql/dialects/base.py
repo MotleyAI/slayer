@@ -33,6 +33,7 @@ from slayer.core.errors import (
     ServerVersionError,
     TimeZoneError,
     UnsupportedServerFunctionError,
+    ArrayAggUnsupportedError,
     WindowFunctionError,
 )
 from slayer.core.granularity import CustomGranularity, Granularity, bucket_type, granularity_parts, nests_into
@@ -200,6 +201,16 @@ def library_refusal(name: str, *, database: str) -> UnsupportedServerFunctionErr
         summary=f"{what} is not supported on {database} yet.",
         suggestion="Express it in the field's own SQL (DatasetField.sql), or run the query on a database that translates it.",
     )
+
+
+class ArrayAggOrder(BaseModel):
+    """One rendered ``ORDER BY`` key of an ``ARRAY_AGG``."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    value: Expression
+    descending: bool = False
+    nulls_first: bool = False
 
 
 def require_library(dialect: "SqlDialect", name: str) -> None:
@@ -1793,6 +1804,8 @@ class SqlDialect(BaseModel):
     type_probe_rows: ClassVar[int] = 0
     #: The database's name in a refusal.
     database_name: ClassVar[str] = "this database"
+    #: Whether the native ``ARRAY_AGG`` drops NULL inputs and returns ``[]`` over no rows, unlike SQL's.
+    array_agg_drops_nulls: ClassVar[bool] = False
 
     def build_list_call(
         self, fn: ListFn, args: tuple[Expression, ...], *, each: Optional[DataType] = None,
@@ -2001,6 +2014,30 @@ class SqlDialect(BaseModel):
     ) -> Expression:
         """The distinct non-NULL values, sorted ascending; ``[]`` when there are none."""
         self.refuse("collect")
+
+    def build_array_agg(  # NOSONAR(S1172) — hook signature
+        self, value: Expression, element: Optional[DataType], *, distinct: bool, order: Sequence[ArrayAggOrder],
+        mask: Optional[Expression], argument: Optional[str],
+    ) -> Expression:
+        """SQL's ``ARRAY_AGG``: NULL inputs kept as elements, NULL over no rows, ``order`` as written and ``mask``
+        excluding rows; refused where a list cannot hold that value."""
+        raise ArrayAggUnsupportedError(database=self.database_name, argument=argument)
+
+    def native_array_agg(
+        self, value: Expression, *, distinct: bool, order: Sequence[ArrayAggOrder], mask: Optional[Expression],
+    ) -> Expression:
+        """``ARRAY_AGG([DISTINCT] value [ORDER BY …]) [FILTER (WHERE mask)]``, each key's NULL placement explicit."""
+        this: Expression = exp.Distinct(expressions=[value.copy()]) if distinct else value.copy()
+        if order:
+            this = exp.Order(this=this, expressions=[self.array_agg_ordered(o) for o in order])
+        aggregate: Expression = exp.ArrayAgg(this=this)
+        return aggregate if mask is None else exp.Filter(this=aggregate, expression=exp.Where(this=mask))
+
+    def array_agg_ordered(self, key: ArrayAggOrder) -> exp.Ordered:
+        ordered = self.build_ordered(key.value.copy(), descending=key.descending,
+                                     nulls="first" if key.nulls_first else "last")
+        ordered.meta[EXPLICIT_NULLS] = True
+        return ordered
 
     def filtered_collect(self, value: Expression) -> Expression:
         """``COALESCE(ARRAY_AGG(DISTINCT value ORDER BY value) FILTER (WHERE value IS NOT NULL), [])``."""

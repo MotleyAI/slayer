@@ -196,6 +196,10 @@ def _aggregate_display(key: AggregateKey) -> str:
     if (grain := key.written_grain) is not None:
         args.append(f"partition_by={_grain_display_list(grain)}")
     text = _call_display(key.agg, args)
+    if key.distinct or key.order:
+        order = ", ".join(f"{key_display(o)}{' DESC' if d else ''} NULLS {'FIRST' if n else 'LAST'}"
+                          for o, d, n in zip(key.order, key.descending, key.nulls_first))
+        text = f"{key.agg}({'DISTINCT ' if key.distinct else ''}{', '.join(args)}{f' ORDER BY {order}' if order else ''})"
     return text if key.filter is None else f"{text} FILTER (WHERE {key_display(key.filter)})"
 
 

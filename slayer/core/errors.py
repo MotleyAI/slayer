@@ -690,6 +690,31 @@ class UnsupportedServerFunctionError(QueryTypeError):
     """A library function the connected database cannot yet run with its portable meaning."""
 
 
+class ArrayAggUnsupportedError(UnsupportedServerFunctionError):
+    """``ARRAY_AGG`` on a database whose lists cannot hold its value (a NULL element, a NULL list)."""
+
+    def __init__(self, *, database: str, argument: str | None = None) -> None:
+        value = argument or "x"
+        super().__init__(
+            summary=f"ARRAY_AGG is not supported on {database}: it cannot hold SQL's ARRAY_AGG value (NULL elements, "
+                    f"NULL over no rows).",
+            suggestion=f"collect({value}) is the list aggregate that runs on {database}: its distinct non-NULL "
+                       f"values, sorted.",
+        )
+
+
+class ArrayAggOrderError(SlayerError):
+    """A DISTINCT ``ARRAY_AGG`` ordered by a key other than its argument."""
+
+    def __init__(self, *, expression: str) -> None:
+        self.expression = expression
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"{expression}: a DISTINCT ARRAY_AGG orders only by its argument.",
+            suggestion="Write ARRAY_AGG(DISTINCT x ORDER BY x), or drop DISTINCT to order by another key.",
+        ))
+
+
 class TimeOfDayValueError(SlayerError):
     """A result cell of a time-of-day column holding a value that is no time of day."""
 

@@ -25,6 +25,7 @@ from slayer.core.json_path import JsonPath
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.core.enums import DataType
 from slayer.sql.dialects.base import (
+    ArrayAggOrder,
     LIST_ELEMENT,
     PORTABLE_LIBRARY,
     LocalDatabase,
@@ -294,6 +295,12 @@ class DuckdbDialect(SqlDialect):
 
     def build_collect(self, value: Expression, element: Optional[DataType]) -> Expression:
         return self.filtered_collect(value)
+
+    def build_array_agg(
+        self, value: Expression, element: Optional[DataType], *, distinct: bool, order: Sequence[ArrayAggOrder],
+        mask: Optional[Expression], argument: Optional[str],
+    ) -> Expression:
+        return self.native_array_agg(value, distinct=distinct, order=order, mask=mask)
 
     def build_integer_sequence(self, *, size: int) -> exp.Select:
         return exp.select(exp.column("i")).from_(exp.Table(

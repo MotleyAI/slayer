@@ -88,9 +88,10 @@ def test_unsupported_ordered_set_names_both_forms(text: str) -> None:
 ])
 async def test_distinct_or_ordered_set_inside_a_window_is_a_typed_error(backend: str, text: str) -> None:
     """Scenario: DISTINCT inside a window."""
+    query = raw("orders", text)
     async with window_engine(backend) as engine:
         with pytest.raises(WindowFunctionError):
-            await run(engine, raw("orders", text))
+            await run(engine, query)
 
 
 @pytest.mark.parametrize(("windowed", "plain"), [

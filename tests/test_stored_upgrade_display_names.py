@@ -30,6 +30,8 @@ from tests.test_stored_format_upgrade import legacy_store, place_2_0_document, s
 
 #: The first config version whose ``label`` is Ossie's categorization only.
 COPIED_VERSION = 5
+#: The version ``slayer storage upgrade`` stamps: every gated document upgrade stored.
+UPGRADED_VERSION = 6
 RELEASED_VERSION = 4
 
 SALES = """\
@@ -211,7 +213,7 @@ async def test_storage_upgrade_persists_the_copy(tmp_path: Path, kind: str) -> N
     fresh = reopen(kind, tmp_path)
     assert await stored_doc(fresh, "sales") == copied(SALES, {"amount": "Sales Amount"})
     assert await stored_doc(fresh, "support") == copied(SUPPORT, {"ticket_id": "Ticket"})
-    assert stored_config_version(kind, tmp_path) == COPIED_VERSION
+    assert stored_config_version(kind, tmp_path) == UPGRADED_VERSION
     with recorded() as record:
         await reopen(kind, tmp_path).load_datasets(data_source=DS)
     assert upgrade_warning_names(record) == []
@@ -239,7 +241,7 @@ async def test_the_dry_run_shows_the_copy_and_writes_nothing(tmp_path: Path, kin
 async def test_a_document_imported_after_the_upgrade_is_not_copied(tmp_path: Path, kind: str) -> None:
     storage = await store_2_3(kind, tmp_path)
     assert (await asyncio.to_thread(upgrade, store_path(storage))).code == 0
-    assert stored_config_version(kind, tmp_path) == COPIED_VERSION
+    assert stored_config_version(kind, tmp_path) == UPGRADED_VERSION
     result = await import_osi(storage=reopen(kind, tmp_path), path=place_file(tmp_path, STOCK, name="stock"),
                               data_source=DS)
     assert result.stored == ["stock"]
@@ -302,7 +304,7 @@ async def test_an_interrupted_copy_converges(tmp_path: Path) -> None:
     with file_ops(reference / "store") as ops:
         assert (await asyncio.to_thread(upgrade, store_path(storage))).code == 0
     expected = _final_state(reference)
-    assert expected[1] == COPIED_VERSION
+    assert expected[1] == UPGRADED_VERSION
     assert await stored_doc(reopen("yaml", reference), "sales") == copied(SALES, {"amount": "Sales Amount"})
     assert ops
     for n in range(len(ops)):

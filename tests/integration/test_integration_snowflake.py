@@ -1207,7 +1207,7 @@ def test_array_agg_null_elements_through_list_functions(_sf_array_agg_table, sf_
     run_sync(storage.save_dataset(array_agg_orders(data_source="sf_test", sql_table="array_agg_orders")))
     resp = run_sync(SlayerQueryEngine(storage=storage).execute(SlayerQuery.model_validate(array_agg_body(
         "length(ARRAY_AGG(orders.status))", "contains(ARRAY_AGG(orders.status), 'open')"))))
-    assert {r["r"]: (int(r["v0"]), bool(r["v1"])) for r in resp.data} == {"N": (3, True), "S": (1, False)}
+    assert {r["r"]: (int(r["v0"]), bool(r["v1"])) for r in resp.data} == {"N": (2, True), "S": (1, False)}
 
 
 def test_untyped_array_elements_inferred(sf_lists, sf_datasource: DatasourceConfig) -> None:

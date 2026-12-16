@@ -617,9 +617,14 @@ class AggregateKey(_FrozenKey, frozen=True):
     locus: Literal["target", "host"] = "target"
     # None = grain inherited from context; Grain.EMPTY = explicitly scalar.
     partition_keys: Optional["Grain"] = None
-    # The ``FILTER (WHERE …)`` condition; a built-in lowers it as an input mask, any other aggregation as its
-    # producer's row restriction.
+    # The ``FILTER (WHERE …)`` condition; a built-in lowers it as an input mask (``ARRAY_AGG`` keeps it: it excludes
+    # rows, never values), any other aggregation as its producer's row restriction.
     filter: Optional["ValueKey"] = None
+    # ``ARRAY_AGG``'s ``DISTINCT`` and in-call ``ORDER BY`` keys, each with its direction and NULL placement.
+    distinct: bool = False
+    order: Tuple["ValueKey", ...] = ()
+    descending: Tuple[bool, ...] = ()
+    nulls_first: Tuple[bool, ...] = ()
     # The built-in aggregation's semantics (its owner declares no expression for ``agg``); not part of identity.
     builtin: bool = Field(default=True, repr=False)
     # ``partition_keys`` is the query grain the aggregate has by default, not one the query wrote; not part of identity.
@@ -661,6 +666,7 @@ class AggregateKey(_FrozenKey, frozen=True):
             embedded.extend(self.partition_keys)
         if self.filter is not None:
             embedded.append(self.filter)
+        embedded.extend(self.order)
         return tuple(embedded)
 
     def map_children(
@@ -676,6 +682,7 @@ class AggregateKey(_FrozenKey, frozen=True):
                 else Grain.of(m(p) for p in self.partition_keys)
             ),
             "filter": None if self.filter is None else m(self.filter),
+            "order": tuple(m(o) for o in self.order),
         }
         return self.model_copy(update=update) if m.changed else self
 
@@ -689,6 +696,10 @@ class AggregateKey(_FrozenKey, frozen=True):
             self.locus,
             self.partition_keys,
             self.filter,
+            self.distinct,
+            self.order,
+            self.descending,
+            self.nulls_first,
         ))
 
     def __eq__(self, other: object) -> bool:
@@ -702,6 +713,8 @@ class AggregateKey(_FrozenKey, frozen=True):
             and self.locus == other.locus
             and self.partition_keys == other.partition_keys
             and self.filter == other.filter
+            and (self.distinct, self.order, self.descending, self.nulls_first)
+            == (other.distinct, other.order, other.descending, other.nulls_first)
         )
 
 
@@ -1600,6 +1613,7 @@ def unframed_aggregate(key: AggregateKey, *, frame: str) -> AggregateKey:
         "args": key.args if is_ranked_over_cells(key) else tuple(_unframed_leaves(a, token=token) for a in key.args),
         "kwargs": tuple((k, _unframed_leaves(v, token=token)) for k, v in key.kwargs),
         "filter": None if key.filter is None else _unframed_leaves(key.filter, token=token),
+        "order": tuple(_unframed_leaves(o, token=token) for o in key.order),
     })
 
 
@@ -1621,6 +1635,7 @@ def interior_unanchored(key: AggregateKey) -> AggregateKey:
         "args": key.args if is_ranked_over_cells(key) else tuple(unanchored_leaves(a) for a in key.args),
         "kwargs": tuple((k, unanchored_leaves(v)) for k, v in key.kwargs),
         "filter": None if key.filter is None else unanchored_leaves(key.filter),
+        "order": tuple(unanchored_leaves(o) for o in key.order),
     })
 
 
@@ -1633,6 +1648,7 @@ def framed_aggregate(key: AggregateKey, *, frame: str) -> AggregateKey:
         "args": key.args if is_ranked_over_cells(key) else tuple(_framed_leaves(a, token=token) for a in key.args),
         "kwargs": tuple((k, _framed_leaves(v, token=token)) for k, v in key.kwargs),
         "filter": None if key.filter is None else _framed_leaves(key.filter, token=token),
+        "order": tuple(_framed_leaves(o, token=token) for o in key.order),
     })
 
 
@@ -2558,6 +2574,11 @@ def without_present_rows(key: "AggregateKey", presence: str) -> Tuple["Aggregate
     return key.model_copy(update={"filter": rest}), True
 
 
+def filters_rows(key: AggregateKey) -> bool:
+    """A built-in whose ``FILTER`` excludes rows, never values: ``ARRAY_AGG`` keeps a NULL input as an element."""
+    return key.builtin and key.agg == "array_agg"
+
+
 def restricts_own_rows(key: ValueKey) -> TypeGuard[AggregateKey]:
     """A FILTERed non-built-in aggregate: ``filter`` restricts its producer's rows, never its inputs."""
     return isinstance(key, AggregateKey) and key.filter is not None and not key.builtin
@@ -2896,6 +2917,7 @@ class _NestedGrains(BaseModel):
             "kwargs": tuple((k, _input(v)) for k, v in node.kwargs),
             # A FILTER condition is row-level, not an input: an aggregate there is refused by type.
             "filter": None if node.filter is None else self.visit(node.filter, pinned=pinned),
+            "order": tuple(self.visit(o, pinned=pinned) for o in node.order),
             "partition_keys": self._keys(node.partition_keys),
         })
         if not pinned or is_ranked_over_cells(node) or rebuilt.partition_keys is not None:
@@ -3043,6 +3065,7 @@ def map_child_edges(key: ValueKey, fn: Callable[["ValueKey", EdgeRole], "ValueKe
             "partition_keys": None if key.partition_keys is None else Grain.of(
                 coordinates(c) for c in key.partition_keys),
             "filter": None if key.filter is None else inputs(key.filter),
+            "order": tuple(inputs(o) for o in key.order),
         }
         return key.model_copy(update=update) if inputs.changed or coordinates.changed else key
     if isinstance(key, TransformKey):

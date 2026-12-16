@@ -21,10 +21,11 @@ corr(orders.price, other=orders.quantity)  — Pearson correlation between two f
 covar_samp(orders.price, other=orders.quantity)  — sample covariance (Bessel-corrected)
 covar_pop(orders.price, other=orders.quantity)   — population covariance
 avg(customers.score)  — cross-dataset: AVG of "score" from the joined "customers" dataset
-collect(customers.name)      — the names as a list
+collect(customers.name)      — the distinct names as a sorted list
+ARRAY_AGG(orders.status ORDER BY orders.placed)  — SQL's ARRAY_AGG: every status, NULLs kept, in order
 ```
 
-Aggregations are used everywhere metrics appear: in `metrics`, in arithmetic expressions, in transform function arguments, and in filters. The same call is valid in every position, with the author's text preserved on save. The `first`/`last` disambiguation rules are in [Reference semantics → Aggregation syntax](references.md#aggregation-syntax). `count(distinct x)` is the same as `count_distinct(x)`. `collect` is specified in [List fields](filters.md#list-fields). The pre-2.0 colon spelling of aggregations and granularities is refused with its functional twin; stored text written in it is upgraded on load.
+Aggregations are used everywhere metrics appear: in `metrics`, in arithmetic expressions, in transform function arguments, and in filters. The same call is valid in every position, with the author's text preserved on save. The `first`/`last` disambiguation rules are in [Reference semantics → Aggregation syntax](references.md#aggregation-syntax). `count(distinct x)` is the same as `count_distinct(x)`; `array_agg(distinct x)` is SQL's `ARRAY_AGG`, not `collect(x)`. `collect` and `ARRAY_AGG` are specified in [List fields](filters.md#list-fields). The pre-2.0 colon spelling of aggregations and granularities is refused with its functional twin; stored text written in it is upgraded on load.
 
 A metric may combine query-dimension values with aggregates (`orders.quantity * count(orders.*)` by `orders.quantity`, `iif(orders.region == 'North', sum(orders.amount), 0)` by `orders.region`), reading each dimension's value per result row; a row-level field that is not a query dimension (`orders.amount + sum(orders.amount)` by `orders.region`) is a typing error.
 

@@ -8,7 +8,7 @@ generator and the Ossie exporter.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Dict, Literal, Optional, Type
+from typing import Dict, Literal, Optional, Tuple, Type
 
 from pydantic import BaseModel, ConfigDict
 from sqlglot import exp
@@ -24,7 +24,7 @@ from slayer.core.enums import (
     kind_of,
 )
 from slayer.core.models import VALUE_PLACEHOLDER, reserved_value_param_message
-from slayer.sql.dialects.base import SqlDialect, is_stat_agg1, is_stat_agg2
+from slayer.sql.dialects.base import ArrayAggOrder, SqlDialect, is_stat_agg1, is_stat_agg2
 from slayer.sql.render.row_expr import data_type_target, int_value
 from slayer.sql.sql_template import SqlTemplateError, sql_template
 
@@ -88,6 +88,7 @@ AGG_REGISTRY: Dict[str, AggEntry] = {
         _entry(name="covar_samp", dispatch=DISPATCH_STAT),
         _entry(name="covar_pop", dispatch=DISPATCH_STAT),
         _entry(name="collect", dispatch=DISPATCH_DIALECT_HOOK),
+        _entry(name="array_agg", dispatch=DISPATCH_DIALECT_HOOK),
     )
 }
 
@@ -183,6 +184,12 @@ class AggregateSpec(BaseModel):
     input_type: Optional[DataType] = None
     element_type: Optional[DataType] = None
     expression: Optional[str] = None
+    #: ``ARRAY_AGG``'s ``DISTINCT``, in-call ``ORDER BY`` and ``FILTER`` condition (rows, never values).
+    distinct: bool = False
+    order: Tuple[ArrayAggOrder, ...] = ()
+    mask: Optional[Expression] = None
+    #: The aggregated value as written, for messages.
+    argument: Optional[str] = None
 
 
 def percentile_literal(p: Expression, *, aggregation: str = "percentile") -> Expression:
@@ -271,6 +278,10 @@ def render_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
         return _percentile(spec, dialect=dialect)
     if agg_name == "collect":
         return dialect.build_collect(_value(spec), spec.element_type)
+    if agg_name == "array_agg":
+        return dialect.build_array_agg(
+            _value(spec), spec.element_type, distinct=spec.distinct, order=spec.order,
+            mask=None if spec.mask is None else spec.mask.copy(), argument=spec.argument)
     if agg_name == "count_distinct_approx":
         return dialect.build_approx_count_distinct(col_expr=_value(spec))
     if agg_name == "median":

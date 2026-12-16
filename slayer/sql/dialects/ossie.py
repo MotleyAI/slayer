@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+from collections.abc import Sequence
+from typing import ClassVar, Optional
 
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import DataType, SUB_DAY_GRANULARITIES, TimeGranularity
-from slayer.sql.dialects.base import SqlDialect
+from slayer.sql.dialects.base import ArrayAggOrder, SqlDialect
 
 
 class OssieDialect(SqlDialect):
@@ -24,3 +25,10 @@ class OssieDialect(SqlDialect):
         if operand is DataType.DATE and unit not in SUB_DAY_GRANULARITIES:
             return exp.Cast(this=moved, to=exp.DataType.build("DATE"))
         return moved
+
+    def build_array_agg(
+        self, value: Expression, element: Optional[DataType], *, distinct: bool, order: Sequence[ArrayAggOrder],
+        mask: Optional[Expression], argument: Optional[str],
+    ) -> Expression:
+        """Standard SQL's ``ARRAY_AGG``, written in an ``ANSI_SQL`` entry."""
+        return self.native_array_agg(value, distinct=distinct, order=order, mask=mask)
