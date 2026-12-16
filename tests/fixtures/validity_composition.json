@@ -382,6 +382,22 @@
   "[Reference] Relationship 'probe' in model 'scott_model' references unknown dataset 'nowhere'",
   "[Arity] Relationship 'probe' in model 'scott_model': from_columns (1) and to_columns (2) must have the same number of columns"
  ],
+ "ossie_corpus/compliance/wide_table/history/history_model.ossie.yaml": [],
+ "ossie_corpus/compliance/wide_table/history/history_model.ossie.yaml#shape": [
+  "datasets: Input should be a valid list"
+ ],
+ "ossie_corpus/compliance/wide_table/history/history_model.ossie.yaml#schema": [
+  "extension 'SLAYER': data: Input should be a valid dictionary",
+  "dataset 'customers': fields: Input should be a valid list",
+  "dataset 'customers': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it"
+ ],
+ "ossie_corpus/compliance/wide_table/history/history_model.ossie.yaml#reordered": [],
+ "ossie_corpus/compliance/wide_table/history/history_model.ossie.yaml#semantic": [
+  "[Unique] Duplicate dataset name 'customers' in model 'history_model'",
+  "[Reference] Relationship 'probe' in model 'history_model': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'customers'.",
+  "[Reference] Relationship 'probe' in model 'history_model' references unknown dataset 'nowhere'",
+  "[Arity] Relationship 'probe' in model 'history_model': from_columns (1) and to_columns (2) must have the same number of columns"
+ ],
  "ossie_corpus/compliance/wide_table/retail/retail_model.ossie.yaml": [],
  "ossie_corpus/compliance/wide_table/retail/retail_model.ossie.yaml#shape": [
   "datasets: Input should be a valid list"
@@ -3402,6 +3418,21 @@
  "ossie_corpus/harvested/ontology/28eaa2589ef4.yaml#semantic": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
+ "ossie_corpus/harvested/ontology/291f629544ba.yaml": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/291f629544ba.yaml#shape": [
+  "version None is not the supported Ossie version '0.3.0.dev0'"
+ ],
+ "ossie_corpus/harvested/ontology/291f629544ba.yaml#schema": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/291f629544ba.yaml#reordered": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/291f629544ba.yaml#semantic": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
  "ossie_corpus/harvested/ontology/2ac754a66099.yaml": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
@@ -3445,6 +3476,21 @@
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
  "ossie_corpus/harvested/ontology/2eeac1a88862.yaml#semantic": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/2f512529250f.yaml": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/2f512529250f.yaml#shape": [
+  "version None is not the supported Ossie version '0.3.0.dev0'"
+ ],
+ "ossie_corpus/harvested/ontology/2f512529250f.yaml#schema": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/2f512529250f.yaml#reordered": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/2f512529250f.yaml#semantic": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
  "ossie_corpus/harvested/ontology/2f961afed395.yaml": [
@@ -5007,6 +5053,21 @@
  "ossie_corpus/harvested/ontology/baefe4c353b1.yaml#semantic": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
+ "ossie_corpus/harvested/ontology/bba66e3dd226.yaml": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/bba66e3dd226.yaml#shape": [
+  "version None is not the supported Ossie version '0.3.0.dev0'"
+ ],
+ "ossie_corpus/harvested/ontology/bba66e3dd226.yaml#schema": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/bba66e3dd226.yaml#reordered": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/bba66e3dd226.yaml#semantic": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
  "ossie_corpus/harvested/ontology/bcefed09627d.yaml": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
@@ -5397,6 +5458,21 @@
  "ossie_corpus/harvested/ontology/e22144e767ad.yaml#semantic": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
+ "ossie_corpus/harvested/ontology/e2c28b902bb1.yaml": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/e2c28b902bb1.yaml#shape": [
+  "version None is not the supported Ossie version '0.3.0.dev0'"
+ ],
+ "ossie_corpus/harvested/ontology/e2c28b902bb1.yaml#schema": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/e2c28b902bb1.yaml#reordered": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/e2c28b902bb1.yaml#semantic": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
  "ossie_corpus/harvested/ontology/e2fd9fe66d82.yaml": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
@@ -5470,21 +5546,6 @@
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
  "ossie_corpus/harvested/ontology/e73b0ddb87e5.yaml#semantic": [
-  "the document has no `datasets`, so it is not a semantic-model document"
- ],
- "ossie_corpus/harvested/ontology/e81a3c6417ab.yaml": [
-  "the document has no `datasets`, so it is not a semantic-model document"
- ],
- "ossie_corpus/harvested/ontology/e81a3c6417ab.yaml#shape": [
-  "version None is not the supported Ossie version '0.3.0.dev0'"
- ],
- "ossie_corpus/harvested/ontology/e81a3c6417ab.yaml#schema": [
-  "the document has no `datasets`, so it is not a semantic-model document"
- ],
- "ossie_corpus/harvested/ontology/e81a3c6417ab.yaml#reordered": [
-  "the document has no `datasets`, so it is not a semantic-model document"
- ],
- "ossie_corpus/harvested/ontology/e81a3c6417ab.yaml#semantic": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
  "ossie_corpus/harvested/ontology/eaba75826954.yaml": [

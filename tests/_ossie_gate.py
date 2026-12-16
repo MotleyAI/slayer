@@ -20,8 +20,8 @@ ENGINES_ENV = "SLAYER_GATE_ENGINES"
 
 
 def corpus_root() -> Path:
-    """``$SLAYER_OSSIE_CORPUS`` when set, else the vendored snapshot."""
-    return Path(os.environ.get(CORPUS_ENV) or VENDORED)
+    """``$SLAYER_OSSIE_CORPUS`` when set, else the vendored snapshot; always absolute."""
+    return Path(os.environ.get(CORPUS_ENV) or VENDORED).resolve()
 
 
 IN_PROCESS = ("sqlite", "duckdb")

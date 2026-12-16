@@ -14,7 +14,8 @@ from pathlib import Path
 import pytest
 
 from slayer.engine.query_engine import SlayerQueryEngine
-from tests._dev2217_fixtures import STRICT, WIDE_TABLE, ossie_query_error, sql_engine
+from tests._dev2217_fixtures import STRICT, ossie_query_error, sql_engine
+from tests._ossie_case_scripts import WIDE_TABLE
 from tests._ossie_gate import assert_logical
 from tests._ossie_gate_suite import WideCase, cases, read_case
 

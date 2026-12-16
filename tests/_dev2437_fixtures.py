@@ -28,9 +28,10 @@ from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._dev1737_fixtures import TableSpec, seed_backend
-from tests._dev2243_fixtures import CORPUS, make_storage, store_document
+from tests._dev2243_fixtures import make_storage, store_document
 from tests._dev2277_fixtures import BACKENDS, DS, MANAGERS, ORDERS, RETURNS, STORES, by, returns_dataset
 from tests._engine_helpers import owned_query_engine, seeded_exec_engine
+from tests._ossie_gate import corpus_root
 
 __all__ = ["BACKENDS", "DS"]
 
@@ -130,7 +131,7 @@ def joins_customers_inline(resp: SlayerResponse) -> bool:
 # --------------------------------------------------------------------------- #
 # The oracle's retail fixture with C1 duplicated and the customers primary key dropped from the DDL
 # --------------------------------------------------------------------------- #
-RETAIL = CORPUS / "compliance" / "wide_table" / "retail"
+RETAIL = corpus_root() / "compliance" / "wide_table" / "retail"
 RETAIL_DS = "wide_table"
 
 

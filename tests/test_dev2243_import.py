@@ -24,15 +24,16 @@ from slayer.osi.exporter import export_osi
 from slayer.storage.base import StorageBackend
 from tests._dev1737_fixtures import TableSpec, seed_backend
 from tests._dev2243_fixtures import (
-    CORPUS, DS, SALES, STORAGES, dataset, document_text, error, field, importer_module, make_storage, metric,
+    DS, SALES, STORAGES, dataset, document_text, error, field, importer_module, make_storage, metric,
     relationship, upstream_validate,
 )
 from tests._dev2277_fixtures import SEED_TABLES
 from tests._engine_helpers import owned_query_engine
 from tests._osi_export_fixtures import BASIC_METRICS, DATASOURCE as EXPORT_DS, EXPORT_DDL, customers, orders, \
     orders_fields
+from tests._ossie_gate import corpus_root
 
-EXAMPLES = CORPUS / "examples"
+EXAMPLES = corpus_root() / "examples"
 SHOP_EXAMPLE = Path(__file__).parent.parent / "docs" / "examples" / "13_osi_import" / "shop.osi.yaml"
 CORE_EXAMPLES = ["dataset_sources.yaml", "flights.semantic_model.yaml", "minimal.json", "minimal.yaml",
                  "people.semantic_model.yaml", "renamed_fields.yaml", "sap_business_partner.semantic_model.yaml",
