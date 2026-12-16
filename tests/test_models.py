@@ -1666,10 +1666,9 @@ class TestSubstituteVariables:
         with pytest.raises(ValueError, match="Undefined variable 'missing'"):
             bind_mode_a("status = '{missing}'", {}, dialect=_SQLITE, field="f")
 
-    def test_invalid_variable_name_raises(self) -> None:
+    def test_malformed_name_is_literal_text(self) -> None:
 
-        with pytest.raises(ValueError, match="Invalid variable name"):
-            bind_mode_a("status = '{bad-name}'", {"bad-name": "x"}, dialect=_SQLITE, field="f")
+        assert bind_mode_a("status = '{bad-name}'", {"bad-name": "x"}, dialect=_SQLITE, field="f") == "status = '{bad-name}'"
 
     def test_invalid_type_raises(self) -> None:
 

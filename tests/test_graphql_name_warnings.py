@@ -30,6 +30,7 @@ from slayer.core.warnings import SlayerGraphQLNameWarning
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._field_builders import native
 from tests._graphql_fixtures import build_shop, customers_dataset, gql, orders_dataset, rebuilt
 
 
@@ -53,6 +54,13 @@ def test_reserved_field_name_warns_and_still_queries(tmp_path: Path) -> None:
                                        "order": [{"field": "orders.\"not\"", "direction": "asc"}]})
     assert rest.status_code == 200, rest.text
     assert [r["orders.not"] for r in rest.json()["data"]] == ["open", "paid", "refund"]
+
+
+def test_a_field_that_needs_a_variable_graphql_cannot_name_gets_no_warning(tmp_path: Path) -> None:
+    client = TestClient(create_app(storage=build_shop(tmp_path)))
+    body = _with_fields(DatasetField(name="scaled", datatype=DataType.FLOAT,
+                                     expression=native("amount * {__k}", ("SQLITE", "DUCKDB"))))
+    assert _graphql_warnings(client.put("/datasets/orders", json=body)) == []
 
 
 def test_invalid_names_warn(tmp_path: Path) -> None:

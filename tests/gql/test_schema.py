@@ -52,6 +52,7 @@ from tests._graphql_fixtures import (
     rebuilt,
     serving,
 )
+from tests._field_builders import native
 
 _TYPE = ("query($name: String!) { __type(name: $name) { fields { name type { name kind "
          "ofType { name kind ofType { name kind ofType { name kind } } } } } } }")
@@ -926,6 +927,22 @@ def test_a_metric_with_a_variable_graphql_cannot_name(tmp_path: Path) -> None:
     [skip] = [s for s in _skipped(client) if s["dataset"] == "orders"]
     assert (skip["member"], skip["reason"]) == (None, "needs a variable")
     assert "above" in skip["detail"]
+
+
+def test_a_field_that_needs_a_variable_graphql_cannot_name(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    fields = [*orders_dataset().fields,
+              DatasetField(name="scaled", datatype=DataType.FLOAT, expression=native("amount * {__k}", ("SQLITE", "DUCKDB"))),
+              DatasetField(name="scaled_plus", datatype=DataType.FLOAT, expression="orders.scaled + 1")]
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={"fields": fields})))
+    client = serving(create_app(storage=storage))
+    assert "orders" in _fields(client, "Namespace_shop")
+    assert not {"scaled", "scaled_plus"} & set(_fields(client, _row(client, "orders")))
+    for kind in ("Where", "Order"):
+        assert not {"scaled", "scaled_plus"} & _inputs(client, f"shop_orders_{kind}"), kind
+    skipped = {(s["member"], s["kind"], s["reason"]) for s in _skipped(client) if s["dataset"] == "orders"}
+    assert skipped == {("scaled", "field", "needs a variable"), ("scaled_plus", "field", "needs a variable")}
+    assert "errors" not in gql(client, "{ shop { orders { status } } }").json()
 
 
 def _metric_description(client: TestClient, name: str) -> str | None:
