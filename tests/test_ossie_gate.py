@@ -132,10 +132,10 @@ def test_the_compile_check_has_one_state_per_case() -> None:
 
 
 def test_a_gap_names_each_checks_error() -> None:
-    declared = gap("DEV-0", OssieQueryError, default=DuplicateMetricNameError, compile=AssertionError)
+    declared = gap("DEV-0000", OssieQueryError, default=DuplicateMetricNameError, compile=AssertionError)
     assert [m.kwargs["raises"] for check in ("strict", "default", "compile") for m in cell_marks(declared, check)] == [
         OssieQueryError, DuplicateMetricNameError, AssertionError]
-    assert cell_marks(gap("DEV-0", AssertionError), "default") == ()
+    assert cell_marks(gap("DEV-0000", AssertionError), "default") == ()
 
 
 def test_a_default_refusal_is_declared_on_a_passing_case_only() -> None:
@@ -144,7 +144,7 @@ def test_a_default_refusal_is_declared_on_a_passing_case_only() -> None:
     assert (declared.state, declared.default_refusal) == ("pass", DuplicateMetricNameError)
     assert cell_marks(declared, "strict") == cell_marks(declared, "default") == ()
     assert declaration_problems({"a26": (declared,)}, ["a26"]) == []
-    bad = gap("DEV-0", AssertionError).model_copy(update={"default_refusal": DuplicateMetricNameError})
+    bad = gap("DEV-0000", AssertionError).model_copy(update={"default_refusal": DuplicateMetricNameError})
     assert declaration_problems({"a26": (bad,)}, ["a26"]) == ["a26: only a passing case is refused by default"]
 
 
@@ -180,7 +180,7 @@ def pin_gap_problems(*declarations: dict[str, tuple[Declared, ...]]) -> list[str
 
 def test_a_new_gap_at_the_pin_fails() -> None:
     """Spec scenario: A new gap at the pin fails."""
-    declared = {"a09_aliases": (gap("DEV-0", AssertionError, "tsql"), passes(*(e for e in TIER1 if e != "tsql"))),
+    declared = {"a09_aliases": (gap("DEV-0000", AssertionError, "tsql"), passes(*(e for e in TIER1 if e != "tsql"))),
                 "a01_grand_total": (PASS,)}
     assert pin_gap_problems(declared) == ["a09_aliases: gap on tsql"]
 
@@ -200,7 +200,7 @@ def test_every_query_case_is_declared() -> None:
 
 def test_a_gap_is_a_strict_expected_failure_naming_its_issue() -> None:
     """A gap that starts passing fails the run."""
-    (mark,) = cell_marks(gap("DEV-0", AssertionError, "duckdb"))
+    (mark,) = cell_marks(gap("DEV-0000", AssertionError, "duckdb"))
     assert mark.name == "xfail"
-    assert mark.kwargs == {"strict": True, "raises": AssertionError, "reason": "DEV-0"}
+    assert mark.kwargs == {"strict": True, "raises": AssertionError, "reason": "DEV-0000"}
     assert cell_marks(passes("duckdb")) == ()
