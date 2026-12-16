@@ -1831,6 +1831,28 @@ class RelationshipKeyError(SlayerError, ValueError):
         ))
 
 
+class DatasetKeyError(SlayerError, ValueError):
+    """A dataset key (``key``: ``primary_key`` or ``unique_keys[i]``) that does not name its fields once each."""
+
+    def __init__(self, *, dataset: str, key: str, members: list[str], reason: str) -> None:
+        self.dataset = dataset
+        self.key = key
+        self.members = members
+        self.reason = reason
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"dataset {dataset!r}: key {key} {members!r} is refused: {reason}",
+            suggestion="list each member once, by the name of a field the dataset declares",
+        ))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_dataset_key_error, (self.dataset, self.key, self.members, self.reason)
+
+
+def _rebuild_dataset_key_error(dataset: str, key: str, members: list[str], reason: str) -> DatasetKeyError:
+    return DatasetKeyError(dataset=dataset, key=key, members=members, reason=reason)
+
+
 class LegacyDunderAliasError(SlayerError, ValueError):
     """A ``__``-delimited Mode-A relationship qualifier that is no longer accepted (``.`` is now the only chain separator) — the legacy split-alias spelling."""
 

@@ -17,7 +17,7 @@ from slayer.core.warnings import NameCollisionWarning
 
 def spine_field() -> DatasetField:
     """The spine's one field: a column of SLayer's own bucket series, so exactly spelled."""
-    return DatasetField(name=TIME_SPINE_FIELD, datatype=TIME_SPINE_FIELD_TYPE, primary_key=True).exactly_spelled()
+    return DatasetField(name=TIME_SPINE_FIELD, datatype=TIME_SPINE_FIELD_TYPE).exactly_spelled()
 
 
 def spine_dataset(*, data_source: str, wired: Optional[Sequence[SlayerDataset]] = None) -> SlayerDataset:
@@ -42,7 +42,7 @@ def spine_dataset(*, data_source: str, wired: Optional[Sequence[SlayerDataset]] 
             "buckets." + (f" Wired: {', '.join(axes)}." if axes else " No dataset is wired to it yet.")
         )
     return SlayerDataset(
-        name=TIME_SPINE_DATASET, data_source=data_source, sql_table=TIME_SPINE_DATASET,
+        name=TIME_SPINE_DATASET, data_source=data_source, source=TIME_SPINE_DATASET, primary_key=[TIME_SPINE_FIELD],
         description=status + details,
         fields=[spine_field()],
     )

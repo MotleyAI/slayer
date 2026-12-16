@@ -24,6 +24,7 @@ from typing import Any, Literal, TypeVar
 from slayer.core.enums import DataType, NUMERIC_DATATYPES
 from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.names import name_taken
+from slayer.core.vocabulary import query_source
 from slayer.core.models import (
     DatasetField,
     DatasetRelationship,
@@ -85,6 +86,7 @@ from slayer.database.client import SqlClient
 # working against the same class objects.
 from slayer.ingest_report import ConversionResult, ConversionWarning
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
+from slayer.sql.ossie_source import ossie_source
 from slayer.sql.render.parse import fold_source_identifiers, stored_identifier
 
 logger = logging.getLogger(__name__)
@@ -226,14 +228,13 @@ def _alloc_field_name(base: str, *, taken: set[str]) -> str:
     return name
 
 
-def _declare_primary_entity(*, sm: DbtSemanticModel, primary_entity: str, cols: list[DatasetField]) -> None:
-    """Mark the field reading ``sm``'s primary entity as PK, adding one when the name is free."""
+def _declare_primary_entity(*, sm: DbtSemanticModel, primary_entity: str, cols: list[DatasetField]) -> str | None:
+    """The field reading ``sm``'s primary entity, a primary-key member, adding one when the name is free."""
     pe_expr = next((e.expr or e.name for e in sm.entities if e.name == primary_entity), primary_entity)
     pk = _key_field(expr=pe_expr, cols=cols)
     if pk is None and (pk := _new_key_field(expr=pe_expr, cols=cols, taken=set(), hidden=False)) is not None:
         cols.append(pk)
-    if pk is not None:
-        pk.primary_key = True
+    return pk.name if pk is not None else None
 
 
 class DbtToSlayerConverter:
@@ -575,11 +576,12 @@ class DbtToSlayerConverter:
 
         live = self._live_source(sql_table=sql_table, sql=sql_source)
         cols = self._drop_unreadable(sm, [_convert_dimension(d) for d in sm.dimensions], live=live)
+        key_members: set[str | None] = set()
         for entity in sm.entities:
             if entity.type in ("primary", "unique"):
-                self._declare_primary_key(sm_name=sm.name, entity=entity, cols=cols)
+                key_members.add(self._declare_primary_key(sm_name=sm.name, entity=entity, cols=cols))
         if sm.primary_entity:
-            _declare_primary_entity(sm=sm, primary_entity=sm.primary_entity, cols=cols)
+            key_members.add(_declare_primary_entity(sm=sm, primary_entity=sm.primary_entity, cols=cols))
 
         measure_cols, metrics = self._convert_measures(
             dbt_measures=sm.measures,
@@ -601,8 +603,9 @@ class DbtToSlayerConverter:
 
         return SlayerDataset(
             name=sm.name,
-            sql_table=sql_table,
-            sql=sql_source,
+            source=ossie_source(sql_table, dialect=self._sql_dialect) if sql_table is not None
+            else query_source(sql_source) if sql_source is not None else None,
+            primary_key=[c.name for c in cols if c.name in key_members],
             data_source=self.data_source,
             description=sm.description,
             default_time_dimension=default_time_dim or None,
@@ -760,8 +763,8 @@ class DbtToSlayerConverter:
                      f"field of its dataset."),
         ))
 
-    def _declare_primary_key(self, *, sm_name: str, entity, cols: list[DatasetField]) -> None:
-        """Mark the field reading the entity's physical column as PK, adding one when the name is free."""
+    def _declare_primary_key(self, *, sm_name: str, entity, cols: list[DatasetField]) -> str | None:
+        """The field reading the entity's physical column, a primary-key member, adding one when the name is free."""
         expr = entity.expr or entity.name
         col = _key_field(expr=expr, cols=cols)
         if col is None:
@@ -772,14 +775,14 @@ class DbtToSlayerConverter:
                     message=(f"Entity '{entity.name}' expr {expr!r} is not a column "
                              f"identifier; no primary key declared."),
                 ))
-                return
+                return None
             cols.append(col)
-        col.primary_key = True
         # Keep what the field already has.
         if col.description is None:
             col.description = entity.description
         if col.label is None:
             col.label = entity.label
+        return col.name
         entity_meta = self._entity_meta(entity)
         if entity_meta:
             col.meta = {**entity_meta, **(col.meta or {})}

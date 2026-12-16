@@ -44,7 +44,7 @@ from slayer.core.vocabulary import deprecated_spelling
 from slayer.core.warnings import SlayerWarning
 from slayer.async_utils import run_sync
 from slayer.live_schema import ingestion as engine_ingestion
-from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine
+from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine, SlayerResponse
 from slayer.engine.response_meta import ResultColumn
 from slayer.database.client import SqlClientError
 from slayer.database.errors import DATABASE_FAILURES, database_failure_kind
@@ -514,7 +514,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         usage_reporting.observe_executed(result)
         return result, flags
 
-    def _query_response(result: Any, *, dry_run: bool, explain: bool, deprecations: Any = ()) -> Response:
+    def _query_response(result: SlayerResponse, *, dry_run: bool, explain: bool, deprecations: Any = ()) -> Response:
         attrs = result.attributes
 
         def _convert_meta(d: dict) -> dict[str, FieldMetadataResponse]:

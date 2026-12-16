@@ -30,7 +30,7 @@ from slayer.ontology.ontology import CONCEPTS
 from slayer.osi.yaml_writer import dump_yaml
 from slayer.sql.ossie_source import parse_source
 from slayer.storage.document_extensions import restored_relationship
-from slayer.storage.semantic_models import with_ossie_meta
+from slayer.storage.semantic_models import ossie_attributes
 from slayer.storage.stored_layout import Folder, is_split, resolve
 
 __all__ = ["ImportEntry", "ImportRefusal", "OsiImportResult", "import_osi"]
@@ -246,8 +246,8 @@ def _place(rel: dict[str, Any], *, docs: dict[str, dict[str, Any]], holders: dic
     core = OssieRelationship.model_validate(rel)
     owner, relationship = restored_relationship(
         core, datasets=[d["name"] for doc in docs.values() for d in doc["datasets"]], notes=[])
-    relationship = relationship.model_copy(update={"meta": with_ossie_meta(
-        relationship.meta, core)})  # core has no place for its own Ossie content
+    relationship = relationship.model_copy(update=ossie_attributes(
+        relationship.meta, core))  # core has no place for its own Ossie content
     holder = holders.get(owner.casefold())
     if holder is None:
         return

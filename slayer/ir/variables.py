@@ -225,7 +225,7 @@ def _variable_slots(
 
 def _mode_a_surfaces(dataset: SlayerDataset) -> list:
     fields = [t for c in dataset.fields for t in (*c.native_texts, c.definition_sql if c.resolved else None, c.filter)]
-    return [dataset.sql, *(dataset.filters or []), *fields]
+    return [dataset.source_query(), *(dataset.filters or []), *fields]
 
 
 def _metric_needs_pass(metric: DatasetMetric) -> bool:
@@ -285,8 +285,8 @@ def substitute_dataset_sql_surfaces(
 
     update: Dict[str, Any] = {"fields": _substituted_fields(dataset.fields, bind, portable, runs=runs)}
     rows = _Binder(bind=bind)
-    if dataset.sql is not None:
-        update["sql"] = rows(dataset.sql, f"Dataset {dataset.name!r} sql")
+    if (query := dataset.source_query()) is not None:
+        update["source"] = rows(query, f"Dataset {dataset.name!r} source")
     if dataset.filters:
         update["filters"] = [rows(f, f"Dataset {dataset.name!r} filters[{i}]") for i, f in enumerate(dataset.filters)]
     if dataset.metrics and mode_b:

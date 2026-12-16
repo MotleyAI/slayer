@@ -7,6 +7,7 @@ import json
 import logging
 import sys
 import weakref
+from contextvars import ContextVar
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from collections.abc import AsyncGenerator, Callable, Coroutine, Sequence
@@ -31,6 +32,7 @@ from slayer.api.query_runner import cap_leaf, cap_rows
 from slayer.core.enums import Conformance
 from slayer.demo.jaffle_shop import DemoSetupError
 from slayer.core.errors import (
+    SpellingConflictError,
     AmbiguousDatasetError,
     HiddenContentConflictError,
     MemoryNotFoundError,
@@ -44,6 +46,8 @@ from slayer.core.models import (
     DatasetRelationship,
     DatasetMetric,
     SlayerDataset,
+    dropped_keys,
+    keys_without,
     listed,
 )
 from slayer.core.format import encode_json, encode_text
@@ -341,6 +345,13 @@ _OLD_ARGUMENTS: dict[str, dict[str, str]] = {
 }
 _OLD_REMOVE_KEYS = {**DATASET_KEYS, "join_edges": "relationship_edges"}
 
+_SOURCE_DOC = ('A table name ("public.orders"; quote a part to read it exactly: "\\"Sales\\".orders") or a SQL query '
+               "the dataset reads.")
+_PRIMARY_KEY_DOC = "The fields identifying each row, e.g. [\"order_id\", \"line_no\"]; [] clears it."
+_UNIQUE_KEYS_DOC = 'Further field sets unique on each row, e.g. [["email"], ["first_name", "last_name"]]; [] clears them.'
+_AI_CONTEXT_DOC = "Context for AI agents: a string, or {instructions, synonyms, examples}."
+_EXTENSIONS_DOC = "Other vendors' entries, [{vendor_name, data}], kept as written."
+
 
 _PROGRESS_INTERVAL_S = 1.0
 _PREPARING = "Waiting for SLayer startup preparation (demo setup / startup ingest)"
@@ -453,11 +464,25 @@ def _respelled(
     return out
 
 
+#: The dataset tools' deprecated source arguments, converted by the tool once it knows its datasource.
+_OLD_SOURCE_ARGUMENTS = ("sql_table", "sql")
+_OLD_SOURCE: ContextVar[dict[str, Any]] = ContextVar("slayer_mcp_old_source", default={})
+
+
+def old_source() -> dict[str, Any]:
+    """The deprecated ``sql_table`` or ``sql`` the current dataset tool call was given."""
+    return _OLD_SOURCE.get()
+
+
 def _converted_arguments(
     *, tool: str, arguments: dict[str, Any],
 ) -> tuple[dict[str, Any], list[DeprecatedInputWarning]]:
-    """``arguments`` with their pre-2.0 spellings replaced, and one deprecation per old spelling."""
+    """``arguments`` with their pre-2.0 spellings replaced, and one deprecation per old spelling; a dataset tool's
+    deprecated source arguments set aside for the tool (``old_source``)."""
     reported: dict[tuple[str, str], DeprecatedInputWarning] = {}
+    if tool in _OLD_ARGUMENTS:
+        _OLD_SOURCE.set({k: arguments[k] for k in _OLD_SOURCE_ARGUMENTS if arguments.get(k) is not None})
+        arguments = {k: v for k, v in arguments.items() if k not in _OLD_SOURCE_ARGUMENTS}
     out = _respelled(arguments, _OLD_ARGUMENTS.get(tool, {}), reported)
     if tool == "edit_dataset" and isinstance(out.get("remove"), dict):
         out["remove"] = _respelled(out["remove"], _OLD_REMOVE_KEYS, reported)
@@ -519,6 +544,7 @@ def _counted(
                     # One request is one input document: its pre-2.0 spellings each warn once.
                     with converted_document(stored=False) as (spellings, _):
                         arguments, renamed = _converted_arguments(tool=name, arguments=arguments)
+                        self._refuse_undeclared(name, arguments)
                         result = await super().call_tool(name, arguments, context)
                         result = _with_deprecations(result, [*renamed, *spellings.report()])
                 except BaseException as exc:
@@ -529,6 +555,17 @@ def _counted(
                     raise
             usage_reporting.record(surface="mcp", token=name, dry_run=action.dry_run, session=session)
             return result
+
+        def _refuse_undeclared(self, name: str, arguments: dict[str, Any]) -> None:
+            """Refuse an argument tool ``name`` does not declare (the SDK would drop it unseen)."""
+            tool = self._tool_manager.get_tool(name)
+            if tool is None:
+                return
+            declared = tool.parameters.get("properties", {})
+            unknown = [a for a in arguments if a not in declared]
+            if unknown:
+                raise tool_error(f"Tool {name!r} does not take the argument {unknown[0]!r}; it takes: "
+                                 f"{', '.join(sorted(declared))}.")
 
         def _observe_session(self, context: "Context | None") -> object | None:
             """The calling client connection (counting its client at its first call), or ``None``."""
@@ -1045,8 +1082,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     @tool(title="Create dataset", hints=writes_db)
     async def create_dataset(
         name: Annotated[str, Field(description="Unique dataset name (lowercase, underscores).")],
-        sql_table: Annotated[str | None, Field(description='Database table, e.g. "public.orders".')] = None,
-        sql: Annotated[str | None, Field(description="A SQL query as the dataset's source, instead of sql_table.")] = None,
+        source: Annotated[str | None, Field(description=_SOURCE_DOC)] = None,
         data_source: Annotated[str | None, Field(description="Datasource name (from list_datasources).")] = None,
         description: Annotated[str | None, Field(description="What one row of this dataset represents.")] = None,
         fields: Annotated[list[dict[str, Any]] | None, Field(
@@ -1055,13 +1091,17 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 "columns (a bare name reads a source column, dataset.field a field; unset reads the column "
                 "named like the field); datatype String, Integer, Decimal, Float, Boolean, Date, Time, "
                 "DateTime, DateTimeTz, Opaque, or Array with element_type (one of the others); optional "
-                "primary_key, unique (single-field uniqueness other than the primary key), "
                 "allowed_aggregations, filter (a condition masking the field's value "
                 "inside aggregates), granularity (only for a field truly bucketed at that grain), "
                 "label, description, hidden (left out of listings, still queryable), group_labels, "
-                "default_aggregation and default_time_granularity (suggestions only), meta."
+                "default_aggregation and default_time_granularity (suggestions only), ai_context, meta."
             ),
         )] = None,
+        primary_key: Annotated[list[str] | None, Field(description=_PRIMARY_KEY_DOC)] = None,
+        unique_keys: Annotated[list[list[str]] | None, Field(description=_UNIQUE_KEYS_DOC)] = None,
+        ai_context: Annotated[str | dict[str, Any] | None, Field(description=_AI_CONTEXT_DOC)] = None,
+        nonportable_extensions: Annotated[list[dict[str, Any]] | None, Field(description=_EXTENSIONS_DOC)] = None,
+        meta: Annotated[dict[str, Any] | None, Field(description="JSON metadata of the dataset.")] = None,
         metrics: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 'Saved metrics, {"name": "aov", "expression": "sum(revenue) / count(*)"} plus optional '
@@ -1078,8 +1118,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         )] = None,
         query: Annotated[Any | None, Field(
             description=(
-                "A query object or list of stages; makes the dataset query-backed. Excludes sql_table, "
-                "sql, fields, metrics and aggregations."
+                "A query object or list of stages; makes the dataset query-backed. Excludes source, "
+                "fields, metrics and aggregations."
             ),
         )] = None,
         variables: Annotated[dict[str, Any] | None, Field(
@@ -1093,19 +1133,20 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                         "it standalone.",
         )] = None,
     ) -> str:
-        """Create a semantic dataset from a database table (sql_table), a SQL query (sql), or a SLayer query (query: the dataset becomes query-backed and its fields come from the result).
+        """Create a semantic dataset from a database table or a SQL query (source), or a SLayer query (query: the dataset becomes query-backed and its fields come from the result).
 
         Host a field or metric on the dataset whose row grain is 1:1 with what it describes, not merely one where its inputs live. Choose relationship keys by field Description (author intent); on ties take the shortest declared relationship path (long chains through lookup or log tables fan out rows). Define entities in dependency order and reference already-defined ones by name; in row-level SQL parenthesise weighted sums in comparisons ((a*w1 + b*w2) > t).
 
-        Example: create_dataset(name="orders", sql_table="public.orders", data_source="mydb", fields=[{"name": "amount", "expression": "amount", "datatype": "Float"}], metrics=[{"name": "aov", "expression": "sum(amount) / count(*)"}])
+        Example: create_dataset(name="orders", source="public.orders", data_source="mydb", primary_key=["id"], fields=[{"name": "id", "datatype": "Integer"}, {"name": "amount", "datatype": "Float"}], metrics=[{"name": "aov", "expression": "sum(amount) / count(*)"}])
 
         A custom aggregation named sum_sq is called like a built-in: sum_sq(field). Authoring guide: inspect(reference="memory:help.datasets", entity_type="memory").
         """
         notes: list[SlayerWarning] = []
+        given_source = old_source()
         if query is not None:
             table_params = {
                 k: v for k, v in {
-                    "sql_table": sql_table, "sql": sql, "data_source": data_source,
+                    "source": source, **given_source, "data_source": data_source,
                     "fields": fields, "metrics": metrics, "aggregations": aggregations,
                 }.items()
                 if v
@@ -1140,21 +1181,25 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 f"Fields: {field_names}. Metrics: {metric_names}."
             ) + _warning_lines(notes)
 
-        data = _build_dict(
+        data = {**_build_dict(
             name=name,
-            sql_table=sql_table,
-            sql=sql,
+            source=source,
             data_source=data_source,
             description=description,
             fields=fields,
+            primary_key=primary_key,
+            unique_keys=unique_keys,
+            ai_context=ai_context,
+            nonportable_extensions=nonportable_extensions,
+            meta=meta,
             metrics=metrics,
             aggregations=aggregations,
             access_tags=access_tags,
             semantic_model=semantic_model,
-        )
+        ), **given_source}
         try:
             dataset = SlayerDataset.model_validate(data)
-        except ValidationError as exc:
+        except (ValidationError, SlayerError) as exc:
             return f"Invalid dataset '{name}': {exc}"
         existed = (
             await storage.get_dataset(name, data_source=dataset.data_source)
@@ -1261,14 +1306,17 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         default_time_dimension: Annotated[str | None, Field(
             description="A date/time field: the default time axis for transforms.",
         )] = None,
-        sql_table: Annotated[str | None, Field(description="Database table; clears sql and source_queries.")] = None,
-        sql: Annotated[str | None, Field(description="SQL query as the source; clears sql_table and source_queries.")] = None,
+        source: Annotated[str | None, Field(description=_SOURCE_DOC + " Clears source_queries.")] = None,
         source_queries: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 "Replace the backing query with these stages (all but the last carry a name); makes the "
-                "dataset query-backed, clears sql_table and sql, and refreshes the cached fields."
+                "dataset query-backed, clears source, and refreshes the cached fields."
             ),
         )] = None,
+        primary_key: Annotated[list[str] | None, Field(description=_PRIMARY_KEY_DOC)] = None,
+        unique_keys: Annotated[list[list[str]] | None, Field(description=_UNIQUE_KEYS_DOC)] = None,
+        ai_context: Annotated[Any, Field(default_factory=_unset, description=_AI_CONTEXT_DOC + " null clears it.")],
+        nonportable_extensions: Annotated[list[dict[str, Any]] | None, Field(description=_EXTENSIONS_DOC)] = None,
         query_variables: Annotated[Any, Field(
             default_factory=_unset,
             description="Replace the backing query's default {var} values; null clears them.",
@@ -1280,12 +1328,11 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         fields: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 'Fields to upsert by name; only the given keys change. {"name", "datatype", "element_type", "expression", '
-                '"description", "primary_key", "unique", "hidden", "allowed_aggregations", "filter", '
-                '"label", "granularity", "group_labels", "default_aggregation", "default_time_granularity"}; '
-                'default_aggregation and default_time_granularity are suggestions that never change a result; '
-                'datatype String, Integer, Decimal, Float, Boolean, Date, Time, DateTime, '
-                'DateTimeTz, Opaque, or Array with element_type (one of the others); unique marks '
-                "single-field uniqueness other than the primary key (used for relationship cardinality); set "
+                '"description", "hidden", "allowed_aggregations", "filter", '
+                '"label", "granularity", "group_labels", "default_aggregation", "default_time_granularity", '
+                '"ai_context"}; default_aggregation and default_time_granularity are suggestions that never change '
+                'a result; datatype String, Integer, Decimal, Float, Boolean, Date, Time, DateTime, '
+                'DateTimeTz, Opaque, or Array with element_type (one of the others); set '
                 "granularity only for a field truly bucketed at that grain (null clears it)."
             ),
         )] = None,
@@ -1345,7 +1392,18 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             return f"Dataset '{dataset_name}' not found."
 
         spellings = current_spellings() or Spellings(stored=False)
+        given_source, table = old_source(), None
+        if given_source:
+            if source is not None:
+                old = next(iter(given_source))
+                return f"Error: {SpellingConflictError(old=old, new='source', spelling='deprecated spelling')}"
+            try:
+                source, table = _respelled_source(given_source, spellings=spellings)
+            except ValueError as exc:
+                return f"Error: {exc}"
         fields = [vocabulary.field(spec, spellings) for spec in fields] if fields else fields
+        flags = [(spec.get("name"), {k: spec[k] for k in ("primary_key", "unique") if k in spec}) for spec in fields or []]
+        fields = [vocabulary.field_key_flags(spec)[0] for spec in fields] if fields else fields
         metrics = [vocabulary.metric(spec, spellings) for spec in metrics] if metrics else metrics
         aggregations = [vocabulary.aggregation(spec, spellings) for spec in aggregations] if aggregations else aggregations
         relationships = [vocabulary.relationship(spec, spellings) for spec in relationships] if relationships else relationships
@@ -1393,13 +1451,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         if default_time_dimension is not None:
             dataset.default_time_dimension = default_time_dimension
             changes.append(f"set default_time_dimension to '{default_time_dimension}'")
-        explicit_sources = sum(
-            1 for v in (sql_table, sql, source_queries) if v is not None
-        )
-        if explicit_sources > 1:
+        if (source is not None or table is not None) and source_queries is not None:
             return (
-                "Specify at most one of 'sql_table', 'sql', or 'source_queries' "
-                "when editing a dataset — the three source modes are mutually exclusive."
+                "Specify at most one of 'source' or 'source_queries' "
+                "when editing a dataset — the source modes are mutually exclusive."
             )
 
         if query_variables is not _UNSET:
@@ -1418,6 +1473,12 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         if meta is not _UNSET:
             dataset.meta = meta
             changes.append("updated meta" if meta is not None else "cleared meta")
+        if ai_context is not _UNSET:
+            dataset.ai_context = ai_context
+            changes.append("updated ai_context" if ai_context is not None else "cleared ai_context")
+        if nonportable_extensions is not None:
+            dataset.nonportable_extensions = nonportable_extensions or None
+            changes.append("set nonportable_extensions")
 
         # --- Phase 2: Removals ---
         if remove:
@@ -1428,12 +1489,19 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                         f"Must be one of: {', '.join(sorted(VALID_REMOVE_KEYS))}."
                     )
 
+            removed_fields: set[str] = set()
             for name in remove.get("fields", []):
                 match = next((c for c in dataset.fields if c.name == name), None)
                 if match is None:
                     return f"Field '{name}' not found on dataset '{dataset_name}'."
                 dataset.fields.remove(match)
+                removed_fields.add(match.name)
                 changes.append(f"removed field '{name}'")
+            for kind, key in dropped_keys(dataset, removed=removed_fields):
+                changes.append(f"dropped {kind} ({', '.join(key)})")
+            if removed_fields:
+                dataset.assign(**keys_without(dataset, removed=removed_fields),
+                               enforced_keys=[k for k in dataset.enforced_keys if not set(k) & removed_fields])
 
             for name in remove.get("metrics", []):
                 match = next((m for m in dataset.metrics if m.name == name), None)
@@ -1464,25 +1532,25 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 dataset.relationships = without_relationships(dataset=dataset, relationships=removed)
                 dataset_doc_changed = True
 
-            dropped_keys = [sorted(k) for k in remove.get("enforced_keys", []) if isinstance(k, list)]
-            if dropped_keys:
-                dataset.enforced_keys = [k for k in dataset.enforced_keys if sorted(k) not in dropped_keys]
-                changes.append(f"removed enforced keys {dropped_keys}")
+            dropped_enforced = [sorted(k) for k in remove.get("enforced_keys", []) if isinstance(k, list)]
+            if dropped_enforced:
+                dataset.enforced_keys = [k for k in dataset.enforced_keys if sorted(k) not in dropped_enforced]
+                changes.append(f"removed enforced keys {dropped_enforced}")
                 dataset_level_change = True
 
         # --- Source switch: after the removals, so the switched dataset is checked without them ---
-        if sql_table is not None:
-            dataset.assign(sql_table=sql_table, sql=None, source_queries=None)
+        if source is not None:
+            dataset.assign(source=source, source_queries=None)
             dataset_level_change = True
-            changes.append(f"set sql_table to '{sql_table}'")
-        if sql is not None:
-            dataset.assign(sql=sql, sql_table=None, source_queries=None)
+            changes.append(f"set source to '{source}'")
+        if table is not None:
+            dataset.assign_table(table)
             dataset_level_change = True
-            changes.append(f"set sql to '{sql}'")
+            changes.append(f"set source to '{table}'")
         if source_queries is not None:
             # Query-backed: the cached fields are cleared here and refreshed by engine.save_dataset.
-            dataset.assign(source_queries=[query_list_entry(q) for q in source_queries],
-                           sql_table=None, sql=None, fields=[])
+            dataset.assign(source_queries=[query_list_entry(q) for q in source_queries], source=None, fields=[],
+                           primary_key=[], unique_keys=[])
             dataset_level_change = True
             changes.append(f"set source_queries ({len(source_queries)} stage(s))")
 
@@ -1497,6 +1565,20 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             )
             if err:
                 return err
+
+        if any(given for _, given in flags):
+            try:
+                dataset.assign(**_flagged_keys(dataset, flags=flags, spellings=spellings))
+            except (ValidationError, SlayerError) as exc:
+                return f"Validation error: {exc}"
+        for key, value in (("primary_key", primary_key), ("unique_keys", unique_keys)):
+            if value is not None:
+                try:
+                    dataset.assign(**{key: value})
+                except (ValidationError, SlayerError) as exc:
+                    return f"Validation error: {exc}"
+                changes.append(f"set {key} to {value}" if value else f"cleared {key}")
+                dataset_level_change = True
 
         for spec in metrics or []:
             err = _upsert_entity(
@@ -2374,6 +2456,33 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
 def _warning_lines(notes: list[SlayerWarning]) -> str:
     return "".join(f"\nWarning: {n.human_message()}" for n in notes)
+
+
+def _respelled_source(given: dict[str, Any], *, spellings: Spellings) -> tuple[str | None, str | None]:
+    """``(source, table)`` a dataset tool's deprecated ``sql`` or ``sql_table`` reads as (``table``: a SLayer table
+    name, spelled at save); ``ValueError`` when both are given."""
+    if len(given) > 1:
+        raise ValueError("Give one of `sql_table` or `sql` (both deprecated: use `source`).")
+    old, value = next(iter(given.items()))
+    spellings.note(old, "source")
+    return (vocabulary.query_source(str(value)), None) if old == "sql" else (None, str(value))
+
+
+def _flagged_keys(dataset: SlayerDataset, *, flags: list[tuple[Any, dict[str, Any]]],
+                  spellings: Spellings) -> dict[str, Any]:
+    """``dataset``'s keys with the deprecated ``primary_key`` / ``unique`` flags of upserted fields applied."""
+    primary, unique = list(dataset.primary_key), [list(k) for k in dataset.unique_keys]
+    for name, given in flags:
+        if "primary_key" in given:
+            spellings.note(*vocabulary.PRIMARY_KEY_FLAG)
+            primary = [n for n in primary if n != name] + ([name] if given["primary_key"] else [])
+        if "unique" in given:
+            spellings.note(*vocabulary.UNIQUE_FLAG)
+            unique = [k for k in unique if k != [name]] + ([[name]] if given["unique"] else [])
+    order = [f.name for f in dataset.fields]
+    if all(n in order for n in primary):
+        primary.sort(key=order.index)
+    return {"primary_key": primary, "unique_keys": unique}
 
 
 def _build_dict(**kwargs: Any) -> dict[str, Any]:

@@ -91,11 +91,13 @@ class RelationshipPayload(_Payload):
     declarations: list[RelationshipDeclaration]
 
     def _excluded(self) -> Any:
-        return {"fingerprint": True, "declarations": {"__all__": {"relationship": {"cardinality"}}}}
+        return {"fingerprint": True, "declarations": {"__all__": {"relationship": {
+            "cardinality", "ai_context", "nonportable_extensions"}}}}
 
 
 #: A core metric's attributes Ossie holds (``display_name``, ``extended_metadata``), never written to its payload.
-CORE_METRIC_ATTRIBUTES = frozenset({"label", "hidden", "group_labels", "desired_direction"})
+CORE_METRIC_ATTRIBUTES = frozenset({"label", "hidden", "group_labels", "desired_direction", "ai_context",
+                                    "nonportable_extensions"})
 
 
 class MetricPayload(_Payload):
@@ -163,6 +165,9 @@ class DatasetPayload(_Payload):
     metrics: list[DatasetMetric] = []
     relationships: list[DatasetRelationship] = []
     enforced_keys: list[list[str]] = []
+    #: The keys naming a field core does not hold.
+    primary_key: list[str] = []
+    unique_keys: list[list[str]] = []
 
 
 class ModelMetricContent(BaseModel):
@@ -305,7 +310,9 @@ def _version_2(data: dict[str, Any]) -> dict[str, Any]:
             if isinstance(d, dict) and isinstance(d.get("relationship"), dict) else d for d in declarations
         ]
     elif kind == "dataset":
+        meta = out.pop("meta", None)  # the payload's own metadata, kept as written
         out = vocabulary.dataset(out, spellings)
+        out = {**out, "meta": meta} if meta is not None else out
         if isinstance(out.get("source"), dict):
             source = {**out["source"], "source_queries": _converted_each(
                 out["source"].get("source_queries"), vocabulary.query, spellings)}
@@ -341,11 +348,26 @@ def decode(data: dict[str, Any]) -> Payload:
     legacy: dict[str, str] = {}
     if version != 3 and upgraded.get("kind") == "dataset" and isinstance(upgraded.get("fields"), list):
         upgraded["fields"] = [_without_sql(f, legacy) if isinstance(f, dict) else f for f in upgraded["fields"]]
+    if upgraded.get("kind") == "dataset" and isinstance(upgraded.get("fields"), list):
+        upgraded = _flags_as_keys(upgraded)
     payload = _ADAPTER.validate_python(upgraded)
     payload._written = {k: v for k, v in data.items() if k != "fingerprint"}
     payload._written_version = version
     payload._legacy_sql = legacy
     return payload
+
+
+def _flags_as_keys(data: dict[str, Any]) -> dict[str, Any]:
+    """A version 1–3 dataset payload with its field members' key flags as its ``primary_key`` and ``unique_keys``."""
+    fields, primary, unique = [], [], []
+    for item in data["fields"]:
+        if isinstance(item, dict):
+            item, (pk, one) = vocabulary.field_key_flags(item)
+            primary += [item.get("name")] if pk else []
+            unique += [[item.get("name")]] if one else []
+        fields.append(item)
+    return {**data, "fields": fields, **({"primary_key": primary} if primary else {}),
+            **({"unique_keys": unique} if unique else {})}
 
 
 def _without_sql(field: dict[str, Any], legacy: dict[str, str]) -> dict[str, Any]:

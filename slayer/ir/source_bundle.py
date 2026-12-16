@@ -378,7 +378,7 @@ def _pair_set(pairs: Iterable[Sequence[str]]) -> FrozenSet[Tuple[str, str]]:
     return frozenset((p[0], p[1]) for p in pairs)
 
 
-def _dataset_field_of(c: StageField, *, grain: List[str], composite: bool) -> DatasetField:
+def _dataset_field_of(c: StageField) -> DatasetField:
     return DatasetField(
         name=c.name,
         datatype=c.datatype,
@@ -388,8 +388,6 @@ def _dataset_field_of(c: StageField, *, grain: List[str], composite: bool) -> Da
         label=c.label,
         format=c.format,
         description=c.description,
-        primary_key=composite and c.name in grain,
-        unique=not composite and c.name in grain,
     ).with_respellings(c.respellings).exactly_spelled()
 
 
@@ -406,20 +404,19 @@ def dataset_from_stage_schema(
     """The dataset a stage's output is read as: over its CTE (``sql=None``) or over ``sql``, with its inherited edges
     and the relationships and filters of ``saved``, the stored query-backed dataset it reads as (declared edges win).
 
-    A single-field grain is stamped ``unique``; a composite grain ``primary_key`` on each member.
+    A single-field grain is a one-field unique key; a composite grain the primary key.
     """
-    grain = schema.grain or []
-    composite = len(grain) > 1
+    grain = list(schema.grain or [])
+    if not all(any(c.name == g for c in schema.fields) for g in grain):
+        grain = []  # a key over fields the stage does not show proves nothing
     field_sql = field_sql or {}
     dataset = SlayerDataset(
         name="_stage",
         data_source=data_source,
-        sql_table="_stage" if sql is None else None,
-        sql=sql,
-        fields=[
-            _stage_field(_dataset_field_of(c, grain=grain, composite=composite), native=field_sql.get(c.name))
-            for c in schema.fields
-        ],
+        source="_stage" if sql is None else sql,
+        primary_key=grain if len(grain) > 1 else [],
+        unique_keys=[grain] if len(grain) == 1 else [],
+        fields=[_stage_field(_dataset_field_of(c), native=field_sql.get(c.name)) for c in schema.fields],
     )
     declared = list(saved.relationships) if saved is not None else []
     # Relationships attach after the rename (validators skip model_copy), so check their keys here.
@@ -428,7 +425,7 @@ def dataset_from_stage_schema(
     carried = [_carried_edge(c) for c in schema.carried_aliases]
     # A minted stage identity carries the reserved prefix the name validator rejects.
     out = dataset.model_copy(update={
-        "name": name, "sql_table": name if sql is None else None,
+        "name": name, "source": name if sql is None else sql,
         "default_time_dimension": default_time_dimension or schema.default_time_dimension,
         "relationships": [*declared, *carried, *(e.as_relationship() for e in schema.inherited_edges)],
         "filters": list(saved.filters) if saved is not None else [],

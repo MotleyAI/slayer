@@ -213,7 +213,7 @@ def _choose_sample_dims(
     dims: list[str] = []
     dim_names: set = set()
     for c in dataset.fields:
-        if not listed(c) or is_identifier(field=c, fields=dataset.fields):
+        if not listed(c) or is_identifier(field=c, dataset=dataset):
             continue
         # Also excludes opaque fields, which can't be GROUP BY'd.
         if c.datatype not in (DataType.STRING, DataType.BOOLEAN):
@@ -264,7 +264,7 @@ def _build_sample_query_args(
 
     metrics: list[dict[str, str]] = [{"metric": _count_star(dataset)}]
     for c in dataset.fields:
-        if not listed(c) or is_identifier(field=c, fields=dataset.fields) or c.name in dim_names:
+        if not listed(c) or is_identifier(field=c, dataset=dataset) or c.name in dim_names:
             continue
         agg = _choose_sample_agg(c, metric_types=metric_types)
         if agg is None:
@@ -400,13 +400,17 @@ def _backing_query_markdown_section(info: dict) -> str:
     return "\n".join(lines)
 
 
+def _key_text(key: list[str]) -> str:
+    return "(" + ", ".join(f"`{n}`" for n in key) + ")"
+
+
 def _source_type_for(dataset: SlayerDataset) -> str:
     """Classify a dataset's source mode for summary/inspect output."""
     if dataset.source_queries:
         return "query"
-    if dataset.sql_table:
+    if dataset.source_table() is not None:
         return "table"
-    if dataset.sql:
+    if dataset.source_query() is not None:
         return "sql"
     return "unknown"
 
@@ -590,8 +594,14 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     meta: list[str] = []
     if dataset.data_source:
         meta.append(f"- **data_source:** `{dataset.data_source}`")
-    if dataset.sql_table:
-        meta.append(f"- **sql_table:** `{dataset.sql_table}`")
+    if dataset.source_table() is not None:
+        meta.append(f"- **source:** `{dataset.source}`")
+    if dataset.primary_key:
+        meta.append(f"- **primary_key:** {_key_text(dataset.primary_key)}")
+    if dataset.unique_keys:
+        meta.append(f"- **unique_keys:** {', '.join(_key_text(k) for k in dataset.unique_keys)}")
+    if dataset.ai_context is not None:
+        meta.append(f"- **ai_context:** {json.dumps(dataset.ai_context, sort_keys=True, default=str)}")
     if dataset.default_time_dimension:
         meta.append(
             f"- **default_time_dimension:** `{dataset.default_time_dimension}`"
@@ -610,8 +620,8 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     if meta:
         out_sections.append("\n".join(meta))
 
-    if show_sql and dataset.sql:
-        out_sections.append(f"## SQL\n\n```sql\n{dataset.sql}\n```")
+    if show_sql and (query := dataset.source_query()) is not None:
+        out_sections.append(f"## SQL\n\n```sql\n{query}\n```")
 
     if show_sql and dataset.filters:
         filter_lines = "\n".join(f"- `{f}`" for f in dataset.filters)
@@ -630,7 +640,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
         )
         sampled_by_name = {
             c.name: c for c in outcome.fields
-            if listed(c) and not is_identifier(field=c, fields=dataset.fields)
+            if listed(c) and not is_identifier(field=c, dataset=dataset)
         }
 
     # Informs the sample query's avg vs count_distinct choice.
@@ -654,8 +664,6 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
             col_rows.append({
                 "name": c.name,
                 "datatype": _render_field_type(c),
-                "primary_key": "yes" if c.primary_key else "",
-                "unique": "yes" if c.unique else "",
                 "sql": c.definition_sql or c.name,
                 "allowed_aggregations": aggs,
                 "filter": c.filter,
@@ -667,7 +675,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                 "sampled": sampled_col.sampled if sampled_col is not None else None,
             })
         col_columns = [
-            "name", "datatype", "primary_key", "unique", "sql", "allowed_aggregations",
+            "name", "datatype", "sql", "allowed_aggregations",
             "filter", *(["time_zone"] if any(c.time_zone for c in visible_fields) else []),
             "label", *(["hints"] if any(r["hints"] for r in col_rows) else []), "description", "meta", "sampled",
         ]
@@ -887,8 +895,11 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
             "source_type": _source_type_for(dataset),
         }
         if show_sql:
-            payload["sql_table"] = dataset.sql_table
-            payload["sql"] = dataset.sql
+            payload["source"] = dataset.source
+        payload["primary_key"] = list(dataset.primary_key)
+        payload["unique_keys"] = [list(k) for k in dataset.unique_keys]
+        payload["ai_context"] = dataset.ai_context
+        payload["nonportable_extensions"] = dataset.nonportable_extensions
         if backing_info is not None:
             payload["backing_query"] = backing_info
         payload["default_time_dimension"] = dataset.default_time_dimension
@@ -913,8 +924,6 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                         {"db_type": c.db_type, "queryable": False}
                         if c.datatype is not None and c.datatype.is_opaque else {}
                     ),
-                    "primary_key": c.primary_key,
-                    "unique": c.unique,
                     **({"granularity": str(c.granularity)} if c.granularity is not None else {}),
                     **({"time_zone": c.time_zone} if c.time_zone is not None else {}),
                     **({"sql": c.definition_sql} if show_sql else {}),
@@ -926,6 +935,8 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                         c.description, descriptions_max_chars,
                     ),
                     "meta": c.meta,
+                    "ai_context": c.ai_context,
+                    "nonportable_extensions": c.nonportable_extensions,
                     "sampled": sampled_col.sampled if sampled_col is not None else None,
                     # Structured top-50 + cardinality: JSON shape only.
                     "sampled_values": sampled_col.sampled_values if sampled_col is not None else None,
@@ -947,6 +958,8 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                         mm.description, descriptions_max_chars,
                     ),
                     "meta": mm.meta,
+                    "ai_context": mm.ai_context,
+                    "nonportable_extensions": mm.nonportable_extensions,
                 }
                 for mm in visible_metrics
             ]

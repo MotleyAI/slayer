@@ -146,13 +146,17 @@ def render_dataset_text(*, dataset: SlayerDataset, concepts: Annotations | None 
     ]
     if dataset.description:
         lines.append(f"Description: {dataset.description}")
-    if ai := meta_ai_context_text(dataset.meta):
+    if ai := entity_ai_context_text(dataset):
         lines.append(f"AI context: {ai}")
-    if dataset.sql_table:
-        lines.append(f"sql_table: {dataset.sql_table}")
-    if dataset.sql:
+    if dataset.source_table() is not None:
+        lines.append(f"source: {dataset.source}")
+    if (query := dataset.source_query()) is not None:
         # Non-named child: the SQL block in full.
-        lines.append(f"SQL block: {dataset.sql}")
+        lines.append(f"SQL block: {query}")
+    if dataset.primary_key:
+        lines.append(f"Primary key: {', '.join(dataset.primary_key)}")
+    for key in dataset.unique_keys:
+        lines.append(f"Unique key: {', '.join(key)}")
     if dataset.source_queries:
         # Non-named child: stage names so a search for the stage name
         # surfaces the parent.
@@ -244,7 +248,7 @@ def render_field_text(*, dataset: SlayerDataset, field: DatasetField, concepts: 
     ]
     if field.description:
         lines.append(f"Description: {field.description}")
-    if ai := meta_ai_context_text(field.meta):
+    if ai := entity_ai_context_text(field):
         lines.append(f"AI context: {ai}")
     lines.extend(label_lines(field))
     lines.extend(presentation_lines(field))
@@ -258,7 +262,7 @@ def render_field_text(*, dataset: SlayerDataset, field: DatasetField, concepts: 
     if field.filter:
         lines.append(f"Filter: {field.filter}")
     lines.extend(_sample_lines(field))
-    if field.primary_key:
+    if field.name in dataset.primary_key:
         lines.append("Primary key: yes")
     if field.load_warning:
         lines.append(f"Load warning: {field.load_warning}")
@@ -279,7 +283,7 @@ def render_metric_text(*, dataset: SlayerDataset, metric: DatasetMetric) -> str:
     ]
     if metric.description:
         lines.append(f"Description: {metric.description}")
-    if ai := meta_ai_context_text(metric.meta):
+    if ai := entity_ai_context_text(metric):
         lines.append(f"AI context: {ai}")
     if metric.label:
         lines.append(f"Label: {metric.label}")
@@ -309,10 +313,10 @@ def ai_context_text(ai_context: AIContext | dict[str, Any] | None) -> str:
     return "; ".join(p for p in parts if p)
 
 
-def meta_ai_context_text(meta: dict[str, Any] | None) -> str:
-    """The Ossie ``ai_context`` a load recorded in ``meta`` as one line; empty when none or malformed."""
+def entity_ai_context_text(entity: Any) -> str:
+    """``entity``'s Ossie ``ai_context`` as one line; empty when none or malformed."""
     try:
-        return ai_context_text((meta or {}).get("osi_ai_context"))
+        return ai_context_text(entity.ai_context)
     except ValueError:
         return ""
 
