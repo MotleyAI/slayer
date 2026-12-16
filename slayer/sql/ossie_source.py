@@ -67,11 +67,14 @@ def _outside_quotes(s: str, *, read: str | None) -> str:
 
 #: A function call written alone: ``name(…)``, the name possibly qualified.
 _BARE_CALL_RE = re.compile(r"[A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)*\s*\(.*\)", re.DOTALL)
+#: ``VALUES (…)``: a query, not a call.
+_VALUES_RE = re.compile(r"values\b", re.IGNORECASE)
 
 
 def _is_bare_call(s: str, *, read: str | None) -> bool:
     unquoted = _outside_quotes(s, read=read)
-    return bool(_BARE_CALL_RE.fullmatch(unquoted)) and not _SELECT_RE.search(unquoted)
+    return (bool(_BARE_CALL_RE.fullmatch(unquoted)) and not _VALUES_RE.match(unquoted)
+            and not _SELECT_RE.search(unquoted))
 
 
 def _looks_like_query(s: str, *, read: str | None) -> bool:

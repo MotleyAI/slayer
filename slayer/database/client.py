@@ -12,7 +12,7 @@ import warnings as _warnings_module
 import weakref
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
+from typing import Any, Literal, Protocol, TypedDict, TypeVar, Unpack, runtime_checkable
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
 
 import sqlalchemy as sa
@@ -1149,16 +1149,12 @@ class SlayerSQLClient:
                 db_type=ds.type, timeout_seconds=timeout_seconds, datasource_name=ds.name,
                 transaction_local=ds.transaction_pooler,
             )
-        return await _retry_with_backoff(
-            sql=statements.statement, do_call=call, max_attempts=3, initial_delay=1.0, max_delay=10.0,
-        )
+        return await _retry_with_backoff(sql=statements.statement, do_call=call)
 
     async def describe_measure_relation(self, relation: MeasureRelation) -> list[MeasureRelationColumn]:
         """The engine's description of ``relation``'s columns: the dialect's catalog statement, read as one cell."""
         statement = self._dialect.measure_catalog_statement(relation).sql(dialect=self._dialect.sqlglot_name)
-        options: dict[str, Any] = {}
-        result = await self._typed_execute(sql=statement, timeout_seconds=_TYPE_PROBE_TIMEOUT_SECONDS, writes=False,
-                                           options=options)
+        result = await self._typed_execute(sql=statement, timeout_seconds=_TYPE_PROBE_TIMEOUT_SECONDS, writes=False)
         cells = [value for row in result.rows[:1] for value in row.values()]
         if not cells or not isinstance(cells[0], str):
             raise ValueError(f"the catalog returned no description of graph {relation.graph!r}")
@@ -1580,13 +1576,21 @@ def _is_unreachable_db_error(exc: BaseException) -> bool:
     return False
 
 
+class _Backoff(TypedDict, total=False):
+    """A statement's retry knobs: its attempts, and its first and largest wait in seconds."""
+
+    max_attempts: int
+    initial_delay: float
+    max_delay: float
+
+
 async def _retry_with_backoff(
     *,
     sql: str,
     do_call: Callable[[], Awaitable[ExecutionResult]],
-    max_attempts: int,
-    initial_delay: float,
-    max_delay: float,
+    max_attempts: int = 3,
+    initial_delay: float = 1.0,
+    max_delay: float = 10.0,
     writes: bool = False,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] | None = None,
@@ -1608,6 +1612,33 @@ async def _retry_with_backoff(
             _record_retry_or_raise(exc=exc, attempt=attempt, elapsed=clock() - started, writes=writes)
             delay = min(delay * 2, max_delay)
     return await do_call()
+
+
+def _retry_with_backoff_sync(
+    *,
+    sql: str,
+    do_call: Callable[[], ExecutionResult],
+    max_attempts: int = 3,
+    initial_delay: float = 1.0,
+    max_delay: float = 10.0,
+    writes: bool = False,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] | None = None,
+) -> ExecutionResult:
+    """Sync sibling of ``_retry_with_backoff``."""
+    _check_max_attempts(max_attempts)
+    delay, started = initial_delay, clock()
+    for attempt in range(max_attempts - 1):
+        try:
+            return do_call()
+        except _RETRYABLE_ERRORS as exc:
+            _log_retry_or_raise(
+                exc=exc, sql=sql, attempt=attempt, delay=delay, elapsed=clock() - started, writes=writes,
+            )
+            (sleep or time.sleep)(delay)
+            _record_retry_or_raise(exc=exc, attempt=attempt, elapsed=clock() - started, writes=writes)
+            delay = min(delay * 2, max_delay)
+    return do_call()
 
 
 def _check_max_attempts(max_attempts: int) -> None:
@@ -1658,10 +1689,8 @@ async def _execute_with_retry_async(
     datasource_name: str | None = None,
     transaction_local: bool = False,
     writes: bool = False,
-    max_attempts: int = 3,
-    initial_delay: float = 1.0,
-    max_delay: float = 10.0,
     options: Mapping[str, Any] | None = None,
+    **backoff: Unpack[_Backoff],
 ) -> ExecutionResult:
     return await _retry_with_backoff(
         sql=sql,
@@ -1670,9 +1699,7 @@ async def _execute_with_retry_async(
             datasource_name=datasource_name, transaction_local=transaction_local, writes=writes, options=options,
         ),
         writes=writes,
-        max_attempts=max_attempts,
-        initial_delay=initial_delay,
-        max_delay=max_delay,
+        **backoff,
     )
 
 
@@ -1719,13 +1746,11 @@ async def _execute_with_retry_threaded(
     datasource_name: str | None = None,
     transaction_local: bool = False,
     writes: bool = False,
-    max_attempts: int = 3,
-    initial_delay: float = 1.0,
-    max_delay: float = 10.0,
     run: Callable[..., Awaitable[Any]] = _run_sync_in_thread,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] | None = None,
     options: Mapping[str, Any] | None = None,
+    **backoff: Unpack[_Backoff],
 ) -> ExecutionResult:
     return await _retry_with_backoff(
         sql=sql,
@@ -1741,11 +1766,9 @@ async def _execute_with_retry_threaded(
             options=options,
         ),
         writes=writes,
-        max_attempts=max_attempts,
-        initial_delay=initial_delay,
-        max_delay=max_delay,
         clock=clock,
         sleep=sleep,
+        **backoff,
     )
 
 
@@ -1758,17 +1781,14 @@ def _execute_with_retry_sync(
     datasource_name: str | None = None,
     transaction_local: bool = False,
     writes: bool = False,
-    max_attempts: int = 3,
-    initial_delay: float = 1.0,
-    max_delay: float = 10.0,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] | None = None,
     options: Mapping[str, Any] | None = None,
+    **backoff: Unpack[_Backoff],
 ) -> ExecutionResult:
-    _check_max_attempts(max_attempts)
-
-    def _call() -> ExecutionResult:
-        return _execute_sql_sync(
+    return _retry_with_backoff_sync(
+        sql=sql,
+        do_call=lambda: _execute_sql_sync(
             sql=sql,
             db_type=db_type,
             timeout_seconds=timeout_seconds,
@@ -1777,20 +1797,12 @@ def _execute_with_retry_sync(
             transaction_local=transaction_local,
             writes=writes,
             options=options,
-        )
-
-    delay, started = initial_delay, clock()
-    for attempt in range(max_attempts - 1):
-        try:
-            return _call()
-        except _RETRYABLE_ERRORS as exc:
-            _log_retry_or_raise(
-                exc=exc, sql=sql, attempt=attempt, delay=delay, elapsed=clock() - started, writes=writes,
-            )
-            (sleep or time.sleep)(delay)
-            _record_retry_or_raise(exc=exc, attempt=attempt, elapsed=clock() - started, writes=writes)
-            delay = min(delay * 2, max_delay)
-    return _call()
+        ),
+        writes=writes,
+        clock=clock,
+        sleep=sleep,
+        **backoff,
+    )
 
 
 def _execute_sql_sync(

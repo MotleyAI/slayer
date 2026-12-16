@@ -7,13 +7,17 @@ still load, A source that is neither a name nor a query is refused.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from slayer.core.enums import DataType
 from slayer.core.errors import AggArgumentError, StoredDocumentLoadError, UnevaluableEntityError
+from slayer.core.errors import DatasetFilterCycleError
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.ossie_source import parse_source
@@ -70,6 +74,13 @@ def test_names_and_queries_still_parse(ds_type: str) -> None:
     assert (query.is_query, query.query) == (True, SOURCE)
 
 
+@pytest.mark.parametrize("ds_type", ALL_TYPES)
+@pytest.mark.parametrize("source", ["VALUES (1, 2)", "values (1, 'a'), (2, 'b')"])
+def test_a_values_source_is_a_query_not_a_bare_call(ds_type: str, source: str) -> None:
+    parsed = parse_source(source, dialect=dialect_for_ds_type(ds_type))
+    assert (parsed.is_query, parsed.query) == (True, source)
+
+
 def test_a_quoted_name_holding_parentheses_is_still_a_name() -> None:
     parsed = parse_source('sales."orders(2024)"', dialect=dialect_for_ds_type("postgres"))
     assert (parsed.is_query, parsed.table) == (False, "orders(2024)")
@@ -86,6 +97,24 @@ async def test_a_bare_table_function_source_is_refused_at_store(tmp_path: Path) 
     assert "orders" in message
     assert BARE_CALL in message
     assert f"SELECT * FROM {BARE_CALL}" in message
+
+
+#: Document writes besides the text store, each storing ``text`` as document ``graph``.
+DOCUMENT_WRITES: dict[str, Callable[[YAMLStorage, str], Awaitable[None]]] = {
+    "adopt": lambda s, text: s.adopt_semantic_model(data_source=DS, name="graph", text=text, replacing=[]),
+    "split": lambda s, text: s.store_split_model(data_source=DS, document=yaml.safe_load(text)),
+}
+
+
+@pytest.mark.parametrize("write", sorted(DOCUMENT_WRITES))
+async def test_every_document_write_refuses_a_bare_table_function_source(tmp_path: Path, write: str) -> None:
+    storage = YAMLStorage(base_dir=str(tmp_path / "store"))
+    await storage.save_datasource(bq_datasource())
+    store, text = DOCUMENT_WRITES[write], graph_document(source=BARE_CALL)
+    with pytest.raises(_source_error()) as info:
+        await store(storage, text)
+    assert BARE_CALL in str(info.value)
+    assert await storage.list_semantic_models(data_source=DS) == []
 
 
 async def test_a_hand_placed_bare_table_function_source_fails_to_load(tmp_path: Path) -> None:
@@ -312,6 +341,13 @@ def _measure_column(**extra: Any) -> DatasetField:
     return DatasetField(name=MEASURE, expression=MEASURE, datatype=DataType.FLOAT, **extra)
 
 
+def _bigquery_native(name: str, text: str) -> SlayerDataset:
+    """``native_orders`` plus field ``name`` defined only by its BigQuery-native ``text``."""
+    field = DatasetField(name=name, datatype=DataType.FLOAT, expression=ExpressionObject(
+        nonportable_dialects=[DialectEntry(dialect="BIGQUERY", expression=text)]))
+    return native_orders(fields=[*native_orders().fields, field])
+
+
 #: (case id, the dataset, what the error names besides the measure).
 SAVED_READERS: list[tuple[str, SlayerDataset, str]] = [
     ("field", _with_field("rev", MEASURE), "rev"),
@@ -319,6 +355,9 @@ SAVED_READERS: list[tuple[str, SlayerDataset, str]] = [
     ("derived_field", _with_field("rev", MEASURE).model_copy(update={"fields": [
         *_with_field("rev", MEASURE).fields, DatasetField(name="rev2", expression="orders.rev * 2")]}), "rev"),
     ("filter", native_orders(filters=[f"{MEASURE} > 100"]), f"{MEASURE} > 100"),
+    # Native text is read in the datasource's dialect: BigQuery's backticks quote an identifier.
+    ("backtick_filter", native_orders(filters=[f"`{MEASURE}` > 100"]), f"`{MEASURE}` > 100"),
+    ("backtick_field", _bigquery_native("rev", f"`{MEASURE}` * 2"), "rev"),
     ("metric", native_orders(metrics=[("s", f"SUM(source.{MEASURE})")]), "s"),
     ("metric_outside_agg", native_orders(metrics=[("t", f"{REVENUE} + MAX(source.{MEASURE})")]), "t"),
     ("primary_key", native_orders(fields=[*native_orders().fields, _measure_column(primary_key=True)]), MEASURE),
@@ -345,6 +384,19 @@ async def test_a_read_of_a_measure_outside_agg_is_refused_at_save(dataset: Slaye
     assert stored is None
 
 
+async def test_a_join_key_named_like_a_measure_but_reading_another_column_saves() -> None:
+    teams = SlayerDataset(name="teams", sql_table="ds.teams", data_source=DS, fields=[
+        DatasetField(name=n, expression=n, datatype=DataType.STRING) for n in ("region", "member")])
+    key = DatasetField(name=MEASURE, expression="Orders_region", datatype=DataType.STRING)
+    orders = native_orders(fields=[*native_orders().fields, key], relationships=[
+        DatasetRelationship(to="teams", from_columns=[MEASURE], to_columns=["region"])])
+    async with catalog_engine(datasets=(teams,)) as (engine, _):
+        await engine.save_dataset(orders)
+        stored = await engine.storage.get_dataset("orders", data_source=DS)
+    assert stored is not None
+    assert [r.from_columns for r in stored.relationships] == [[MEASURE]]
+
+
 async def test_a_document_field_reading_a_measure_is_refused() -> None:
     """Spec scenario: A field reading a measure is refused (a dataset tool on a document)."""
     async with catalog_engine(documents=(graph_document(),)) as (engine, _):
@@ -364,6 +416,8 @@ QUERIED_READERS: list[tuple[str, SlayerDataset, dict[str, Any]]] = [
         *_with_field("rev", MEASURE).fields, DatasetField(name="rev2", expression="orders.rev * 2")]}),
      {"population": "orders", "dimensions": ["orders.rev2"]}),
     ("filter", native_orders(filters=[f"{MEASURE} > 100"]), REVENUE_Q),
+    ("backtick_filter", native_orders(filters=[f"`{MEASURE}` > 100"]), REVENUE_Q),
+    ("backtick_field", _bigquery_native("rev", f"`{MEASURE}` * 2"), {"population": "orders", "dimensions": ["orders.rev"]}),
     ("metric", native_orders(metrics=[("s", f"SUM(source.{MEASURE})")]),
      {"population": "orders", "metrics": ["orders.s"]}),
     ("default_time_dimension", native_orders(fields=[*native_orders().fields, DatasetField(
@@ -382,6 +436,17 @@ async def test_a_read_of_a_measure_outside_agg_is_refused_at_query_time(dataset:
             await engine.execute(query)
     assert MEASURE in str(info.value)
     assert all(c.executed == [] for c in clients)
+
+
+async def test_a_backtick_filter_reading_its_own_windowed_field_is_a_cycle_at_save() -> None:
+    dataset = _bigquery_native("rk", "ROW_NUMBER() OVER (ORDER BY Orders_amount)").model_copy(
+        update={"filters": ["`orders`.`rk` > 1"]})
+    async with catalog_engine() as (engine, _):
+        with pytest.raises(DatasetFilterCycleError) as info:
+            await engine.save_dataset(dataset)
+        stored = await engine.storage.get_dataset("orders", data_source=DS)
+    assert "rk" in str(info.value)
+    assert stored is None
 
 
 async def test_a_measure_named_as_a_query_dimension_is_refused() -> None:

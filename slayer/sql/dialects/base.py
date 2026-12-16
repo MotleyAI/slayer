@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, Optional, Se
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
 import sqlalchemy as sa
+import sqlglot
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError
@@ -95,6 +96,8 @@ from slayer.sql.dialects.reflection import (
     result_column_type_of_name,
 )
 from slayer.sql.naming_bijection import decode_alias, encode_alias
+from slayer.sql.reserved_keywords import prequote_reserved_identifiers
+from slayer.sql.root_scope import FragmentReference, fragment_references
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -1128,6 +1131,11 @@ class SqlDialect(BaseModel):
         if self.identifier_folding == "upper":
             return str(name).upper()  # SQLAlchemy's ``quoted_name.upper()`` returns a quoted name unchanged
         return ascii_lower(name) if self.identifier_folding == "lower" else name
+
+    @property
+    def ossie_token(self) -> str:
+        """The Ossie dialect token of this dialect's SQL: its sqlglot name, upper-cased."""
+        return self.sqlglot_name.upper()
 
     @property
     def default_driver(self) -> str | None:
@@ -3015,9 +3023,18 @@ class SqlDialect(BaseModel):
         """Hook: ``result_census_select``'s row → the result's column types."""
         return dict.fromkeys(columns, ResultColumnType(type=DataType.STRING))
 
+    def fragment_references(self, text: str) -> list[FragmentReference] | None:
+        """The root-scope references of native SQL ``text`` read in this dialect; ``None`` when it does not parse."""
+        try:
+            parsed = sqlglot.parse_one(prequote_reserved_identifiers(text, dialect=self.sqlglot_name),
+                                       dialect=self.sqlglot_name)
+        except Exception:  # noqa: BLE001 — the surface reading ``text`` reports it
+            return None
+        return fragment_references(parsed) if isinstance(parsed, Expression) else None
+
     # Measure relations (spec: compatibility/measure-relation-sources).
 
-    def measure_relation(self, source: Expr) -> MeasureRelation | UnsupportedMeasureRelation:
+    def measure_relation(self, source: Expr) -> MeasureRelation | UnsupportedMeasureRelation:  # NOSONAR(S1172) — hook default
         """The measure relation a dataset's parsed ``source`` is, else why it is not one."""
         return UnsupportedMeasureRelation(reason=(
             f"{self.database_name} exposes no measure relation SLayer can evaluate "

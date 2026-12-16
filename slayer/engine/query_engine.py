@@ -257,7 +257,7 @@ from slayer.database.client import (
     render_type_probe,
     sql_dataset_trial_query,
 )
-from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, dialect_for_ds_type, get_dialect, ossie_token
+from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, dialect_for_ds_type, get_dialect
 from slayer.sql.ossie_source import measure_relation_of
 from slayer.core.source_measures import MeasureRelation, MeasureRelationColumn, source_measure_reason
 from slayer.core.field_expression import portable_text
@@ -4420,9 +4420,10 @@ class SlayerQueryEngine:
         ds_type = datasource.type if datasource else None
         dialect = self._dialect_for_type(ds_type)
         datasets_by_name = {k: v for k, v in loaded.items() if v is not None}
-        check_definition_reach(dataset=dataset, reachable=datasets_by_name)
-        check_definition_ambiguity(dataset=dataset, reachable=datasets_by_name)
-        check_dataset_filters(dataset=dataset, reachable=datasets_by_name, dialect=ossie_token(ds_type))
+        own = dialect_for_ds_type(ds_type)
+        check_definition_reach(dataset=dataset, reachable=datasets_by_name, dialect=own)
+        check_definition_ambiguity(dataset=dataset, reachable=datasets_by_name, dialect=own)
+        check_dataset_filters(dataset=dataset, reachable=datasets_by_name, dialect=own)
 
         def _expand(sql: str) -> None:
             expand_derived_refs_sync(

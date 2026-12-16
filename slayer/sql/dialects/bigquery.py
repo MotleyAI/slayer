@@ -286,7 +286,10 @@ def _graph_expand_source(source: Expr) -> MeasureRelation | str:
     if len(source.expressions) != 1 or not isinstance(source.expressions[0], exp.Star) or any(
             v not in (None, []) for v in source.expressions[0].args.values()):
         return "has a projection other than *"
-    read = source.args["from_"].this
+    from_ = source.args.get("from_")
+    if from_ is None:
+        return "has no FROM clause"
+    read = from_.this
     if isinstance(read, exp.Subquery):
         return "reads a subquery"
     if not isinstance(read, exp.Table) or not _is_graph_expand(read.this):

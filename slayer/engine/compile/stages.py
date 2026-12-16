@@ -89,7 +89,7 @@ from slayer.sql.naming import (
     ROW_IDENTITY_FIELD, canonical_aggregate_alias, flat_name, identified_datasets, layer_window_column,
     producer_identity_name, producer_window_name, slot_result_key,
 )
-from slayer.sql.dialects.base import LIST_POSITION
+from slayer.sql.dialects.base import LIST_POSITION, SqlDialect
 from slayer.core.time_bounds import is_frame_bound, strip_frame_bounds
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.scope import DatasetScope, PassThrough, StageField, StageSchema, host_dataset_name
@@ -183,6 +183,7 @@ from slayer.engine.stage_edges import inherited_edges, pass_through
 from slayer.engine.key_metadata import (
     AttachedTyping,
     SlotTyping,
+    bundle_dialect,
     dimension_key_format_description,
     metric_key_format_description,
     metric_key_preserves_native_type,
@@ -6374,12 +6375,12 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
     stage_schema = _emit_stage_schema(
         stage_name=query.name, source_relation=source_relation, field_relation=field_relation,
         projection=projection, grain=grain,
-        root=render_source_dataset, datasets_by_name=bundle.datasets_by_name,
+        root=render_source_dataset,
         originals={sub.placeholder: sub.original_key
                    for attach in regroup_attach_plans for sub in attach.substitutions},
         upstream=_upstream_respellings(scope),
         restricted=_stage_restricts(prebound=typed_prebound, population=render_source_dataset, bundle=bundle),
-        zone=bundle.time_zone, datasource_zone=bundle.datasource_time_zone, stages=frozenset(bundle.stage_displays),
+        bundle=bundle,
     )
 
     frame_bound_fields = _frame_bound_fields(grain=grain, registry=projection.registry)
@@ -6779,12 +6780,12 @@ def _leaf_variants(
 def _public_field(
     *, slot: ValueSlot, column: ProjectionColumn, alias: str, flat: str, root: Optional[SlayerDataset], datasets_by_name: Dict[str, SlayerDataset],
     originals: Mapping[ValueKey, ValueKey], upstream: Mapping[str, Tuple[str, ...]], zone: Optional[str],
-    datasource_zone: Optional[str], stages: frozenset[str],
+    datasource_zone: Optional[str], stages: frozenset[str], dialect: SqlDialect,
 ) -> StageField:
     """A stage schema's public field ``alias`` (downstream name ``flat``) of projected ``slot``."""
     state = output_time_zone(
         originals.get(slot.key, slot.key), root=root, datasets_by_name=datasets_by_name, zone=zone,
-        datasource_zone=datasource_zone, stages=stages,
+        datasource_zone=datasource_zone, stages=stages, dialect=dialect,
     ) if slot.type in (DataType.DATETIME, DataType.DATETIME_TZ) else None
     return _stage_field(
         slot=slot, column=column, alias=alias, flat=flat, time_zone=state,
@@ -6806,16 +6807,14 @@ def _emit_stage_schema(
     projection,
     grain: Optional[List[SlotId]],
     root: Optional[SlayerDataset],
-    datasets_by_name: Dict[str, SlayerDataset],
     originals: Mapping[ValueKey, ValueKey],
     upstream: Mapping[str, Tuple[str, ...]],
     restricted: bool = False,
-    zone: Optional[str] = None,
-    datasource_zone: Optional[str] = None,
-    stages: frozenset[str] = frozenset(),
+    bundle: ResolvedSourceBundle,
 ) -> StageSchema:
-    """Each grain slot's first public field names the schema grain; ``None`` in raw-row mode. Under ``zone`` each
-    timestamp output carries its zone state."""
+    """Each grain slot's first public field names the schema grain; ``None`` in raw-row mode. Under ``bundle``'s zone
+    each timestamp output carries its zone state."""
+    datasets_by_name, dialect = bundle.datasets_by_name, bundle_dialect(bundle)
     fields: List[StageField] = []
     flat_by_sid: Dict[SlotId, str] = {}
     key_by_flat: Dict[str, str] = {}
@@ -6837,8 +6836,8 @@ def _emit_stage_schema(
         key_by_flat[flat] = rk
         fields.append(_public_field(
             slot=slot, column=column, alias=rk.removeprefix(f"{field_relation}."), flat=flat, root=root,
-            datasets_by_name=datasets_by_name, originals=originals, upstream=upstream, zone=zone,
-            datasource_zone=datasource_zone, stages=stages,
+            datasets_by_name=datasets_by_name, originals=originals, upstream=upstream, zone=bundle.time_zone,
+            datasource_zone=bundle.datasource_time_zone, stages=frozenset(bundle.stage_displays), dialect=dialect,
         ))
         flat_by_sid.setdefault(sid, flat)
     grain_names = None if grain is None else [flat_by_sid[sid] for sid in grain if sid in flat_by_sid]

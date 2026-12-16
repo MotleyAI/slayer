@@ -53,9 +53,9 @@ from slayer.ir.prebound import walk_key_path
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.field_expansion import (
     raise_if_legacy_split_alias,
-    reference_sites,
     root_scope_field_ids,
 )
+from slayer.sql.root_scope import reference_sites
 from slayer.sql.dialects import dialect_for_ds_type, get_dialect
 from slayer.sql.reserved_keywords import prequote_reserved_identifiers
 from slayer.sql.sql_template import SqlTemplateError, sql_template

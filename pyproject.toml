@@ -36,7 +36,8 @@ sqlglot = {version = ">=30.17,<30.18", extras = ["c"]}
 sqlalchemy = ">=2.0.43,<2.1"
 greenlet = ">=1"
 pydantic = ">=2.12"
-pyparsing = ">=3.1"
+# Only 3.3.3's infix_notation keeps the Mode-B grammar fast; DEV-2689 lifts the cap.
+pyparsing = ">=3.3.3,<3.3.4"
 python-dateutil = ">=2.8"
 typing-extensions = ">=4.5"
 pyyaml = ">=6.0"

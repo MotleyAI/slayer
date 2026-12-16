@@ -102,6 +102,7 @@ engine = SlayerQueryEngine(storage=YAMLStorage(base_dir="./slayer_data"), client
 
 The wrapped client's own work (its catalog queries) never routes through
 your overrides. Metadata still needs the database credentials: without them, queries keep working
+(bar those reading a measure relation, whose catalog read `describe_measure_relation` the gateway must then serve)
 but schema-drift checks refuse, session-policy queries are refused, and ingestion, legacy dataset
 upgrades and the MCP `describe_datasource` tool fail.
 

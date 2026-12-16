@@ -11,8 +11,11 @@ from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
+import sqlalchemy as sa
 import sqlalchemy_bigquery
 import sqlglot
+from google.cloud.bigquery.dbapi import Cursor
+from sqlalchemy.engine.default import DefaultExecutionContext
 from sqlglot import exp
 
 from slayer.core.enums import DataType
@@ -81,6 +84,7 @@ def test_a_project_qualified_graph_keeps_its_name() -> None:
     (f"SELECT DISTINCT * FROM GRAPH_EXPAND('{GRAPH}')", "DISTINCT"),
     (f"SELECT * FROM GRAPH_EXPAND('{GRAPH}') LIMIT 5", "LIMIT"),
     (f"SELECT * FROM (SELECT * FROM GRAPH_EXPAND('{GRAPH}'))", "subquery"),
+    ("SELECT *", "FROM"),
 ])
 def test_each_deviation_is_named_with_the_accepted_form(text: str, deviation: str) -> None:
     reason = _reason(text)
@@ -192,7 +196,7 @@ def test_a_statement_without_parameters_keeps_its_job_config(with_config: bool) 
     sa_dialect = sqlalchemy_bigquery.BigQueryDialect()
     BigqueryDialect().forward_execution_options(sa_dialect)
     job_config = _options(f"SELECT * FROM GRAPH_EXPAND('{GRAPH}')")["job_config"]
-    cursor, context = MagicMock(), MagicMock()
+    cursor, context = MagicMock(spec=Cursor), MagicMock(spec=DefaultExecutionContext)
     context.execution_options = {"job_config": job_config} if with_config else {}
     sa_dialect.do_execute_no_params(cursor, "SELECT 1", context)
     if with_config:
@@ -202,8 +206,9 @@ def test_a_statement_without_parameters_keeps_its_job_config(with_config: bool) 
 
 
 async def test_the_client_runs_a_graph_expand_statement_uncached() -> None:
-    engine = MagicMock()
+    engine = MagicMock(spec=sa.engine.Engine)
     ds = DatasourceConfig(name="bq", type="bigquery", connection_string="bigquery://proj/ds")
+    engine.url = sa.engine.make_url("bigquery://proj/ds")
     client = SlayerSQLClient(datasource=ds, sa_engine=engine)
     graph_sql = f"SELECT COUNT(*) AS n FROM (SELECT * FROM GRAPH_EXPAND('{GRAPH}')) AS t"
     plain_sql = "SELECT COUNT(*) AS n FROM ds.orders"

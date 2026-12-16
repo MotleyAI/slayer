@@ -82,7 +82,7 @@ from slayer.core.models import (
     shadows_library_function,
 )
 from slayer.core.query import JoinedRelation, SlayerQuery, check_joined_population, mode_a_texts
-from slayer.core.semantic_model import OSSIE_VERSION, ModelScopedMetric, ossie_validity_errors
+from slayer.core.semantic_model import OSSIE_VERSION, ModelScopedMetric, SemanticModelDocument, ossie_validity_errors
 from slayer.core.syntax import parse_expr
 from slayer.core.vocabulary import Spellings, bridge_renamed_hooks, method_twin
 from slayer.core.warnings import (
@@ -148,7 +148,7 @@ from slayer.storage.legacy_alias_rewrite import (
 )
 from slayer.database.client import MeasureCatalogClient, SqlClient
 from slayer.sql.definitions import check_forms, with_converted_sql
-from slayer.sql.dialects import dialect_for_ds_type, ossie_token
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.ossie_source import measure_relation_of
 from slayer.sql.mode_a_variables import check_placeholders
 from slayer.storage.extension_fields import holds_removed_forms, inline_extension_fields, without_extension_fields
@@ -289,7 +289,7 @@ async def _check_live_source_measures(dataset: SlayerDataset, *, datasource: Dat
         catalog = await client.describe_measure_relation(relation)
     except Exception:  # noqa: BLE001 — an unreachable catalog defers the check to query time
         return
-    check_source_measures(dataset, columns=catalog)
+    check_source_measures(dataset, columns=catalog, dialect=dialect_for_ds_type(datasource.type))
 
 
 def _inverse_survivor(
@@ -1535,6 +1535,7 @@ class StorageBackend(ABC):
         await self._check_case_collisions(dataset)
         # A skipped (unloadable) peer is invisible to these checks; its edge names go unchecked.
         failures = failures or DocumentLoadFailures()
+        dialect = dialect_for_ds_type(datasource.type if datasource is not None else None)
         loaded, unloaded = await self._peers(data_source=dataset.data_source, exclude=dataset.name)
         peers = {m.name: m for m in failures.skip((loaded, unloaded))}
         check_relationship_target_spellings(dataset, names=[n for ds, n in identities if ds == dataset.data_source], peers=peers)
@@ -1543,15 +1544,13 @@ class StorageBackend(ABC):
         await self._validate_mode_a_placeholders(dataset)
         check_field_agg(dataset)
         check_metric_fractions(dataset=dataset, peers=peers)
-        validate_derived_fields(dataset=dataset, peers=peers, unloaded=frozenset(e.name for e in unloaded))
-        check_dataset_filters(dataset=dataset, reachable=peers,
-                              dialect=ossie_token(datasource.type) if datasource is not None else None)
+        validate_derived_fields(dataset=dataset, peers=peers, unloaded=frozenset(e.name for e in unloaded),
+                                dialect=dialect)
+        check_dataset_filters(dataset=dataset, reachable=peers, dialect=dialect if datasource is not None else None)
         check_evaluated_metrics(
-            dataset=dataset, reachable=peers, stored=stored,
-            dialect=dialect_for_ds_type(datasource.type if datasource is not None else None),
+            dataset=dataset, reachable=peers, stored=stored, dialect=dialect,
             model_metrics={m.name for m in await self.list_model_scoped_metrics(dataset.data_source)})
-        check_metric_filters(dataset=dataset, reachable=peers,
-                             dialect=dialect_for_ds_type(datasource.type if datasource is not None else None).sqlglot_name)
+        check_metric_filters(dataset=dataset, reachable=peers, dialect=dialect.sqlglot_name)
         await _check_live_source_measures(dataset, datasource=datasource)
         self._validate_relationship_edges(dataset, peers=peers)
         await self._validate_aggregations(dataset)
@@ -1559,7 +1558,7 @@ class StorageBackend(ABC):
         check_default_time_dimension(dataset)
         _check_joined_populations(dataset, peers=peers)
         if failures.report:
-            warn_broken_dependents(dataset=dataset, stored=stored, peers=peers)
+            warn_broken_dependents(dataset=dataset, stored=stored, peers=peers, dialect=dialect)
 
     async def _check_case_collisions(self, dataset: SlayerDataset) -> None:
         """Refuse a name that newly collides by case with another in its namespace (the datasource's dataset names
@@ -2004,8 +2003,7 @@ class StorageBackend(ABC):
         else:
             text_read = text
         doc = checked_document(text=text_read, name=name)
-        datasource = await self.get_datasource(data_source)
-        check_document_sources(doc, ds_type=datasource.type if datasource is not None else None)
+        await self._check_document_sources(doc, data_source=data_source)
         await self._check_document_namespace(
             name=name, data_source=data_source, datasets=[d.name for d in doc.datasets],
             metrics=[m.name for m in doc.metrics or []],
@@ -2014,6 +2012,11 @@ class StorageBackend(ABC):
                                    text=text_read)
         await self._save_semantic_model_text_impl(data_source=data_source, name=name, text=text)
         return [d.name for d in doc.datasets]
+
+    async def _check_document_sources(self, doc: SemanticModelDocument, *, data_source: str) -> None:
+        """Refuse a dataset source of ``doc`` that ``data_source``'s dialect reads as neither a name nor a query."""
+        datasource = await self.get_datasource(data_source)
+        check_document_sources(doc, ds_type=datasource.type if datasource is not None else None)
 
     async def _guard_document(self, *, change: str, data_source: str, name: str, text: str) -> None:
         """Refuse storing ``text`` as document ``name`` when that breaks a stored dependent; a text that does not
@@ -2062,6 +2065,7 @@ class StorageBackend(ABC):
         _, resolved = replacement(await self._read_folder(data_source), name=name, text=text, file=file,
                                   datasets=datasets)
         doc = checked_document(text=document_text(resolved.document), name=name)
+        await self._check_document_sources(doc, data_source=data_source)
         moving = {n.casefold() for n in replacing}
         await self._check_document_namespace(name=name, data_source=data_source, datasets=[d.name for d in doc.datasets],
                                              metrics=[m.name for m in doc.metrics or []], moving=moving)
@@ -2102,6 +2106,7 @@ class StorageBackend(ABC):
                 document, sort_keys=False, allow_unicode=True))
             return
         self._check_model_name(name)
+        await self._check_document_sources(SemanticModelDocument.model_validate(document), data_source=data_source)
         await self._check_document_namespace(name=name, data_source=data_source,
                                              datasets=[str(d["name"]) for d in document["datasets"]],
                                              metrics=[str(m["name"]) for m in document.get("metrics") or []])

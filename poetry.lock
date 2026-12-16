@@ -9355,4 +9355,4 @@ trino = ["trino"]
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.11"
-content-hash = "c720606c8883d51e8279c989f106980d1a199f3ff129ccb2c07b01f8cbcc63d8"
+content-hash = "d16a44eed2b9af4e51805c16d0850f6c7f9c3cac22283622e5111d323f595791"

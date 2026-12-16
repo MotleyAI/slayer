@@ -21,8 +21,6 @@ import contextlib
 import warnings
 from collections.abc import Iterable, Iterator, Sequence, Set as AbstractSet
 
-import sqlglot
-from sqlglot import exp
 
 from slayer.core.errors import (
     AggArgumentError,
@@ -71,16 +69,9 @@ from slayer.sql.ossie_source import measure_relation_of
 from slayer.sql.field_expansion import (
     is_trivial_base,
     reads_source_column,
-    reference_sites,
     resolve_ref_target,
 )
-from slayer.sql.reserved_keywords import prequote_reserved_identifiers
-from slayer.sql.root_scope import root_scope_field_ids
 from slayer.sql.window_detect import holds_window
-
-# The walk only inspects ``exp.Column`` identifier shape, so sqlglot's default
-# dialect keeps it independent of the dataset's runtime datasource dialect.
-_DEPENDENCY_DIALECT: str | None = None
 
 #: A definition's text and whether it is portable (Mode B) rather than native SQL.
 Fragment = tuple[str, bool]
@@ -120,53 +111,32 @@ def _portable_refs(text: str) -> list[RefSite] | None:
             for n in walk_parsed(parsed) if isinstance(n, (Ref, DottedRef))]
 
 
-def _ref_sites(fragment: Fragment, *, host: SlayerDataset) -> list[RefSite]:
+def _sites(fragment: Fragment, *, dialect: SqlDialect) -> list[RefSite]:
+    """Every reference of ``fragment``, native text read in ``dialect``; none when it does not parse."""
+    text, portable = fragment
+    return (_portable_refs(text) if portable else dialect.fragment_references(text)) or []
+
+
+def _ref_sites(fragment: Fragment, *, host: SlayerDataset, dialect: SqlDialect) -> list[RefSite]:
     """``(qualifiers, leaf, leaf quoted)`` for each field path ``fragment`` reads from ``host``, bar source-column
     reads."""
-    text, portable = fragment
-    found = (_portable_refs(text) if portable else _fragment_refs(text)) or []
-    return [site for site in found if not reads_source_column(tuple(site[0]), dataset=host)]
+    return [site for site in _sites(fragment, dialect=dialect) if not reads_source_column(tuple(site[0]), dataset=host)]
 
 
-def _refs(fragment: Fragment, *, host: SlayerDataset) -> list[tuple[tuple[str, ...], str]]:
+def _refs(fragment: Fragment, *, host: SlayerDataset, dialect: SqlDialect) -> list[tuple[tuple[str, ...], str]]:
     """The field paths ``fragment`` reads from ``host``: its references bar source-column reads."""
-    return [(quals, leaf) for quals, leaf, _quoted in _ref_sites(fragment, host=host)]
-
-
-def _fragment_refs(sql: str):
-    """Root-scope ``(qualifiers, leaf)`` references of a Mode-A fragment, or
-    ``None`` on a parse failure (let the surface-level error surface instead)."""
-    try:
-        # prequote reserved qualifiers/leaves so a fragment referencing
-        # a reserved joined dataset (``grant.amount``) parses cleanly here instead
-        # of falling back to a noisy ``Command`` parse.
-        # prequote accepts a None dialect at runtime (sqlglot default); its str
-        # annotation is too strict for the dialect-independent identifier scan.
-        parsed = sqlglot.parse_one(
-            prequote_reserved_identifiers(sql=sql, dialect=_DEPENDENCY_DIALECT),  # pyright: ignore[reportArgumentType]
-            dialect=_DEPENDENCY_DIALECT,
-        )
-    except Exception:
-        return None
-    # sqlglot's parse_one is typed with a generic Expr TypeVar; without into= it
-    # is an Expression at runtime.
-    return [
-        (quals, leaf, bool((node.parts[-1] if isinstance(node, exp.Column) else node.expression).args.get("quoted")))
-        for node, quals, leaf in reference_sites(
-            parsed, root_scope_field_ids(parsed=parsed),  # pyright: ignore[reportArgumentType]
-        )
-    ]
+    return [(quals, leaf) for quals, leaf, _quoted in _ref_sites(fragment, host=host, dialect=dialect)]
 
 
 def definition_reads(
-    *, field: DatasetField, host: SlayerDataset, reachable: dict[str, SlayerDataset],
+    *, field: DatasetField, host: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect,
 ) -> list[tuple[str, str]]:
     """Every ``(dataset, field)`` the definition or ``filter`` of ``field`` reads by path, base fields included; a
     source column it reads counts as a read of the host's physical readers of that column."""
     out: list[tuple[str, str]] = []
     for fragment in _arity_reference_sources(field, host=host):
-        out += _source_column_reads(fragment, field=field, host=host)
-        for quals, leaf, quoted in _ref_sites(fragment, host=host):
+        out += _source_column_reads(fragment, field=field, host=host, dialect=dialect)
+        for quals, leaf, quoted in _ref_sites(fragment, host=host, dialect=dialect):
             target = resolve_ref_target(qualifiers=quals, source_dataset=host, datasets_by_name=reachable)
             read = target.get_field(leaf, quoted=quoted) if target is not None else None
             if target is not None and read is not None:
@@ -175,12 +145,11 @@ def definition_reads(
 
 
 def value_reads(
-    field: DatasetField, *, host: SlayerDataset, reachable: dict[str, SlayerDataset],
+    field: DatasetField, *, host: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect,
 ) -> list[tuple[SlayerDataset, str, bool]]:
     """What the value of derived ``field`` reads: ``(host, column, True)`` per source column, ``(dataset, field,
     False)`` per field a path reaches; its ``filter`` is not part of its value."""
-    sites = [site for text, portable in value_fragments(field, host=host)
-             for site in (_portable_refs(text) if portable else _fragment_refs(text)) or []]
+    sites = [site for fragment in value_fragments(field, host=host) for site in _sites(fragment, dialect=dialect)]
     return [read for site in sites if (read := _value_read(site, host=host, reachable=reachable)) is not None]
 
 
@@ -198,10 +167,11 @@ def _value_read(
     return target, read.name if read is not None else leaf, False
 
 
-def _source_column_reads(fragment: tuple[str, bool], *, field: DatasetField, host: SlayerDataset) -> list[tuple[str, str]]:
+def _source_column_reads(
+    fragment: Fragment, *, field: DatasetField, host: SlayerDataset, dialect: SqlDialect,
+) -> list[tuple[str, str]]:
     """``(host, reader)`` for each physical reader of a source column ``fragment`` reads, other than ``field``."""
-    text, portable = fragment
-    columns = [leaf for quals, leaf, _quoted in (_portable_refs(text) if portable else _fragment_refs(text)) or []
+    columns = [leaf for quals, leaf, _quoted in _sites(fragment, dialect=dialect)
                if reads_source_column(tuple(quals), dataset=host)]
     return [(host.name, c.name) for leaf in columns for c in host.fields
             if c.name != field.name and c.is_physical_reader and c.physical_name == leaf]
@@ -212,6 +182,7 @@ def _field_dependencies(
     field: DatasetField,
     host: SlayerDataset,
     reachable: dict[str, SlayerDataset],
+    dialect: SqlDialect,
     known_but_unloaded: frozenset[str] = frozenset(),
 ) -> list[tuple[str, str]]:
     """Root-scope dependency edges ``(dataset, field)`` of ``field`` — every form of its
@@ -219,21 +190,21 @@ def _field_dependencies(
     expansion (a path to its own field is a cycle; a dotted filter path that does not
     walk from ``host`` fails the save)."""
     return [
-        *_sql_dependencies(field=field, host=host, reachable=reachable),
+        *_sql_dependencies(field=field, host=host, reachable=reachable, dialect=dialect),
         *_filter_dependencies(
-            field=field, host=host, reachable=reachable,
+            field=field, host=host, reachable=reachable, dialect=dialect,
             known_but_unloaded=known_but_unloaded,
         ),
     ]
 
 
 def _sql_dependencies(
-    *, field: DatasetField, host: SlayerDataset, reachable: dict[str, SlayerDataset],
+    *, field: DatasetField, host: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect,
 ) -> list[tuple[str, str]]:
     """Edges from every form of a field's definition to each expanding field a path reads."""
     deps: list[tuple[str, str]] = []
     for fragment in value_fragments(field, host=host):
-        for quals, leaf, quoted in _ref_sites(fragment, host=host):
+        for quals, leaf, quoted in _ref_sites(fragment, host=host, dialect=dialect):
             target = resolve_ref_target(
                 qualifiers=quals, source_dataset=host, datasets_by_name=reachable,
             )
@@ -246,7 +217,7 @@ def _sql_dependencies(
 
 
 def _filter_dependencies(
-    *, field: DatasetField, host: SlayerDataset, reachable: dict[str, SlayerDataset],
+    *, field: DatasetField, host: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect,
     known_but_unloaded: frozenset[str] = frozenset(),
 ) -> list[tuple[str, str]]:
     """Edges from a ``DatasetField.filter`` to every expanding field a path reads (its own field by path
@@ -254,7 +225,7 @@ def _filter_dependencies(
     if not field.filter:
         return []
     deps: list[tuple[str, str]] = []
-    for quals, leaf, quoted in _ref_sites(_native(field.filter), host=host):
+    for quals, leaf, quoted in _ref_sites(_native(field.filter), host=host, dialect=dialect):
         target = _filter_ref_target(
             field=field, host=host, quals=quals, leaf=leaf, reachable=reachable,
             known_but_unloaded=known_but_unloaded,
@@ -299,6 +270,7 @@ def _node_dependencies(
     *,
     node: tuple[str, str],
     reachable: dict[str, SlayerDataset],
+    dialect: SqlDialect,
     known_but_unloaded: frozenset[str] = frozenset(),
 ) -> list[tuple[str, str]]:
     """Dependency edges leaving ``node = (dataset, col)``; empty when the dataset or
@@ -311,7 +283,7 @@ def _node_dependencies(
     if col is None:
         return []
     return _field_dependencies(
-        field=col, host=host, reachable=reachable,
+        field=col, host=host, reachable=reachable, dialect=dialect,
         known_but_unloaded=known_but_unloaded,
     )
 
@@ -323,6 +295,7 @@ def _dfs_visit(
     on_stack: list[tuple[str, str]],
     on_stack_set: set[tuple[str, str]],
     visited: set[tuple[str, str]],
+    dialect: SqlDialect,
     known_but_unloaded: frozenset[str] = frozenset(),
 ) -> list[tuple[str, str]] | None:
     """First cycle reachable from ``node`` (or ``None``); mutates the
@@ -335,11 +308,11 @@ def _dfs_visit(
     on_stack.append(node)
     on_stack_set.add(node)
     for dep in _node_dependencies(
-        node=node, reachable=reachable, known_but_unloaded=known_but_unloaded,
+        node=node, reachable=reachable, dialect=dialect, known_but_unloaded=known_but_unloaded,
     ):
         found = _dfs_visit(
             node=dep, reachable=reachable,
-            on_stack=on_stack, on_stack_set=on_stack_set, visited=visited,
+            on_stack=on_stack, on_stack_set=on_stack_set, visited=visited, dialect=dialect,
             known_but_unloaded=known_but_unloaded,
         )
         if found is not None:
@@ -354,13 +327,14 @@ def _detect_cycle_dfs(
     *,
     start: tuple[str, str],
     reachable: dict[str, SlayerDataset],
+    dialect: SqlDialect,
     known_but_unloaded: frozenset[str] = frozenset(),
 ) -> list[tuple[str, str]] | None:
     """First cycle from ``start`` as an ordered list (``start`` may appear at
     both ends when the cycle closes through it), or ``None`` if acyclic."""
     return _dfs_visit(
         node=start, reachable=reachable,
-        on_stack=[], on_stack_set=set(), visited=set(),
+        on_stack=[], on_stack_set=set(), visited=set(), dialect=dialect,
         known_but_unloaded=known_but_unloaded,
     )
 
@@ -412,18 +386,18 @@ def _unproven_arity_message(*, field: str, dataset: str, hop: str) -> str:
 
 
 def _iter_arity_refs(
-    *, dataset: SlayerDataset,
+    *, dataset: SlayerDataset, dialect: SqlDialect,
 ) -> Iterator[tuple[DatasetField, tuple[str, ...], str, tuple[str, ...]]]:
     """Yield ``(field, hop_path, leaf, quals)`` for every arity-bearing reference —
     ``quals`` is the raw pre-strip spelling, for the error's ``reference``."""
     for field in dataset.fields:
         for fragment in _arity_reference_sources(field, host=dataset):
-            for quals, leaf in _refs(fragment, host=dataset):
+            for quals, leaf in _refs(fragment, host=dataset, dialect=dialect):
                 yield field, _hop_path(quals=quals, host=dataset), leaf, tuple(quals)
 
 
 def _check_reference_arity(
-    *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset],
+    *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect,
 ) -> None:
     """Arity gate over the saved dataset's fields: a revisiting reference raises
     ``DerivedFieldCircularError`` (the walk aborts before arity is judged, so it
@@ -431,7 +405,7 @@ def _check_reference_arity(
     ``DerivedFieldFanningError``; an unproven hop warns once per
     ``(field, hop)``; to-one/unresolvable/unloaded/ambiguous skip."""
     warned: set[tuple[str, str]] = set()
-    for field, path, leaf, quals in _iter_arity_refs(dataset=dataset):
+    for field, path, leaf, quals in _iter_arity_refs(dataset=dataset, dialect=dialect):
         reference = ".".join((*quals, leaf))
         try:
             verdict = _classify_hop_path(host=dataset, path=path, reachable=reachable)
@@ -470,23 +444,25 @@ def _definition_label(*, field: DatasetField | None, fragment: Fragment) -> str:
     return f"field {field.name!r}" if field is not None else f"dataset filter {fragment[0]!r}"
 
 
-def definition_heads(datasets: list[SlayerDataset]) -> list[str]:
+def definition_heads(datasets: list[SlayerDataset], *, dialect: SqlDialect) -> list[str]:
     """The first relationship hops ``datasets``' row definitions and metrics spell, deduplicated in order."""
     heads = (
         path[0]
         for dataset in datasets
         for _field, fragment in _definitions(dataset)
-        for quals, _leaf in _refs(fragment, host=dataset)
+        for quals, _leaf in _refs(fragment, host=dataset, dialect=dialect)
         if (path := _hop_path(quals=quals, host=dataset))
     )
     return list(dict.fromkeys(heads))
 
 
-def check_definition_reach(*, dataset: SlayerDataset, reachable: dict[str, SlayerDataset]) -> None:
+def check_definition_reach(
+    *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect,
+) -> None:
     """Reject a row definition on ``dataset`` naming a dataset no relationship path reaches from it."""
     datasets = {**reachable, dataset.name: dataset}
     for field, fragment in _definitions(dataset):
-        for quals, leaf in _refs(fragment, host=dataset):
+        for quals, leaf in _refs(fragment, host=dataset, dialect=dialect):
             path = _hop_path(quals=quals, host=dataset)
             unreached = unreachable_target(root=dataset, token=path[0], datasets_by_name=datasets) if path else None
             if unreached is not None:
@@ -496,13 +472,15 @@ def check_definition_reach(*, dataset: SlayerDataset, reachable: dict[str, Slaye
                 )
 
 
-def check_definition_ambiguity(*, dataset: SlayerDataset, reachable: dict[str, SlayerDataset]) -> None:
+def check_definition_ambiguity(
+    *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect,
+) -> None:
     """Reject a Mode-A definition on ``dataset`` whose path crosses an ambiguous hop: a field's
     as :class:`DerivedFieldAmbiguousError`, a dataset filter's as the base error naming it. A
     revisit met first on the path is left to the circular verdict."""
     datasets = {**reachable, dataset.name: dataset}
     for field, fragment in _definitions(dataset):
-        for quals, leaf in _refs(fragment, host=dataset):
+        for quals, leaf in _refs(fragment, host=dataset, dialect=dialect):
             reference = ".".join((*quals, leaf))
             try:
                 walk(root=dataset, path=_hop_path(quals=quals, host=dataset), datasets_by_name=datasets)
@@ -544,7 +522,7 @@ def _ref_break(
 
 
 def warn_broken_dependents(
-    *, dataset: SlayerDataset, stored: SlayerDataset | None, peers: dict[str, SlayerDataset],
+    *, dataset: SlayerDataset, stored: SlayerDataset | None, peers: dict[str, SlayerDataset], dialect: SqlDialect,
 ) -> None:
     """When ``dataset``'s edges differ from ``stored``, warn once per other dataset's Mode-A
     definition reference that resolved before the save and breaks after it."""
@@ -557,7 +535,8 @@ def warn_broken_dependents(
     before = {**others, **({dataset.name: stored} if stored is not None else {})}
     after = {**others, dataset.name: dataset}
     for name in sorted(others):
-        for label, reference, broken in _broken_references(host=others[name], before=before, after=after):
+        for label, reference, broken in _broken_references(host=others[name], before=before, after=after,
+                                                             dialect=dialect):
             warnings.warn(
                 f"Saving dataset {dataset.name!r}: {label} on dataset {name!r} references {reference!r}, which {broken}.",
                 UserWarning, stacklevel=outside_stacklevel(),
@@ -565,11 +544,11 @@ def warn_broken_dependents(
 
 
 def _broken_references(
-    *, host: SlayerDataset, before: dict[str, SlayerDataset], after: dict[str, SlayerDataset],
+    *, host: SlayerDataset, before: dict[str, SlayerDataset], after: dict[str, SlayerDataset], dialect: SqlDialect,
 ) -> Iterator[tuple[str, str, str]]:
     """``(definition label, reference, how it broke)`` for each of ``host``'s references broken by the save."""
     for field, fragment in _definitions(host):
-        for quals, leaf in _refs(fragment, host=host):
+        for quals, leaf in _refs(fragment, host=host, dialect=dialect):
             path = _hop_path(quals=quals, host=host)
             broken = _ref_break(host=host, path=path, before=before, after=after) if path else None
             if broken is not None:
@@ -581,6 +560,7 @@ def validate_derived_fields(
     dataset: SlayerDataset,
     peers: dict[str, SlayerDataset],
     unloaded: frozenset[str],
+    dialect: SqlDialect,
 ) -> None:
     """Reject ``dataset``'s ill-formed derived fields at save time: the arity gate
     (:func:`_check_reference_arity`) then a :class:`DatasetFieldCycleError` if any derived
@@ -588,9 +568,9 @@ def validate_derived_fields(
     failed to load, whose reverse relationships can't be proved absent. Best-effort; the
     compile-time / query-time guards remain authoritative."""
     reachable = {**peers, dataset.name: dataset}
-    check_definition_reach(dataset=dataset, reachable=reachable)
-    check_definition_ambiguity(dataset=dataset, reachable=reachable)
-    _check_reference_arity(dataset=dataset, reachable=reachable)
+    check_definition_reach(dataset=dataset, reachable=reachable, dialect=dialect)
+    check_definition_ambiguity(dataset=dataset, reachable=reachable, dialect=dialect)
+    _check_reference_arity(dataset=dataset, reachable=reachable, dialect=dialect)
     # Iterate roots in a deterministic order so the reported cycle is
     # stable across runs.
     roots: list[tuple[str, str]] = []
@@ -602,17 +582,18 @@ def validate_derived_fields(
             roots.append((entity_name, col.name))
     for root in roots:
         cycle = _detect_cycle_dfs(
-            start=root, reachable=reachable, known_but_unloaded=unloaded,
+            start=root, reachable=reachable, dialect=dialect, known_but_unloaded=unloaded,
         )
         if cycle is not None:
             raise DatasetFieldCycleError(cycle=cycle)
 
 
 def filter_references(
-    fragment: str, *, host: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: str | None = None,
+    fragment: str, *, host: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect | None = None,
 ) -> Iterator[tuple[SlayerDataset, str, tuple[str, ...]]]:
     """``(owner, leaf, datasets on its path)`` for each field path ``fragment`` reads from ``host``,
-    recursing through the derived fields it names; unresolvable references are skipped."""
+    recursing through the derived fields it names; unresolvable references are skipped. ``None``: the dialect is
+    unknown."""
     yield from _references(_native(fragment), host=host, reachable=reachable, via=(), seen=set(), dialect=dialect)
 
 
@@ -631,24 +612,25 @@ def _resolve_owner(
     return None if owner is None else (owner, chain)
 
 
-def windowed_field(field: DatasetField, *, dialect: str | None = None) -> bool:
+def windowed_field(field: DatasetField, *, dialect: SqlDialect | None = None) -> bool:
     """Whether ``field`` is windowed: as resolved, else its form running on ``dialect`` holds a window (any native
     form, when the dialect or that form is unknown)."""
     if field.resolved:
         return field.windowed
     if dialect is not None and field.expression is not None:
         with contextlib.suppress(FieldExpressionError):
-            return holds_window(running_form(owner=field.name, expression=field.expression, dialect=dialect).text)
+            return holds_window(running_form(owner=field.name, expression=field.expression,
+                                             dialect=dialect.ossie_token).text)
     return any(holds_window(text) for text in field.native_texts)
 
 
 def _references(
     fragment: Fragment, *, host: SlayerDataset, reachable: dict[str, SlayerDataset], via: tuple[str, ...],
-    seen: set[tuple[str, str]], dialect: str | None,
+    seen: set[tuple[str, str]], dialect: SqlDialect | None,
 ) -> Iterator[tuple[SlayerDataset, str, tuple[str, ...]]]:
     """A windowed column reads its owner's dataset: its owner joins the path, its definition is the owner's read; a hop
     keyed by a windowed column reads that column."""
-    for quals, leaf, quoted in _ref_sites(fragment, host=host):
+    for quals, leaf, quoted in _ref_sites(fragment, host=host, dialect=dialect or dialect_for_ds_type(None)):
         resolved = _resolve_owner(quals=quals, host=host, reachable=reachable)
         if resolved is None:
             continue
@@ -669,7 +651,8 @@ def _references(
 
 
 def _windowed_keys(
-    chain: list[OrientedRelationship], *, via: tuple[str, ...], reachable: dict[str, SlayerDataset], dialect: str | None,
+    chain: list[OrientedRelationship], *, via: tuple[str, ...], reachable: dict[str, SlayerDataset],
+    dialect: SqlDialect | None,
 ) -> Iterator[tuple[SlayerDataset, str, tuple[str, ...]]]:
     """Each windowed key column ``chain``'s hops join on, read of its dataset."""
     path = via
@@ -686,19 +669,20 @@ def _windowed_keys(
         path = (*path, edge.to)
 
 
-def _running_fragments(field: DatasetField, *, host: SlayerDataset, dialect: str | None) -> list[Fragment]:
+def _running_fragments(field: DatasetField, *, host: SlayerDataset, dialect: SqlDialect | None) -> list[Fragment]:
     """``field``'s fragments that run on ``dialect``: its running form and ``filter`` (every form when unknown)."""
     if field.resolved or dialect is None or field.expression is None:
         return _arity_reference_sources(field, host=host)
     try:
-        form = running_form(owner=field.name, expression=field.expression, dialect=dialect)
+        form = running_form(owner=field.name, expression=field.expression, dialect=dialect.ossie_token)
     except FieldExpressionError:
         return _arity_reference_sources(field, host=host)
     return [_native(form.text) if form.native else (form.text, True), *([_native(field.filter)] if field.filter else [])]
 
 
 def _dataset_reads(
-    dataset: SlayerDataset, *, windowed: AbstractSet[str], reachable: dict[str, SlayerDataset], dialect: str | None,
+    dataset: SlayerDataset, *, windowed: AbstractSet[str], reachable: dict[str, SlayerDataset],
+    dialect: SqlDialect | None,
 ) -> dict[str, set[str]]:
     """The datasets ``dataset``'s rows read through its filters and its ``windowed`` columns' definitions, each with
     the windowed columns read of it."""
@@ -718,7 +702,7 @@ def _dataset_reads(
 
 
 def _filter_cycle(
-    *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: str | None,
+    *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect | None,
 ) -> tuple[list[str], str | None] | None:
     """The first chain of datasets from ``dataset``'s filters back to it, with the windowed column of ``dataset`` that
     closes it, else ``None``."""
@@ -818,19 +802,27 @@ def check_evaluated_metrics(
         text = portable_text(metric.expression)
         if text is None or _unchanged_warned(metric, stored=stored):
             continue
-        distinct = distinct_source_agg(text)
-        if distinct is not None:
-            raise AggArgumentError(expression=f"Metric {metric.name!r}: AGG(DISTINCT source.{distinct})",
-                                   reason="AGG takes no DISTINCT; a measure is read only as AGG(source.<measure>)")
-        if reads_source_measure(text):
-            found = measure_relation_of(dataset, dialect=dialect or dialect_for_ds_type(None))
-            if not isinstance(found, MeasureRelation):
-                raise UnevaluableEntityError(entity=f"Metric {metric.name!r}", reason=source_measure_reason(found.reason))
+        _check_source_measure_read(text, metric_name=metric.name, dataset=dataset, dialect=dialect)
         for node in walk_parsed(parse_template(text)):
             if not isinstance(node, (Ref, DottedRef)) or not node.evaluated or _reads_source(node, dataset=dataset):
                 continue
             _check_agg_argument(node, metric_name=metric.name, dataset=dataset, datasets=datasets,
                                 model_metrics=model_metrics)
+
+
+def _check_source_measure_read(
+    text: str, *, metric_name: str, dataset: SlayerDataset, dialect: SqlDialect | None,
+) -> None:
+    """Refuse metric ``text``'s ``AGG(DISTINCT source.…)``, and its source measure read off a source that is no
+    measure relation."""
+    distinct = distinct_source_agg(text)
+    if distinct is not None:
+        raise AggArgumentError(expression=f"Metric {metric_name!r}: AGG(DISTINCT source.{distinct})",
+                               reason="AGG takes no DISTINCT; a measure is read only as AGG(source.<measure>)")
+    if reads_source_measure(text):
+        found = measure_relation_of(dataset, dialect=dialect or dialect_for_ds_type(None))
+        if not isinstance(found, MeasureRelation):
+            raise UnevaluableEntityError(entity=f"Metric {metric_name!r}", reason=source_measure_reason(found.reason))
 
 
 def _measure_in(columns: Iterable[str], measures: AbstractSet[str]) -> str | None:
@@ -839,7 +831,9 @@ def _measure_in(columns: Iterable[str], measures: AbstractSet[str]) -> str | Non
     return next((folded[c.casefold()] for c in columns if c.casefold() in folded), None)
 
 
-def field_reads_measure(field: DatasetField, *, host: SlayerDataset, measures: AbstractSet[str]) -> str | None:
+def field_reads_measure(
+    field: DatasetField, *, host: SlayerDataset, measures: AbstractSet[str], dialect: SqlDialect,
+) -> str | None:
     """The source measure ``field``'s value reads, if any; a measure reader reads its measure only inside ``AGG``."""
     if field.name.startswith(SOURCE_MEASURE_READER_PREFIX):
         return None
@@ -848,13 +842,15 @@ def field_reads_measure(field: DatasetField, *, host: SlayerDataset, measures: A
         return _measure_in([written[0]], measures)
     if field.is_physical_reader:
         return _measure_in([field.physical_name], measures)
-    return _measure_in([name for _, name, source in value_reads(field, host=host, reachable={}) if source],
-                       measures)
+    return _measure_in([name for _, name, source in value_reads(field, host=host, reachable={}, dialect=dialect)
+                        if source], measures)
 
 
-def filter_reads_measure(text: str, *, host: SlayerDataset, measures: AbstractSet[str]) -> str | None:
+def filter_reads_measure(
+    text: str, *, host: SlayerDataset, measures: AbstractSet[str], dialect: SqlDialect,
+) -> str | None:
     """The source measure dataset filter ``text`` reads, if any."""
-    return _measure_in([leaf for quals, leaf, _ in _fragment_refs(text) or []
+    return _measure_in([leaf for quals, leaf, _ in _sites(_native(text), dialect=dialect)
                         if reads_source_column(tuple(quals), dataset=host)], measures)
 
 
@@ -868,21 +864,19 @@ def _source_refs(text: str | None, *, dataset: SlayerDataset) -> Iterator[Dotted
         if parsed is not None else ()
 
 
-def measure_reads(dataset: SlayerDataset, *, measures: AbstractSet[str]) -> tuple[str, str] | None:
+def measure_reads(
+    dataset: SlayerDataset, *, measures: AbstractSet[str], dialect: SqlDialect,
+) -> tuple[str, str] | None:
     """``(entity, measure)`` for the first definition of ``dataset`` reading one of its source ``measures`` outside
-    ``AGG`` (Ossie Metric Scoping rule 9): a field, a dataset filter, a relationship key or a metric's text."""
+    ``AGG`` (Ossie Metric Scoping rule 9): a field (a key field included), a dataset filter or a metric's text."""
     for field in dataset.fields:
-        found = field_reads_measure(field, host=dataset, measures=measures)
+        found = field_reads_measure(field, host=dataset, measures=measures, dialect=dialect)
         if found is not None:
             return f"Field {field.name!r}", found
     for text in dataset.filters or []:
-        found = filter_reads_measure(text, host=dataset, measures=measures)
+        found = filter_reads_measure(text, host=dataset, measures=measures, dialect=dialect)
         if found is not None:
             return f"Filter {text!r}", found
-    for relationship in dataset.relationships:
-        found = _measure_in(relationship.from_columns, measures)
-        if found is not None:
-            return f"The relationship to {relationship.to!r}", found
     for metric in dataset.metrics:
         found = _measure_in([n.parts[1] for n in _source_refs(portable_text(metric.expression), dataset=dataset)
                              if not n.evaluated], measures)
@@ -891,7 +885,9 @@ def measure_reads(dataset: SlayerDataset, *, measures: AbstractSet[str]) -> tupl
     return None
 
 
-def check_source_measures(dataset: SlayerDataset, *, columns: Sequence[MeasureRelationColumn]) -> None:
+def check_source_measures(
+    dataset: SlayerDataset, *, columns: Sequence[MeasureRelationColumn], dialect: SqlDialect,
+) -> None:
     """Refuse a metric of measure-relation ``dataset`` calling ``AGG`` on a column the catalog ``columns`` show is no
     measure (``AggArgumentError``), and any read of a measure outside ``AGG`` (``MeasureReadError``)."""
     measures = {c.name for c in columns if c.is_measure}
@@ -900,7 +896,7 @@ def check_source_measures(dataset: SlayerDataset, *, columns: Sequence[MeasureRe
             if node.evaluated and _measure_in([node.parts[1]], measures) is None:
                 raise AggArgumentError(expression=f"Metric {metric.name!r}: AGG(source.{node.parts[1]})",
                                        reason=f"{node.parts[1]!r} is not a measure of its source")
-    found = measure_reads(dataset, measures=measures)
+    found = measure_reads(dataset, measures=measures, dialect=dialect)
     if found is not None:
         raise MeasureReadError(entity=found[0], measure=found[1])
 
@@ -994,11 +990,11 @@ def _check_agg_argument(
 
 
 def check_dataset_filters(
-    *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: str | None = None,
+    *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect | None = None,
 ) -> None:
     """Refuse ``dataset``'s filters naming a metric (``DatasetFilterError``) or reading its own dataset
     (:class:`DatasetFilterCycleError`, only a cycle through ``dataset``); an unresolved field is windowed by its form
-    running on ``dialect``."""
+    running on ``dialect`` (any form when ``None``)."""
     if not dataset.filters:
         return
     if any(holds_window(f) for f in dataset.filters):

@@ -115,7 +115,7 @@ On a supported measure relation:
 
 #### Scenario: A to-one dataset's measure read from the many side counts each row once
 - **WHEN** a BigQuery `customers` dataset with a `GRAPH_EXPAND` source declares `credit` (`AGG(source.Customers_total_credit)`), and a query rooted at an ordinary `orders` dataset with a to-one relationship to `customers` asks for `customers.credit` by `orders.region`
-- **THEN** each region's value equals the sum of the distinct credit limits of that region's customers
+- **THEN** each region's value equals the sum of the credit limits of that region's customers, each customer counted once
 
 #### Scenario: A transform over the source-measure metric
 - **WHEN** a query asks for the running total of `orders.revenue` by month

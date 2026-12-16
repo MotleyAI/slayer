@@ -9,6 +9,7 @@ from slayer.core.errors import MeasureReadError
 from slayer.core.models import SlayerDataset, read_by_reader
 from slayer.core.source_measures import MeasureRelation
 from slayer.engine.field_dependency import field_reads_measure, filter_reads_measure
+from slayer.engine.key_metadata import bundle_dialect
 from slayer.engine.statement_reads import statement_reads
 from slayer.ir.planned import PlannedQuery
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -47,17 +48,19 @@ def read_measure_relations(
     return out
 
 
-def _check_dataset_reads(dataset: SlayerDataset, *, fields: set[str], measured: set[str]) -> None:
+def _check_dataset_reads(
+    dataset: SlayerDataset, *, fields: set[str], measured: set[str], dialect: SqlDialect,
+) -> None:
     """Refuse a read field of ``dataset``, or one of its filters, reading one of its ``measured`` columns."""
     for field_name in sorted(fields):
         field = dataset.get_field(field_name, exact=True)
-        found = field_reads_measure(field, host=dataset, measures=measured) if field is not None else None
+        found = field_reads_measure(field, host=dataset, measures=measured, dialect=dialect) if field is not None else None
         if found is not None:
             entity = (f"A metric of {dataset.spelling!r} reading source.{found}"
                       if read_by_reader(field_name) is not None else f"Field {dataset.spelling}.{field_name}")
             raise MeasureReadError(entity=entity, measure=found)
     for text in dataset.filters or []:
-        found = filter_reads_measure(text, host=dataset, measures=measured)
+        found = filter_reads_measure(text, host=dataset, measures=measured, dialect=dialect)
         if found is not None:
             raise MeasureReadError(entity=f"Filter {text!r} of {dataset.spelling!r}", measure=found)
 
@@ -71,4 +74,4 @@ def check_measure_reads(plans: Sequence[PlannedQuery], *, bundle: ResolvedSource
             catalog = own.measure_columns.get(name) or bundle.measure_columns.get(name)
             measured = {c.name for c in catalog or () if c.is_measure}
             if measured:
-                _check_dataset_reads(dataset, fields=fields, measured=measured)
+                _check_dataset_reads(dataset, fields=fields, measured=measured, dialect=bundle_dialect(bundle))
