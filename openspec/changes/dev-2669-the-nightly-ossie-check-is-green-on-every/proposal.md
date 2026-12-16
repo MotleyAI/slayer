@@ -1,10 +1,10 @@
 ## Why
 
-Apache Ossie froze its 0.3.0 spec on 2026-12-13 and every layer's alignment has landed; the scheduled Ossie gate must now prove it on every engine, DuckDB included, at the frozen spec pinned to the 0.3.0 release candidate, and the compliance page must name that release. Run against upstream since the freeze, the gate breaks at collection on a new wide-table fixture, misses upstream's new grammar lines because some suites read only the vendored copy, and SQL Server still fails one wide-table case.
+Apache Ossie froze its 0.3.0 spec on 2026-12-13 and every layer's alignment has landed; the scheduled Ossie gate must now prove it on every engine, DuckDB included, at the frozen spec, upstream commit `225f0d1`, and the compliance page must name it. Run against upstream since the freeze, the gate breaks at collection on a new wide-table fixture, misses upstream's new grammar lines because some suites read only the vendored copy, and SQL Server still fails one wide-table case.
 
 ## What Changes
 
-- The corpus is re-vendored at upstream `main` now and at the 0.3.0 RC1 tag (or the release, if out) before the pull request opens; the provenance names the tag beside the commit. Every failure a re-vendor shows is fixed in this change, not declared a gap.
+- The corpus is re-vendored at upstream `main` `225f0d1`, the frozen spec; a re-vendor at a tagged commit records the tag beside it. Every failure a re-vendor shows is fixed in this change, not declared a gap.
 - Wide-table and query case scripts name their own fixtures: the gate seeds and runs whatever data and model a script connects to, with no hand-kept fixture list.
 - Every test that reads the corpus reads it through the one corpus root, and is selected for the scheduled runs automatically by a marker derived from its imports.
 - The nightly run also runs the in-process suites (SQLite, DuckDB, every dialect's compile check, the corpus suites) on the vendored corpus; a failure on any of them fails the run.

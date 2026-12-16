@@ -1,8 +1,9 @@
 # Ossie compliance
 
 This page states how far SLayer 2.0 complies with [Ossie](https://github.com/apache/ossie), layer by layer. Every
-claim is measured against the Ossie specification vendored in SLayer's test suite, apache/ossie commit
-`225f0d1b666db3e32137b899aff8777097f5d960` (15 December 2026, no release tag yet), and names the tests that back it.
+claim is measured against Ossie 0.3.0, the frozen specification vendored in SLayer's test suite: apache/ossie commit
+`225f0d1b666db3e32137b899aff8777097f5d960` (15 December 2026, no release tag yet). Each claim names the tests that back
+it.
 The Tier-1 databases are SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake and BigQuery. The
 compliance gate runs on SQLite and DuckDB on every pull request (`tests/test_ossie_gate.py`), on all nine nightly on
 the vendored corpus (`tests/integration/test_integration_ossie_gate.py` for the server databases), and on all nine

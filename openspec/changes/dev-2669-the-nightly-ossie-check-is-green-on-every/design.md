@@ -26,13 +26,13 @@ Principles that bind this change: system §3.8 (one reader and writer of Mode B 
 
 ## Decisions
 
-1. **RC1 timing** — re-vendor at upstream `main` now and fix everything it shows; re-pin at the 0.3.0 RC1 tag (or the release, if out) last; the pull request opens only after that pin. Alternatives: split the re-pin into a follow-up issue; wait for RC1 before starting. (user)
+1. **Pin** — the corpus is pinned at upstream `main` `225f0d1`, the frozen spec, and the pull request opens at that pin; a substantive upstream change merged before the 0.3.0 release gets its own issue. (user)
 2. **What the weekly run and the drift check compare against** — the newest upstream release tag; `main` only in a run started by hand (`workflow_dispatch` input `vendored | release | main`). Alternatives: keep `main` (red forever once 0.4 work starts); both, with `main` informational (ignored noise). (user)
 3. **Layer 2** — the page names 0.3.0 and states Layer 2 not claimed; exact numerics stays open under DEV-2464. Alternatives: pull exact numerics into this issue; drop the condition (unsound: the query README still says exact numerics MUST be equal). (user)
 4. **DEV-2677** — landed on `main` separately; this change only checks that `a09_aliases` passes on every engine at the pin. (user)
 5. **DuckDB nightly** — the whole in-process job runs nightly on the vendored corpus, so SQLite, the compile check and the corpus suites join the nightly too (approved extension). Alternatives: a DuckDB-only job behind a new selector; DuckDB as a fake server matrix entry. (user)
 6. **Chained comparisons** — refused everywhere: Mode B already refuses them, and the validity check gains upstream #1038's rule with upstream's message. This differs from DEV-2664's `::` ruling (kept as SLayer's CAST spelling under the default) because `::` has one meaning on every dialect while a chain has none (Postgres refuses `1 = 1 = true`, DuckDB chains it). Alternative: refuse only in the validity check and keep a native meaning. (user)
-7. **The published-release re-pin** — after merge, under this issue, which stays open; the drift check turning red when the release tag appears is the trigger. The pull request body says `Part of DEV-2669`, or `Fixes DEV-2669` only if the release is already pinned. Alternatives: hold the pull request for the vote; a new issue for the re-pin. (user)
+7. **The release re-pin** — not part of this change: a new issue if upstream merges a substantive change before 0.3.0. The pull request body says `Fixes DEV-2669`. (user)
 8. **BigQuery 2026-12-14** — diagnosis only, recorded on the issue; already fixed by DEV-2547's `Approx`. (default)
 9. **Fixtures come from the scripts** (structural) — a script's `connect("<name>")` reads `<name>/<name>.sql` and each `modelFile(name, path)` names its model; one validated inventory of (connect name, SQL path, model name, model path) is built from the scripts under the corpus root and is the only source for seeding, the engines, the oracle and the compile check; the hand-kept `DATA` / `FIXTURES` maps are deleted. A named fixture or model that is missing or fails to load fails the gate naming the script. Rejected: adding `history` to the map (the next fixture breaks the gate again). (default; codex)
 10. **One corpus root and a derived marker** (structural) — every corpus-reading test reads through `corpus_root()`; `tests._dev2243_fixtures.CORPUS` (the vendored-only constant) is removed, except for the re-vendor script and the drift check's own tests. The `ossie_corpus` marker is applied in `tests/conftest.py` at collection to every test module whose import closure inside `tests/` reaches the corpus-root module, never written by hand; the scheduled in-process jobs select `-m "ossie_corpus and not integration"`. A check fails when a module reads a path under `tests/fixtures/ossie_corpus` other than through the root, and a guard asserts that the selection contains the known gate suites (`test_ossie_gate.py`, `test_ossie_gate_compile.py`, `test_dev2394_validity.py`, `test_dev2243_corpus.py`, the wide-table oracle and the L2 suites); pytest's exit 5 fails a job that selects nothing. Rejected: a hand-kept inventory (Codex's suggestion) — it is the list that went stale. (default; codex)
@@ -46,12 +46,12 @@ Principles that bind this change: system §3.8 (one reader and writer of Mode B 
 
 - [Upstream commits more before RC1, and a fix turns out large] → re-vendor each time upstream moves; a large fix stops for the user's call (decision 11).
 - [The marker's import-closure derivation misses a module that opens a corpus file through a non-import path] → the bypass check (decision 10) fails on any module naming the vendored path, and the guard pins the known suites.
-- [The interim pin is a commit with no tag, so the drift check reports drift on the branch until RC1] → expected; the pull request opens only after the RC1 pin (decision 1).
+- [The pin is a commit with no tag, so the drift workflow, and the weekly run (which fetches `osi-0.1.1-rc1`), stay red until upstream tags 0.3.0] → expected; the re-vendor at that tag is a new issue.
 - [A stored document whose portable SQL chains comparisons becomes unloadable] → **BREAKING** by design; the error names the field and the fix; it is the same rule upstream's validator applies.
 - [Server-engine behaviour at the new pin is unknown until CI] → dispatch `ossie-compliance.yml` on the branch with `corpus=vendored` after each re-vendor, before opening the pull request.
 - [The MODIFIED blocks were written over `origin/main`'s corpus before it merged in] → after the `origin/main` merge, re-check each MODIFIED block against the corpus and carry over any text that landed meanwhile.
 
 ## Migration Plan
 
-- Post-merge acceptance, recorded on DEV-2669: three consecutive green scheduled nightlies (DuckDB included), one green weekly run at the release tag, the drift workflow green.
-- When the 0.3.0 release tag appears, the drift workflow fails; re-vendor at it under DEV-2669 and close the issue.
+- Post-merge acceptance, recorded on DEV-2669: three consecutive green scheduled nightlies (DuckDB included), one green weekly run once upstream tags 0.3.0, the drift workflow green.
+- When the 0.3.0 release tag appears, the drift workflow fails; re-vendor at it under a new issue.

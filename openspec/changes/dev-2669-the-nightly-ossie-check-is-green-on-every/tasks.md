@@ -35,11 +35,10 @@
 ## 6. Pin and page
 
 - [x] 6.1 Dispatch `ossie-compliance.yml` on the branch with `corpus=vendored` after each re-vendor; verify every engine and the in-process job pass
-- [ ] 6.2 When upstream tags 0.3.0 RC1 (or the release), re-vendor at the tag; verify the provenance names the tag and commit and the drift check against it reports no drift
-- [x] 6.3 Update `docs/interfaces/ossie-compliance.md`: the release tag and commit, Layer 1 counts, Layer 2 not claimed with exact numerics open, Layer 3 claimed on all nine databases, nightly on all nine databases; verify the page check passes
-- [x] 6.4 Update `docs/concepts/expressions.md` (comparisons do not chain); verify the doc examples test passes
+- [x] 6.2 Update `docs/interfaces/ossie-compliance.md`: the release tag and commit, Layer 1 counts, Layer 2 not claimed with exact numerics open, Layer 3 claimed on all nine databases, nightly on all nine databases; verify the page check passes
+- [x] 6.3 Update `docs/concepts/expressions.md` (comparisons do not chain); verify the doc examples test passes
 
 ## 7. Close-out
 
-- [ ] 7.1 Open the pull request only after 6.2, body `Part of DEV-2669` (`Fixes DEV-2669` only if the published release is pinned)
-- [ ] 7.2 Post on DEV-2669 the BigQuery diagnosis (design Context) and the post-merge acceptance checklist: three consecutive green scheduled nightlies with DuckDB, one green weekly run at the release tag, the drift workflow green, and the re-pin at the published release when its tag appears
+- [ ] 7.1 Open the pull request, body `Fixes DEV-2669`
+- [ ] 7.2 Post on DEV-2669 the BigQuery diagnosis (design Context) and the post-merge acceptance checklist: three consecutive green scheduled nightlies with DuckDB, one green weekly run once upstream tags 0.3.0, the drift workflow green
