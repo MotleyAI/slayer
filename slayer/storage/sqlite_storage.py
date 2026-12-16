@@ -548,6 +548,10 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         await asyncio.to_thread(self._write_sync, "INSERT OR REPLACE INTO ontologies (name, text) VALUES (?, ?)",
                                 (name, text))
 
+    async def _write_ontology_text_if_unchanged(self, *, name: str, expected: str, text: str) -> bool:
+        return await asyncio.to_thread(self._write_sync, "UPDATE ontologies SET text = ? WHERE name = ? AND text = ?",
+                                       (text, name, expected)) > 0
+
     async def _get_ontology_text_impl(self, *, name: str) -> str | None:
         rows = await asyncio.to_thread(self._rows_sync, "SELECT text FROM ontologies WHERE name = ?", (name,))
         return rows[0][0] if rows else None

@@ -385,7 +385,7 @@ class StoredUpgradeNeededWarning(SlayerWarning):
     memory or a datasource."""
 
     kind: Literal["stored_upgrade_needed"] = "stored_upgrade_needed"
-    document_kind: Literal["dataset", "semantic_model", "memory", "datasource"]
+    document_kind: Literal["dataset", "semantic_model", "ontology", "memory", "datasource"]
     data_source: Optional[str] = None
     name: str
 

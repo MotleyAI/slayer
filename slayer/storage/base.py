@@ -181,6 +181,7 @@ from slayer.storage.stored_layout import (
 from slayer.sql.sql_template import check_aggregation_definition
 from slayer.ontology.documents import (
     checked_mapping_shape, colliding_name_reasons, edited_mapping, edited_ontology, pair_reasons, read_ontology,
+    upgraded_ontology_text,
     ref_name, stored_name_reasons,
 )
 from slayer.ontology.ontology import CONCEPTS, Ontology
@@ -189,7 +190,8 @@ from slayer.ontology.scope import check_mapping
 from slayer.ontology.use import MappingDocument, StoredUse, UnresolvedMapping, model_findings
 from slayer.core.datasource_scope import DatasourceScope
 from slayer.storage.ontology_documents import (
-    MAPPING_NAME, ONTOLOGY_NAME, StoredMapping, StoredOntology, broken_mappings, loaded_ontology, stored_data,
+    MAPPING_NAME, ONTOLOGY_NAME, StoredMapping, StoredOntology, broken_mappings, is_old_shape, loaded_ontology,
+    stored_data,
 )
 from slayer.storage.dependents import broken_model_metrics, report_broken
 from slayer.live_schema.type_refinement import (
@@ -1132,6 +1134,7 @@ WRITE_OPERATIONS = (
     "_save_ontology_text_impl", "_delete_ontology_row", "_save_ontology_mapping_text_impl",
     "_delete_ontology_mapping_row", "_write_folder", "_complete_pending", "_write_raw_dataset_dict",
     "_write_raw_datasource_dict", "_write_raw_memory_dict", "_write_raw_if_unchanged",
+    "_write_ontology_text_if_unchanged",
 )
 #: The pre-2.0 names of write operations, which a 1.x override still binds.
 _LEGACY_WRITE_OPERATIONS = tuple(old for old, new in HOOK_RENAMES.items() if new in WRITE_OPERATIONS)
@@ -2521,6 +2524,13 @@ class StorageBackend(ABC):
     async def _get_ontology_text_impl(self, *, name: str) -> str | None:
         raise self._ontologies_unsupported()
 
+    async def _write_ontology_text_if_unchanged(self, *, name: str, expected: str, text: str) -> bool:
+        """Store ontology ``name`` as ``text`` when it still reads ``expected``; ``False`` on a conflict."""
+        if await self._get_ontology_text_impl(name=name) != expected:
+            return False
+        await self._save_ontology_text_impl(name=name, text=text)
+        return True
+
     async def _list_ontology_names(self) -> list[str]:
         """Every stored ontology name; a backend without ontologies lists none. Every ontology or mapping change must
         change ``graph_fingerprint``."""
@@ -2591,7 +2601,8 @@ class StorageBackend(ABC):
         unloadable = loaded_ontology(text)[1]
         if unloadable is not None:
             raise OntologyDocumentInvalidError(name=name, reasons=[unloadable])
-        await self.save_ontology_text(name=name, text=edited_ontology(text, **edits), warnings_out=warnings_out)
+        current = upgraded_ontology_text(text) if is_old_shape(text) else text
+        await self.save_ontology_text(name=name, text=edited_ontology(current, **edits), warnings_out=warnings_out)
 
     async def list_ontology_mappings(self, data_source: str | None = None) -> list[tuple[str, str]]:
         """Every stored mapping as ``(data_source, name)``, of ``data_source`` when given."""
@@ -2699,13 +2710,20 @@ class StorageBackend(ABC):
             text = await self.get_ontology_text(name)
             if text is None:
                 continue
-            data, reason = loaded_ontology(text)
+            data, reason = self._loaded_ontology(name, text)
             if data is not None:
                 loaded.append(StoredOntology(name=name, data=data))
             else:
                 errors.append(StoredDocumentLoadError(kind="ontology", name=name, data_source=None,
                                                       cause=ValueError(reason)))
         return loaded, errors
+
+    def _loaded_ontology(self, name: str, text: str) -> tuple[dict[str, Any] | None, str | None]:
+        """``loaded_ontology``, warning once when ``text`` loads upgraded from the shape before Ossie 0.3.0."""
+        data, reason = loaded_ontology(text)
+        if data is not None and is_old_shape(text):
+            self._warn_upgrade_needed(StoredUpgradeNeededWarning(document_kind="ontology", name=name))
+        return data, reason
 
     async def stored_ontology_problems(self, name: str) -> list[str]:
         """Why stored ontology ``name`` cannot be loaded; empty when it can."""
@@ -2761,7 +2779,7 @@ class StorageBackend(ABC):
             text = await self._get_ontology_text_impl(name=name)
             if text is None:
                 continue
-            data, reason = loaded_ontology(text)
+            data, reason = self._loaded_ontology(name, text)
             if data is not None:
                 ontologies[name] = data
             elif reason is not None:

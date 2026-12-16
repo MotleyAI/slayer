@@ -22,7 +22,7 @@ from yaml.constructor import ConstructorError
 
 from slayer.core.errors import UnreadableDocumentError
 
-__all__ = ["edit_list_items", "edit_text", "parse_document_text", "plain", "without_vendor"]
+__all__ = ["edit_list_items", "edit_text", "parse_document_text", "plain", "renamed_keys", "without_vendor"]
 
 _MERGE_TAG = "tag:yaml.org,2002:merge"
 _VALUE_TAG = "tag:yaml.org,2002:value"
@@ -452,6 +452,83 @@ def edit_text(text: str, edit: Callable[[dict[str, Any]], dict[str, Any]]) -> st
     if result == dumped and not _merges(tree):
         _keep_tree(result, guess=guess, rt=rt, tree=tree)
     return result
+
+
+#: Key renames by the path (keys and list indexes, as written) of the mapping holding the key: the new key, or ``None``.
+Rename = Callable[[tuple[Any, ...], str], str | None]
+
+
+def _rename_key(node: MutableMapping[str, Any], key: str, new: str) -> None:
+    """Plain mapping ``node``'s ``key`` spelled ``new`` in its place."""
+    items = [((new if k == key else k), v) for k, v in node.items()]
+    node.clear()
+    node.update(items)
+
+
+def _renamed_in(node: Any, *, path: tuple[Any, ...], rename: Rename) -> None:
+    if isinstance(node, MutableMapping):
+        for key in list(node):
+            new = rename(path, key)
+            here = key
+            if new is not None and new != key and new not in node:
+                _rename_key(node, key, new)
+                here = new
+            _renamed_in(node[here], path=(*path, key), rename=rename)
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            _renamed_in(value, path=(*path, i), rename=rename)
+
+
+def _key_spans(node: Any, *, path: tuple[Any, ...], rename: Rename, out: list[tuple[int, int, str, str]]) -> None:
+    """``(line, column, key, new key)`` of every key of round-trip tree ``node`` that ``rename`` respells."""
+    if isinstance(node, CommentedMap):
+        for key in node:
+            new = rename(path, key)
+            if new is not None and new != key and new not in node:
+                line, column = node.lc.key(key)
+                out.append((line, column, key, new))
+            _key_spans(node[key], path=(*path, key), rename=rename, out=out)
+    elif isinstance(node, CommentedSeq):
+        for i, value in enumerate(node):
+            _key_spans(value, path=(*path, i), rename=rename, out=out)
+
+
+def _respelled(text: str, spans: list[tuple[int, int, str, str]]) -> str | None:
+    """``text`` with each span's key written as its new key, plain or in its own quotes; ``None`` when one is not
+    found where it is."""
+    lines = text.splitlines(keepends=True)
+    for line, column, key, new in sorted(spans, reverse=True):
+        rest = lines[line][column:]
+        quote = rest[:1] if rest[:1] in ("'", '"') else ""
+        written = f"{quote}{key}{quote}"
+        if not rest.startswith(written):
+            return None
+        lines[line] = lines[line][:column] + f"{quote}{new}{quote}" + rest[len(written):]
+    return "".join(lines)
+
+
+def renamed_keys(text: str, rename: Rename) -> str:
+    """``text`` (YAML or JSON) with the keys ``rename`` names respelled in place; every other part keeps its text.
+    Raises ``UnreadableDocumentError`` when ``parse_document_text`` refuses ``text``."""
+    parse_document_text(text)
+    if _is_json(text):
+        found = _JSON_INDENT.search(text)
+        indent = found.group(1) if found else None
+        newline = "\n" if text.endswith("\n") else ""
+        data = json.loads(text)
+        base = json.dumps(data, indent=indent, ensure_ascii=False) + newline
+        _renamed_in(data, path=(), rename=rename)
+        return _faithful(ours=text, base=base, theirs=json.dumps(data, indent=indent, ensure_ascii=False) + newline)
+    wanted = parse_document_text(text)
+    _renamed_in(wanted, path=(), rename=rename)
+    loaded = _round_trip(text)
+    if loaded is not None:
+        spans: list[tuple[int, int, str, str]] = []
+        _key_spans(loaded[1], path=(), rename=rename, out=spans)
+        respelled = _respelled(text, spans)
+        if respelled is not None and parse_document_text(respelled) == wanted:
+            return respelled
+    return _re_emitted(wanted)
 
 
 def _merges(tree: Any) -> bool:
