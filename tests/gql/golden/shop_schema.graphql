@@ -101,6 +101,11 @@ type shop_customers_AggregateFunctions {
   count: Long
 
   """
+  SQL's ARRAY_AGG: every value in each group as a list, NULLs kept; NULL over no rows.
+  """
+  array_agg: shop_customers_Aggregate_array_agg!
+
+  """
   The distinct values in each group, sorted, as a list; needs a database with native lists.
   """
   collect: shop_customers_Aggregate_collect!
@@ -124,6 +129,12 @@ type shop_customers_AggregateFunctions {
     """
     p: Float!
   ): shop_customers_Aggregate_percentile_disc!
+}
+
+type shop_customers_Aggregate_array_agg {
+  id: [Long]
+  region: [String]
+  signed_up: [Date]
 }
 
 type shop_customers_Aggregate_collect {
@@ -177,6 +188,11 @@ Ad hoc aggregation of the dataset's fields at this level: count, and one field p
 type shop_orders_AggregateFunctions {
   """The number of rows."""
   count: Long
+
+  """
+  SQL's ARRAY_AGG: every value in each group as a list, NULLs kept; NULL over no rows.
+  """
+  array_agg: shop_orders_Aggregate_array_agg!
 
   """The average of the values."""
   avg: shop_orders_Aggregate_avg!
@@ -279,6 +295,20 @@ type shop_orders_AggregateFunctions {
   ): shop_orders_Aggregate_weighted_avg!
 }
 
+type shop_orders_Aggregate_array_agg {
+  id: [Long]
+  amount: [Decimal]
+  status: [String]
+  ordered_at: [DateTime]
+  customer_id: [Long]
+}
+
+"""An exact decimal, as a string of its digits."""
+scalar Decimal
+
+"""An ISO 8601 timestamp with no offset."""
+scalar DateTime @specifiedBy(url: "https://www.iso.org/iso-8601-date-and-time-format.html")
+
 type shop_orders_Aggregate_avg {
   amount: Float
   customer_id: Float
@@ -296,12 +326,6 @@ type shop_orders_Aggregate_collect {
   ordered_at: [DateTime]
   customer_id: [Long]
 }
-
-"""An exact decimal, as a string of its digits."""
-scalar Decimal
-
-"""An ISO 8601 timestamp with no offset."""
-scalar DateTime @specifiedBy(url: "https://www.iso.org/iso-8601-date-and-time-format.html")
 
 type shop_orders_Aggregate_corr {
   amount: Float

@@ -162,7 +162,8 @@ from slayer.storage.document_upgrade import (
     expression_key_conflicts, fresh_document_text, fresh_expression, upgraded_document, uses_earlier_expression_key,
 )
 from slayer.storage.model_metric_rules import DocumentScope, check_model_metric, metric_cycle
-from slayer.storage.label_copy import LABEL_COPY_VERSION, copied_document, with_copied_labels
+from slayer.storage.array_agg_documents import ARRAY_AGG_HOLD_VERSION, held_collect_write, held_collects
+from slayer.storage.label_copy import LABEL_COPY_VERSION, copied_document, label_copy_write
 from slayer.storage.semantic_model_edits import UNSET, MetricSpec, edited_document, metric_spec, with_datasets
 from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.portable_sql import portable_expression
@@ -177,8 +178,8 @@ from slayer.storage.folder_documents import (
 )
 from slayer.storage.ossie_render import Admission, admission
 from slayer.storage.stored_layout import (
-    LAYOUTS, Folder, FolderWrite, Layout, Workspace, applied, classify, files_datasets, held_dataset_names, resolve,
-    shared_model,
+    LAYOUTS, Folder, FolderWrite, Layout, Workspace, applied, classify, files_datasets, held_dataset_names, merged,
+    resolve, shared_model, upgraded_first,
 )
 from slayer.sql.sql_template import check_aggregation_definition
 from slayer.ontology.documents import (
@@ -240,7 +241,7 @@ _UPGRADE_PASS: ContextVar[dict[tuple[object, str, str], tuple[Any, Any, bool]] |
     "_UPGRADE_PASS", default=None)
 # The granularity rename table of the enclosing top-level load and the datasources whose labels await their copy, by
 # backend.
-_RENAME_PASS: ContextVar[dict[object, tuple[Mapping[str, Renames], frozenset[str]]] | None] = ContextVar(
+_RENAME_PASS: ContextVar[dict[object, tuple[Mapping[str, Renames], Mapping[str, int]]] | None] = ContextVar(
     "_RENAME_PASS", default=None)
 # The stored datasets whose extension fields are being inlined (their own loads must not recurse into them).
 _INLINING: ContextVar[frozenset[tuple[str, str]]] = ContextVar("_INLINING", default=frozenset())
@@ -721,6 +722,23 @@ def warn_library_shadows(dataset: SlayerDataset) -> None:
             warnings.warn(SlayerLibraryNameShadowWarning(LibraryNameShadowWarning(
                 dataset=dataset.name, aggregation=agg.name, function=agg.name,
             )), stacklevel=outside_stacklevel())
+
+
+class GatedFiles(BaseModel):
+    """The files a datasource's gated document upgrades wrote: its label copy, then its held ``ARRAY_AGG``
+    readings."""
+
+    labels: list[str] = []
+    collects: list[str] = []
+
+
+def stamped_datasource(raw: dict[str, Any], *, version: int) -> dict[str, Any]:
+    """A stored datasource config upgraded and stamped ``version`` (never below its stored one)."""
+    stored = raw.get("version")
+    with collecting_rewrites():
+        datasource = DatasourceConfig.model_validate(renamed_datasource(copy.deepcopy(raw)))
+    return {**without_none(datasource.model_dump(mode="json")),
+            "version": max(version, stored if isinstance(stored, int) else 1)}
 
 
 def without_none(value: Any) -> Any:
@@ -1696,28 +1714,68 @@ class StorageBackend(ABC):
 
     async def _write_documents(self, data_source: str, plan: Callable[[Folder], FolderWrite], *,
                                legacy: Sequence[str] = ()) -> None:
-        """:meth:`_write_folder`; on a datasource whose labels await their copy, the same write persists it in every
-        document and stores the datasource config stamped, last."""
-        stamped = await self._labels_stamped(data_source)
-        if stamped is None:
-            await self._write_folder(data_source, plan, legacy=legacy)
-            return
-        await self._write_folder(data_source, with_copied_labels(plan, datasource=stamped), legacy=legacy)
+        """:meth:`_write_folder`; on a datasource whose documents await a gated upgrade, the same write persists it in
+        every document and stores the datasource config stamped, last, ``plan`` writing over it as fresh input."""
+        upgrade = await self._document_upgrade(data_source)
+        await self._write_folder(data_source, plan if upgrade is None else upgraded_first(plan, upgrade=upgrade),
+                                 legacy=legacy)
+
+    async def _stored_below(self, data_source: str, version: int) -> bool:
+        """Whether ``data_source``'s stored config predates datasource config ``version``."""
+        if not self._supports_stored_format():
+            return False
+        stored = (await self._stored_datasource_facts())[1].get(data_source)
+        return stored is not None and stored < version
 
     async def _labels_pending(self, data_source: str) -> bool:
         """Whether ``data_source``'s stored config predates the label copy (``label_copy``)."""
-        if not self._supports_stored_format():
-            return False
-        return data_source in (await self._stored_datasource_facts())[1]
+        return await self._stored_below(data_source, LABEL_COPY_VERSION)
 
-    async def _labels_stamped(self, data_source: str) -> dict[str, Any] | None:
-        """``data_source``'s stored config upgraded (recording that its labels are copied) when its labels await their
-        copy; ``None`` otherwise."""
-        if not await self._labels_pending(data_source):
+    async def _collects_pending(self, data_source: str) -> bool:
+        """Whether ``data_source``'s stored config predates ``ARRAY_AGG``'s SQL meaning (``array_agg_documents``)."""
+        return await self._stored_below(data_source, ARRAY_AGG_HOLD_VERSION)
+
+    async def _document_upgrade(self, data_source: str, *,
+                                written: GatedFiles | None = None) -> Callable[[Folder], FolderWrite] | None:
+        """The write persisting every gated upgrade ``data_source``'s documents await (``label_copy``, then
+        ``array_agg_documents``) and stamping its config as read under the write; ``None`` when none is pending.
+        ``written`` records the files each one writes."""
+        labels = await self._labels_pending(data_source)
+        collects = await self._collects_pending(data_source)
+        if not labels and not collects:
             return None
-        raw = (await self._raw_datasource_dicts())[data_source]
-        datasource, _ = await self._upgraded_datasource(name=data_source, data=copy.deepcopy(raw))
-        return without_none(datasource.model_dump(mode="json"))
+        datasource = await self.get_datasource(data_source) if collects else None
+        ds_type = datasource.type if datasource is not None else None
+        reader = await self._reader(data_source) if collects else ""
+        version = ARRAY_AGG_HOLD_VERSION if collects else LABEL_COPY_VERSION
+        files = written if written is not None else GatedFiles()
+
+        def upgrade(folder: Folder) -> FolderWrite:
+            copy_write = label_copy_write(folder) if labels else FolderWrite()
+            hold = held_collect_write(applied(folder, copy_write), ds_type=ds_type, reader=reader) \
+                if collects else FolderWrite()
+            files.labels[:] = [f for f, _ in copy_write.ordered_writes()]
+            files.collects[:] = [f for f, _ in hold.ordered_writes()]
+            stamped = None if folder.datasource is None else stamped_datasource(folder.datasource, version=version)
+            return merged(copy_write, hold).model_copy(update={"datasource": stamped})
+
+        return upgrade
+
+    async def _store_document_upgrades(self, data_source: str) -> GatedFiles:
+        """Persist every gated upgrade ``data_source``'s documents await and stamp its config; the files each wrote."""
+        written = GatedFiles()
+        upgrade = await self._document_upgrade(data_source, written=written)
+        if upgrade is not None:
+            await self._write_folder(data_source, upgrade)
+        return written
+
+    async def _kept_pending_version(self, datasource: DatasourceConfig) -> DatasourceConfig:
+        """``datasource`` at its stored version while its documents await a gated upgrade: only a document write, or
+        ``slayer storage upgrade``, stamps it."""
+        if datasource.name not in await self._folder_data_sources() or not await self._collects_pending(
+                datasource.name):
+            return datasource
+        return datasource.model_copy(update={"version": (await self._stored_datasource_facts())[1][datasource.name]})
 
     async def _complete_pending(self, data_source: str) -> None:
         """Complete a write a crash left pending in ``data_source``'s documents; a no-op when none is."""
@@ -1742,7 +1800,8 @@ class StorageBackend(ABC):
                       if ds == data_source and n.casefold() not in retired]
         datasource = await self.get_datasource(data_source)
         copying = await self._labels_pending(data_source)
-        key = (tuple(standalone), datasource.model_dump_json() if datasource else None, copying)
+        holding = await self._collects_pending(data_source)
+        key = (tuple(standalone), datasource.model_dump_json() if datasource else None, copying, holding)
         cache: dict[str, tuple[Folder, Any, tuple[tuple[str, str], ...], DocumentIndex]] | None = getattr(
             self, "_folder_indexes", None)
         if cache is None:
@@ -1756,6 +1815,10 @@ class StorageBackend(ABC):
         layout = classify(folder)
         documents, failures = _resolved_documents(folder, layout)
         copied = [(name, copied_document(document)) for name, document in documents] if copying else documents
+        if holding:
+            ds_type = datasource.type if datasource is not None else None
+            reader = dialect_for_ds_type(ds_type).sqlglot_name
+            copied = [(name, held_collects(document, ds_type=ds_type, reader=reader)) for name, document in copied]
         index = build_index(data_source=data_source, documents=copied, standalone=standalone,
                             ds_type=datasource.type if datasource is not None else None,
                             granularities=datasource.granularities if datasource is not None else [])
@@ -2950,22 +3013,22 @@ class StorageBackend(ABC):
                     "reference to it (`slayer storage upgrade` stores the rename)", name, old, new,
                 )
 
-    async def _stored_datasource_facts(self) -> tuple[Mapping[str, Renames], frozenset[str]]:
-        """The granularity rename table and the datasources whose stored config predates the label copy, from one
-        read of the stored datasources per top-level load."""
+    async def _stored_datasource_facts(self) -> tuple[Mapping[str, Renames], Mapping[str, int]]:
+        """The granularity rename table and each stored datasource config's version, from one read of the stored
+        datasources per top-level load."""
         memo = _RENAME_PASS.get()
         if memo is not None and self in memo:
             return memo[self]
         table: dict[str, Renames] = {}
-        pending: set[str] = set()
+        versions: dict[str, int] = {}
         for name, data in (await self._raw_datasource_dicts()).items():
-            if isinstance(data, dict) and not (isinstance(v := data.get("version"), int) and v >= LABEL_COPY_VERSION):
-                pending.add(name)
+            if isinstance(data, dict):
+                versions[name] = v if isinstance(v := data.get("version"), int) else 1
             renames = datasource_renames(data)
             if renames:
                 table[name] = renames
             self._warn_pending_renames(name, data)
-        facts = (table, frozenset(pending))
+        facts = (table, MappingProxyType(versions))
         if memo is not None:
             memo[self] = facts
         return facts
@@ -3633,7 +3696,7 @@ class StorageBackend(ABC):
         check_whole(datasource)
         for message in datasource.check_connection():
             warnings.warn(SlayerUnreadConnectionFieldWarning(message), stacklevel=2)
-        datasource = await self._with_stored_rename_records(datasource)
+        datasource = await self._kept_pending_version(await self._with_stored_rename_records(datasource))
         datasource.check_granularities()
         connection_policy.check_transaction_pooler(datasource)
         await self._save_datasource_impl(datasource)

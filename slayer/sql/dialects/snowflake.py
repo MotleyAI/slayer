@@ -26,7 +26,7 @@ from slayer.sql import connection_policy
 from slayer.sql.schema_spelling import read_schema_spelling
 from slayer.sql.dialects.schema_names import persisted_schema_location
 from slayer.sql.dialects.base import (
-    LIST_POSITION, LIST_VALUE, PORTABLE_LIBRARY, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
+    ArrayAggOrder, LIST_POSITION, LIST_VALUE, PORTABLE_LIBRARY, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
     case, either,
     element_lambda, lit, operand_copy, setting, text_try_cast,
     iso_text,
@@ -358,6 +358,7 @@ class SnowflakeDialect(SqlDialect):
     regex_flavour: ClassVar[Optional[RegexFlavour]] = POSIX
     json_db_types: ClassVar[frozenset[str]] = frozenset({"VARIANT", "OBJECT", "ARRAY"})
     database_name: ClassVar[str] = "Snowflake"
+    array_agg_drops_nulls: ClassVar[bool] = True
     system_schemas: ClassVar[frozenset[str]] = frozenset({"INFORMATION_SCHEMA"})
     native_lists: ClassVar[bool] = True
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
@@ -446,6 +447,31 @@ class SnowflakeDialect(SqlDialect):
         """Skips NULLs and returns ``[]`` over none."""
         order = self.distinct_sorted(value)
         return exp.WithinGroup(this=exp.ArrayAgg(this=order.this), expression=exp.Order(expressions=order.expressions))
+
+    def build_array_agg(
+        self, value: Expression, element: Optional[DataType], *, distinct: bool, order: Sequence[ArrayAggOrder],
+        mask: Optional[Expression],
+    ) -> Expression:
+        """A NULL input as a JSON null (``ARRAY_AGG`` drops a SQL NULL), a masked-out row as a SQL NULL (dropped), and
+        NULL when no row passes. A DISTINCT orders by its whole argument, as Snowflake requires, where a JSON null
+        sorts last ascending and first descending; another placement moves it."""
+        json_null = anon("PARSE_JSON", lit("null"))
+        kept = exp.Coalesce(this=anon("TO_VARIANT", value.copy()), expressions=[json_null.copy()])
+        element_value = kept if mask is None else case((mask.copy(), kept))
+        this: Expression = exp.Distinct(expressions=[element_value]) if distinct else element_value
+        aggregate: Expression = exp.ArrayAgg(this=this)
+        if order:
+            keys = [order[0].model_copy(update={"value": element_value})] if distinct else list(order)
+            aggregate = exp.WithinGroup(this=aggregate,
+                                        expression=exp.Order(expressions=[self.array_agg_ordered(k) for k in keys]))
+            if distinct and order[0].nulls_first != order[0].descending:
+                compact = anon("ARRAY_COMPACT", aggregate.copy())
+                moved = anon("ARRAY_PREPEND" if order[0].nulls_first else "ARRAY_APPEND", compact, json_null.copy())
+                holds_null = exp.GT(this=anon("ARRAY_SIZE", aggregate.copy()), expression=anon("ARRAY_SIZE", compact.copy()))
+                aggregate = anon("IFF", holds_null, moved, aggregate)
+        rows = exp.Count(this=exp.Star()) if mask is None else anon("COUNT_IF", mask.copy())
+        # COUNT_IF over no rows is NULL, never 0: only a positive count keeps the aggregate.
+        return anon("IFF", exp.GT(this=rows, expression=lit(0)), aggregate, exp.Null())
 
     def build_text_call(self, fn: TextFn, args: tuple[Expression, ...]) -> Expression:
         if fn == "concat_ws":

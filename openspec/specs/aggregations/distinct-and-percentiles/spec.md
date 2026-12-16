@@ -123,7 +123,8 @@ In Mode B, `WITHIN GROUP (ORDER BY x)` (with an optional `ASC`) SHALL follow onl
 `PERCENTILE_DISC(p)`; any other function before it, a `DESC`, or a fraction that is not exactly one argument SHALL be
 rejected with an error naming the two accepted forms. A leading `DISTINCT` SHALL be accepted only in `count`, `sum`,
 `avg`, `min`, `max` and `array_agg` over one operand other than `*`; any other `DISTINCT` SHALL be rejected with an
-error listing the accepted forms. A DISTINCT or ordered-set aggregate written with `OVER (…)` SHALL be rejected with a
+error listing the accepted forms. An `ORDER BY` inside a call's parentheses SHALL be accepted only in `array_agg`
+(`aggregations/array-agg` › ARRAY_AGG orders as written). A DISTINCT or ordered-set aggregate written with `OVER (…)` SHALL be rejected with a
 typed error, except `COUNT(DISTINCT …)`, `MIN` / `MAX(DISTINCT …)` (which are `MIN` / `MAX`) and
 `PERCENTILE_CONT`, which run under `OVER` where the database windows them (`queries/window-functions`).
 
@@ -136,8 +137,8 @@ typed error, except `COUNT(DISTINCT …)`, `MIN` / `MAX(DISTINCT …)` (which ar
 - **THEN** each is rejected with the error listing the accepted DISTINCT forms
 
 #### Scenario: DISTINCT inside a window
-- **WHEN** a measure is `SUM(DISTINCT amount) OVER (PARTITION BY region)`
-- **THEN** it is rejected with a typed error
+- **WHEN** a measure is `SUM(DISTINCT amount) OVER (PARTITION BY region)` or `ARRAY_AGG(DISTINCT status) OVER (PARTITION BY region)`
+- **THEN** each is rejected with a typed error
 
 ### Requirement: Default aggregations and types of the new built-ins
 A field that declares no `allowed_aggregations` SHALL admit `sum_distinct`, `avg_distinct`, `percentile_disc` and
