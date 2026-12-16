@@ -15,7 +15,11 @@ from httpx import ASGITransport, AsyncClient
 from slayer.api.server import create_app
 from slayer.client.slayer_client import SlayerClient
 from slayer.core.models import SlayerDataset
+from slayer.core.query import DatasetExtension
+from slayer.core.query_scoped_metric import UNLISTED_ATTRIBUTES
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.mcp.server import create_mcp_server
+from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import run_cli_in_process
 from tests._dataset_access_fixtures import mcp_text
 from tests._deprecated_input_helpers import http_client
@@ -274,6 +278,45 @@ async def _set_model_metric(surface: str, *, engine: SlayerQueryEngine, base: Pa
             resp = await client.post("/semantic-models", json={"data_source": DS, "name": "sales", "content": SALES})
         assert resp.status_code == 200, resp.text
     return "sales"
+
+
+UNLISTED = sorted(UNLISTED_ATTRIBUTES)
+
+
+def _metric_properties(schema: dict[str, Any]) -> list[set[str]]:
+    """The property names of every metric-shaped object (one with ``name`` and ``expression``) in ``schema``."""
+    found: list[set[str]] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            props = node.get("properties")
+            if isinstance(props, dict) and {"name", "expression", "label"} <= props.keys():
+                found.append(set(props))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(schema)
+    return found
+
+
+async def test_the_query_tool_leaves_listing_attributes_out_of_its_metrics(tmp_path: Path) -> None:
+    server = create_mcp_server(storage=YAMLStorage(base_dir=str(tmp_path)), _seed_help=False)
+    tools = {t.name: t for t in await server.list_tools()}
+    query_metrics = _metric_properties(tools["query"].input_schema)
+    assert query_metrics
+    assert all(not props & set(UNLISTED) for props in query_metrics)
+    dataset_metrics = tools["create_dataset"].input_schema["properties"]["metrics"]["description"]
+    assert all(name in dataset_metrics for name in UNLISTED)
+
+
+def test_a_query_scoped_metric_still_accepts_listing_attributes() -> None:
+    extension = DatasetExtension.model_validate(
+        {"dataset": "orders", "metrics": [{"name": "m", "expression": "sum(amount)", "hidden": True}]})
+    [metric] = extension.metrics or []
+    assert metric.hidden is True
 
 
 async def test_an_edit_clears_a_core_metrics_hidden_flag(tmp_path: Path) -> None:
