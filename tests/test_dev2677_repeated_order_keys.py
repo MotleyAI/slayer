@@ -20,8 +20,11 @@ from tests._dev2677_fixtures import (
     SALES_SQL, SHAPES, Shape, emission_engine, order_lists, order_terms, ordered_rows, run_shape, sales_dataset, sql_of,
     unread_ctes,
 )
+from tests.test_default_result_order import _outer_order, _sql
 
 BY_NAME = {s.name: s for s in SHAPES}
+DISTINCT_STATUS = {"population": "orders", "metrics": ["count(orders.*)"], "dimensions": ["orders.status"],
+                   "order": [{"field": "orders.status"}, {"field": "lower(orders.status)"}]}
 
 
 @contextlib.asynccontextmanager
@@ -108,3 +111,10 @@ async def test_an_unprojected_field_ascending_and_descending_keeps_both_sorts(
         assert "MIN(" in sql
         assert "MAX(" in sql
         assert unread_ctes(sql, dialect=dialect) == set()
+
+
+@pytest.mark.parametrize("dialect", ["tsql", "duckdb"])
+async def test_distinct_expressions_are_both_ordered(dialect: str) -> None:
+    order = _outer_order(await _sql(DISTINCT_STATUS, dialect=dialect), dialect=dialect)
+    assert order is not None
+    assert len({key.this.sql(dialect=dialect) for key in order.expressions}) == 2

@@ -1,8 +1,9 @@
 name: Ossie schema drift
 
 # Weekly: compare the vendored apache/ossie corpus (tests/fixtures/ossie_corpus/provenance.yaml) with the managed
-# files of upstream main's git tree. Never runs on PRs.
-# Exit 1 = upstream added, removed or changed a managed file (re-vendor); exit 2 = an upstream request failed.
+# files of upstream's newest release tag, and that tag with the one the provenance names. Never runs on PRs.
+# Exit 1 = a newer release tag, or upstream added, removed or changed a managed file (re-vendor at the tag); exit 2 =
+# an upstream request failed or upstream has no release tag.
 on:
   schedule:
     - cron: "23 5 * * 1"

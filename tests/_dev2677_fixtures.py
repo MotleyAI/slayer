@@ -15,9 +15,10 @@ from sqlglot import exp
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
-from tests._dev2217_fixtures import DS, NATIVE, STRICT, WIDE_TABLE, fixture_texts, run_as
+from tests._dev2217_fixtures import DS, NATIVE, STRICT, fixture_texts, run_as
 from tests._dev2243_fixtures import make_storage, store_document
 from tests._engine_helpers import owned_query_engine
+from tests._ossie_case_scripts import WIDE_TABLE
 from tests._ossie_gate_suite import read_case
 
 SALES_SQL = """

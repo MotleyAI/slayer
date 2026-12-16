@@ -298,6 +298,7 @@ A metric's alias is a [name of its query](queries.md#names-in-a-query): another 
 Parentheses work as expected: `"(sum(orders.revenue) - sum(orders.cost)) / count(orders.*)"`, nested up to 32 deep (function calls included). Division by zero is NULL on every backend, and `/` is true division even between integers (`5 / 2` is `2.5`).
 
 Precedence, tightest first: `::`, `**`, unary `-` / `+`, `*` / `/` / `%`, `+` / `-`, `||` / `->` / `->>`, comparisons (`=`, `<`, `IN`, `BETWEEN`, `LIKE`, `IS`, `~`, …), `NOT`, `AND`, `OR` — so `NOT a = b` is `NOT (a = b)` and `'a' || 'b' = 'ab'` is true.
+Comparisons do not chain: `a = b = c` and `x IS NOT NULL = TRUE` are refused; parenthesize each, as in `(a = b) = c`.
 `**` is right-associative and binds tighter than a sign (`2 ** 3 ** 2` is 512, `-2 ** 2` is -4), and `%` takes the sign of its left operand (`-7 % 3` is -1, `7 % -3` is 1).
 
 Every reference in a query expression starts at its dataset (`count(orders.*)` counts rows), joined datasets included: `"avg(customers.score)"`, or with an explicit route: `"sum(customers.regions.population)"`. The population reaches each dataset by walking the relationship graph. See [Cross-Dataset Metrics](cross-dataset-queries.md#cross-dataset-metrics).

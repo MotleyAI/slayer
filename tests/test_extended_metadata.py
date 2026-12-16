@@ -26,8 +26,9 @@ from slayer.storage.access_filtered import AccessFilteredStorage
 from slayer.storage.base import StorageBackend
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev1737_fixtures import TableSpec, seed_backend
-from tests._dev2243_fixtures import CORPUS, dataset, document_text, field, metric, place_document, store_document
+from tests._dev2243_fixtures import dataset, document_text, field, metric, place_document, store_document
 from tests._engine_helpers import owned_query_engine
+from tests._ossie_gate import corpus_root
 from tests._stored_format_fixtures import DS, STORAGES, make_storage, slayer_entry, store_with_datasource, stored_dataset
 from tests._stored_upgrade_fixtures import (
     ORDERS_ROWS,
@@ -159,7 +160,7 @@ def assert_stored_in_core(entity: dict[str, Any]) -> None:
 # --------------------------------------------------------------------------- #
 def upstream_example() -> str:
     """The vendored spec's Extended Metadata example, as a whole document."""
-    spec = (CORPUS / "core-spec" / "spec.md").read_text(encoding="utf-8")
+    spec = (corpus_root() / "core-spec" / "spec.md").read_text(encoding="utf-8")
     section = spec.split("\n## Extended Metadata\n", 1)[1].split("\n## ", 1)[0]
     block = section.split("### Example", 1)[1].split("```yaml\n", 1)[1].split("```", 1)[0]
     return f"version: 0.3.0.dev0\nname: extended\n{block}"

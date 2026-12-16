@@ -28,7 +28,7 @@ from tests._dev2175_fixtures import assert_refused, by_id, datasource, dumped_fi
 from tests._dev2175_fixtures import dataset as slayer_dataset
 from tests._dev2175_fixtures import entry as dialect_entry
 from tests._dev2243_fixtures import (
-    CORPUS, DS, SALES, dataset, document_engine, document_text, error, field, importer_module, make_storage,
+    DS, SALES, dataset, document_engine, document_text, error, field, importer_module, make_storage,
     semantic_model_module, store_document,
 )
 from tests._dev2394_fixtures import orders_with_field, renamed_model
@@ -36,11 +36,12 @@ from tests._engine_helpers import owned_query_engine
 from tests._osi_export_helpers import dataset as exported_dataset
 from tests._osi_export_helpers import export_datasets, make_env
 from tests._osi_export_helpers import field as exported_field
+from tests._ossie_gate import corpus_root
 from tests._stored_format_fixtures import store_with_datasource
 
 BACKENDS = ("sqlite", "duckdb")
 OSSIE = "OSSIE_SQL_2026"
-HARVESTED = CORPUS / "harvested"
+HARVESTED = corpus_root() / "harvested"
 #: Upstream's dataset metric ``orders.total`` read through a DATABRICKS entry: a declared dataset, and a misspelling.
 OTHER_DATASET = HARVESTED / "c5158d8027e8.yaml"
 UNKNOWN_NAME = HARVESTED / "84cb40a0fc81.yaml"

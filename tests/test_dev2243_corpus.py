@@ -1,7 +1,6 @@
 """Spec: models/semantic-model-documents › The Ossie corpus loads, compiles and round-trips.
 
-The corpus root is ``$SLAYER_OSSIE_CORPUS`` (the weekly job points it at a fresh upstream fetch), defaulting to the
-vendored snapshot.
+The corpus root is ``$SLAYER_OSSIE_CORPUS``, defaulting to the vendored snapshot.
 """
 
 from __future__ import annotations
