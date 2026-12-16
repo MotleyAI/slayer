@@ -1,8 +1,22 @@
 # Upgrading to the Ossie stored format
 
 From this release, the YAML and SQLite stores keep every dataset as an [Ossie](https://github.com/apache/ossie)
-dataset inside an Ossie semantic model. This is the stored format later releases keep, so a store needs this one
-migration.
+dataset inside an Ossie semantic model.
+
+## What stays stable
+
+Until SLayer follows Ossie 0.4.0, every later release loads a semantic-model, dataset, ontology or mapping document
+stored in this format, with its `SLAYER` entries, as current:
+
+- with no upgrade step and no upgrade warning;
+- with the same meaning (a later release may only accept what this one refuses);
+- re-saving an unchanged entity reproduces its stored text byte for byte.
+
+The queries a `SLAYER` entry embeds, datasource configs, the datasource priority, memories and embeddings are not covered:
+they keep their versioned upgrades, which every load applies. A later change to this format is a new `SLAYER` payload
+version that every later release reads. When SLayer adopts a newer Ossie version, a document declaring the earlier one
+still loads as current; only a document a save changes is written in the newer version, and re-stamping the others is
+an optional `slayer storage upgrade` step.
 
 ## What changes on disk
 
@@ -27,6 +41,13 @@ every level, `dimension.is_time`, every `expression.nonportable_dialects` entry,
 presentation attributes in `extended_metadata`, and names as written. SLayer-only content stays in each entity's
 `SLAYER` entry, whose payload is now version 4 (a version-3 payload still reads; a field's `hidden` or a metric's label
 it holds reads as core and moves there when the entity is next saved).
+
+A `SLAYER` entry holds only what core does not: no key at its default value, and no entry at all for a named relationship
+with default settings or a dataset metric core holds entirely. An entry written with default values still reads as its
+minimal form.
+
+A save writes only the entities it changes; every other entity keeps its stored text, and an edited entity keeps every
+core key the edit does not touch, its `nonportable_dialects` entries included.
 
 ## Upgrading a store
 
@@ -100,6 +121,14 @@ expression:
 `dialects` still reads as `nonportable_dialects`, with a deprecation warning, until SLayer 3.0; an expression carrying
 both is refused. Stored documents and datasets upgrade in memory, and `slayer import-osi` converts the key with one
 report entry per document.
+
+## Ontologies stored by 2.1 to 2.3
+
+SLayer 2.1 to 2.3 stored ontologies in the shape before Ossie 0.3.0: a root `ontology` list whose concepts declare their
+name in `concept`. Such an ontology loads as the current shape (`concepts`, each concept's `name`) with a
+`stored_upgrade_needed` warning, and its mappings resolve. `slayer storage upgrade` rewrites only those two keys, keeping
+every other byte; editing the ontology also stores it in the current shape. Saving or importing an ontology in the old
+shape is still refused.
 
 ## `METRIC` is reserved
 

@@ -906,7 +906,7 @@ Loading a stored document that the upgrade would change SHALL emit one structure
 
 ### Requirement: slayer storage upgrade persists the current format
 
-`slayer storage upgrade` SHALL bring every stored document that needs it to the current format, through the same upgrade a load applies. The documents are datasets, semantic-model documents, saved queries, memories and datasources, optionally limited by `--data-source`. Each changed document SHALL be written with its upgraded content and without the semantic checks of a client save, so a legacy document that loads (for instance one holding a cycle or a fanning reference) is upgraded rather than refused. A document SHALL be written only if its stored form is unchanged since the upgrade read it. Otherwise it SHALL be reported as a conflict and left as it is. Documents SHALL be written in no particular order, and no document SHALL be held back because another was refused, conflicted or unreadable. `--dry-run` SHALL print, per document, the difference the upgrade would make and SHALL write no document; opening the store still performs its one-time layout moves.
+`slayer storage upgrade` SHALL bring every stored document that needs it to the current format, through the same upgrade a load applies. The documents are datasets, semantic-model documents, ontology documents, saved queries, memories and datasources, optionally limited by `--data-source`. Each changed document SHALL be written with its upgraded content and without the semantic checks of a client save, so a legacy document that loads (for instance one holding a cycle or a fanning reference) is upgraded rather than refused. A document SHALL be written only if its stored form is unchanged since the upgrade read it. Otherwise it SHALL be reported as a conflict and left as it is. Documents SHALL be written in no particular order, and no document SHALL be held back because another was refused, conflicted or unreadable. `--dry-run` SHALL print, per document, the difference the upgrade would make and SHALL write no document; opening the store still performs its one-time layout moves.
 
 A document the upgrade cannot complete SHALL be reported with its identity and the reason, and SHALL be left untouched, while every other document is upgraded. The command SHALL then exit 1. Such documents include:
 - one that fails to load, including a memory file that is not UTF-8 text;
@@ -950,6 +950,10 @@ A document the upgrade cannot complete SHALL be reported with its identity and t
 #### Scenario: A refused dependent holds its datasource's rename
 - **WHEN** a datasource defines the granularity `left`, one dependent dataset upgrades and another conflicts
 - **THEN** the datasource is not held back: it is stored with `left_granularity` and `renamed_from: left`, which keeps the rename for the conflicted dataset; the command exits 1, the conflicted dataset still loads with `left_granularity`, and a later run that can complete it leaves one consistent store
+
+#### Scenario: A concurrent edit of an old-shape ontology is not overwritten
+- **WHEN** an ontology stored in the shape before Ossie 0.3.0 is changed after the upgrade read it and before it would write it
+- **THEN** the upgrade reports a conflict for it, leaves the newer text in place and exits 1
 
 ### Requirement: Documents SLayer does not own upgrade without a store
 
@@ -1045,7 +1049,7 @@ A load SHALL read each 2.0 standalone dataset (YAML `models/<data_source>/<name>
 - **THEN** the datasource's legacy form is intact, the upgrade reports a conflict and exits 1, and a later run upgrades it
 
 ### Requirement: Stored documents in an earlier form SLayer wrote upgrade
-A stored semantic-model document, dataset document or `SLAYER` payload in an earlier form SLayer wrote that changes how its Ossie core content reads SHALL load: it SHALL be upgraded in memory on every load, the load SHALL warn per "A load warns when a document needs upgrading", and `slayer storage upgrade` SHALL store it in the current form, each part the upgrade does not change kept as written. An ordinary save SHALL store the current form of only the entities it edits. The forms SHALL be exactly these, each read as its requirement specifies: an expression's `dialects` key ("Stored dialects keys are renamed") and a version 1–3 relationship entry ("Released relationship entries upgrade to the core cardinality"). Because Ossie's own `version` did not change with these forms, a form SHALL be recognised by its content. A `SLAYER` payload's structural version steps (the version-1 vocabulary, a version-1 or -2 field `sql`, a version-3 payload without `source_kind`) SHALL stay governed by its version (`models/stored-format` › Each Ossie construct is stored as Ossie defines it) and read silently; the two listed forms warn wherever they appear, inside an older payload included. Any other key Ossie does not define SHALL refuse the document per `models/semantic-model-documents` › Only Ossie's current document shape is accepted natively.
+A stored semantic-model document, dataset document, ontology document or `SLAYER` payload in an earlier form SLayer wrote that changes how its Ossie core content reads SHALL load: it SHALL be upgraded in memory on every load, the load SHALL warn per "A load warns when a document needs upgrading", and `slayer storage upgrade` SHALL store it in the current form, each part the upgrade does not change kept as written. An ordinary save SHALL store the current form of only the entities it edits. The forms SHALL be exactly these, each read as its requirement specifies: an expression's `dialects` key ("Stored dialects keys are renamed"), a version 1–3 relationship entry ("Released relationship entries upgrade to the core cardinality") and an ontology document in the shape before Ossie 0.3.0 (`ontologies/ontology-documents` › The ontology shape before Ossie 0.3.0 is refused as input and upgraded when stored). Because Ossie's own `version` did not change with these forms, a form SHALL be recognised by its content. A `SLAYER` payload's structural version steps (the version-1 vocabulary, a version-1 or -2 field `sql`, a version-3 payload without `source_kind`) SHALL stay governed by its version (`models/stored-format` › Each Ossie construct is stored as Ossie defines it) and read silently; the listed forms warn wherever they appear, inside an older payload included. Any other key Ossie does not define SHALL refuse the document per `models/semantic-model-documents` › Only Ossie's current document shape is accepted natively.
 
 #### Scenario: Only listed forms upgrade
 - **WHEN** a stored document holds a field expression with the key `dialects` and another stored document holds a model document key `dataset_refs`
@@ -1054,6 +1058,10 @@ A stored semantic-model document, dataset document or `SLAYER` payload in an ear
 #### Scenario: The upgrade keeps the rest of the text
 - **WHEN** `slayer storage upgrade` runs on a store whose split model's dataset document holds a field with `dialects`
 - **THEN** that dataset document holds `nonportable_dialects` and every other byte of every stored file is unchanged
+
+#### Scenario: A stored old-shape ontology upgrades
+- **WHEN** `slayer storage upgrade` runs on a store holding ontology `Flights` in the shape before Ossie 0.3.0, written with comments and quoted names
+- **THEN** its stored text holds `concepts` and each concept's `name`, every other byte is unchanged, and the next load warns nothing
 
 ### Requirement: Stored dialects keys are renamed
 On load, an expression stored with the key `dialects` SHALL be read with `nonportable_dialects`, entries unchanged, without a `FutureWarning`: in a stored dataset, in a stored semantic-model document's core content, and in a `SLAYER` payload. A semantic-model document is included although the key is Ossie core content, because released SLayer versions wrote it. The rename SHALL count as a change the upgrade makes, so the load warns per "A load warns when a document needs upgrading" and `slayer storage upgrade` stores the new key. A stored expression carrying both keys SHALL make its document unloadable, naming both.
@@ -1137,3 +1145,20 @@ A datasource whose config was stored before this release (config `version` below
 #### Scenario: A released standalone dataset
 - **WHEN** a 2.0 standalone dataset with column label `Order Total` is upgraded into the stored format
 - **THEN** its stored field carries `display_name: Order Total` and no `label`
+
+### Requirement: Every released store upgrades into a quiet store that a save leaves unchanged
+A committed store written by each of SLayer 0.10.2, 1.8.2, 1.10.0, 2.0.0, 2.1.0, 2.2.0 and 2.3.0 itself, in YAML and in SQLite, SHALL be upgraded whole by `slayer storage upgrade`. The 2.1.0, 2.2.0 and 2.3.0 stores SHALL each hold an ontology and a mapping document, the releases that store them. For each store:
+- the upgrade SHALL exit 0, except that the 2.1.0 store exits 1 reporting only its document holding `::`, which stays unloadable per "Stored documents in an earlier form SLayer wrote upgrade";
+- a load afterwards SHALL emit no upgrade warning, and every mapping SHALL resolve;
+- saving every dataset, model, ontology and mapping unchanged SHALL leave every stored file and row byte-identical, SLayer's own files included;
+- a second upgrade SHALL change no byte;
+- every resolved model, ontology and mapping document SHALL pass upstream's validator;
+- every query recorded from the release SHALL return the release's rows.
+
+#### Scenario: A released store upgrades and stays put
+- **WHEN** `slayer storage upgrade` runs on the committed 2.3.0 store, the store is reloaded, and every entity is saved unchanged
+- **THEN** the upgrade exits 0, the reload warns nothing, the ontology and its mapping resolve, every file and row is byte-identical to the upgraded store, and every recorded query returns 2.3.0's rows
+
+#### Scenario: The 2.1.0 store reports only its tightened document
+- **WHEN** `slayer storage upgrade` runs on the committed 2.1.0 store
+- **THEN** it exits 1 reporting only the document holding `amount::int`, every other document is upgraded, and the reload warns nothing

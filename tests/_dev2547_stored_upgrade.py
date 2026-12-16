@@ -3,7 +3,8 @@
 Datasources, all over one DuckDB file: ``o2o`` / ``o2m`` / ``m2m`` / ``unset`` (one document each, its relationship entry as 2.1
 wrote it), ``shop`` (a dataset and a document with the ``dialects`` key), ``payload`` (the key inside a ``SLAYER``
 payload), ``casts`` (a document with ``sql: amount::int`` beside a valid document and a dataset), ``agg`` / ``agg_taken``
-(a custom aggregation named ``metric``), ``gran`` (a custom granularity named ``metric``).
+(a custom aggregation named ``metric``), ``gran`` (a custom granularity named ``metric``), ``resave`` (a document with
+``sum(amount)`` and a metric over a custom aggregation), ``flights`` (an old-shape ontology and its mapping).
 
 Readers find a document where 2.1 left it and, once a write or ``slayer storage upgrade`` moved it, in the stored format.
 """
@@ -32,7 +33,7 @@ from tests._storage_upgrade_cli import UpgradeRun, store_path, upgrade
 BACKENDS = ["yaml", "sqlite"]
 CORPUS = corpus.Corpus.load(
     release="v2_1_0", data_files=("data.duckdb",),
-    datasources=("o2o", "o2m", "m2m", "unset", "shop", "payload", "casts", "agg", "agg_taken", "gran"),
+    datasources=("o2o", "o2m", "m2m", "unset", "shop", "payload", "casts", "agg", "agg_taken", "gran", "resave", "flights"),
 )
 
 

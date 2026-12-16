@@ -7,6 +7,22 @@ dataset:
     expression:
       sql: ticket_id
     datatype: String
+  - name: agent_id
+    expression:
+      sql: agent_id
+    datatype: String
+  - name: queue_id
+    expression:
+      sql: queue_id
+    datatype: String
+  - name: site_id
+    expression:
+      sql: site_id
+    datatype: String
+  - name: return_id
+    expression:
+      sql: return_id
+    datatype: String
   - name: status
     expression:
       sql: status
@@ -24,11 +40,80 @@ dataset:
       data:
         version: 4
         entity: labels
-        fingerprint: 5f3df5e23e9d01af31b7ea5eee70088b10a1120dc4983f3c60fd9e16f7ec37ae
+        fingerprint: e9d950f0617ad707606a43ecd6a5e768a84f1d073e559d9d22b9e47b79fc71e6
         kind: field
         field:
           datatype: Array
           element_type: String
+  - name: priority
+    expression:
+      sql: priority
+    datatype: Integer
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: priority
+        fingerprint: cc14209f10482451dcd923655258b47379d3135f3eefc4f27629b378e4b97208
+        kind: field
+        field:
+          format:
+            type: integer
+          allowed_aggregations:
+          - sum
+          - avg
+          - max
+          meta:
+            owner: ops
+          db_type: SMALLINT
+          sampled: 1, 2, 3
+          sampled_values:
+          - '1'
+          - '2'
+          - '3'
+          distinct_count: 3
+  - name: opened_at
+    expression:
+      sql: opened_at
+    datatype: DateTime
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: opened_at
+        fingerprint: 6ec75f429c360f4940191c6ba4c4c5e4398d5107b6984b77c3be056762fb4ea1
+        kind: field
+        field:
+          time_zone: Europe/Berlin
+  - name: opened_day
+    expression:
+      sql: opened_day
+    datatype: DateTime
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: opened_day
+        fingerprint: d7c40303d43225c1a1668619cc9816fd30fd826243616597675693b092e257d1
+        kind: field
+        field:
+          granularity: day
+  - name: urgent
+    expression:
+      nonportable_dialects:
+      - dialect: DUCKDB
+        expression: CASE WHEN priority > 2 THEN priority END
+    datatype: Integer
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: urgent
+        fingerprint: 360cce2c42e5e854dd667e3678bc059bf369a869753b2024faa92631d22d9ba8
+        kind: field
+        field:
+          expression: priority
+          filter: priority > 2
   primary_key:
   - ticket_id
   metrics:
@@ -41,28 +126,52 @@ dataset:
       data:
         version: 4
         entity: ticket_count
-        fingerprint: cbf446a15a3c81ac7a44c508da2e891f74283c51170776764f1b95cc561ede3b
+        fingerprint: 2a5d7916f22e7ce3e0c2d4d4c5cb9f3c646d72f9748b8dbdc762cd753815fc77
         kind: metric
         dataset: tickets
         metric:
           expression: COUNT(*)
           name: ticket_count
+          meta:
+            owner: ops
   nonportable_extensions:
   - vendor_name: SLAYER
     data:
       version: 4
       entity: tickets
-      fingerprint: 9efdfd60436ba230b2f52ccdd20b93b9a54c6f2a3fac9b35f2e13edc92a0a106
+      fingerprint: 6aa3b71bfaa0d97fd64a4500b2a581dc0f8d94400d5993323738070e861526a6
       kind: dataset
       source:
         sql_table: tickets
         filters:
         - status <> 'test'
-        query_variables: {}
-      hidden: false
-      access_tags: []
-      aggregations: []
-      fields: []
-      metrics: []
-      relationships: []
-      enforced_keys: []
+      hidden: true
+      access_tags:
+      - support
+      default_time_dimension: opened_at
+      meta:
+        team: support
+      aggregations:
+      - name: trimmed_sum
+        expression: SUM(CASE WHEN {value} < 100 THEN {value} END)
+      fields:
+      - name: agent_team
+        expression: agents.team
+      metrics:
+      - expression: COUNT(DISTINCT agents.team)
+        name: agent_teams
+      relationships:
+      - to: queues
+        from_columns:
+        - queue_id
+        to_columns:
+        - queue_id
+        cardinality: many_to_many
+      - to: sites
+        from_columns:
+        - site_id
+        to_columns:
+        - site_id
+      enforced_keys:
+      - - ticket_id
+        - status

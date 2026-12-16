@@ -1,0 +1,11 @@
+version: 0.3.0.dev0
+dataset:
+  name: sites
+  source: sites
+  fields:
+  - name: site_id
+    expression:
+      sql: site_id
+    datatype: String
+  primary_key:
+  - site_id

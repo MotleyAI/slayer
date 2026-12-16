@@ -44,7 +44,7 @@ from slayer.storage.base import (
     DATASOURCE_NAME,
     StorageBackend,
     _validate_path_component,
-    _write_sample_fields,
+    _write_dataset_sample,
     without_none,
 )
 from slayer.storage import content_fingerprint
@@ -59,7 +59,6 @@ from slayer.storage.sidecar_embedding_store import (
 from slayer.storage.migrations import stamp_stored
 from slayer.storage.ontology_documents import MAPPING_NAME, ONTOLOGY_NAME
 from slayer.storage.v4_migration import flat_dataset_files, migrate_yaml_layout
-from slayer.storage.document_keys import keys_for
 
 
 _LEGACY_RENAMES = ("embeddings.yaml", "counters.yaml")
@@ -168,6 +167,21 @@ def _document_entries(root: str) -> list[str]:
     """A datasource folder's document entries: no hidden file, no lock."""
     return sorted(e for e in os.listdir(root)  # NOSONAR(S6549) — root from a validated datasource name
                   if not e.startswith(".") and not e.endswith(".lock"))
+
+
+@contextlib.contextmanager
+def _dir_lock(root: str) -> Generator[None, None, None]:
+    """An exclusive ``flock`` on ``root``'s lock file, which is never removed, so a waiter and a new locker always
+    share one inode; a no-op without ``fcntl``."""
+    if _fcntl is None:
+        yield
+        return
+    with open(os.path.join(root, ".write.lock"), "ab") as fh:
+        _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
 
 
 def _current_version(path: str, *, held: FileVersion | None) -> FileVersion | None:
@@ -601,23 +615,8 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             )
         with open(path) as f:  # NOSONAR(S7493) — YAMLStorage uses sync I/O inside async by design
             data = yaml.safe_load(f) or {}
-        version = data.get("version")
-        fields_key = keys_for(entity="SlayerModel", version=version if isinstance(version, int) else 1).fields
-        cols = data.get(fields_key) or []
-        for col in cols:
-            if isinstance(col, dict) and col.get("name") == field_name:
-                _write_sample_fields(
-                    col,
-                    sampled=sampled,
-                    sampled_values=sampled_values,
-                    distinct_count=distinct_count,
-                )
-                break
-        else:
-            raise ValueError(
-                f"update_field_sampled: field {field_name!r} not found "
-                f"on dataset {dataset_name!r} in datasource {data_source!r}."
-            )
+        _write_dataset_sample(data, data_source=data_source, dataset_name=dataset_name, field_name=field_name,
+                              sampled=sampled, sampled_values=sampled_values, distinct_count=distinct_count)
         _atomic_write_yaml(path=path, data=data)
         self._forget_raw(data_source=data_source, name=dataset_name)
 
@@ -714,18 +713,12 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
 
     @contextlib.contextmanager
     def _folder_lock(self, data_source: str) -> Generator[None, None, None]:
-        """An exclusive ``flock`` on the datasource folder's lock file, serialising every write to its documents; the
-        file is never removed, so a waiter and a new locker always share one inode."""
+        """The datasource folder's lock, serialising every write to its documents."""
         if _fcntl is None:
             yield
             return
-        root = self._ensure_folder(data_source)
-        with open(os.path.join(root, ".write.lock"), "ab") as fh:
-            _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
+        with _dir_lock(self._ensure_folder(data_source)):
+            yield
 
     async def _write_pending(self, data_source: str) -> bool:
         return self._folder_exists(data_source) and self._pending(data_source) is not None
@@ -751,7 +744,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             self._complete_journal(data_source)
             folder = self._read_folder_sync(data_source)
             raws = {name: self._legacy_raw(data_source=data_source, name=name) for name in legacy}
-            write = plan(folder.model_copy(update={"legacy": raws}))
+            write = plan(folder.model_copy(update={"legacy": raws})).against(folder)
             if write.empty():
                 return
             self._ensure_folder(data_source)  # where no lock made it
@@ -853,10 +846,25 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         os.remove(os.path.join(dir_path, entry))
         return True
 
+    @contextlib.contextmanager
+    def _ontologies_lock(self) -> Generator[None, None, None]:
+        """Serialises every ontology write, so a compare-and-swap is atomic."""
+        os.makedirs(self.ontologies_dir, exist_ok=True)
+        with _dir_lock(self.ontologies_dir):
+            yield
+
     async def _save_ontology_text_impl(self, *, name: str, text: str) -> None:
         path = self._ontology_path(name)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        _atomic_write_text(path=path, text=text)
+        with self._ontologies_lock():
+            _atomic_write_text(path=path, text=text)
+
+    async def _write_ontology_text_if_unchanged(self, *, name: str, expected: str, text: str) -> bool:
+        path = self._ontology_path(name)
+        with self._ontologies_lock():
+            if self._read_text(dir_path=self.ontologies_dir, entry=f"{name}.yaml") != expected:
+                return False
+            _atomic_write_text(path=path, text=text)
+            return True
 
     async def _get_ontology_text_impl(self, *, name: str) -> str | None:
         self._ontology_path(name)
@@ -869,7 +877,10 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
 
     async def _delete_ontology_row(self, *, name: str) -> bool:
         self._ontology_path(name)
-        return self._remove(dir_path=self.ontologies_dir, entry=f"{name}.yaml")
+        if not os.path.isdir(self.ontologies_dir):
+            return False
+        with self._ontologies_lock():
+            return self._remove(dir_path=self.ontologies_dir, entry=f"{name}.yaml")
 
     async def _save_ontology_mapping_text_impl(self, *, data_source: str, name: str, text: str) -> None:
         path = self._mapping_path(data_source, name)

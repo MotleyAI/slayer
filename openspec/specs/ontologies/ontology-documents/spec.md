@@ -229,8 +229,8 @@ Every vendored upstream ontology and mapping example SHALL be accepted, and ever
 - **WHEN** the stored harvest is listed
 - **THEN** it holds ontology cases (root `concepts`) and mapping cases (root `concept_mappings`) declaring version `0.3.0.dev0`, and every case is one of the two
 
-### Requirement: The ontology shape before Ossie 0.3.0 is refused
-A document with a root `ontology` key and no root `concepts` key SHALL be read as an ontology document in the shape before Ossie 0.3.0 and SHALL be refused on every surface, saves and imports included, with one reason naming both renames: the root `ontology` is `concepts`, and a concept declares its name in `name`, not `concept`. Nothing SHALL be stored. An ontology stored in that shape SHALL be listed and SHALL be deletable; inspecting it SHALL show that reason; a load SHALL report it as an unloadable document with that reason and SHALL never rewrite it; every mapping whose `ontology_ref` names it SHALL be unresolved, naming it and that reason; editing it SHALL be refused with that reason.
+### Requirement: The ontology shape before Ossie 0.3.0 is refused as input and upgraded when stored
+A document with a root `ontology` key and no root `concepts` key SHALL be read as an ontology document in the shape before Ossie 0.3.0. As input it SHALL be refused on every surface, saves and imports included, with one reason naming both renames: the root `ontology` is `concepts`, and a concept declares its name in `name`, not `concept`. Nothing SHALL be stored. An ontology stored in that shape, as SLayer 2.1 to 2.3 stored it, SHALL load as the ontology whose root `ontology` reads as `concepts` and each of whose concepts' `concept` reads as `name`, with the upgrade warning of `models/stored-upgrade` › A load warns when a document needs upgrading. It SHALL then be listed, inspected, edited, exported and deleted, and checked, like an ontology in the current shape, and every mapping whose `ontology_ref` names it SHALL resolve against it. A load SHALL never rewrite it. `slayer storage upgrade` SHALL store it in the current shape, every other byte of its text kept as written. An edit SHALL store it in the current shape. A stored old-shape ontology whose upgraded form fails the checks of "Ontologies are checked when saved" SHALL be reported as an unloadable document naming each failed check, and every mapping naming it SHALL be unresolved, naming it.
 
 #### Scenario: An old-shape ontology is refused on save
 - **WHEN** an ontology whose root `ontology` lists `- concept: Airport` is saved through the Python storage API, the CLI, REST or MCP
@@ -242,7 +242,11 @@ A document with a root `ontology` key and no root `concepts` key SHALL be read a
 
 #### Scenario: A stored old-shape ontology
 - **WHEN** a store holds ontology `Flights` in the old shape and mapping `flights_mapping` targeting it
-- **THEN** listing ontologies names `Flights`, inspecting it shows the reason, loading reports it unloadable, `flights_mapping` is unresolved naming `Flights`, editing it is refused with the reason, deleting it succeeds, and no load changes its stored text
+- **THEN** listing ontologies names `Flights`, loading it succeeds with one upgrade warning naming it, inspecting it shows its concepts, `flights_mapping` resolves, ontology use lists both, a mapping saved against it is accepted, no load changes its stored text, editing its description stores it in the current shape, and deleting it succeeds
+
+#### Scenario: A stored old-shape ontology failing the current checks
+- **WHEN** a store holds an old-shape ontology whose identifying relationship has three roles, and a mapping targeting it
+- **THEN** loading reports the ontology unloadable naming the failed check, and the mapping is unresolved naming the ontology
 
 ### Requirement: At most one mapping relates a semantic model and an ontology
 Two mappings of one datasource SHALL relate the same semantic model and ontology when their `ontology_ref.name` values and their `semantic_model_ref.name` values are each equal as Ossie compares identifiers. Saving, importing or editing a mapping so that a datasource would hold two mappings of one pair SHALL be refused, naming the stored mapping of that pair; replacing a mapping under its own name SHALL not count as a second. Importing an ontology whose deprecated embedded `ontology_mappings` hold two mappings of one semantic model SHALL be refused whole, naming the pair. Mappings of different datasources SHALL never count as sharing a pair. When a datasource already holds more than one mapping of a pair, each of them SHALL be unresolved, naming the others.
