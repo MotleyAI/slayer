@@ -413,9 +413,10 @@ The values are the `variables` of the `POST /query` body, and a value keeps its 
 or a list of those. To send two values of one variable in one request, select the dataset field twice under aliases.
 
 - A variable with a default is optional. If you leave it out, or pass `null`, the default applies.
-- A variable with no default that the dataset's SQL, a filter or a field uses is required, and then `variables`
-  itself is required. SLayer refuses a request without the value with `INVALID_QUERY`, as `POST /query` refuses the
-  same body.
+- A variable with no default that the dataset's SQL or a filter uses is required, and then `variables` itself is
+  required. SLayer refuses a request without the value with `INVALID_QUERY`, as `POST /query` refuses the same body.
+- A variable with no default that only the dataset's fields use is optional. Selecting a field that reads it without
+  the value fails with `BAD_QUERY`, as `POST /query` refuses the same body; selecting other fields runs.
 - A variable with no default that only saved metrics use is optional, and its description names those metrics. A
   dataset field that reads one of them without the value fails with `BAD_QUERY` and the undefined-variable error of
   `POST /query`; one that reads none of them runs.
