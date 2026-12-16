@@ -59,7 +59,7 @@ uvx --from 'motley-slayer[postgres]' slayer serve --ingest-on-startup
 Then register the remote endpoint with your agent:
 
 ```bash
-claude mcp add slayer-remote --transport sse --url http://localhost:5143/mcp/sse
+claude mcp add --transport sse slayer-remote http://localhost:5143/mcp/sse
 ```
 
 This is useful when SLayer runs on a different machine, in Docker, or when multiple agents need to share the same server.
