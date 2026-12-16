@@ -7,10 +7,10 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `slayer/graphql/members.py`: a helper giving each dataset's stand-in mapping from its connected component (reuse `_component`): per dataset, the bare names (only the `bare` half of `extract_variable_refs`) of every `mode_a_texts` surface plus `variable_names` of each saved metric, minus that dataset's own `query_variables`; drop `__slayer_` names; value = the typed dataset's default when it has one, else `0`; verify 1.1–1.3 pass
-- [ ] 2.2 Thread the mapping from `returned_types` (computed next to `_component_digests`) through `_dataset_types` → `_types_of` → `_planned`; `_planned` sets `query["variables"]` only when the mapping is non-empty; verify 1.1–1.4 and the existing `tests/gql/` suite pass
-- [ ] 2.3 `docs/reference/graphql.md` "Query variables": one sentence that a member's type is planned with each variable at the dataset's default, else `0`; correct lines 417–418 and 425–426 — `POST /query` refuses a missing SQL or filter variable (it no longer compares it as text), and a dataset field reading a reached dataset without the value fails with `BAD_QUERY`; verify `poetry run pytest tests/test_doc_examples.py` passes
+- [x] 2.1 `slayer/graphql/members.py`: a helper giving each dataset's stand-in mapping from its connected component (reuse `_component`): per dataset, the bare names (only the `bare` half of `extract_variable_refs`) of every `mode_a_texts` surface plus `variable_names` of each saved metric, minus that dataset's own `query_variables`; drop `__slayer_` names; value = the typed dataset's default when it has one, else `0`; verify 1.1–1.3 pass
+- [x] 2.2 Thread the mapping from `returned_types` (computed next to `_component_digests`) through `_dataset_types` → `_types_of` → `_planned`; `_planned` sets `query["variables"]` only when the mapping is non-empty; verify 1.1–1.4 and the existing `tests/gql/` suite pass
+- [x] 2.3 `docs/reference/graphql.md` "Query variables": one sentence that a member's type is planned with each variable at the dataset's default, else `0`; correct lines 417–418 and 425–426 — `POST /query` refuses a missing SQL or filter variable (it no longer compares it as text), and a dataset field reading a reached dataset without the value fails with `BAD_QUERY`; verify `poetry run pytest tests/test_doc_examples.py` passes
 
 ## 3. Gates
 
-- [ ] 3.1 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`, `openspec validate dev-2690-graphql-a-saved-metric-or-function-is-typed --strict` all pass
+- [x] 3.1 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `poetry run la-arch-check`, `openspec validate dev-2690-graphql-a-saved-metric-or-function-is-typed --strict` all pass

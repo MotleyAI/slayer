@@ -271,9 +271,9 @@ def _with_regions(**update: Any) -> SlayerDataset:
 def _placeholder(storage: YAMLStorage, *, database: str) -> YAMLStorage:
     """``storage`` with datasource ``shop`` of type ``database``; typing reads no database, so it connects nowhere."""
     if database not in ("sqlite", "duckdb"):
-        asyncio.run(storage.save_datasource(DatasourceConfig(
-            name="shop", type=database, host="h", database="d", username="u", password="p", account="a",
-            project="p")))
+        asyncio.run(storage.save_datasource(DatasourceConfig.model_validate({
+            "name": "shop", "type": database, "host": "h", "database": "d", "username": "u", "password": "p",
+            "account": "a", "project": "p"})))
     return storage
 
 
@@ -328,13 +328,16 @@ def test_saved_metrics_that_read_a_variable_with_no_default(
 
 
 def _filtered_and_plain(
-    tmp_path: Path, *, database: str = "duckdb", **filtered: SlayerDataset,
+    tmp_path: Path, *, database: str = "duckdb", orders: SlayerDataset | None = None,
+    customers: SlayerDataset | None = None,
 ) -> tuple[ReturnedTypes, ReturnedTypes]:
-    """The types with ``filtered``'s datasets and with those datasets' filters dropped, on ``database``."""
-    plain = {k: v.model_copy(update={"filters": []}) for k, v in filtered.items()}
+    """The types with ``orders`` and ``customers`` and with their filters dropped, on ``database``."""
+    def plain(d: SlayerDataset | None) -> SlayerDataset | None:
+        return None if d is None else d.model_copy(update={"filters": []})
+
     typed = []
-    for label, datasets in (("filtered", filtered), ("plain", plain)):
-        storage = _placeholder(build_parameter_shop(tmp_path / label, **datasets), database=database)
+    for label, (o, c) in (("filtered", (orders, customers)), ("plain", (plain(orders), plain(customers)))):
+        storage = _placeholder(build_parameter_shop(tmp_path / label, orders=o, customers=c), database=database)
         typed.append(_typing(storage)[0])
     return typed[0], typed[1]
 

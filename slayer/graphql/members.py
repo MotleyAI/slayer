@@ -29,7 +29,8 @@ from slayer.core.granularity import (
     resolve_granularity,
 )
 from slayer.graphql.names import ROW_COUNT, GraphQLNames, OfferedFunction
-from slayer.core.models import DatasetField, SlayerDataset, builtin_semantics
+from slayer.core.models import RESERVED_NAME_PREFIX, DatasetField, SlayerDataset, builtin_semantics
+from slayer.core.query import extract_variable_refs, mode_a_texts
 from slayer.core.syntax import (
     AggCall,
     Literal as SyntaxLiteral,
@@ -38,6 +39,7 @@ from slayer.core.syntax import (
     canonical_metric_text,
     metric_text_at_path,
     parse_expr,
+    variable_names,
     walk_parsed,
 )
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -234,19 +236,21 @@ def function_description(dataset: SlayerDataset, *, function: str) -> str | None
 
 
 async def _types_of(
-    engine: SlayerQueryEngine, *, dataset: SlayerDataset, expressions: list[str], time: dict[str, str] | None = None,
+    engine: SlayerQueryEngine, *, dataset: SlayerDataset, expressions: list[str], variables: dict[str, Any],
+    time: dict[str, str] | None = None,
 ) -> dict[str, ReturnedType]:
-    """The returned type of each of ``expressions`` over ``dataset``, planned together, else one by one; one that
-    does not plan is left out and logged. ``time`` is a time dimension planned beside them."""
+    """The returned type of each of ``expressions`` over ``dataset`` with ``variables``, planned together, else one by
+    one; one that does not plan is left out and logged. ``time`` is a time dimension planned beside them."""
     if not expressions:
         return {}
     try:
-        return await _planned(engine, dataset=dataset, expressions=expressions, time=time)
+        return await _planned(engine, dataset=dataset, expressions=expressions, variables=variables, time=time)
     except Exception:  # one expression that does not plan sinks the batch; each is then typed alone
         found: dict[str, ReturnedType] = {}
         for expression in expressions:
             try:
-                found.update(await _planned(engine, dataset=dataset, expressions=[expression], time=time))
+                found.update(await _planned(engine, dataset=dataset, expressions=[expression], variables=variables,
+                                            time=time))
             except Exception as error:  # a member that does not plan is a ``Value``; the schema still builds
                 logger.warning("GraphQL schema: metric %r of dataset %r, datasource %r has no returned type, so it "
                                "is a Value: %s", expression, dataset.name, dataset.data_source, error)
@@ -254,13 +258,16 @@ async def _types_of(
 
 
 async def _planned(
-    engine: SlayerQueryEngine, *, dataset: SlayerDataset, expressions: list[str], time: dict[str, str] | None,
+    engine: SlayerQueryEngine, *, dataset: SlayerDataset, expressions: list[str], variables: dict[str, Any],
+    time: dict[str, str] | None,
 ) -> dict[str, ReturnedType]:
     metrics = [{"metric": metric_text_at_path(e, path=(dataset.name,)), "alias": f"m{i}"}
                for i, e in enumerate(expressions)]
     query: dict[str, Any] = {"population": dataset.name, "metrics": metrics}
     if time is not None:
         query["time_dimensions"] = [time]
+    if variables:
+        query["variables"] = variables
     types = (await engine.returned_column_types(query, data_source=dataset.data_source))[-len(expressions):]
     return {e: ReturnedType(data_type=t[0], element_type=t[1]) for e, t in zip(expressions, types) if t is not None}
 
@@ -308,9 +315,8 @@ def _component(start: str, *, links: dict[str, set[str]]) -> set[str]:
     return seen
 
 
-def _component_digests(datasets: list[SlayerDataset]) -> dict[str, str]:
-    """Each dataset's digest of the content of its connected datasets through relationships either way, itself
-    included."""
+def _components(datasets: list[SlayerDataset]) -> dict[str, frozenset[str]]:
+    """Each dataset's connected datasets through relationships either way, itself included."""
     by_name = {d.name: d for d in datasets}
     links: dict[str, set[str]] = {name: set() for name in by_name}
     for d in datasets:
@@ -318,11 +324,21 @@ def _component_digests(datasets: list[SlayerDataset]) -> dict[str, str]:
             if r.to in by_name:
                 links[d.name].add(r.to)
                 links[r.to].add(d.name)
-    out: dict[str, str] = {}
+    out: dict[str, frozenset[str]] = {}
     for name in by_name:
+        if name not in out:
+            seen = frozenset(_component(name, links=links))
+            out.update(dict.fromkeys(seen, seen))
+    return out
+
+
+def _component_digests(datasets: list[SlayerDataset]) -> dict[str, str]:
+    """Each dataset's digest of the content of its connected datasets, itself included."""
+    by_name = {d.name: d for d in datasets}
+    out: dict[str, str] = {}
+    for name, seen in _components(datasets).items():
         if name in out:
             continue
-        seen = _component(name, links=links)
         digest = hashlib.sha256()
         for linked in sorted(seen):
             digest.update(by_name[linked].model_dump_json().encode())
@@ -331,14 +347,35 @@ def _component_digests(datasets: list[SlayerDataset]) -> dict[str, str]:
     return out
 
 
+def _undefaulted(dataset: SlayerDataset) -> set[str]:
+    """The query variables ``dataset`` reads outside a ``{? ?}`` block and gives no default, ``__slayer_`` ones
+    left out."""
+    read = {name for _, text in mode_a_texts(dataset) for name in extract_variable_refs(text)[0]}
+    read.update(name for m in dataset.metrics for name in variable_names(m.text))
+    return {n for n in read - set(dataset.query_variables) if not n.startswith(RESERVED_NAME_PREFIX)}
+
+
+def _typing_variables(datasets: list[SlayerDataset]) -> dict[str, dict[str, Any]]:
+    """Each dataset's stand-in for each variable a connected dataset reads with no default: its own default, else
+    ``0``; only typing queries carry them."""
+    by_name = {d.name: d for d in datasets}
+    needed = {d.name: _undefaulted(d) for d in datasets}
+    out: dict[str, dict[str, Any]] = {}
+    for name, seen in _components(datasets).items():
+        own = by_name[name].query_variables
+        out[name] = {v: own.get(v, 0) for v in sorted(set().union(*(needed[d] for d in seen)))}
+    return out
+
+
 async def _dataset_types(
     engine: SlayerQueryEngine, *, dataset: SlayerDataset, metrics: list[str], calls: list[str],
+    variables: dict[str, Any],
 ) -> dict[str, ReturnedType]:
-    """The types of ``metrics`` and ``calls``; metrics that need a time dimension are planned apart, with the default
-    one, and are a ``Value`` without it."""
+    """The types of ``metrics`` and ``calls`` with ``variables``; metrics that need a time dimension are planned
+    apart, with the default one, and are a ``Value`` without it."""
     timed = [m for m in metrics if _needs_time(dataset, name=m)]
     plain = [_ref(m) for m in metrics if m not in timed]
-    typed = await _types_of(engine, dataset=dataset, expressions=[*plain, *calls])
+    typed = await _types_of(engine, dataset=dataset, expressions=[*plain, *calls], variables=variables)
     if timed:
         time = _default_time(dataset)
         if time is None:
@@ -346,7 +383,8 @@ async def _dataset_types(
                            "dataset has no default one, so they are a Value", ", ".join(map(repr, timed)), dataset.name,
                            dataset.data_source)
         else:
-            typed.update(await _types_of(engine, dataset=dataset, expressions=[_ref(m) for m in timed], time=time))
+            typed.update(await _types_of(engine, dataset=dataset, expressions=[_ref(m) for m in timed],
+                                         variables=variables, time=time))
     return typed
 
 
@@ -359,6 +397,7 @@ async def returned_types(
     out: ReturnedTypes = {}
     for datasource, by_name in names.datasets.items():
         components = _component_digests(datasets_by_datasource[datasource])
+        stand_ins = _typing_variables(datasets_by_datasource[datasource])
         for dataset in datasets_by_datasource[datasource]:
             if dataset.name not in by_name:
                 continue
@@ -370,7 +409,8 @@ async def returned_types(
                    components[dataset.name])
             typed = kept.get(key)
             if typed is None:
-                typed = await _dataset_types(engine, dataset=dataset, metrics=metrics, calls=calls)
+                typed = await _dataset_types(engine, dataset=dataset, metrics=metrics, calls=calls,
+                                             variables=stand_ins[dataset.name])
                 kept.put(key, typed)
             out.setdefault(datasource, {})[dataset.name] = {
                 **{_ref(m): typed[_ref(m)] for m in metrics if _ref(m) in typed},

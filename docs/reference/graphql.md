@@ -414,16 +414,18 @@ or a list of those. To send two values of one variable in one request, select th
 
 - A variable with a default is optional. If you leave it out, or pass `null`, the default applies.
 - A variable with no default that the dataset's SQL, a filter or a field uses is required, and then `variables`
-  itself is required. SLayer refuses a request without the value with `INVALID_QUERY`. `POST /query` does not refuse
-  that query: it compares the placeholder as text and returns no rows, or a database error.
+  itself is required. SLayer refuses a request without the value with `INVALID_QUERY`, as `POST /query` refuses the
+  same body.
 - A variable with no default that only saved metrics use is optional, and its description names those metrics. A
   dataset field that reads one of them without the value fails with `BAD_QUERY` and the undefined-variable error of
   `POST /query`; one that reads none of them runs.
 - The object also has a key for each variable in the SQL, a filter, a field or a saved metric of a dataset that you
   can reach through relationship fields. Such a key is always optional, and its description names the dataset. A
   saved metric read through a relationship takes your value, else its own dataset's default. If that dataset gives the
-  variable no default and you read it without a value, you get the answer of `POST /query` for the same body: the
-  undefined-variable error for a metric, or rows that can hold `null` where you expect values for its SQL or a filter.
+  variable no default and you read it without a value, the field fails with `BAD_QUERY` and the undefined-variable
+  error of `POST /query`.
+- The schema types each saved metric and each function under `aggregate` with every variable at the dataset's
+  default, else `0`; these values never reach a request.
 - One value in `variables` holds at most `SLAYER_GRAPHQL_MAX_LIST_VALUES` list elements, counted through every level
   of nesting.
 
