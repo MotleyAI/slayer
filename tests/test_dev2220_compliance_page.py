@@ -1,23 +1,29 @@
 """Spec: compatibility/ossie-compliance › The compliance page states what the gate proves.
 
-Its lists, per-engine Layer 1 and Layer 2 counts and claims equal the gate's declarations, and it cites the vendored
-revision.
+Its lists, per-engine Layer 1 and Layer 2 counts and claims equal the gate's declarations, and it names the vendored
+release tag and commit. It pins the vendored revision, so it does not run against a fetched corpus.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
+import pytest
 import yaml
 
 import tests._ossie_gate_suite as suite
 import tests._ossie_l2_appendix as appendix
 from tests._dev2220_compliance_gaps import GAPS, REVISION
 from tests._dev2446_required_manifest import ROWS
-from tests._ossie_gate import DISPLAY, TIER1, VENDORED, Declared, expand
+from tests._ossie_gate import CORPUS_ENV, DISPLAY, TIER1, Declared, corpus_root, expand
 from tests._ossie_gate_suite import case_state, cases, query_cases
+
+pytestmark = pytest.mark.skipif(bool(os.environ.get(CORPUS_ENV)),
+                                reason="the page pins the vendored revision; a fetched corpus is not it")
 
 PAGE = Path(__file__).resolve().parent.parent / "docs" / "interfaces" / "ossie-compliance.md"
 CAVEAT = "Expressions inside a query are subject to the listed Layer 1 gaps."
@@ -224,7 +230,38 @@ def test_page_rows_are_read() -> None:
     assert page_counts(section(page, "2")) == {"SQLite": (2, 0, 1)}
 
 
+def provenance() -> dict[str, Any]:
+    return yaml.safe_load((corpus_root() / "provenance.yaml").read_text(encoding="utf-8"))
+
+
 def test_the_page_and_the_cases_cite_the_vendored_revision() -> None:
-    commit = yaml.safe_load((VENDORED / "provenance.yaml").read_text(encoding="utf-8"))["commit"]
+    commit = provenance()["commit"]
     assert commit.startswith(REVISION), "re-vendored: review the compliance claims and gap cases, then bump REVISION"
     assert REVISION in page_text()
+
+
+def release_problems(page: str, pinned: dict[str, Any]) -> list[str]:
+    """Why ``page`` does not name the release tag (when ``pinned`` has one) and the commit ``pinned`` names."""
+    problems = [] if f"`{pinned['commit']}`" in page else [f"the page does not name commit {pinned['commit']}"]
+    if pinned.get("tag"):
+        problems += [] if f"`{pinned['tag']}`" in page else [f"the page does not name release tag {pinned['tag']}"]
+    return problems
+
+
+RC1 = {"commit": "1" * 40, "tag": "apache-ossie-0.3.0-incubating-rc1"}
+FINAL = {"commit": "2" * 40, "tag": "apache-ossie-0.3.0-incubating"}
+
+
+def test_the_page_check_follows_the_pinned_release() -> None:
+    """The page names the pinned release, through the RC1 → release move."""
+    rc1_page = f"Measured against `{RC1['tag']}`, commit `{RC1['commit']}`."
+    final_page = f"Measured against `{FINAL['tag']}`, commit `{FINAL['commit']}`."
+    assert release_problems(rc1_page, RC1) == []
+    assert len(release_problems(rc1_page, FINAL)) == 2
+    assert release_problems(final_page, FINAL) == []
+    assert release_problems(f"commit `{RC1['commit']}`", RC1) == [f"the page does not name release tag {RC1['tag']}"]
+    assert release_problems(f"commit `{RC1['commit']}`", {"commit": RC1["commit"]}) == []
+
+
+def test_the_page_names_the_pinned_release() -> None:
+    assert release_problems(page_text(), provenance()) == []

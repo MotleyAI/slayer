@@ -1,4 +1,4 @@
-"""Spec: compatibility/ossie-compliance › A re-vendor surfaces each new failure as a gap: collection succeeds."""
+"""Spec: compatibility/ossie-compliance › The scheduled corpus selection collects over the corpus root."""
 
 from __future__ import annotations
 
@@ -7,32 +7,30 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
+import pytest
 
 from tests._ossie_gate import CORPUS_ENV, corpus_root
 
 ROOT = Path(__file__).resolve().parent.parent
-WORKFLOW = ROOT / ".github" / "workflows" / "ossie-compliance.yml"
+SELECTION = "ossie_corpus and not integration"
 
 
-def in_process_suites() -> list[str]:
-    """The test files the scheduled workflow's in-process job runs."""
-    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["in-process"]["steps"]
-    (command,) = [s["run"] for s in steps if "pytest" in s.get("run", "")]
-    return [arg for arg in command.split() if arg.startswith("tests/") and arg.endswith(".py")]
-
-
-def test_the_suites_are_read_from_the_workflow() -> None:
-    suites = in_process_suites()
-    assert {"tests/test_ossie_gate.py", "tests/test_ossie_query_cases.py", "tests/test_dev2243_corpus.py"} <= set(suites)
-    assert all((ROOT / s).is_file() for s in suites)
-
-
-def test_the_gate_suites_collect_over_the_corpus() -> None:
-    """Collection succeeds."""
-    run = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *in_process_suites()],
+@pytest.fixture(scope="module")
+def collection() -> subprocess.CompletedProcess[str]:
+    """The scheduled in-process selection, collected over the corpus root."""
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-m", SELECTION, "tests"],
         cwd=ROOT, env={**os.environ, CORPUS_ENV: str(corpus_root())}, capture_output=True, text=True, check=False,
-        timeout=600)
-    assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
-    assert " error" not in run.stdout.splitlines()[-1], run.stdout[-4000:]
+        timeout=900)
+
+
+def test_the_selection_holds_the_gate_suites(collection: subprocess.CompletedProcess[str]) -> None:
+    files = {line.split("::", 1)[0] for line in collection.stdout.splitlines() if "::" in line}
+    assert {"tests/test_ossie_gate.py", "tests/test_ossie_query_cases.py", "tests/test_dev2243_corpus.py"} <= files
+    assert not any(f.startswith("tests/integration/") for f in files)
+
+
+def test_the_gate_suites_collect_over_the_corpus(collection: subprocess.CompletedProcess[str]) -> None:
+    """Collection succeeds."""
+    assert collection.returncode == 0, collection.stdout[-4000:] + collection.stderr[-4000:]
+    assert " error" not in collection.stdout.splitlines()[-1], collection.stdout[-4000:]

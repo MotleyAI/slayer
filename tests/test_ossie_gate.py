@@ -17,7 +17,8 @@ from slayer.core.errors import DuplicateMetricNameError, OssieQueryError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2446_required_manifest import ROWS, Row
 from tests._ossie_gate import (
-    IN_PROCESS, TIER1, cell_marks, declaration_problems, gap, mark_cell, passes, refused_by_default,
+    IN_PROCESS, PASS, TIER1, Declared, cell_marks, declaration_problems, expand, gap, mark_cell, passes,
+    refused_by_default,
 )
 from tests._ossie_gate_fixtures import (
     APPENDIX_TABLES, FileProvider, Table, file_provider, layer1_engine, mixed_case_engine, query_engine, query_fixture,
@@ -131,10 +132,10 @@ def test_the_compile_check_has_one_state_per_case() -> None:
 
 
 def test_a_gap_names_each_checks_error() -> None:
-    declared = gap("DEV-2677", OssieQueryError, default=DuplicateMetricNameError, compile=AssertionError)
+    declared = gap("DEV-0", OssieQueryError, default=DuplicateMetricNameError, compile=AssertionError)
     assert [m.kwargs["raises"] for check in ("strict", "default", "compile") for m in cell_marks(declared, check)] == [
         OssieQueryError, DuplicateMetricNameError, AssertionError]
-    assert cell_marks(gap("DEV-2677", AssertionError), "default") == ()
+    assert cell_marks(gap("DEV-0", AssertionError), "default") == ()
 
 
 def test_a_default_refusal_is_declared_on_a_passing_case_only() -> None:
@@ -143,21 +144,15 @@ def test_a_default_refusal_is_declared_on_a_passing_case_only() -> None:
     assert (declared.state, declared.default_refusal) == ("pass", DuplicateMetricNameError)
     assert cell_marks(declared, "strict") == cell_marks(declared, "default") == ()
     assert declaration_problems({"a26": (declared,)}, ["a26"]) == []
-    bad = gap("DEV-2677", AssertionError).model_copy(update={"default_refusal": DuplicateMetricNameError})
+    bad = gap("DEV-0", AssertionError).model_copy(update={"default_refusal": DuplicateMetricNameError})
     assert declaration_problems({"a26": (bad,)}, ["a26"]) == ["a26: only a passing case is refused by default"]
 
 
-@pytest.mark.parametrize("name", ["a24_duplicate_names_across_branches", "a26_duplicate_names_across_branches"])
+@pytest.mark.parametrize("name", ["a26_duplicate_names_across_branches"])
 def test_one_alias_for_two_entries_is_refused_only_natively(name: str) -> None:
     for engine in TIER1:
         declared = case_state(name, engine)
         assert (declared.state, declared.default_refusal) == ("pass", DuplicateMetricNameError)
-
-
-def test_only_a09_on_sql_server_is_a_layer3_gap() -> None:
-    gaps = {(c.name, e): case_state(c.name, e).issue for c in cases() for e in TIER1
-            if case_state(c.name, e).state != "pass"}
-    assert gaps == {("a09_aliases", "tsql"): "DEV-2677"}
 
 
 def _json_result(case: WideCase, **column: str) -> SimpleNamespace:
@@ -177,13 +172,35 @@ def test_a_wrong_expression_fails_a_json_case(column: dict[str, str]) -> None:
     assert (problem is None) == (not column), problem
 
 
+def pin_gap_problems(*declarations: dict[str, tuple[Declared, ...]]) -> list[str]:
+    """Each wide-table or query-case cell declared gap, by case and database."""
+    return [f"{name}: gap on {engine}" for declared in declarations for name, states in sorted(declared.items())
+            for engine, state in expand(name, states).items() if state.state == "gap"]
+
+
+def test_a_new_gap_at_the_pin_fails() -> None:
+    """Spec scenario: A new gap at the pin fails."""
+    declared = {"a09_aliases": (gap("DEV-0", AssertionError, "tsql"), passes(*(e for e in TIER1 if e != "tsql"))),
+                "a01_grand_total": (PASS,)}
+    assert pin_gap_problems(declared) == ["a09_aliases: gap on tsql"]
+
+
+def test_the_pinned_release_has_no_wide_table_or_query_case_gap() -> None:
+    assert pin_gap_problems(CASE_STATES, suite.QUERY_CASE_STATES) == []
+
+
+def test_a_field_selected_bare_and_aliased_passes_on_every_database() -> None:
+    """Spec scenario: A field selected bare and aliased on SQL Server."""
+    assert {case_state("a09_aliases", e) for e in TIER1} == {PASS}
+
+
 def test_every_query_case_is_declared() -> None:
     assert declaration_problems(suite.QUERY_CASE_STATES, [c.name for c in query_cases()]) == []
 
 
 def test_a_gap_is_a_strict_expected_failure_naming_its_issue() -> None:
     """A gap that starts passing fails the run."""
-    (mark,) = cell_marks(gap("DEV-2677", AssertionError, "duckdb"))
+    (mark,) = cell_marks(gap("DEV-0", AssertionError, "duckdb"))
     assert mark.name == "xfail"
-    assert mark.kwargs == {"strict": True, "raises": AssertionError, "reason": "DEV-2677"}
+    assert mark.kwargs == {"strict": True, "raises": AssertionError, "reason": "DEV-0"}
     assert cell_marks(passes("duckdb")) == ()
