@@ -21,7 +21,7 @@
 - [x] 3.3 Minimal payload encoding and fingerprint version 2 in `slayer/core/slayer_extension.py`: version-1 verification kept, default-only relationship and metric entries dropped (`slayer/storage/document_mapping.py`). Verify: 2.3 passes.
 - [x] 3.4 Ontology earlier form: recognise the old shape as a stored earlier form (`slayer/storage/ontology_documents.py`, `slayer/ontology/documents.py`), upgrade it in memory with the warning, and add the ontology kind to `upgrade_store` (`slayer/storage/upgrade.py`) as a `core.document_text` edit under compare-and-swap. Verify: 2.5 and 2.6 pass.
 - [x] 3.5 Make the whole-store release test pass (2.1), fixing what it finds in the upgrade path. Verify: 2.1 passes on all seven corpora × two backends.
-- [ ] 3.6 Extend `tests/fixtures/format_freeze/build.py` to the coverage list and regenerate the corpus. Verify: 2.4 passes.
+- [x] 3.6 Extend `tests/fixtures/format_freeze/build.py` to the coverage list and regenerate the corpus. Verify: 2.4 passes.
 - [x] 3.7 Update the spec's frozen key list per design decision 12 (already in the delta) and check the code matches it. Verify: 2.3's key-list assertion passes.
 
 ## 4. Docs and records (pr-implement)

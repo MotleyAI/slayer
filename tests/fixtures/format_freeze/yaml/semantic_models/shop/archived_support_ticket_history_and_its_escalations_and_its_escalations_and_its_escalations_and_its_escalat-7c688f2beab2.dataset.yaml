@@ -1,0 +1,9 @@
+version: 0.3.0.dev0
+dataset:
+  name: archived_support_ticket_history_and_its_escalations_and_its_escalations_and_its_escalations_and_its_escalations_and_its_escalations_
+  source: ticket_history
+  fields:
+  - name: ticket_id
+    expression:
+      sql: ticket_id
+    datatype: String

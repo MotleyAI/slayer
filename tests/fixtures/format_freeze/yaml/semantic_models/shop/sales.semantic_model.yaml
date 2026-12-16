@@ -52,6 +52,10 @@ datasets:
     ai_context:
       synonyms:
       - area
+  - name: product
+    expression:
+      sql: product
+    datatype: String
   - name: period
     expression:
       sql: period
@@ -118,6 +122,11 @@ datasets:
       data:
         meta:
           owner: finance
+  - name: internal_total
+    expression:
+      sql: SUM(amount)
+    extended_metadata:
+      hidden: true
 - name: eu_customers
   source:
     kind: table
@@ -144,6 +153,36 @@ datasets:
     expression:
       sql: segment
     datatype: String
+- name: lines
+  source: main.lines
+  primary_key:
+  - line_id
+  fields:
+  - name: line_id
+    expression:
+      sql: line_id
+    datatype: String
+  - name: note
+    expression:
+      sql: note
+    datatype: String
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: String
+  - name: product
+    expression:
+      sql: product
+    datatype: String
+- name: products
+  source: main.products
+  primary_key:
+  - product
+  fields:
+  - name: product
+    expression:
+      sql: product
+    datatype: String
 relationships:
 - name: orders_to_customers
   from: orders
@@ -158,6 +197,30 @@ relationships:
     data:
       tests:
       - relationships
+- name: orders_to_lines
+  from: orders
+  to: lines
+  from_columns:
+  - order_id
+  to_columns:
+  - order_id
+  cardinality: OneToMany
+- name: lines_to_products
+  from: lines
+  to: products
+  from_columns:
+  - product
+  to_columns:
+  - product
+  cardinality: ManyToOne
+- name: customers_to_eu
+  from: customers
+  to: eu_customers
+  from_columns:
+  - code
+  to_columns:
+  - code
+  cardinality: OneToOne
 metrics:
 - name: revenue_per_customer
   expression:

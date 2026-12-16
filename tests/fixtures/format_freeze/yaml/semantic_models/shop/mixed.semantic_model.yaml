@@ -1,0 +1,14 @@
+version: 0.3.0.dev0
+name: mixed
+datasets:
+- name: refunds
+  source: refunds
+  primary_key:
+  - refund_id
+  fields:
+  - name: refund_id
+    expression:
+      sql: refund_id
+    datatype: String
+- name: credits
+  iri: credits.dataset.yaml
