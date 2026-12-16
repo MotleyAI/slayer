@@ -45,7 +45,8 @@ def _orders_node(document: str) -> FieldNode:
     [operation] = parse(document).definitions
     assert isinstance(operation, OperationDefinitionNode)
     [shop] = operation.selection_set.selections
-    assert isinstance(shop, FieldNode) and shop.selection_set is not None
+    assert isinstance(shop, FieldNode)
+    assert shop.selection_set is not None
     [orders] = shop.selection_set.selections
     assert isinstance(orders, FieldNode)
     return orders
@@ -88,7 +89,8 @@ def test_a_call_is_a_frozen_dict_key() -> None:
 def test_the_text_key_is_gone() -> None:
     for module in pkgutil.iter_modules(slayer.graphql.__path__):
         names = vars(importlib.import_module(f"slayer.graphql.{module.name}"))
-        assert "call_segment" not in names and "split_segment" not in names, module.name
+        assert "call_segment" not in names, module.name
+        assert "split_segment" not in names, module.name
 
 
 # --- resolution ---
@@ -99,7 +101,8 @@ def test_resolution_reads_the_call(entry: DatasetEntry) -> None:
     assert resolved is not None
     assert (resolved.call, resolved.field) == (HIGH, "amount")
     count = entry.resolve(("aggregate", "count"))
-    assert count is not None and count.call is None
+    assert count is not None
+    assert count.call is None
     assert entry.resolve(("aggregate", Call.of("nope", arguments={}), "amount")) is None
 
 
@@ -138,6 +141,7 @@ def test_one_function_under_distinct_arguments(entry: DatasetEntry) -> None:
                            order_by=[{"aggregate": {"trimmed_mean": {"high": 100.0, "amount": "desc"}}}],
                            limit=None, offset=None)
     query = translated.query
+    assert query.metrics is not None
     assert [(m.metric, m.alias) for m in query.metrics] == [
         ("count(orders.*)", "_m0"), ("trimmed_mean(orders.amount, high={__slayer_w0})", "_m1"),
         ("trimmed_mean(orders.amount, low={__slayer_w1}, high={__slayer_w2})", "_m2"),

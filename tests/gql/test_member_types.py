@@ -216,9 +216,9 @@ def test_a_load_warned_field_stands_only_for_itself() -> None:
             a.model_copy(update={"load_warning": "cannot run"}) if warned else a,
             DatasetField(name="b", datatype=DataType.STRING)])
 
-    shared = _representatives(dataset(warned=False), functions={"max": OfferedFunction(fields=["a", "b"])}, left_out=set())
+    shared = _representatives(dataset(warned=False), functions={"max": OfferedFunction(fields=["a", "b"])})
     assert len(set(shared.values())) == 1
-    alone = _representatives(dataset(warned=True), functions={"max": OfferedFunction(fields=["a", "b"])}, left_out=set())
+    alone = _representatives(dataset(warned=True), functions={"max": OfferedFunction(fields=["a", "b"])})
     assert len(alone) == 2
     assert alone == {call: call for call in alone}
 

@@ -12,17 +12,17 @@
 
 ## 2. Typed call key (pr-implement)
 
-- [ ] 2.1 Add `Call` and `SchemaPath` to `slayer/graphql/catalog.py` (design D1, D2); verify 1.1 passes
-- [ ] 2.2 `DatasetSpec.aggregation` and `DatasetEntry.resolve` read `(Call, field)`; `Resolved` holds `call` in
+- [x] 2.1 Add `Call` and `SchemaPath` to `slayer/graphql/catalog.py` (design D1, D2); verify 1.1 passes
+- [x] 2.2 `DatasetSpec.aggregation` and `DatasetEntry.resolve` read `(Call, field)`; `Resolved` holds `call` in
   place of `function` and `arguments` (D4)
-- [ ] 2.3 Build `Call`s in `selected`, `_aggregate_leaves` and `_Builder._aggregate`; `_Builder.resolve` adds only
+- [x] 2.3 Build `Call`s in `selected`, `_aggregate_leaves` and `_Builder._aggregate`; `_Builder.resolve` adds only
   the `site`; `wording` and `_Builder._calls` read the `Call` (D3, D4)
-- [ ] 2.4 Every output function field resolves by its `Call` in `types._function_field` (D5); verify 1.2 passes
-- [ ] 2.5 Remove `call_segment`, `split_segment` and `catalog`'s `json` import; verify 1.4 passes
+- [x] 2.4 Every output function field resolves by its `Call` in `types._function_field` (D5); verify 1.2 passes
+- [x] 2.5 Remove `call_segment`, `split_segment` and `catalog`'s `json` import; verify 1.4 passes
 
 ## 3. Field choices once (pr-implement)
 
-- [ ] 3.1 `_caller_parameters` returns each field parameter's choices; `OfferedFunction` carries them;
+- [x] 3.1 `_caller_parameters` returns each field parameter's choices; `OfferedFunction` carries them;
   `members._stand_ins` and `catalog._parameters` read them, and `parameter_choices` keeps its one caller (D6);
   verify 1.3 passes
 
@@ -30,5 +30,5 @@
 
 - [ ] 4.1 The GraphQL suites (`tests/gql/`, `tests/test_graphql*.py`, `tests/test_aggregation_eligibility.py`) pass
   unchanged, `tests/gql/golden/shop_schema.graphql` untouched
-- [ ] 4.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and
+- [x] 4.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and
   `la-arch-check` pass
