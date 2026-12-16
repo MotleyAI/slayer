@@ -30,4 +30,4 @@
 ## 5. Finish
 
 - [x] 5.1 Run the local test scope (`la-affected-tests --base main` plus 1.x files), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline), `poetry run la-arch-check`, `npx likec4 validate architecture/`, and `openspec validate dev-2681-a-saved-metric-that-uses-a-query-variable --strict`; all pass.
-- [ ] 5.2 Before the PR, merge `origin/main` (DEV-2663, PR 772, once merged; DEV-2680 if it landed first, reconciling the overlapping `graphql/*` and `queries/variables` deltas and the shared `_binding_error` code; keep DEV-2680's `DatasetField` `_binding_error` branch in `_check_evaluable` in `slayer/engine/binding.py` beside the metric gate).
+- [x] 5.2 Before the PR, merge `origin/main` (DEV-2663, PR 772, once merged; DEV-2680 if it landed first, reconciling the overlapping `graphql/*` and `queries/variables` deltas and the shared `_binding_error` code; keep DEV-2680's `DatasetField` `_binding_error` branch in `_check_evaluable` in `slayer/engine/binding.py` beside the metric gate).
