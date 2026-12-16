@@ -1253,10 +1253,7 @@ class UnresolvedPlaceholderError(SlayerError):
             cls_name=type(self).__name__,
             summary=f"{{{name}}} looks like a variable placeholder, but no value was substituted into it.",
             location=repr(expression),
-            suggestion=(
-                f"supply {name!r} through `variables` (a saved metric reached through a relationship "
-                "is not substituted); write `{{` / `}}` for literal braces."
-            ),
+            suggestion=f"supply {name!r} through `variables`; write `{{{{` / `}}}}` for literal braces.",
         ))
 
 

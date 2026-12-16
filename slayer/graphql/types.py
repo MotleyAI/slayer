@@ -323,7 +323,7 @@ class _DatasetTypes:
 
 def _variable_description(variable: RootVariable, *, root: str) -> str:
     """The description of one field of a variables input: the datasets that read the variable when the root dataset
-    is not the only one, its default, and which datasets need a value."""
+    is not the only one, its default, and what needs a value: a dataset, or the saved metrics that alone read it."""
     others = [d for d in variable.datasets if d != root]
     readers = f" of {', '.join(variable.datasets)}" if others else ""
     about = f"The query variable {variable.name}{readers}."
@@ -331,16 +331,25 @@ def _variable_description(variable: RootVariable, *, root: str) -> str:
         about += f" Without a value, the default applies: {encode_json(variable.default)}."
     if variable.required:
         about += " The dataset sets no default, so a value is required."
-    needing = [d for d in variable.undefaulted if d != root]
+    needing = [d for d in variable.undefaulted if d != root and d not in variable.metrics]
     if needing:
         about += (f" {', '.join(needing)} {'sets' if len(needing) == 1 else 'set'} no default, so a query that reads "
                   f"{'it' if len(needing) == 1 else 'one of them'} needs the value.")
-    return about
+    return about + "".join(_metrics_needing(dataset, metrics=metrics, root=root)
+                           for dataset, metrics in variable.metrics.items())
+
+
+def _metrics_needing(dataset: str, *, metrics: list[str], root: str) -> str:
+    """The sentence naming the saved ``metrics`` of ``dataset`` that alone read a variable it gives no default."""
+    named = f"the saved metric{'s' if len(metrics) > 1 else ''} {', '.join(metrics)}"
+    if dataset == root:
+        return f" The dataset sets no default, so a query that reads {named} needs the value."
+    return f" {dataset} sets no default, so a query that reads {named} of {dataset} needs the value."
 
 
 def _variables_argument(entry: DatasetEntry, *, stem: str) -> GraphQLArgument | None:
     """The ``variables`` argument of a dataset root field, or ``None`` when its input has no field: one ``Value``
-    field per variable, non-null where the root dataset gives no default, which makes the argument non-null."""
+    field per variable, non-null where every query on the root dataset needs it, which makes the argument non-null."""
     variables = entry.variables()
     if not variables:
         return None

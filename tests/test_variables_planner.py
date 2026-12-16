@@ -7,6 +7,7 @@ from functools import partial
 import pytest
 
 from slayer.core.enums import DataType
+from slayer.core.errors import VariableError
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.query import (
     DatasetExtension,
@@ -551,10 +552,21 @@ class TestSavedMeasureSubstitution:
         with pytest.raises(ValueError, match="Optional blocks"):
             substitute_dataset_sql_surfaces(dataset=model, variables={"k": 1}, bind_mode_a=_SQLITE_BIND)
 
-    def test_saved_measure_undefined_variable_raises(self) -> None:
+    def test_saved_measure_undefined_variable_is_carried_for_the_read(self) -> None:
         model = _dataset_with_metric("sum(amount) * {k}")
-        with pytest.raises(ValueError, match="Undefined variable 'k'"):
-            substitute_dataset_sql_surfaces(dataset=model, variables={"j": 1}, bind_mode_a=_SQLITE_BIND)
+        out = substitute_dataset_sql_surfaces(dataset=model, variables={"j": 1}, bind_mode_a=_SQLITE_BIND)
+        [metric] = out.metrics
+        assert metric.expression == "sum(amount) * {k}"
+        assert isinstance(metric.binding_error, VariableError)
+        assert "Undefined variable 'k'" in str(metric.binding_error)
+
+    def test_a_failed_metric_rebound_with_the_value_drops_its_error(self) -> None:
+        failed = substitute_dataset_sql_surfaces(
+            dataset=_dataset_with_metric("sum(amount) * {k}"), variables={"j": 1}, bind_mode_a=_SQLITE_BIND)
+        out = substitute_dataset_sql_surfaces(dataset=failed, variables={"k": 2}, bind_mode_a=_SQLITE_BIND)
+        [metric] = out.metrics
+        assert metric.binding_error is None
+        assert metric.expression == "sum(amount) * 2"
 
 
 class TestReExportsMatchCoreQuery:

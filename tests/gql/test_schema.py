@@ -897,7 +897,6 @@ def test_a_dataset_that_needs_a_variable(tmp_path: Path) -> None:
 
 
 def test_a_metric_that_needs_a_variable(tmp_path: Path) -> None:
-    """REST refuses every query on the dataset without the value, so the root field requires it."""
     storage = build_shop(tmp_path)
     above = DatasetMetric(name="above", expression="sum(case when amount > {threshold} then 1 else 0 end)")
     asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={
@@ -905,11 +904,17 @@ def test_a_metric_that_needs_a_variable(tmp_path: Path) -> None:
     client = serving(create_app(storage=storage))
     assert "above" in _fields(client, _type_name(client, "shop", "orders"))
     assert [s for s in _skipped(client) if s["dataset"] == "orders"] == []
-    assert _inputs(client, "shop_orders_Variables") == {"threshold"}
+    found = gql(client, '{ shop: __type(name: "Namespace_shop") { fields { name args { name type { kind } } } } '
+                        'input: __type(name: "shop_orders_Variables") { inputFields { name type { kind } } } }').json()
+    [variables] = [a for f in found["data"]["shop"]["fields"] if f["name"] == "orders"
+                   for a in f["args"] if a["name"] == "variables"]
+    assert variables["type"]["kind"] != "NON_NULL"
+    assert found["data"]["input"]["inputFields"] == [{"name": "threshold", "type": {"kind": "SCALAR"}}]
     rest = client.post("/query", json={"population": "orders", "metrics": ["orders.revenue"]})
-    assert rest.status_code >= 400
-    refused = gql(client, "{ shop { orders { revenue } } }").json()
-    assert [e["extensions"]["code"] for e in refused["errors"]] == ["INVALID_QUERY"]
+    assert rest.status_code == 200, rest.text
+    unread = gql(client, "{ shop { orders { revenue } } }").json()
+    assert "errors" not in unread, unread
+    assert unread["data"]["shop"]["orders"] == [{"revenue": next(iter(rest.json()["data"][0].values()))}]
     given = gql(client, "{ shop { orders(variables: {threshold: 20}) { above } } }").json()
     want = client.post("/query", json={"population": "orders", "metrics": ["orders.above"],
                                        "variables": {"threshold": 20}}).json()["data"][0]
@@ -922,10 +927,13 @@ def test_a_metric_with_a_variable_graphql_cannot_name(tmp_path: Path) -> None:
     asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={
         "metrics": [*orders_dataset().metrics, above]})))
     client = serving(create_app(storage=storage))
-    assert "orders" not in _fields(client, "Namespace_shop")
+    assert "orders" in _fields(client, "Namespace_shop")
+    assert "above" not in _fields(client, _row(client, "orders"))
+    assert "above" not in _fields(client, "shop_orders_Aggregate")
+    for kind in ("Where", "Order"):
+        assert "above" not in _inputs(client, f"shop_orders_{kind}"), kind
     [skip] = [s for s in _skipped(client) if s["dataset"] == "orders"]
-    assert (skip["member"], skip["reason"]) == (None, "needs a variable")
-    assert "above" in skip["detail"]
+    assert (skip["member"], skip["kind"], skip["reason"]) == ("above", "metric", "needs a variable")
 
 
 def _metric_description(client: TestClient, name: str) -> str | None:

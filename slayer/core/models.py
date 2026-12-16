@@ -45,7 +45,7 @@ from slayer.core.enums import (
     builtin_empty_value,
     type_display,
 )
-from slayer.core.errors import AmbiguousAggregationError, AmbiguousReferenceError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError
+from slayer.core.errors import AmbiguousAggregationError, AmbiguousReferenceError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import NAME_PATTERN, folded_collisions, match_name
 from slayer.core import vocabulary
@@ -767,6 +767,8 @@ class MetricBase(BaseModel):
     _template: str | None = PrivateAttr(default=None)
     # The effective variables a whole-``IN`` placeholder left unwritten by binding reads (``parse_bound_expr``).
     _bound_variables: dict[str, Any] = PrivateAttr(default_factory=dict)
+    # Why binding left the text unbound; raised when the metric is read.
+    _binding_error: VariableError | None = PrivateAttr(default=None)
 
     @property
     def text(self) -> str:
@@ -787,6 +789,19 @@ class MetricBase(BaseModel):
         out = self.model_copy(update={self._TEXT: text})
         out._template = self.template
         out._bound_variables = dict(variables)
+        out._binding_error = None
+        return out
+
+    @property
+    def binding_error(self) -> VariableError | None:
+        return self._binding_error
+
+    def unbound(self, error: VariableError) -> Any:
+        """A copy left as its template, carrying the ``error`` its binding raised."""
+        out = self.model_copy(update={self._TEXT: self.template})
+        out._template = None
+        out._bound_variables = {}
+        out._binding_error = error
         return out
 
 
