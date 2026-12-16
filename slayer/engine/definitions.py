@@ -15,7 +15,7 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expression as SqlExpression
 
 from slayer.core.enums import DataType
-from slayer.core.errors import AggInFieldError, FieldExpressionError, QueryTypeError
+from slayer.core.errors import AggInFieldError, FieldExpressionError, QueryTypeError, VariableError
 from slayer.core.field_expression import dialect_entries, portable_text, running_form, unquoted_identifier
 from slayer.core.keys import FieldKey, FieldSqlKey, Phase
 from slayer.core.models import (
@@ -267,7 +267,7 @@ def _resolved_field(
     field: DatasetField, *, dataset: SlayerDataset, datasets: Sequence[SlayerDataset], ds_type: str | None,
     live: ColumnTypes,
 ) -> DatasetField:
-    if field.resolved or field.load_warning is not None:
+    if field.resolved or field.load_warning is not None or field.binding_error is not None:
         return field
     if field.expression is None:
         return field.with_native(None)
@@ -276,7 +276,11 @@ def _resolved_field(
         return field.with_native(form.text, windowed=holds_window(form.text, dialect=dialect_for_ds_type(ds_type).sqlglot_name))
     if unquoted_identifier(form.text) is not None:
         return field.with_native(form.text)
-    native = portable_native(form.text, field=field.name, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live)
+    try:
+        native = portable_native(form.text, field=field.name, dataset=dataset, datasets=datasets, ds_type=ds_type,
+                                 live=live)
+    except VariableError as exc:  # it reads a field lacking a variable's value
+        return field.with_binding_error(exc)
     return field.with_native(native, windowed=holds_window(native, dialect=dialect_for_ds_type(ds_type).sqlglot_name),
                              states_nulls=True)
 

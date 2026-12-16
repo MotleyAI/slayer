@@ -45,7 +45,7 @@ from slayer.core.enums import (
     builtin_empty_value,
     type_display,
 )
-from slayer.core.errors import AmbiguousAggregationError, AmbiguousReferenceError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError
+from slayer.core.errors import AmbiguousAggregationError, AmbiguousReferenceError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import NAME_PATTERN, folded_collisions, match_name
 from slayer.core import vocabulary
@@ -417,6 +417,8 @@ class DatasetField(DatasetPart):
     # Runtime-only: every window order item of the native SQL states its NULL placement (Mode B: Ossie's), which
     # emission keeps written whatever the database's default.
     _states_nulls: bool = PrivateAttr(default=False)
+    # Runtime-only: why a Mode-A surface of this field could not bind; reading the field raises it.
+    _binding_error: VariableError | None = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -506,6 +508,17 @@ class DatasetField(DatasetPart):
     def states_nulls(self) -> bool:
         """Whether every window order item of the definition states its NULL placement, kept as written."""
         return self._states_nulls
+
+    @property
+    def binding_error(self) -> VariableError | None:
+        """Why a Mode-A surface could not bind (kept as its template), else ``None``."""
+        return self._binding_error
+
+    def with_binding_error(self, error: VariableError | None) -> "DatasetField":
+        """A copy recording ``error`` as its ``binding_error``."""
+        out = self.model_copy()
+        out._binding_error = error
+        return out
 
     @property
     def windowed(self) -> bool:
@@ -1495,6 +1508,19 @@ class SlayerDataset(DatasetPart):
     # Runtime-only: key sets unique by construction (a stage's grain, a per-query row number).
     _constructed_keys: tuple[tuple[str, ...], ...] = PrivateAttr(default=())
     _singleton: bool = PrivateAttr(default=False)
+    # Runtime-only: why the dataset's ``sql`` or ``filters`` could not bind; reading its rows raises it.
+    _binding_error: VariableError | None = PrivateAttr(default=None)
+
+    @property
+    def binding_error(self) -> VariableError | None:
+        """Why the ``sql`` or ``filters`` could not bind (kept as templates), else ``None``."""
+        return self._binding_error
+
+    def with_binding_error(self, error: VariableError | None) -> "SlayerDataset":
+        """A copy recording ``error`` as its ``binding_error``."""
+        out = self.model_copy()
+        out._binding_error = error
+        return out
 
     @property
     def stage_versions(self) -> tuple[int | None, ...]:

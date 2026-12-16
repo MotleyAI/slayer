@@ -9,23 +9,23 @@
 
 ## 2. Lexer
 
-- [ ] 2.1 One Mode-A lexer in `slayer/core/query.py`: only `{identifier}` is a placeholder, `{{`/`}}` literal braces, other brace text literal; Mode B untouched. Route `mask_placeholders` (Mode-A use), `resolve_optional_blocks`, `extract_variable_refs` / `dataset_placeholder_names`, `check_mode_a_placeholders` and `field_dependency`'s Mode-A readers through it. Verify: 1.2 passes.
+- [x] 2.1 One Mode-A lexer in `slayer/core/query.py`: only `{identifier}` is a placeholder, `{{`/`}}` literal braces, other brace text literal; Mode B untouched. Route `mask_placeholders` (Mode-A use), `resolve_optional_blocks`, `extract_variable_refs` / `dataset_placeholder_names`, `check_mode_a_placeholders` and `field_dependency`'s Mode-A readers through it. Verify: 1.2 passes.
 
 ## 3. Binding
 
-- [ ] 3.1 `substitute_dataset_sql_surfaces`: Mode-A surfaces always bind; the early return keeps gating only the saved-measure pass. Each failing surface keeps its template and records its `VariableError` in `_binding_error` (on `SlayerDataset` for `sql`/`filters`, on `DatasetField` for `sql`/`filter`/native expression); binding never raises. Add the `{{ }}` hint to the undefined-variable message in `bind_mode_a`. Verify: unit tests in 1.1/1.2 for substitution pass.
-- [ ] 3.2 `bind_read_datasets` / `bind_dataset`: drop `strict_population` and the swallow-and-keep fallback; the population's `_binding_error` raises at bind; every other dataset carries it. Stage rebinds (`_StagePlanner`, `resolve_rebound`, the `stage_source_datasets` rebind in `query_engine.py`) carry their own. Verify: population and stage scenarios of 1.1 pass.
+- [x] 3.1 `substitute_dataset_sql_surfaces`: Mode-A surfaces always bind; the early return keeps gating only the saved-measure pass. Each failing surface keeps its template and records its `VariableError` in `_binding_error` (on `SlayerDataset` for `sql`/`filters`, on `DatasetField` for `sql`/`filter`/native expression); binding never raises. Add the `{{ }}` hint to the undefined-variable message in `bind_mode_a`. Verify: unit tests in 1.1/1.2 for substitution pass.
+- [x] 3.2 `bind_read_datasets` / `bind_dataset`: drop `strict_population` and the swallow-and-keep fallback; the population's `_binding_error` raises at bind; every other dataset carries it. Stage rebinds (`_StagePlanner`, `resolve_rebound`, the `stage_source_datasets` rebind in `query_engine.py`) carry their own. Verify: population and stage scenarios of 1.1 pass.
 
 ## 4. Refusal points
 
-- [ ] 4.1 `_emit_relation` (`slayer/sql/generator.py`): a dataset with `_binding_error` raises it; windowed columns it materialises are checked there too. Verify: related-model scenarios of 1.1 pass, unread ones still run.
-- [ ] 4.2 `_check_evaluable` (`slayer/engine/binding.py`): a column with `_binding_error` raises it where it binds, derived-column definitions included; planning analyses (`field_dependency`, `reference_closure`, `dataset_reads`, `compile/stages`) treat such a column as unanalysable, never parse its template. Verify: column scenarios of 1.1 pass, including bare placeholders on SQLite.
+- [x] 4.1 `_emit_relation` (`slayer/sql/generator.py`): a dataset with `_binding_error` raises it; windowed columns it materialises are checked there too. Verify: related-model scenarios of 1.1 pass, unread ones still run.
+- [x] 4.2 `_check_evaluable` (`slayer/engine/binding.py`): a column with `_binding_error` raises it where it binds, derived-column definitions included; planning analyses (`field_dependency`, `reference_closure`, `dataset_reads`, `compile/stages`) treat such a column as unanalysable, never parse its template. Verify: column scenarios of 1.1 pass, including bare placeholders on SQLite.
 
 ## 5. GraphQL
 
-- [ ] 5.1 Field-only root variables nullable, and an unnameable undefaulted field-only variable skips the field (and fields reading it) as `kind="field"` / `needs a variable`: on DEV-2681's per-kind split in `slayer/graphql/catalog.py` if merged, else minimally on the current `dataset_variables`. Verify: GraphQL tests of 1.5 pass.
+- [x] 5.1 Field-only root variables nullable, and an unnameable undefaulted field-only variable skips the field (and fields reading it) as `kind="field"` / `needs a variable`: on DEV-2681's per-kind split in `slayer/graphql/catalog.py` if merged, else minimally on the current `dataset_variables`. Verify: GraphQL tests of 1.5 pass.
 
 ## 6. Docs and finish
 
-- [ ] 6.1 Update `docs/concepts/datasets.md` (replace the "Variable-free executions treat braces as literals" bullet with the always-bind rule, the per-read refusal and the lexing rule), `docs/concepts/references.md:25`, `docs/examples/14_variable_substitution/variable_substitution.md`; edit the notebook's matching cell and re-run it with `jupyter nbconvert --to notebook --execute --inplace`. Verify: grep finds no "variable-free" brace contract left.
-- [ ] 6.2 Run the local test scope (`la-affected-tests --base main` plus GraphQL, Mode-A, Cube-import and optional-block suites), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors), `la-arch-check`, and `openspec validate dev-2680-a-query-variable-with-no-value-and-no-default --strict`.
+- [x] 6.1 Update `docs/concepts/datasets.md` (replace the "Variable-free executions treat braces as literals" bullet with the always-bind rule, the per-read refusal and the lexing rule), `docs/concepts/references.md:25`, `docs/examples/14_variable_substitution/variable_substitution.md`; edit the notebook's matching cell and re-run it with `jupyter nbconvert --to notebook --execute --inplace`. Verify: grep finds no "variable-free" brace contract left.
+- [x] 6.2 Run the local test scope (`la-affected-tests --base main` plus GraphQL, Mode-A, Cube-import and optional-block suites), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors), `la-arch-check`, and `openspec validate dev-2680-a-query-variable-with-no-value-and-no-default --strict`.

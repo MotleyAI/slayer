@@ -41,6 +41,7 @@ from slayer.core.errors import (
     DatasetFieldCycleError,
     DatasetFilterCycleError,
     QueryBackedCycleError,
+    VariableError,
     UnknownReferenceError,
 )
 from slayer.core.enums import RANK_FAMILY_TRANSFORMS
@@ -6424,7 +6425,14 @@ class SQLGenerator:
         when ``None``)."""
         if is_spine(dataset):
             return self._spine_relation(alias=alias)
+        if dataset.binding_error is not None:
+            raise dataset.binding_error
         windowed = [c for c in dataset.fields if c.windowed] if windows is None or windows else []
+        failed = next((c.binding_error for c in windowed if c.binding_error is not None and c.name in (windows or ())),
+                      None)
+        if failed is not None:
+            raise failed
+        windowed = [c for c in windowed if c.binding_error is None]
         outer_alias, alias = alias, (dataset.name if windowed else alias)
         filters = list(dataset.filters or [])
         if not filters:
@@ -8358,6 +8366,7 @@ def _build_planned_stages_ast(
     root_entries: List[CteEntry] = []
     root_final: Optional[exp.Select] = None
     seeds: Set[str] = set(planned_queries[-1].stage_reads)
+    unbuilt: Dict[str, VariableError] = {}
     for planned in planned_queries:
         relation = _stage_relation(planned=planned, is_root=planned is planned_queries[-1])
         stage_bundle = planned.stage_bundle
@@ -8372,21 +8381,27 @@ def _build_planned_stages_ast(
         generator._gen_splice_chain = stage_bundle.splice_chain
         generator._gen_splice_failures = stage_bundle.splice_failures
         spliced = is_spliced(planned)
-        if planned.relation is not None:
-            assert relation is not None
-            with generator._stage_scope(relation):
-                body = generator._joined_stage(planned, bundle=stage_bundle)
-            stage_entries.append(CteEntry(name=relation, query=body, depends_on=list(planned.stage_reads)))
-            continue
-        with generator._stage_scope(relation), generator._in_zone(stage_bundle):
-            statement = generator._build_from_planned(
-                planned, bundle=stage_bundle, reuse_allocator=True,
-            )
-            if relation is None:
-                root_entries, root_final = generator._split_root_ctes(statement)
-                root_entries = _with_stage_reads(entries=root_entries, reads=planned.stage_reads)
+        try:
+            if planned.relation is not None:
+                assert relation is not None
+                with generator._stage_scope(relation):
+                    body = generator._joined_stage(planned, bundle=stage_bundle)
+                stage_entries.append(CteEntry(name=relation, query=body, depends_on=list(planned.stage_reads)))
                 continue
-            hoisted, body = generator._split_ast_ctes(statement)
+            with generator._stage_scope(relation), generator._in_zone(stage_bundle):
+                statement = generator._build_from_planned(
+                    planned, bundle=stage_bundle, reuse_allocator=True,
+                )
+                if relation is None:
+                    root_entries, root_final = generator._split_root_ctes(statement)
+                    root_entries = _with_stage_reads(entries=root_entries, reads=planned.stage_reads)
+                    continue
+                hoisted, body = generator._split_ast_ctes(statement)
+        except VariableError as exc:
+            if relation is None:
+                raise
+            unbuilt[relation] = exc  # raised only if the statement reads this stage
+            continue
         if not spliced:
             seeds.update([relation, *(h.name for h in hoisted)])
         stage_entries.extend(_with_stage_reads(entries=hoisted, reads=planned.stage_reads))
@@ -8405,6 +8420,10 @@ def _build_planned_stages_ast(
     entries = reachable_cte_entries(
         entries=shared.entries, seeds={shared.survivor.get(s, s) for s in seeds},
     )
+    read = {*seeds, *(d for e in entries for d in e.depends_on)}
+    unread_failure = next((exc for name, exc in unbuilt.items() if name in read), None)
+    if unread_failure is not None:
+        raise unread_failure
     kept = _kept_stage_relations(
         planned_queries, emitted={e.name for e in entries},
         stage_relations=generator._gen_stage_relations, survivor=shared.survivor,

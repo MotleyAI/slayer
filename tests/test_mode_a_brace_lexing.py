@@ -103,7 +103,8 @@ async def test_an_identifier_in_braces_is_a_placeholder(backend: str, kind: str)
     assert extract_dataset_variables(dataset).required == ["abc"]
     with pytest.raises(VariableError, match="Undefined variable 'abc'") as raised:
         await _count(backend, dataset, metric, None)
-    assert "{{" in str(raised.value) and "}}" in str(raised.value)
+    assert "{{" in str(raised.value)
+    assert "}}" in str(raised.value)
 
 
 # --- one classification for every Mode-A reader ---
@@ -148,5 +149,6 @@ async def test_a_derived_field_over_literal_braces_reads_its_reference(backend: 
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_a_placeholder_in_a_comment_beside_literal_braces_is_refused_at_save(backend: str) -> None:
     async with seed_engine(backend, datasets=[codes()], extra_tables=(CODES,)) as eng:
+        commented = codes(filters=["code = '{a,b}' /* {c} */"])
         with pytest.raises(ValueError, match=LITERAL_VALUES):
-            await eng.save_dataset(codes(filters=["code = '{a,b}' /* {c} */"]))
+            await eng.save_dataset(commented)

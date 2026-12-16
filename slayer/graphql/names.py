@@ -21,12 +21,13 @@ from slayer.core.enums import TEMPORAL_DATATYPES
 from slayer.core.errors import SlayerError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import SlayerDataset
-from slayer.core.query import extract_dataset_variables, reserved_query_variable
+from slayer.core.query import extract_dataset_variables, extract_variable_refs, reserved_query_variable
 from slayer.core.relationship_search import addressable_hops, unaddressable_pairs
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token
 from slayer.core.spine_names import TIME_SPINE_DATASET
 from slayer.core.syntax import variable_names
 from slayer.core.warnings import GraphQLNameWarning, SlayerWarning
+from slayer.engine.field_dependency import definition_reads
 from slayer.engine.param_binding import aggregation_parameter_names
 from slayer.engine.query_engine import SlayerQueryEngine
 
@@ -186,6 +187,19 @@ def hop_field_name(edge: OrientedRelationship) -> str:
     return adjusted_name(token) if token == edge.to else token
 
 
+def _member_problem(
+    member: str, *, name: str, kind: MemberKind, needing: dict[str, list[str]], taken: dict[str, str],
+) -> tuple[SkipReason, str] | None:
+    """Why a member is left out: its name, a variable it needs that GraphQL cannot name, or a name already taken."""
+    problem = name_problem(name, member=True)
+    if problem is None and kind == "field" and member in needing:
+        problem = _NEEDS_A_VARIABLE, f"it needs the variable {', '.join(needing[member])}, which a GraphQL client " \
+                                     "cannot name"
+    if problem is None and name in taken:
+        problem = "collision", f"the {taken[name]} {name!r} has the name"
+    return problem
+
+
 def unexposed_members(
     dataset: SlayerDataset, *, datasource: str, universe: dict[str, SlayerDataset], exposed: Collection[str],
 ) -> list[SkippedName]:
@@ -199,10 +213,9 @@ def unexposed_members(
         *((canonical_token(e), hop_field_name(e), "relationship")
           for e in graphql_hops(dataset, universe=universe, exposed=exposed)),
     ]
+    needing = fields_needing_variables(dataset)
     for member, name, kind in named:
-        problem = name_problem(name, member=True)
-        if problem is None and name in taken:
-            problem = "collision", f"the {taken[name]} {name!r} has the name"
+        problem = _member_problem(member, name=name, kind=kind, needing=needing, taken=taken)
         if problem is None:
             taken[name] = kind
         else:
@@ -360,7 +373,8 @@ def _variable_problem(dataset: SlayerDataset) -> tuple[SkipReason, str] | None:
     reserved = reserved_query_variable(dataset)
     if reserved is not None:
         return _RESERVED_NAME, f"its query variable {reserved!r} starts with the reserved '__slayer_'"
-    required = [name for name in extract_dataset_variables(dataset).required if not nameable_variable(name)]
+    required = [name for name in extract_dataset_variables(dataset, fields=False).required
+                if not nameable_variable(name)]
     if not required:
         return None
     metrics = [name for name, _variables in metrics_needing_variables(dataset)]
@@ -381,6 +395,28 @@ def metrics_needing_variables(dataset: SlayerDataset) -> list[tuple[str, list[st
         if needed and metric.name is not None:
             out.append((metric.name, needed))
     return out
+
+
+def fields_needing_variables(dataset: SlayerDataset) -> dict[str, list[str]]:
+    """Each field whose own SQL or filter, or the definition of a field of its dataset it reads, needs a variable the
+    dataset gives no default and a GraphQL client cannot name, with those variables."""
+    defaults = set(dataset.query_variables or {})
+    needed: dict[str, set[str]] = {}
+    for field in dataset.fields:
+        bare = {name for text in (field.definition_sql, field.filter, *field.native_texts) if text
+                for name in extract_variable_refs(text)[0]}
+        needed[field.name] = {v for v in bare - defaults if not nameable_variable(v)}
+    own = {dataset.name: dataset}
+    reads = {f.name: {leaf for owner, leaf in definition_reads(field=f, host=dataset, reachable=own)
+                      if owner == dataset.name and leaf != f.name} for f in dataset.fields}
+    changed = True
+    while changed:
+        changed = False
+        for name, read in reads.items():
+            grown = needed[name].union(*(needed.get(r, set()) for r in read))
+            changed = changed or grown != needed[name]
+            needed[name] = grown
+    return {name: sorted(found) for name, found in needed.items() if found}
 
 
 def _queryable(
@@ -628,6 +664,15 @@ def _unaddressable(
     return out
 
 
+def _warns(skip: SkippedName) -> bool:
+    """Whether a skip of a dataset or member gets a save warning for its reason."""
+    if skip.functions:
+        return False
+    if skip.kind == "dataset":
+        return skip.reason in ("collision", _COINCIDING_TYPE_NAMES)
+    return not (skip.kind == "field" and skip.reason == _NEEDS_A_VARIABLE)
+
+
 def graphql_name_warnings(
     *, before: dict[str, list[SlayerDataset]], after: dict[str, list[SlayerDataset]], saved: SlayerDataset,
     data_source_types: Mapping[str, str | None] | None = None, rules: MemberRules | None = None,
@@ -641,10 +686,8 @@ def graphql_name_warnings(
     for skip in graphql_names(after, data_source_types=data_source_types, rules=rules).skipped:
         own = (skip.datasource, skip.dataset) == (saved.data_source, saved.name)
         kind = skip.kind
-        if skip.dataset is None or skip.functions or kind in ("datasource", "semantic_model", "granularity") or not (
-                own or _identity(skip) not in was):
-            continue
-        if skip.kind == "dataset" and skip.reason not in ("collision", _COINCIDING_TYPE_NAMES):
+        if skip.dataset is None or kind in ("datasource", "semantic_model", "granularity") or not _warns(skip) \
+                or not (own or _identity(skip) not in was):
             continue
         warned.append(GraphQLNameWarning(
             data_source=skip.datasource, dataset=skip.dataset, member=skip.member, member_kind=kind,

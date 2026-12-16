@@ -70,7 +70,8 @@ async def refused(engine: SlayerQueryEngine, monkeypatch: pytest.MonkeyPatch, qu
     message = str(raised.value)
     assert f"Undefined variable '{name}'" in message
     assert repr(where) in message, message
-    assert "{{" in message and "}}" in message, message
+    assert "{{" in message, message
+    assert "}}" in message, message
     assert executed == []
 
 
@@ -235,22 +236,25 @@ async def test_a_model_with_an_undefaulted_placeholder_still_saves(backend: str)
         await eng.save_dataset(customers(**QUOTED))
         await eng.save_dataset(eu)
         saved, saved_eu = await eng.storage.get_dataset("customers"), await eng.storage.get_dataset("eu_customers")
-    assert saved is not None and saved_eu is not None
+    assert saved is not None
+    assert saved_eu is not None
     assert (saved.filters, saved_eu.sql) == (QUOTED["filters"], MODEL_SQL["sql"])
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_a_placeholder_in_a_non_literal_position_is_still_refused_at_save(backend: str) -> None:
     async with seed_engine(backend) as eng:
+        anywhere = customers(name="anywhere", sql_table=None, sql="SELECT * FROM {table}")
         with pytest.raises(ValueError, match="variables supply literal values"):
-            await eng.save_dataset(customers(name="anywhere", sql_table=None, sql="SELECT * FROM {table}"))
+            await eng.save_dataset(anywhere)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_saving_a_query_backed_dataset_whose_stage_has_no_value_is_refused(backend: str) -> None:
     async with seed_engine(backend, datasets=seed_datasets(customers=customers(**QUOTED))) as eng:
+        query_backed = _query_backed()
         with pytest.raises(VariableError, match="Undefined variable 'region'"):
-            await eng.save_dataset(_query_backed())
+            await eng.save_dataset(query_backed)
 
 
 # --- saved metrics keep their binding ---
@@ -263,5 +267,17 @@ async def test_an_unread_saved_metric_with_no_value_keeps_its_refusal(backend: s
     orders = base.model_copy(update={"metrics": [*base.metrics, DatasetMetric(name="scaled_total",
                                                                                expression="sum(amount) * {k}")]})
     async with seed_engine(backend, datasets=seed_datasets(orders=orders)) as eng:
+        query = _query(population="orders", metrics=["sum(orders.amount)"], variables=variables)
         with pytest.raises(VariableError, match="Undefined variable 'k'"):
-            await eng.execute(_query(population="orders", metrics=["sum(orders.amount)"], variables=variables))
+            await eng.execute(query)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_an_unread_portable_field_with_no_value_keeps_its_refusal(backend: str) -> None:
+    base = orders_dataset()
+    scaled = DatasetField(name="pscaled", datatype=DataType.FLOAT, expression="orders.amount * {k}")
+    orders = base.model_copy(update={"fields": [*base.fields, scaled]})
+    async with seed_engine(backend, datasets=seed_datasets(orders=orders)) as eng:
+        query = _query(population="orders", metrics=["sum(orders.amount)"], variables={"other": 1})
+        with pytest.raises(VariableError, match="Undefined variable 'k'"):
+            await eng.execute(query)

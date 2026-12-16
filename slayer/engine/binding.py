@@ -1141,7 +1141,9 @@ def _field_key(field: DatasetField, *, dataset: SlayerDataset, path: Tuple[str, 
 
 
 def _check_evaluable(entity: "DatasetField | DatasetMetric", *, dataset: SlayerDataset) -> None:
-    """Refuse reading a document entity SLayer loads but cannot evaluate yet."""
+    """Refuse reading a document entity SLayer loads but cannot evaluate yet, or a field lacking a variable's value."""
+    if isinstance(entity, DatasetField) and entity.binding_error is not None:
+        raise entity.binding_error
     if entity.load_warning is not None:
         kind = "Field" if isinstance(entity, DatasetField) else "Metric"
         raise UnevaluableEntityError(entity=f"{kind} '{dataset.spelling}.{entity.name}'", reason=entity.load_warning)

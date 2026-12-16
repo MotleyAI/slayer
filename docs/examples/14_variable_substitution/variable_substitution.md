@@ -98,14 +98,15 @@ query or per call.
 
 ## Contract
 
-- **Raise on missing — once any variable is in play.** As soon as one variable is
-  supplied, every *required* `{var}` must resolve or execution raises. A
-  parameterized dataset is meant to fail loudly without its value, not silently
-  match nothing. (The exception is a `{var}` **inside a `{? ... ?}` block** —
-  when it's absent the whole block collapses to `(1=1)` instead of raising.)
-- **Fully variable-free executions treat braces as literals**, so a raw brace
-  literal such as a Postgres array `'{1,2,3}'` survives untouched. Use `{{` / `}}`
-  for literal braces in a dataset that *does* use variables.
+- **Raise on missing, when the text is read.** Every *required* `{var}` in text
+  the query reads must resolve, or execution raises before any SQL runs, with or
+  without other variables in play. A parameterized dataset is meant to fail
+  loudly without its value, not silently match nothing. A dataset or field the
+  query does not read never raises. (A `{var}` **inside a `{? ... ?}` block** is
+  the exception: when it's absent the whole block collapses to `(1=1)`.)
+- **Only `{identifier}` is a placeholder.** Other brace text, such as a Postgres
+  array `'{1,2,3}'` or JSON `'{"a": 1}'`, is literal SQL. Write `{{` / `}}` for
+  literal braces around an identifier (`'{{tag}}'` reads `{tag}`).
 - **Literals only.** Every value — from a query, a stage or a dataset default —
   binds as a literal, spelled in the datasource dialect's own escaping. A value
   that is no literal in its slot (`"0 OR 1=1"` for a bare `{floor}`) is

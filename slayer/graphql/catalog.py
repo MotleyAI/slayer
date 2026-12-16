@@ -95,12 +95,14 @@ class RootVariable(BaseModel):
 
 
 def dataset_variables(dataset: SlayerDataset) -> dict[str, Variable]:
-    """The query variables of ``dataset`` a GraphQL client can name, declared ones first, then by name."""
+    """The query variables of ``dataset`` a GraphQL client can name, declared ones first, then by name; one only its
+    fields use is required by no query that does not read them."""
     referenced = extract_dataset_variables(dataset)
+    required = extract_dataset_variables(dataset, fields=False).required
     in_sql = extract_dataset_variables(dataset.model_copy(update={"metrics": []}))
     read_by_sql = {*in_sql.required, *in_sql.optional}
     names = dict.fromkeys([*dataset.query_variables, *sorted({*referenced.required, *referenced.optional})])
-    return {name: Variable(name=name, required=name in referenced.required,
+    return {name: Variable(name=name, required=name in required,
                            default=dataset.query_variables.get(name), in_sql=name in read_by_sql)
             for name in names if nameable_variable(name)}
 
