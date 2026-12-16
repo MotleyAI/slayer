@@ -25,7 +25,7 @@ from slayer.ir.source_bundle import (
     source_name_if_sibling,
 )
 from slayer.ir.variables import merge_query_variables
-from slayer.sql.dialects import dialect_for_ds_type
+from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
 
@@ -260,6 +260,12 @@ def _reject_chain_source(*, spec: SourceSpec | JoinedRelation | None, chain: Tup
             raise QueryBackedCycleError(path=[*chain[chain.index(name):], name])
 
 
+async def datasource_dialect(*, storage: "StorageBackend", data_source: Optional[str]) -> SqlDialect:
+    """``data_source``'s dialect; Postgres when it is ``None`` or unknown."""
+    ds = await storage.get_datasource(data_source) if data_source else None
+    return dialect_for_ds_type(ds.type if ds else None)
+
+
 async def _split_query_backed(
     *,
     datasets: List[SlayerDataset],
@@ -272,6 +278,7 @@ async def _split_query_backed(
     over each placeholder's stage bases and each dataset's definition-named datasets (and
     their components). Placeholders keep their stored form, including declared relationships; on-chain
     names are never loaded."""
+    dialect = await datasource_dialect(storage=storage, data_source=data_source)
     referenced: Dict[str, SlayerDataset] = {}
     query_backed: Dict[str, SlayerDataset] = {}
     pending = list(datasets)
@@ -282,7 +289,7 @@ async def _split_query_backed(
         if not dataset.source_queries:
             referenced[dataset.name] = dataset
             pending.extend(m for m in await _named_components(
-                names=definition_heads([dataset]),
+                names=definition_heads([dataset], dialect=dialect),
                 known={*chain, *referenced, *query_backed, *(p.name for p in pending)},
                 storage=storage, data_source=data_source, failures=failures,
             ) if not is_spine(m))

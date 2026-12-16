@@ -154,6 +154,7 @@ nav = [
     { "Ossie Layer 3" = "interfaces/ossie-layer-3.md" },
     { "SLayer SQL" = "interfaces/slayer-sql.md" },
     { "Ossie compliance" = "interfaces/ossie-compliance.md" },
+    { "Engine compliance" = "interfaces/engine-compliance.md" },
   ]},
   { "Contributing" = "development.md" },
 ]

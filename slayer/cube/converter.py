@@ -279,6 +279,16 @@ class _CubeOperands(OperandPolicy):
         member = self.build.markers.get(node.name) if not node.table else None
         return self.build.measure_names[member] if member in self._measures else None
 
+    def condition(self, predicate: exp.Expr) -> str:
+        """A hidden boolean Mode-A field holding ``predicate``."""
+        foreign = self.build.foreign
+        other = sorted({c.table or foreign[c.name].cube for c in predicate.find_all(exp.Column)
+                        if c.table or c.name in foreign})
+        if other:
+            raise Unconvertible(f"a FILTER condition reads another cube ({', '.join(other)})")
+        return self.converter._condition(self.build, metric=self.measure,
+                                         sql=predicate.sql(dialect=self.converter._dialect))
+
 
 class _CubeBuild(BaseModel):
     """One cube's fields and metrics while they are built; field SQL holds member markers until resolved."""
@@ -978,6 +988,16 @@ class CubeToSlayerConverter:
             build.fields.append(DatasetField(name=name, expression=sql, filter=predicate, format=fmt, hidden=True,
                                         datatype=implied[0] if implied else DataType.FLOAT))
         build.field_aggs[name].append(agg)
+        return name
+
+    def _condition(self, build: _CubeBuild, *, metric: str, sql: str) -> str:
+        """A hidden boolean Mode-A field holding the row condition ``sql``, shared per condition."""
+        key = (sql, None, (DataType.BOOLEAN, None))
+        name = build.helpers.get(key)
+        if name is None:
+            name = build.helpers[key] = build.names.take(f"{metric}_filter")
+            build.fields.append(DatasetField(name=name, expression=sql, hidden=True, datatype=DataType.BOOLEAN))
+            build.fixed.add(name)
         return name
 
     def _emit_metric(self, build: _CubeBuild, *, name: str, expression: str, meas, report, result_type=None) -> bool:

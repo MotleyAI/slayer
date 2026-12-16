@@ -14,11 +14,16 @@ from slayer.core.vocabulary import DATASET_KEYS, ENTITY_KINDS, deprecated_spelli
 from slayer.core.errors import (
     AmbiguousDatasetError,
     EntityResolutionError,
+    MeasureCatalogError,
     MemoryNotFoundError,
     OssieDocumentInvalidError,
+    SlayerError,
     UnreadableDocumentError,
 )
 from slayer.core.models import SlayerDataset
+from slayer.core.enums import DataType
+from slayer.core.field_expression import portable_text
+from slayer.core.ossie_validity import reads_source_measure
 from slayer.core.warnings import DeprecatedInputWarning
 from slayer.engine.profiling import ensure_samples_fresh
 from slayer.inspect.collection_render import (
@@ -937,8 +942,14 @@ class InspectService:
         if len(matches) == 1:
             concepts, labels = await self._leaf_annotations(
                 dataset=dataset, entity_type=entity_type, leaf=leaf, descriptions_max_chars=descriptions_max_chars)
+            typed, unread = (await self._source_measure_type(dataset=dataset, leaf=leaf) if entity_type == "metric"
+                             else (None, None))
+            if unread is not None:
+                warnings = [*warnings, unread]
+            entry = matches[0] if typed is None else matches[0].model_copy(
+                update={"text": f"{matches[0].text}\nType: {typed.value}"})
             body = self._render_leaf_entry(
-                entry=matches[0], canonical=canonical, entity_type=entity_type,
+                entry=entry, canonical=canonical, entity_type=entity_type,
                 compact=compact, fmt=fmt,
                 descriptions_max_chars=descriptions_max_chars,
                 warnings=warnings, concepts=concepts, labels=labels,
@@ -949,6 +960,23 @@ class InspectService:
             ds_name=ds_name, dataset_name=dataset_name, pairs=pairs,
             match_count=len(matches),
         ))
+
+    async def _source_measure_type(self, *, dataset: SlayerDataset, leaf: str) -> tuple[DataType | None, str | None]:
+        """The type of metric ``leaf`` when it evaluates a source measure, as the engine plans it from the measure
+        relation's catalog (``None`` when it does not plan), and a warning when that catalog cannot be read."""
+        metric = dataset.get_metric(leaf)
+        if metric is None or metric.name is None or self._engine is None or metric.load_warning is not None \
+                or not reads_source_measure(portable_text(metric.expression)):
+            return None, None
+        try:
+            found = await self._engine.planned_column_types(
+                {"population": dataset.name, "metrics": [f"{dataset.name}.{metric.name}"]},
+                data_source=dataset.data_source)
+        except MeasureCatalogError as error:
+            return None, f"Metric {metric.name!r} is shown without its type: {error}"
+        except SlayerError:  # a metric that does not plan is reported without a type
+            return None, None
+        return (found[0] if found else None), None
 
     async def _inspect_semantic_model(self, *, reference: str, fmt: str, warnings: list[str]) -> _OneResult:
         """A document: its description, the datasets, relationships and model-scoped metrics the caller sees."""

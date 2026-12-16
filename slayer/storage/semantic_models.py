@@ -16,7 +16,8 @@ from sqlglot import exp
 from slayer.core.document_text import parse_document_text
 from slayer.core.enums import DataType
 from slayer.core.errors import (
-    FieldExpressionError, OssieDocumentInvalidError, OssieErrorCode, StoredDocumentLoadError, UnreadableDocumentError,
+    DatasetSourceError, FieldExpressionError, OssieDocumentInvalidError, OssieErrorCode, StoredDocumentLoadError,
+    UnreadableDocumentError,
 )
 from slayer.core.field_expression import (
     DialectEntry, Expression, ExpressionObject, portable_text, running_form,
@@ -26,14 +27,17 @@ from slayer.core.syntax import parse_expr
 from slayer.core import slayer_extension as ext
 from slayer.core.models import DatasetField, DatasetMetric, ExtensionNote, SlayerDataset, name_problem
 from slayer.core.ossie_validity import (
-    MISSING, SOURCE_MEASURE_REASON, Memo, columns, foreign_qualifiers, is_agg_call, parse_slayer_reading,
-    reads_source_measure,
+    MISSING, Memo, columns, foreign_qualifiers, is_agg_call, parse_slayer_reading, reads_source_measure,
 )
 from slayer.core.semantic_model import (
     FilteredMetric, MetricProblem, ModelScopedAnalysis, ModelScopedMetric, OssieDataset, OssieExpression,
     SemanticModelDocument, metadata_attributes, ossie_validity_errors, validated_document,
 )
+from slayer.core.source_measures import MeasureRelation, source_measure_reason
 from slayer.sql.dialects import dialect_for_ds_type, ossie_token
+from slayer.sql.naming import as_sql_dialect
+from slayer.sql.ossie_source import measure_relation_of
+from slayer.sql.root_scope import qualified_siblings
 from slayer.sql.ossie_dialects import (
     OSSIE_SQL, source_digest, translated_portable,
 )
@@ -51,8 +55,8 @@ from slayer.storage.model_metric_rules import (
     unresolved_references,
 )
 
-__all__ = ["Decomposition", "DocumentIndex", "analyse_model_scoped", "build_index", "checked_document",
-           "decompose", "document_decomposition", "expression_datasets", "load_problem", "metric_graph", "shared_decomposition",
+__all__ = ["Decomposition", "DocumentIndex", "analyse_model_scoped", "build_index", "check_document_sources",
+           "checked_document", "decompose", "document_decomposition", "expression_datasets", "load_problem", "metric_graph", "shared_decomposition",
            "unevaluable_targets", "warn_unevaluable_dependents"]
 
 _OSSIE_TYPES = {t.value: t for t in DataType if t is not DataType.ARRAY}
@@ -140,7 +144,7 @@ def _unparseable_field(expression: Expression | None, *, target: str, owner: str
 _portable = portable_form
 
 
-def _runnable_metric(expression: OssieExpression, *, target: str) -> tuple[Expression, str | None]:
+def runnable_metric(expression: OssieExpression, *, target: str) -> tuple[Expression, str | None]:
     """A metric runs its portable ``sql``: one without it gets an in-memory one (``translated_portable``)."""
     entries = [DialectEntry(dialect=d.dialect, expression=d.expression) for d in expression.nonportable_dialects or []]
     if expression.sql is not None and not entries:
@@ -156,8 +160,18 @@ def _runnable_metric(expression: OssieExpression, *, target: str) -> tuple[Expre
 
 
 def _source(dataset: OssieDataset, *, reader: str) -> dict[str, Any]:
-    sql_table, sql = core_source(dataset.source, reader=reader)
+    try:
+        sql_table, sql = core_source(dataset.source, reader=reader)
+    except DatasetSourceError as exc:
+        raise exc.named(dataset.name) from None
     return {"sql": sql} if sql is not None else {"sql_table": sql_table}
+
+
+def check_document_sources(doc: SemanticModelDocument, *, ds_type: str | None) -> None:
+    """Refuse a dataset ``source`` of ``doc`` that is neither a name nor a query (``DatasetSourceError``)."""
+    reader = dialect_for_ds_type(ds_type).sqlglot_name
+    for dataset in doc.datasets:
+        _source(dataset, reader=reader)
 
 
 def _built(build: Any, *, kind: str, name: str, dataset: str | None, ignored: list[Ignored]) -> Any:
@@ -217,10 +231,8 @@ def _foreign_reason(metric: Any, expression: Expression, *, names: set[str]) -> 
 
 
 def _metric(metric: Any, *, target: str, names: set[str]) -> DatasetMetric:
-    expression, problem = _runnable_metric(metric.expression, target=target)
+    expression, problem = runnable_metric(metric.expression, target=target)
     warning = problem or _foreign_reason(metric, expression, names=names) or _unparseable(portable_text(expression))
-    if reads_source_measure(_portable(metric.expression)):
-        warning = SOURCE_MEASURE_REASON
     return DatasetMetric(name=metric.name, expression=expression, description=metric.description,
                          datatype=_OSSIE_TYPES[metric.datatype] if metric.datatype else None, load_warning=warning,
                          **metadata_attributes(metric))
@@ -261,7 +273,21 @@ def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: st
     values["extension_notes"] = [*notes, *(i.note() for i in own)]
     built = SlayerDataset.model_validate(values).with_stage_versions(written)  # its loaded form, validated once
     ignored.extend(own)
-    return built
+    return _source_measures_warned(built, reader=reader)
+
+
+def _source_measures_warned(dataset: SlayerDataset, *, reader: str) -> SlayerDataset:
+    """``dataset`` with each metric reading ``AGG(source.<measure>)`` warned when its source is no measure relation
+    SLayer evaluates."""
+    readers = {id(m) for m in dataset.metrics if reads_source_measure(portable_text(m.expression))}
+    if not readers:
+        return dataset
+    found = measure_relation_of(dataset, dialect=as_sql_dialect(reader) or dialect_for_ds_type(None))
+    if isinstance(found, MeasureRelation):
+        return dataset
+    warning = source_measure_reason(found.reason)
+    return dataset.model_copy(update={"metrics": [
+        m.model_copy(update={"load_warning": warning}) if id(m) in readers else m for m in dataset.metrics]})
 
 
 def _declared_relationships(datasets: dict[str, SlayerDataset], doc: SemanticModelDocument, *,
@@ -378,6 +404,24 @@ def _built_datasets(doc: SemanticModelDocument, *, keys: list[str], data_source:
     return datasets, failed
 
 
+def _in_model_scope(expression: Expression, *, home: SlayerDataset | None) -> Expression:
+    """A ``MetricPayload`` metric's text, written in its ``home`` dataset's scope, with ``home``'s bare names
+    qualified."""
+    if home is None:
+        return expression
+    names = {*(f.name for f in home.fields), *(m.name for m in home.metrics)}
+
+    def qualified(text: str) -> str:
+        return qualified_siblings(text, dataset=home.name, siblings=names, dialect=None)
+
+    if isinstance(expression, str):
+        return qualified(expression)
+    return expression.model_copy(update={
+        "sql": None if expression.sql is None else qualified(expression.sql),
+        "nonportable_dialects": None if expression.nonportable_dialects is None else [
+            e.model_copy(update={"expression": qualified(e.expression)}) for e in expression.nonportable_dialects]})
+
+
 def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | None,
                      granularities: tuple[str, ...]) -> Decomposition:
     defined = {granularity_key(g.name): g for g in map(CustomGranularity.model_validate_json, granularities)}
@@ -401,8 +445,15 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
     _crossing_relationships(datasets, entry)
     restore_metrics(datasets, restored=restored, dialect=reader, granularities=defined)
     metrics = []
+    restored_names: set[str] = set()  # SLayer's own text, read as SLAYER-held metrics are
     for m in doc.metrics or []:
-        expression, problem = _runnable_metric(m.expression, target=target)
+        expression, problem = runnable_metric(m.expression, target=target)
+        held = read_entry(m.nonportable_extensions, kind="metric", entity=m.name, ossie=entry_digest(m.expression),
+                          label=f"metric {m.name!r} of semantic model {doc.name!r}", notes=notes)
+        if held is not None and held.matched:
+            expression, problem = _in_model_scope(held.payload.metric.expression,
+                                                  home=datasets.get(held.payload.dataset)), None
+            restored_names.add(m.name)
         metrics.append(ModelScopedMetric(
             name=m.name, semantic_model=doc.name, data_source=data_source, expression=expression,
             description=m.description, ai_context=m.ai_context,
@@ -419,7 +470,7 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
     names = {m.name.casefold() for m in metrics}
     for i, metric in enumerate(metrics):
         metric.analysis = analyse_model_scoped(metric.expression, metric_names=names)
-        if i < documented and metric.load_warning is None:
+        if i < documented and metric.load_warning is None and metric.name not in restored_names:
             metric.load_warning = load_problem(metric.analysis)
     chained = warn_unevaluable_dependents(metrics, datasets=list(datasets.values()))
     return Decomposition(name=doc.name, data_source=data_source, datasets=list(datasets.values()), metrics=metrics,
@@ -711,6 +762,7 @@ def _quarantine(index: DocumentIndex, decomposed: list[Decomposition], *, standa
         for ds, exc in doc.failed:
             index.broken[ds] = StoredDocumentLoadError(kind="dataset", name=ds, data_source=index.data_source,
                                                        cause=exc)
+            index.broken[ds].__cause__ = exc
             index.failures.append(index.broken[ds])
     for claimed, owners in claims.items():
         if len(owners) > 1:

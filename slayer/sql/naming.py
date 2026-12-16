@@ -468,6 +468,9 @@ class NameAggregate(BaseModel):
     filter: Optional["NameNode"] = None
     #: ``None``: no ``partition_by=``; ``()``: the grand total.
     partition: Optional[Tuple["NameNode", ...]] = None
+    #: ``ARRAY_AGG``'s ``DISTINCT`` and its ``ORDER BY`` items (value, descending, NULLs first).
+    distinct: bool = False
+    order: Tuple[Tuple["NameNode", bool, bool], ...] = ()
 
 
 class NameTransform(BaseModel):
@@ -533,7 +536,12 @@ def _compose(node: NameNode) -> str:  # NOSONAR(S3776) — explicit dispatch ove
         return _sanitised(node.text.lower()).strip("_")
     if isinstance(node, NameAggregate):
         head = f"{_compose(node.source) if isinstance(node.source, NameStar) else name_of(node.source)}_{node.agg}"
-        parts = [head, *_params(node.positionals, node.named)]
+        parts = [head, *(["distinct"] if node.distinct else []), *_params(node.positionals, node.named)]
+        if node.order:
+            parts.append("order_by")
+            for value, desc, first in node.order:
+                parts += [_operand(p) if not isinstance(p, str) else p
+                          for p in _order_item_parts(value, descending=desc, nulls_first=first)]
         if node.filter is not None:
             parts += ["filter", name_of(node.filter)]
         if node.partition is not None:
@@ -632,6 +640,8 @@ def _aggregate_tree(key: AggregateKey) -> NameAggregate:
         named=tuple((k, _value_tree(v)) for k, v in kwargs),
         filter=None if condition is None else key_tree(condition),
         partition=None if grain is None else tuple(key_tree(k) for k in grain),
+        distinct=key.distinct,
+        order=tuple((key_tree(o), d, n) for o, d, n in zip(key.order, key.descending, key.nulls_first)),
     )
 
 
@@ -827,6 +837,9 @@ def _parsed_aggregate(call: AggCall, *, agg_params: AggParams) -> NameAggregate:
         agg=agg, positionals=tuple(parsed_tree(p, agg_params=agg_params) for p in positional), named=tuple(params),
         filter=None if call.filter is None else parsed_tree(call.filter, agg_params=agg_params),
         partition=partition,
+        distinct=call.distinct,
+        order=tuple((parsed_tree(i.value, agg_params=agg_params), i.descending, i.nulls == "first")
+                    for i in call.order),
     )
 
 

@@ -132,7 +132,7 @@ class TestTypeShape:
 
     def test_default_aggregations(self) -> None:
         assert DEFAULT_AGGREGATIONS_BY_TYPE[DataType.TIME] == frozenset({
-            "count", "count_distinct", "count_distinct_approx", "first", "last", "min", "max", "collect"})
+            "count", "count_distinct", "count_distinct_approx", "first", "last", "min", "max", "collect", "array_agg"})
 
     @pytest.mark.parametrize("text", [
         START, f"min({START})", f"max({START})", f"first({START}, shifts.created_at)",
