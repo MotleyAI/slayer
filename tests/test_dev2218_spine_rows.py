@@ -481,8 +481,8 @@ class TestSpineStages:
         assert _totals(saved) == _totals(direct) == {"N": (170.0, 3.0), "S": (50.0, 3.0)}
 
     async def test_a_saved_spine_pin_answers_a_product_split_as_direct_execution_does(self) -> None:
-        weather = SlayerDataset(name="weather", sql_table="weather", data_source=DS,
-                                fields=[DatasetField(name="city", datatype=DataType.STRING, primary_key=True)])
+        weather = SlayerDataset(name="weather", source="weather", data_source=DS,
+                                fields=[DatasetField(name="city", datatype=DataType.STRING)], primary_key=['city'])
         query = SlayerQuery.model_validate({
             "name": "pinned", "population": "time_spine", "population_inferred": True,
             "dimensions": ["customers.region", "weather.city"],

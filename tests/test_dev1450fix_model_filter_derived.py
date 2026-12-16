@@ -71,12 +71,12 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
     await storage.save_dataset(
         SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
     )
 
@@ -92,7 +92,7 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
     await storage.save_dataset(
         SlayerDataset(
             name="orders_big",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             fields=[
                 *_base_cols(),
@@ -105,7 +105,7 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
     await storage.save_dataset(
         SlayerDataset(
             name="orders_eu",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             fields=[
                 *_base_cols(),
@@ -125,7 +125,7 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
     await storage.save_dataset(
         SlayerDataset(
             name="orders_base",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             fields=_base_cols(),
             filters=["status = 'paid'"],
@@ -135,7 +135,7 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
     await storage.save_dataset(
         SlayerDataset(
             name="orders_win",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             fields=[
                 *_base_cols(),
@@ -153,7 +153,7 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
     await storage.save_dataset(
         SlayerDataset(
             name="orders_meas",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             fields=_base_cols(),
             metrics=[DatasetMetric(expression="sum(amount)", name="tot")],

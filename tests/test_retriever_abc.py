@@ -76,8 +76,8 @@ async def test_default_no_op_write_hooks_return_documented_empties() -> None:
     for every write hook this PR."""
     memory = Memory(id="1", learning="hello", entities=[])
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="mydb",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="orders", source="orders", data_source="mydb",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     )
 
     for retriever in (BM25Retriever(), TantivyRetriever()):

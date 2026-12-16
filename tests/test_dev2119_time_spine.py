@@ -46,15 +46,15 @@ RETURNS_BY_MONTH = {"2025-02": 20.0, "2025-03": 10.0, "2025-05": 5.0}
 
 def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test", default_time_dimension="order_date",
+        name="orders", source="orders", data_source="test", default_time_dimension="order_date",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="order_date", datatype=DataType.DATE),
             DatasetField(name="shipped_at", datatype=DataType.DATE),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="eff", datatype=DataType.DATE, expression="COALESCE(shipped_at, order_date)"),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 

@@ -34,7 +34,7 @@ async def _seed(s: YAMLStorage) -> None:
         return DatasetField(name=n, expression=n, datatype=t, primary_key=pk)
 
     await s.save_dataset(SlayerDataset(
-        name="orders", data_source="mydb", sql_table="orders",
+        name="orders", data_source="mydb", source="orders",
         fields=[
             col("id", DataType.INTEGER, pk=True), col("status"),
             DatasetField(name="customer_id", datatype=DataType.INTEGER, hidden=True),
@@ -46,16 +46,16 @@ async def _seed(s: YAMLStorage) -> None:
         ],
     ))
     await s.save_dataset(SlayerDataset(
-        name="customers", data_source="mydb", sql_table="customers",
+        name="customers", data_source="mydb", source="customers",
         fields=[col("id", DataType.INTEGER, pk=True), col("name")],
     ))
     await s.save_dataset(SlayerDataset(
-        name="products", data_source="mydb", sql_table="products",
+        name="products", data_source="mydb", source="products",
         fields=[col("id", DataType.INTEGER, pk=True), col("category")],
     ))
     # Disconnected dataset for the no-root rendering path.
     await s.save_dataset(SlayerDataset(
-        name="tickets", data_source="mydb", sql_table="tickets",
+        name="tickets", data_source="mydb", source="tickets",
         fields=[col("id", DataType.INTEGER, pk=True), col("subject")],
     ))
 
@@ -116,11 +116,11 @@ class TestMcpTool:
             for ds in ("a", "b"):
                 await s.save_datasource(DatasourceConfig(name=ds, type="postgres", host="x"))
                 await s.save_dataset(SlayerDataset(
-                    name="orders", data_source=ds, sql_table="orders",
+                    name="orders", data_source=ds, source="orders",
                     fields=[
-                        DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                         DatasetField(name="status", expression="status", datatype=DataType.STRING),
-                    ],
+                    ], primary_key=['id'],
                 ))
             mcp = create_mcp_server(storage=s)
             blocks = text_blocks(await mcp.call_tool(

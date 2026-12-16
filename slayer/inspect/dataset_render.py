@@ -15,7 +15,9 @@ from sqlalchemy.exc import DatabaseError, OperationalError
 from slayer.core.enums import DataType, NUMERIC_DATATYPES
 from slayer.core.relationship_edges import edge_reference
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token, neighbors
-from slayer.core.models import DatasetField, RelationshipOrigin, SlayerDataset, field_type_text, is_identifier, listed
+from slayer.core.models import (
+    DatasetField, RelationshipOrigin, SlayerDataset, ai_context_json, field_type_text, is_identifier, listed,
+)
 from slayer.core.names import qualified_reference
 from slayer.core.query import (
     SlayerQuery,
@@ -601,7 +603,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     if dataset.unique_keys:
         meta.append(f"- **unique_keys:** {', '.join(_key_text(k) for k in dataset.unique_keys)}")
     if dataset.ai_context is not None:
-        meta.append(f"- **ai_context:** {json.dumps(dataset.ai_context, sort_keys=True, default=str)}")
+        meta.append(f"- **ai_context:** {json.dumps(ai_context_json(dataset.ai_context), sort_keys=True, default=str)}")
     if dataset.default_time_dimension:
         meta.append(
             f"- **default_time_dimension:** `{dataset.default_time_dimension}`"
@@ -898,7 +900,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
             payload["source"] = dataset.source
         payload["primary_key"] = list(dataset.primary_key)
         payload["unique_keys"] = [list(k) for k in dataset.unique_keys]
-        payload["ai_context"] = dataset.ai_context
+        payload["ai_context"] = ai_context_json(dataset.ai_context)
         payload["nonportable_extensions"] = dataset.nonportable_extensions
         if backing_info is not None:
             payload["backing_query"] = backing_info
@@ -935,7 +937,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                         c.description, descriptions_max_chars,
                     ),
                     "meta": c.meta,
-                    "ai_context": c.ai_context,
+                    "ai_context": ai_context_json(c.ai_context),
                     "nonportable_extensions": c.nonportable_extensions,
                     "sampled": sampled_col.sampled if sampled_col is not None else None,
                     # Structured top-50 + cardinality: JSON shape only.
@@ -958,7 +960,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                         mm.description, descriptions_max_chars,
                     ),
                     "meta": mm.meta,
-                    "ai_context": mm.ai_context,
+                    "ai_context": ai_context_json(mm.ai_context),
                     "nonportable_extensions": mm.nonportable_extensions,
                 }
                 for mm in visible_metrics

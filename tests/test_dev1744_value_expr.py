@@ -98,38 +98,38 @@ from slayer.storage.sqlite_conn import transaction
 
 def _regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
             DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="label", expression="label", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="net", expression="amount - 1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
@@ -1035,18 +1035,18 @@ async def _e2e_engine(*, base_dir: str, dialect: str = "sqlite") -> SlayerQueryE
     await storage.save_dataset(
         SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             # first/last needs a resolvable ranking time field.
             default_time_dimension="created_at",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="disc", datatype=DataType.FLOAT),
                 DatasetField(name="qty", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
             # Exercises the expression-template dispatch mechanism through the
             # registry — a CUSTOM aggregation, not a builtin.
             aggregations=[
@@ -1209,19 +1209,19 @@ class TestOuterWrapperAndShiftedCteFamilies:
         )
         await storage.save_dataset(
             SlayerDataset(
-                name="regions", sql_table="regions", data_source="prod",
+                name="regions", source="regions", data_source="prod",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="tier", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             )
         )
         await storage.save_dataset(
             SlayerDataset(
-                name="orders", sql_table="orders", data_source="prod",
+                name="orders", source="orders", data_source="prod",
                 default_time_dimension="created_at",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="region_id", datatype=DataType.INTEGER),
                     DatasetField(name="status", datatype=DataType.STRING),
                     DatasetField(name="amount", datatype=DataType.FLOAT),
@@ -1234,7 +1234,7 @@ class TestOuterWrapperAndShiftedCteFamilies:
                         datatype=DataType.FLOAT,
                         filter="regions.tier = 'gold'",
                     ),
-                ],
+                ], primary_key=['id'],
                 relationships=[
                     DatasetRelationship(
                         to="regions",

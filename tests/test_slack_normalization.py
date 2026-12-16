@@ -40,13 +40,13 @@ def _orders() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         data_source="prod",
-        sql_table="orders",
+        source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="revenue", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -367,19 +367,19 @@ class TestEngineWiring:
                 DatasourceConfig(name="prod", type="sqlite")
             )
             await storage.save_dataset(SlayerDataset(
-                name="customers", data_source="prod", sql_table="customers",
+                name="customers", data_source="prod", source="customers",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="name", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             ))
             await storage.save_dataset(SlayerDataset(
-                name="orders", data_source="prod", sql_table="orders",
+                name="orders", data_source="prod", source="orders",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="customer_id", datatype=DataType.INTEGER),
                     DatasetField(name="revenue", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
                 relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
             ))
             engine = SlayerQueryEngine(storage=storage)
@@ -416,11 +416,11 @@ def _customers_with_rolling_avg() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
         data_source="prod",
-        sql_table="customers",
+        source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="score", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         aggregations=[Aggregation(name="rolling_avg", expression="AVG({value})")],
     )
 
@@ -449,7 +449,7 @@ def _chain_dataset(
     return SlayerDataset(
         name=name,
         data_source="prod",
-        sql_table=name,
+        source=name,
         fields=cols,
         aggregations=[
             Aggregation(name=a, expression="AVG({value})")
@@ -614,11 +614,11 @@ class TestJoinedCustomAggFunctional:
             await storage.save_dataset(SlayerDataset(
                 name="widgets",
                 data_source="prod",
-                sql_table="widgets",
+                source="widgets",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="value", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
                 aggregations=[
                     Aggregation(name="rolling_avg", expression="AVG({value})"),
                 ],
@@ -627,11 +627,11 @@ class TestJoinedCustomAggFunctional:
             await storage.save_dataset(SlayerDataset(
                 name="gadgets",
                 data_source="prod",
-                sql_table="gadgets",
+                source="gadgets",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="qty", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             ))
             reachable = SlayerQuery.model_validate({
                 "name": "reachable",

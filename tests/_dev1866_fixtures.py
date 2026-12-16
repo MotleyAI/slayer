@@ -70,21 +70,21 @@ DS_NAMED = "ds_named"
 def chain_datasets() -> list[SlayerDataset]:
     """orders → customers → regions; region is a field on customers."""
     regions = SlayerDataset(
-        name="regions", data_source=DS_CHAIN, sql_table="regions",
+        name="regions", data_source=DS_CHAIN, source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     customers = SlayerDataset(
-        name="customers", data_source=DS_CHAIN, sql_table="customers",
+        name="customers", data_source=DS_CHAIN, source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="tier", datatype=DataType.STRING),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="regions", from_columns=["region_id"], to_columns=["id"],
@@ -93,14 +93,14 @@ def chain_datasets() -> list[SlayerDataset]:
         ],
     )
     orders = SlayerDataset(
-        name="orders", data_source=DS_CHAIN, sql_table="orders",
+        name="orders", data_source=DS_CHAIN, source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="ordered_at", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(expression="sum(amount)", name="revenue"),
             DatasetMetric(expression="avg(amount)", name="avg_amt"),
@@ -123,12 +123,12 @@ def pair_datasets() -> list[SlayerDataset]:
     """acct → prof one-to-one: each reaches the other by an Ossie step, so Ossie qualifies both and the two viable
     one-hop candidates tie."""
     acct = SlayerDataset(
-        name="acct", data_source=DS_PAIR, sql_table="acct",
+        name="acct", data_source=DS_PAIR, source="acct",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="prof_id", datatype=DataType.INTEGER, unique=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="prof_id", datatype=DataType.INTEGER),
             DatasetField(name="email", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'], unique_keys=[['prof_id']],
         relationships=[
             DatasetRelationship(
                 to="prof", name="prof", from_columns=["prof_id"], to_columns=["id"],
@@ -137,12 +137,12 @@ def pair_datasets() -> list[SlayerDataset]:
         ],
     )
     prof = SlayerDataset(
-        name="prof", data_source=DS_PAIR, sql_table="prof",
+        name="prof", data_source=DS_PAIR, source="prof",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="acct_id", datatype=DataType.INTEGER, unique=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="acct_id", datatype=DataType.INTEGER),
             DatasetField(name="bio", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'], unique_keys=[['acct_id']],
     )
     return [acct, prof]
 
@@ -150,16 +150,16 @@ def pair_datasets() -> list[SlayerDataset]:
 def fan_datasets() -> list[SlayerDataset]:
     """basket with two children — sibling dims have no to-one determiner."""
     basket = SlayerDataset(
-        name="basket", data_source=DS_FAN, sql_table="basket",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="basket", data_source=DS_FAN, source="basket",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     )
     items = SlayerDataset(
-        name="basket_items", data_source=DS_FAN, sql_table="basket_items",
+        name="basket_items", data_source=DS_FAN, source="basket_items",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="basket_id", datatype=DataType.INTEGER),
             DatasetField(name="sku", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="basket", from_columns=["basket_id"], to_columns=["id"],
@@ -168,12 +168,12 @@ def fan_datasets() -> list[SlayerDataset]:
         ],
     )
     pays = SlayerDataset(
-        name="basket_pays", data_source=DS_FAN, sql_table="basket_pays",
+        name="basket_pays", data_source=DS_FAN, source="basket_pays",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="basket_id", datatype=DataType.INTEGER),
             DatasetField(name="method", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="basket", from_columns=["basket_id"], to_columns=["id"],
@@ -187,20 +187,20 @@ def fan_datasets() -> list[SlayerDataset]:
 def ambig_datasets() -> list[SlayerDataset]:
     """shipment with two unnamed edges to depot — any depot hop is ambiguous."""
     depot = SlayerDataset(
-        name="depot", data_source=DS_AMBIG, sql_table="depot",
+        name="depot", data_source=DS_AMBIG, source="depot",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     shipment = SlayerDataset(
-        name="shipment", data_source=DS_AMBIG, sql_table="shipment",
+        name="shipment", data_source=DS_AMBIG, source="shipment",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="origin_depot_id", datatype=DataType.INTEGER),
             DatasetField(name="dest_depot_id", datatype=DataType.INTEGER),
             DatasetField(name="weight", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="depot", from_columns=["origin_depot_id"], to_columns=["id"],
@@ -223,19 +223,19 @@ def unknown_datasets() -> list[SlayerDataset]:
     determination in either direction.
     """
     sess = SlayerDataset(
-        name="sess", data_source=DS_UNKNOWN, sql_table="sess",
+        name="sess", data_source=DS_UNKNOWN, source="sess",
         fields=[
             DatasetField(name="sess_key", datatype=DataType.INTEGER),
             DatasetField(name="token", datatype=DataType.STRING),
         ],
     )
     hits = SlayerDataset(
-        name="hits", data_source=DS_UNKNOWN, sql_table="hits",
+        name="hits", data_source=DS_UNKNOWN, source="hits",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="sess_ref", datatype=DataType.INTEGER),
             DatasetField(name="page", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="sess", from_columns=["sess_ref"], to_columns=["sess_key"],
@@ -254,19 +254,19 @@ def keycov_datasets() -> list[SlayerDataset]:
     as determination even though cardinality is unset.
     """
     days = SlayerDataset(
-        name="days", data_source=DS_KEYCOV, sql_table="days",
+        name="days", data_source=DS_KEYCOV, source="days",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="label", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     events = SlayerDataset(
-        name="events", data_source=DS_KEYCOV, sql_table="events",
+        name="events", data_source=DS_KEYCOV, source="events",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="day_id", datatype=DataType.INTEGER),
             DatasetField(name="kind", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="days", from_columns=["day_id"], to_columns=["id"],
@@ -281,22 +281,22 @@ def named_datasets() -> list[SlayerDataset]:
     """tickets → agents over a *named* relationship ("reporter"); agents owns a saved metric,
     and field ``score`` deliberately shares a name with a custom aggregation."""
     agents = SlayerDataset(
-        name="agents", data_source=DS_NAMED, sql_table="agents",
+        name="agents", data_source=DS_NAMED, source="agents",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="score", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         metrics=[DatasetMetric(expression="count(id)", name="handled")],
         aggregations=[Aggregation(name="score", expression="MAX({score})")],
     )
     tickets = SlayerDataset(
-        name="tickets", data_source=DS_NAMED, sql_table="tickets",
+        name="tickets", data_source=DS_NAMED, source="tickets",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="subject", datatype=DataType.STRING),
             DatasetField(name="agent_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 name="reporter", to="agents",
@@ -314,11 +314,11 @@ def named_datasets_by_name() -> dict[str, SlayerDataset]:
 
 def widgets_dataset(data_source: str) -> SlayerDataset:
     return SlayerDataset(
-        name="widgets", data_source=data_source, sql_table="widgets",
+        name="widgets", data_source=data_source, source="widgets",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="x", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 

@@ -67,10 +67,10 @@ from slayer.ir.planned import ValueSlot
 # ===========================================================================
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
@@ -86,7 +86,7 @@ def _orders() -> SlayerDataset:
             # shifted-CTE WHERE path, which stringifies without a re-parse
             # (byte-parity risk register / Codex F15).
             DatasetField(name="MixedCol", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         aggregations=[Aggregation(name="sum_sq", expression="SUM({value} * {value})")],
     )
@@ -94,25 +94,25 @@ def _orders() -> SlayerDataset:
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", datatype=DataType.FLOAT),
             DatasetField(name="spend", datatype=DataType.FLOAT),
             DatasetField(name="deep_pop", expression="regions.population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
 
 def _regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", datatype=DataType.FLOAT),
             DatasetField(name="population", datatype=DataType.FLOAT),
             DatasetField(name="tier", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 

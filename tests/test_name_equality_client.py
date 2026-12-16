@@ -154,7 +154,7 @@ class TestPredatingClient:
             recording.datasource,
             client=recording,  # pyright: ignore[reportArgumentType]  # predates name_equality()
             schemas=["Shop"])
-        assert [d.sql_table for d in report.datasets] == ["Shop.orders"]
+        assert [d.source_table() for d in report.datasets] == ["Shop.orders"]
 
 
 async def test_a_case_differing_schema_lists_its_objects(shop_duck: DatasourceConfig) -> None:

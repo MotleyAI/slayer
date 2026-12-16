@@ -18,11 +18,11 @@ def _m(name: str, relationships: list[DatasetRelationship] | None = None) -> Sla
     return SlayerDataset(
         name=name,
         data_source="mydb",
-        sql_table=name,
+        source=name,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="x_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=relationships or [],
     )
 

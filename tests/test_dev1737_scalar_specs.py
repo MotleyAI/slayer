@@ -73,7 +73,7 @@ class TestFormulaParser:
         assert top.name.lower() in DATE_NAMES, parsed
 
     def test_unknown_call_lists_date_functions(self) -> None:
-        model = SlayerDataset(name="orders", sql_table="orders", data_source="t",
+        model = SlayerDataset(name="orders", source="orders", data_source="t",
                             fields=[DatasetField(name="revenue", datatype=DataType.FLOAT)])
         bundle = ResolvedSourceBundle(dialect="postgres", population=model, referenced_datasets=[])
         parsed, scope = parse_expr("bogus_fn(sum(revenue))"), DatasetScope(population=model)

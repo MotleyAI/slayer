@@ -60,11 +60,11 @@ def _uniq() -> str:
 
 
 def _dataset(ds: str, *, name: str = "t", label: bool = False) -> SlayerDataset:
-    fields = [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    fields = [DatasetField(name="id", datatype=DataType.INTEGER),
               DatasetField(name="v", datatype=DataType.FLOAT)]
     if label:
         fields.append(DatasetField(name="label", datatype=DataType.STRING, expression="'x'"))
-    return SlayerDataset(name=name, sql_table="t", data_source=ds, fields=fields)
+    return SlayerDataset(name=name, source="t", data_source=ds, fields=fields, primary_key=['id'])
 
 
 async def _row_count(engine: SlayerQueryEngine) -> int:

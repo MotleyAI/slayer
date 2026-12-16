@@ -125,7 +125,7 @@ def _dataset_with_amount(db_type):
     return SlayerDataset(
         name="orders",
         data_source="ds",
-        sql_table="orders",
+        source="orders",
         fields=[DatasetField(name="amount", datatype=DataType.FLOAT, db_type=db_type)],
     )
 
@@ -152,11 +152,11 @@ class TestMeasureKeyPreservesNativeType:
 
 
 def _wide_dataset(data_source: str = "ds") -> SlayerDataset:
-    return SlayerDataset(name="t", sql_table="t", data_source=data_source, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="t", source="t", data_source=data_source, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", datatype=DataType.INTEGER, db_type="NUMERIC(38,0)"),
         DatasetField(name="wide", expression="amount * 10", datatype=DataType.INTEGER, db_type="NUMERIC(38,0)"),
-    ])
+    ], primary_key=['id'])
 
 
 _WIDE_QUERY = SlayerQuery.model_validate({"population": "t", "dimensions": ["t.wide"]})
@@ -192,11 +192,11 @@ class TestDerivedColumnPreservesNativeType:
         assert result.data == [{"t.wide": Decimal("100000000000000000000")}]
 
     async def test_a_declared_type_other_than_the_physical_one_still_casts(self):
-        model = SlayerDataset(name="t", sql_table="t", data_source="ds", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        model = SlayerDataset(name="t", source="t", data_source="ds", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT, db_type="NUMERIC(18,2)"),
             DatasetField(name="whole", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="amount / 3")]), datatype=DataType.INTEGER, db_type="NUMERIC(18,2)"),
-        ])
+        ], primary_key=['id'])
         query = SlayerQuery.model_validate({"population": "t", "dimensions": ["t.whole"]})
         sql = await _engine_generate(query=query, dataset=model, dialect="postgres")
         assert "CAST(t.amount / 3 AS BIGINT)" in sql, sql

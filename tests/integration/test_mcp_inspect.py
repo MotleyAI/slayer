@@ -82,18 +82,18 @@ async def env(tmp_path: Path) -> InspectEnv:
 
     model = SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="test_sqlite",
         description="Orders model used in integration tests.",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING, label="Status", description="Order state"),
             DatasetField(name="is_paid", datatype=DataType.BOOLEAN),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT, description="Revenue per order"),
             DatasetField(name="quantity", expression="quantity", datatype=DataType.INTEGER),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
             DatasetField(name="notes", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
 
@@ -153,8 +153,8 @@ class TestGetRowCount:
             name="empty_ds", type="sqlite", database=str(db_path),
         ))
         model = SlayerDataset(
-            name="t", sql_table="t", data_source="empty_ds",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="t", source="t", data_source="empty_ds",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
@@ -202,11 +202,11 @@ class TestCollectDimProfile:
             name="hc_ds", type="sqlite", database=str(db_path),
         ))
         model = SlayerDataset(
-            name="t", sql_table="t", data_source="hc_ds",
+            name="t", source="t", data_source="hc_ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="label", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
@@ -226,12 +226,12 @@ class TestCollectDimProfile:
             name="empty_ds2", type="sqlite", database=str(db_path),
         ))
         model = SlayerDataset(
-            name="t", sql_table="t", data_source="empty_ds2",
+            name="t", source="t", data_source="empty_ds2",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
@@ -389,12 +389,12 @@ class TestMeasureTypeInference:
             name="types_ds", type="sqlite", database=str(db_path),
         ))
         model = SlayerDataset(
-            name="t", sql_table="t", data_source="types_ds",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            name="t", source="t", data_source="types_ds",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
 
                 DatasetField(name="label", expression="label", datatype=DataType.STRING),
                 DatasetField(name="price", expression="price", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
@@ -441,10 +441,10 @@ class TestMeasureTypeInference:
             name="null_ds", type="sqlite", database=str(db_path),
         ))
         model = SlayerDataset(
-            name="t", sql_table="t", data_source="null_ds",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            name="t", source="t", data_source="null_ds",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
 DatasetField(name="val", expression="val", datatype=DataType.FLOAT)
-            ],
+            ], primary_key=['id'],
         )
         await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
@@ -655,11 +655,11 @@ class TestInspectModelSampledValuesAndDistinctCount:
             name="nulls_ds", type="sqlite", database=str(db_path),
         ))
         model = SlayerDataset(
-            name="t", sql_table="t", data_source="nulls_ds",
+            name="t", source="t", data_source="nulls_ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="notes", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         await storage.save_dataset(model)
 
@@ -699,11 +699,11 @@ class TestInspectModelSampledValuesAndDistinctCount:
             name="mv_ds", type="sqlite", database=str(db_path),
         ))
         await storage.save_dataset(SlayerDataset(
-            name="many_values", sql_table="many_values", data_source="mv_ds",
+            name="many_values", source="many_values", data_source="mv_ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="kind", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ))
         server = create_mcp_server(storage=storage)
         content = text_blocks(await server.call_tool(
@@ -811,13 +811,13 @@ class TestInspectModelSampledValuesAndDistinctCount:
         await storage.save_datasource(DatasourceConfig(
             name="wide_ds", type="sqlite", database=str(db_path),
         ))
-        cols = [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)]
+        cols = [DatasetField(name="id", datatype=DataType.INTEGER)]
         cols.extend(
             DatasetField(name=f"c{i}", datatype=DataType.STRING) for i in range(col_count)
         )
         await storage.save_dataset(SlayerDataset(
-            name="wide", sql_table="wide", data_source="wide_ds",
-            fields=cols,
+            name="wide", source="wide", data_source="wide_ds",
+            fields=cols, primary_key=['id'],
         ))
 
         server = create_mcp_server(storage=storage)
@@ -868,11 +868,11 @@ class TestInspectModelEmptyStringSampledNotClobberedByFallback:
             name="nulls_ds", type="sqlite", database=str(db_path),
         ))
         await storage.save_dataset(SlayerDataset(
-            name="t", sql_table="t", data_source="nulls_ds",
+            name="t", source="t", data_source="nulls_ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="notes", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ))
 
         server = create_mcp_server(storage=storage)

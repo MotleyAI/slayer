@@ -16,7 +16,8 @@ from sqlglot import exp
 from slayer.core.document_text import parse_document_text
 from slayer.core.enums import DataType
 from slayer.core.errors import (
-    DatasetSourceError, FieldExpressionError, OssieDocumentInvalidError, OssieErrorCode, StoredDocumentLoadError,
+    DatasetSourceError, FieldExpressionError, GivenEntryError, OssieDocumentInvalidError, OssieErrorCode,
+    StoredDocumentLoadError,
     UnreadableDocumentError,
 )
 from slayer.core.field_expression import (
@@ -168,6 +169,38 @@ def _source(dataset: OssieDataset, *, reader: str) -> dict[str, Any]:
     if isinstance(dataset.source, str):
         return {"source": dataset.source.strip()}
     return {"source": sql if sql is not None else ossie_source(sql_table or "", dialect=as_sql_dialect(reader))}
+
+
+#: A given dataset's keys Ossie defines on a dataset entity.
+_OSSIE_DATASET_KEYS = frozenset(OssieDataset.model_fields)
+
+
+def given_dataset(raw: dict[str, Any], *, ds_type: str | None) -> SlayerDataset:
+    """A dataset given with a ``SLAYER`` entry, read as a document load reads its entity: the entry's settings become
+    the dataset's keys; a key of ``raw`` the entry also sets, with another value, or an entry that does not verify, is
+    refused (``GivenEntryError``)."""
+    name = str(raw.get("name"))
+    entity = {k: v for k, v in raw.items() if k in _OSSIE_DATASET_KEYS}
+    given = {k: v for k, v in raw.items() if k not in _OSSIE_DATASET_KEYS and k != "data_source"}
+    try:
+        ossie = OssieDataset.model_validate(entity)
+    except ValueError as exc:
+        raise GivenEntryError(dataset=name, reason=f"is on an entity Ossie does not read ({exc})") from None
+    dialect = dialect_for_ds_type(ds_type)
+    built = _dataset(ossie, data_source=str(raw.get("data_source") or ""), target=ossie_token(ds_type),
+                     reader=dialect.sqlglot_name, document=raw.get("semantic_model"), members={name.casefold()},
+                     restored=[], ignored=[])
+    if built.extension_notes:
+        raise GivenEntryError(dataset=name, reason="does not verify against the entity: " + "; ".join(
+            n.message for n in built.extension_notes))
+    values = built.model_dump(exclude={"extension_notes"})
+    for key, value in given.items():
+        held, unset = values.get(key), SlayerDataset.model_fields[key].get_default(call_default_factory=True) \
+            if key in SlayerDataset.model_fields else None
+        if held not in (unset, value):
+            raise GivenEntryError(dataset=name, reason=f"sets {key} to {held!r}, and the input gives {key}: {value!r}")
+        values[key] = value
+    return SlayerDataset.model_validate(values)
 
 
 def check_document_sources(doc: SemanticModelDocument, *, ds_type: str | None) -> None:

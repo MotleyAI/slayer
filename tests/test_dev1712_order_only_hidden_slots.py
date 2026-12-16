@@ -61,35 +61,35 @@ def _outer_order_by_names(sql: str, *, dialect: str = "postgres") -> list[str]:
 
 async def _save_datasets(storage: YAMLStorage) -> SlayerDataset:
     await storage.save_dataset(SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.INTEGER),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="revenue", expression="lifetime_revenue", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     ))
     await storage.save_dataset(SlayerDataset(
-        name="suppliers", sql_table="suppliers", data_source="test",
+        name="suppliers", source="suppliers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="revenue", expression="supplier_revenue", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     ))
     orders = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="supplier_id", expression="supplier_id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
@@ -99,7 +99,7 @@ async def _save_datasets(storage: YAMLStorage) -> SlayerDataset:
             DatasetField(name="flagged_amount", expression="amount", datatype=DataType.FLOAT,
                    filter="customers.region = 'West'"),
             DatasetField(name="cust_region", expression="customers.region", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             DatasetRelationship(to="suppliers", from_columns=["supplier_id"], to_columns=["id"]),
@@ -358,20 +358,20 @@ class TestJoinedRowColumnResolved:
             DatasourceConfig(name="test", type="sqlite", database=":memory:")
         )
         await storage.save_dataset(SlayerDataset(
-            name="owners", sql_table="owners", data_source="test",
+            name="owners", source="owners", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="owner_id", expression="owner_id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="owners", from_columns=["owner_id"], to_columns=["id"])],
         ))
         engine = SlayerQueryEngine(storage=storage)

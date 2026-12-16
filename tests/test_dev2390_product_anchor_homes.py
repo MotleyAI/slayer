@@ -44,9 +44,9 @@ PROMOS = TableSpec(name="promos", columns=[("promo_id", "TEXT"), ("channel", "TE
 
 def promos_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="promos", sql_table="promos", data_source=DS,
-        fields=[DatasetField(name="promo_id", datatype=DataType.STRING, primary_key=True),
-                DatasetField(name="channel", datatype=DataType.STRING)],
+        name="promos", source="promos", data_source=DS,
+        fields=[DatasetField(name="promo_id", datatype=DataType.STRING),
+                DatasetField(name="channel", datatype=DataType.STRING)], primary_key=['promo_id'],
         metrics=[DatasetMetric(name="promo_count", expression="count(*)")],
     )
 

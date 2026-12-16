@@ -52,23 +52,23 @@ ORDERS = TableSpec(
 def datasets() -> list[SlayerDataset]:
     return [
         SlayerDataset(
-            name="orders", sql_table="orders", data_source="test", default_time_dimension="ordered_at",
+            name="orders", source="orders", data_source="test", default_time_dimension="ordered_at",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region", datatype=DataType.STRING),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="ordered_at", datatype=DataType.DATE),
                 DatasetField(name="shipped_at", datatype=DataType.DATE),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         ),
         SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="spend", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ),
     ]
 

@@ -60,11 +60,11 @@ async def _env(dataset: SlayerDataset) -> AsyncGenerator[tuple[SlayerQueryEngine
 
 
 def _players(scores: DatasetField) -> SlayerDataset:
-    return SlayerDataset(name="players", sql_table="players", data_source="ds", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="players", source="players", data_source="ds", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="team", datatype=DataType.STRING),
         DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
-        scores])
+        scores], primary_key=['id'])
 
 
 def _deletes_scores(entry: dict[str, Any]) -> bool:
@@ -162,8 +162,8 @@ class TestReingest:
                       format=NumberFormat(type=NumberFormatType.INTEGER), description="Sightings",
                       label="Seen", meta={"owner": "ops"}, hidden=True, unique=True,
                       allowed_aggregations=["min", "max", "count"])
-        events = SlayerDataset(name="events", sql_table="events", data_source="ds",
-                             fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), seen])
+        events = SlayerDataset(name="events", source="events", data_source="ds",
+                             fields=[DatasetField(name="id", datatype=DataType.INTEGER), seen], primary_key=['id'])
         async with _env(events) as (engine, ds):
             await engine.ingest_idempotent(ds, include_tables=["events"])
             first = await engine.storage.get_dataset("events", data_source="ds")

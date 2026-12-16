@@ -79,7 +79,7 @@ async def test_table_name_with_a_space(shop: tuple[DatasourceConfig, YAMLStorage
     datasource, storage = shop
     await _ingest(datasource=datasource, storage=storage, schema="sales")
     model = await _ingested(storage)
-    assert model.sql_table == 'sales."order items"'
+    assert model.source_table() == 'sales."order items"'
     assert await _qty(storage, model.name) == [6]
 
 
@@ -87,7 +87,7 @@ async def test_schema_name_with_a_dot(shop: tuple[DatasourceConfig, YAMLStorage]
     datasource, storage = shop
     await _ingest(datasource=datasource, storage=storage, schema="sales.v2")
     model = await _ingested(storage)
-    assert model.sql_table == '"sales.v2".orders'
+    assert model.source_table() == '"sales.v2".orders'
     assert await _qty(storage, model.name) == [5]
     again = await _ingest(datasource=datasource, storage=storage, schema="sales.v2")
     assert [(a.created, a.new_fields) for a in again.additions] == [(False, [])]
@@ -100,7 +100,7 @@ async def test_mixed_case_live_name(shop: tuple[DatasourceConfig, YAMLStorage]) 
     datasource, storage = shop
     await _ingest(datasource=datasource, storage=storage, include_tables=["OrderItems"])
     model = await _ingested(storage)
-    assert model.sql_table == "OrderItems"
+    assert model.source_table() == "OrderItems"
     assert await _qty(storage, model.name) == [4]
 
 
@@ -108,7 +108,7 @@ async def test_mixed_case_live_name(shop: tuple[DatasourceConfig, YAMLStorage]) 
 async def test_stored_name_reads_its_table(shop: tuple[DatasourceConfig, YAMLStorage], sql_table: str,
                                            value: int) -> None:
     _, storage = shop
-    await storage.save_dataset(SlayerDataset(name="m", data_source=DS, sql_table=sql_table,
+    await storage.save_dataset(SlayerDataset(name="m", data_source=DS, source=sql_table,
                                          fields=[DatasetField(name="qty", datatype=DataType.INTEGER)]))
     assert await _qty(storage, "m") == [value]
     assert await _drift(storage) == []

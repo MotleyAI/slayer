@@ -43,13 +43,13 @@ def _ordered_query() -> SlayerQuery:
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
+        name="orders", source="orders", data_source=DS,
         fields=[
-            DatasetField(name="order_id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['order_id'],
         metrics=[DatasetMetric(name="revenue", expression="sum(amount)")],
     )
 

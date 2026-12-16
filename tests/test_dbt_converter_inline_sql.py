@@ -35,8 +35,8 @@ class TestSemanticOverSource:
         )
         result = DbtToSlayerConverter(project=project, data_source="db").convert()
         m = next(m for m in result.datasets if m.name == "orders")
-        assert m.sql_table == "orders"
-        assert m.sql is None
+        assert m.source_table() == "orders"
+        assert m.source_query() is None
 
 
 class TestSemanticOverRegularModel:
@@ -50,8 +50,8 @@ class TestSemanticOverRegularModel:
         )
         result = DbtToSlayerConverter(project=project, data_source="db").convert()
         m = next(m for m in result.datasets if m.name == "orders")
-        assert m.sql_table is None
-        assert m.sql == "select id from raw_orders"
+        assert m.source_table() is None
+        assert m.source_query() == "select id from raw_orders"
 
     def test_resolves_nested_refs(self) -> None:
         bridge_sql = textwrap.dedent("""\
@@ -68,13 +68,13 @@ class TestSemanticOverRegularModel:
         )
         result = DbtToSlayerConverter(project=project, data_source="db").convert()
         m = next(m for m in result.datasets if m.name == "claim_policy_bridge")
-        assert m.sql_table is None
-        assert m.sql is not None
+        assert m.source_table() is None
+        assert m.source_query() is not None
         # refs to sources become bare names
-        assert "from claim" in m.sql
-        assert "join policy" in m.sql
+        assert "from claim" in m.source_query()
+        assert "join policy" in m.source_query()
         # No Jinja leftovers
-        assert "{{" not in m.sql
+        assert "{{" not in m.source_query()
 
     def test_inlines_transitive_regular_refs(self) -> None:
         # bridge refs 'claim' which is itself a regular model wrapping raw 'Claim' source
@@ -90,11 +90,11 @@ class TestSemanticOverRegularModel:
         )
         result = DbtToSlayerConverter(project=project, data_source="db", target_dialect="duckdb").convert()
         m = next(m for m in result.datasets if m.name == "bridge")
-        assert m.sql is not None
+        assert m.source_query() is not None
         # Caller alias ``c`` directly follows the inlined ``claim`` subquery;
         # the innermost ``Claim`` (source) is a bare table reference.
-        assert "from Claim" in m.sql
-        assert m.sql.strip() == "select * from (select * from Claim) c"
+        assert "from Claim" in m.source_query()
+        assert m.source_query().strip() == "select * from (select * from Claim) c"
 
 
 class TestEndToEndFromDisk:
@@ -125,7 +125,7 @@ class TestEndToEndFromDisk:
         result = DbtToSlayerConverter(project=project, data_source="db").convert()
 
         m = next(m for m in result.datasets if m.name == "orders")
-        assert m.sql_table is None
-        assert m.sql is not None
-        assert "config" not in m.sql
-        assert "raw.orders" in m.sql
+        assert m.source_table() is None
+        assert m.source_query() is not None
+        assert "config" not in m.source_query()
+        assert "raw.orders" in m.source_query()

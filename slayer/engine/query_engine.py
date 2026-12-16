@@ -78,6 +78,7 @@ from slayer.core.models import (
     DatasourceConfig,
     keys_without,
     name_collision_warnings,
+    restated_key_warnings,
     SlayerDataset,
     is_identifier,
     _check_relationship_keys,
@@ -138,6 +139,7 @@ from slayer.core.warnings import (
     LibraryNameShadowWarning,
     NameCollisionWarning,
     BuiltinAggregationCaseWarning,
+    RestatedKeyWarning,
     GraphQLNameWarning,
     NarrowedAccessWarning,
     NormalizationWarning,
@@ -145,6 +147,7 @@ from slayer.core.warnings import (
     SlayerLibraryNameShadowWarning,
     SlayerNameCollisionWarning,
     SlayerBuiltinAggregationCaseWarning,
+    SlayerRestatedKeyWarning,
     SlayerGraphQLNameWarning,
     SlayerNarrowedAccessWarning,
     SlayerUnrelatedDatasetWarning,
@@ -288,6 +291,7 @@ from slayer.ontology.readings import rule_findings
 from slayer.storage.base import StorageBackend, one_upgrade_pass, report_save_warnings, with_canonical_spellings
 from slayer.storage.engine_view import EngineStorage
 from slayer.storage.document_loading import DocumentLoadFailures
+from slayer.storage.semantic_models import given_dataset
 from slayer.storage.dependents import database_driven
 from slayer.storage.yaml_storage import YAMLStorage
 import slayer.engine.bundle_builder
@@ -4230,6 +4234,9 @@ class SlayerQueryEngine:
             *deprecated_inputs_of([dataset, *(dataset.source_queries or [])]),
             *broadcast_deprecations(dataset.source_queries or []),
         ]
+        if dataset.given_entity is not None:
+            ds = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
+            dataset = given_dataset(dataset.given_entity, ds_type=ds.type if ds is not None else None)
         dataset, spellings = with_canonical_spellings(dataset)
         if dataset.source_queries:
             stages = await qualified_input(
@@ -4297,7 +4304,8 @@ class SlayerQueryEngine:
             if self.save_warning_providers else []
         _report_saved_dataset_warnings(
             notices=unique, payloads=payloads, mismatches=mismatches,
-            names=[*builtin_case_warnings(dataset), *provided], warnings_out=warnings_out,
+            names=[*builtin_case_warnings(dataset), *restated_key_warnings(dataset), *provided],
+            warnings_out=warnings_out,
         )
         return dataset
 
@@ -4480,6 +4488,8 @@ class SlayerQueryEngine:
         _check_view_metrics(dataset, fields=[c.name for c in virtual.fields])
         return dataset.model_copy(update={
             "fields": list(virtual.fields),
+            "primary_key": list(virtual.primary_key),
+            "unique_keys": [list(k) for k in virtual.unique_keys],
             # Refreshed from the resolved virtual dataset: the backing query may now
             # resolve through a different datasource, which downstream callers read
             # before expanding the dataset.
@@ -4689,6 +4699,8 @@ def _carrier(warning: SlayerWarning) -> UserWarning:
         return SlayerGraphQLNameWarning(warning)
     if isinstance(warning, BuiltinAggregationCaseWarning):
         return SlayerBuiltinAggregationCaseWarning(warning)
+    if isinstance(warning, RestatedKeyWarning):
+        return SlayerRestatedKeyWarning(warning)
     return UserWarning(warning.human_message())
 
 

@@ -178,7 +178,7 @@ async def test_a_case_differing_spelling_round_trips(shop_ds: DatasourceConfig, 
     await _paste(surface, ds=shop_ds, storage=storage, store=store, spelling=TYPED)
     orders = await storage.get_dataset("orders", data_source=shop_ds.name)
     assert orders is not None
-    assert orders.sql_table == f"{LISTED}.orders"
+    assert orders.source_table() == f"{LISTED}.orders"
     async with owned_query_engine(storage=storage) as engine:
         entries = await engine.validate_datasets(data_source=shop_ds.name)
     assert not [e for e in entries if isinstance(e, WholeDatasetDelete)], entries

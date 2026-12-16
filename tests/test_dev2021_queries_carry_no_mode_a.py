@@ -62,22 +62,22 @@ def _seed(db_path: str, dialect: str) -> None:
 
 def _datasets() -> list[SlayerDataset]:
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source=DS,
+        name="customers", source="customers", data_source=DS,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="tier", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     orders = SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
+        name="orders", source="orders", data_source=DS,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="amount * {k}"), DialectEntry(dialect="SQLITE", expression="amount * {k}")]), datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
     return [customers, orders]
@@ -164,7 +164,7 @@ class TestEachRouteIsRefused:
         assert replacement in str(exc.value)
 
     def test_a_slayer_model_instance_is_refused(self) -> None:
-        inline = SlayerDataset(name="s", sql_table="secrets", data_source=DS, fields=[DatasetField(name="pw", datatype=DataType.STRING)])
+        inline = SlayerDataset(name="s", source="secrets", data_source=DS, fields=[DatasetField(name="pw", datatype=DataType.STRING)])
         with pytest.raises(ValidationError, match="inline"):
             SlayerQuery(population=inline, dimensions=["pw"])  # pyright: ignore[reportArgumentType]  # the removed form must fail
 

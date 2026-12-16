@@ -134,7 +134,7 @@ def _ev_fields() -> list[DatasetField]:
 
 def ev_dataset(*, name: str = "ev", table: str = "ev") -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql_table=table, data_source="test", default_time_dimension="ts",
+        name=name, source=table, data_source="test", default_time_dimension="ts",
         fields=_ev_fields(),
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
@@ -142,18 +142,18 @@ def ev_dataset(*, name: str = "ev", table: str = "ev") -> SlayerDataset:
 
 def customers_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def mixed_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="mixed", sql_table="mixed", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="ts", datatype=DataType.DATETIME)],
+        name="mixed", source="mixed", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="ts", datatype=DataType.DATETIME)], primary_key=['id'],
     )
 
 

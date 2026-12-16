@@ -327,7 +327,7 @@ class TestDemoMoneyIsExact:
     def test_enrichment_fills_only_an_empty_db_type(self) -> None:
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source=jaffle_shop.DEMO_NAME,
             fields=[
                 DatasetField(name="order_total", datatype=DataType.FLOAT),

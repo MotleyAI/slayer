@@ -29,9 +29,9 @@ def storage() -> YAMLStorage:
 def _dataset(*, name: str = "m", ds: str = "ds", sql_table: str = "public.t") -> SlayerDataset:
     return SlayerDataset(
         name=name,
-        sql_table=sql_table,
+        source=sql_table,
         data_source=ds,
-        fields=[DatasetField(name="id", expression="lower(id)", datatype=DataType.STRING, primary_key=True)],
+        fields=[DatasetField(name="id", expression="lower(id)", datatype=DataType.STRING)], primary_key=['id'],
     )
 
 
@@ -130,7 +130,7 @@ async def _stored(storage: YAMLStorage, home: str) -> Path:
 
 async def _table(storage: YAMLStorage) -> str | None:
     dataset = await storage.get_dataset("m", data_source="ds")
-    return None if dataset is None else dataset.sql_table
+    return None if dataset is None else dataset.source_table()
 
 
 async def _agrees_with_a_fresh_instance(storage: YAMLStorage) -> None:
@@ -512,7 +512,7 @@ async def test_mutating_returned_model_does_not_poison_cache(storage: YAMLStorag
     first.fields[0].expression = "MUTATED"  # nested object mutation — shallow copy would leak
     first.fields.clear()
     second = await storage.get_dataset("m", data_source="ds")
-    assert second.sql_table == "public.t"
+    assert second.source_table() == "public.t"
     assert len(second.fields) == 1
     assert second.fields[0].expression == "lower(id)"
 

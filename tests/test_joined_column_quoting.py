@@ -44,17 +44,17 @@ def _datasets(
     def n(name: str) -> str:
         return name.lower() if lower else name
 
-    orders = SlayerDataset(name="orders", sql_table="orders", data_source=DS, fields=[
+    orders = SlayerDataset(name="orders", source="orders", data_source=DS, fields=[
         _field("id", DataType.INT, pk=True), _field(n("orderNumber")), _field(n("accountId"), DataType.INT),
         _field("amount", DataType.DOUBLE), _field(n("createdAt"), DataType.TIMESTAMP),
     ], relationships=[DatasetRelationship(to=accounts_name, from_columns=[n("accountId")], to_columns=["id"],
                                           trusted=trusted)])
-    accounts = SlayerDataset(name=accounts_name, sql_table=accounts_table, data_source=DS, fields=[
+    accounts = SlayerDataset(name=accounts_name, source=accounts_table, data_source=DS, fields=[
         _field("id", DataType.INT, pk=True), _field(n("extRef")), _field(n("signedUpAt"), DataType.TIMESTAMP),
         _field(n("regionId"), DataType.INT), _field(n("displayName")),
     ], relationships=[DatasetRelationship(to=regions_name, from_columns=[n("regionId")], to_columns=["id"],
                                           trusted=trusted)])
-    regions = SlayerDataset(name=regions_name, sql_table="regions", data_source=DS, fields=[
+    regions = SlayerDataset(name=regions_name, source="regions", data_source=DS, fields=[
         _field("id", DataType.INT, pk=True), _field(n("regionName")), _field(n("displayName")),
     ])
     return [orders, accounts, regions]
@@ -242,7 +242,7 @@ class TestTwoHop:
             "relationships": [*orders.relationships, DatasetRelationship(
                 to="accounts__regions", from_columns=["dimId"], to_columns=["id"], trusted=trusted)],
         })
-        direct = SlayerDataset(name="accounts__regions", sql_table="region_dim", data_source=DS, fields=[
+        direct = SlayerDataset(name="accounts__regions", source="region_dim", data_source=DS, fields=[
             _field("id", DataType.INT, pk=True), _field("regionCode"),
         ])
         sql = await _sql({"population": "orders",

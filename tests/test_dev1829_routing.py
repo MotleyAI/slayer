@@ -194,7 +194,7 @@ class TestReservedPrefixAcrossStages:
         )
         await storage.save_dataset(
             SlayerDataset(
-                name="orders", sql_table="orders", data_source="prod",
+                name="orders", source="orders", data_source="prod",
                 fields=[
                     DatasetField(name="region", datatype=DataType.STRING),
                     DatasetField(name="amount", datatype=DataType.FLOAT),

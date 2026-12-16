@@ -35,19 +35,19 @@ DS_TWOROUTES = "ds_tworoutes"
 def lit_datasets() -> list[SlayerDataset]:
     """stores —(unknown card)→ plants, plus the to-one route stores → hub → plants."""
     plants = SlayerDataset(
-        name="plants", data_source=DS_LIT, sql_table="plants",
+        name="plants", data_source=DS_LIT, source="plants",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="code", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     hub = SlayerDataset(
-        name="hub", data_source=DS_LIT, sql_table="hub",
+        name="hub", data_source=DS_LIT, source="hub",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="plant_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="plants", from_columns=["plant_id"], to_columns=["id"],
@@ -56,13 +56,13 @@ def lit_datasets() -> list[SlayerDataset]:
         ],
     )
     stores = SlayerDataset(
-        name="stores", data_source=DS_LIT, sql_table="stores",
+        name="stores", data_source=DS_LIT, source="stores",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="kind", datatype=DataType.STRING),
             DatasetField(name="plant_ref", datatype=DataType.INTEGER),
             DatasetField(name="hub_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[
             # Direct edge: undeclared cardinality into a non-unique field —
             # resolvable literally, never provably to-one.
@@ -82,19 +82,19 @@ def lit_datasets() -> list[SlayerDataset]:
 def fanroute_datasets() -> list[SlayerDataset]:
     """firm → office to-one; office → desks fans out (unique route overall)."""
     office = SlayerDataset(
-        name="office", data_source=DS_FANROUTE, sql_table="office",
+        name="office", data_source=DS_FANROUTE, source="office",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     firm = SlayerDataset(
-        name="firm", data_source=DS_FANROUTE, sql_table="firm",
+        name="firm", data_source=DS_FANROUTE, source="firm",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="title", datatype=DataType.STRING),
             DatasetField(name="office_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="office", from_columns=["office_id"], to_columns=["id"],
@@ -103,12 +103,12 @@ def fanroute_datasets() -> list[SlayerDataset]:
         ],
     )
     desks = SlayerDataset(
-        name="desks", data_source=DS_FANROUTE, sql_table="desks",
+        name="desks", data_source=DS_FANROUTE, source="desks",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="office_ref", datatype=DataType.INTEGER),
             DatasetField(name="id_tag", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="office", from_columns=["office_ref"], to_columns=["id"],
@@ -130,18 +130,18 @@ def fanroute_datasets_by_name() -> dict[str, SlayerDataset]:
 def tworoutes_datasets() -> list[SlayerDataset]:
     """sale → cust → city and sale → store → city, every hop to-one."""
     city = SlayerDataset(
-        name="city", data_source=DS_TWOROUTES, sql_table="city",
+        name="city", data_source=DS_TWOROUTES, source="city",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     cust = SlayerDataset(
-        name="cust", data_source=DS_TWOROUTES, sql_table="cust",
+        name="cust", data_source=DS_TWOROUTES, source="cust",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="city_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="city", from_columns=["city_id"], to_columns=["id"],
@@ -150,11 +150,11 @@ def tworoutes_datasets() -> list[SlayerDataset]:
         ],
     )
     store = SlayerDataset(
-        name="store", data_source=DS_TWOROUTES, sql_table="store",
+        name="store", data_source=DS_TWOROUTES, source="store",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="city_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="city", from_columns=["city_id"], to_columns=["id"],
@@ -163,13 +163,13 @@ def tworoutes_datasets() -> list[SlayerDataset]:
         ],
     )
     sale = SlayerDataset(
-        name="sale", data_source=DS_TWOROUTES, sql_table="sale",
+        name="sale", data_source=DS_TWOROUTES, source="sale",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="code", datatype=DataType.STRING),
             DatasetField(name="cust_id", datatype=DataType.INTEGER),
             DatasetField(name="store_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="cust", from_columns=["cust_id"], to_columns=["id"],

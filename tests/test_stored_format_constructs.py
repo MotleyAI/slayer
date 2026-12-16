@@ -433,7 +433,7 @@ async def test_a_query_backed_datasets_core_source_is_its_name(tmp_path: Path, k
     await storage.save_datasource(DatasourceConfig(name=DS, type="duckdb", database=str(tmp_path / "absent.duckdb")))
     await storage.save_dataset(table_dataset("orders", fields=["id", "status"]), _validate=False)
     backed = table_dataset("open_orders", fields=["id"]).model_copy(update={
-        "sql_table": None, "source_queries": [{"population": "orders", "dimensions": ["orders.id"]}]})
+        "source": None, "source_queries": [{"population": "orders", "dimensions": ["orders.id"]}]})
     await storage.save_dataset(backed, _validate=False)
     stored = stored_dataset(kind, tmp_path, "open_orders")
     assert stored["source"] == "open_orders"
@@ -447,7 +447,7 @@ async def test_a_set_query_stage_is_stored_unversioned_and_loads_as_one(tmp_path
     await storage.save_datasource(DatasourceConfig(name=DS, type="duckdb", database=str(tmp_path / "absent.duckdb")))
     await storage.save_dataset(table_dataset("orders", fields=["id"]), _validate=False)
     union = {"operation": "union", "inputs": ["low", "high"]}
-    backed = table_dataset("both", fields=["id"]).model_copy(update={"sql_table": None, "source_queries": [
+    backed = table_dataset("both", fields=["id"]).model_copy(update={"source": None, "source_queries": [
         *(SlayerQuery.model_validate({"name": n, "population": "orders", "dimensions": ["orders.id"]})
           for n in ("low", "high")),
         SetQuery.model_validate(union)]})

@@ -49,12 +49,12 @@ def _meta(**flags) -> dict:
 
 def _dataset(*, sql: str, meta: dict | None = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql=sql, data_source="ds", meta=meta,
+        name="orders", source=sql, data_source="ds", meta=meta,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -121,7 +121,7 @@ def test_unrelated_meta_under_the_same_key_is_not_a_declaration(bag):
     out = _substitute_dataset_sql_surfaces(
         dataset=model, variables={}, dialect=SqliteDialect()
     )
-    assert out.sql == "SELECT * FROM t WHERE tags = '{1,2,3}'"  # still protected
+    assert out.source_query() == "SELECT * FROM t WHERE tags = '{1,2,3}'"  # still protected
 
 
 # ── coerce_declared_list_variables ──────────────────────────────────────────
@@ -187,7 +187,7 @@ def test_declared_required_var_with_zero_variables_raises():
     out = _substitute_dataset_sql_surfaces(dataset=model, variables={}, dialect=SqliteDialect())
     assert isinstance(out.binding_error, VariableError)
     assert "Undefined variable 'cutoff'" in str(out.binding_error)
-    assert out.sql == sql
+    assert out.source_query() == sql
 
 
 def test_hand_written_model_keeps_the_brace_literal_protection():
@@ -197,7 +197,7 @@ def test_hand_written_model_keeps_the_brace_literal_protection():
     out = _substitute_dataset_sql_surfaces(
         dataset=model, variables={}, dialect=SqliteDialect()
     )
-    assert out.sql == "SELECT * FROM t WHERE tags = '{1,2,3}'"
+    assert out.source_query() == "SELECT * FROM t WHERE tags = '{1,2,3}'"
     assert out is model  # untouched, not even copied
 
 
@@ -207,7 +207,7 @@ def test_hand_written_model_keeps_the_brace_literal_protection():
 def _sub(dataset: SlayerDataset, variables: dict) -> str:
     return _substitute_dataset_sql_surfaces(
         dataset=dataset, variables=variables, dialect=SqliteDialect()
-    ).sql
+    ).source_query()
 
 
 def test_declared_scalar_renders_quoted_in_list():

@@ -41,13 +41,13 @@ def _id() -> DatasetField:
 
 def _datasets() -> list[SlayerDataset]:
     return [
-        SlayerDataset(name="shipments", data_source="test", sql_table="shipments", fields=[
+        SlayerDataset(name="shipments", data_source="test", source="shipments", fields=[
             _id(), DatasetField(name="order_ref", datatype=DataType.INTEGER), DatasetField(name="carrier", datatype=DataType.STRING),
         ]),
-        SlayerDataset(name="ups_orders", data_source="test", sql_table="orders", fields=[_id()],
+        SlayerDataset(name="ups_orders", data_source="test", source="orders", fields=[_id()],
                     relationships=[DatasetRelationship(to="shipments", from_columns=["id"], to_columns=["order_ref"])],
                     filters=["shipments.carrier = 'ups'"]),
-        SlayerDataset(name="returns", data_source="test", sql_table="returns",
+        SlayerDataset(name="returns", data_source="test", source="returns",
                     fields=[_id(), DatasetField(name="order_id", datatype=DataType.INTEGER)],
                     relationships=[DatasetRelationship(to="ups_orders", from_columns=["order_id"], to_columns=["id"])]),
     ]

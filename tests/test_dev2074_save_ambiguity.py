@@ -36,7 +36,7 @@ def _int(name: str) -> DatasetField:
 
 def _m(name: str, *cols: DatasetField, relationships: list[DatasetRelationship] | None = None,
        filters: list[str] | None = None) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source=DS, sql_table=name, fields=[_pk(), *cols],
+    return SlayerDataset(name=name, data_source=DS, source=name, fields=[_pk(), *cols],
                        relationships=relationships or [], filters=filters or [])
 
 

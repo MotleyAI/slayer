@@ -132,13 +132,17 @@ def test_structural_target_not_verified_returns_none() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _c(name: str, *, pk: bool = False, unique: bool = False) -> DatasetField:
-    return DatasetField(name=name, datatype=DataType.INTEGER, primary_key=pk, unique=unique)
+def _c(name: str) -> DatasetField:
+    return DatasetField(name=name, datatype=DataType.INTEGER)
+
+
+def _items(*names: str, **keys: list) -> SlayerDataset:
+    return SlayerDataset(name="items", data_source="ds", source="items", fields=[_c(n) for n in names], **keys)
 
 
 def test_solo_pk_column_declares_uniqueness() -> None:
-    cols = [_c("id", pk=True), _c("amount")]
-    assert declares_solo_unique(fields=cols, field=cols[0]) is True
+    dataset = _items("id", "amount", primary_key=["id"])
+    assert declares_solo_unique(dataset=dataset, field=dataset.fields[0]) is True
 
 
 def _unique_by_keys(dataset: SlayerDataset, field: str) -> bool:
@@ -149,18 +153,16 @@ def _unique_by_keys(dataset: SlayerDataset, field: str) -> bool:
 
 def test_composite_pk_member_does_not_declare_uniqueness() -> None:
     # PK (id, sku): neither member is unique alone.
-    dataset = SlayerDataset(name="items", source="items", fields=[_c("id"), _c("sku"), _c("cost")],
-                            primary_key=["id", "sku"])
+    dataset = _items("id", "sku", "cost", primary_key=["id", "sku"])
     assert _unique_by_keys(dataset, "id") is False
     assert _unique_by_keys(dataset, "sku") is False
 
 
 def test_one_field_unique_key_declares_uniqueness_even_with_composite_pk() -> None:
-    dataset = SlayerDataset(name="items", source="items", fields=[_c("id"), _c("sku"), _c("email")],
-                            primary_key=["id", "sku"], unique_keys=[["email"]])
+    dataset = _items("id", "sku", "email", primary_key=["id", "sku"], unique_keys=[["email"]])
     assert _unique_by_keys(dataset, "email") is True
 
 
 def test_plain_column_declares_nothing() -> None:
-    cols = [_c("id", pk=True), _c("amount")]
-    assert declares_solo_unique(fields=cols, field=cols[1]) is False
+    dataset = _items("id", "amount", primary_key=["id"])
+    assert declares_solo_unique(dataset=dataset, field=dataset.fields[1]) is False

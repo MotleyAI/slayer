@@ -20,7 +20,7 @@ def _dataset(
     return SlayerDataset(
         name=name,
         data_source=data_source,
-        sql_table=name,
+        source=name,
         fields=fields or [],
         relationships=relationships or [],
     )

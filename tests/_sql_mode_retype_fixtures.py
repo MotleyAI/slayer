@@ -39,9 +39,9 @@ def sql_shapes(*, table: str, field: str, untypeable: str | None) -> list[Any]:
 
 def stale_sql_dataset(*, sql: str, field: str, data_source: str) -> SlayerDataset:
     """The dataset as stored before list fields: the list typed ``DOUBLE``."""
-    return SlayerDataset(name=DATASET, sql=sql, data_source=data_source, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name=field, datatype=DataType.FLOAT, allowed_aggregations=["sum", "count"])])
+    return SlayerDataset(name=DATASET, source=sql, data_source=data_source, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name=field, datatype=DataType.FLOAT, allowed_aggregations=["sum", "count"])], primary_key=['id'])
 
 
 async def check_validation_finding(engine: SlayerQueryEngine, *, data_source: str, field: str) -> None:

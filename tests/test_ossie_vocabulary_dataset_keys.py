@@ -126,8 +126,8 @@ async def test_rest_serves_ossie_keys(tmp_path: Path) -> None:
 
 #: A v1-shaped dataset (``{name, sql}`` metric entries become fields), in each vocabulary.
 V1_SHAPED = {
-    "new": {"name": "orders", "sql_table": "orders", "data_source": DS, "metrics": [{"name": "revenue", "sql": "amount"}]},
-    "old": {"name": "orders", "sql_table": "orders", "data_source": DS, "measures": [{"name": "revenue", "sql": "amount"}]},
+    "new": {"name": "orders", "source": "orders", "data_source": DS, "metrics": [{"name": "revenue", "sql": "amount"}]},
+    "old": {"name": "orders", "source": "orders", "data_source": DS, "measures": [{"name": "revenue", "sql": "amount"}]},
 }
 
 

@@ -203,8 +203,10 @@ def _set(entity: dict[str, Any], key: str, value: Any) -> None:
 def write_ossie(entity: dict[str, Any], *, new: Any, old: Any | None = None) -> None:
     """``entity``'s ``ai_context`` and foreign extensions written from ``new`` where it and ``old`` (its form as read;
     ``None``: unknown) differ from it; a foreign extension core rejects is left to the ``SLAYER`` entry's ``meta``."""
-    if (old is None or new.ai_context != old.ai_context) and entity.get("ai_context") != new.ai_context:
-        _set(entity, "ai_context", copy.deepcopy(new.ai_context))
+    ai = new.ai_context.model_dump(mode="json", exclude_none=True) if isinstance(
+        new.ai_context, BaseModel) else copy.deepcopy(new.ai_context)
+    if (old is None or new.ai_context != old.ai_context) and entity.get("ai_context") != ai:
+        _set(entity, "ai_context", ai)
     held = entity.get("nonportable_extensions") or []
     foreign = valid_extensions(new.nonportable_extensions)
     if (old is None or new.nonportable_extensions != old.nonportable_extensions) and [

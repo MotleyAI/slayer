@@ -64,7 +64,7 @@ def _to(target: str, *, cardinality: Optional[RelationshipCardinality] = Relatio
 
 
 def _ds(name: str, *cols: str, rels: tuple[DatasetRelationship, ...] = (), keyed: bool = True) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source=DS, relationships=list(rels),
+    return SlayerDataset(name=name, source=name, data_source=DS, relationships=list(rels),
                          fields=[_s("id", pk=keyed), *(_s(c) for c in cols)])
 
 

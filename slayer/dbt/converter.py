@@ -782,10 +782,10 @@ class DbtToSlayerConverter:
             col.description = entity.description
         if col.label is None:
             col.label = entity.label
-        return col.name
         entity_meta = self._entity_meta(entity)
         if entity_meta:
             col.meta = {**entity_meta, **(col.meta or {})}
+        return col.name
 
     @staticmethod
     def _declare_key(*, key: str, cols: list[DatasetField], metric_names: set) -> str | None:

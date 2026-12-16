@@ -187,15 +187,15 @@ _NUMERIC = (BOOL, INT, DOUBLE)
 
 def _facts(*aggregations: Aggregation) -> SlayerDataset:
     return SlayerDataset(
-        name="facts", sql_table="facts", data_source=DS, default_time_dimension="at",
+        name="facts", source="facts", data_source=DS, default_time_dimension="at",
         fields=[
-            DatasetField(name="id", datatype=INT, primary_key=True),
+            DatasetField(name="id", datatype=INT),
             DatasetField(name="flag", datatype=BOOL),
             DatasetField(name="qty", datatype=INT),
             DatasetField(name="price", datatype=DOUBLE),
             DatasetField(name="label", datatype=DataType.STRING),
             DatasetField(name="at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         aggregations=list(aggregations),
     )
 

@@ -19,13 +19,13 @@ from slayer.storage.yaml_storage import YAMLStorage
 def _orders_dataset(*, cardinality: RelationshipCardinality | None, email_unique: bool) -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="email", expression="email", datatype=DataType.STRING, unique=email_unique),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="customers",
@@ -39,9 +39,9 @@ def _orders_dataset(*, cardinality: RelationshipCardinality | None, email_unique
 def _customers_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="ds",
-        fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True)],
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)], primary_key=['id'],
     )
 
 

@@ -22,6 +22,7 @@ from slayer.live_schema.ingestion import ingest_datasource_idempotent
 from slayer.osi.exporter import export_osi
 from tests._dev2243_fixtures import dataset, document_text, field, store_document
 from tests._dev2171_fixtures import collect_over_engine
+from tests._deprecated_input_helpers import recorded
 from tests._engine_helpers import disposable_engine, owned_query_engine
 from tests._storage_upgrade_cli import store_path, upgrade
 from tests._stored_format_fixtures import (
@@ -92,8 +93,10 @@ async def _v(engine: SlayerQueryEngine, name: str) -> int:
 
 
 def _v_dataset(name: str, *, sql_table: str) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source=DS, sql_table=sql_table,
-                         fields=[DatasetField(name="v", datatype=DataType.INTEGER)])
+    # The pre-Ossie spelling is deliberate: a SLayer table name, spelled for Ossie at save.
+    with recorded():
+        return SlayerDataset.model_validate({"name": name, "data_source": DS, "sql_table": sql_table,
+                                             "fields": [{"name": "v", "datatype": "Integer"}]})
 
 
 def _field_2_0(name: str, datatype: str, *, primary_key: bool = False) -> dict[str, Any]:

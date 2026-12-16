@@ -132,7 +132,7 @@ def _datasets() -> list[SlayerDataset]:
                         join_type=JoinType.INNER, cardinality=RelationshipCardinality.MANY_TO_ONE)
     to_profile = DatasetRelationship(to="customer_profiles", from_columns=["id"], to_columns=["id"],
                            cardinality=RelationshipCardinality.ONE_TO_ONE)
-    profiles = SlayerDataset(name="customer_profiles", sql_table="customers", data_source=DATASOURCE,
+    profiles = SlayerDataset(name="customer_profiles", source="customers", data_source=DATASOURCE,
                            fields=[col("id", DataType.INTEGER, "c_custkey", primary_key=True),
                                     col("email", DataType.STRING)],
                            metrics=[slayer_metric("n_profiles", "count(*)")])
@@ -248,7 +248,7 @@ def _relationship_shape(dataset: SlayerDataset) -> set[tuple]:
 
 def _dataset_shape(dataset: SlayerDataset) -> tuple:
     queries = [q.model_dump(exclude_none=True) for q in dataset.source_queries or []]
-    return (dataset.sql_table, dataset.sql, queries, dataset.query_variables, dataset.filters, dataset.hidden,
+    return (dataset.source_table(), dataset.source_query(), queries, dataset.query_variables, dataset.filters, dataset.hidden,
             dataset.access_tags, dataset.default_time_dimension, [a.model_dump() for a in dataset.aggregations],
             _meta(dataset.meta))
 

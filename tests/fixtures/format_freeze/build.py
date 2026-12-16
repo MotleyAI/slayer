@@ -107,12 +107,12 @@ def _field(name: str, datatype: DataType = DataType.STRING, **extra: Any) -> Dat
 def _datasource_model_datasets() -> list[SlayerDataset]:
     """Datasets of the datasource model: every SLayer-only setting in SLAYER entries, and names that are not file
     names."""
-    agents = SlayerDataset(name="agents", data_source=DS, sql_table="agents", source_kind="view",
+    agents = SlayerDataset(name="agents", data_source=DS, source="agents", source_kind="view",
                            fields=[_field("agent_id", primary_key=True), _field("team")])
-    queues = SlayerDataset(name="queues", data_source=DS, sql="SELECT queue_id, name FROM queues",
+    queues = SlayerDataset(name="queues", data_source=DS, source="SELECT queue_id, name FROM queues",
                            filters=["name <> 'spam'"], fields=[_field("queue_id", primary_key=True), _field("name")])
     tickets = SlayerDataset(
-        name="tickets", data_source=DS, sql_table="tickets", filters=["status <> 'test'"], hidden=True,
+        name="tickets", data_source=DS, source="tickets", filters=["status <> 'test'"], hidden=True,
         access_tags=["support"], default_time_dimension="opened_at", meta={"team": "support"},
         aggregations=[Aggregation(name="trimmed_sum", expression="SUM(CASE WHEN {value} < 100 THEN {value} END)")],
         enforced_keys=[["ticket_id", "status"]],
@@ -148,16 +148,16 @@ def _datasource_model_datasets() -> list[SlayerDataset]:
                                 "filters": ["tickets.status = '{state}'"]})],
                            query_variables={"state": "open"},
                            fields=[DatasetField(name="status", datatype=DataType.STRING)])
-    sites = SlayerDataset(name="sites", data_source=DS, sql_table="sites", fields=[_field("site_id", primary_key=True)])
-    shifts = SlayerDataset(name="shifts", data_source=DS, sql_table="shifts", primary_key=["shift_day", "agent_team"],
+    sites = SlayerDataset(name="sites", data_source=DS, source="sites", fields=[_field("site_id", primary_key=True)])
+    shifts = SlayerDataset(name="shifts", data_source=DS, source="shifts", primary_key=["shift_day", "agent_team"],
                            fields=[_field("shift_day"), _field("agent_id"), _field("agent_team", expression="agents.team")],
                            relationships=[DatasetRelationship(to="agents", from_columns=["agent_id"],
                                                               to_columns=["agent_id"],
                                                               cardinality=RelationshipCardinality.MANY_TO_ONE)])
-    oddly = SlayerDataset(name="tickets/2024 Q1", data_source=DS, sql_table="Tickets2024",
+    oddly = SlayerDataset(name="tickets/2024 Q1", data_source=DS, source='"Tickets2024"',
                           fields=[_field("ticket_id")])
-    long = SlayerDataset(name=LONG_NAME, data_source=DS, sql_table="ticket_history", fields=[_field("ticket_id")])
-    returns = SlayerDataset(name="returns", data_source=DS, sql_table="returns",
+    long = SlayerDataset(name=LONG_NAME, data_source=DS, source="ticket_history", fields=[_field("ticket_id")])
+    returns = SlayerDataset(name="returns", data_source=DS, source="returns",
                             fields=[_field("return_id", primary_key=True), _field("order_id"), _field("line")],
                             relationships=[DatasetRelationship(to="orders", from_columns=["order_id", "line"],
                                                                to_columns=["order_id", "line"])])
@@ -215,7 +215,7 @@ async def _shop(storage: StorageBackend, *, scratch: Path) -> None:
 async def _lake(storage: StorageBackend) -> None:
     """Datasource ``lake``, whose datasource model is flat."""
     await storage.save_datasource(DatasourceConfig(name=LAKE, type="duckdb", database="lake.duckdb"))
-    await storage.save_dataset(SlayerDataset(name="events", data_source=LAKE, sql_table="events",
+    await storage.save_dataset(SlayerDataset(name="events", data_source=LAKE, source="events",
                                              fields=[_field("event_id", primary_key=True)]), _validate=False)
     await storage.edit_semantic_model(LAKE, data_source=LAKE, layout="flat")
 

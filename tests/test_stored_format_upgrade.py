@@ -48,14 +48,14 @@ DBT_ENTRY = {"vendor_name": "DBT", "data": {"x": 1}}
 # --------------------------------------------------------------------------- #
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source=DS, sql_table="orders",
+        name="orders", data_source=DS, source="orders",
         fields=[
-            DatasetField(name="order_id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="customer_id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="order_id", datatype=DataType.INTEGER),
+            DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", meta={"osi_ai_context": "order status"}),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME, meta={"osi_is_time": False}),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['order_id', 'customer_id'],
         metrics=[DatasetMetric(name="revenue", expression="sum(amount)")],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"],
                                            cardinality=RelationshipCardinality.MANY_TO_ONE)],
@@ -65,14 +65,14 @@ def _orders() -> SlayerDataset:
 
 
 def _customers() -> SlayerDataset:
-    return SlayerDataset(name="customers", data_source=DS, sql_table="customers",
-                         fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                                 DatasetField(name="name"), DatasetField(name="region")])
+    return SlayerDataset(name="customers", data_source=DS, source="customers",
+                         fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                                 DatasetField(name="name"), DatasetField(name="region")], primary_key=['id'])
 
 
 def _returns() -> SlayerDataset:
-    return SlayerDataset(name="returns", data_source=DS, sql_table="orders",
-                         fields=[DatasetField(name="order_id", datatype=DataType.INTEGER, primary_key=True)])
+    return SlayerDataset(name="returns", data_source=DS, source="orders",
+                         fields=[DatasetField(name="order_id", datatype=DataType.INTEGER)], primary_key=['order_id'])
 
 
 def _legacy_field(name: str, datatype: str, *, primary_key: bool = False, **extra: Any) -> dict[str, Any]:

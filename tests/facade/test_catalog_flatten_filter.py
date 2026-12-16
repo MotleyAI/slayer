@@ -30,7 +30,7 @@ def _dataset(
     return SlayerDataset(
         name=name,
         data_source="jaffle",
-        sql_table=name,
+        source=name,
         fields=fields,
         relationships=relationships or [],
         metrics=metrics or [],

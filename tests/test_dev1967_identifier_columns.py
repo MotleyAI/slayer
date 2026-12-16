@@ -35,25 +35,25 @@ COMPOSITE_MEMBERS = {"order_id", "line_no", "status"}
 def order_lines(*, line_no_aggs=None) -> SlayerDataset:
     """Composite primary key ``(order_id, line_no, status)`` over the seeded ``orders`` table."""
     return SlayerDataset(
-        name="order_lines", data_source="test", sql_table="orders",
+        name="order_lines", data_source="test", source="orders",
         fields=[
-            DatasetField(name="order_id", expression="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="line_no", expression="customer_id", datatype=DataType.INTEGER, primary_key=True,
+            DatasetField(name="order_id", expression="id", datatype=DataType.INTEGER),
+            DatasetField(name="line_no", expression="customer_id", datatype=DataType.INTEGER,
                    allowed_aggregations=line_no_aggs),
-            DatasetField(name="status", datatype=DataType.STRING, primary_key=True),
+            DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['order_id', 'line_no', 'status'],
     )
 
 
 def codes() -> SlayerDataset:
     """Sole TEXT primary key ``code``."""
     return SlayerDataset(
-        name="codes", data_source="test", sql_table="segments",
+        name="codes", data_source="test", source="segments",
         fields=[
-            DatasetField(name="code", datatype=DataType.STRING, primary_key=True),
+            DatasetField(name="code", datatype=DataType.STRING),
             DatasetField(name="label", datatype=DataType.STRING),
-        ],
+        ], primary_key=['code'],
     )
 
 
@@ -101,15 +101,15 @@ class TestAllowedAggregationsValidator:
 
     def test_sole_primary_key_may_declare_max(self) -> None:
         model = SlayerDataset(
-            name="t", data_source="test", sql_table="t",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, allowed_aggregations=["max"])],
+            name="t", data_source="test", source="t",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER, allowed_aggregations=["max"])], primary_key=['id'],
         )
         assert _col(dataset=model, name="id").allowed_aggregations == ["max"]
 
     def test_sole_primary_key_still_refuses_sum(self) -> None:
-        columns = [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, allowed_aggregations=["sum"])]
+        columns = [DatasetField(name="id", datatype=DataType.INTEGER, allowed_aggregations=["sum"])]
         with pytest.raises(ValidationError):
-            SlayerDataset(name="t", data_source="test", sql_table="t", fields=columns)
+            SlayerDataset(name="t", data_source="test", source="t", fields=columns, primary_key=['id'])
 
     @pytest.mark.parametrize("backend", ["yaml", "sqlite"])
     async def test_sole_primary_key_may_declare_collect(self, tmp_path, backend: str) -> None:
@@ -121,8 +121,8 @@ class TestAllowedAggregationsValidator:
         loaded = await storage.get_dataset("stored", data_source=DS)
         assert loaded is not None
         assert _col(dataset=loaded, name="id").allowed_aggregations == ["count", "collect"]
-        saved = SlayerDataset(name="saved", data_source=DS, sql_table="t", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, allowed_aggregations=["count", "collect"])])
+        saved = SlayerDataset(name="saved", data_source=DS, source="t", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, allowed_aggregations=["count", "collect"])], primary_key=['id'])
         await storage.save_dataset(saved)
         assert await storage.get_dataset("saved", data_source=DS) is not None
 

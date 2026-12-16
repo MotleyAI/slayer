@@ -81,21 +81,21 @@ def datasets(*, store: bool = False, gift: bool = False, main: bool = False, tic
         items_fields.append(_f("gift_sku"))
         items_relationships.append(_to("products", "gift_sku", "sku", name="gift"))
     out = [
-        SlayerDataset(name="orders", sql_table="orders", data_source=DS, fields=orders_fields,
+        SlayerDataset(name="orders", source="orders", data_source=DS, fields=orders_fields,
                       default_time_dimension="ordered_at",
                       relationships=[_to("stores", "store_id", "id")] if store else []),
-        SlayerDataset(name="items", sql_table="items", data_source=DS, fields=items_fields,
+        SlayerDataset(name="items", source="items", data_source=DS, fields=items_fields,
                       relationships=items_relationships),
-        SlayerDataset(name="products", sql_table="products", data_source=DS,
+        SlayerDataset(name="products", source="products", data_source=DS,
                       fields=[_f("sku", pk=True), _f("category")], filters=list(products_filters)),
-        SlayerDataset(name="supplies", sql_table="supplies", data_source=DS, fields=supplies_fields,
+        SlayerDataset(name="supplies", source="supplies", data_source=DS, fields=supplies_fields,
                       relationships=[_to("products", "sku", "sku"),
                                      *([_to("stores", "store_id", "id")] if store else [])]),
     ]
     if store:
-        out.append(SlayerDataset(name="stores", sql_table="stores", data_source=DS, fields=[_f("id", pk=True)]))
+        out.append(SlayerDataset(name="stores", source="stores", data_source=DS, fields=[_f("id", pk=True)]))
     if ticket:
-        out.append(SlayerDataset(name="tickets", sql_table="tickets", data_source=DS,
+        out.append(SlayerDataset(name="tickets", source="tickets", data_source=DS,
                                  fields=[_f("id", pk=True), _f("priority")]))
     return out
 

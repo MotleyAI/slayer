@@ -41,12 +41,12 @@ async def _seed_orders_with_memory(
     )
     await storage.save_dataset(SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="mydb",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     ))
     mem = await storage.save_memory(
         learning=learning,

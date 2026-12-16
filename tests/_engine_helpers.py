@@ -407,15 +407,15 @@ async def orders_agg_sql(
     """Whitespace-normalised SQL for one ``expression`` metric over a flat ``orders`` dataset
     (``amount``, ``quantity``, ``status`` and the masked ``completed_amount``)."""
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="quantity", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="completed_amount", datatype=DataType.FLOAT, expression="amount",
                    filter="orders.status = 'completed'"),
-        ],
+        ], primary_key=['id'],
         aggregations=aggregations or [],
     )
     sql = await _engine_generate(

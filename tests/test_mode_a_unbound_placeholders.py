@@ -298,7 +298,7 @@ async def test_a_model_with_an_undefaulted_placeholder_still_saves(backend: str)
         saved, saved_eu = await eng.storage.get_dataset("customers"), await eng.storage.get_dataset("eu_customers")
     assert saved is not None
     assert saved_eu is not None
-    assert (saved.filters, saved_eu.sql) == (QUOTED["filters"], MODEL_SQL["sql"])
+    assert (saved.filters, saved_eu.source_query()) == (QUOTED["filters"], MODEL_SQL["sql"])
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

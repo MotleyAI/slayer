@@ -291,7 +291,7 @@ def test_unnamed_relationships_on_equal_keys_are_distinct_occurrences() -> None:
                                    cardinality=RelationshipCardinality.ONE_TO_MANY)
 
     def ds(name: str, *fields: str, relationships: tuple[DatasetRelationship, ...] = ()) -> SlayerDataset:
-        return SlayerDataset(name=name, sql_table=name, data_source=DS, relationships=list(relationships),
+        return SlayerDataset(name=name, source=name, data_source=DS, relationships=list(relationships),
                              fields=[DatasetField(name=f, datatype=DataType.STRING, primary_key=f == "id")
                                      for f in ("id", *fields)])
 

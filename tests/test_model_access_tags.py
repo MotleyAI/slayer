@@ -32,8 +32,8 @@ SECRET_TAG = "zz-secret-tag"
 
 
 def _dataset(name: str = "items", **extra) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table="items", data_source=DS,
-                       fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)], **extra)
+    return SlayerDataset(name=name, source="items", data_source=DS,
+                       fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'], **extra)
 
 
 @pytest.fixture(params=["yaml", "sqlite"])

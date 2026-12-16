@@ -104,28 +104,28 @@ async def engine(tmp_path) -> SlayerQueryEngine:
     await storage.save_dataset(
         SlayerDataset(
             name="regions",
-            sql_table="regions",
+            source="regions",
             data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
     )
     await storage.save_dataset(
         SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region_id", datatype=DataType.INTEGER),
                 DatasetField(name="revenue", datatype=DataType.FLOAT),
                 DatasetField(name="signup_at", datatype=DataType.DATETIME),
                 DatasetField(
                     name="rev_x2", expression="revenue * 2", datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"]),
             ],
@@ -134,16 +134,16 @@ async def engine(tmp_path) -> SlayerQueryEngine:
     await storage.save_dataset(
         SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             default_time_dimension="created_at",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(
                     to="customers", from_columns=["customer_id"], to_columns=["id"],

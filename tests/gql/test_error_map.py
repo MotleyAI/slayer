@@ -190,10 +190,10 @@ def test_a_text_or_boolean_value_the_type_cannot_represent(
 
     async def save() -> None:
         await storage.save_datasource(DatasourceConfig(name="ds", type="sqlite", database=str(db)))
-        await storage.save_dataset(SlayerDataset(name="t", sql_table="t", data_source="ds", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        await storage.save_dataset(SlayerDataset(name="t", source="t", data_source="ds", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="secret", datatype=DataType.STRING),
-            DatasetField(name="flag", datatype=DataType.BOOLEAN)]))
+            DatasetField(name="flag", datatype=DataType.BOOLEAN)], primary_key=['id']))
 
     asyncio.run(save())
     with caplog.at_level(logging.DEBUG):

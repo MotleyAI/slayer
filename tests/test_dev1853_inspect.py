@@ -20,11 +20,11 @@ from slayer.storage.yaml_storage import YAMLStorage
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="ds", sql_table="orders",
+        name="orders", data_source="ds", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers",
                          from_columns=["customer_id"], to_columns=["id"],
                          cardinality=RelationshipCardinality.MANY_TO_ONE)],
@@ -33,9 +33,9 @@ def _orders() -> SlayerDataset:
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="ds", sql_table="customers",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="name", datatype=DataType.STRING)],
+        name="customers", data_source="ds", source="customers",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
     )
 
 
@@ -100,13 +100,12 @@ class TestAuditReportsBothOrientations:
         # not — each edge's finding must reflect ITS orientation, never the
         # sibling's.
         orders = SlayerDataset(
-            name="orders", data_source="ds", sql_table="orders",
+            name="orders", data_source="ds", source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="billing_customer_id", datatype=DataType.INTEGER,
-                       unique=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="billing_customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="shipping_customer_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'], unique_keys=[['billing_customer_id']],
             relationships=[
                 DatasetRelationship(to="customers",
                           from_columns=["billing_customer_id"], to_columns=["id"],

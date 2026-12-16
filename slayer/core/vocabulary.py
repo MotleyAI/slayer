@@ -90,7 +90,7 @@ def same_ignoring_deprecations(a: BaseModel, b: BaseModel) -> bool:
     """``a == b`` (same type) disregarding the pre-2.0 spellings and the stored form each was read from."""
     def private(model: BaseModel) -> dict[str, Any]:
         return {k: v for k, v in (model.__pydantic_private__ or {}).items()
-                if k not in ("_deprecated_inputs", "_read_as", "_stage_versions")}
+                if k not in ("_deprecated_inputs", "_read_as", "_stage_versions", "_given", "_owner")}
 
     return a.__dict__ == b.__dict__ and private(a) == private(b) and a.__pydantic_extra__ == b.__pydantic_extra__
 
@@ -430,6 +430,17 @@ def _meta_keys(data: dict[str, Any], spellings: Spellings, table: Mapping[str, s
     return out
 
 
+def _slayer_entry(extensions: Any) -> bool:
+    return isinstance(extensions, list) and any(
+        isinstance(e, dict) and str(e.get("vendor_name", "")).strip().upper() == "SLAYER" for e in extensions)
+
+
+def carries_slayer_entry(data: Mapping[str, Any]) -> bool:
+    """Whether a dataset's input, or a field, metric or relationship of it, carries a ``SLAYER`` extension entry."""
+    members = [m for key in ("fields", "metrics", "relationships") for m in data.get(key) or [] if isinstance(m, dict)]
+    return any(_slayer_entry(entity.get("nonportable_extensions")) for entity in [data, *members])
+
+
 def held_table(data: Mapping[str, Any]) -> str | None:
     """A deprecated ``sql_table`` Ossie's identifier rule may read differently, held until a save spells it."""
     table = data.get("sql_table")
@@ -452,7 +463,7 @@ def _source(data: dict[str, Any], spellings: Spellings) -> dict[str, Any]:
     if data.get("source") is not None:
         raise SpellingConflictError(old=olds[0], new="source", spelling="deprecated spelling")
     if len(olds) > 1:
-        raise ValueError(f"Dataset {data.get('name')!r} gives both sql_table and sql; give one source.")
+        raise ValueError(f"Dataset {data.get('name')!r} gives both sql_table and sql: give exactly one source.")
     old = olds[0]
     value = data[old]
     spellings.note(old, "source")

@@ -97,10 +97,10 @@ SALES = TableSpec(name="orders", columns=[("id", "INT"), ("region", "TEXT"), ("p
                                           ("revenue", "DOUBLE"), ("units", "DOUBLE")],
                   rows=[(1, "EAST", "P1", 100.0, 5.0), (2, "EAST", "P2", 40.0, 9.0),
                         (3, "WEST", "P1", 70.0, 2.0), (4, "WEST", "P3", 10.0, 1.0)])
-SALES_DS = SlayerDataset(name="orders", sql_table="orders", data_source="test", fields=[
-    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+SALES_DS = SlayerDataset(name="orders", source="orders", data_source="test", fields=[
+    DatasetField(name="id", datatype=DataType.INTEGER),
     DatasetField(name="region", datatype=DataType.STRING), DatasetField(name="product", datatype=DataType.STRING),
-    DatasetField(name="revenue", datatype=DataType.FLOAT), DatasetField(name="units", datatype=DataType.FLOAT)])
+    DatasetField(name="revenue", datatype=DataType.FLOAT), DatasetField(name="units", datatype=DataType.FLOAT)], primary_key=['id'])
 
 
 async def test_an_aggregate_ranks_an_aggregates_cells(backend: str) -> None:
@@ -337,10 +337,10 @@ async def test_no_time_dimension_fails(region_engine: SlayerQueryEngine) -> None
 # --------------------------------------------------------------------------- #
 DAILY = TableSpec(name="sales", columns=[("id", "INT"), ("day", "DATE"), ("amount", "DOUBLE")],
                   rows=[(1, "2025-01-05", 10.0), (2, "2025-03-05", 30.0)])
-DAILY_DS = SlayerDataset(name="sales", sql_table="sales", data_source="test", default_time_dimension="day",
-                         fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+DAILY_DS = SlayerDataset(name="sales", source="sales", data_source="test", default_time_dimension="day",
+                         fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                                  DatasetField(name="day", datatype=DataType.DATE),
-                                 DatasetField(name="amount", datatype=DataType.FLOAT)],
+                                 DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
                          metrics=[DatasetMetric(name="n_last", expression="last(count(*))")])
 
 
@@ -435,9 +435,9 @@ def _rel(to: str, frm: str) -> DatasetRelationship:
 
 
 def _ds(name: str, fields: list[tuple[str, DataType]], rels: Sequence[DatasetRelationship] = (), **kw: Any) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source="test", relationships=list(rels), **kw, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        *(DatasetField(name=n, datatype=t) for n, t in fields)])
+    return SlayerDataset(name=name, source=name, data_source="test", relationships=list(rels), **kw, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        *(DatasetField(name=n, datatype=t) for n, t in fields)], primary_key=['id'])
 
 
 SUPPLY_DATASETS = [

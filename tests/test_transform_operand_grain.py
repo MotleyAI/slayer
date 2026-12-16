@@ -107,7 +107,7 @@ def city_dataset() -> SlayerDataset:
         return DatasetField(name=name, datatype=datatype, primary_key=pk)
 
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
+        name="orders", source="orders", data_source=DS,
         fields=[f("id", DataType.INTEGER, pk=True), f("customer_id", DataType.INTEGER), f("region", DataType.STRING),
                 f("city", DataType.STRING), f("status", DataType.STRING), f("amount", DataType.FLOAT),
                 f("ordered_at", DataType.DATE)],
@@ -925,17 +925,17 @@ def shop_datasets() -> list[SlayerDataset]:
                                    cardinality=RelationshipCardinality.MANY_TO_ONE)
 
     return [
-        SlayerDataset(name="customers", sql_table="customers", data_source=DS,
+        SlayerDataset(name="customers", source="customers", data_source=DS,
                       fields=[f("id", DataType.INTEGER, pk=True), f("spend", DataType.FLOAT)]),
         SlayerDataset(
-            name="orders", sql_table="orders", data_source=DS,
+            name="orders", source="orders", data_source=DS,
             fields=[f("id", DataType.INTEGER, pk=True), f("customer_id", DataType.INTEGER),
                     f("region", DataType.STRING), f("amount", DataType.FLOAT), f("ordered_at", DataType.DATE)],
             relationships=[to("customers", "customer_id")],
             metrics=[DatasetMetric(name="spend_peak", expression="max(sum(customers.spend) * 1)")],
             aggregations=[Aggregation(name="wsum", expression="SUM({value} * {weight})",
                                       params=[AggregationParam(name="weight", sql="amount")])]),
-        SlayerDataset(name="items", sql_table="items", data_source=DS,
+        SlayerDataset(name="items", source="items", data_source=DS,
                       fields=[f("id", DataType.INTEGER, pk=True), f("order_id", DataType.INTEGER),
                               f("qty", DataType.FLOAT)],
                       relationships=[to("orders", "order_id")]),

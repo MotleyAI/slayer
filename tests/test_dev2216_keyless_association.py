@@ -98,18 +98,18 @@ def assert_sales_cells(resp) -> None:
 def keyed_sales_datasets() -> list[SlayerDataset]:
     """``sales`` with a primary key and a nullable standalone unique ``source_ref``."""
     sales = SlayerDataset(
-        name="sales", data_source="test", sql_table="sales",
+        name="sales", data_source="test", source="sales",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="source_ref", datatype=DataType.STRING, unique=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="source_ref", datatype=DataType.STRING),
             DatasetField(name="tag_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.INTEGER),
             DatasetField(name="weight", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'], unique_keys=[['source_ref']],
         relationships=[DatasetRelationship(to="tags", from_columns=["tag_id"], to_columns=["tag_id"])],
     )
     tags = SlayerDataset(
-        name="tags", data_source="test", sql_table="tags",
+        name="tags", data_source="test", source="tags",
         fields=[DatasetField(name="tag_id", datatype=DataType.INTEGER), DatasetField(name="label", datatype=DataType.STRING)],
     )
     return [sales, tags]

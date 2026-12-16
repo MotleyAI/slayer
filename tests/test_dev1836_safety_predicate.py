@@ -44,11 +44,11 @@ class TestStructuralProof:
 
     def test_covered_solo_unique_column_proves(self) -> None:
         target = SlayerDataset(
-            name="codes", data_source="test", sql_table="codes",
+            name="codes", data_source="test", source="codes",
             fields=[
-                DatasetField(name="code", datatype=DataType.STRING, unique=True),
+                DatasetField(name="code", datatype=DataType.STRING),
                 DatasetField(name="label", datatype=DataType.STRING),
-            ],
+            ], unique_keys=[['code']],
         )
         join = _relationship("codes", [["c", "code"]])
         assert provably_to_one(edge=join, target_dataset=target)
@@ -56,12 +56,12 @@ class TestStructuralProof:
     def test_logical_spelling_of_a_renamed_pk_proves(self) -> None:
         # A renamed PK proves the hop when the relationship names it by field name.
         target = SlayerDataset(
-            name="loss_payment", data_source="test", sql_table="Loss_Payment",
+            name="loss_payment", data_source="test", source='"Loss_Payment"',
             fields=[
                 DatasetField(name="id", expression="Claim_Amount_Identifier",
-                       datatype=DataType.FLOAT, primary_key=True),
+                       datatype=DataType.FLOAT),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         join = _relationship("loss_payment", [["id", "id"]])
         assert provably_to_one(edge=join, target_dataset=target)
@@ -70,12 +70,11 @@ class TestStructuralProof:
         # A NON-bare ``sql`` is an expression, not a rename — no uniqueness
         # transfer to any raw column it mentions.
         target = SlayerDataset(
-            name="derived", data_source="test", sql_table="derived",
+            name="derived", data_source="test", source="derived",
             fields=[
-                DatasetField(name="id", expression="UPPER(code)", datatype=DataType.STRING,
-                       primary_key=True),
+                DatasetField(name="id", expression="UPPER(code)", datatype=DataType.STRING),
                 DatasetField(name="code", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         join = _relationship("derived", [["c", "code"]])
         assert not provably_to_one(edge=join, target_dataset=target)

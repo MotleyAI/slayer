@@ -298,12 +298,12 @@ def build_sentinel_storage(base_dir: Path) -> str:
             name=f"{SENT}_ds", type="sqlite", database=str(db_path), description=HOSTILE,
         ))
         await storage.save_dataset(SlayerDataset(
-            name=f"{SENT}_model", data_source=f"{SENT}_ds", sql_table=f"{SENT}_table",
+            name=f"{SENT}_model", data_source=f"{SENT}_ds", source=f"{SENT}_table",
             description=HOSTILE,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name=f"{SENT}_col", datatype=DataType.FLOAT, description=HOSTILE),
-            ],
+            ], primary_key=['id'],
             aggregations=[Aggregation(name=f"{SENT}_agg", expression="SUM({value})")],
         ))
 
@@ -321,8 +321,8 @@ def save_datasets(storage_dir: str, *, count: int) -> None:
         storage = YAMLStorage(base_dir=storage_dir)
         for i in range(count):
             await storage.save_dataset(SlayerDataset(
-                name=f"extra_{i}", data_source="test", sql_table="orders",
-                fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+                name=f"extra_{i}", data_source="test", source="orders",
+                fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
             ))
 
     asyncio.run(build())

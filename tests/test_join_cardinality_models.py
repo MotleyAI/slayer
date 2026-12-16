@@ -192,13 +192,13 @@ def test_pre_existing_v7_data_still_validates() -> None:
 def _dataset_with_cardinality() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="testds",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="email", datatype=DataType.STRING, unique=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="email", datatype=DataType.STRING),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'], unique_keys=[['email']],
         relationships=[
             DatasetRelationship(
                 to="customers",

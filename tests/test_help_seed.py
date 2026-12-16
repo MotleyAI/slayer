@@ -71,13 +71,12 @@ async def storage() -> AsyncIterator[YAMLStorage]:
         await s.save_dataset(
             SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="mydb",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER,
-                           primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             )
         )
         yield s

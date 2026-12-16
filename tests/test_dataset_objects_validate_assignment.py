@@ -100,8 +100,8 @@ class TestLinkedAttributes:
     def test_a_table_backed_dataset_switches_to_sql_in_one_step(self) -> None:
         dataset = _orders()
         dataset.assign(sql="SELECT * FROM orders", sql_table=None)
-        assert dataset.sql == "SELECT * FROM orders"
-        assert dataset.sql_table is None
+        assert dataset.source_query() == "SELECT * FROM orders"
+        assert dataset.source_table() is None
 
     def test_a_relationship_changes_both_key_lists_in_one_step(self) -> None:
         relationship = DatasetRelationship.model_validate(RELATIONSHIP)
@@ -176,23 +176,23 @@ class TestEditSourceSwitch:
 
         reply = await _edit(storage, dataset_name="people", sql="SELECT * FROM customers")
         stored = await _stored(storage, "people")
-        assert (stored.sql, stored.sql_table, stored.source_queries) == ("SELECT * FROM customers", None, None), reply
+        assert (stored.source_query(), stored.source_table(), stored.source_queries) == ("SELECT * FROM customers", None, None), reply
 
         reply = await _edit(storage, dataset_name="people", sql_table="customers")
         stored = await _stored(storage, "people")
-        assert (stored.sql, stored.sql_table, stored.source_queries) == (None, "customers", None), reply
+        assert (stored.source_query(), stored.source_table(), stored.source_queries) == (None, "customers", None), reply
 
         stages = [{"population": "customers", "dimensions": ["customers.region"]}]
         reply = await _edit(storage, dataset_name="people", source_queries=stages)
         stored = await _stored(storage, "people")
-        assert (stored.sql, stored.sql_table) == (None, None), reply
+        assert (stored.source_query(), stored.source_table()) == (None, None), reply
         assert stored.source_queries is not None
         assert len(stored.source_queries) == 1
         assert [f.name for f in stored.fields] == ["region"]
 
         reply = await _edit(storage, dataset_name="people", sql_table="customers")
         stored = await _stored(storage, "people")
-        assert (stored.sql, stored.sql_table, stored.source_queries) == (None, "customers", None), reply
+        assert (stored.source_query(), stored.source_table(), stored.source_queries) == (None, "customers", None), reply
 
     async def test_a_switch_to_source_queries_refreshes_the_whole_dataset(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -246,14 +246,14 @@ class TestConstructionNormalizations:
 
     def test_an_sql_mode_list_field_defaults_to_opaque_without_touching_the_prebuilt_field(self) -> None:
         prebuilt = DatasetField(name="tags", datatype=DataType.ARRAY)
-        dataset = SlayerDataset(name="d", sql="SELECT tags FROM t", data_source=DS, fields=[prebuilt])
+        dataset = SlayerDataset(name="d", source="SELECT tags FROM t", data_source=DS, fields=[prebuilt])
         assert dataset.fields[0].element_type is DataType.OPAQUE
         assert prebuilt.element_type is None
 
     def test_a_prebuilt_sql_field_placed_in_a_dataset_keeps_its_origin(self) -> None:
         prebuilt = DatasetField.model_validate({"name": "total", "sql": "amount"})
         before = state(prebuilt)
-        dataset = SlayerDataset(name="d", sql_table="t", data_source=DS, fields=[prebuilt])
+        dataset = SlayerDataset(name="d", source="t", data_source=DS, fields=[prebuilt])
         assert dataset.fields[0].from_sql is True
         assert dataset.fields[0].expression == "amount"
         assert state(prebuilt) == before

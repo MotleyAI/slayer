@@ -116,7 +116,7 @@ def test_slayer_model_validates_v1_dict() -> None:
 
 
 def test_slayer_model_dump_includes_version() -> None:
-    m = SlayerDataset(name="orders", sql_table="orders", data_source="ds")
+    m = SlayerDataset(name="orders", source="orders", data_source="ds")
     dumped = m.model_dump(mode="json", exclude_none=True)
     assert dumped["version"] == mig.CURRENT_VERSIONS["SlayerModel"]
 
@@ -305,7 +305,7 @@ def _assert_current(document: dict) -> None:
 async def test_yaml_round_trip_preserves_version() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         storage = YAMLStorage(base_dir=tmpdir)
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="orders", data_source="ds"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="orders", data_source="ds"))
         loaded = await storage.get_dataset("orders")
         assert loaded is not None
         assert loaded.version == mig.CURRENT_VERSIONS["SlayerModel"]
@@ -823,12 +823,12 @@ async def _build_engine_with_orders(tmpdir: str):
     ))
     await storage.save_dataset(SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     ))
     return SlayerQueryEngine(storage=storage)
 

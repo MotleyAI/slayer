@@ -225,7 +225,7 @@ def test_a_concept_query_dataset_is_typed_as_it_runs(tmp_path: Path) -> None:
 def test_a_load_warned_field_stands_only_for_itself() -> None:
     def dataset(*, warned: bool) -> SlayerDataset:
         a = DatasetField(name="a", datatype=DataType.STRING)
-        return SlayerDataset(name="t", sql_table="t", data_source="ds", fields=[
+        return SlayerDataset(name="t", source="t", data_source="ds", fields=[
             a.model_copy(update={"load_warning": "cannot run"}) if warned else a,
             DatasetField(name="b", datatype=DataType.STRING)])
 

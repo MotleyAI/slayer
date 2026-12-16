@@ -48,15 +48,15 @@ def _physical_pairs(*, edge: OrientedRelationship, source: SlayerDataset, target
 
 def _orders(*fields: DatasetField, pairs: list[list[str]], target: str = "customers") -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), *fields],
+        name="orders", data_source="test", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), *fields], primary_key=['id'],
         relationships=[DatasetRelationship(to=target, from_columns=[p[0] for p in pairs], to_columns=[p[1] for p in pairs])],
     )
 
 
 def _customers(*fields: DatasetField) -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=list(fields) or [DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
     )
 
@@ -269,8 +269,8 @@ class TestPhysicalJoinPairs:
 
 def _parties(*key: DatasetField) -> SlayerDataset:
     return SlayerDataset(
-        name="parties", data_source="test", sql_table="parties",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), *key],
+        name="parties", data_source="test", source="parties",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), *key], primary_key=['id'],
         relationships=[DatasetRelationship(to="entities", from_columns=[key[0].name], to_columns=["code"])],
     )
 
@@ -304,14 +304,14 @@ class TestDriftAndRefinement:
     def test_dropped_local_key_drops_its_join(self, key):
         """A dropped local key (PK or not) takes its relationship with it."""
         orders = SlayerDataset(
-            name="orders", data_source="test", sql_table="orders",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                     DatasetField(name="cust_id", datatype=DataType.INTEGER)],
+            name="orders", data_source="test", source="orders",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                     DatasetField(name="cust_id", datatype=DataType.INTEGER)], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=[key], to_columns=["id"])],
         )
         customers = SlayerDataset(
-            name="customers", data_source="test", sql_table="customers",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="customers", data_source="test", source="customers",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         live = LiveTable(columns={c: DataType.INTEGER for c in ("id", "cust_id") if c != key})
         diffs = {m.name: diff_sql_table_dataset(

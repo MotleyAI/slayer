@@ -23,7 +23,7 @@ def _edge(to: str, column: str) -> DatasetRelationship:
 
 def _dataset(name: str, fields: dict[str, DataType], edges: list[DatasetRelationship]) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source="test", sql_table=name, relationships=edges,
+        name=name, data_source="test", source=name, relationships=edges,
         fields=[DatasetField(name=n, datatype=t, primary_key=n == "id") for n, t in fields.items()],
     )
 

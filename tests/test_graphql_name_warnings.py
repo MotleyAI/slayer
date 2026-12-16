@@ -200,9 +200,9 @@ def test_relationships_that_cannot_be_addressed_warn(tmp_path: Path) -> None:
     client = TestClient(create_app(storage=storage))
 
     def dataset(name: str, *, key: str, to: str) -> SlayerDataset:
-        return SlayerDataset(name=name, sql_table="orders", data_source="shop", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name=key, datatype=DataType.INTEGER, expression="customer_id")],
+        return SlayerDataset(name=name, source="orders", data_source="shop", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name=key, datatype=DataType.INTEGER, expression="customer_id")], primary_key=['id'],
             relationships=[DatasetRelationship(to=to, from_columns=[key], to_columns=["id"])])
 
     assert _put(client, dataset("y", key="x_id", to="x")) == []

@@ -59,40 +59,40 @@ def _pk() -> DatasetField:
 # DuckDB datasets typed as 1.6.0 typed them: info-schema reflection (table-backed), the category probe (sql-mode).
 
 def _legacy() -> SlayerDataset:
-    return SlayerDataset(name="legacy", sql_table="kinds", data_source="ds", fields=[
+    return SlayerDataset(name="legacy", source="kinds", data_source="ds", fields=[
         _pk(), DatasetField(name="flags", datatype=DataType.STRING), DatasetField(name="span", datatype=DataType.STRING),
         DatasetField(name="doc", datatype=DataType.STRING), DatasetField(name="flags_upper", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="upper(flags)")]), datatype=DataType.STRING),
     ], metrics=[DatasetMetric(name="n_flags", expression="count_distinct(flags)")])
 
 
 def _legacy_sql() -> SlayerDataset:
-    return SlayerDataset(name="legacy_sql", sql="SELECT id, span, doc, flags, tz FROM kinds", data_source="ds", fields=[
-        DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True), DatasetField(name="span", datatype=DataType.DATETIME),
+    return SlayerDataset(name="legacy_sql", source="SELECT id, span, doc, flags, tz FROM kinds", data_source="ds", fields=[
+        DatasetField(name="id", datatype=DataType.FLOAT), DatasetField(name="span", datatype=DataType.DATETIME),
         DatasetField(name="doc", datatype=DataType.STRING), DatasetField(name="flags", datatype=DataType.STRING),
         DatasetField(name="tz", datatype=DataType.DATETIME),
-    ])
+    ], primary_key=['id'])
 
 
 def _retyped() -> SlayerDataset:
-    return SlayerDataset(name="retyped", sql_table="kinds", data_source="ds", fields=[
+    return SlayerDataset(name="retyped", source="kinds", data_source="ds", fields=[
         _pk(), DatasetField(name="code", datatype=DataType.STRING),
     ], metrics=[DatasetMetric(name="n_codes", expression="count_distinct(code)")])
 
 
 def _listy() -> SlayerDataset:
-    return SlayerDataset(name="listy", sql_table="kinds", data_source="ds", fields=[
+    return SlayerDataset(name="listy", source="kinds", data_source="ds", fields=[
         _pk(), DatasetField(name="skills", datatype=DataType.STRING),
     ])
 
 
 def _listy_sql() -> SlayerDataset:
-    return SlayerDataset(name="listy_sql", sql="SELECT id, skills FROM kinds", data_source="ds", fields=[
+    return SlayerDataset(name="listy_sql", source="SELECT id, skills FROM kinds", data_source="ds", fields=[
         _pk(), DatasetField(name="skills", datatype=DataType.STRING),
     ])
 
 
 def _dropped() -> SlayerDataset:
-    return SlayerDataset(name="dropped", sql_table="kinds", data_source="ds", fields=[
+    return SlayerDataset(name="dropped", source="kinds", data_source="ds", fields=[
         _pk(), DatasetField(name="kept", datatype=DataType.STRING), DatasetField(name="gone", datatype=DataType.STRING),
     ], metrics=[DatasetMetric(name="n_gone", expression="count_distinct(gone)")])
 
@@ -148,18 +148,18 @@ async def pg(postgresql, tmp_path: Path) -> AsyncGenerator[SlayerQueryEngine]:
 async def _save_pg_datasets(storage: YAMLStorage) -> None:
     # As 1.6.0 reflection typed the table (interval TEXT, json UNKNOWN, oid TEXT, money DOUBLE, xml TEXT),
     # plus ``duration`` stored as TIMESTAMP over the interval.
-    await storage.save_dataset(SlayerDataset(name="pg_table", sql_table="pgtypes", data_source="pg", fields=[
+    await storage.save_dataset(SlayerDataset(name="pg_table", source="pgtypes", data_source="pg", fields=[
         _pk(), DatasetField(name="duration", expression="dur", datatype=DataType.DATETIME), DatasetField(name="dur", datatype=DataType.STRING),
         DatasetField(name="payload", datatype=DataType.OPAQUE), DatasetField(name="ref", datatype=DataType.STRING),
         DatasetField(name="amount", datatype=DataType.FLOAT), DatasetField(name="doc", datatype=DataType.STRING),
     ]))
     # As the 1.6.0 category probe typed the result (json, xml "string"; interval "time"; oid, money "number").
     await storage.save_dataset(SlayerDataset(
-        name="pg_sql", sql="SELECT id, payload, dur, ref, amount, doc FROM pgtypes", data_source="pg", fields=[
-            DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True), DatasetField(name="payload", datatype=DataType.STRING),
+        name="pg_sql", source="SELECT id, payload, dur, ref, amount, doc FROM pgtypes", data_source="pg", fields=[
+            DatasetField(name="id", datatype=DataType.FLOAT), DatasetField(name="payload", datatype=DataType.STRING),
             DatasetField(name="dur", datatype=DataType.DATETIME), DatasetField(name="ref", datatype=DataType.FLOAT),
             DatasetField(name="amount", datatype=DataType.FLOAT), DatasetField(name="doc", datatype=DataType.STRING),
-        ]))
+        ], primary_key=['id']))
 
 
 def _dump(entries: list[Any]) -> list[dict[str, Any]]:
@@ -240,7 +240,7 @@ class TestTypedBy160Reflection:
 
     async def test_mysql_year_stored_as_text(self, duck: Duck) -> None:
         """MySQL's ``YEAR`` as HEAD reflects it (1.6.0 stored TEXT), served by a gateway over the DuckDB table."""
-        model = SlayerDataset(name="years", sql_table="kinds", data_source="ds", fields=[
+        model = SlayerDataset(name="years", source="kinds", data_source="ds", fields=[
             _pk(), DatasetField(name="kept", datatype=DataType.STRING)])
         await duck.storage.save_dataset(model)
         entries = await _validate(duck.engine(client_factory=_year_gateway), "ds")
@@ -394,7 +394,7 @@ class TestSqliteProbe:
         with transaction(db) as con:
             con.execute("CREATE TABLE t (id INTEGER)")
         ds = DatasourceConfig(name="s", type="sqlite", database=str(db))
-        model = SlayerDataset(name="t", sql_table="t", data_source="s", fields=[_pk()])
+        model = SlayerDataset(name="t", source="t", data_source="s", fields=[_pk()])
         calls: list[str] = []
         probe = schema_drift._sqlite_probe_drifts_for_datasets
 
@@ -419,7 +419,7 @@ class TestSqliteProbe:
             con.execute("CREATE TABLE t (id INTEGER, code TEXT, amt INTEGER)")
             con.execute("INSERT INTO t VALUES (1, '12', 1.5), (2, '7', 2)")
         ds = DatasourceConfig(name="s", type="sqlite", database=str(db))
-        model = SlayerDataset(name="t", sql_table="t", data_source="s", fields=[
+        model = SlayerDataset(name="t", source="t", data_source="s", fields=[
             _pk(), DatasetField(name="code", datatype=DataType.INTEGER), DatasetField(name="amt", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression='"amt"', datatype=DataType.INTEGER)])
         findings: list[schema_drift.RetypeFinding | schema_drift.UntypedFinding] = []
@@ -493,7 +493,7 @@ class TestSerializedFinding:
 
     @pytest.mark.parametrize("kind", ["reingest", "set_type"])
     def test_a_full_dump_round_trips(self, kind: schema_drift.RemedyKind) -> None:
-        model = SlayerDataset(name="m", sql_table="t", data_source="ds", fields=[_pk()])
+        model = SlayerDataset(name="m", source="t", data_source="ds", fields=[_pk()])
         finding = schema_drift.RetypeFinding.of(
             dataset=model, field=DatasetField(name="c", datatype=DataType.STRING), live_type=DataType.INTEGER,
             live_db_type="INTEGER", remedy_kind=kind)

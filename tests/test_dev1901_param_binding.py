@@ -312,18 +312,18 @@ def _first_token_revisit_datasets() -> List[SlayerDataset]:
     """``orders →(primary) customers``; ``customers →(back) orders`` is an edge name,
     so ``wback``'s default ``back.amount`` revisits ``orders`` on its first token."""
     orders = SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="orders", data_source="test", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                  DatasetField(name="customer_id", datatype=DataType.INTEGER),
-                 DatasetField(name="amount", datatype=DataType.FLOAT)],
+                 DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"],
                          name="primary", cardinality=RelationshipCardinality.MANY_TO_ONE)])
     customers = SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="customers", data_source="test", source="customers",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                  DatasetField(name="order_ref", datatype=DataType.INTEGER),
                  DatasetField(name="spend", datatype=DataType.FLOAT),
-                 DatasetField(name="amount", datatype=DataType.FLOAT)],
+                 DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         relationships=[DatasetRelationship(to="orders", from_columns=["order_ref"], to_columns=["id"],
                          name="back", cardinality=RelationshipCardinality.MANY_TO_ONE)],
         aggregations=[Aggregation(name="wback", expression="SUM({value} * {weight})",

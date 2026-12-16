@@ -28,10 +28,10 @@ def _serving(tmp_path: Path, *, rows: list[tuple[int, int, int]]) -> TestClient:
 
     async def save() -> None:
         await storage.save_datasource(DatasourceConfig(name="ds", type="sqlite", database=str(db)))
-        await storage.save_dataset(SlayerDataset(name="t", sql_table="t", data_source="ds", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        await storage.save_dataset(SlayerDataset(name="t", source="t", data_source="ds", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="_d1", datatype=DataType.INTEGER),
-            DatasetField(name="_m0", datatype=DataType.INTEGER)],
+            DatasetField(name="_m0", datatype=DataType.INTEGER)], primary_key=['id'],
             metrics=[DatasetMetric(name="total", expression="sum(_m0)")]))
 
     asyncio.run(save())

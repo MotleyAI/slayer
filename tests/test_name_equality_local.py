@@ -44,7 +44,7 @@ def _shop(directory: Path) -> DatasourceConfig:
 
 
 def _orders(sql_table: str, *, name: str = "orders", extra: list[DatasetField] | None = None) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=sql_table, data_source="ds", fields=[
+    return SlayerDataset(name=name, source=sql_table, data_source="ds", fields=[
         DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
         *(extra or []),
@@ -124,18 +124,18 @@ class TestDuckdbScope:
                                                datasource_schema=None)
             report = await _report(ds, client=client, schemas=["Shop", "shop"])
         assert [str(r.location.name) for r in scope.schemas if r.location is not None] == ["Shop"]
-        assert [d.sql_table for d in report.datasets] == ["Shop.Orders"]
+        assert [d.source_table() for d in report.datasets] == ["Shop.Orders"]
 
     async def test_a_request_in_another_case_names_the_listed_spelling(self, tmp_path: Path) -> None:
         report = await _report(_shop(tmp_path), schemas=["shop"])
-        assert [d.sql_table for d in report.datasets] == ["Shop.Orders"]
+        assert [d.source_table() for d in report.datasets] == ["Shop.Orders"]
         assert "Shop" not in report.other_schemas
 
     async def test_only_ascii_letters_ignore_case(self, tmp_path: Path) -> None:
         """Spec: models/table-names › Only ASCII letters ignore case on DuckDB."""
         ds = _duck(tmp_path, ['CREATE SCHEMA "Äpfel"', 'CREATE TABLE "Äpfel".t (id INTEGER)'])
         report = await _report(ds, schemas=["äpfel"])
-        assert [d.sql_table for d in report.datasets] == []
+        assert [d.source_table() for d in report.datasets] == []
 
     async def test_an_unreadable_equality_compares_exactly(self, tmp_path: Path) -> None:
         """Spec: models/table-names › An unreadable equality compares exactly."""
@@ -151,7 +151,7 @@ class TestDuckdbScope:
         """Spec: models/ingest-scope › A system schema name in an attached user catalog on DuckDB."""
         ds = _duck(tmp_path, ["CREATE SCHEMA sys", "CREATE TABLE sys.t (id INTEGER)"], catalog="Other")
         report = await _report(ds, all_schemas=True)
-        assert sorted(str(d.sql_table) for d in report.datasets) == ["in_main", "sys.t"]
+        assert sorted(str(d.source_table()) for d in report.datasets) == ["in_main", "sys.t"]
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +234,7 @@ class TestReingest:
         assert await storage.list_datasets(data_source="ds") == ["orders"]
         stored = await storage.get_dataset("orders", data_source="ds")
         assert stored is not None
-        assert stored.sql_table == "shop.orders"
+        assert stored.source_table() == "shop.orders"
         assert result.skipped == []
         assert result.errors == []
 

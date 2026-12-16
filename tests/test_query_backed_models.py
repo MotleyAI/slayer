@@ -24,14 +24,14 @@ from slayer.storage.base import StorageBackend
 def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders_t",
+        source="orders_t",
         data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -521,7 +521,7 @@ class TestQueryBackedColumnTypes:
             ds_path = f"{tmp.name}/probe.db"  # file-backed so the table persists across connections
             await storage.save_datasource(DatasourceConfig(name="ds_b", type="sqlite", database=ds_path))
             await storage.save_dataset(SlayerDataset(
-                name="t_b", sql_table="orders_t", data_source="ds_b",
+                name="t_b", source="orders_t", data_source="ds_b",
                 fields=[
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 ],
@@ -572,7 +572,7 @@ class TestQueryBackedColumnTypes:
             ds_path = f"{tmp.name}/probe.db"
             await storage.save_datasource(DatasourceConfig(name="ds", type="sqlite", database=ds_path))
             await storage.save_dataset(SlayerDataset(
-                name="t", sql_table="orders_t", data_source="ds",
+                name="t", source="orders_t", data_source="ds",
                 fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
             ))
             with transaction(ds_path) as conn:
@@ -685,11 +685,11 @@ class TestRequestVariableHygiene:
             await storage.save_datasource(DatasourceConfig(name="ds_a", type="sqlite", database=":memory:"))
             await storage.save_datasource(DatasourceConfig(name="ds_b", type="sqlite", database=":memory:"))
             await storage.save_dataset(SlayerDataset(
-                name="t_a", sql_table="t_a", data_source="ds_a",
+                name="t_a", source="t_a", data_source="ds_a",
                 fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
             ))
             await storage.save_dataset(SlayerDataset(
-                name="t_b", sql_table="t_b", data_source="ds_b",
+                name="t_b", source="t_b", data_source="ds_b",
                 fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
             ))
             engine = SlayerQueryEngine(storage=storage)
@@ -850,13 +850,13 @@ class TestJoinTargetIsQueryBacked:
                     name="beta",
                 ),
             )
-            assert "SUM(" in alpha.sql.upper(), alpha.sql
-            assert "region" in alpha.sql, alpha.sql
-            assert "COUNT(" in beta.sql.upper(), beta.sql
-            assert "status" in beta.sql, beta.sql
+            assert "SUM(" in alpha.source_query().upper(), alpha.source_query()
+            assert "region" in alpha.source_query(), alpha.source_query()
+            assert "COUNT(" in beta.source_query().upper(), beta.source_query()
+            assert "status" in beta.source_query(), beta.source_query()
             # Neither expansion leaked the other's projection into its own.
-            assert "status" not in alpha.sql, alpha.sql
-            assert "region" not in beta.sql, beta.sql
+            assert "status" not in alpha.source_query(), alpha.source_query()
+            assert "region" not in beta.source_query(), beta.source_query()
         finally:
             tmp.cleanup()
 
@@ -983,23 +983,23 @@ class TestSiblingStageJoins:
         await storage.save_datasource(_ds())
         await storage.save_dataset(SlayerDataset(
             name="orders",
-            sql_table="orders_t",
+            source="orders_t",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         await storage.save_dataset(SlayerDataset(
             name="customers",
-            sql_table="customers_t",
+            source="customers_t",
             data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ))
         return SlayerQueryEngine(storage=storage), tmp
 
@@ -1407,8 +1407,8 @@ class TestMultiStageMeasureRename:
                 f"canonical 'amount_sum' must be replaced when user supplies "
                 f"'name', got: {col_names}"
             )
-            assert re.search(r'\bAS\s+"?rev"?(?:\s|$)', virtual.sql or ""), (
-                f"wrapped SQL must rename to user alias 'rev':\n{virtual.sql}"
+            assert re.search(r'\bAS\s+"?rev"?(?:\s|$)', virtual.source_query() or ""), (
+                f"wrapped SQL must rename to user alias 'rev':\n{virtual.source_query()}"
             )
         finally:
             tmp.cleanup()

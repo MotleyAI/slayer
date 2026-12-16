@@ -47,8 +47,8 @@ async def test_a_filter_on_a_dataset_no_metric_is_homed_on(backend: str) -> None
 
 
 VIP = TableSpec(name="vip", columns=[("customer_id", "TEXT")], rows=[("C1",), ("C4",)])
-VIP_DATASET = SlayerDataset(name="vip", sql_table="vip", data_source=DS,
-                            fields=[DatasetField(name="customer_id", datatype=DataType.STRING, primary_key=True)])
+VIP_DATASET = SlayerDataset(name="vip", source="vip", data_source=DS,
+                            fields=[DatasetField(name="customer_id", datatype=DataType.STRING)], primary_key=['customer_id'])
 
 
 async def test_a_query_declared_inner_join_restricts_each_home(backend: str) -> None:
@@ -129,15 +129,15 @@ REFUNDS = TableSpec(name="refunds", columns=[("refund_id", "TEXT"), ("day", "DAT
 
 def _dated(name: str, pk: str) -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql_table=name, data_source=DS,
+        name=name, source=name, data_source=DS,
         fields=[DatasetField(name=pk, datatype=DataType.STRING, primary_key=True),
                 DatasetField(name="day", datatype=DataType.DATE), DatasetField(name="amount", datatype=DataType.FLOAT)],
         relationships=[DatasetRelationship(to="days", from_columns=["day"], to_columns=["day"])],
     )
 
 
-DATED = [SlayerDataset(name="days", sql_table="days", data_source=DS,
-                       fields=[DatasetField(name="day", datatype=DataType.DATE, primary_key=True)]),
+DATED = [SlayerDataset(name="days", source="days", data_source=DS,
+                       fields=[DatasetField(name="day", datatype=DataType.DATE)], primary_key=['day']),
          _dated("sales", "sale_id"), _dated("refunds", "refund_id")]
 
 

@@ -37,17 +37,17 @@ SUPPORT = document_text(name="support", description="Returns.", datasets=[
                                                           field("amount", datatype="Float")]),
 ])
 STORES = SlayerDataset(
-    name="stores", sql_table="stores", data_source=DS,
-    fields=[DatasetField(name="store_id", datatype=DataType.STRING, primary_key=True),
-            DatasetField(name="customer_id", datatype=DataType.STRING)],
+    name="stores", source="stores", data_source=DS,
+    fields=[DatasetField(name="store_id", datatype=DataType.STRING),
+            DatasetField(name="customer_id", datatype=DataType.STRING)], primary_key=['store_id'],
     relationships=[DatasetRelationship(name="stores_to_orders", to="orders", from_columns=["customer_id"],
                                        to_columns=["customer_id"],
                                        cardinality=RelationshipCardinality.MANY_TO_ONE)],
 )
 MANAGERS = SlayerDataset(
-    name="managers", sql_table="managers", data_source=DS,
-    fields=[DatasetField(name="manager_id", datatype=DataType.STRING, primary_key=True),
-            DatasetField(name="name", datatype=DataType.STRING)],
+    name="managers", source="managers", data_source=DS,
+    fields=[DatasetField(name="manager_id", datatype=DataType.STRING),
+            DatasetField(name="name", datatype=DataType.STRING)], primary_key=['manager_id'],
 )
 ORDERS_DOC = document_text(name="sales", datasets=[
     dataset("orders", primary_key=["o_orderkey"], fields=[field("o_orderkey", datatype="Integer"), field("status"),
@@ -387,8 +387,8 @@ def test_a_renamed_relationships_version_3_slayer_entry_follows_its_name() -> No
 async def test_a_cross_model_relationship_keeps_its_cardinality_through_a_merged_export(
         tmp_path: Path, to: str, cardinality: RelationshipCardinality, join_type: JoinType) -> None:
     accounts = SlayerDataset(
-        name="accounts", sql_table="customers", data_source=DS,
-        fields=[DatasetField(name="customer_id", datatype=DataType.STRING, primary_key=True)],
+        name="accounts", source="customers", data_source=DS,
+        fields=[DatasetField(name="customer_id", datatype=DataType.STRING)], primary_key=['customer_id'],
         relationships=[DatasetRelationship(name="accounts_link", to=to, from_columns=["customer_id"],
                                            to_columns=["customer_id"], cardinality=cardinality, join_type=join_type)])
     config = seeded_config(tmp_path / "src")
@@ -408,10 +408,10 @@ async def test_a_cross_model_relationship_keeps_its_cardinality_through_a_merged
 # A row count that names no dataset
 # --------------------------------------------------------------------------- #
 COUNTED = SlayerDataset(
-    name="orders", sql_table="orders", data_source=DS,
-    fields=[DatasetField(name="order_id", datatype=DataType.STRING, primary_key=True),
+    name="orders", source="orders", data_source=DS,
+    fields=[DatasetField(name="order_id", datatype=DataType.STRING),
             DatasetField(name="customer_id", datatype=DataType.STRING),
-            DatasetField(name="amount", datatype=DataType.FLOAT)],
+            DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['order_id'],
     relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["customer_id"],
                                        cardinality=RelationshipCardinality.MANY_TO_ONE)],
 )
@@ -438,6 +438,6 @@ async def test_a_star_count_in_a_metric_over_several_datasets_stays_slayer_only(
 
 
 def customers_model() -> SlayerDataset:
-    return SlayerDataset(name="customers", sql_table="customers", data_source=DS, fields=[
-        DatasetField(name="customer_id", datatype=DataType.STRING, primary_key=True),
-        DatasetField(name="region", datatype=DataType.STRING)])
+    return SlayerDataset(name="customers", source="customers", data_source=DS, fields=[
+        DatasetField(name="customer_id", datatype=DataType.STRING),
+        DatasetField(name="region", datatype=DataType.STRING)], primary_key=['customer_id'])

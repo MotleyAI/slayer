@@ -31,13 +31,13 @@ _TIER = FieldKey(leaf="tier")
 
 def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source=_DS, sql_table="orders",
+        name="orders", data_source=_DS, source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="tier", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

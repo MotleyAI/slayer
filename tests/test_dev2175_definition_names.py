@@ -411,8 +411,8 @@ class TestFieldSqlWaitsForItsDialect:
             doubled = DatasetField(name="doubled", sql="amount * 2")
         assert len([w for w in caught if issubclass(w.category, FutureWarning)]) == 1
         assert doubled.sql == "amount * 2"
-        ds = SlayerDataset(name="orders", sql_table="orders", data_source="shop",
-                           fields=[DatasetField(name="id", primary_key=True), doubled])
+        ds = SlayerDataset(name="orders", source="orders", data_source="shop",
+                           fields=[DatasetField(name="id"), doubled], primary_key=['id'])
         async with engine_with(dialect="duckdb") as (engine, storage, _):
             await engine.save_dataset(ds)
             stored = await storage.get_dataset("orders")
@@ -423,8 +423,8 @@ class TestFieldSqlWaitsForItsDialect:
     async def test_saved_where_no_dialect_is_known(self) -> None:
         with recorded():
             doubled = DatasetField(name="doubled", sql="amount * 2")
-        ds = SlayerDataset(name="orders", sql_table="orders", data_source="shop",
-                           fields=[DatasetField(name="id", primary_key=True), doubled])
+        ds = SlayerDataset(name="orders", source="orders", data_source="shop",
+                           fields=[DatasetField(name="id"), doubled], primary_key=['id'])
         with tempfile.TemporaryDirectory() as tmp:
             db_path = os.path.join(tmp, "shop.duckdb")
             seed(db_path, dialect="duckdb")

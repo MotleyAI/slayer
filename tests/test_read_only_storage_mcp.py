@@ -170,9 +170,9 @@ class TestAgentText:
         for name in ("east", "west"):
             await storage.save_datasource(DatasourceConfig(name=name, type="sqlite", database=":memory:"))
             await storage.save_dataset(SlayerDataset(
-                name="orders", sql_table="orders", data_source=name,
-                fields=[DatasetField(name="order_id", datatype=DataType.INTEGER, primary_key=True),
-                        DatasetField(name="amount", datatype=DataType.FLOAT)],
+                name="orders", source="orders", data_source=name,
+                fields=[DatasetField(name="order_id", datatype=DataType.INTEGER),
+                        DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['order_id'],
             ))
         async with _client(read_only("yaml", store)) as client:
             text = _text(await client.call_tool("recommend_population", {"items": ["orders.amount"]}))

@@ -15,13 +15,13 @@ from tests.facade._served_catalog import ServedCatalog, served
 ORDERS = SlayerDataset(
     name="orders",
     data_source="jaffle",
-    sql_table="orders",
+    source="orders",
     fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="revenue", datatype=DataType.FLOAT, description="revenue cents"),
         DatasetField(name="status", datatype=DataType.STRING, label="Status"),
         DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-    ],
+    ], primary_key=['id'],
     metrics=[
         DatasetMetric(name="aov", expression="sum(revenue) / count(*)", datatype=DataType.FLOAT),
     ],
@@ -30,11 +30,11 @@ ORDERS = SlayerDataset(
 CUSTOMERS = SlayerDataset(
     name="customers",
     data_source="jaffle",
-    sql_table="customers",
+    source="customers",
     fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="region", datatype=DataType.STRING),
-    ],
+    ], primary_key=['id'],
 )
 
 

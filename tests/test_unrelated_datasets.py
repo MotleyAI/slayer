@@ -185,8 +185,8 @@ class TestNamesThatAreNotReachableDatasets:
     async def test_model_of_another_datasource(self, engine: SlayerQueryEngine) -> None:
         await engine.storage.save_datasource(DatasourceConfig(name="other", type="sqlite", database=":memory:"))
         await engine.storage.save_dataset(SlayerDataset(
-            name="widgets", sql_table="widgets", data_source="other",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="widgets", source="widgets", data_source="other",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         ))
         q = query(metrics=[m("count(widgets.id)", "n")])
         with pytest.raises(UnknownReferenceError) as exc:
@@ -261,8 +261,8 @@ class TestStoredDefinitionsRefuse:
     @pytest.mark.parametrize(("source", "formula"), [("per_city", "max(per_city.n)"), ("orgs", "max(per_city.n)")])
     async def test_stage_base_definition(self, engine: SlayerQueryEngine, source: str, formula: str) -> None:
         await engine.storage.save_dataset(SlayerDataset(
-            name="logs", sql_table="orgs", data_source="test",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING)],
+            name="logs", source="orgs", data_source="test",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
         ))
         stale = customers_dataset(fields=[DatasetField(name="lx", datatype=DataType.STRING, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="logs.name"), DialectEntry(dialect="SQLITE", expression="logs.name")]))])
         await engine.storage.save_dataset(stale, _validate=False)

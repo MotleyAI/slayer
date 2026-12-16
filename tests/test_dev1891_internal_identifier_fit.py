@@ -325,14 +325,14 @@ class TestUserSurfacesExempt:
     @staticmethod
     def _orders(**kw) -> SlayerDataset:
         cols = [
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             *kw.pop("extra_columns", []),
         ]
         return SlayerDataset(
             name=kw.pop("name", "orders"), data_source=DS,
-            sql_table=kw.pop("sql_table", "orders"), fields=cols, **kw,
+            source=kw.pop("sql_table", "orders"), fields=cols, primary_key=['id'], **kw,
         )
 
     @staticmethod
@@ -409,13 +409,13 @@ class TestUserSurfacesExempt:
     async def test_model_sql_survives(self) -> None:
         model = SlayerDataset(
             name="sqlm", data_source=DS,
-            sql=f'SELECT id, region, amount, "{PHYS_COL}" AS wide FROM base_orders',
+            source=f'SELECT id, region, amount, "{PHYS_COL}" AS wide FROM base_orders',
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="wide", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="sqlm",
@@ -439,11 +439,11 @@ class TestUserSurfacesExempt:
 
     async def test_referenced_model_column_survives(self) -> None:
         dims = SlayerDataset(
-            name="dims", data_source=DS, sql_table="dims",
+            name="dims", data_source=DS, source="dims",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="wide", expression=f'"{PHYS_COL}"', datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         host = self._orders(
             extra_columns=[DatasetField(name="dim_id", datatype=DataType.INTEGER)],

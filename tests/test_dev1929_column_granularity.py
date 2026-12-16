@@ -59,7 +59,7 @@ def _orders_fields(*, created_at_granularity=None) -> list[DatasetField]:
 
 def _orders_dataset(*, gran=None, data_source="ds") -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=data_source,
+        name="orders", source="orders", data_source=data_source,
         default_time_dimension="created_at",
         fields=_orders_fields(created_at_granularity=gran),
     )
@@ -139,7 +139,7 @@ class TestColumnConstruction:
         storage = YAMLStorage(base_dir=tempfile.mkdtemp())
         await storage.save_datasource(DatasourceConfig(name="ds", type="sqlite"))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="ds",
+            name="orders", source="orders", data_source="ds",
             fields=[DatasetField(name="created_at", datatype=DataType.DATETIME, granularity=TG.MONTH)],
         ))
         loaded = await storage.get_dataset("orders")
@@ -153,19 +153,19 @@ class TestColumnConstruction:
 class TestBinderAndChecker:
     def _orders_customers(self, *, gran_o=None, gran_c=None):
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="ds",
+            name="customers", source="customers", data_source="ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", datatype=DataType.FLOAT),
                 DatasetField(name="signup_at", datatype=DataType.DATETIME, granularity=gran_c),
-            ],
+            ], primary_key=['id'],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="ds",
+            name="orders", source="orders", data_source="ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", datatype=DataType.DATETIME, granularity=gran_o),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         return orders, customers
@@ -366,18 +366,18 @@ class TestHandSetExecuted:
 class TestHandSetJoinPath:
     async def test_dotted_handset_rejects_finer_and_binds_coarser(self) -> None:
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="ds",
+            name="customers", source="customers", data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="signup_at", expression="signup_at", datatype=DataType.DATETIME, granularity=TG.MONTH),
-            ],
+            ], primary_key=['id'],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="ds",
+            name="orders", source="orders", data_source="ds",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         engine = await _dryrun_engine([orders, customers])
@@ -418,8 +418,8 @@ class TestSiblingStandIns:
         ])
         sibling = dataset_from_stage_schema(name="s1", schema=schema, data_source="ds")
         host = SlayerDataset(
-            name="orders", sql_table="orders", data_source="ds",
-            fields=[DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True)],
+            name="orders", source="orders", data_source="ds",
+            fields=[DatasetField(name="id", datatype=DataType.FLOAT)], primary_key=['id'],
             relationships=[DatasetRelationship(to="s1", from_columns=["id"], to_columns=["created_at"])],
         )
         bundle = ResolvedSourceBundle(dialect="postgres", population=host, referenced_datasets=[sibling])
@@ -546,7 +546,7 @@ class TestMCPSurfaces:
         await storage.save_datasource(
             DatasourceConfig(name="ds", type="sqlite", database=os.path.join(tmp, "db.sqlite")))
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="ds",
+            name="orders", source="orders", data_source="ds",
             fields=[DatasetField(name="created_at", datatype=DataType.DATETIME),
                      DatasetField(name="note", datatype=DataType.STRING)],
         ))

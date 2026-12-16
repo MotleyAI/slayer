@@ -44,6 +44,7 @@ from slayer.core.keys import (
 )
 from slayer.core.models import (
     SOURCE_READER_PREFIX,
+    ai_context_json,
     WINDOW_PARAM,
     DatasetField,
     DatasourceConfig,
@@ -638,13 +639,13 @@ class OssieRenderer:
             osi_field["dimension"] = {"is_time": _time_role(stored)}
         if stored.label:
             osi_field["label"] = stored.label
-        description = explicit_description(stored.description, stored.ai_context)
+        description = explicit_description(stored.description, ai_context_json(stored.ai_context))
         if description:
             osi_field["description"] = description
         if datatype:
             osi_field["datatype"] = datatype
         if stored.ai_context:
-            osi_field["ai_context"] = stored.ai_context
+            osi_field["ai_context"] = ai_context_json(stored.ai_context)
         payload = ext.FieldPayload(entity=field.name, field=ext.FieldContent(
             expression=field.expression, filter=field.filter, datatype=stored.datatype, hidden=stored.hidden,
             format=stored.format, granularity=stored.granularity, time_zone=stored.time_zone,
@@ -690,14 +691,9 @@ class OssieRenderer:
         primary = list(ds.graph.primary_key)
         if primary and self._key_ok(name, primary, plain, kind="primary key"):
             ds.primary_key = primary
-        raw = [list(k) for k in ds.graph.unique_keys]
-        seen: set[tuple[str, ...]] = set()
-        for key in raw:
-            if tuple(key) in seen or not key:
-                continue
-            seen.add(tuple(key))
-            if self._key_ok(name, key, plain, kind="unique key"):
-                ds.unique_keys.append(key)
+        for key in ds.graph.unique_keys:
+            if self._key_ok(name, list(key), plain, kind="unique key"):
+                ds.unique_keys.append(list(key))
 
     def _key_ok(self, name: str, key: list[str], plain: set[str], *, kind: str) -> bool:
         bad = [k for k in key if k not in plain]
@@ -1073,13 +1069,13 @@ class OssieRenderer:
             return
         expression = self._metric_expression(metric)
         entity: dict[str, Any] = {"name": metric.name, "expression": expression}
-        description = explicit_description(slayer_metric.description, slayer_metric.ai_context)
+        description = explicit_description(slayer_metric.description, ai_context_json(slayer_metric.ai_context))
         if description:
             entity["description"] = description
         if slayer_metric.datatype is not None and slayer_metric.datatype.value in OSSIE_DATATYPES:
             entity["datatype"] = slayer_metric.datatype.value
         if slayer_metric.ai_context:
-            entity["ai_context"] = slayer_metric.ai_context
+            entity["ai_context"] = ai_context_json(slayer_metric.ai_context)
         payload = ext.MetricPayload(entity=metric.name, dataset=metric.home, metric=slayer_metric.model_copy(
             update={"meta": slayer_meta(slayer_metric.meta)}))
         self._extensions(entity, slayer_metric.nonportable_extensions, payload=payload, dataset=metric.home,
@@ -1105,11 +1101,11 @@ class OssieRenderer:
             entity["primary_key"] = ds.primary_key
         if ds.unique_keys:
             entity["unique_keys"] = ds.unique_keys
-        description = explicit_description(dataset.description, dataset.ai_context)
+        description = explicit_description(dataset.description, ai_context_json(dataset.ai_context))
         if description:
             entity["description"] = description
         if dataset.ai_context:
-            entity["ai_context"] = dataset.ai_context
+            entity["ai_context"] = ai_context_json(dataset.ai_context)
         if ds.osi_fields:
             entity["fields"] = list(ds.osi_fields.values())
         if ds.metrics:
@@ -1134,7 +1130,7 @@ class OssieRenderer:
             entity["cardinality"] = rel.cardinality
         declared = rel.declaration.relationship
         if declared.ai_context:
-            entity["ai_context"] = declared.ai_context
+            entity["ai_context"] = ai_context_json(declared.ai_context)
         declaration = rel.declaration.model_copy(
             update={"relationship": declared.model_copy(update={"meta": slayer_meta(declared.meta)})})
         self._extensions(entity, declared.nonportable_extensions,

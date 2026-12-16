@@ -886,13 +886,13 @@ def test_a_custom_granularity_named_like_a_builtin(tmp_path: Path) -> None:
 def test_a_dataset_that_needs_a_variable(tmp_path: Path) -> None:
     storage = build_shop(tmp_path)
     big = orders_dataset().model_copy(update={
-        "name": "big_orders", "sql_table": None, "sql": "SELECT * FROM orders WHERE amount > {min_amount}",
+        "name": "big_orders", "source": "SELECT * FROM orders WHERE amount > {min_amount}",
         "relationships": [], "metrics": []})
     asyncio.run(storage.save_dataset(big))
     client = serving(create_app(storage=storage))
     assert "big_orders" in _fields(client, "Namespace_shop")
     assert [s for s in _skipped(client) if s["dataset"] == "big_orders"] == []
-    hidden = big.model_copy(update={"sql": "SELECT * FROM orders WHERE amount > {__min}"})
+    hidden = big.model_copy(update={"source": "SELECT * FROM orders WHERE amount > {__min}"})
     asyncio.run(storage.save_dataset(hidden))
     rebuilt(client)
     assert "big_orders" not in _fields(client, "Namespace_shop")
@@ -997,10 +997,10 @@ def test_a_field_reading_another_datasets_field_that_needs_a_variable(tmp_path: 
 
 def test_a_field_reading_a_field_two_hops_away_that_needs_a_variable(tmp_path: Path) -> None:
     storage = build_shop(tmp_path)
-    regions = SlayerDataset(name="regions", data_source="shop", sql="SELECT 'EU' AS code", fields=[
-        DatasetField(name="code", datatype=DataType.STRING, primary_key=True),
+    regions = SlayerDataset(name="regions", data_source="shop", source="SELECT 'EU' AS code", fields=[
+        DatasetField(name="code", datatype=DataType.STRING),
         DatasetField(name="tagged", datatype=DataType.STRING,
-                     expression=native("code || '{__k}'", ("SQLITE", "DUCKDB")))])
+                     expression=native("code || '{__k}'", ("SQLITE", "DUCKDB")))], primary_key=['code'])
     asyncio.run(storage.save_dataset(regions))
     asyncio.run(storage.save_dataset(customers_dataset().model_copy(update={"relationships": [
         DatasetRelationship(to="regions", from_columns=["region"], to_columns=["code"])]})))

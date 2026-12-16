@@ -43,7 +43,7 @@ def test_cube_becomes_table_backed_model():
     )])
     models, _ = convert(project)
     orders = models["orders"]
-    assert orders.sql_table == "public.orders"
+    assert orders.source_table() == "public.orders"
     assert orders.data_source == DS
     assert orders.description == "Customer orders"
     assert field_of(orders, "id").primary_key is True

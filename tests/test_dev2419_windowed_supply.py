@@ -51,9 +51,9 @@ def _rel(to: str, frm: str) -> DatasetRelationship:
 
 def _ds(name: str, fields: list[tuple[str, DataType]], rels: Sequence[DatasetRelationship] = (),
         **kw: Any) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source="test", relationships=list(rels), **kw, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        *(DatasetField(name=n, datatype=t) for n, t in fields)])
+    return SlayerDataset(name=name, source=name, data_source="test", relationships=list(rels), **kw, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        *(DatasetField(name=n, datatype=t) for n, t in fields)], primary_key=['id'])
 
 
 def _datasets(customer_filters: Optional[list[str]] = None) -> list[SlayerDataset]:

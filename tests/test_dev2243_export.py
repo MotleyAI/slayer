@@ -57,17 +57,17 @@ SUPPORT = document_text(name="support", description="Returns.", datasets=[
                                                           field("amount", datatype="Float")]),
 ])
 STORES = SlayerDataset(
-    name="stores", sql_table="stores", data_source=DS,
-    fields=[DatasetField(name="store_id", datatype=DataType.STRING, primary_key=True),
-            DatasetField(name="customer_id", datatype=DataType.STRING)],
+    name="stores", source="stores", data_source=DS,
+    fields=[DatasetField(name="store_id", datatype=DataType.STRING),
+            DatasetField(name="customer_id", datatype=DataType.STRING)], primary_key=['store_id'],
     relationships=[DatasetRelationship(name="stores_to_orders", to="orders", from_columns=["customer_id"],
                                        to_columns=["customer_id"],
                                        cardinality=RelationshipCardinality.MANY_TO_ONE)],
 )
 BIG_ORDERS = SlayerDataset(
-    name="big_orders", sql="SELECT order_id, amount FROM orders WHERE amount > 100", data_source=DS,
-    fields=[DatasetField(name="order_id", datatype=DataType.STRING, primary_key=True),
-            DatasetField(name="amount", datatype=DataType.FLOAT)],
+    name="big_orders", source="SELECT order_id, amount FROM orders WHERE amount > 100", data_source=DS,
+    fields=[DatasetField(name="order_id", datatype=DataType.STRING),
+            DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['order_id'],
 )
 
 LINES = TableSpec(name="lines", columns=[("line_id", "INT"), ("quantity", "INT"), ("amount", "DOUBLE")],

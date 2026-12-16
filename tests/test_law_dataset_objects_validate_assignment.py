@@ -12,6 +12,7 @@ from slayer.core.assignment import AtomicAssignment
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity
+from slayer.core.ossie_content import OSIAIContextObject
 from slayer.core.models import (
     Aggregation,
     AggregationParam,
@@ -60,7 +61,7 @@ def _frozen(cls: type[BaseModel]) -> bool:
 
 #: A minimal valid payload per non-frozen reachable model, and an attribute to assign a wrong-typed value to.
 MINIMAL: dict[type[BaseModel], tuple[dict[str, Any], str]] = {
-    SlayerDataset: ({"name": "d", "sql_table": "t", "data_source": "ds"}, "hidden"),
+    SlayerDataset: ({"name": "d", "source": "t", "data_source": "ds"}, "hidden"),
     DatasetField: ({"name": "f"}, "label"),
     DatasetMetric: ({"name": "m", "expression": "count(*)"}, "label"),
     DatasetRelationship: ({"to": "c", "from_columns": ["a"], "to_columns": ["b"]}, "description"),
@@ -72,6 +73,7 @@ MINIMAL: dict[type[BaseModel], tuple[dict[str, Any], str]] = {
     NumberFormat: ({}, "precision"),
     ExpressionObject: ({"sql": "x"}, "sql"),
     DialectEntry: ({"dialect": "duckdb", "expression": "x"}, "expression"),
+    OSIAIContextObject: ({"synonyms": ["x"]}, "synonyms"),
 }
 NON_FROZEN = sorted((c for c in reachable_models() if not _frozen(c)), key=lambda c: c.__name__)
 

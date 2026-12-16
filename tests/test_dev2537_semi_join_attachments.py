@@ -140,15 +140,15 @@ SPINE_NAMED_TABLES = (
 
 
 def _spine_named_datasets() -> list[SlayerDataset]:
-    members = SlayerDataset(name="members", sql_table="members", data_source=DS, fields=[
+    members = SlayerDataset(name="members", source="members", data_source=DS, fields=[
         DatasetField(name=SPINE_NAMED_KEY, datatype=DataType.STRING, primary_key=True),
         DatasetField(name="region", datatype=DataType.STRING)])
     purchases = SlayerDataset(
-        name="purchases", sql_table="purchases", data_source=DS,
-        fields=[DatasetField(name="purchase_id", datatype=DataType.STRING, primary_key=True),
+        name="purchases", source="purchases", data_source=DS,
+        fields=[DatasetField(name="purchase_id", datatype=DataType.STRING),
                 DatasetField(name=SPINE_NAMED_KEY, datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-                DatasetField(name="status", datatype=DataType.STRING)],
+                DatasetField(name="status", datatype=DataType.STRING)], primary_key=['purchase_id'],
         relationships=[DatasetRelationship(to="members", from_columns=[SPINE_NAMED_KEY],
                                            to_columns=[SPINE_NAMED_KEY],
                                            cardinality=RelationshipCardinality.MANY_TO_ONE)])

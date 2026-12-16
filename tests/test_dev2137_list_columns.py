@@ -241,7 +241,7 @@ class TestEligibility:
             SlayerDataset.model_validate(raw)
 
     def test_count_is_an_allowed_aggregation(self) -> None:
-        SlayerDataset(name="c", sql_table="c", data_source="test", fields=[
+        SlayerDataset(name="c", source="c", data_source="test", fields=[
             DatasetField(name="skills", datatype=DataType.ARRAY, element_type=DataType.STRING, allowed_aggregations=["count"])])
 
     async def test_null_test(self, engine) -> None:
@@ -268,9 +268,9 @@ GRIDS = ("CREATE TABLE grids (id INTEGER, grid INTEGER[][])", "INSERT INTO grids
 
 
 def _grids_dataset() -> SlayerDataset:
-    return SlayerDataset(name="grids", sql_table="grids", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="grid", datatype=DataType.ARRAY, element_type=DataType.OPAQUE)])
+    return SlayerDataset(name="grids", source="grids", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="grid", datatype=DataType.ARRAY, element_type=DataType.OPAQUE)], primary_key=['id'])
 
 
 class TestOpaqueElements:
@@ -352,7 +352,7 @@ async def _reingest(ds: DatasourceConfig, tmp: str, stored: SlayerDataset) -> Sl
 
 
 def _stored(*fields: DatasetField) -> SlayerDataset:
-    return SlayerDataset(name="contractors", sql_table="contractors", data_source="test",
+    return SlayerDataset(name="contractors", source="contractors", data_source="test",
                        fields=[DatasetField(name="id", datatype=DataType.INTEGER), *fields])
 
 
@@ -608,8 +608,8 @@ class TestMCPSqlModeElementType:
         with _duckdb_file(*LIVE) as (ds, tmp):
             storage = YAMLStorage(base_dir=os.path.join(tmp, "store"))
             await storage.save_datasource(ds)
-            await storage.save_dataset(SlayerDataset(name="contractors", sql_table="contractors", data_source="test",
-                                                 fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)]))
+            await storage.save_dataset(SlayerDataset(name="contractors", source="contractors", data_source="test",
+                                                 fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id']))
             yield create_mcp_server(storage=storage, _seed_help=False), storage
 
     async def test_create_model_canonicalises_sql_mode(self) -> None:

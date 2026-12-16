@@ -219,7 +219,7 @@ def native_orders(*, sql: str = SOURCE, metrics: Sequence[tuple[str, str]] = (("
     types = {"Orders_order_id": DataType.INTEGER, "Orders_region": DataType.STRING,
              "Orders_order_date": DataType.DATE, "Orders_amount": DataType.FLOAT}
     return SlayerDataset(
-        name="orders", sql=sql, data_source=data_source,
+        name="orders", source=sql, data_source=data_source,
         fields=list(fields) if fields is not None else [
             DatasetField(name=n, expression=n, datatype=t, primary_key=n == "Orders_order_id") for n, t in types.items()],
         metrics=[DatasetMetric(name=n, expression=e) for n, e in metrics], **extra,

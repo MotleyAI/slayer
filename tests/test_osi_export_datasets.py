@@ -48,7 +48,7 @@ async def test_sql_mode_model_source_is_its_query(env) -> None:
     result = await export_datasets(env, visits())
     source = dataset(result.document, "visits")["source"]
     assert parse_source(source).is_query
-    assert _values(run_sql(env, f"SELECT * FROM ({source}) AS t")) == _values(run_sql(env, visits().sql or ""))
+    assert _values(run_sql(env, f"SELECT * FROM ({source}) AS t")) == _values(run_sql(env, visits().source_query() or ""))
 
 
 async def test_filtered_table_model(env) -> None:
@@ -98,7 +98,7 @@ async def test_unsaved_query_backed_model_expands_through_the_priority_list(env,
         engine_factory.invalidate_engine(env.config)
         engine_factory.invalidate_engine(other.config)
     assert expanded.data_source == "aaa"
-    assert "1000" in (expanded.sql or "")
+    assert "1000" in (expanded.source_query() or "")
 
 
 async def test_filter_on_joined_model_is_reported(env) -> None:

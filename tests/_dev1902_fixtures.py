@@ -50,11 +50,11 @@ CREDIT_WITH_NEW_ORDER = 400.0
 
 def regions_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source="test", sql_table="regions",
+        name="regions", data_source="test", source="regions",
         fields=[
-            DatasetField(name="id", expression="region_pk", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="region_pk", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -64,7 +64,7 @@ def customers_dataset(*, rename_pk: bool = True, pk_sql: str = "customer_pk") ->
           if rename_pk else
           DatasetField(name="customer_pk", datatype=DataType.INTEGER, primary_key=True))
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
             pk,
             DatasetField(name="name", datatype=DataType.STRING),
@@ -81,13 +81,13 @@ def orders_dataset(*, rename_fk: bool = True, target_key: str = "id") -> SlayerD
     fk = (DatasetField(name="customer_id", expression="cust_fk", datatype=DataType.INTEGER)
           if rename_fk else DatasetField(name="cust_fk", datatype=DataType.INTEGER))
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         fields=[
-            DatasetField(name="id", expression="order_pk", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="order_pk", datatype=DataType.INTEGER),
             fk,
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers",
                          from_columns=[fk.name], to_columns=[target_key])],
     )

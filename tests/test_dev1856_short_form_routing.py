@@ -72,7 +72,7 @@ def _chain_datasets(
     """Invoice → Subscription → Customer → Consumer (every hop onto the target PK).
     ``direct_customer`` adds Invoice → Customer (two routes); ``drop_customer_consumer`` makes Consumer unreachable."""
     consumer = SlayerDataset(
-        name="Consumer", sql_table="Consumer", data_source="test",
+        name="Consumer", source='"Consumer"', data_source="test",
         fields=[
             _pk(), _t("name"), _t("email"), _ts("signup_at"), _d("amount"),
             DatasetField(name="geo", expression="geo", datatype=DataType.OPAQUE),
@@ -86,11 +86,11 @@ def _chain_datasets(
         else [_relationship("Consumer", [["consumerId", "id"]])]
     )
     customer = SlayerDataset(
-        name="Customer", sql_table="Customer", data_source="test",
+        name="Customer", source='"Customer"', data_source="test",
         fields=[_pk(), _d("consumerId")], relationships=customer_joins,
     )
     subscription = SlayerDataset(
-        name="Subscription", sql_table="Subscription", data_source="test",
+        name="Subscription", source='"Subscription"', data_source="test",
         fields=[_pk(), _d("customerId")],
         relationships=[_relationship("Customer", [["customerId", "id"]])],
     )
@@ -98,7 +98,7 @@ def _chain_datasets(
     if direct_customer:
         invoice_joins.append(_relationship("Customer", [["customerId", "id"]]))
     invoice = SlayerDataset(
-        name="Invoice", sql_table="Invoice", data_source="test",
+        name="Invoice", source='"Invoice"', data_source="test",
         fields=[_pk(), _d("subscriptionId"), _d("customerId"), _d("amount"),
                  _t("status"), _ts("issued_at")],
         relationships=invoice_joins,
@@ -181,7 +181,7 @@ async def _assert_equiv(engine, short: SlayerQuery, full: SlayerQuery) -> None:
 
 def _multi_datasets(*, branches: int, safe: int) -> list[SlayerDataset]:
     tag = SlayerDataset(
-        name="Tag", sql_table="Tag", data_source="test",
+        name="Tag", source='"Tag"', data_source="test",
         fields=[_pk(), _t("grp"), _t("name"), _d("amount")],
     )
     mids: list[SlayerDataset] = []
@@ -192,13 +192,13 @@ def _multi_datasets(*, branches: int, safe: int) -> list[SlayerDataset]:
         cols = [_pk(), _d("t_id")] if is_safe else [_pk(), _t("t_grp")]
         pairs = [["t_id", "id"]] if is_safe else [["t_grp", "grp"]]
         mids.append(SlayerDataset(
-            name=f"M{i}", sql_table=f"M{i}", data_source="test",
+            name=f"M{i}", source=f"M{i}", data_source="test",
             fields=cols, relationships=[_relationship("Tag", pairs)],
         ))
         root_cols.append(_d(f"m{i}_id"))
         root_joins.append(_relationship(f"M{i}", [[f"m{i}_id", "id"]]))
     root = SlayerDataset(
-        name="Root", sql_table="Root", data_source="test",
+        name="Root", source='"Root"', data_source="test",
         fields=root_cols, relationships=root_joins,
     )
     return [tag, *mids, root]
@@ -290,7 +290,7 @@ class TestFanoutTieBreak:
     async def test_reverse_orientation_arity_is_respected(self, tmp_path) -> None:
         """Reverse orientation of a to-one edge fans out, not safe; only the forward route via Spoke resolves."""
         hub = SlayerDataset(
-            name="Hub", sql_table="Hub", data_source="test",
+            name="Hub", source='"Hub"', data_source="test",
             fields=[_pk(), _t("name"), _d("other_id")],
             relationships=[_relationship(
                 "Other", [["other_id", "id"]],
@@ -298,14 +298,14 @@ class TestFanoutTieBreak:
             )],
         )
         other = SlayerDataset(
-            name="Other", sql_table="Other", data_source="test", fields=[_pk()],
+            name="Other", source='"Other"', data_source="test", fields=[_pk()],
         )
         spoke = SlayerDataset(
-            name="Spoke", sql_table="Spoke", data_source="test",
+            name="Spoke", source='"Spoke"', data_source="test",
             fields=[_pk(), _d("hub_id")], relationships=[_relationship("Hub", [["hub_id", "id"]])],
         )
         root = SlayerDataset(
-            name="Root", sql_table="Root", data_source="test",
+            name="Root", source='"Root"', data_source="test",
             fields=[_pk(), _d("spoke_id"), _d("other_id"), _d("amount")],
             relationships=[_relationship("Spoke", [["spoke_id", "id"]]),
                    _relationship("Other", [["other_id", "id"]])],
@@ -326,17 +326,17 @@ class TestBidirectionalAndParallelEdges:
         """Only stored edges: Payment→Invoice, Payment→Method. ``Method.kind`` from
         Invoice routes through the reverse Payment hop ≡ explicit ``Payment.Method.kind``."""
         method = SlayerDataset(
-            name="Method", sql_table="Method", data_source="test",
+            name="Method", source='"Method"', data_source="test",
             fields=[_pk(), _t("kind")],
         )
         payment = SlayerDataset(
-            name="Payment", sql_table="Payment", data_source="test",
+            name="Payment", source='"Payment"', data_source="test",
             fields=[_pk(), _d("invoiceId"), _d("methodId")],
             relationships=[_relationship("Invoice", [["invoiceId", "id"]]),
                    _relationship("Method", [["methodId", "id"]])],
         )
         invoice = SlayerDataset(
-            name="Invoice", sql_table="Invoice", data_source="test",
+            name="Invoice", source='"Invoice"', data_source="test",
             fields=[_pk(), _d("amount"), _t("status")],
         )
         storage = resolve_storage(str(tmp_path))
@@ -352,11 +352,11 @@ class TestBidirectionalAndParallelEdges:
     ) -> list[SlayerDataset]:
         """Root → Mid, then TWO parallel Mid↔Leaf edges (optionally named)."""
         leaf = SlayerDataset(
-            name="Leaf", sql_table="Leaf", data_source="test",
+            name="Leaf", source='"Leaf"', data_source="test",
             fields=[_pk(), _t("grp"), _t("x")],
         )
         mid = SlayerDataset(
-            name="Mid", sql_table="Mid", data_source="test",
+            name="Mid", source='"Mid"', data_source="test",
             fields=[_pk(), _d("leaf_id"), _t("leaf_grp")],
             relationships=[
                 _relationship("Leaf", [["leaf_id", "id"]],
@@ -366,7 +366,7 @@ class TestBidirectionalAndParallelEdges:
             ],
         )
         root = SlayerDataset(
-            name="Root", sql_table="Root", data_source="test",
+            name="Root", source='"Root"', data_source="test",
             fields=[_pk(), _d("mid_id"), _d("amount")],
             relationships=[_relationship("Mid", [["mid_id", "id"]])],
         )
@@ -403,11 +403,11 @@ class TestBidirectionalAndParallelEdges:
         """Root itself has two named to-one edges to Leaf: the ``Leaf.x`` anchor is refused as ambiguous,
         naming each explicit path."""
         leaf = SlayerDataset(
-            name="Leaf", sql_table="Leaf", data_source="test",
+            name="Leaf", source='"Leaf"', data_source="test",
             fields=[_pk(), _t("x")],
         )
         root = SlayerDataset(
-            name="Root", sql_table="Root", data_source="test",
+            name="Root", source='"Root"', data_source="test",
             fields=[_pk(), _d("a_id"), _d("b_id"), _d("amount")],
             relationships=[_relationship("Leaf", [["a_id", "id"]], name="a_leaf"),
                    _relationship("Leaf", [["b_id", "id"]], name="b_leaf")],
@@ -431,12 +431,12 @@ class TestAdjacentParallelParity:
 
     def _datasets(self) -> list[SlayerDataset]:
         target = SlayerDataset(
-            name="Target", sql_table="Target", data_source="test",
+            name="Target", source='"Target"', data_source="test",
             fields=[_pk(), _t("grp"), _t("label"), _d("amount")],
             metrics=[DatasetMetric(name="aov", expression="sum(amount) / count(*)", datatype=DataType.FLOAT)],
         )
         root = SlayerDataset(
-            name="Root", sql_table="Root", data_source="test",
+            name="Root", source='"Root"', data_source="test",
             fields=[_pk(), _d("tgt_id"), _t("tgt_grp"), _d("amount")],
             relationships=[
                 _relationship("Target", [["tgt_id", "id"]], name="by_id"),     # safe (onto PK)
@@ -712,7 +712,7 @@ class TestScoping:
             DatasourceConfig(name="other", type="sqlite", database=":memory:")
         )
         await storage.save_dataset(SlayerDataset(
-            name="Consumer", sql_table="Consumer", data_source="other",
+            name="Consumer", source='"Consumer"', data_source="other",
             fields=[_pk(), _t("name")],
         ))
         engine = SlayerQueryEngine(storage=storage)
@@ -752,7 +752,7 @@ class TestScoping:
             DatasourceConfig(name="other", type="sqlite", database=":memory:")
         )
         await storage.save_dataset(SlayerDataset(
-            name="Ghost", sql_table="Ghost", data_source="other",
+            name="Ghost", source='"Ghost"', data_source="other",
             fields=[_pk(), _t("name")],
         ))
         engine = SlayerQueryEngine(storage=storage)
@@ -820,11 +820,11 @@ class TestSchemaDriftRouting:
     def _adjacent_parallel_chain(self) -> list[SlayerDataset]:
         """Invoice has TWO named edges DIRECTLY to Consumer: one safe (PK), one fan-out."""
         consumer = SlayerDataset(
-            name="Consumer", sql_table="Consumer", data_source="test",
+            name="Consumer", source='"Consumer"', data_source="test",
             fields=[_pk(), _t("email"), _t("grp")],
         )
         invoice = SlayerDataset(
-            name="Invoice", sql_table="Invoice", data_source="test",
+            name="Invoice", source='"Invoice"', data_source="test",
             fields=[_pk(), _d("consumerId"), _t("consumerGrp")],
             relationships=[
                 _relationship("Consumer", [["consumerId", "id"]], name="by_id"),

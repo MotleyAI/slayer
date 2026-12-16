@@ -98,7 +98,7 @@ def custom_aggregations(*, trues_datatype: Optional[str] = None) -> list[Aggrega
 
 def orders(*, aggregations: Optional[list[Aggregation]] = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source=DS, sql_table="orders", default_time_dimension="ordered_at",
+        name="orders", data_source=DS, source="orders", default_time_dimension="ordered_at",
         fields=_fields(
             ("id", _INT), ("customer_id", _INT), ("status", _TEXT), ("amount", _DOUBLE), ("quantity", _INT),
             ("rate", _DOUBLE), ("price", _DEC), ("flag", _BOOL), ("order_date", _DATE), ("ordered_at", _TS),
@@ -114,7 +114,7 @@ def orders(*, aggregations: Optional[list[Aggregation]] = None) -> SlayerDataset
 
 def customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source=DS, sql_table="customers",
+        name="customers", data_source=DS, source="customers",
         fields=_fields(("id", _INT), ("name", _TEXT), ("created_at", _TS), ("spend", _DEC)),
     )
 

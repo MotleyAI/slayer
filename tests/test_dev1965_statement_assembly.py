@@ -279,11 +279,11 @@ def _qb_datasets(data_source: str) -> list[SlayerDataset]:
     orders.data_source = data_source
     orders.relationships = [DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"])]
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source=data_source,
+        name="customers", source="customers", data_source=data_source,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name=LONG, expression="tier", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     return [orders, customers]
 
@@ -312,13 +312,13 @@ class TestQueryBackedWrap:
                 dataset=SlayerDataset(name="qb", source_queries=[_qb_stage()], data_source="ds"),
                 runtime_kwarg=None,
             )
-        assert expanded.sql is not None
+        assert expanded.source_query() is not None
         fit = get_dialect(dialect).fit_alias
         assert {c.name: c.physical_name for c in expanded.fields} == {
             f"customers__{LONG}": fit(f"customers__{LONG}"), "amount_sum": "amount_sum",
         }
-        assert set(parse(expanded.sql, dialect).named_selects) == {c.physical_name for c in expanded.fields}
-        _assert_within_limit(expanded.sql, limit, dialect=dialect)
+        assert set(parse(expanded.source_query(), dialect).named_selects) == {c.physical_name for c in expanded.fields}
+        _assert_within_limit(expanded.source_query(), limit, dialect=dialect)
 
     async def test_duckdb_rows_are_keyed_by_column_names(self) -> None:
         def seed(db_path: str) -> None:

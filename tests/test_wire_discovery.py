@@ -58,7 +58,7 @@ HR = "hr"
 
 
 def _plain(name: str, data_source: str, *fields: DatasetField, **extra: Any) -> SlayerDataset:
-    return SlayerDataset(name=name, data_source=data_source, sql_table=name,
+    return SlayerDataset(name=name, data_source=data_source, source=name,
                          fields=list(fields) or [DatasetField(name="id", datatype=DataType.INTEGER)], **extra)
 
 

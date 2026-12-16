@@ -182,9 +182,9 @@ async def storage(tmp_path: Path) -> YAMLStorage:
     store = YAMLStorage(base_dir=str(tmp_path))
     await store.save_datasource(DatasourceConfig(name="mydb", type="postgres", host="x"))
     await store.save_dataset(SlayerDataset(
-        name="orders", data_source="mydb", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="region", datatype=DataType.STRING), DatasetField(name="amount", datatype=DataType.FLOAT)],
+        name="orders", data_source="mydb", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="region", datatype=DataType.STRING), DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
     ))
     return store
 

@@ -27,9 +27,9 @@ DIALECTS = {"sqlite": SqliteDialect(), "duckdb": DuckdbDialect()}
 
 
 def codes(**update: Any) -> SlayerDataset:
-    base = SlayerDataset(name="codes", sql_table="codes", data_source=DS, fields=[
-        DatasetField(name="code_id", datatype=DataType.STRING, primary_key=True),
-        DatasetField(name="code", datatype=DataType.STRING)])
+    base = SlayerDataset(name="codes", source="codes", data_source=DS, fields=[
+        DatasetField(name="code_id", datatype=DataType.STRING),
+        DatasetField(name="code", datatype=DataType.STRING)], primary_key=['code_id'])
     return base.model_copy(update=update)
 
 

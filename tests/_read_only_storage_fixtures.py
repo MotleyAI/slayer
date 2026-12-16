@@ -66,11 +66,11 @@ def read_only(kind: str, path: Path) -> StorageBackend:
 
 def unsampled_customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=DS,
+        name="customers", source="customers", data_source=DS,
         fields=[
-            DatasetField(name="customer_id", datatype=DataType.STRING, primary_key=True),
+            DatasetField(name="customer_id", datatype=DataType.STRING),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['customer_id'],
     )
 
 
@@ -84,12 +84,12 @@ async def seed_store(kind: str, base: Path, *, help_topics: bool = False) -> Pat
     storage = writable(kind, path)
     await storage.save_datasource(DatasourceConfig(name=DS, type="sqlite", database=str(db)))
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
+        name="orders", source="orders", data_source=DS,
         fields=[
-            DatasetField(name="order_id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['order_id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["customer_id"])],
     ))
     await storage.save_dataset(unsampled_customers())

@@ -209,7 +209,7 @@ class TestEnsureDemoDatasourceScoping:
         _setup_demo(storage, tmp_path)
         jaffle_shop.run_sync(
             storage.save_dataset(
-                SlayerDataset(name="unrelated", sql_table="unrelated", data_source="other_ds")
+                SlayerDataset(name="unrelated", source="unrelated", data_source="other_ds")
             )
         )
 
@@ -224,17 +224,17 @@ class TestDemoEnrichment:
     def _orders_dataset(self):
         return SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="jaffle_shop",
             fields=[
-                DatasetField(name="id", datatype=DataType.STRING, primary_key=True),
+                DatasetField(name="id", datatype=DataType.STRING),
                 DatasetField(name="customer_id", datatype=DataType.STRING),
                 DatasetField(name="ordered_at", datatype=DataType.DATE),
                 DatasetField(name="store_id", datatype=DataType.STRING),
                 DatasetField(name="subtotal", datatype=DataType.FLOAT),
                 DatasetField(name="tax_paid", datatype=DataType.FLOAT),
                 DatasetField(name="order_total", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
 
     def test_covers_every_demo_table(self):
@@ -293,7 +293,7 @@ class TestDemoEnrichment:
         assert revenue[0].expression == "sum(subtotal)"
 
     def test_unknown_model_untouched(self):
-        model = SlayerDataset(name="unrelated", sql_table="t", data_source="other")
+        model = SlayerDataset(name="unrelated", source="t", data_source="other")
         assert jaffle_shop.apply_demo_enrichment(model) is False
 
     def test_non_table_backed_model_skipped(self):
@@ -301,7 +301,7 @@ class TestDemoEnrichment:
         # redefined as sql-mode or query-backed must be left alone.
         model = SlayerDataset(
             name="orders",
-            sql="SELECT 1 AS id",
+            source="SELECT 1 AS id",
             data_source="jaffle_shop",
         )
         assert jaffle_shop.apply_demo_enrichment(model) is False
@@ -341,9 +341,9 @@ class TestDemoEnrichment:
                 storage.save_dataset(
                     SlayerDataset(
                         name=table,
-                        sql_table=table,
+                        source=table,
                         data_source="jaffle_shop",
-                        fields=[DatasetField(name="id", datatype=DataType.STRING, primary_key=True)],
+                        fields=[DatasetField(name="id", datatype=DataType.STRING)], primary_key=['id'],
                     )
                 )
             )

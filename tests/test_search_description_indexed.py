@@ -105,11 +105,11 @@ async def test_tantivy_matches_datasource_description_only_term() -> None:
         ))
         await s.save_dataset(SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="warehouse",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            ],
+                DatasetField(name="id", datatype=DataType.INTEGER),
+            ], primary_key=['id'],
         ))
         response = await SearchService(storage=s).search(
             question="amalgamated_reconciliation_zeta",

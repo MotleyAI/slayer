@@ -49,14 +49,14 @@ def _datasets(*, account_holder: RelationshipCardinality = RelationshipCardinali
     i, s = DataType.INTEGER, DataType.STRING
     m2o = RelationshipCardinality.MANY_TO_ONE
     return [
-        SlayerDataset(name="customers", data_source=DS, sql_table="customers",
+        SlayerDataset(name="customers", data_source=DS, source="customers",
                       fields=[_field("id", i, pk=True), _field("name", s)]),
-        SlayerDataset(name="stores", data_source=DS, sql_table="stores",
+        SlayerDataset(name="stores", data_source=DS, source="stores",
                       fields=[_field("id", i, pk=True), _field("name", s)]),
-        SlayerDataset(name="orders", data_source=DS, sql_table="orders",
+        SlayerDataset(name="orders", data_source=DS, source="orders",
                       fields=[_field("id", i, pk=True), _field("customer_id", i), _field("store_id", i)],
                       relationships=[_edge("customers", "customer_id", "id", m2o), _edge("stores", "store_id", "id", m2o)]),
-        SlayerDataset(name="accounts", data_source=DS, sql_table="accounts",
+        SlayerDataset(name="accounts", data_source=DS, source="accounts",
                       fields=[_field("customer_id", i, pk=True), _field("tier", s), _field("referrer_id", i),
                               _field("home_store_id", i)],
                       relationships=[_edge("customers", "customer_id", "id", account_holder, name="customer"),

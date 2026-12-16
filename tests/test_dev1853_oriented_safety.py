@@ -15,7 +15,7 @@ from slayer.engine.cardinality.relationship_safety import safe_reachable
 
 
 def _dataset(name, cols, relationships=None):
-    return SlayerDataset(name=name, data_source="ds", sql_table=name,
+    return SlayerDataset(name=name, data_source="ds", source=name,
                        fields=cols, relationships=relationships or [])
 
 

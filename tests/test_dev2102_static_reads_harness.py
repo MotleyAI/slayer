@@ -183,7 +183,7 @@ async def test_static_readers_cover_the_planned_statement(payload: Any) -> None:
     keys = _keys(by_name, reads)
     physical = {
         (m, c) for m, c in reads.fields
-        if m in by_name and by_name[m].sql_table and by_name[m].get_field(c) is not None and (m, c) not in keys
+        if m in by_name and by_name[m].source_table() and by_name[m].get_field(c) is not None and (m, c) not in keys
     }
     undetected = {
         (m, c) for m, c in physical

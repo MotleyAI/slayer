@@ -21,7 +21,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 
 def _dataset(name: str, cols: list[str], relationships: list[DatasetRelationship] | None = None) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source="ds", sql_table=name,
+        name=name, data_source="ds", source=name,
         fields=[DatasetField(name=c) for c in cols],
         relationships=relationships or [],
     )

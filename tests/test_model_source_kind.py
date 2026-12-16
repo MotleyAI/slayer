@@ -121,7 +121,7 @@ class TestPersistence:
         storage = YAMLStorage(base_dir=str(workspace / "storage"))
         model = SlayerDataset(
             name="v_orders",
-            sql_table="v_orders",
+            source="v_orders",
             data_source="ds",
             source_kind="view",
             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
@@ -135,7 +135,7 @@ class TestPersistence:
         storage = SQLiteStorage(db_path=str(workspace / "slayer.db"))
         model = SlayerDataset(
             name="mv_orders",
-            sql_table="mv_orders",
+            source="mv_orders",
             data_source="ds",
             source_kind="materialized_view",
             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
@@ -148,12 +148,12 @@ class TestPersistence:
     def test_defaults_to_none(self) -> None:
         """Hand-authored and sql-mode datasets have no live object, so None is correct."""
         assert (
-            SlayerDataset(name="m", sql_table="t", data_source="ds").source_kind
+            SlayerDataset(name="m", source="t", data_source="ds").source_kind
             is None
         )
         assert (
             SlayerDataset(
-                name="m", sql="SELECT 1", data_source="ds"
+                name="m", source="SELECT 1", data_source="ds"
             ).source_kind
             is None
         )
@@ -161,7 +161,7 @@ class TestPersistence:
     def test_rejects_an_unknown_kind(self) -> None:
         with pytest.raises(ValidationError):
             SlayerDataset(
-                name="m", sql_table="t", data_source="ds", source_kind="temp_table"
+                name="m", source="t", data_source="ds", source_kind="temp_table"
             )
 
 
@@ -175,7 +175,7 @@ class TestMigration:
         current = CURRENT_VERSIONS["SlayerModel"]
         assert current >= 8  # v8 added source_kind; bumped to 9
         assert SlayerDataset(
-            name="m", sql_table="t", data_source="ds"
+            name="m", source="t", data_source="ds"
         ).version == current
 
     def test_v7_payload_migrates_without_raising(self) -> None:
@@ -299,14 +299,14 @@ class TestSourceKindRefresh:
         """A fresh dataset with kind None must not wipe a persisted value."""
         persisted = SlayerDataset(
             name="foo",
-            sql_table="foo",
+            source="foo",
             data_source="ds",
             source_kind="view",
             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
         )
         fresh = SlayerDataset(
             name="foo",
-            sql_table="foo",
+            source="foo",
             data_source="ds",
             source_kind=None,
             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
@@ -319,7 +319,7 @@ class TestSourceKindRefresh:
         """An identical re-ingest must still short-circuit."""
         model = SlayerDataset(
             name="foo",
-            sql_table="foo",
+            source="foo",
             data_source="ds",
             source_kind="table",
             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],

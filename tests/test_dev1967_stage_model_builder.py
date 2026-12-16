@@ -69,14 +69,14 @@ class TestInputs:
     def test_sibling_form_reads_the_stage_relation(self) -> None:
         model = _build(["id"])
         assert model.name == "s1"
-        assert model.sql_table == "s1"
-        assert model.sql is None
+        assert model.source_table() == "s1"
+        assert model.source_query() is None
         assert model.data_source == "ds"
 
     def test_query_backed_form_carries_wrapped_sql(self) -> None:
         model = _build(["id"], sql="SELECT 1 AS id")
-        assert model.sql == "SELECT 1 AS id"
-        assert model.sql_table is None
+        assert model.source_query() == "SELECT 1 AS id"
+        assert model.source_table() is None
 
     def test_column_sql_applied(self) -> None:
         model = _build(["id"], sql="SELECT 1 AS id", field_sql={"tier": "tier_fit"})

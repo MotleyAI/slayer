@@ -33,8 +33,7 @@ def _dataset(
     return SlayerDataset(
         name=name,
         data_source=data_source,
-        sql_table=None if sql else name,
-        sql=sql,
+        source=sql or name,
         fields=fields or [],
         metrics=metrics or [],
         aggregations=aggregations or [],
@@ -160,7 +159,7 @@ def test_table_type_view_for_sql_backed_model(tmp_path: Path) -> None:
     view_model = SlayerDataset(
         name="custom_view",
         data_source="ds1",
-        sql="SELECT 1 AS id, 'a' AS label",
+        source="SELECT 1 AS id, 'a' AS label",
         fields=[
             DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="label", datatype=DataType.STRING),

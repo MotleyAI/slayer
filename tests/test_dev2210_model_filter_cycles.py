@@ -26,9 +26,9 @@ DDL = (
 
 def _dataset(name: str, *others: str, filters: Sequence[str] = (), extra: Sequence[DatasetField] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source="test", sql_table=name,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="flag", datatype=DataType.INTEGER),
-                 *(DatasetField(name=f"{o}_id", datatype=DataType.INTEGER) for o in others), *extra],
+        name=name, data_source="test", source=name,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="flag", datatype=DataType.INTEGER),
+                 *(DatasetField(name=f"{o}_id", datatype=DataType.INTEGER) for o in others), *extra], primary_key=['id'],
         relationships=[DatasetRelationship(to=o, name=f"{name}_to_{o}", from_columns=[f"{o}_id"], to_columns=["id"]) for o in others],
         filters=list(filters),
     )

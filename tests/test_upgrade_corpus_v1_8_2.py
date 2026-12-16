@@ -52,7 +52,7 @@ async def test_the_store_holds_the_list_column_shapes(backend: str, tmp_path, mo
     assert {m.text for m in contractors.metrics} >= {"collect(id)", "collect(skills.value)", "count(skills)"}
     dev_skills = await storage.get_dataset("dev_skills", data_source="shop")
     assert dev_skills is not None
-    assert dev_skills.sql
+    assert dev_skills.source_query()
     assert (_field(dev_skills, "skills").datatype, _field(dev_skills, "skills").element_type) == (
         DataType.ARRAY, DataType.OPAQUE)
     go_teams = await storage.get_dataset("go_teams", data_source="shop")

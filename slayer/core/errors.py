@@ -1853,6 +1853,25 @@ def _rebuild_dataset_key_error(dataset: str, key: str, members: list[str], reaso
     return DatasetKeyError(dataset=dataset, key=key, members=members, reason=reason)
 
 
+class GivenEntryError(SlayerError, ValueError):
+    """A dataset given to a dataset surface whose ``SLAYER`` entry cannot be read as a document load reads it."""
+
+    def __init__(self, *, dataset: str, reason: str) -> None:
+        self.dataset = dataset
+        self.reason = reason
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"dataset {dataset!r}: its SLAYER entry {reason}",
+            suggestion="pass the entity as exported, or drop its SLAYER entry and give its settings as keys",
+        ))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_given_entry_error, (self.dataset, self.reason)
+
+
+def _rebuild_given_entry_error(dataset: str, reason: str) -> GivenEntryError:
+    return GivenEntryError(dataset=dataset, reason=reason)
+
+
 class LegacyDunderAliasError(SlayerError, ValueError):
     """A ``__``-delimited Mode-A relationship qualifier that is no longer accepted (``.`` is now the only chain separator) — the legacy split-alias spelling."""
 

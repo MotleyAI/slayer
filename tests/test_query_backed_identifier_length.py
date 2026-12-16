@@ -61,7 +61,7 @@ async def _expand(
             DatasourceConfig(name="ds", type=ds_type, database="db")
         )
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders_t", data_source="ds", fields=fields,
+            name="orders", source="orders_t", data_source="ds", fields=fields,
         ))
         engine = SlayerQueryEngine(storage=storage)
         stage = SlayerQuery(population="orders", dimensions=dimensions)
@@ -69,8 +69,8 @@ async def _expand(
         expanded = await engine._expand_query_backed_dataset(
             dataset=model, runtime_kwarg=None,
         )
-        assert expanded.sql is not None
-        return expanded, expanded.sql
+        assert expanded.source_query() is not None
+        return expanded, expanded.source_query()
     finally:
         tmp.cleanup()
 
@@ -154,7 +154,7 @@ class TestOuterQueryThroughVirtualModel:
                 DatasourceConfig(name="ds", type="postgres", database="db")
             )
             await storage.save_dataset(SlayerDataset(
-                name="orders", sql_table="orders_t", data_source="ds",
+                name="orders", source="orders_t", data_source="ds",
                 fields=_long_field(LONGCOL),
             ))
             stage = SlayerQuery(population="orders", dimensions=[f"orders.{LONGCOL}"])

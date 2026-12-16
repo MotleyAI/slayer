@@ -1,10 +1,11 @@
 """Core domain models for SLayer."""
 
+import copy
 import logging
 import os
 import re
 import warnings
-from typing import TYPE_CHECKING, AbstractSet, Annotated, Any, Callable, ClassVar, Optional, Sequence, get_args
+from typing import TYPE_CHECKING, AbstractSet, Annotated, Any, Callable, ClassVar, Mapping, Optional, Sequence, get_args
 
 from pydantic import (
     BaseModel,
@@ -12,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     ModelWrapValidatorHandler,
+    PlainSerializer,
     PrivateAttr,
     ValidationInfo,
     field_validator,
@@ -48,6 +50,7 @@ from slayer.core.enums import (
 from slayer.core.errors import AmbiguousAggregationError, AmbiguousReferenceError, DatasetKeyError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import NAME_PATTERN, folded_collisions, match_name
+from slayer.core.ossie_content import OSIAIContext
 from slayer.core.source_names import looks_like_query, ossie_spelling, slayer_spelling
 from slayer.core import vocabulary
 from slayer.core.stored_rewrites import stored_input_rewritten
@@ -56,6 +59,7 @@ from slayer.core.warnings import (
     BuiltinAggregationCaseWarning,
     DeprecatedInputWarning,
     NameCollisionWarning,
+    RestatedKeyWarning,
     SlayerUnknownStoredKeyWarning,
     UnknownStoredKeyWarning,
 )
@@ -265,8 +269,13 @@ class DatasetPart(AtomicAssignment):
         return cls.without_strays(data)
 
 
-#: Ossie's ``ai_context``: a string, or an object (``instructions``, ``synonyms``, ``examples``).
-AiContext = str | dict[str, Any] | None
+def ai_context_json(value: Any) -> Any:
+    """An ``ai_context`` as JSON: a string, or its object's set keys."""
+    return value.model_dump(mode="json", exclude_none=True) if isinstance(value, BaseModel) else value
+
+
+#: Ossie's ``ai_context``: a string, or an object (``instructions``, ``synonyms``, ``examples``), dumped as written.
+AiContext = Annotated[OSIAIContext | None, PlainSerializer(ai_context_json)]
 #: Ossie's ``nonportable_extensions``: ``{vendor_name, data}`` entries of other vendors.
 Extensions = list[dict[str, Any]] | None
 
@@ -1592,6 +1601,7 @@ class SlayerDataset(DatasetPart):
         is_dict = isinstance(data, dict)
         name = data.get("name") if is_dict else None
         table: str | None = None
+        given = copy.deepcopy(data) if is_dict and vocabulary.carries_slayer_entry(data) else None
         with migrating_document(name, stored=is_dict and "version" in data):
             stored = in_stored_document()
             with converted_document(stored=stored) as (spellings, owned):
@@ -1610,6 +1620,8 @@ class SlayerDataset(DatasetPart):
                     dataset._deprecated_inputs = spellings.report()
                 if table is not None and dataset.source is not None and table.strip() == dataset.source:
                     dataset._table = table.strip()
+                if given is not None and not stored:
+                    dataset._given = given
                 if owned and spellings.dropped:
                     dataset._unknown_stored_keys = UnknownStoredKeyWarning(
                         dataset=dataset.name, paths=list(dict.fromkeys(spellings.dropped)))
@@ -1721,6 +1733,8 @@ class SlayerDataset(DatasetPart):
     # Runtime-only: ``source`` came from the deprecated ``sql_table``, a SLayer table name, until a save spells it for
     # the datasource's dialect.
     _table: str | None = PrivateAttr(default=None)
+    # Runtime-only: the input as given when it carries a ``SLAYER`` entry, read at save as a document load reads it.
+    _given: dict[str, Any] | None = PrivateAttr(default=None)
 
     @property
     def binding_error(self) -> VariableError | None:
@@ -1851,7 +1865,7 @@ class SlayerDataset(DatasetPart):
         populated = [k for k, v in (("source", self.source), ("source_queries", self.source_queries)) if v]
         if len(populated) != 1:
             raise ValueError(
-                f"Dataset '{self.name}' must specify exactly one of source or source_queries "
+                f"Dataset '{self.name}' must specify exactly one source: source or source_queries "
                 f"({'none specified' if not populated else 'got both'})."
             )
         return self
@@ -1874,9 +1888,31 @@ class SlayerDataset(DatasetPart):
     @model_validator(mode="after")
     def _own_fields(self) -> "SlayerDataset":
         """Each field reads its deprecated key flags from this dataset."""
-        for f in self.fields:
-            f._owner = _Owner(self)
+        self._reown()
         return self
+
+    def _reown(self) -> None:
+        for f in self.__dict__.get("fields") or []:
+            if isinstance(f, DatasetField):
+                f._owner = _Owner(self)
+
+    def _commit(self, candidate: AtomicAssignment) -> None:
+        super()._commit(candidate)
+        self._reown()
+
+    def __deepcopy__(self, memo: dict[int, Any] | None = None) -> "SlayerDataset":
+        out = super().__deepcopy__(memo)
+        out._reown()
+        return out
+
+    def __setstate__(self, state: dict[Any, Any]) -> None:
+        super().__setstate__(state)
+        self._reown()
+
+    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> "SlayerDataset":
+        out = super().model_copy(update=update, deep=deep)
+        out._reown()
+        return out
 
     # NOSONAR S3516 — Pydantic v2 @model_validator(mode="after") is required to
     # return ``self``; the rule's "always returns same value" warning doesn't
@@ -1943,6 +1979,11 @@ class SlayerDataset(DatasetPart):
         datasource's dialect at save; clears ``source_queries``."""
         self.assign(source=table.strip(), source_queries=None)
         self._table = vocabulary.held_table({"sql_table": table})
+
+    @property
+    def given_entity(self) -> dict[str, Any] | None:
+        """This fresh dataset's input as given, when it carries a ``SLAYER`` entry (read at save)."""
+        return self._given
 
     def with_source(self, source: str | None) -> "SlayerDataset":
         """A copy reading ``source`` (Ossie's spelling), unvalidated."""
@@ -2481,6 +2522,18 @@ def _entry_alias(item: Any) -> str | None:
     if isinstance(item, dict):
         return item.get("alias", item.get("name"))
     return getattr(item, "alias", None)
+
+
+def restated_key_warnings(dataset: SlayerDataset) -> list[RestatedKeyWarning]:
+    """One ``RestatedKeyWarning`` per unique key of ``dataset`` naming the same fields as an earlier key."""
+    out: list[RestatedKeyWarning] = []
+    seen = [list(dataset.primary_key)] if dataset.primary_key else []
+    for key in dataset.unique_keys:
+        restated = next((k for k in seen if set(k) == set(key)), None)
+        if restated is not None:
+            out.append(RestatedKeyWarning(dataset=dataset.name, key=list(key), restates=restated))
+        seen.append(list(key))
+    return out
 
 
 def name_collision_warnings(dataset: SlayerDataset) -> list[NameCollisionWarning]:

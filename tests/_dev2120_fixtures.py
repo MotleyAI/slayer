@@ -116,7 +116,7 @@ def lib_dataset(*, data_source: str = "test") -> SlayerDataset:
     types = {"INT": DataType.INTEGER, "DOUBLE": DataType.FLOAT, "TEXT": DataType.STRING, "TIMESTAMP": DataType.DATETIME,
              "DECIMAL": DataType.FLOAT}
     return SlayerDataset(
-        name="lib", sql_table="lib", data_source=data_source, default_time_dimension="ts",
+        name="lib", source="lib", data_source=data_source, default_time_dimension="ts",
         fields=[DatasetField(name=c, datatype=types[k], primary_key=c == "id", db_type=LIB_DECIMAL if k == "DECIMAL" else None)
                  for c, k in LIB.columns],
     )
@@ -1005,7 +1005,7 @@ def contractors_dataset(*, data_source: str = "test", sql_table: str = "contract
         else DatasetField(name=c, datatype=scalars[k], primary_key=keyed and c == "id")
         for c, k in CONTRACTOR_COLUMNS
     ]
-    return SlayerDataset(name="contractors", sql_table=sql_table, data_source=data_source, fields=columns)
+    return SlayerDataset(name="contractors", source=sql_table, data_source=data_source, fields=columns)
 
 
 # The list functions' meaning: a list's elements are its non-NULL elements.

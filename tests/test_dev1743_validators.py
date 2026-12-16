@@ -31,7 +31,7 @@ from tests._dev1743_fixtures import datasource
 class TestDunderNamesAccepted:
     def test_model_name_with_dunder_constructs(self) -> None:
         m = SlayerDataset(name="customer__region", data_source="ds",
-                        sql_table="customer_region")
+                        source="customer_region")
         assert m.name == "customer__region"
 
     def test_query_name_with_dunder_constructs(self) -> None:
@@ -39,7 +39,7 @@ class TestDunderNamesAccepted:
         assert q.name == "stage__two"
 
     def test_triple_underscore_model_name_constructs(self) -> None:
-        m = SlayerDataset(name="a___b", data_source="ds", sql_table="a___b")
+        m = SlayerDataset(name="a___b", data_source="ds", source="a___b")
         assert m.name == "a___b"
 
 
@@ -50,7 +50,7 @@ class TestDotAndColonStillRejected:
     @pytest.mark.parametrize("bad", ["a.b", "orders.customers", "a:b"])
     def test_dotted_or_coloned_model_name_rejected(self, bad: str) -> None:
         with pytest.raises(ValueError):
-            SlayerDataset(name=bad, data_source="ds", sql_table="t")
+            SlayerDataset(name=bad, data_source="ds", source="t")
 
     @pytest.mark.parametrize("bad", ["a.b", "a:b"])
     def test_dotted_or_coloned_column_name_rejected(self, bad: str) -> None:
@@ -83,7 +83,7 @@ class TestFlatColumnNamesUnchanged:
 class TestSlayerPrefixReservedOnNames:
     def test_model_name_reserved(self) -> None:
         with pytest.raises(ValueError):
-            SlayerDataset(name="__slayer_x", data_source="ds", sql_table="t")
+            SlayerDataset(name="__slayer_x", data_source="ds", source="t")
 
     def test_query_name_reserved(self) -> None:
         with pytest.raises(ValueError):
@@ -147,9 +147,8 @@ class TestDunderNameRoundTripsStorage:
         with tempfile.TemporaryDirectory() as d:
             storage = YAMLStorage(base_dir=d)
             await storage.save_datasource(datasource())
-            m = SlayerDataset(name="a__b", data_source="test", sql_table="a_b",
-                            fields=[DatasetField(name="id", datatype=DataType.INTEGER,
-                                            primary_key=True)])
+            m = SlayerDataset(name="a__b", data_source="test", source="a_b",
+                            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
             await storage.save_dataset(m)
             loaded = await storage.get_dataset("a__b", data_source="test")
             assert loaded is not None
@@ -160,9 +159,8 @@ class TestDunderNameRoundTripsStorage:
         with tempfile.TemporaryDirectory() as d:
             storage = SQLiteStorage(db_path=f"{d}/s.db")
             await storage.save_datasource(datasource())
-            m = SlayerDataset(name="a__b", data_source="test", sql_table="a_b",
-                            fields=[DatasetField(name="id", datatype=DataType.INTEGER,
-                                            primary_key=True)])
+            m = SlayerDataset(name="a__b", data_source="test", source="a_b",
+                            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
             await storage.save_dataset(m)
             loaded = await storage.get_dataset("a__b", data_source="test")
             assert loaded is not None

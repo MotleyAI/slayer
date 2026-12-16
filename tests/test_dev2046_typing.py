@@ -149,15 +149,15 @@ class TestBooleanDefaults:
 
 def _facade_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="facts", sql_table="facts", data_source="test", default_time_dimension="at",
+        name="facts", source="facts", data_source="test", default_time_dimension="at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="flag", datatype=DataType.BOOLEAN),
             DatasetField(name="qty", datatype=DataType.INTEGER),
             DatasetField(name="price", datatype=DataType.FLOAT),
             DatasetField(name="label", datatype=DataType.STRING),
             DatasetField(name="at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         aggregations=[Aggregation(name="wsum", expression="SUM({value})")],
     )
 

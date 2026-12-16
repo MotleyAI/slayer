@@ -57,7 +57,7 @@ def orders_dataset(
     """The single-table ``orders`` dataset (id, customer_id, amount, region, created_at, shipped_at)."""
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source=data_source,
         default_time_dimension=default_time_dimension,
         fields=_orders_fields(extra_fields),
@@ -94,27 +94,27 @@ MONTHLY_INNER = SlayerQuery.model_validate({
 
 def region_chain_datasets(*, data_source: str = "ds") -> list[SlayerDataset]:
     regions = SlayerDataset(
-        name="regions", sql_table="regions", data_source=data_source,
+        name="regions", source="regions", data_source=data_source,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="last_activity_at", expression="last_activity_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source=data_source,
+        name="customers", source="customers", data_source=data_source,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
     orders = SlayerDataset(
-        name="orders", sql_table="orders", data_source=data_source,
+        name="orders", source="orders", data_source=data_source,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
     return [regions, customers, orders]

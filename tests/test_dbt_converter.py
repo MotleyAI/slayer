@@ -121,7 +121,7 @@ class TestBasicConversion:
         result = DbtToSlayerConverter(project=project, data_source="test_db").convert()
         orders = next(m for m in result.datasets if m.name == "orders")
         assert orders.name == "orders"
-        assert orders.sql_table == "orders"
+        assert orders.source_table() == "orders"
         assert orders.data_source == "test_db"
         assert orders.description == "Order data"
         assert orders.default_time_dimension == "order_date"
@@ -368,8 +368,8 @@ class TestMeasureConsolidation:
         assert [m.expression for m in fire_claim.metrics if m.name == "premium"] == ["sum(Premium_col)"]
 
     def test_a_filtered_metric_column_avoids_a_name_in_another_case(self) -> None:
-        model = SlayerDataset(name="m", sql_table="m", data_source="test",
-                            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        model = SlayerDataset(name="m", source="m", data_source="test",
+                            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
                             metrics=[DatasetMetric(name="premium_filtered", expression="count(*)")])
         assert DbtToSlayerConverter._alloc_field_name(model, "Premium_filtered") == "Premium_filtered_col"
 
@@ -726,7 +726,7 @@ class TestParserRoundTrip:
         assert len(result.datasets) == 1
         m = result.datasets[0]
         assert m.name == "orders"
-        assert m.sql_table == "orders"
+        assert m.source_table() == "orders"
         assert m.data_source == "mydb"
         assert m.default_time_dimension == "order_date"
 
@@ -746,12 +746,12 @@ def _sample_slayer_dataset(name: str = "raw_events") -> SlayerDataset:
     """A realistic result of introspecting a regular dbt model."""
     return SlayerDataset(
         name=name,
-        sql_table="staging.raw_events",
+        source="staging.raw_events",
         data_source="test_db",
         fields=[
-            DatasetField(name="event_id", expression="event_id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="event_id", expression="event_id", datatype=DataType.FLOAT),
             DatasetField(name="event_type", expression="event_type", datatype=DataType.STRING),
-        ],
+        ], primary_key=['event_id'],
     )
 
 

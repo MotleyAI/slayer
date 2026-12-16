@@ -50,7 +50,7 @@ def _f(name: str, datatype: DataType = DataType.STRING, *, expression: str | Non
 
 
 def _ds(name: str, *fields: DatasetField, relationships: list[DatasetRelationship] | None = None) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source="test", fields=list(fields),
+    return SlayerDataset(name=name, source=name, data_source="test", fields=list(fields),
                          relationships=relationships or [])
 
 

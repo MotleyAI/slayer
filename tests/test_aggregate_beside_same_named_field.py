@@ -34,9 +34,9 @@ def _seed(db_path: str) -> None:
 
 def _datasets(*, shadowed: bool) -> list[SlayerDataset]:
     """``shadowed`` adds ``orders.amount_sum`` / ``orders._count`` / ``customers.credit_sum``."""
-    customers = [DatasetField(name="id", datatype=INT, primary_key=True), DatasetField(name="region", datatype=S),
+    customers = [DatasetField(name="id", datatype=INT), DatasetField(name="region", datatype=S),
                  DatasetField(name="credit", datatype=F)]
-    orders = [DatasetField(name="id", datatype=INT, primary_key=True), DatasetField(name="customer_id", datatype=INT),
+    orders = [DatasetField(name="id", datatype=INT), DatasetField(name="customer_id", datatype=INT),
               DatasetField(name="status", datatype=S), DatasetField(name="amount", datatype=F),
               DatasetField(name="created_at", datatype=D)]
     if shadowed:
@@ -44,8 +44,8 @@ def _datasets(*, shadowed: bool) -> list[SlayerDataset]:
         orders += [DatasetField(name="amount_sum", datatype=F, expression="amount * 100"),
                    DatasetField(name="_count", datatype=INT, expression="id * 100")]
     return [
-        SlayerDataset(name="customers", sql_table="customers", data_source="test", fields=customers),
-        SlayerDataset(name="orders", sql_table="orders", data_source="test", fields=orders,
+        SlayerDataset(name="customers", source="customers", data_source="test", fields=customers, primary_key=['id']),
+        SlayerDataset(name="orders", source="orders", data_source="test", fields=orders, primary_key=['id'],
                       metrics=[DatasetMetric(name="revenue", expression="sum(amount)")],
                       relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"],
                                                          to_columns=["id"],

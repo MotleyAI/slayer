@@ -80,13 +80,13 @@ def sqlite_setup():
             await storage.save_datasource(ds)
             await storage.save_dataset(SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="amount", datatype=DataType.FLOAT),
                     DatasetField(name="status", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             ))
 
         asyncio.run(_setup())
@@ -208,14 +208,14 @@ def freq_setup():
             ))
             await storage.save_dataset(SlayerDataset(
                 name="items",
-                sql_table="items",
+                source="items",
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="category", datatype=DataType.STRING),
                     DatasetField(name="label", datatype=DataType.STRING),
                     DatasetField(name="flag", datatype=DataType.BOOLEAN),
-                ],
+                ], primary_key=['id'],
             ))
 
         asyncio.run(_setup())
@@ -304,12 +304,12 @@ def all_null_setup():
             ))
             await storage.save_dataset(SlayerDataset(
                 name="empties",
-                sql_table="empties",
+                source="empties",
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="notes", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             ))
 
         asyncio.run(_setup())
@@ -362,12 +362,12 @@ def overflow_setup():
             ))
             await storage.save_dataset(SlayerDataset(
                 name="hi_card",
-                sql_table="hi_card",
+                source="hi_card",
                 data_source="ds",
                 fields=[
-                    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", datatype=DataType.INTEGER),
                     DatasetField(name="name", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             ))
 
         asyncio.run(_setup())
@@ -450,12 +450,12 @@ async def test_overflow_classification_unaffected_by_one_null_row() -> None:
         ))
         await storage.save_dataset(SlayerDataset(
             name="just_over",
-            sql_table="just_over",
+            source="just_over",
             data_source="ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="label", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ))
         engine = SlayerQueryEngine(storage=storage)
 
@@ -489,12 +489,12 @@ async def test_non_overflow_at_50_boundary() -> None:
         ))
         await storage.save_dataset(SlayerDataset(
             name="at_cap",
-            sql_table="at_cap",
+            source="at_cap",
             data_source="ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="label", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ))
         engine = SlayerQueryEngine(storage=storage)
 
@@ -543,12 +543,12 @@ async def test_tiebreak_deterministic_at_limit_boundary(monkeypatch: pytest.Monk
         ))
         await storage.save_dataset(SlayerDataset(
             name="ties",
-            sql_table="ties",
+            source="ties",
             data_source="ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="label", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ))
         engine = SlayerQueryEngine(storage=storage)
 
@@ -601,12 +601,12 @@ async def test_values_with_commas_preserved_in_structured_list() -> None:
         ))
         await storage.save_dataset(SlayerDataset(
             name="income",
-            sql_table="income",
+            source="income",
             data_source="ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="bracket", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ))
         engine = SlayerQueryEngine(storage=storage)
 
@@ -712,7 +712,7 @@ async def test_refresh_skips_sql_mode_models(sqlite_setup) -> None:
     engine, storage = sqlite_setup
     sql_model = SlayerDataset(
         name="sql_orders",
-        sql="SELECT * FROM orders",
+        source="SELECT * FROM orders",
         data_source="ds",
         fields=[DatasetField(name="amount", datatype=DataType.FLOAT)],
     )
@@ -942,11 +942,11 @@ async def test_ensure_fresh_refreshes_uncached_temporal(tmp_path) -> None:
         DatasourceConfig(name="ds", type="sqlite", database=db_file)
     )
     await storage.save_dataset(SlayerDataset(
-        name="events", sql_table="events", data_source="ds",
+        name="events", source="events", data_source="ds",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="ts", datatype=DataType.DATE),
-        ],
+        ], primary_key=['id'],
     ))
     engine = SlayerQueryEngine(storage=storage)
     model = await storage.get_dataset("events", data_source="ds")
@@ -1033,7 +1033,7 @@ async def test_ensure_fresh_does_not_hard_gate_sql_mode(
     engine, storage = sqlite_setup
     sql_model = SlayerDataset(
         name="sql_orders",
-        sql="SELECT * FROM orders",
+        source="SELECT * FROM orders",
         data_source="ds",
         fields=[DatasetField(name="status", datatype=DataType.STRING)],
     )

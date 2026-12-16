@@ -95,9 +95,9 @@ class TestFailClosed:
     async def test_an_aggregate_filter_dataset_scopes_the_datasource(self, storage) -> None:
         """A dataset only an aggregate-bearing filter reads still picks the one datasource holding it."""
         await storage.save_dataset(SlayerDataset(
-            name="gadgets", data_source=DS_WIDGETS_B, sql_table="gadgets",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                    DatasetField(name="v", datatype=DataType.FLOAT)],
+            name="gadgets", data_source=DS_WIDGETS_B, source="gadgets",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                    DatasetField(name="v", datatype=DataType.FLOAT)], primary_key=['id'],
         ))
         query = SlayerQuery.model_validate({"dimensions": ["widgets.x"], "metrics": ["count(widgets.*)"],
                                             "filters": "sum(gadgets.v) > 0"})

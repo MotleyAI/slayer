@@ -214,11 +214,11 @@ class TestLegacyJoinTargetNormalisation:
         ds = DatasourceConfig(name="ds", type="sqlite", database=db)
         await storage.save_datasource(ds)
         await storage.save_dataset(SlayerDataset(
-            name="src", sql_table="src", data_source="ds",
+            name="src", source="src", data_source="ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="x", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 # Matches the fresh relationship's pairs — this is the one to repair.
                 DatasetRelationship(to="a__b", from_columns=["x"], to_columns=["id"]),

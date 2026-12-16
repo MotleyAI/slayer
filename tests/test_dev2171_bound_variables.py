@@ -11,10 +11,10 @@ from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.sql.field_expansion import expand_derived_refs_sync, root_scope_field_ids
 
-DATASET = SlayerDataset(name="orders", sql_table="orders", data_source="ds", fields=[
-    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+DATASET = SlayerDataset(name="orders", source="orders", data_source="ds", fields=[
+    DatasetField(name="id", datatype=DataType.INTEGER),
     DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING),
-])
+], primary_key=['id'])
 
 
 @pytest.mark.parametrize("sql", [

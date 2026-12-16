@@ -84,24 +84,24 @@ def _to_customers() -> DatasetRelationship:
 
 def customers_dataset(*, signed_up_at: bool = False) -> SlayerDataset:
     columns = [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="region", datatype=DataType.STRING),
     ]
     if signed_up_at:
         columns.append(DatasetField(name="signed_up_at", datatype=DataType.DATE))
-    return SlayerDataset(name="customers", sql_table="customers", data_source="test", fields=columns)
+    return SlayerDataset(name="customers", source="customers", data_source="test", fields=columns, primary_key=['id'])
 
 
 def orders_dataset(*, date_type: DataType = DataType.DATE, extra_relationships: Iterable[DatasetRelationship] = (),
                  filters: Optional[list[str]] = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test", default_time_dimension="order_date",
+        name="orders", source="orders", data_source="test", default_time_dimension="order_date",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="order_date", datatype=date_type),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[_to_customers(), *extra_relationships],
         filters=filters or [],
     )
@@ -111,26 +111,26 @@ def returns_dataset(*, default_time_dimension: Optional[str] = None,
                   extra_relationships: Iterable[DatasetRelationship] = ()) -> SlayerDataset:
     """No declared default: ``return_date`` is the sole temporal field."""
     return SlayerDataset(
-        name="returns", sql_table="returns", data_source="test",
+        name="returns", source="returns", data_source="test",
         default_time_dimension=default_time_dimension,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="return_date", datatype=DataType.DATE),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[_to_customers(), *extra_relationships],
     )
 
 
 def order_items_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="order_items", sql_table="order_items", data_source="test",
+        name="order_items", source="order_items", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="qty", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="orders", from_columns=["order_id"], to_columns=["id"])],
     )
 
@@ -138,26 +138,26 @@ def order_items_dataset() -> SlayerDataset:
 def shipments_two_dates_dataset() -> SlayerDataset:
     """Two temporal fields and no declared default: no axis."""
     return SlayerDataset(
-        name="shipments", sql_table="shipments", data_source="test",
+        name="shipments", source="shipments", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="weight", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATE),
             DatasetField(name="delivered_at", datatype=DataType.DATE),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def shipments_two_parents_dataset() -> SlayerDataset:
     """No temporal field; relates to both facts, so two equal-length spine routes."""
     return SlayerDataset(
-        name="shipments", sql_table="shipments", data_source="test",
+        name="shipments", source="shipments", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="return_id", datatype=DataType.INTEGER),
             DatasetField(name="weight", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="orders", from_columns=["order_id"], to_columns=["id"]),
             DatasetRelationship(to="returns", from_columns=["return_id"], to_columns=["id"]),
@@ -167,8 +167,8 @@ def shipments_two_parents_dataset() -> SlayerDataset:
 
 def calendar_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="calendar", sql_table="calendar", data_source="test",
-        fields=[DatasetField(name="date", datatype=DataType.DATE, primary_key=True)],
+        name="calendar", source="calendar", data_source="test",
+        fields=[DatasetField(name="date", datatype=DataType.DATE)], primary_key=['date'],
     )
 
 
@@ -273,14 +273,14 @@ def cg_orders_dataset(*, order_date_granularity: Optional[str] = None) -> Slayer
 
 def events_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="events", sql_table="events", data_source="test", default_time_dimension="ts",
+        name="events", source="events", data_source="test", default_time_dimension="ts",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="series", datatype=DataType.STRING),
             DatasetField(name="ts", datatype=DataType.DATETIME),
             DatasetField(name="d", datatype=DataType.DATE),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

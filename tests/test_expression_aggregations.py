@@ -92,11 +92,11 @@ def _customers() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
         data_source="test",
-        sql_table="customers",
+        source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="discount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

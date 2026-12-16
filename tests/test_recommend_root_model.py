@@ -71,7 +71,7 @@ async def storage() -> AsyncIterator[StorageBackend]:
         await s.save_datasource(DatasourceConfig(name="otherdb", type="postgres", host="x"))
 
         await s.save_dataset(SlayerDataset(
-            name="orders", data_source="mydb", sql_table="orders",
+            name="orders", data_source="mydb", source="orders",
             fields=[
                 _col("id", DataType.INTEGER, pk=True),
                 _col("status"),
@@ -96,46 +96,46 @@ async def storage() -> AsyncIterator[StorageBackend]:
             ],
         ))
         await s.save_dataset(SlayerDataset(
-            name="customers", data_source="mydb", sql_table="customers",
+            name="customers", data_source="mydb", source="customers",
             fields=[_col("id", DataType.INTEGER, pk=True), _col("name"), _col("region_id", DataType.INTEGER)],
             relationships=[_left("regions", [["region_id", "id"]])],
         ))
         await s.save_dataset(SlayerDataset(
-            name="products", data_source="mydb", sql_table="products",
+            name="products", data_source="mydb", source="products",
             fields=[_col("id", DataType.INTEGER, pk=True), _col("category"), _col("price", DataType.FLOAT)],
         ))
         await s.save_dataset(SlayerDataset(
-            name="warehouses", data_source="mydb", sql_table="warehouses",
+            name="warehouses", data_source="mydb", source="warehouses",
             fields=[_col("id", DataType.INTEGER, pk=True), _col("name"), _col("region_id", DataType.INTEGER)],
             relationships=[_left("regions", [["region_id", "id"]])],
         ))
         await s.save_dataset(SlayerDataset(
-            name="regions", data_source="mydb", sql_table="regions",
+            name="regions", data_source="mydb", source="regions",
             fields=[_col("id", DataType.INTEGER, pk=True), _col("name"), _col("population", DataType.INTEGER)],
         ))
         # No reverse declaration on order_items — the orders→order_items INNER
         # edge traverses both ways; a mirror would be rejected.
         await s.save_dataset(SlayerDataset(
-            name="order_items", data_source="mydb", sql_table="order_items",
+            name="order_items", data_source="mydb", source="order_items",
             fields=[_col("id", DataType.INTEGER, pk=True), _col("order_id", DataType.INTEGER), _col("sku"), _col("quantity", DataType.INTEGER)],
         ))
         await s.save_dataset(SlayerDataset(
-            name="tickets", data_source="mydb", sql_table="tickets",
+            name="tickets", data_source="mydb", source="tickets",
             fields=[_col("id", DataType.INTEGER, pk=True), _col("subject"), _col("agent_id", DataType.INTEGER)],
             relationships=[_left("agents", [["agent_id", "id"]])],
         ))
         await s.save_dataset(SlayerDataset(
-            name="agents", data_source="mydb", sql_table="agents",
+            name="agents", data_source="mydb", source="agents",
             fields=[_col("id", DataType.INTEGER, pk=True), _col("name")],
         ))
         await s.save_dataset(SlayerDataset(
-            name="logs", data_source="mydb", sql_table="logs",
+            name="logs", data_source="mydb", source="logs",
             fields=[_col("id", DataType.INTEGER, pk=True), _col("line")],
         ))
 
         # otherdb — a uniquely-named dataset, for the cross-datasource guard.
         await s.save_dataset(SlayerDataset(
-            name="widgets", data_source="otherdb", sql_table="widgets",
+            name="widgets", data_source="otherdb", source="widgets",
             fields=[_col("id", DataType.INTEGER, pk=True), _col("sku")],
         ))
         yield s
@@ -151,7 +151,7 @@ async def collision_storage() -> AsyncIterator[StorageBackend]:
         await s.save_datasource(DatasourceConfig(name="otherdb", type="postgres", host="x"))
         for ds in ("mydb", "otherdb"):
             await s.save_dataset(SlayerDataset(
-                name="orders", data_source=ds, sql_table="orders",
+                name="orders", data_source=ds, source="orders",
                 fields=[_col("id", DataType.INTEGER, pk=True), _col("status")],
             ))
         yield s
@@ -531,7 +531,7 @@ class TestDataSourceAndDedup:
             await s.save_datasource(DatasourceConfig(name="shared", type="postgres", host="x"))
             await s.save_datasource(DatasourceConfig(name="mydb", type="postgres", host="x"))
             await s.save_dataset(SlayerDataset(
-                name="shared", data_source="mydb", sql_table="shared",
+                name="shared", data_source="mydb", source="shared",
                 fields=[_col("id", DataType.INTEGER, pk=True), _col("status")],
             ))
             eng = SlayerQueryEngine(storage=s)
@@ -550,11 +550,11 @@ class TestDataSourceAndDedup:
             s = YAMLStorage(base_dir=tmpdir)
             await s.save_datasource(DatasourceConfig(name="d", type="postgres", host="x"))
             await s.save_dataset(SlayerDataset(
-                name="sales", data_source="d", sql_table="sales",
+                name="sales", data_source="d", source="sales",
                 fields=[_col("id", DataType.INTEGER, pk=True), _col("revenue", DataType.FLOAT)],
             ))
             await s.save_dataset(SlayerDataset(
-                name="calc", data_source="d", sql_table="calc",
+                name="calc", data_source="d", source="calc",
                 fields=[_col("id", DataType.INTEGER, pk=True)],
                 aggregations=[Aggregation(name="revenue", expression="SUM({expr})")],
             ))
@@ -615,18 +615,18 @@ class TestDistinctOwningModelHopSum:
             s = YAMLStorage(base_dir=tmpdir)
             await s.save_datasource(DatasourceConfig(name="iso", type="postgres", host="x"))
             await s.save_dataset(SlayerDataset(
-                name="A", data_source="iso", sql_table="A",
+                name="A", data_source="iso", source='"A"',
                 fields=[_col("id", DataType.INTEGER, pk=True), _col("b_id", DataType.INTEGER)]
                 + [_col(f"a{i}") for i in range(1, 6)],
                 relationships=[_left("B", [["b_id", "id"]])],
             ))
             await s.save_dataset(SlayerDataset(
-                name="B", data_source="iso", sql_table="B",
+                name="B", data_source="iso", source='"B"',
                 fields=[_col("id", DataType.INTEGER, pk=True), _col("b1"), _col("c_id", DataType.INTEGER)],
                 relationships=[_left("C", [["c_id", "id"]])],
             ))
             await s.save_dataset(SlayerDataset(
-                name="C", data_source="iso", sql_table="C",
+                name="C", data_source="iso", source='"C"',
                 fields=[_col("id", DataType.INTEGER, pk=True), _col("c1")],
             ))
             eng = SlayerQueryEngine(storage=s)
@@ -845,11 +845,11 @@ class TestWarningsSurfaced:
             await s.save_datasource(DatasourceConfig(name="mydb", type="postgres", host="x"))
             # dataset named "shared" lives in mydb → collides with ds "shared".
             await s.save_dataset(SlayerDataset(
-                name="shared", data_source="mydb", sql_table="shared",
+                name="shared", data_source="mydb", source="shared",
                 fields=[_col("id", DataType.INTEGER, pk=True)],
             ))
             await s.save_dataset(SlayerDataset(
-                name="leafmodel", data_source="shared", sql_table="leafmodel",
+                name="leafmodel", data_source="shared", source="leafmodel",
                 fields=[_col("id", DataType.INTEGER, pk=True), _col("status")],
             ))
             eng = SlayerQueryEngine(storage=s)

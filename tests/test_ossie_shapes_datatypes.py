@@ -251,9 +251,9 @@ async def test_drift_reports_the_finer_live_type(tmp_path: Path) -> None:
              DatasetField(name="at", expression="at", datatype=DataType.STRING)]
     async with owned_query_engine(storage=YAMLStorage(base_dir=str(tmp_path / "store"))) as engine:
         await engine.storage.save_datasource(DatasourceConfig(name="d", type="duckdb", database=path))
-        await engine.storage.save_dataset(SlayerDataset(name="t", sql_table="t", data_source="d", fields=stale))
+        await engine.storage.save_dataset(SlayerDataset(name="t", source="t", data_source="d", fields=stale))
         await engine.storage.save_dataset(SlayerDataset(
-            name="q", sql='SELECT id, price, "at" FROM t', data_source="d", fields=stale))
+            name="q", source='SELECT id, price, "at" FROM t', data_source="d", fields=stale))
         entries = await engine.validate_datasets(data_source="d")
     found = {(d["dataset_name"], d["field"]): d["live_type"] for e in entries
              if (d := e.model_dump(mode="json")).get("finding") == "retype"}

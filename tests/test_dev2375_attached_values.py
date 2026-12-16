@@ -151,7 +151,7 @@ def per_account(resp: SlayerResponse, value: str = "v") -> dict[Any, Any]:
 
 @contextlib.asynccontextmanager
 async def invoices_engine(dialect: str, *, fields: list[DatasetField]) -> AsyncGenerator[SlayerQueryEngine]:
-    dataset = SlayerDataset(name="invoices", sql_table="invoices", data_source="test", fields=fields)
+    dataset = SlayerDataset(name="invoices", source="invoices", data_source="test", fields=fields)
     async with seeded_exec_engine(dialect=dialect, seed=lambda p: seed_tables(p, {"invoices": (INVOICES_DDL, INVOICES)}),
                                   datasets=[dataset]) as (e, _):
         yield e
@@ -374,9 +374,9 @@ class TestUnattributableAcrossAListChildHome:
 
 
 TWIN_REFS = SlayerDataset(
-    name="twin_refs", sql_table="twin_refs", data_source="test",
-    fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="name", datatype=DataType.STRING)],
+    name="twin_refs", source="twin_refs", data_source="test",
+    fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
     relationships=[DatasetRelationship(to="twins", from_columns=["name"], to_columns=["name"])])
 TWIN_EXTRA = (*EXTRA, "CREATE TABLE twin_refs (id INTEGER, name VARCHAR)", "INSERT INTO twin_refs VALUES (1, 'X')")
 TBAND = dim("CASE WHEN max(count(twins.skills.*, partition_by=[twins.name, twins.skills]), partition_by=twins.name) > 0 "

@@ -67,27 +67,27 @@ def ambiguous_owner_datasets() -> List[SlayerDataset]:
     (on ``o``) defaults to ``ag.score`` — ambiguous from ``o``, must fail closed,
     never re-anchor at ``r`` where ``ag`` is cleanly reachable."""
     r = SlayerDataset(
-        name="r", data_source="test", sql_table="r",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="r", data_source="test", source="r",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                  DatasetField(name="o_id", datatype=DataType.INTEGER),
-                 DatasetField(name="ag_id", datatype=DataType.INTEGER)],
+                 DatasetField(name="ag_id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to="o", from_columns=["o_id"], to_columns=["id"]),
                DatasetRelationship(to="ag", from_columns=["ag_id"], to_columns=["id"])])
     o = SlayerDataset(
-        name="o", data_source="test", sql_table="o",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="o", data_source="test", source="o",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                  DatasetField(name="a1", datatype=DataType.INTEGER),
                  DatasetField(name="a2", datatype=DataType.INTEGER),
-                 DatasetField(name="val", datatype=DataType.FLOAT)],
+                 DatasetField(name="val", datatype=DataType.FLOAT)], primary_key=['id'],
         relationships=[DatasetRelationship(to="ag", from_columns=["a1"], to_columns=["id"]),
                DatasetRelationship(to="ag", from_columns=["a2"], to_columns=["id"])],
         aggregations=[Aggregation(
             name="wscore", expression="SUM({value} * {weight})",
             params=[AggregationParam(name="weight", sql="ag.score")])])
     ag = SlayerDataset(
-        name="ag", data_source="test", sql_table="ag",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="score", datatype=DataType.FLOAT)])
+        name="ag", data_source="test", source="ag",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="score", datatype=DataType.FLOAT)], primary_key=['id'])
     return [r, o, ag]
 
 

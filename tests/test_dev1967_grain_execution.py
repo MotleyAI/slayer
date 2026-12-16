@@ -187,11 +187,11 @@ class TestAggregateValuedGrainMember:
         await self._dataset(engine)
         host = SlayerDataset(
             name="two_ok", data_source="test",
-            sql="SELECT 1 AS id, 'ok' AS status UNION ALL SELECT 2 AS id, 'ok' AS status",
+            source="SELECT 1 AS id, 'ok' AS status UNION ALL SELECT 2 AS id, 'ok' AS status",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="vm_ctot", from_columns=["status"], to_columns=["status"])],
         )
         await engine.storage.save_dataset(host, _validate=False)

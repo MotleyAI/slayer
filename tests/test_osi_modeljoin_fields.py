@@ -17,7 +17,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 def _dataset_with_relationship() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="testds",
         fields=[DatasetField(name="customer_id", datatype=DataType.INTEGER)],
         relationships=[

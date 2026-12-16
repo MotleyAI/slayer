@@ -38,7 +38,7 @@ def _dataset(
     name: str, cols: list[DatasetField], relationships: list[DatasetRelationship] | None = None
 ) -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql_table=name, data_source="ds", fields=cols, relationships=relationships or []
+        name=name, source=name, data_source="ds", fields=cols, relationships=relationships or []
     )
 
 

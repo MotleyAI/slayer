@@ -73,26 +73,26 @@ async def harness() -> AsyncIterator[Tuple[SlayerQueryEngine, YAMLStorage, str]]
     await storage.save_dataset(
         SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region", datatype=DataType.STRING),
                 DatasetField(name="revenue", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
     )
     await storage.save_dataset(
         SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(
                     to="customers",
@@ -411,13 +411,13 @@ async def test_opaque_dim_grouped_in_downstream_stage_rejected(tmp_path):
     await storage.save_dataset(
         SlayerDataset(
             name="places",
-            sql_table="places",
+            source="places",
             data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="city", datatype=DataType.STRING),
                 DatasetField(name="loc", datatype=DataType.OPAQUE, db_type="point"),
-            ],
+            ], primary_key=['id'],
         )
     )
     stage1 = SlayerQuery(

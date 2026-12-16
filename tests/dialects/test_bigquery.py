@@ -267,12 +267,12 @@ def _minimal_orders_dataset() -> SlayerDataset:
     """Helper: the two-field dataset the generator-dispatch test renders."""
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -307,12 +307,12 @@ async def test_engine_dispatches_through_decode_result_keys_hook() -> None:
         await storage.save_datasource(ds)
         model = SlayerDataset(
             name="orders",
-            sql_table="orders_t",
+            source="orders_t",
             data_source="pg",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
@@ -364,12 +364,12 @@ async def _build_bigquery_engine(rows: list[dict]) -> tuple[SlayerQueryEngine, t
     await storage.save_datasource(ds)
     model = SlayerDataset(
         name="orders",
-        sql_table="proj.dataset.orders_t",
+        source="proj.dataset.orders_t",
         data_source="bq",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
     engine = SlayerQueryEngine(storage=storage)
@@ -501,12 +501,12 @@ async def _build_labeled_bigquery_engine(
     await storage.save_datasource(ds)
     model = SlayerDataset(
         name="orders",
-        sql_table="proj.dataset.orders_t",
+        source="proj.dataset.orders_t",
         data_source="bq",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING, label="Order Status"),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
     engine = SlayerQueryEngine(storage=storage)
@@ -554,12 +554,12 @@ async def test_get_result_column_types_decodes_bigquery_mangled_probe_keys() -> 
         await storage.save_datasource(ds)
         model = SlayerDataset(
             name="orders",
-            sql_table="proj.dataset.orders_t",
+            source="proj.dataset.orders_t",
             data_source="bq",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         await storage.save_dataset(model)
         engine = SlayerQueryEngine(storage=storage)
@@ -589,7 +589,7 @@ async def test_virtual_model_wrapped_refs_match_mangled_inner_bigquery() -> None
             dataset=model,
             runtime_kwarg=None,
         )
-        wrapped = vmodel.sql
+        wrapped = vmodel.source_query()
         # No ANSI-quoted dotted identifier survives (would be a string literal
         # on BigQuery and reference a non-existent column).
         assert '"orders.' not in wrapped, f"ANSI dotted ref leaked:\n{wrapped}"
@@ -848,15 +848,15 @@ async def test_bigquery_computed_measure_with_order_by_resolves() -> None:
     """A computed metric ordered by time renders a valid BigQuery outer wrap."""
     model = SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="bq",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     query = SlayerQuery(
         population="orders",

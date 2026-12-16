@@ -182,12 +182,12 @@ class TestJoinSafetyLogicalSpace:
     def test_fk_seed_ignores_a_physical_spelling_match(self):
         # A grain leaf spelled like the FK's physical column names no field.
         hub = SlayerDataset(
-            name="hub", data_source="test", sql_table="hub",
+            name="hub", data_source="test", source="hub",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region_fk", expression="region_code", datatype=DataType.INTEGER),
                 DatasetField(name="region_id", expression="region_fk", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions",
                              from_columns=["region_id"], to_columns=["id"])],
         )

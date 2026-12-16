@@ -34,10 +34,10 @@ def _customers_doc() -> dict[str, Any]:
 
 def _orders(*, relationships: list[DatasetRelationship] | None = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="public.orders", data_source=DS,
-        fields=[DatasetField(name="id", primary_key=True), DatasetField(name="number", unique=True),
+        name="orders", source="public.orders", data_source=DS,
+        fields=[DatasetField(name="id"), DatasetField(name="number"),
                 DatasetField(name="customer_id"), DatasetField(name="amount"),
-                DatasetField(name="doubled", expression="amount * 2")],
+                DatasetField(name="doubled", expression="amount * 2")], primary_key=['id'], unique_keys=[['number']],
         metrics=[DatasetMetric(name="revenue", expression="SUM(amount)"),
                  DatasetMetric(name="orders_count", expression="COUNT(*)")],
         relationships=relationships if relationships is not None else [DatasetRelationship(
@@ -98,8 +98,8 @@ def test_an_edited_dataset_is_checked_at_most_twice(checks: list[int]) -> None:
 async def test_a_field_replacing_a_core_metric_of_its_name_is_written_in_core(kind: str, tmp_path: Path) -> None:
     storage = await store_with_datasource(kind, tmp_path)
     await storage.save_dataset(SlayerDataset(
-        name="orders", data_source=DS, sql_table="orders",
-        fields=[DatasetField(name="id", primary_key=True), DatasetField(name="amount", datatype=DataType.FLOAT)],
+        name="orders", data_source=DS, source="orders",
+        fields=[DatasetField(name="id"), DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         metrics=[DatasetMetric(name="x", expression="SUM(amount)")]))
     assert [m["name"] for m in stored_dataset(kind, tmp_path, "orders")["metrics"]] == ["x"]
     current = await storage.get_dataset("orders", data_source=DS)

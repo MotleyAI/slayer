@@ -4,6 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.assignment import AtomicAssignment
 from slayer.core.enums import DataType
 
 #: Ossie's datatype names, each SLayer's value of the same name.
@@ -11,10 +12,10 @@ OSSIE_DATATYPES: dict[str, DataType] = {t.value: t for t in DataType if t is not
 TEMPORAL_DATATYPES = frozenset({"Date", "Time", "DateTime", "DateTimeTz"})
 
 
-class OSIAIContextObject(BaseModel):
+class OSIAIContextObject(AtomicAssignment):
     """Structured AI context with instructions, synonyms, and examples."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", validate_assignment=True)
 
     instructions: str | None = None
     synonyms: list[str] | None = None

@@ -88,7 +88,7 @@ def _ds(name: str, pk: Optional[str], *cols: str, rels: tuple[DatasetRelationshi
         return DataType.DATE if c == "ordered_at" else DataType.FLOAT if c in numeric else DataType.STRING
     fields = [*([DatasetField(name=pk, datatype=DataType.STRING, primary_key=True)] if pk else []),
               *(DatasetField(name=c, datatype=dtype(c)) for c in cols)]
-    return SlayerDataset(name=name, sql_table=name, data_source=DS, fields=fields, relationships=list(rels), **extra)
+    return SlayerDataset(name=name, source=name, data_source=DS, fields=fields, relationships=list(rels), **extra)
 
 
 @contextlib.asynccontextmanager
@@ -484,7 +484,7 @@ MA_DATASETS = [
         rels=(_rel("orders", "order_id"), _rel("products", "product_id"))),
     _ds("Tickets", "ticket_id", "customer_id", "manager_id",
         rels=(_rel("customers", "customer_id"), _rel("managers", "manager_id"))).model_copy(
-        update={"sql_table": "tickets"}),
+        update={"source": "tickets"}),
     _ds("widgets", "widget_id", "weight", numeric=("weight",)),
 ]
 

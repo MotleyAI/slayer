@@ -314,9 +314,9 @@ async def test_a_dimension_mixing_home_and_target_counts_once(backend: str, mode
 
 
 def two_branch_datasets() -> list[SlayerDataset]:
-    managers = SlayerDataset(name="managers", sql_table="managers", data_source=DS,
-                             fields=[DatasetField(name="manager_id", datatype=DataType.STRING, primary_key=True),
-                                     DatasetField(name="name", datatype=DataType.STRING)])
+    managers = SlayerDataset(name="managers", source="managers", data_source=DS,
+                             fields=[DatasetField(name="manager_id", datatype=DataType.STRING),
+                                     DatasetField(name="name", datatype=DataType.STRING)], primary_key=['manager_id'])
     to_managers = DatasetRelationship(to="managers", from_columns=["manager_id"], to_columns=["manager_id"],
                                       cardinality=RelationshipCardinality.MANY_TO_ONE)
     orders = orders_dataset(relationships=[to_customers(), to_managers])
@@ -581,9 +581,9 @@ def trusted_to_one(*, edge: OrientedRelationship, target_dataset: SlayerDataset)
 
 
 def _tagged_parent() -> SlayerDataset:
-    return SlayerDataset(name="posts", sql_table="posts", data_source=DS, fields=[
-        DatasetField(name="post_id", datatype=DataType.STRING, primary_key=True),
-        DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING)])
+    return SlayerDataset(name="posts", source="posts", data_source=DS, fields=[
+        DatasetField(name="post_id", datatype=DataType.STRING),
+        DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING)], primary_key=['post_id'])
 
 
 def test_a_list_childs_hop_to_its_parent_is_trusted_by_construction() -> None:

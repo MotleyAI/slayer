@@ -42,15 +42,15 @@ _DB_FAILURE = {"population": "t", "metrics": [{"metric": "sum(t.bad)"}]}
 def _t(*, ts: DataType = DataType.STRING, filters: list[str] | None = None,
        metrics: list[DatasetMetric] | None = None) -> SlayerDataset:
     return SlayerDataset(
-        name="t", sql_table="t", data_source="ds",
+        name="t", source="t", data_source="ds",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="x", datatype=DataType.FLOAT),
             DatasetField(name="s", datatype=DataType.STRING),
             DatasetField(name="ts", datatype=ts),
             DatasetField(name="y", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="x * 2")]), datatype=DataType.FLOAT),
             DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(x)")]), datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         filters=filters or [],
         metrics=metrics or [],
     )
@@ -58,14 +58,14 @@ def _t(*, ts: DataType = DataType.STRING, filters: list[str] | None = None,
 
 def _shop() -> list[SlayerDataset]:
     return [
-        SlayerDataset(name="customers", sql_table="customers", data_source="ds", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="region", datatype=DataType.STRING)]),
-        SlayerDataset(name="orders", sql_table="orders", data_source="ds", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        SlayerDataset(name="customers", source="customers", data_source="ds", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="region", datatype=DataType.STRING)], primary_key=['id']),
+        SlayerDataset(name="orders", source="orders", data_source="ds", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
-            DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT)],
+            DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT)], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])]),
     ]
 
@@ -250,9 +250,9 @@ class TestInjectedRemovals:
 class TestInvalidSqlModel:
     async def test_its_own_invalid_sql_drop_is_no_evidence(self, tmp_path: Path) -> None:
         broken = SlayerDataset(name="sq_broken", data_source="ds",
-                             sql="SELECT id, NO_SUCH_FUNCTION(amount) AS amount FROM orders", fields=[
-                                 DatasetField(name="id", datatype=DataType.STRING, primary_key=True),
-                                 DatasetField(name="amount", datatype=DataType.FLOAT)])
+                             source="SELECT id, NO_SUCH_FUNCTION(amount) AS amount FROM orders", fields=[
+                                 DatasetField(name="id", datatype=DataType.STRING),
+                                 DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'])
         async with _env(tmp_path, *_shop(), broken) as env:
             entries = [e for e in await env.engine.validate_datasets(data_source="ds") if e.dataset_name == "sq_broken"]
             err = await _unwrapped(env.engine, {"population": "sq_broken", "metrics": [{"metric": "count(sq_broken.*)"}]})
@@ -262,12 +262,12 @@ class TestInvalidSqlModel:
 
 
 def _dated(*, ts: DataType, d: DataType) -> SlayerDataset:
-    return SlayerDataset(name="t", sql_table="t", data_source="ds", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="t", source="t", data_source="ds", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="x", datatype=DataType.FLOAT),
         DatasetField(name="ts", datatype=ts),
         DatasetField(name="d", datatype=d),
-        DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="no_such_fn(x)") for d in ("DUCKDB", "SQLITE")]), datatype=DataType.FLOAT)])
+        DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="no_such_fn(x)") for d in ("DUCKDB", "SQLITE")]), datatype=DataType.FLOAT)], primary_key=['id'])
 
 
 def _retypes(entries: list[Any]) -> list[tuple[str, DataType, DataType]]:

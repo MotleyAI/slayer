@@ -88,7 +88,7 @@ def orders_dataset(*, relationship: Optional[DatasetRelationship] = None, truste
                    relationships: Optional[list[DatasetRelationship]] = None, **extra: Any) -> SlayerDataset:
     """``relationships`` replaces the default ``to_customers`` edge (``relationship``) entirely."""
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
+        name="orders", source="orders", data_source=DS,
         fields=[_field("order_id", pk=True), _field("customer_id"), _field("seller_id"), _field("store_id"),
                 _field("manager_id"), _field("amount", DataType.FLOAT), _field("status"),
                 _field("ordered_at", DataType.DATE), *extra.pop("fields", [])],

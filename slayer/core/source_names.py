@@ -8,7 +8,9 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.errors import SqlglotError
 
 _SELECT_RE = re.compile(r"\bselect\b", re.IGNORECASE)
 #: A function call written alone: ``name(…)``, the name possibly qualified.
@@ -147,4 +149,8 @@ def slayer_spelling(source: str, *, read: str | None, fold: Callable[[str], str]
 
 def table_query(table: str) -> str:
     """The query reading every row of table name ``table``."""
-    return f"SELECT * FROM {table.strip()}"
+    try:
+        relation = exp.to_table(table.strip())
+    except SqlglotError:
+        relation = exp.to_table(exp.to_identifier(table.strip(), quoted=True).sql())
+    return exp.select(exp.Star()).from_(relation).sql()

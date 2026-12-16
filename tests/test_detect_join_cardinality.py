@@ -76,7 +76,7 @@ def _col(name: str, *, pk: bool = False, dtype: DataType = DataType.INTEGER) -> 
 def _datasets() -> list[SlayerDataset]:
     def m(name, table, cols, joins=None):
         return SlayerDataset(
-            name=name, sql_table=table, data_source="ds", fields=cols, relationships=joins or []
+            name=name, source=table, data_source="ds", fields=cols, relationships=joins or []
         )
 
     return [
@@ -282,7 +282,7 @@ class TestVerdicts:
         ]
         joins = [DatasetRelationship(to="customers", from_columns=["ck"], to_columns=["id"])]
         model = SlayerDataset(
-            name="orders_expr", sql_table="orders", data_source="ds",
+            name="orders_expr", source="orders", data_source="ds",
             fields=columns, relationships=joins,
         )
         assert model.relationships[0].column_pairs == [("ck", "id")]
@@ -294,7 +294,7 @@ class TestVerdicts:
         # A sql-mode source dataset with a relationship is out of scope for v1 profiling.
         raw = SlayerDataset(
             name="raw_orders",
-            sql="SELECT id, customer_id FROM orders",
+            source="SELECT id, customer_id FROM orders",
             data_source="ds",
             fields=[_col("id", pk=True), _col("customer_id")],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
@@ -337,7 +337,7 @@ class TestUniqueContradictions:
         # cart_lines.cart_id has dups; declare it the sole PK of a probe dataset.
         probe = SlayerDataset(
             name="solo_pk_lines",
-            sql_table="cart_lines",
+            source="cart_lines",
             data_source="ds",
             fields=[_col("cart_id", pk=True), _col("id")],
             relationships=[DatasetRelationship(to="carts", from_columns=["cart_id"], to_columns=["id"])],
@@ -362,7 +362,7 @@ class TestUniqueContradictions:
         # ck_child.a has duplicates; both a and b are stamped PK (composite).
         probe = SlayerDataset(
             name="ck_child_solo",
-            sql_table="ck_child",
+            source="ck_child",
             data_source="ds",
             fields=[_col("a", pk=True), _col("b", pk=True, dtype=DataType.STRING)],
             relationships=[DatasetRelationship(to="customers", from_columns=["a"], to_columns=["id"])],
@@ -496,7 +496,7 @@ class TestSideStatsSqlShape:
     """The profiling SQL is built via sqlglot, not string concatenation."""
 
     def test_keys_read_as_slayer_reads_them_on_snowflake(self) -> None:
-        model = SlayerDataset(name="orders", data_source="ds", sql_table="orders", fields=[
+        model = SlayerDataset(name="orders", data_source="ds", source="orders", fields=[
             DatasetField(name="customer_id", datatype=DataType.INTEGER), DatasetField(name="exact", expression='"exact_key"', datatype=DataType.INTEGER)])
         rows_sql, _ = _side_stats_sql(
             table="orders", key_cols=_key_reads(dataset=model, keys=["customer_id", "exact"], dialect="snowflake"),
@@ -621,7 +621,7 @@ class TestEmptyPopulationIsNoEvidence:
         engine, storage, _ = await _build_engine(workspace)
         raw = SlayerDataset(
             name="raw_empty",
-            sql="SELECT k FROM empty_src",
+            source="SELECT k FROM empty_src",
             data_source="ds",
             fields=[_col("k")],
             relationships=[DatasetRelationship(to="empty_tgt", from_columns=["k"], to_columns=["k"])],

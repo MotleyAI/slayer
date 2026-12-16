@@ -181,11 +181,11 @@ def _stats_datasets() -> list[SlayerDataset]:
     orders = orders_dataset()
     orders.relationships = [DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"])]
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="tier", expression="tier", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     return [orders, customers]
 

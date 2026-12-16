@@ -1146,7 +1146,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         if query is not None:
             table_params = {
                 k: v for k, v in {
-                    "source": source, **given_source, "data_source": data_source,
+                    "source": source or next(iter(given_source.values()), None), "data_source": data_source,
                     "fields": fields, "metrics": metrics, "aggregations": aggregations,
                 }.items()
                 if v

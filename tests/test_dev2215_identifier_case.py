@@ -386,8 +386,8 @@ def test_a_quoted_dimension_takes_its_column_name() -> None:
 
 
 def test_model_lookups_fold() -> None:
-    model = SlayerDataset(name="x", sql_table="orders", data_source="test",
-                        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+    model = SlayerDataset(name="x", source="orders", data_source="test",
+                        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
                         metrics=[DatasetMetric(name="Total", expression="count(*)")])
     column, measure = model.get_field("ID"), model.get_metric("total")
     assert column is not None

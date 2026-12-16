@@ -114,14 +114,14 @@ def _seed_orders_single(db_path, *, amount: float) -> None:
 def _orders_dataset(ds: str = "ds") -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source=ds,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="updated_at", expression="updated_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 

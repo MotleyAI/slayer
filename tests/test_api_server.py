@@ -287,7 +287,7 @@ class TestQuery:
     def test_query_missing_datasource(self, client: TestClient, storage: YAMLStorage) -> None:
         run_sync(storage.save_dataset(SlayerDataset(
             name="orders",
-            sql_table="t",
+            source="t",
             data_source="missing_ds",
             fields=[DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         )))
@@ -361,7 +361,7 @@ class TestQueryBackedModelsAPI:
         )
         run_sync(
             storage.save_dataset(SlayerDataset(
-                name="upstream", sql_table="t", data_source="ds",
+                name="upstream", source="t", data_source="ds",
                 fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
             ))
         )
@@ -393,7 +393,7 @@ class TestQueryBackedModelsAPI:
         )
         run_sync(
             storage.save_dataset(SlayerDataset(
-                name="upstream", sql_table="t", data_source="ds",
+                name="upstream", source="t", data_source="ds",
                 fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
             ))
         )
@@ -737,7 +737,7 @@ class TestOpenAPI400Documentation:
             DatasourceConfig(name="ds", type="sqlite", database=":memory:")
         ))
         run_sync(storage.save_dataset(SlayerDataset(
-            name="upstream", sql_table="t", data_source="ds",
+            name="upstream", source="t", data_source="ds",
             fields=[DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
         )))
         # Save a query-backed dataset whose stage does NOT have dry_run set.

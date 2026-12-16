@@ -57,7 +57,7 @@ def _duck_ds(path: Path, *statements: str) -> DatasourceConfig:
 
 def _table(name: str, sql_table: str, **fields: DataType) -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql_table=sql_table, data_source="ds",
+        name=name, source=sql_table, data_source="ds",
         fields=[DatasetField(name=f, datatype=t) for f, t in fields.items()],
     )
 
@@ -68,7 +68,7 @@ def _orders(sql_table: str = "orders", **extra: DataType) -> SlayerDataset:
 
 def _sql(name: str, sql: str) -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql=sql, data_source="ds",
+        name=name, source=sql, data_source="ds",
         fields=[
             DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),

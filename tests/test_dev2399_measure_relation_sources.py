@@ -171,8 +171,8 @@ async def test_names_and_queries_still_load() -> None:
         query = await engine.storage.get_dataset("orders", data_source=DS)
     assert table is not None
     assert query is not None
-    assert (table.sql_table, table.sql) == ("db.sales.orders", None)
-    assert (query.sql_table, query.sql) == (None, SOURCE)
+    assert (table.source_table(), table.source_query()) == ("db.sales.orders", None)
+    assert (query.source_table(), query.source_query()) == (None, SOURCE)
 
 
 # --------------------------------------------------------------------------- #
@@ -468,7 +468,7 @@ async def test_a_read_of_a_measure_outside_agg_is_refused_at_save(dataset: Slaye
 
 
 async def test_a_join_key_named_like_a_measure_but_reading_another_column_saves() -> None:
-    teams = SlayerDataset(name="teams", sql_table="ds.teams", data_source=DS, fields=[
+    teams = SlayerDataset(name="teams", source="ds.teams", data_source=DS, fields=[
         DatasetField(name=n, expression=n, datatype=DataType.STRING) for n in ("region", "member")])
     key = DatasetField(name=MEASURE, expression="Orders_region", datatype=DataType.STRING)
     orders = native_orders(fields=[*native_orders().fields, key], relationships=[
