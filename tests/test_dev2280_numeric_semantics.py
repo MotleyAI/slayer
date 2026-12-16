@@ -89,9 +89,8 @@ async def test_one_argument_round_is_zero_digits(dialect: str) -> None:
 def test_exact_tie_round_past_every_digit(value: str, digits: str, expected: float) -> None:
     """The exact-tie form keeps an infinity, and a column's digits past ±308 never divide by an underflowed power."""
     node = MysqlDialect().exact_tie_round(_parsed(value), _parsed(digits))
-    got = duckdb.sql(f"SELECT {node.sql(dialect='duckdb')} FROM (SELECT -400 AS d)").fetchone()
-    assert got is not None
-    assert got[0] == expected
+    rows = duckdb.sql(f"SELECT {node.sql(dialect='duckdb')} FROM (SELECT -400 AS d)").fetchall()
+    assert rows == [(expected,)]
 
 
 def _parsed(sql: str) -> Expression:
