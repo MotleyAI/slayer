@@ -1,0 +1,11 @@
+document:
+  version: 0.3.0.dev0
+  name: sales
+  prefixes:
+    foaf: http://xmlns.com/foaf/0.1/
+  requires:
+  - orders.total > 0
+  concepts:
+  - concept: Order
+    type: EntityType
+files: {}

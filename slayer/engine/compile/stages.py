@@ -6350,6 +6350,8 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
             check_order_target_has_slot(
                 type_name=type(spec.bound.value_key).__name__,
             )
+        if any(e.slot_id == sid for e in order_entries):
+            continue  # a later entry for an already-sorted value changes no row order
         order_slot = projection.registry.get(sid)
         direction = spec.direction
         assert direction in ("asc", "desc")
