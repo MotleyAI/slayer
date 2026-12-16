@@ -180,12 +180,14 @@ async def check_array_agg(engine: SlayerQueryEngine) -> None:
             failures.append(f"two-keys: got {resp.data!r}\nSQL:\n{resp.sql}")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"two-keys: {type(exc).__name__}: {exc}")
-    try:
-        resp = await run(engine, body("ARRAY_AGG(orders.status)", grouped=False, filters=(NO_ROWS,)))
-        if [r["v0"] for r in resp.data] != [None]:
-            failures.append(f"no-rows: got {resp.data!r}\nSQL:\n{resp.sql}")
-    except Exception as exc:  # noqa: BLE001
-        failures.append(f"no-rows: {type(exc).__name__}: {exc}")
+    for name, expression in (("no-rows", "ARRAY_AGG(orders.status)"),
+                             ("no-rows-filtered", "ARRAY_AGG(orders.status) FILTER (WHERE orders.amount > 1)")):
+        try:
+            resp = await run(engine, body(expression, grouped=False, filters=(NO_ROWS,)))
+            if [r["v0"] for r in resp.data] != [None]:
+                failures.append(f"{name}: got {resp.data!r}\nSQL:\n{resp.sql}")
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"{name}: {type(exc).__name__}: {exc}")
     assert not failures, "\n\n".join(failures)
 
 

@@ -693,13 +693,16 @@ class UnsupportedServerFunctionError(QueryTypeError):
 class ArrayAggUnsupportedError(UnsupportedServerFunctionError):
     """``ARRAY_AGG`` on a database whose lists cannot hold its value (a NULL element, a NULL list)."""
 
-    def __init__(self, *, database: str, argument: str | None = None) -> None:
+    def __init__(self, *, database: str, argument: str | None = None, native_lists: bool = True) -> None:
         value = argument or "x"
+        suggestion = (f"collect({value}) is the list aggregate that runs on {database}: its distinct non-NULL values, "
+                      f"sorted.") if native_lists else (
+            f"{database} has no native lists, so collect({value}) does not run there either; run it on a database "
+            f"with list fields (Postgres, DuckDB, Trino, Presto or Snowflake).")
         super().__init__(
             summary=f"ARRAY_AGG is not supported on {database}: it cannot hold SQL's ARRAY_AGG value (NULL elements, "
                     f"NULL over no rows).",
-            suggestion=f"collect({value}) is the list aggregate that runs on {database}: its distinct non-NULL "
-                       f"values, sorted.",
+            suggestion=suggestion,
         )
 
 

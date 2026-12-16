@@ -267,27 +267,36 @@ def render_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
         return _expression_aggregate(spec, dialect=dialect)
     entry = resolve_agg_entry(agg_name)
     if entry.dispatch == DISPATCH_STAT:
-        if is_stat_agg2(agg_name):
-            # other= first, so a missing-required-param error outranks the dialect-unsupported one.
-            other = _param(spec, "other")
-            return dialect.build_covar_2arg(agg_name=agg_name, col_expr=_read_value(spec), other_expr=other)
-        if is_stat_agg1(agg_name):
-            return dialect.build_stat_agg_1arg(agg_name=agg_name, col_expr=_read_value(spec))
-        raise ValueError(f"Unknown statistical aggregation {agg_name!r}.")
+        return _statistical(spec, dialect=dialect)
     if agg_name in PERCENTILE_AGGREGATIONS:
         return _percentile(spec, dialect=dialect)
-    if agg_name == "collect":
-        return dialect.build_collect(_value(spec), spec.element_type)
-    if agg_name == "array_agg":
-        return dialect.build_array_agg(
-            _value(spec), spec.element_type, distinct=spec.distinct, order=spec.order,
-            mask=None if spec.mask is None else spec.mask.copy(), argument=spec.argument)
+    if agg_name in ("collect", "array_agg"):
+        return _list_aggregate(spec, dialect=dialect)
     if agg_name == "count_distinct_approx":
         return dialect.build_approx_count_distinct(col_expr=_value(spec))
     if agg_name == "median":
         return dialect.build_median(inner=_read_value(spec), input_type=spec.input_type)
     inner = exp.Star() if spec.value is None and agg_name == "count" else _value(spec)
     return apply_aggregate(entry=entry, value=inner, input_type=spec.input_type, dialect=dialect)
+
+
+def _statistical(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
+    agg_name = spec.aggregation
+    if is_stat_agg2(agg_name):
+        # other= first, so a missing-required-param error outranks the dialect-unsupported one.
+        other = _param(spec, "other")
+        return dialect.build_covar_2arg(agg_name=agg_name, col_expr=_read_value(spec), other_expr=other)
+    if is_stat_agg1(agg_name):
+        return dialect.build_stat_agg_1arg(agg_name=agg_name, col_expr=_read_value(spec))
+    raise ValueError(f"Unknown statistical aggregation {agg_name!r}.")
+
+
+def _list_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
+    if spec.aggregation == "collect":
+        return dialect.build_collect(_value(spec), spec.element_type)
+    return dialect.build_array_agg(
+        _value(spec), spec.element_type, distinct=spec.distinct, order=spec.order,
+        mask=None if spec.mask is None else spec.mask.copy(), argument=spec.argument)
 
 
 def _percentile(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:

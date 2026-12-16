@@ -118,6 +118,8 @@ REWRITES = [
                  "length(collect(coalesce(status, 'none'))) + 1", id="nested-argument"),
     pytest.param("contains(array_agg(distinct orders.status), 'paid')", "contains(collect(orders.status), 'paid')",
                  id="qualified"),
+    pytest.param("ARRAY_AGG(/* legacy */ DISTINCT status)", "collect(status)", id="block-comment"),
+    pytest.param("ARRAY_AGG( -- legacy\n DISTINCT status)", "collect(status)", id="line-comment"),
 ]
 #: Stored text that is no ``ARRAY_AGG(DISTINCT x)``.
 LEFT_ALONE = [

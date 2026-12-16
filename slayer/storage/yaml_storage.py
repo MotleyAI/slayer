@@ -744,6 +744,15 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             return None
         return raw if isinstance(raw, dict) else None
 
+    def _config_raw(self, data_source: str) -> dict | None:
+        """``data_source``'s stored config as written; ``None`` when there is none or it does not read."""
+        try:
+            with open(self._datasource_path(data_source), encoding="utf-8") as f:  # NOSONAR(S7493) — local read
+                raw = yaml.safe_load(f)
+        except (ValueError, OSError, yaml.YAMLError):
+            return None
+        return raw if isinstance(raw, dict) else None
+
     async def _write_folder(self, data_source: str, plan: Callable[[Folder], FolderWrite], *,
                             legacy: Sequence[str] = ()) -> None:
         root = self._folder_root(data_source)
@@ -751,7 +760,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             self._complete_journal(data_source)
             folder = self._read_folder_sync(data_source)
             raws = {name: self._legacy_raw(data_source=data_source, name=name) for name in legacy}
-            write = plan(folder.model_copy(update={"legacy": raws}))
+            write = plan(folder.model_copy(update={"legacy": raws, "datasource": self._config_raw(data_source)}))
             if write.empty():
                 return
             self._ensure_folder(data_source)  # where no lock made it

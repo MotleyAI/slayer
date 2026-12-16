@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.errors import (
     AmbiguousReferenceError,
+    ArrayAggOrderError,
     NameCollisionError,
     AggArgumentError,
     AmbiguousRelationshipPathError,
@@ -2477,6 +2478,8 @@ def _bind_agg(
     owner, _leaf = _resolve_agg_owner(source, bundle)
     order = tuple(_order_key(item.value, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)
                   for item in parsed.order)
+    if parsed.distinct and any(o != source for o in order):
+        raise ArrayAggOrderError(expression=canonical_metric_text(parsed))
     return AggregateKey(
         source=source,
         agg=effective_agg,

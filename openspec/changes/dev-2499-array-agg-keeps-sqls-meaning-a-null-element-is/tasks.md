@@ -17,7 +17,7 @@
   - a custom aggregation formula holding `ARRAY_AGG(DISTINCT {value})` is left as written and keeps its value;
   - documents (dataset field, dataset metric, model-scoped metric, `ANSI_SQL` / `OSSIE_SQL_2026` entries) keep their core text byte for byte and gain a minimal fingerprinted override;
   - after the upgrade, a reload emits no warning and an unchanged re-save is byte-identical;
-  - an ordinary save neither stamps the datasource version nor drops an unchanged entity's override;
+  - the first document write (a save, an import) persists every override and stamps the datasource, the written entities keeping SQL's meaning; a datasource config save stamps nothing;
   - a re-import takes SQL's meaning;
   - a core text edited elsewhere drops the override.
 - [x] 1.10 Importers: Cube `ARRAY_AGG` plain, DISTINCT, `ORDER BY` and `FILTER` forms import as themselves and match the source's value (NULL elements included). Several operands, `IGNORE NULLS`, `LIMIT`, a foreign DISTINCT order key, and any `ARRAY_AGG` on a ClickHouse datasource are dropped with a report. dbt is not covered: its measures take `agg` from a fixed set and `expr` is row-level, so no dbt input reaches the `ARRAY_AGG` mapping. On Snowflake, `ARRAY_AGG(DISTINCT x)` imports as `collect(x)`, and plain and ordered forms are dropped with a report. A DESC key without `NULLS` on DuckDB imports with `NULLS LAST` and keeps the source's order.
@@ -51,11 +51,11 @@
   - Rewrite SLAYER-held text in place.
   - Hold a minimal, fingerprinted `collect` override for each core expression (fields: `FieldPayload.field.expression`; dataset and model-scoped metrics: `MetricPayload` in the frozen `{dataset, metric}` shape).
   - Use DEV-2452's fingerprint version 2 if it has landed.
-  - Warn on load. Only `slayer storage upgrade` persists and stamps.
+  - Warn on load. `slayer storage upgrade` and the first document write persist and stamp.
 
   Verify: the document part of test 1.9 passes.
 - [x] 5.4 Load path honouring a model-scoped core metric's `MetricPayload` override, with a fingerprint mismatch dropping it. Verify: the model-scoped and edited-elsewhere cases of test 1.9 pass.
-- [x] 5.5 Ordinary saves: only edited entities are stored, unchanged entities keep their override, and the datasource version is never stamped. Verify: the ordinary-save case of test 1.9 passes.
+- [x] 5.5 Document writes: the first one persists every held reading and stamps, the written entities fresh; a datasource config save never stamps. Verify: the ordinary-save case of test 1.9 passes.
 
 ## 6. Docs and release
 

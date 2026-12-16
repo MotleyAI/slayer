@@ -13,7 +13,7 @@ Mode B reads `ARRAY_AGG(DISTINCT x)` as SLayer's `collect(x)`, which drops NULL 
 - Stored definitions keep their meaning. Every `ARRAY_AGG(DISTINCT x)` stored before the change reads as `collect(x)`:
   - native datasets, saved queries and memories are rewritten by versioned migrations;
   - Ossie documents keep their core text, and the reading is held in each entity's `SLAYER` entry, gated per datasource;
-  - `slayer storage upgrade` persists the upgrade.
+  - `slayer storage upgrade`, or the first write to the datasource's documents, persists the upgrade.
 - `collect` is unchanged.
 
 ## Capabilities

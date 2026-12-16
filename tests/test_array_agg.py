@@ -118,6 +118,11 @@ class TestOrder:
         got = await _value(engine, "ARRAY_AGG(DISTINCT orders.status ORDER BY orders.status NULLS FIRST)")
         assert as_list(got) == [None, "open", "paid"]
 
+    @pytest.mark.parametrize("text", ["ARRAY_AGG(DISTINCT orders.status ORDER BY status DESC)",
+                                      "ARRAY_AGG(DISTINCT status ORDER BY orders.status DESC)"])
+    async def test_distinct_ordered_by_its_argument_root_qualified_once(self, engine, text: str) -> None:
+        assert as_list(await _value(engine, text)) == [None, "paid", "open"]
+
     async def test_explicit_asc_nulls_last(self, engine) -> None:
         got = await _value(engine, "ARRAY_AGG(DISTINCT orders.status ORDER BY orders.status ASC NULLS LAST)")
         assert as_list(got) == ["open", "paid", None]
@@ -260,6 +265,14 @@ class TestDatabaseSupport:
         with pytest.raises(SlayerError, match=_refusal_pattern(REFUSING_DATABASES[dialect])):
             await _engine_generate(query=q, dataset=dataset, dialect=dialect)
 
+    @pytest.mark.parametrize("dialect", sorted(REFUSING_DATABASES))
+    async def test_collect_is_offered_only_where_it_runs(self, dialect: str) -> None:
+        q = SlayerQuery.model_validate(body("ARRAY_AGG(orders.status)"))
+        with pytest.raises(SlayerError) as caught:
+            await _engine_generate(query=q, dataset=orders_dataset(), dialect=dialect)
+        offered = "is the list aggregate that runs" in str(caught.value)
+        assert offered is (dialect in ("clickhouse", "bigquery")), str(caught.value)
+
     async def test_refused_without_lists(self) -> None:
         """Spec: Refused without lists."""
         query = SlayerQuery.model_validate(body("ARRAY_AGG(orders.status)"))
@@ -341,8 +354,10 @@ class TestOwnArrayAgg:
         async with orders_engine(datasets=[_own_array_agg(), other]) as eng:
             resp = await eng.execute(SlayerQuery.model_validate({
                 "population": "plain_orders",
-                "metrics": [{"metric": "ARRAY_AGG(plain_orders.amount ORDER BY plain_orders.amount)", "alias": "v"}]}))
+                "metrics": [{"metric": "ARRAY_AGG(plain_orders.amount ORDER BY plain_orders.amount)", "alias": "v"},
+                            {"metric": "ARRAY_AGG(plain_orders.amount)", "alias": "plain"}]}))
             assert as_list(resp.data[0]["v"]) == [10, 20, 30, 40, 50]
+            assert multiset(resp.data[0]["plain"]) == [10, 20, 30, 40, 50]
 
 
 # --------------------------------------------------------------------------- #

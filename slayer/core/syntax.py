@@ -447,6 +447,17 @@ def _regions(text: str) -> List[_Region]:
     return out
 
 
+def comments_blanked(text: str) -> str:
+    """``text`` with each SQL comment as spaces (newlines kept), every offset unchanged; ``text`` itself when a
+    comment does not end."""
+    try:
+        regions = _regions(text)
+    except _Problem:
+        return text
+    return "".join(re.sub(r"[^\n]", " ", text[r.start:r.end]) if r.kind == "comment" else text[r.start:r.end]
+                   for r in regions)
+
+
 class StringLiteralSpan(BaseModel):
     """A ``'…'`` literal at ``text[start:end]`` (quotes included) and its ``value``."""
 
@@ -916,9 +927,25 @@ def _array_agg_node(node: Any, *, distinct: bool, order: Tuple[OrderItem, ...]) 
     """``node`` (an ``array_agg`` call) with its ``DISTINCT`` and in-call ``ORDER BY``."""
     if not isinstance(node, AggCall) or node.args or node.kwargs:
         raise _Problem("ARRAY_AGG takes one value: ARRAY_AGG([DISTINCT] x [ORDER BY …]).")
-    if distinct and any(item.value != node.source for item in order):
+    if distinct and any(_differs_unrooted(item.value, node.source) for item in order):
         raise ArrayAggOrderError(expression=_STATE.text)
     return node.model_copy(update={"agg": ARRAY_AGG, "distinct": distinct, "order": order})
+
+
+def _ref_path(node: Any) -> Tuple[str, ...] | None:
+    return (node.name,) if isinstance(node, Ref) else tuple(node.parts) if isinstance(node, DottedRef) else None
+
+
+def _differs_unrooted(key: Any, source: Any) -> bool:
+    """Whether order ``key`` differs from ``source`` whatever the root: a reference one root-qualifies of the other
+    is left to binding."""
+    if key == source:
+        return False
+    a, b = _ref_path(key), _ref_path(source)
+    if a is None or b is None:
+        return True
+    shorter, longer = sorted((a, b), key=len)
+    return longer[len(longer) - len(shorter):] != shorter
 
 
 def _pending_call(toks: List[Any]) -> _PendingCall:
@@ -3817,7 +3844,7 @@ def split_entity_agg_ref(raw: str) -> Tuple[str, Optional[str]]:
     if "(" not in raw and ":" not in raw:
         return raw, None
     parsed = parse_expr(raw)
-    if not isinstance(parsed, AggCall) or parsed.filter is not None or not isinstance(
+    if not isinstance(parsed, AggCall) or parsed.filter is not None or sql_array_agg(parsed) or not isinstance(
         parsed.source, (Ref, DottedRef, StarSource)
     ):
         raise ValueError(

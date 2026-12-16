@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 from slayer.core.legacy_spellings import LegacySpan, rewrite_spans
-from slayer.core.syntax import call_spans, legacy_spans, rewrite_colon_spans
+from slayer.core.syntax import call_spans, comments_blanked, legacy_spans, rewrite_colon_spans
 from slayer.storage.document_keys import DocumentKeys, query_keys
 from slayer.storage.rank_direction_migration import rewrite_query_fields
 
@@ -98,11 +98,12 @@ def distinct_array_aggs_as_collect(text: str) -> str:
     """``text`` with each ``ARRAY_AGG(DISTINCT x)`` (any case) spelled ``collect(x)``, every other byte kept: its
     meaning before ``ARRAY_AGG`` took SQL's."""
     while True:
+        code = comments_blanked(text)  # a comment before DISTINCT reads as whitespace, as the parser reads it
         calls = [c for c in call_spans(text) if not c.quoted and c.name.casefold() == "array_agg"
-                 and _DISTINCT_HEAD.match(text, c.paren + 1)]
+                 and _DISTINCT_HEAD.match(code, c.paren + 1)]
         if not calls:
             return text
         call = max(calls, key=lambda c: c.start)
-        head = _DISTINCT_HEAD.match(text, call.paren + 1)
+        head = _DISTINCT_HEAD.match(code, call.paren + 1)
         assert head is not None
         text = f"{text[:call.start]}collect({text[head.end():call.end - 1].strip()}){text[call.end:]}"

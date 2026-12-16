@@ -78,9 +78,7 @@ WINDOWED = document_text(name="windowed", datasets=[
 # --------------------------------------------------------------------------- #
 # Stores
 # --------------------------------------------------------------------------- #
-def _write_config(kind: str, tmp: Path, *, version: int) -> None:
-    """The ``shop`` config as stored at ``version``."""
-    config = {"version": version, "name": DS, "type": "duckdb", "database": str(tmp / "seed.duckdb")}
+def _put_config(kind: str, tmp: Path, config: dict[str, Any]) -> None:
     if kind == "yaml":
         (tmp / "store" / "datasources" / f"{DS}.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
         return
@@ -88,12 +86,21 @@ def _write_config(kind: str, tmp: Path, *, version: int) -> None:
         conn.execute("INSERT OR REPLACE INTO datasources (name, data) VALUES (?, ?)", (DS, json.dumps(config)))
 
 
-def _config_version(kind: str, tmp: Path) -> int:
+def _write_config(kind: str, tmp: Path, *, version: int) -> None:
+    """The ``shop`` config as stored at ``version``."""
+    _put_config(kind, tmp, {"version": version, "name": DS, "type": "duckdb", "database": str(tmp / "seed.duckdb")})
+
+
+def _config(kind: str, tmp: Path) -> dict[str, Any]:
     if kind == "yaml":
-        return int(yaml.safe_load((tmp / "store" / "datasources" / f"{DS}.yaml").read_text(encoding="utf-8"))["version"])
+        return yaml.safe_load((tmp / "store" / "datasources" / f"{DS}.yaml").read_text(encoding="utf-8"))
     with transaction(str(sqlite_path(tmp))) as conn:
         (data,) = conn.execute("SELECT data FROM datasources WHERE name = ?", (DS,)).fetchone()
-    return int(json.loads(data)["version"])
+    return json.loads(data)
+
+
+def _config_version(kind: str, tmp: Path) -> int:
+    return int(_config(kind, tmp)["version"])
 
 
 async def _new_store(kind: str, tmp: Path) -> StorageBackend:
@@ -164,8 +171,8 @@ def _values(storage: StorageBackend, metric_ref: str, *, population: str = "orde
             asyncio.run(_read(storage, metric_ref, population=population, grouped=True)))
 
 
-def _sql_values(storage: StorageBackend, metric_ref: str) -> tuple[Any, Any]:
-    whole, by_region = _values(storage, metric_ref)
+def _sql_values(storage: StorageBackend, metric_ref: str, *, population: str = "orders") -> tuple[Any, Any]:
+    whole, by_region = _values(storage, metric_ref, population=population)
     return multiset(whole), {k: multiset(v) for k, v in by_region.items()}
 
 
@@ -288,16 +295,72 @@ async def _edit_lines(storage: StorageBackend) -> None:
 
 @pytest.mark.parametrize("stored_version", [4, STORED_DATASOURCE_V])
 @pytest.mark.parametrize("kind", STORAGES)
-def test_an_ordinary_save_before_the_upgrade_stamps_nothing(tmp_path: Path, kind: str, stored_version: int) -> None:
+def test_the_first_document_write_persists_every_override(tmp_path: Path, kind: str, stored_version: int) -> None:
     """Spec: Stored ARRAY_AGG(DISTINCT) keeps collect's meaning."""
     storage = _store(kind, tmp_path, version=stored_version)
     asyncio.run(_edit_lines(storage))
-    assert _config_version(kind, tmp_path) < UPGRADED_DATASOURCE_V
+    assert _config_version(kind, tmp_path) == UPGRADED_DATASOURCE_V
+    assert [m for m, (e, _) in _entities(kind, tmp_path).items() if not _holds_collect(e)] == []
     fresh = reopen(kind, tmp_path)
     for metric_ref, population in METRICS:
-        if population != "lines":
-            assert _values(fresh, metric_ref, population=population) == (COLLECT_ALL, COLLECT_BY_REGION), metric_ref
-    assert {MODEL, "orders"} & set(_load_warnings(kind, tmp_path))
+        assert _values(fresh, metric_ref, population=population) == (COLLECT_ALL, COLLECT_BY_REGION), metric_ref
+    assert _load_warnings(kind, tmp_path) == []
+
+
+#: A document first imported after ``ARRAY_AGG`` took SQL's meaning.
+FRESH = document_text(name="fresh", datasets=[
+    dataset("fresh_orders", source="orders", primary_key=["id"], fields=_fields(),
+            metrics=[{"name": "statuses", "expression": STATUSES}]),
+])
+
+
+def _fresh_native() -> SlayerDataset:
+    return SlayerDataset.model_validate({
+        "name": "native_orders", "sql_table": "orders", "data_source": DS,
+        "fields": [{"name": "id", "datatype": "Integer", "primary_key": True}, {"name": "region"}, {"name": "status"}],
+        "metrics": [{"name": "statuses", "expression": "ARRAY_AGG(DISTINCT status)"}]})
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+def test_fresh_input_before_the_upgrade_keeps_sqls_meaning(tmp_path: Path, kind: str) -> None:
+    """Spec: Stored ARRAY_AGG(DISTINCT) keeps collect's meaning (fresh input keeps SQL's meaning)."""
+    storage = _store(kind, tmp_path)
+    path = tmp_path / "incoming" / "fresh.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(FRESH, encoding="utf-8")
+    assert asyncio.run(import_osi(storage=storage, path=path, data_source=DS)).stored == ["fresh"]
+    asyncio.run(reopen(kind, tmp_path).save_dataset(_fresh_native()))
+    for stored in (reopen(kind, tmp_path), _upgrade(kind, tmp_path)):
+        for population in ("fresh_orders", "native_orders"):
+            assert _sql_values(stored, f"{population}.statuses", population=population) == (SQL_ALL, SQL_BY_REGION)
+        assert _values(stored, "orders.statuses") == (COLLECT_ALL, COLLECT_BY_REGION)
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+def test_a_datasource_config_save_keeps_the_hold(tmp_path: Path, kind: str) -> None:
+    """Spec: Stored ARRAY_AGG(DISTINCT) keeps collect's meaning (a datasource config save stamps nothing)."""
+    storage = _store(kind, tmp_path)
+    config = asyncio.run(storage.get_datasource(DS))
+    assert config is not None
+    asyncio.run(storage.save_datasource(config.model_copy(update={"description": "edited"})))
+    assert _config_version(kind, tmp_path) == STORED_DATASOURCE_V
+    assert _values(reopen(kind, tmp_path), "orders.statuses") == (COLLECT_ALL, COLLECT_BY_REGION)
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+def test_the_stamp_keeps_a_config_edit_committed_before_the_write(tmp_path: Path, kind: str) -> None:
+    """The stamped config is the one stored when the write commits, never one read before it."""
+    storage = _store(kind, tmp_path)
+    write_folder = storage._write_folder
+
+    async def racing(data_source: str, plan: Any, **kwargs: Any) -> None:
+        _put_config(kind, tmp_path, {**_config(kind, tmp_path), "description": "edited meanwhile"})
+        await write_folder(data_source, plan, **kwargs)
+
+    setattr(storage, "_write_folder", racing)
+    asyncio.run(_edit_lines(storage))
+    assert {k: _config(kind, tmp_path).get(k) for k in ("description", "version")} == {
+        "description": "edited meanwhile", "version": UPGRADED_DATASOURCE_V}
 
 
 @pytest.mark.parametrize("kind", STORAGES)
@@ -336,6 +399,23 @@ def test_a_core_text_edited_elsewhere_drops_the_override(tmp_path: Path, kind: s
     value = asyncio.run(_read(reopen(kind, tmp_path), "orders.statuses"))
     assert multiset(value) == ["N", "S", None]
     assert _values(reopen(kind, tmp_path), "all_statuses") == (COLLECT_ALL, COLLECT_BY_REGION)
+
+
+#: ``SALES`` with a dataset metric whose name SLayer cannot reference.
+ODD_NAME = document_text(name=MODEL, datasets=[
+    dataset("orders", primary_key=["id"], fields=_fields(), metrics=[
+        {"name": "statuses", "expression": STATUSES}, {"name": "Total statuses", "expression": STATUSES}]),
+])
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+def test_an_unsupported_metric_name_stays_inert(tmp_path: Path, kind: str) -> None:
+    """A metric loaded inert holds no reading, and the rest of the datasource loads."""
+    storage = _store(kind, tmp_path, ODD_NAME)
+    assert _values(storage, "orders.statuses") == (COLLECT_ALL, COLLECT_BY_REGION)
+    (odd,) = [m for m in stored_dataset(kind, tmp_path, "orders")["metrics"] if m["name"] == "Total statuses"]
+    _upgrade(kind, tmp_path)
+    assert _named(stored_dataset(kind, tmp_path, "orders")["metrics"], "Total statuses") == odd
 
 
 # --------------------------------------------------------------------------- #

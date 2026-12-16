@@ -12,7 +12,7 @@ import json
 import re
 import threading
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -25,9 +25,10 @@ from slayer.core.errors import ModelResolutionError, UnreadableDocumentError
 
 __all__ = ["DATASET_SUFFIX", "JOURNAL", "LAYOUTS", "MODEL_SUFFIX", "Folder", "FolderWrite", "Layout", "ModelEdit", "Ref",
            "Resolved", "Workspace", "applied", "classify", "dump", "file_name", "file_of", "files_datasets",
-           "folder_layout", "held_dataset_names", "iri_of", "is_split", "journal_text", "listed_datasets",
+           "folder_layout", "held_dataset_names", "iri_of", "is_split", "journal_text", "listed_datasets", "merged",
            "model_document", "parsed",
-           "pending_journal", "readable_stem", "referenced_files", "resolve", "rewritten", "shared_model"]
+           "pending_journal", "readable_stem", "referenced_files", "resolve", "rewritten", "shared_model",
+           "upgraded_first"]
 
 MODEL_SUFFIX = ".semantic_model.yaml"
 DATASET_SUFFIX = ".dataset.yaml"
@@ -174,6 +175,8 @@ class Folder(BaseModel):
     legacy_files: list[str] = []
     #: The raw stored dicts of the 2.0 standalone datasets a write asked for, read under its serialisation.
     legacy: dict[str, Any] = {}
+    #: The datasource's raw stored config, read under a write's serialisation; ``None`` on a read.
+    datasource: dict[str, Any] | None = None
 
     def entries(self) -> set[str]:
         return set(self.texts) | set(self.problems)
@@ -581,6 +584,31 @@ def applied(folder: Folder, write: FolderWrite) -> Folder:
     problems = {f: p for f, p in folder.problems.items() if f not in texts and f not in write.deletes}
     return folder.model_copy(update={"texts": texts, "problems": problems,
                                      "retired": sorted({*folder.retired, *write.retired})})
+
+
+def merged(first: FolderWrite, then: FolderWrite) -> FolderWrite:
+    """``first`` then ``then`` as one write: a file either writes is written as ``then`` leaves it, and ``then``'s
+    deletions, retirements and datasource config win."""
+    gone = set(then.deletes)
+    return FolderWrite(
+        writes={**{f: t for f, t in first.writes.items() if f not in gone and f not in then.model_writes},
+                **then.writes},
+        model_writes={**{f: t for f, t in first.model_writes.items() if f not in gone and f not in then.writes},
+                      **then.model_writes},
+        deletes=then.deletes, retired=[*first.retired, *then.retired],
+        datasource=then.datasource if then.datasource is not None else first.datasource)
+
+
+def upgraded_first(plan: Callable[[Folder], FolderWrite], *,
+                   upgrade: Callable[[Folder], FolderWrite]) -> Callable[[Folder], FolderWrite]:
+    """``plan`` run on the folder as ``upgrade`` leaves it, both in one write, ``upgrade``'s datasource config
+    stamped last."""
+
+    def planned(folder: Folder) -> FolderWrite:
+        first = upgrade(folder)
+        return merged(first, plan(applied(folder, first)).model_copy(update={"datasource": first.datasource}))
+
+    return planned
 
 
 class ModelEdit:

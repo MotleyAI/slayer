@@ -17,7 +17,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.osi.exporter import OsiExportResult, export_osi
 from slayer.sql.ossie_dialects import ANSI_SQL
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._array_agg_fixtures import ORDERS, body, multiset, orders_dataset
+from tests._array_agg_fixtures import ORDERS, as_list, body, multiset, orders_dataset
 from tests._dev1737_fixtures import TableSpec, seed_statements
 from tests._osi_export_fixtures import DATASOURCE
 from tests._osi_export_helpers import (
@@ -134,6 +134,15 @@ async def test_model_scoped_metric_exports_as_one_ansi_entry(tmp_path: Path, dia
     assert "regions.code" in {c.sql() for c in sqlglot.parse_one(text).find_all(exp.Column)}
 
 
+async def test_a_model_scoped_metric_naming_a_dataset_metric_stays_standard_sql(tmp_path: Path) -> None:
+    """Writing ``AGG(orders.n)`` re-renders the metric in standard SQL, never Snowflake's own."""
+    result = await export_on(tmp_path, dialect="snowflake", metrics={
+        "n": "COUNT(*)", "spread": "CASE WHEN n > 1 AND COUNT(DISTINCT regions.code) > 1 THEN ARRAY_AGG(status) END"})
+    text = ansi_text(metric(result.document, "spread"))
+    assert "AGG(" in text.upper().replace("ARRAY_AGG(", "")
+    assert agg_shape(text) == AggShape(arg="orders.status")
+
+
 @pytest.mark.parametrize("extensions", [True, False])
 @pytest.mark.parametrize("dialect", DIALECTS)
 async def test_array_agg_needing_a_dialect_entry_is_slayer_only(tmp_path: Path, dialect: str,
@@ -168,6 +177,22 @@ async def test_round_trip_keeps_sql_meaning(tmp_path: Path, extensions: bool) ->
         arg="status", distinct=True)
     imported, _ = await reimport(env, result.document)
     assert await _statuses(imported) == SQL_VALUE
+
+
+async def _ordered(env: Any) -> dict[str, Any]:
+    return {r["r"]: as_list(r["v0"]) for r in await rows(env, body("orders.ordered"))}
+
+
+@pytest.mark.parametrize("order", ["ASC NULLS FIRST", "DESC NULLS LAST"])
+async def test_round_trip_keeps_null_placement(tmp_path: Path, order: str) -> None:
+    """Each order key's NULL placement is written out: an ``ANSI_SQL`` reader's default may place it the other way."""
+    env = await make_env(tmp_path, statements=_DDL)
+    await save(env, orders_with(ordered=f"ARRAY_AGG(status ORDER BY status {order})"))
+    before = await _ordered(env)
+    result = await export(env, extensions=False)
+    assert order in ansi_text(metric(dataset(result.document, "orders"), "ordered")).upper()
+    imported, _ = await reimport(env, result.document)
+    assert await _ordered(imported) == before
 
 
 # --------------------------------------------------------------------------- #

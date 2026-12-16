@@ -2101,7 +2101,8 @@ def _list_display(key: object) -> str:
 def _check_native_lists(key: ValueKey, *, typing: ListTyping) -> None:
     construct = _list_construct(key, typing=typing)
     if construct is not None and not typing.native_lists and isinstance(key, AggregateKey) and filters_rows(key):
-        raise ArrayAggUnsupportedError(database=typing.database, argument=_operand_display(key.source))
+        raise ArrayAggUnsupportedError(database=typing.database, argument=_operand_display(key.source),
+                                       native_lists=False)
     if construct is not None and not typing.native_lists:
         raise ListTypeError(
             summary=f"{construct} needs a database with native lists; {typing.database} has none.",

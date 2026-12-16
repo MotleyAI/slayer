@@ -1037,7 +1037,7 @@ class OssieRenderer:
         try:
             key = bind_dataset_expression(text, dataset=home, datasets=list(self.graph.values()), dialect=self.target,
                                           granularities=self.granularities)
-            tree = self._render(home, _instant_comparisons(key), scoped=False, portable=metric.portable)
+            tree = self._render(home, _instant_comparisons(key), scoped=False, portable=metric.portable or metric.ansi)
         except Exception:  # noqa: BLE001 — the expanded form stands
             return None
         for literal in tree.find_all(exp.Literal):

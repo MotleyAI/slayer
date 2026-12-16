@@ -470,7 +470,8 @@ class SnowflakeDialect(SqlDialect):
                 holds_null = exp.GT(this=anon("ARRAY_SIZE", aggregate.copy()), expression=anon("ARRAY_SIZE", compact.copy()))
                 aggregate = anon("IFF", holds_null, moved, aggregate)
         rows = exp.Count(this=exp.Star()) if mask is None else anon("COUNT_IF", mask.copy())
-        return anon("IFF", exp.EQ(this=rows, expression=lit(0)), exp.Null(), aggregate)
+        # COUNT_IF over no rows is NULL, never 0: only a positive count keeps the aggregate.
+        return anon("IFF", exp.GT(this=rows, expression=lit(0)), aggregate, exp.Null())
 
     def build_text_call(self, fn: TextFn, args: tuple[Expression, ...]) -> Expression:
         if fn == "concat_ws":
