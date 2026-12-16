@@ -28,7 +28,7 @@
 
 ## 4. Gates
 
-- [ ] 4.1 The GraphQL suites (`tests/gql/`, `tests/test_graphql*.py`, `tests/test_aggregation_eligibility.py`) pass
+- [x] 4.1 The GraphQL suites (`tests/gql/`, `tests/test_graphql*.py`, `tests/test_aggregation_eligibility.py`) pass
   unchanged, `tests/gql/golden/shop_schema.graphql` untouched
 - [x] 4.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and
   `la-arch-check` pass
