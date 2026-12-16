@@ -22,6 +22,7 @@ import slayer.graphql.schema as schema_module
 from slayer.api.server import create_app
 from slayer.async_utils import run_sync
 from slayer.core.enums import DataType, RelationshipCardinality
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import (
     Aggregation,
@@ -952,6 +953,31 @@ def test_a_field_that_needs_a_variable_graphql_cannot_name(tmp_path: Path) -> No
     skipped = {(s["member"], s["kind"], s["reason"]) for s in _skipped(client) if s["dataset"] == "orders"}
     assert skipped == {("scaled", "field", "needs a variable"), ("scaled_plus", "field", "needs a variable")}
     assert "errors" not in gql(client, "{ shop { orders { status } } }").json()
+
+
+def test_another_dialects_entry_that_needs_a_variable_keeps_its_field(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    expression = ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount"),
+                                                       DialectEntry(dialect="DUCKDB", expression="amount * {__k}")])
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={"fields": [
+        *orders_dataset().fields, DatasetField(name="scaled", datatype=DataType.FLOAT, expression=expression)]})))
+    client = serving(create_app(storage=storage))
+    assert "scaled" in _fields(client, _row(client, "orders"))
+    assert [s for s in _skipped(client) if s["dataset"] == "orders"] == []
+
+
+def test_another_dialects_entry_reading_a_field_that_needs_a_variable_keeps_its_field(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    tagged = DatasetField(name="tagged", datatype=DataType.STRING,
+                          expression=native("region || '{__k}'", ("SQLITE", "DUCKDB")))
+    asyncio.run(storage.save_dataset(customers_dataset().model_copy(update={
+        "fields": [*customers_dataset().fields, tagged]})))
+    expression = ExpressionObject(sql="status", nonportable_dialects=[
+        DialectEntry(dialect="DUCKDB", expression="customers.tagged")])
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={"fields": [
+        *orders_dataset().fields, DatasetField(name="label", datatype=DataType.STRING, expression=expression)]})))
+    client = serving(create_app(storage=storage))
+    assert "label" in _fields(client, _row(client, "orders"))
 
 
 def test_a_field_reading_another_datasets_field_that_needs_a_variable(tmp_path: Path) -> None:

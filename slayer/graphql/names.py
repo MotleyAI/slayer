@@ -27,6 +27,7 @@ from slayer.core.relationship_walker import OrientedRelationship, canonical_toke
 from slayer.core.spine_names import TIME_SPINE_DATASET
 from slayer.core.syntax import variable_names
 from slayer.core.warnings import GraphQLNameWarning, SlayerWarning
+from slayer.engine.definitions import running_field
 from slayer.engine.field_dependency import definition_reads
 from slayer.engine.param_binding import aggregation_parameter_names
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -412,15 +413,17 @@ def metrics_needing_variables(dataset: SlayerDataset) -> list[tuple[str, list[st
     return out
 
 
-def fields_needing_variables(universe: Mapping[str, SlayerDataset]) -> dict[str, dict[str, list[str]]]:
-    """By dataset, each field whose own SQL or filter, or the definition of a field it reads on any dataset of the
-    ``universe``, needs a variable that field's dataset gives no default and a GraphQL client cannot name, with those
-    variables."""
+def fields_needing_variables(
+    universe: Mapping[str, SlayerDataset], *, data_source_type: str | None,
+) -> dict[str, dict[str, list[str]]]:
+    """By dataset, each field whose SQL or filter as a ``data_source_type`` datasource runs it, or the definition of a
+    field it reads on any dataset of the ``universe``, needs a variable that field's dataset gives no default and a
+    GraphQL client cannot name, with those variables."""
     reachable = dict(universe)
     needed: dict[tuple[str, str], set[str]] = {}
     reads: dict[tuple[str, str], set[tuple[str, str]]] = {}
     for host in universe.values():
-        for field in host.fields:
+        for field in (running_field(f, ds_type=data_source_type) for f in host.fields):
             key = (host.name, field.name)
             bare = {name for text in (field.definition_sql, field.filter, *field.native_texts) if text
                     for name in extract_variable_refs(text)[0]}
@@ -502,7 +505,7 @@ class MemberRules:
         """The decisions for each dataset ``in_play``, by name, among every dataset of the ``universe``, on the
         dialect of ``data_source_type``."""
         index = _neighbour_index(universe)
-        needing = fields_needing_variables(universe)
+        needing = fields_needing_variables(universe, data_source_type=data_source_type)
         return {name: self.decided(dataset, datasource=datasource, data_source_type=data_source_type,
                                    in_play=in_play, universe=universe, neighbours=index[name],
                                    needing=needing.get(name, {}))

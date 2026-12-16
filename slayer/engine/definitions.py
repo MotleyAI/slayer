@@ -16,7 +16,9 @@ from sqlglot.expressions.core import Expression as SqlExpression
 
 from slayer.core.enums import DataType
 from slayer.core.errors import AggInFieldError, FieldExpressionError, QueryTypeError, VariableError
-from slayer.core.field_expression import dialect_entries, portable_text, running_form, unquoted_identifier
+from slayer.core.field_expression import (
+    ExpressionObject, dialect_entries, portable_text, running_form, unquoted_identifier,
+)
 from slayer.core.keys import FieldKey, FieldSqlKey, Phase
 from slayer.core.models import (
     SOURCE_READER_PREFIX,
@@ -95,6 +97,17 @@ def _metric_source_columns(dataset: SlayerDataset) -> list[tuple[str, bool]]:
         out += [(n.parts[1], n.quoted_at(1)) for n in walk_parsed(parsed)
                 if isinstance(n, DottedRef) and len(n.parts) == 2 and _is_source_qualifier(n.parts[0], dataset=dataset)]
     return out
+
+
+def running_field(field: DatasetField, *, ds_type: str | None) -> DatasetField:
+    """``field`` keeping only the form of its expression a ``ds_type`` datasource runs: its entry, else portable."""
+    expression = field.expression
+    if field.resolved or not isinstance(expression, ExpressionObject):
+        return field
+    entries = dialect_entries(expression, ossie_token(ds_type))
+    form = expression.model_copy(update={"sql": None, "nonportable_dialects": entries} if entries
+                                 else {"nonportable_dialects": []})
+    return field.model_copy(update={"expression": form})
 
 
 def needs_live_types(dataset: SlayerDataset, *, ds_type: str | None) -> bool:
