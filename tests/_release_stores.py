@@ -22,7 +22,7 @@ from slayer.core.errors import OssieDocumentInvalidError, ReservedFunctionNameEr
 from scripts import ossie_schema_drift as drift_check
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_conn import open_connection
-from tests._dev2243_fixtures import CORPUS as OSSIE_CORPUS
+from tests._ossie_gate import corpus_root
 from tests._upgrade_corpus import Corpus, release_param
 
 YAML_STORE = "yaml_store"
@@ -235,7 +235,7 @@ def upstream_errors(items: list[Checked], *, tmp: Path) -> dict[str, list[str]]:
     copy = tmp / "ossie_validator"
     if not copy.exists():
         for part in ("validation", "core-spec", "python", "ontology"):
-            shutil.copytree(OSSIE_CORPUS / part, copy / part)
+            shutil.copytree(corpus_root() / part, copy / part)
     payload = copy / "items.json"
     payload.write_text(json.dumps([i.model_dump() for i in items]), encoding="utf-8")
     driver = copy / "driver.py"
