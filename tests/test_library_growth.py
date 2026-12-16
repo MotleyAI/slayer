@@ -214,12 +214,12 @@ class TestRenameGates:
         assert gate_findings(reserved=reserved, gates=gates) == []
 
     @pytest.mark.parametrize(("second", "caught"), [
-        ({"SlayerModel": 35, "SlayerQuery": 22, "Memory": 18}, ["new_a", "new_b"]),
+        ({"SlayerModel": 36, "SlayerQuery": 23, "Memory": 19}, ["new_a", "new_b"]),
+        ({"SlayerModel": 36, "SlayerQuery": 24, "Memory": 19}, []),
         ({"SlayerModel": 35, "SlayerQuery": 23, "Memory": 18}, []),
-        ({"SlayerModel": 34, "SlayerQuery": 22, "Memory": 17}, []),
     ], ids=["not-stepped", "stepped", "same-release"])
     def test_later_gates_step_each_other(self, second: dict[str, int], caught: list[str]) -> None:
-        reserved, gates = _with("new_a", {"SlayerModel": 34, "SlayerQuery": 22, "Memory": 17})
+        reserved, gates = _with("new_a", {"SlayerModel": 35, "SlayerQuery": 23, "Memory": 18})
         gates = {**gates, "new_b": second}
         assert gate_findings(reserved=reserved | {"new_b"}, gates=gates) == caught
 

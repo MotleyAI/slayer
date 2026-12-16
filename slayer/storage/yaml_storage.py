@@ -751,7 +751,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             self._complete_journal(data_source)
             folder = self._read_folder_sync(data_source)
             raws = {name: self._legacy_raw(data_source=data_source, name=name) for name in legacy}
-            write = plan(folder.model_copy(update={"legacy": raws}))
+            write = plan(folder.model_copy(update={"legacy": raws})).against(folder)
             if write.empty():
                 return
             self._ensure_folder(data_source)  # where no lock made it

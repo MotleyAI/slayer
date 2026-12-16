@@ -257,9 +257,25 @@ def fingerprint(payload: _Payload, *, ossie: Any) -> str:
     return _hash(ossie=ossie, content=payload.minimal())
 
 
-def encode(payload: _Payload, *, ossie: Any) -> dict[str, Any]:
+def _says_the_same(entry: Mapping[str, Any], payload: _Payload, *, ossie: Any) -> bool:
+    """Whether stored ``SLAYER`` entry ``entry`` holds ``payload``'s content and its fingerprint holds against
+    ``ossie``."""
+    data = entry.get("data")
+    if not isinstance(data, dict):
+        return False
+    try:
+        held = decode(data)
+    except ValueError:
+        return False
+    return (type(held) is type(payload) and not held.legacy_sql and held.minimal() == payload.minimal()
+            and matches(held, ossie=ossie))
+
+
+def encode(payload: _Payload, *, ossie: Any, held: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """``payload`` in the current version and its minimal form, fingerprinted against ``ossie``, as a ``SLAYER``
-    non-portable extension entry."""
+    non-portable extension entry; ``held``, the entity's stored entry, as stored when it says the same."""
+    if held is not None and _says_the_same(held, payload, ossie=ossie):
+        return dict(held)
     content = payload.minimal()
     head = {"version": content.pop("version"), "entity": content.pop("entity"),
             "fingerprint": fingerprint(payload, ossie=ossie)}
