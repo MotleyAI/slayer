@@ -39,6 +39,7 @@ from slayer.sql.naming import base_identifier, windowed_column
 from slayer.sql.reserved_keywords import prequote_reserved_identifiers
 from slayer.sql.root_scope import root_scope_field_ids
 from slayer.sql.zoned_reads import STORED, VALUE, Context, ReadSite, field_for_column
+from slayer.sql.root_scope import reference_sites
 
 __all__ = [
     "reads_source_column",
@@ -51,7 +52,6 @@ __all__ = [
     "expand_derived_refs_sync",
     "is_trivial_base",
     "raise_if_legacy_split_alias",
-    "reference_sites",
     "resolve_ref_target",
     "root_scope_field_ids",
     "wrap_field_filter",
@@ -118,55 +118,6 @@ def _read(
 # Mode-A qualifiers: an exact name or a dotted chain of exact hops; user input is never split on ``__``.
 
 DatasetsByName = Dict[str, SlayerDataset]
-
-
-def _identifier_chain(node: Expression) -> Optional[List[str]]:
-    """The identifier chain of a ``Column`` or nested ``Dot`` (5+ parts) reference, else ``None``."""
-    if isinstance(node, exp.Column):
-        parts = [p.name for p in node.parts]
-        return parts or None
-    if isinstance(node, exp.Dot):
-        left = _identifier_chain(node.this)
-        right = node.expression
-        if left is None or not isinstance(right, exp.Identifier):
-            return None
-        return [*left, right.name]
-    return None
-
-
-def _dot_reference_sites(
-    parsed: Expression, root_scope_ids: Set[int],
-) -> Tuple[List[Tuple[Expression, Tuple[str, ...], str]], Set[int]]:
-    """Root-scope 5+-part references (outermost ``Dot``), plus the ids of the ``Column`` nodes they consume."""
-    sites: List[Tuple[Expression, Tuple[str, ...], str]] = []
-    consumed: Set[int] = set()
-    for dot in parsed.find_all(exp.Dot):
-        chain = _identifier_chain(dot)
-        if chain is None or len(chain) < 2:
-            continue
-        parent = dot.parent
-        if isinstance(parent, exp.Dot) and _identifier_chain(parent) is not None:
-            continue  # not the outermost dot
-        inner = dot.find(exp.Column)
-        if inner is None or id(inner) not in root_scope_ids:
-            continue
-        sites.append((dot, tuple(chain[:-1]), chain[-1]))
-        for c in dot.find_all(exp.Column):
-            consumed.add(id(c))
-    return sites, consumed
-
-
-def reference_sites(
-    parsed: Expression, root_scope_ids: Set[int],
-) -> List[Tuple[Expression, Tuple[str, ...], str]]:
-    """``(node, qualifiers, leaf)`` for every root-scope reference, a 5+-part ``Dot`` counted once."""
-    sites, consumed = _dot_reference_sites(parsed, root_scope_ids)
-    for col in parsed.find_all(exp.Column):
-        if id(col) in consumed or id(col) not in root_scope_ids:
-            continue
-        parts = [p.name for p in col.parts]
-        sites.append((col, tuple(parts[:-1]), parts[-1]))
-    return sites
 
 
 @old_keywords({"source_model": "source_dataset", "models_by_name": "datasets_by_name"})

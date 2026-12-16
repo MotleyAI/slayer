@@ -33,6 +33,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 
 from slayer.core.errors import DatasetFieldCycleError
 from slayer.engine.field_dependency import _filter_dependencies
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.field_expansion import expand_field_definition_parts_sync
 
 from tests._engine_helpers import _norm
@@ -468,7 +469,7 @@ class TestCycleAndPathValidation:
         col = host.get_field("masked")
         assert col is not None
         deps = _filter_dependencies(
-            field=col, host=host, reachable={"host": host},
+            field=col, host=host, reachable={"host": host}, dialect=dialect_for_ds_type(None),
             known_but_unloaded=frozenset({"peer"}))
         assert deps == []  # skipped — no spurious ValueError
 
@@ -485,7 +486,8 @@ class TestCycleAndPathValidation:
         assert col is not None
         reachable = {"host": host}
         none_known: frozenset[str] = frozenset()
+        dialect = dialect_for_ds_type(None)
         with pytest.raises(ValueError, match="does not"):
             _filter_dependencies(
-                field=col, host=host, reachable=reachable,
+                field=col, host=host, reachable=reachable, dialect=dialect,
                 known_but_unloaded=none_known)

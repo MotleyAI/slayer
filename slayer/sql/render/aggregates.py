@@ -183,6 +183,8 @@ class AggregateSpec(BaseModel):
     input_type: Optional[DataType] = None
     element_type: Optional[DataType] = None
     expression: Optional[str] = None
+    #: The engine's ``AGG`` of a source measure.
+    measure: bool = False
 
 
 def percentile_literal(p: Expression, *, aggregation: str = "percentile") -> Expression:
@@ -256,6 +258,8 @@ def _expression_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expres
 def render_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
     """The one aggregate dispatch: ``spec`` as ``dialect``'s aggregate SQL."""
     agg_name = spec.aggregation
+    if spec.measure:
+        return dialect.build_source_measure(_value(spec))
     if not is_builtin_agg(agg_name) or spec.expression:
         return _expression_aggregate(spec, dialect=dialect)
     entry = resolve_agg_entry(agg_name)
