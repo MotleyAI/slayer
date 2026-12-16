@@ -10,7 +10,6 @@ Apache Ossie froze its 0.3.0 spec on 2026-12-13 and every layer's alignment has 
 - The nightly run also runs the in-process suites (SQLite, DuckDB, every dialect's compile check, the corpus suites) on the vendored corpus; a failure on any of them fails the run.
 - The weekly run and the drift check compare against the newest upstream release tag instead of `main`; a run by hand may still name `main`.
 - SLayer's Ossie-validity check refuses chained comparisons in `OSSIE_SQL_2026` (`a = b = c`, `x IS NOT NULL = TRUE`), as the frozen grammar and upstream's validator do. **BREAKING**: a stored document whose portable SQL chains comparisons becomes unloadable with that error.
-- A query that orders by the same value twice orders by it once, so a field selected bare and aliased answers on SQL Server (closes DEV-2677).
 - The compliance page names the Ossie release by tag and commit and claims Layer 3 on all nine Tier-1 databases; Layer 2 stays not claimed while exact numerics is open.
 
 ## Capabilities
@@ -21,12 +20,11 @@ Apache Ossie froze its 0.3.0 spec on 2026-12-13 and every layer's alignment has 
 - `compatibility/ossie-compliance`: fixtures from the case scripts; one corpus root for every corpus-reading test and marker selection; the nightly runs the in-process suites; weekly and drift track the newest release tag; provenance carries the tag; the page names tag and commit; the pinned release has no wide-table or query-case gap.
 - `models/semantic-model-documents`: the native validity check refuses chained comparisons in `OSSIE_SQL_2026`.
 - `queries/expression-grammar`: comparison-level operators do not chain in Mode B (pins the existing refusal).
-- `queries/result-order`: an order key repeating an earlier key's value is not ordered again.
 
 ## Impact
 
 - `.github/workflows/ossie-compliance.yml`, `.github/workflows/ossie-schema-drift.yml`, `.github/actions/ossie-upstream/action.yml`, `.github/workflows/README.md`.
 - `scripts/ossie_schema_drift.py` (release-tag resolution, `tag` in the provenance).
 - `tests/fixtures/ossie_corpus/` (re-vendored), the gate harness (`tests/_ossie_gate*.py`, `tests/_ossie_case_scripts.py`, `tests/_dev2217_fixtures.py`, `tests/_dev2243_fixtures.py`), `tests/conftest.py`, and every corpus-reading test.
-- `slayer/core/ossie_validity.py` (chained comparisons), the result-order emission in `slayer/sql/` (repeated order keys).
+- `slayer/core/ossie_validity.py` (chained comparisons).
 - `docs/interfaces/ossie-compliance.md`, `docs/concepts/expressions.md`.
