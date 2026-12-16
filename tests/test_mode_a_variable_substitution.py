@@ -17,6 +17,7 @@ import sqlglot
 from sqlglot import exp
 
 from slayer.core.enums import DataType
+from slayer.core.errors import VariableError
 from slayer.core.models import (
     Aggregation,
     DatasetField,
@@ -543,17 +544,10 @@ class TestBraceLiterals:
         finally:
             tmp.cleanup()
 
-    async def test_placeholder_shaped_literal_in_variable_free_model_not_raised(
+    async def test_placeholder_shaped_literal_in_variable_free_model_is_refused(
         self,
     ) -> None:
-        """Empty-map contract: raise-on-missing applies only once a
-        variable is in play. A dataset with an {identifier}-shaped placeholder in
-        a string literal but NO variables anywhere (no query_variables, no
-        caller vars) treats it as a literal — it is NOT substituted and does NOT
-        raise 'Undefined variable'. `status = '{status}'` matches no seeded row,
-        so SUM is NULL; the point is that it executes cleanly (literal), and a
-        subsequent query that DOES supply a variable would raise on a missing
-        one (covered by TestMissingVariable)."""
+        """An ``{identifier}`` with no value is refused even when no variable is in play."""
         model = SlayerDataset(
             name="orders",
             sql_table="orders",
@@ -567,12 +561,9 @@ class TestBraceLiterals:
         )
         engine, tmp = await _engine_with(model)
         try:
-            resp = await engine.execute(
-                SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "sum(orders.amount)"}]})
-            )
-            # No raise (literal, not a missing-variable error); no row has the
-            # literal status '{status}', so the aggregate is NULL.
-            assert resp.data[0]["orders.amount_sum"] is None
+            q = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "sum(orders.amount)"}]})
+            with pytest.raises(VariableError, match="Undefined variable 'status'"):
+                await engine.execute(q)
         finally:
             tmp.cleanup()
 

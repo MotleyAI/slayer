@@ -188,7 +188,8 @@ def broadcast_deprecations(stages: Iterable["SlayerQuery | SetQuery"]) -> list[D
             if isinstance(stage, SlayerQuery) and stage.to_many_handling == BROADCAST]
 
 
-_VAR_PATTERN = re.compile(r"\{\{|\}\}|\{([a-zA-Z_]\w*)\}|\{([^}]*)\}", re.ASCII)
+#: The Mode-A lexer: ``{{`` / ``}}`` are literal braces, ``{identifier}`` a placeholder, other brace text literal SQL.
+_VAR_PATTERN = re.compile(r"\{\{|\}\}|\{([a-zA-Z_]\w*)\}", re.ASCII)
 
 # Leading callee of a whole-string single call ``name( ... )``; used only when ``parse_expr`` rejects the shape
 # (e.g. ``date_trunc('month')``) but the callee still names ``date_trunc``, so the wrong-shape error can fire.
@@ -400,18 +401,8 @@ def _split_blocks(text: str) -> list[tuple[str, str]]:
 
 
 def _block_var_names(inner: str, whole: str) -> list[str]:
-    """Valid ``{var}`` names inside a block; raises on an invalid name or an empty block."""
-    names: list[str] = []
-    for match in _VAR_PATTERN.finditer(inner):
-        if match.group(0) in ("{{", "}}"):
-            continue
-        if match.group(1) is not None:
-            names.append(match.group(1))
-        else:
-            raise ValueError(
-                f"Invalid variable name '{match.group(2)}' in optional block "
-                f"of: {whole!r}."
-            )
+    """The ``{var}`` names inside a block; raises on an empty block."""
+    names = [m.group(1) for m in _VAR_PATTERN.finditer(inner) if m.group(1)]
     if not names:
         raise ValueError(
             f"Optional block '{{? ... ?}}' must contain at least one "
@@ -440,17 +431,16 @@ def resolve_optional_blocks(text: str, supplied: Container[str] | None) -> str:
     return "".join(out)
 
 
+def binds_anything(text: str) -> bool:
+    """Whether Mode-A binding changes ``text``: it holds a placeholder or a ``{{`` / ``}}``."""
+    return _VAR_PATTERN.search(text) is not None
+
+
 def mask_placeholders(text: str, mask: Callable[[str], str]) -> str:
-    """``text`` with each ``{name}`` replaced by ``mask(name)`` and ``{{`` / ``}}`` read as braces; an invalid name
-    raises."""
+    """``text`` with each ``{name}`` replaced by ``mask(name)`` and ``{{`` / ``}}`` read as braces."""
     def _replace(match: re.Match) -> str:
-        if match.group(0) in ("{{", "}}"):
-            return match.group(0)[0]
         if match.group(1) is None:
-            raise ValueError(
-                f"Invalid variable name '{match.group(2)}' in {text!r}. "
-                f"Variable names must contain only letters, digits, and underscores."
-            )
+            return match.group(0)[0]
         return mask(match.group(1))
 
     return _VAR_PATTERN.sub(_replace, text)
@@ -488,7 +478,7 @@ def _probe_replace(match: re.Match) -> str:
         return "{"
     if full == "}}":
         return "}"
-    return "0"  # any {var} (valid or not) -> a syntactically safe literal
+    return "0"  # a {var} -> a syntactically safe literal
 
 
 def render_probe_text(text: str) -> str:
@@ -521,11 +511,7 @@ def extract_variable_refs(text: str) -> tuple[set[str], set[str]]:
         parts = [("text", text)]
     for kind, segment in parts:
         target = bare if kind == "text" else blocked
-        for match in _VAR_PATTERN.finditer(segment):
-            if match.group(0) in ("{{", "}}"):
-                continue
-            if match.group(1):
-                target.add(match.group(1))
+        target.update(m.group(1) for m in _VAR_PATTERN.finditer(segment) if m.group(1))
     return bare, blocked
 
 
@@ -544,15 +530,16 @@ def mode_a_texts(dataset: SlayerDataset) -> list[tuple[str, str]]:
     return out
 
 
-def extract_dataset_variables(dataset: SlayerDataset) -> DatasetVariables:
+def extract_dataset_variables(dataset: SlayerDataset, *, fields: bool = True) -> DatasetVariables:
     """Classify a dataset's ``{var}`` placeholders as required / optional across its four
-    Mode-A surfaces and its saved metric expressions. A bare, undefaulted occurrence
-    anywhere makes the var required (a metric has no optional blocks); everything else is optional."""
+    Mode-A surfaces (without ``fields``, only its ``sql`` and filters) and its saved metric expressions. A bare,
+    undefaulted occurrence anywhere makes the var required (a metric has no optional blocks); everything else is
+    optional."""
     surfaces: list[str] = []
     if dataset.sql:
         surfaces.append(dataset.sql)
     surfaces.extend(f for f in (dataset.filters or []) if f)
-    for col in dataset.fields:
+    for col in dataset.fields if fields else []:
         if col.definition_sql:
             surfaces.append(col.definition_sql)
         if col.filter:

@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from slayer.core.date_only import date_comparisons
 from slayer.core.errors import VariableError
+from slayer.core.field_expression import token
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.syntax import bind_variables, has_bindings, variable_names
@@ -29,6 +30,7 @@ from slayer.core.query import (
     SlayerQuery,
     TimeDimension,
     _contains_block_delimiter,
+    binds_anything,
     coerce_declared_list_variables,
     declares_variables,
     extract_placeholder_names,
@@ -260,57 +262,101 @@ ModeABind = Callable[..., str]
 
 
 def substitute_dataset_sql_surfaces(
-    *, dataset: SlayerDataset, variables: Dict[str, Any], bind_mode_a: ModeABind,
+    *, dataset: SlayerDataset, variables: Dict[str, Any], bind_mode_a: ModeABind, strict_mode_b: bool = True,
+    runs: Optional[str] = None,
 ) -> SlayerDataset:
-    """Copy of ``dataset`` with ``{var}`` bound as literals into its four Mode-A surfaces by ``bind_mode_a``
-    and into its saved metric expressions; no-op when unneeded."""
-    if not variables and not dataset_needs_substitution_pass(dataset):
+    """Copy of ``dataset`` with ``{var}`` bound as literals into its Mode-A surfaces by ``bind_mode_a`` and, when
+    needed, into its Mode-B texts (portable field expressions, saved metrics). A Mode-A surface or a saved metric
+    lacking a value keeps its template and carries the error (``binding_error``: the dataset's for
+    ``sql``/``filters``, else the field's or metric's; a dialect entry's only when its dialect is ``runs``, or ``runs``
+    is ``None``); a portable field expression lacking one raises, or without ``strict_mode_b`` stays unbound."""
+    mode_b = bool(variables) or dataset_needs_substitution_pass(dataset)
+    if not mode_b and not any(s and binds_anything(s) for s in _mode_a_surfaces(dataset)):
         return dataset
     variables = coerce_declared_list_variables(
         variables, list_valued=list_valued_variable_names(dataset)
     )
 
-    def _sub(text: str, field: str) -> str:
+    def bind(text: str, field: str) -> str:
         return bind_mode_a(text, variables, field=field)
 
-    update: Dict[str, Any] = {"fields": _substituted_fields(dataset.fields, _sub, variables)}
+    def portable(text: Optional[str]) -> Optional[str]:
+        return _mode_b_bound(text, variables, strict=strict_mode_b) if mode_b else text
+
+    update: Dict[str, Any] = {"fields": _substituted_fields(dataset.fields, bind, portable, runs=runs)}
+    rows = _Binder(bind=bind)
     if dataset.sql is not None:
-        update["sql"] = _sub(dataset.sql, f"Dataset {dataset.name!r} sql")
+        update["sql"] = rows(dataset.sql, f"Dataset {dataset.name!r} sql")
     if dataset.filters:
-        update["filters"] = [_sub(f, f"Dataset {dataset.name!r} filters[{i}]") for i, f in enumerate(dataset.filters)]
-    if dataset.metrics:
+        update["filters"] = [rows(f, f"Dataset {dataset.name!r} filters[{i}]") for i, f in enumerate(dataset.filters)]
+    if dataset.metrics and mode_b:
         update["metrics"] = _substituted_metrics(dataset.metrics, variables)
-    return dataset.model_copy(update=update)
+    return dataset.model_copy(update=update).with_binding_error(rows.error)
 
 
-def _substituted_expression(col: DatasetField, sub: Callable[[str, str], str], variables: Dict[str, Any]) -> Any:
-    """``col``'s expression with portable text bound as Mode B and each dialect entry as native SQL."""
+def _mode_b_bound(text: Optional[str], variables: Dict[str, Any], *, strict: bool) -> Optional[str]:
+    """``text`` bound as Mode B; lacking a value it raises, or without ``strict`` stays unbound."""
+    if not text or not has_bindings(text):
+        return text
+    try:
+        return bind_variables(text, variables)
+    except VariableError:
+        if strict:
+            raise
+        return text
+
+
+class _Binder:
+    """Binds Mode-A texts, keeping each that lacks a value as its template and its first error in ``error``."""
+
+    def __init__(self, *, bind: Callable[[str, str], str]) -> None:
+        self.bind = bind
+        self.error: Optional[VariableError] = None
+
+    def __call__(self, text: str, field: str) -> str:
+        try:
+            return self.bind(text, field)
+        except VariableError as exc:
+            self.error = self.error or exc
+            return text
+
+
+def _substituted_expression(
+    col: DatasetField, sub: _Binder, portable: Callable[[Optional[str]], Optional[str]], *, runs: Optional[str],
+) -> Any:
+    """``col``'s expression with portable text bound by ``portable`` and each dialect entry as native SQL; only the
+    entry ``runs`` reads records its error in ``sub``."""
     expression = col.expression
     label = f"Field {col.name!r} expression"
     if isinstance(expression, str):
-        return bind_variables(expression, variables) if has_bindings(expression) else expression
+        return portable(expression)
     if expression is None:
         return None
-    sql = bind_variables(expression.sql, variables) if expression.sql and has_bindings(expression.sql) else expression.sql
-    entries = [e.model_copy(update={"expression": sub(e.expression, label)}) for e in expression.nonportable_dialects or []]
-    return expression.model_copy(update={"sql": sql, "nonportable_dialects": entries or expression.nonportable_dialects})
+    entries = [e.model_copy(update={"expression": (sub if runs is None or token(e.dialect) == token(runs)
+                                                   else _Binder(bind=sub.bind))(e.expression, label)})
+               for e in expression.nonportable_dialects or []]
+    return expression.model_copy(update={"sql": portable(expression.sql),
+                                         "nonportable_dialects": entries or expression.nonportable_dialects})
 
 
 def _substituted_fields(
-    fields: List[DatasetField], sub: Callable[[str, str], str], variables: Dict[str, Any],
+    fields: List[DatasetField], bind: Callable[[str, str], str], portable: Callable[[Optional[str]], Optional[str]],
+    *, runs: Optional[str],
 ) -> List[DatasetField]:
     out = []
     for col in fields:
-        updates: Dict[str, Any] = {"expression": _substituted_expression(col, sub, variables)}
+        sub = _Binder(bind=bind)
+        updates: Dict[str, Any] = {"expression": _substituted_expression(col, sub, portable, runs=runs)}
         if col.sql is not None:
             updates["sql"] = sub(col.sql, f"Field {col.name!r} sql")
         if col.filter is not None:
             updates["filter"] = sub(col.filter, f"Field {col.name!r} filter")
         copy = col.model_copy(update=updates)
         native = col.definition_sql if col.resolved else None
-        out.append(copy.with_native(sub(native, f"Field {col.name!r} expression"), windowed=col.windowed,
+        if native is not None:
+            copy = copy.with_native(sub(native, f"Field {col.name!r} expression"), windowed=col.windowed,
                                     states_nulls=col.states_nulls)
-                   if native is not None else copy)
+        out.append(copy.with_binding_error(sub.error))
     return out
 
 

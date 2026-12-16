@@ -22,7 +22,7 @@ SLayer has two distinct expression layers and the rules for what each one accept
 * Fields read by path are recursively expanded, so chains like `A.ratio = "A.bar / B.foo_normalized"` (where `A.bar` and `B.foo_normalized` are themselves derived) work.
 * A subquery in a Mode-A surface (`col IN (SELECT … FROM other)`, a scalar `= (SELECT … LIMIT 1)`) must be **self-contained**: its own columns bind against the subquery's own `FROM`, never against this dataset — reference resolution does not reach in to re-qualify them. Correlating back to the outer dataset is **not** supported (an outer reference inside the subquery is a scope leak, flagged by the scope-closure check SLayer runs over generated SQL under `SLAYER_VALIDATE_SCOPES`).
 * `DatasetMetric` names are not visible from SQL mode — saved metrics are DSL-only.
-* `{variable}` placeholders are substituted into these Mode-A surfaces from the merged variable set (raise-on-missing once any variable is in play; a fully variable-free execution leaves braces as literals; Mode-A- and dialect-aware string escaping, so quoted values round-trip on backslash-escaping backends like MySQL/ClickHouse). See [Variables in dataset SQL](datasets.md#variables-in-dataset-sql).
+* `{variable}` placeholders are substituted into these Mode-A surfaces from the merged variable set (a missing value raises when the query reads that text; only `{identifier}` is a placeholder, `{{`/`}}` are literal braces and other brace text is literal SQL; Mode-A- and dialect-aware string escaping, so quoted values round-trip on backslash-escaping backends like MySQL/ClickHouse). See [Variables in dataset SQL](datasets.md#variables-in-dataset-sql).
 
 ### DSL mode (queries + `DatasetMetric.expression`)
 

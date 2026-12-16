@@ -105,9 +105,12 @@ class RootVariable(BaseModel):
 
 
 def dataset_variables(dataset: SlayerDataset) -> dict[str, Variable]:
-    """The query variables of ``dataset`` a GraphQL client can name, declared ones first, then by name."""
+    """The query variables of ``dataset`` a GraphQL client can name, declared ones first, then by name; one only its
+    fields or saved metrics use is required by no query that does not read them."""
     referenced = extract_dataset_variables(dataset)
-    in_sql = extract_dataset_variables(dataset.model_copy(update={"metrics": []}))
+    surfaces = dataset.model_copy(update={"metrics": []})
+    required = extract_dataset_variables(surfaces, fields=False).required
+    in_sql = extract_dataset_variables(surfaces)
     read_by_sql = {*in_sql.required, *in_sql.optional}
     metrics: dict[str, list[str]] = {}
     for metric in dataset.metrics:
@@ -115,7 +118,7 @@ def dataset_variables(dataset: SlayerDataset) -> dict[str, Variable]:
             if metric.name is not None:
                 metrics.setdefault(name, []).append(metric.name)
     names = dict.fromkeys([*dataset.query_variables, *sorted({*referenced.required, *referenced.optional})])
-    return {name: Variable(name=name, required=name in in_sql.required, default=dataset.query_variables.get(name),
+    return {name: Variable(name=name, required=name in required, default=dataset.query_variables.get(name),
                            in_sql=name in read_by_sql, metrics=metrics.get(name, []))
             for name in names if nameable_variable(name)}
 
