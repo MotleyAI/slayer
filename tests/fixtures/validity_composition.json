@@ -1,4 +1,20 @@
 {
+ "format_freeze/Ledger": [],
+ "format_freeze/Ledger#shape": [
+  "datasets: Input should be a valid list"
+ ],
+ "format_freeze/Ledger#schema": [
+  "extension 'SLAYER': data: Input should be a valid dictionary",
+  "dataset 'fees': fields: Input should be a valid list",
+  "dataset 'fees': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it"
+ ],
+ "format_freeze/Ledger#reordered": [],
+ "format_freeze/Ledger#semantic": [
+  "[Unique] Duplicate dataset name 'fees' in model 'Ledger'",
+  "[Reference] Relationship 'probe' in model 'Ledger': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'fees'.",
+  "[Reference] Relationship 'probe' in model 'Ledger' references unknown dataset 'nowhere'",
+  "[Arity] Relationship 'probe' in model 'Ledger': from_columns (1) and to_columns (2) must have the same number of columns"
+ ],
  "format_freeze/Support / EMEA": [],
  "format_freeze/Support / EMEA#shape": [
   "datasets: Input should be a valid list"
@@ -15,6 +31,38 @@
   "[Reference] Relationship 'probe' in model 'Support / EMEA' references unknown dataset 'nowhere'",
   "[Arity] Relationship 'probe' in model 'Support / EMEA': from_columns (1) and to_columns (2) must have the same number of columns"
  ],
+ "format_freeze/ledger": [],
+ "format_freeze/ledger#shape": [
+  "datasets: Input should be a valid list"
+ ],
+ "format_freeze/ledger#schema": [
+  "extension 'SLAYER': data: Input should be a valid dictionary",
+  "dataset 'payments': fields: Input should be a valid list",
+  "dataset 'payments': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it"
+ ],
+ "format_freeze/ledger#reordered": [],
+ "format_freeze/ledger#semantic": [
+  "[Unique] Duplicate dataset name 'payments' in model 'ledger'",
+  "[Reference] Relationship 'probe' in model 'ledger': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'payments'.",
+  "[Reference] Relationship 'probe' in model 'ledger' references unknown dataset 'nowhere'",
+  "[Arity] Relationship 'probe' in model 'ledger': from_columns (1) and to_columns (2) must have the same number of columns"
+ ],
+ "format_freeze/mixed": [],
+ "format_freeze/mixed#shape": [
+  "datasets: Input should be a valid list"
+ ],
+ "format_freeze/mixed#schema": [
+  "extension 'SLAYER': data: Input should be a valid dictionary",
+  "dataset 'refunds': fields: Input should be a valid list",
+  "dataset 'refunds': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it"
+ ],
+ "format_freeze/mixed#reordered": [],
+ "format_freeze/mixed#semantic": [
+  "[Unique] Duplicate dataset name 'credits' in model 'mixed'",
+  "[Reference] Relationship 'probe' in model 'mixed': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'refunds'.",
+  "[Reference] Relationship 'probe' in model 'mixed' references unknown dataset 'nowhere'",
+  "[Arity] Relationship 'probe' in model 'mixed': from_columns (1) and to_columns (2) must have the same number of columns"
+ ],
  "format_freeze/sales": [],
  "format_freeze/sales#shape": [
   "datasets: Input should be a valid list"
@@ -26,7 +74,7 @@
  ],
  "format_freeze/sales#reordered": [],
  "format_freeze/sales#semantic": [
-  "[Unique] Duplicate dataset name 'customers' in model 'sales'",
+  "[Unique] Duplicate dataset name 'products' in model 'sales'",
   "[Reference] Relationship 'probe' in model 'sales': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'orders'.",
   "[Reference] Relationship 'probe' in model 'sales' references unknown dataset 'nowhere'",
   "[Arity] Relationship 'probe' in model 'sales': from_columns (1) and to_columns (2) must have the same number of columns"
@@ -37,15 +85,31 @@
  ],
  "format_freeze/shop#schema": [
   "extension 'SLAYER': data: Input should be a valid dictionary",
-  "dataset 'tickets': fields: Input should be a valid list",
-  "dataset 'tickets': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it"
+  "dataset 'agents': fields: Input should be a valid list",
+  "dataset 'agents': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it"
  ],
  "format_freeze/shop#reordered": [],
  "format_freeze/shop#semantic": [
-  "[Unique] Duplicate dataset name 'tickets/2024 Q1' in model 'shop'",
-  "[Reference] Relationship 'probe' in model 'shop': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'tickets'.",
+  "[Unique] Duplicate dataset name 'open_tickets' in model 'shop'",
+  "[Reference] Relationship 'probe' in model 'shop': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'agents'.",
   "[Reference] Relationship 'probe' in model 'shop' references unknown dataset 'nowhere'",
   "[Arity] Relationship 'probe' in model 'shop': from_columns (1) and to_columns (2) must have the same number of columns"
+ ],
+ "format_freeze/switched": [],
+ "format_freeze/switched#shape": [
+  "datasets: Input should be a valid list"
+ ],
+ "format_freeze/switched#schema": [
+  "extension 'SLAYER': data: Input should be a valid dictionary",
+  "dataset 'vouchers': fields: Input should be a valid list",
+  "dataset 'vouchers': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it"
+ ],
+ "format_freeze/switched#reordered": [],
+ "format_freeze/switched#semantic": [
+  "[Unique] Duplicate dataset name 'vouchers' in model 'switched'",
+  "[Reference] Relationship 'probe' in model 'switched': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'vouchers'.",
+  "[Reference] Relationship 'probe' in model 'switched' references unknown dataset 'nowhere'",
+  "[Arity] Relationship 'probe' in model 'switched': from_columns (1) and to_columns (2) must have the same number of columns"
  ],
  "ossie_corpus/compliance/portability/m0/m0_ossiesql_qualified.ossie.yaml": [],
  "ossie_corpus/compliance/portability/m0/m0_ossiesql_qualified.ossie.yaml#shape": [
@@ -317,6 +381,22 @@
   "[Reference] Relationship 'probe' in model 'scott_model': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'emp'.",
   "[Reference] Relationship 'probe' in model 'scott_model' references unknown dataset 'nowhere'",
   "[Arity] Relationship 'probe' in model 'scott_model': from_columns (1) and to_columns (2) must have the same number of columns"
+ ],
+ "ossie_corpus/compliance/wide_table/history/history_model.ossie.yaml": [],
+ "ossie_corpus/compliance/wide_table/history/history_model.ossie.yaml#shape": [
+  "datasets: Input should be a valid list"
+ ],
+ "ossie_corpus/compliance/wide_table/history/history_model.ossie.yaml#schema": [
+  "extension 'SLAYER': data: Input should be a valid dictionary",
+  "dataset 'customers': fields: Input should be a valid list",
+  "dataset 'customers': unknown key 'unexpected'; Ossie 0.3.0.dev0 does not define it"
+ ],
+ "ossie_corpus/compliance/wide_table/history/history_model.ossie.yaml#reordered": [],
+ "ossie_corpus/compliance/wide_table/history/history_model.ossie.yaml#semantic": [
+  "[Unique] Duplicate dataset name 'customers' in model 'history_model'",
+  "[Reference] Relationship 'probe' in model 'history_model': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'customers'.",
+  "[Reference] Relationship 'probe' in model 'history_model' references unknown dataset 'nowhere'",
+  "[Arity] Relationship 'probe' in model 'history_model': from_columns (1) and to_columns (2) must have the same number of columns"
  ],
  "ossie_corpus/compliance/wide_table/retail/retail_model.ossie.yaml": [],
  "ossie_corpus/compliance/wide_table/retail/retail_model.ossie.yaml#shape": [
@@ -3338,6 +3418,21 @@
  "ossie_corpus/harvested/ontology/28eaa2589ef4.yaml#semantic": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
+ "ossie_corpus/harvested/ontology/291f629544ba.yaml": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/291f629544ba.yaml#shape": [
+  "version None is not the supported Ossie version '0.3.0.dev0'"
+ ],
+ "ossie_corpus/harvested/ontology/291f629544ba.yaml#schema": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/291f629544ba.yaml#reordered": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/291f629544ba.yaml#semantic": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
  "ossie_corpus/harvested/ontology/2ac754a66099.yaml": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
@@ -3381,6 +3476,21 @@
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
  "ossie_corpus/harvested/ontology/2eeac1a88862.yaml#semantic": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/2f512529250f.yaml": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/2f512529250f.yaml#shape": [
+  "version None is not the supported Ossie version '0.3.0.dev0'"
+ ],
+ "ossie_corpus/harvested/ontology/2f512529250f.yaml#schema": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/2f512529250f.yaml#reordered": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/2f512529250f.yaml#semantic": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
  "ossie_corpus/harvested/ontology/2f961afed395.yaml": [
@@ -4943,6 +5053,21 @@
  "ossie_corpus/harvested/ontology/baefe4c353b1.yaml#semantic": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
+ "ossie_corpus/harvested/ontology/bba66e3dd226.yaml": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/bba66e3dd226.yaml#shape": [
+  "version None is not the supported Ossie version '0.3.0.dev0'"
+ ],
+ "ossie_corpus/harvested/ontology/bba66e3dd226.yaml#schema": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/bba66e3dd226.yaml#reordered": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/bba66e3dd226.yaml#semantic": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
  "ossie_corpus/harvested/ontology/bcefed09627d.yaml": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
@@ -5333,6 +5458,21 @@
  "ossie_corpus/harvested/ontology/e22144e767ad.yaml#semantic": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
+ "ossie_corpus/harvested/ontology/e2c28b902bb1.yaml": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/e2c28b902bb1.yaml#shape": [
+  "version None is not the supported Ossie version '0.3.0.dev0'"
+ ],
+ "ossie_corpus/harvested/ontology/e2c28b902bb1.yaml#schema": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/e2c28b902bb1.yaml#reordered": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
+ "ossie_corpus/harvested/ontology/e2c28b902bb1.yaml#semantic": [
+  "the document has no `datasets`, so it is not a semantic-model document"
+ ],
  "ossie_corpus/harvested/ontology/e2fd9fe66d82.yaml": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
@@ -5406,21 +5546,6 @@
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
  "ossie_corpus/harvested/ontology/e73b0ddb87e5.yaml#semantic": [
-  "the document has no `datasets`, so it is not a semantic-model document"
- ],
- "ossie_corpus/harvested/ontology/e81a3c6417ab.yaml": [
-  "the document has no `datasets`, so it is not a semantic-model document"
- ],
- "ossie_corpus/harvested/ontology/e81a3c6417ab.yaml#shape": [
-  "version None is not the supported Ossie version '0.3.0.dev0'"
- ],
- "ossie_corpus/harvested/ontology/e81a3c6417ab.yaml#schema": [
-  "the document has no `datasets`, so it is not a semantic-model document"
- ],
- "ossie_corpus/harvested/ontology/e81a3c6417ab.yaml#reordered": [
-  "the document has no `datasets`, so it is not a semantic-model document"
- ],
- "ossie_corpus/harvested/ontology/e81a3c6417ab.yaml#semantic": [
   "the document has no `datasets`, so it is not a semantic-model document"
  ],
  "ossie_corpus/harvested/ontology/eaba75826954.yaml": [

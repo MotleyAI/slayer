@@ -1,0 +1,10 @@
+version: 4
+name: bricks
+type: databricks
+host: dbc-corpus.cloud.databricks.com
+password: corpus-placeholder
+schema_name: sales
+transaction_pooler: false
+catalog: main
+http_path: /sql/1.0/warehouses/corpus
+granularities: []

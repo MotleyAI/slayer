@@ -17,9 +17,8 @@ from slayer.sql.dialects import get_dialect
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import store_document
 from tests._dev2501_fixtures import KINDS, join, joined, self_join
-from tests._ossie_case_scripts import QUERY
 from tests._ossie_gate import TIER1
-from tests._ossie_gate_fixtures import QUERY_DS, QUERY_MODELS, Placement, placed_model
+from tests._ossie_gate_fixtures import QUERY_DS, Placement, model_text, placed_model
 
 #: The datasource type each Tier-1 engine is configured as.
 DS_TYPE = {"tsql": "mssql"}
@@ -32,7 +31,7 @@ async def _engine(engine: str, base: Path) -> SlayerQueryEngine:
     storage = YAMLStorage(base_dir=str(base))
     await storage.save_datasource(DatasourceConfig(name=QUERY_DS, type=DS_TYPE.get(engine, engine), host="h",
                                                    database="d"))
-    text = (QUERY / QUERY_MODELS["scott"]).read_text(encoding="utf-8")
+    text = model_text("scott_model")
     await store_document(storage, placed_model(text, Placement(engine=engine, token="t")), data_source=QUERY_DS)
     return SlayerQueryEngine(storage=storage)
 

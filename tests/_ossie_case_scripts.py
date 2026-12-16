@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from collections.abc import Callable, Mapping
@@ -12,14 +13,12 @@ from typing import Any, Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from tests._dev2217_fixtures import DATA, WIDE_TABLE
 from tests._ossie_gate import corpus_root
 
 Cell = Decimal | str | None
 
+WIDE_TABLE = corpus_root() / "compliance" / "wide_table"
 QUERY = corpus_root() / "compliance" / "query"
-#: A query script's ``connect`` name → upstream's SQL for that built-in ``ost`` fixture.
-QUERY_DATA = {"scott": "scott/scott.sql"}
 
 _RAW_OPEN = re.compile(r"\{([A-Za-z0-9_]*)\|")
 _RAW_LINE = re.compile(r">[ \t]*(?=\{[A-Za-z0-9_]*\|)")
@@ -83,6 +82,17 @@ class QueryCase(BaseModel):
     ordered: bool
     error: str | None = None
     inline_models: dict[str, str] = {}
+
+
+class FixtureEntry(BaseModel):
+    """A fixture a case script ``connect``s to and a model it loads with ``modelFile``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    connect: str
+    sql_path: Path
+    model: str
+    model_path: Path
 
 
 class _Output(BaseModel):
@@ -397,10 +407,10 @@ def _skip_plain_sql(script: _Script, outputs: list[_Output], line: int) -> None:
     _table(script, outputs[0])
 
 
-def _read_script(path: Path, *, execute: Mapping[str, _Execute], known: Mapping[str, str],
-                 plain_sql: bool = False) -> tuple[str, list[dict[str, Any]]]:
-    """The script's ``connect`` name and the cases of its ``execute`` commands, each read by its reader; anything
-    unrecognised raises ``CaseScriptError``."""
+def _read_script(path: Path, *, execute: Mapping[str, _Execute],
+                 plain_sql: bool = False) -> tuple[str, Path, list[dict[str, Any]]]:
+    """The script's ``connect`` name, that fixture's SQL beside it (``<name>/<name>.sql``) and the cases of its
+    ``execute`` commands, each read by its reader; anything unrecognised or missing raises ``CaseScriptError``."""
     script = _Script(path)
     text, pos = script.text, 0
     data: str | None = None
@@ -435,22 +445,29 @@ def _read_script(path: Path, *, execute: Mapping[str, _Execute], known: Mapping[
             script.fail(f"{name} has no output", outputs[0].line)
         if name == "connect":
             (connected,) = _strings(script, args, 1, name, line)
-            if data is not None or connected not in known:
-                script.fail(f"unknown or repeated connect({connected!r}); known: {sorted(known)}", line)
+            if data is not None:
+                script.fail(f"repeated connect({connected!r})", line)
             data = connected
+            if not (path.parent / data / f"{data}.sql").is_file():
+                script.fail(f"connect({data!r}) names no fixture: {path.parent / data / f'{data}.sql'} is missing", line)
         elif name in ("modelFile", "modelInline"):
             if len(args) != 2:
                 script.fail(f"{name} takes 2 argument(s), got {len(args)}", line)
             model = _string(script, args[0], line)
             if model in models:
                 script.fail(f"model {model!r} loaded twice", line)
-            models[model] = path.parent / _string(script, args[1], line) if name == "modelFile" else _raw(
-                script, args[1], line)
+            if name == "modelInline":
+                models[model] = _raw(script, args[1], line)
+                continue
+            model_path = path.parent / _string(script, args[1], line)
+            if not model_path.is_file():
+                script.fail(f"modelFile({model!r}) names a missing file {model_path}", line)
+            models[model] = model_path
     if not found:
         script.fail(f"no {' or '.join(execute)}")
     if data is None:
         script.fail("no connect")
-    return data, found
+    return data, path.parent / data / f"{data}.sql", found
 
 
 def _wide_query(script: _Script, raw: str, line: int, models: dict[str, Path | str], found: list[dict[str, Any]],
@@ -487,12 +504,14 @@ def _json(script: _Script, raw: str, outputs: list[_Output], line: int, models: 
 
 def read_case(path: Path) -> WideCase:
     """The wide-table case ``path`` holds."""
-    data, (case,) = _read_script(path, execute={"executeLower": _lower, "executeJson": _json}, known=DATA)
-    return WideCase(name=path.stem, data=data, data_path=WIDE_TABLE / DATA[data], **case)
+    data, data_path, (case,) = _read_script(path, execute={"executeLower": _lower, "executeJson": _json})
+    return WideCase(name=path.stem, data=data, data_path=data_path, **case)
 
 
-def cases() -> list[WideCase]:
-    return [read_case(p) for p in sorted(WIDE_TABLE.glob("*.ost"))]
+def cases(root: Path | None = None) -> list[WideCase]:
+    """The wide-table cases under ``root`` (default: the corpus root)."""
+    wide = WIDE_TABLE if root is None else root / "compliance" / "wide_table"
+    return [read_case(p) for p in sorted(wide.glob("*.ost"))]
 
 
 def row_cases() -> list[WideCase]:
@@ -547,11 +566,49 @@ def _expand(script: _Script, raw: str, outputs: list[_Output], line: int, models
 
 def read_query_cases(path: Path) -> list[QueryCase]:
     """Every query case ``path`` holds, in order: the first named for the script, the next ``<script>.2``, …"""
-    data, found = _read_script(path, execute={"executeExpand": _expand}, known=QUERY_DATA, plain_sql=True)
+    data, data_path, found = _read_script(path, execute={"executeExpand": _expand}, plain_sql=True)
     return [QueryCase(name=path.stem if n == 1 else f"{path.stem}.{n}", script=path.stem, data=data,
-                      data_path=QUERY / QUERY_DATA[data], **case)
+                      data_path=data_path, **case)
             for n, case in enumerate(found, start=1)]
 
 
-def query_cases() -> list[QueryCase]:
-    return [case for p in sorted(QUERY.glob("*.ost")) for case in read_query_cases(p)]
+def query_cases(root: Path | None = None) -> list[QueryCase]:
+    """The query cases under ``root`` (default: the corpus root)."""
+    query = QUERY if root is None else root / "compliance" / "query"
+    return [case for p in sorted(query.glob("*.ost")) for case in read_query_cases(p)]
+
+
+@functools.cache
+def _inventory(root: Path) -> tuple[FixtureEntry, ...]:
+    claimed: dict[tuple[str, str], tuple[Path, str]] = {}
+    entries: dict[FixtureEntry, None] = {}
+    scripts = [(f"{c.name}.ost", c.data, c.data_path, c.model, c.model_path) for c in cases(root)]
+    scripts += [(f"{c.script}.ost", c.data, c.data_path, c.model, c.model_path) for c in query_cases(root)]
+    for script, connect, sql_path, model, model_path in scripts:
+        for kind, name, file in (("fixture", connect, sql_path), ("model", model, model_path)):
+            first = claimed.setdefault((kind, name), (file, script))
+            if first[0] != file:
+                raise CaseScriptError(f"{kind} {name!r} is {first[0]} in {first[1]} but {file} in {script}")
+        entries[FixtureEntry(connect=connect, sql_path=sql_path, model=model, model_path=model_path)] = None
+    return tuple(entries)
+
+
+def fixture_inventory(root: Path | None = None) -> list[FixtureEntry]:
+    """Every (fixture, model) pair the case scripts under ``root`` (default: the corpus root) connect to and load."""
+    return list(_inventory(corpus_root() if root is None else root))
+
+
+def model_entry(model: str) -> FixtureEntry:
+    """The corpus inventory's entry for ``model``."""
+    found = [e for e in fixture_inventory() if e.model == model]
+    if not found:
+        raise KeyError(f"no case script loads model {model!r}")
+    return found[0]
+
+
+def fixture_sql(connect: str) -> Path:
+    """The SQL of the fixture the corpus scripts ``connect`` to as ``connect``."""
+    found = [e.sql_path for e in fixture_inventory() if e.connect == connect]
+    if not found:
+        raise KeyError(f"no case script connects to {connect!r}")
+    return found[0]

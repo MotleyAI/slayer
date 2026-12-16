@@ -16,10 +16,10 @@ from typing import Any
 import pytest
 
 from scripts import ossie_schema_drift as drift_check
-from tests._dev2243_fixtures import CORPUS
 from tests._dev2474_fixtures import (
     EXAMPLES, HARVESTED_CASES, dump, empty_store, load, offline, run_import, write,
 )
+from tests._ossie_gate import corpus_root
 
 CASES = sorted(HARVESTED_CASES.glob("*.yaml"))
 ONTOLOGY_EXAMPLES = ("flights.ontology.yaml", "flights.mapping.yaml", "flights.yaml", "people.ontology.yaml",
@@ -68,7 +68,7 @@ def upstream(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[str]]:
         pytest.skip("uv is not on PATH; upstream's validator runs through `uv run`")
     copy = tmp_path_factory.mktemp("ossie_validator")
     for part in ("validation", "core-spec", "python", "ontology", "examples"):
-        shutil.copytree(CORPUS / part, copy / part)
+        shutil.copytree(corpus_root() / part, copy / part)
     items: list[dict[str, Any]] = [
         {"id": name, "document": load((EXAMPLES / name).read_text(encoding="utf-8")), "base": str(copy / "examples")} for name in ONTOLOGY_EXAMPLES]
     for path in CASES:

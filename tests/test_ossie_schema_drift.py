@@ -53,14 +53,38 @@ LOCAL: dict[str, bytes] = {SCHEMA: LOCAL_SCHEMA, SHOP: b"version: 0.3.0.dev0\nna
 #: Upstream files the drift check never compares.
 UNMANAGED = {"README.md": b"# Ossie\n", "website/index.md": b"# Site\n"}
 SHA = "c1ea0dd4da25db1ee4602ac55c2ed85bfc361be6"
+#: The newest release tag the fake upstream holds, naming ``SHA``.
+TAG = "apache-ossie-0.3.0-incubating-rc1"
+RELEASE = "apache-ossie-0.3.0-incubating"
+RELEASE_SHA = "9d1e5c0ffee0ddba11ad5eedcafe0123456789ab"
 
 
-def _github(monkeypatch: pytest.MonkeyPatch, upstream: Mapping[str, bytes], *, ref: str = "main",
+def _ls_remote(tags: Mapping[str, str], *, annotated: Mapping[str, str] | None = None) -> str:
+    """``git ls-remote --tags`` output: each lightweight tag → commit, each annotated tag → (tag object, peeled)."""
+    lines = [f"{commit}\trefs/tags/{name}" for name, commit in tags.items()]
+    for name, commit in (annotated or {}).items():
+        lines += [f"{'a' * 40}\trefs/tags/{name}", f"{commit}\trefs/tags/{name}^{{}}"]
+    return "\n".join(lines) + "\n"
+
+
+def _upstream_tags(monkeypatch: pytest.MonkeyPatch, listing: str | BaseException) -> None:
+    def fake() -> str:
+        if isinstance(listing, BaseException):
+            raise listing
+        return listing
+
+    monkeypatch.setattr(drift_check, "upstream_tags", fake, raising=False)
+
+
+def _github(monkeypatch: pytest.MonkeyPatch, upstream: Mapping[str, bytes], *, ref: str = SHA,
             truncated: bool = False, tree: bytes | None = None,
-            failing: Mapping[str, BaseException] | None = None) -> list[tuple[str, str | None]]:
+            failing: Mapping[str, BaseException] | None = None,
+            tags: str | None = None) -> list[tuple[str, str | None]]:
     """Serve ``upstream`` (path → bytes) as the tree and raw files at ``ref``, plus unmanaged files and directory
-    entries; ``failing`` maps a URL to the error its request raises, ``tree`` replaces the tree body, and any other URL
-    is a 404. Returns each request's (URL, Authorization header)."""
+    entries, and ``tags`` (default: ``TAG`` naming ``SHA``) as upstream's tags; ``failing`` maps a URL to the error its
+    request raises, ``tree`` replaces the tree body, and any other URL is a 404. Returns each request's (URL,
+    Authorization header)."""
+    _upstream_tags(monkeypatch, _ls_remote({TAG: SHA}) if tags is None else tags)
     files = {**upstream, **UNMANAGED}
     dirs = sorted({str(Path(p).parent) for p in files if "/" in p})
     entries = [{"path": d, "mode": "040000", "type": "tree", "sha": "0" * 40} for d in dirs]
@@ -87,14 +111,18 @@ def _github(monkeypatch: pytest.MonkeyPatch, upstream: Mapping[str, bytes], *, r
 
 
 def _local(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, files: Mapping[str, bytes] = LOCAL, *,
-           listed: Mapping[str, bytes] | None = None) -> Path:
-    """A corpus holding ``files`` whose provenance lists ``listed`` (default: ``files``), as the script's corpus."""
+           listed: Mapping[str, bytes] | None = None, tag: str | None = TAG) -> Path:
+    """A corpus holding ``files`` whose provenance pins ``SHA`` (and ``tag``) and lists ``listed`` (default:
+    ``files``), as the script's corpus."""
     corpus = tmp_path / "corpus"
     for path, data in files.items():
         (corpus / path).parent.mkdir(parents=True, exist_ok=True)
         (corpus / path).write_bytes(data)
-    provenance = {"repository": "apache/ossie", "commit": SHA, "committed": "2026-12-14", "harvested": "harvested/",
-                  "files": {p: _git_blob_sha(d) for p, d in (files if listed is None else listed).items()}}
+    provenance: dict[str, Any] = {"repository": "apache/ossie", "commit": SHA, "committed": "2026-12-14"}
+    if tag is not None:
+        provenance["tag"] = tag
+    provenance |= {"harvested": "harvested/",
+                   "files": {p: _git_blob_sha(d) for p, d in (files if listed is None else listed).items()}}
     (corpus / "provenance.yaml").write_text(yaml.safe_dump(provenance, sort_keys=False), encoding="utf-8")
     monkeypatch.setattr(drift_check, "ROOT", tmp_path)
     monkeypatch.setattr(drift_check, "CORPUS", corpus)
@@ -155,19 +183,94 @@ def test_the_vendored_corpus_matches_a_tree_of_its_own_blobs(monkeypatch: pytest
     assert code == drift_check.EXIT_SAME, out
 
 
-def test_the_check_reads_main_unless_a_revision_is_named(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-                                                         capsys: pytest.CaptureFixture[str]) -> None:
+def test_the_check_reads_the_newest_release_tag_unless_a_revision_is_named(monkeypatch: pytest.MonkeyPatch,
+                                                                          tmp_path: Path,
+                                                                          capsys: pytest.CaptureFixture[str]) -> None:
     """A named revision."""
     _local(monkeypatch, tmp_path)
     changed = {**LOCAL, SHOP: LOCAL[SHOP] + b"description: d\n"}
     seen = _github(monkeypatch, changed)
     assert _check(capsys)[0] == drift_check.EXIT_DRIFT
     assert [url for url, _ in seen if not url.startswith(f"{API}/commits")] == [
-        f"{API}/git/trees/main?recursive=1", f"{RAW}/main/{SHOP}"]
-    seen = _github(monkeypatch, changed, ref=SHA)
-    assert _check(capsys, "--ref", SHA)[0] == drift_check.EXIT_DRIFT
-    assert [url for url, _ in seen if not url.startswith(f"{API}/commits")] == [
         f"{API}/git/trees/{SHA}?recursive=1", f"{RAW}/{SHA}/{SHOP}"]
+    seen = _github(monkeypatch, changed, ref="main", tags="")
+    assert _check(capsys, "--ref", "main")[0] == drift_check.EXIT_DRIFT
+    assert [url for url, _ in seen if not url.startswith(f"{API}/commits")] == [
+        f"{API}/git/trees/main?recursive=1", f"{RAW}/main/{SHOP}"]
+
+
+def test_a_newer_release_tag_is_drift(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                      capsys: pytest.CaptureFixture[str]) -> None:
+    """A newer release tag."""
+    _local(monkeypatch, tmp_path)
+    _github(monkeypatch, LOCAL, ref=RELEASE_SHA, tags=_ls_remote({TAG: SHA, RELEASE: RELEASE_SHA}))
+    code, out = _check(capsys)
+    assert code == drift_check.EXIT_DRIFT, out
+    assert RELEASE in out
+    assert TAG in out
+
+
+def test_the_pinned_release_tag_is_not_drift_whatever_main_holds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    """The pinned release tag."""
+    _local(monkeypatch, tmp_path)
+    seen = _github(monkeypatch, LOCAL, tags=_ls_remote({"osi-0.1.1-rc1": "1" * 40, TAG: SHA}))
+    code, out = _check(capsys)
+    assert code == drift_check.EXIT_SAME, out
+    assert not [url for url, _ in seen if "/main" in url]
+
+
+def test_an_untagged_provenance_is_drift_against_a_release_tag(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                               capsys: pytest.CaptureFixture[str]) -> None:
+    _local(monkeypatch, tmp_path, tag=None)
+    _github(monkeypatch, LOCAL)
+    code, out = _check(capsys)
+    assert code == drift_check.EXIT_DRIFT
+    assert TAG in out
+
+
+@pytest.mark.parametrize("listing", [
+    pytest.param("", id="no-tags"),
+    pytest.param(_ls_remote({"nightly": SHA, "0.3": SHA, "osi-0.3.0-rc": SHA}), id="no-version-tag"),
+])
+def test_no_release_tag_is_a_fetch_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                           capsys: pytest.CaptureFixture[str], listing: str) -> None:
+    """No release tag fails the fetch."""
+    _local(monkeypatch, tmp_path)
+    _github(monkeypatch, LOCAL, tags=listing)
+    assert _check(capsys)[0] == drift_check.EXIT_FETCH == 2
+
+
+@pytest.mark.parametrize("error", [OSError("no route to host"),
+                                   subprocess.CalledProcessError(128, ["git", "ls-remote"])], ids=["os", "git"])
+def test_a_failed_tag_listing_is_a_fetch_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                 capsys: pytest.CaptureFixture[str], error: Exception) -> None:
+    _local(monkeypatch, tmp_path)
+    _github(monkeypatch, LOCAL)
+    _upstream_tags(monkeypatch, error)
+    assert _check(capsys)[0] == drift_check.EXIT_FETCH
+
+
+# --------------------------------------------------------------------------- #
+# Release-tag resolution
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(("tags", "annotated", "newest"), [
+    pytest.param({"osi-0.1.1-rc1": SHA}, {}, ("osi-0.1.1-rc1", SHA), id="osi-0.1.1-rc1"),
+    pytest.param({"osi-0.1.1-rc1": "1" * 40, TAG: SHA}, {}, (TAG, SHA), id="rc1"),
+    pytest.param({"osi-0.1.1-rc1": "1" * 40, TAG: SHA, RELEASE: RELEASE_SHA}, {}, (RELEASE, RELEASE_SHA),
+                 id="release-above-its-rc"),
+    pytest.param({"0.3.0-rc1": "1" * 40, "0.3.0-rc2": SHA}, {}, ("0.3.0-rc2", SHA), id="rc-number"),
+    pytest.param({"0.3.0": "1" * 40, "0.4.0-rc1": SHA}, {}, ("0.4.0-rc1", SHA), id="newer-version-rc"),
+    pytest.param({"0.10.0": SHA, "0.9.0": "1" * 40}, {}, ("0.10.0", SHA), id="numeric-order"),
+    pytest.param({}, {TAG: SHA}, (TAG, SHA), id="annotated-peeled"),
+    pytest.param({"nightly": "1" * 40, "0.3.0-beta1": "1" * 40, TAG: SHA}, {}, (TAG, SHA), id="unparseable-ignored"),
+])
+def test_the_newest_release_tag(tags: dict[str, str], annotated: dict[str, str], newest: tuple[str, str]) -> None:
+    assert drift_check.newest_release(drift_check.release_tags(_ls_remote(tags, annotated=annotated))) == newest
+
+
+def test_no_qualifying_tag_has_no_newest_release() -> None:
+    assert drift_check.newest_release(drift_check.release_tags(_ls_remote({"nightly": SHA}))) is None
 
 
 def test_a_file_upstream_removed_is_drift(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
@@ -250,10 +353,10 @@ def test_a_vendored_file_missing_locally_is_drift(monkeypatch: pytest.MonkeyPatc
 @pytest.mark.parametrize("failure", [
     pytest.param({"truncated": True}, id="truncated-tree"),
     pytest.param({"tree": b"{not json"}, id="malformed-tree"),
-    pytest.param({"failing": {f"{API}/git/trees/main?recursive=1": urllib.error.HTTPError(
-        f"{API}/git/trees/main", 403, "rate limit exceeded", hdrs=http.client.HTTPMessage(), fp=None)}},
+    pytest.param({"failing": {f"{API}/git/trees/{SHA}?recursive=1": urllib.error.HTTPError(
+        f"{API}/git/trees/{SHA}", 403, "rate limit exceeded", hdrs=http.client.HTTPMessage(), fp=None)}},
         id="tree-http-error"),
-    pytest.param({"failing": {f"{API}/git/trees/main?recursive=1": urllib.error.URLError("no route to host")}},
+    pytest.param({"failing": {f"{API}/git/trees/{SHA}?recursive=1": urllib.error.URLError("no route to host")}},
                  id="tree-url-error"),
 ])
 def test_a_failed_tree_request_is_a_fetch_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
@@ -279,7 +382,7 @@ def test_a_failed_fetch_of_a_changed_file_is_a_fetch_failure(monkeypatch: pytest
                                                              capsys: pytest.CaptureFixture[str],
                                                              error: Exception) -> None:
     _local(monkeypatch, tmp_path)
-    _github(monkeypatch, {**LOCAL, SCHEMA: b'{"type": "array"}\n'}, failing={f"{RAW}/main/{SCHEMA}": error})
+    _github(monkeypatch, {**LOCAL, SCHEMA: b'{"type": "array"}\n'}, failing={f"{RAW}/{SHA}/{SCHEMA}": error})
     assert _check(capsys)[0] == drift_check.EXIT_FETCH
 
 
@@ -320,7 +423,9 @@ def test_every_vendored_file_is_byte_identical_to_its_upstream_blob() -> None:
 def test_the_provenance_pins_one_commit_and_notes_the_harvest() -> None:
     """One commit."""
     assert re.fullmatch(r"[0-9a-f]{40}", PROVENANCE["commit"])
-    assert set(PROVENANCE) == {"repository", "commit", "committed", "harvested", "files"}
+    assert set(PROVENANCE) - {"tag"} == {"repository", "commit", "committed", "harvested", "files"}
+    assert PROVENANCE.get("tag") is None or drift_check.release_tags(f"{PROVENANCE['commit']}\trefs/tags/"
+                                                                     f"{PROVENANCE['tag']}\n")
     assert PROVENANCE["harvested"] == "harvested/"
     assert not any(path.startswith("harvested/") for path in PROVENANCE["files"])
 
@@ -805,6 +910,31 @@ def test_vendor_writes_provenance_with_computed_blob_shas(monkeypatch: pytest.Mo
     assert provenance["harvested"] == "harvested/"
     assert provenance["files"] == {p: _git(checkout, "hash-object", p) for p in CHECKOUT_FILES}
     assert {*SPEC_TEXT, *EXPRESSION_FIXTURES} <= set(provenance["files"])
+
+
+@pytest.mark.parametrize("annotated", [False, True], ids=["lightweight", "annotated"])
+def test_vendor_at_a_release_tag_records_the_tag(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                 annotated: bool) -> None:
+    """A release tag is recorded."""
+    checkout = _checkout(tmp_path / "ossie", CHECKOUT_FILES)
+    _git(checkout, "tag", "nightly")
+    _git(checkout, "tag", *(["-a", "-m", "rc1"] if annotated else []), TAG)
+    corpus = _corpus(tmp_path / "corpus", listed={})
+    _fake_harvest(monkeypatch)
+    assert _vendor(checkout, corpus) == drift_check.EXIT_SAME
+    provenance = yaml.safe_load((corpus / "provenance.yaml").read_text(encoding="utf-8"))
+    assert (provenance["tag"], provenance["commit"]) == (TAG, _git(checkout, "rev-parse", "HEAD"))
+
+
+def test_vendor_at_an_untagged_commit_records_no_tag(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    checkout = _checkout(tmp_path / "ossie", CHECKOUT_FILES)
+    _git(checkout, "tag", "nightly")
+    corpus = _corpus(tmp_path / "corpus", listed={})
+    yaml_text = (corpus / "provenance.yaml").read_text(encoding="utf-8")
+    (corpus / "provenance.yaml").write_text(yaml_text.replace("commit:", f"tag: {TAG}\ncommit:", 1), encoding="utf-8")
+    _fake_harvest(monkeypatch)
+    assert _vendor(checkout, corpus) == drift_check.EXIT_SAME
+    assert "tag" not in yaml.safe_load((corpus / "provenance.yaml").read_text(encoding="utf-8"))
 
 
 def test_vendor_drops_a_previous_scoped_record(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

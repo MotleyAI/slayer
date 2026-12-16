@@ -557,6 +557,14 @@ class FolderWrite(BaseModel):
     def empty(self) -> bool:
         return self.steps() == 0
 
+    def against(self, folder: Folder) -> FolderWrite:
+        """This write without the documents ``folder`` already holds as written (a 2.0 document file still moves)."""
+
+        def changed(writes: dict[str, str]) -> dict[str, str]:
+            return {f: t for f, t in writes.items() if folder.texts.get(f) != t or f in folder.legacy_files}
+
+        return self.model_copy(update={"writes": changed(self.writes), "model_writes": changed(self.model_writes)})
+
 
 def journal_text(write: FolderWrite) -> str:
     return json.dumps({"writes": dict(write.ordered_writes()), "deletes": write.deletes, "retired": write.retired,
