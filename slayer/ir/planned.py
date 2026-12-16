@@ -849,6 +849,15 @@ class PlannedQuery(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _order_slots_unique(self) -> "PlannedQuery":
+        """``order`` names each slot at most once (a repeated ORDER BY term is invalid on some dialects)."""
+        ids = [e.slot_id for e in self.order]
+        repeated = sorted({sid for sid in ids if ids.count(sid) > 1})
+        if repeated:
+            raise ValueError(f"order repeats slot(s) {repeated}")
+        return self
+
+    @model_validator(mode="after")
     def _shifted_attaches_target_shift_slots(self) -> "PlannedQuery":
         """Each ``time_shift`` slot of this plan has exactly one shifted attach."""
         by_id = {s.id: s for s in _own_slots(self)}
