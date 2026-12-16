@@ -76,7 +76,8 @@ def test_a_fixture_only_the_scripts_name_is_seeded_and_its_case_runs(sentinel_co
     """A new upstream fixture runs with no change to the gate."""
     run = _pytest(sentinel_corpus, "-q", "tests/test_ossie_gate.py", "-k", f"{ANNALS_CASE} or annals")
     assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
-    assert " passed" in run.stdout.splitlines()[-1] and "deselected" in run.stdout.splitlines()[-1]
+    assert " passed" in run.stdout.splitlines()[-1]
+    assert "deselected" in run.stdout.splitlines()[-1]
 
 
 def test_the_completeness_check_reads_the_alternate_spec(sentinel_corpus: Path) -> None:

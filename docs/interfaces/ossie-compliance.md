@@ -1,11 +1,12 @@
 # Ossie compliance
 
 This page states how far SLayer 2.0 complies with [Ossie](https://github.com/apache/ossie), layer by layer. Every
-claim is measured against the Ossie specification vendored in SLayer's test suite, apache/ossie revision `772bcd4b`
-(14 December 2026), and names the tests that back it. The Tier-1 databases are SQLite, DuckDB, PostgreSQL, MySQL,
-ClickHouse, SQL Server, Trino, Snowflake and BigQuery. The compliance gate runs on SQLite and DuckDB on every pull
-request (`tests/test_ossie_gate.py`), on the others nightly (`tests/integration/test_integration_ossie_gate.py`), and on
-all nine weekly against upstream's `main`. ClickHouse is measured on server 25.12.
+claim is measured against the Ossie specification vendored in SLayer's test suite, apache/ossie commit
+`225f0d1b666db3e32137b899aff8777097f5d960` (15 December 2026, no release tag yet), and names the tests that back it.
+The Tier-1 databases are SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake and BigQuery. The
+compliance gate runs on SQLite and DuckDB on every pull request (`tests/test_ossie_gate.py`), on all nine nightly on
+the vendored corpus (`tests/integration/test_integration_ossie_gate.py` for the server databases), and on all nine
+weekly against upstream's newest release tag. ClickHouse is measured on server 25.12.
 
 | Layer | Claim | Certified on |
 |---|---|---|
@@ -107,7 +108,6 @@ giving two entries one alias is refused there with `DuplicateMetricNameError`; t
 
 | Case | Behaviour | Status |
 |---|---|---|
-| `a24_duplicate_names_across_branches` | under the default binding, two entries of one alias are refused | refused |
 | `a26_duplicate_names_across_branches` | under the default binding, two entries of one alias are refused | refused |
 
 A model-scoped metric is referenced by its bare name.

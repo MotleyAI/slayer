@@ -69,7 +69,8 @@ def test_the_marker_is_applied_at_collection() -> None:
         cwd=REPO, capture_output=True, text=True, check=False, timeout=300)
     assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
     collected = [line for line in run.stdout.splitlines() if "::" in line]
-    assert collected and all(line.startswith("tests/test_dev2394_validity.py::") for line in collected)
+    assert collected
+    assert all(line.startswith("tests/test_dev2394_validity.py::") for line in collected)
 
 
 # --------------------------------------------------------------------------- #

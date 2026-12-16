@@ -48,8 +48,8 @@ Exceptions, all accepted:
 | `latest-deps.yml` | PR (dependency paths); nightly; by hand | `deps-changed`, `unit-test-latest-deps` | the gate script's dependency rule (`deps`) |
 | `graphql-core.yml` | PR and push to `main` (path-gated to the GraphQL code, its tests and the dependencies); by hand | `graphql-core` | none: one job runs `tests/gql` and the GraphQL usage tests on the newest graphql-core 3.2, then on the newest 3.3, because the lock installs only one of the two release lines `pyproject.toml` allows |
 | `slayer-sql-harvest.yml` | nightly; by hand | `harvest` (4 shards) | none: report-only, every unit test's queries round-tripped through SLayer SQL, failures in each shard's JUnit artifact |
-| `ossie-compliance.yml` | nightly; weekly; by hand | `in-process`, `server`, `all-engines` | none |
-| `ossie-schema-drift.yml` | weekly; by hand | `drift` | none |
+| `ossie-compliance.yml` | nightly (vendored corpus); weekly (upstream's newest release tag); by hand (vendored, release or `main`) | `in-process` (the `ossie_corpus` marker), `server`, `all-engines` | none |
+| `ossie-schema-drift.yml` | weekly; by hand | `drift` | none: compares the corpus with upstream's newest release tag |
 | `usage-reporting-retention.yml` | weekly; by hand | `retention` | none |
 | `notify-docs.yml` | release published; by hand | `notify` | none |
 | `publish.yml` | release published | `build`, `gate`, `publish` | none |

@@ -21,23 +21,23 @@
 
 ## 4. Product fixes
 
-- [ ] 4.1 Port upstream #1038's chained-comparison rule into `slayer/core/ossie_validity.py` with upstream's message; verify 2.5 passes and every line of upstream's current `valid.txt` / `invalid.txt` gets the expected verdict
+- [x] 4.1 Port upstream #1038's chained-comparison rule into `slayer/core/ossie_validity.py` with upstream's message; verify 2.5 passes and every line of upstream's current `valid.txt` / `invalid.txt` gets the expected verdict
 - [x] 4.2 Set `a09_aliases` to pass in `CASE_STATES` if the merge from `main` has not; verify 2.6 passes
-- [ ] 4.3 Fix every other failure the re-vendor of 1.3 shows (including `a30` / `a31` once DEV-2666 is merged in); no new gap is declared; stop and ask if a fix is large
+- [x] 4.3 Fix every other failure the re-vendor of 1.3 shows (including `a30` / `a31` once DEV-2666 is merged in); no new gap is declared; stop and ask if a fix is large
 
 ## 5. Workflows and drift tool
 
-- [ ] 5.1 `scripts/ossie_schema_drift.py`: resolve the newest release tag (design decision 13), default the comparison to it, report a newer tag than the provenance's as drift, write `tag` on `--vendor` at a tagged commit; verify 2.3 and 2.4 pass
-- [ ] 5.2 `.github/actions/ossie-upstream/action.yml`: take a ref input (`release` → the resolved tag's commit, or `main`) and check that commit out; verify a dry run of the resolve step names the tag and commit
-- [ ] 5.3 `.github/workflows/ossie-compliance.yml`: the in-process job runs nightly (vendored) and weekly (release tag), marker selection, `-n logical --dist loadscope --timeout=600`, a job `timeout-minutes`; `all-engines` requires it always; dispatch input `vendored | release | main`; header comment updated; verify 2.7 passes
-- [ ] 5.4 `.github/workflows/ossie-schema-drift.yml` compares against the newest release tag; `.github/workflows/README.md` rows updated; verify `python scripts/ossie_schema_drift.py` runs and reports against a tag
+- [x] 5.1 `scripts/ossie_schema_drift.py`: resolve the newest release tag (design decision 13), default the comparison to it, report a newer tag than the provenance's as drift, write `tag` on `--vendor` at a tagged commit; verify 2.3 and 2.4 pass
+- [x] 5.2 `.github/actions/ossie-upstream/action.yml`: take a ref input (`release` → the resolved tag's commit, or `main`) and check that commit out; verify a dry run of the resolve step names the tag and commit
+- [x] 5.3 `.github/workflows/ossie-compliance.yml`: the in-process job runs nightly (vendored) and weekly (release tag), marker selection, `-n logical --dist loadscope --timeout=600`, a job `timeout-minutes`; `all-engines` requires it always; dispatch input `vendored | release | main`; header comment updated; verify 2.7 passes
+- [x] 5.4 `.github/workflows/ossie-schema-drift.yml` compares against the newest release tag; `.github/workflows/README.md` rows updated; verify `python scripts/ossie_schema_drift.py` runs and reports against a tag
 
 ## 6. Pin and page
 
 - [ ] 6.1 Dispatch `ossie-compliance.yml` on the branch with `corpus=vendored` after each re-vendor; verify every engine and the in-process job pass
 - [ ] 6.2 When upstream tags 0.3.0 RC1 (or the release), re-vendor at the tag; verify the provenance names the tag and commit and the drift check against it reports no drift
-- [ ] 6.3 Update `docs/interfaces/ossie-compliance.md`: the release tag and commit, Layer 1 counts, Layer 2 not claimed with exact numerics open, Layer 3 claimed on all nine databases, nightly on all nine databases; verify the page check passes
-- [ ] 6.4 Update `docs/concepts/expressions.md` (comparisons do not chain); verify the doc examples test passes
+- [x] 6.3 Update `docs/interfaces/ossie-compliance.md`: the release tag and commit, Layer 1 counts, Layer 2 not claimed with exact numerics open, Layer 3 claimed on all nine databases, nightly on all nine databases; verify the page check passes
+- [x] 6.4 Update `docs/concepts/expressions.md` (comparisons do not chain); verify the doc examples test passes
 
 ## 7. Close-out
 

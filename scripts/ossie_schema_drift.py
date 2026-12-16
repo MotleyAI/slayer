@@ -1,9 +1,12 @@
 """Compare the vendored Ossie corpus with upstream, and harvest upstream's validator test documents.
 
 Run weekly by `.github/workflows/ossie-schema-drift.yml`: compares the provenance with the managed files of upstream's
-git tree at `--ref` (default `main`), reporting each added, removed, changed or locally missing file. `GITHUB_TOKEN`,
-when set, authenticates the API requests. Exit 0 = no drift, 1 = drift (each file named, diffs printed), 2 = an
-upstream request failed or listed an incomplete tree.
+git tree at `--ref` (default: the newest release tag), reporting each added, removed, changed or locally missing file,
+and a newest release tag other than the one the provenance names. `GITHUB_TOKEN`, when set, authenticates the API
+requests. Exit 0 = no drift, 1 = drift (each file named, diffs printed), 2 = an upstream request failed, listed an
+incomplete tree, or upstream has no release tag.
+
+`--newest-release` prints upstream's newest release tag and the commit it names. Exit 0, or 2 as above.
 
 `--harvest <checkout> [--out DIR]` runs upstream `validation/test_validate.py` and `validation/tests/` through
 `uv run` with `ossie_harvest_plugin.py`, writing every semantic-model document they pass to `validate_document` and
@@ -11,8 +14,9 @@ upstream accepts to DIR (default: the corpus `harvested/`), and every ontology a
 DIR/ontology/. Exit 0 = harvested, 3 = the harvest failed.
 
 `--vendor <checkout> [--out DIR]` re-vendors the corpus (default DIR: the corpus) from an apache/ossie checkout: copies
-every managed file byte for byte, harvests, then swaps the snapshot in and writes the provenance last; a vendor into the
-default corpus also writes the schema copies the package ships. Exit 0 = vendored, 3 = the harvest failed, 4 = refused
+every managed file byte for byte, harvests, then swaps the snapshot in and writes the provenance last, naming the release
+tag of the checked-out commit if it has one; a vendor into the default corpus also writes the schema copies the package
+ships. Exit 0 = vendored, 3 = the harvest failed, 4 = refused
 (a path escaping the checkout, the corpus or the package schemas, a missing or uncommitted managed file) or a write
 failed (rolled back).
 """
@@ -49,6 +53,9 @@ HARVESTED_ONTOLOGY = "ontology"
 HARVEST_PLUGIN = "ossie_harvest_plugin"
 HARVEST_TESTS = ("validation/test_validate.py", "validation/tests")
 API = f"https://api.github.com/repos/{REPO}"
+GIT_URL = f"https://github.com/{REPO}.git"
+#: A release tag: ``[<prefix>-]X.Y.Z[-incubating][-rcN]``.
+RELEASE_TAG = re.compile(r"(?:\S*-)?(\d+)\.(\d+)\.(\d+)(?:-incubating)?(?:-rc(\d+))?")
 TIMEOUT = 60.0
 HARVEST_TIMEOUT = 1800
 _YAML_FILES = "*.yaml"
@@ -88,7 +95,7 @@ def vendored_files() -> list[tuple[str, Path]]:
 
 
 def _listed() -> dict[str, str]:
-    return yaml.safe_load(PROVENANCE.read_text(encoding="utf-8"))["files"]
+    return _provenance()["files"]
 
 
 def canonical(schema: Any) -> list[str]:
@@ -128,6 +135,56 @@ def _upstream_sha(ref: str) -> str:
     return commits[0]["sha"] if isinstance(commits, list) and commits else "unknown"
 
 
+def upstream_tags() -> str:
+    """``git ls-remote --tags`` of upstream; OSError or SubprocessError when it fails."""
+    return subprocess.run(["git", "ls-remote", "--tags", GIT_URL], check=True, capture_output=True, text=True,
+                          timeout=TIMEOUT).stdout
+
+
+def release_tags(listing: str) -> dict[str, str]:
+    """Each release tag of an ``ls-remote --tags`` listing and the commit it names (an annotated tag peeled)."""
+    out: dict[str, str] = {}
+    peeled: set[str] = set()
+    for line in listing.splitlines():
+        sha, _, ref = line.partition("\t")
+        name = ref.removeprefix("refs/tags/")
+        is_peeled = name.endswith("^{}")
+        name = name.removesuffix("^{}")
+        if RELEASE_TAG.fullmatch(name) and (is_peeled or name not in peeled):
+            out[name] = sha
+            if is_peeled:
+                peeled.add(name)
+    return out
+
+
+def _version(tag: str) -> tuple[int, int, int, int, int]:
+    """``tag``'s order: version, then a release above its release candidates, then the candidate number."""
+    match = RELEASE_TAG.fullmatch(tag)
+    assert match is not None
+    major, minor, patch, rc = match.groups()
+    return int(major), int(minor), int(patch), rc is None, int(rc or 0)
+
+
+def newest_release(tags: dict[str, str]) -> tuple[str, str] | None:
+    """The newest release tag and its commit, if any."""
+    if not tags:
+        return None
+    newest = max(tags, key=_version)
+    return newest, tags[newest]
+
+
+def _resolve_newest() -> tuple[str, str] | None:
+    """Upstream's newest release tag and commit; None (reported) when the listing fails or holds no release tag."""
+    try:
+        newest = newest_release(release_tags(upstream_tags()))
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Could not list upstream's tags: {exc}", file=sys.stderr)
+        return None
+    if newest is None:
+        print("Upstream has no release tag.", file=sys.stderr)
+    return newest
+
+
 def upstream_blobs(ref: str) -> dict[str, str]:
     """Each managed upstream file at ``ref`` and its blob sha; ValueError when the listing is incomplete."""
     listing = json.loads(_get_text(tree_url(ref)))
@@ -147,20 +204,26 @@ def _file_drift(upstream_path: str, local: Path, upstream_text: str) -> list[str
     return _diff(vendored_text.splitlines(), upstream_text.splitlines()) or ["Line endings differ."]
 
 
-def main(*, ref: str = "main") -> int:
-    print(f"Upstream {REPO}@{_upstream_sha(ref)} ({ref})")
-    try:
-        upstream = upstream_blobs(ref)
-    except _FETCH_ERRORS as exc:
-        print(f"Could not list upstream {ref}: {exc}", file=sys.stderr)
-        return EXIT_FETCH
-    listed = _listed()
-    findings = [*(f"Upstream added {p}" for p in sorted(set(upstream) - set(listed))),
-                *(f"Upstream removed {p}" for p in sorted(set(listed) - set(upstream))),
-                *(f"Vendored {p} is missing from the corpus" for p in sorted(listed) if not (CORPUS / p).is_file())]
-    for finding in findings:
-        print(finding)
-    failed = False
+def _provenance() -> dict[str, Any]:
+    return yaml.safe_load(PROVENANCE.read_text(encoding="utf-8"))
+
+
+def _release_ref() -> tuple[str, list[str]] | None:
+    """The newest release tag's commit, with a finding when that tag is not the pinned one; None on a fetch failure."""
+    newest = _resolve_newest()
+    if newest is None:
+        return None
+    tag, commit = newest
+    pinned = _provenance().get("tag")
+    print(f"Upstream {REPO}@{commit} ({tag})")
+    if tag == pinned:
+        return commit, []
+    return commit, [f"Upstream's newest release tag {tag} is not the pinned {pinned or 'untagged commit'}"]
+
+
+def _content_drift(*, listed: dict[str, str], upstream: dict[str, str], ref: str) -> tuple[list[str], bool]:
+    """The vendored files whose upstream content at ``ref`` differs (each diff printed), and whether a fetch failed."""
+    drifted, failed = [], False
     for path in sorted(p for p in set(listed) & set(upstream) if upstream[p] != listed[p] and (CORPUS / p).is_file()):
         try:
             diff = _file_drift(path, CORPUS / path, _get_text(raw_url(path, ref)))
@@ -169,9 +232,35 @@ def main(*, ref: str = "main") -> int:
             failed = True
             continue
         if diff:
-            findings.append(path)
+            drifted.append(path)
             print(f"Upstream {path} drifted from {(CORPUS / path).relative_to(ROOT)}:")
             print("\n".join(diff))
+    return drifted, failed
+
+
+def main(*, ref: str | None = None) -> int:
+    """Compare with upstream ``ref``, or with the newest release tag (itself compared with the pinned tag)."""
+    findings: list[str] = []
+    if ref is None:
+        resolved = _release_ref()
+        if resolved is None:
+            return EXIT_FETCH
+        ref, findings = resolved
+    else:
+        print(f"Upstream {REPO}@{_upstream_sha(ref)} ({ref})")
+    try:
+        upstream = upstream_blobs(ref)
+    except _FETCH_ERRORS as exc:
+        print(f"Could not list upstream {ref}: {exc}", file=sys.stderr)
+        return EXIT_FETCH
+    listed = _listed()
+    findings += [*(f"Upstream added {p}" for p in sorted(set(upstream) - set(listed))),
+                *(f"Upstream removed {p}" for p in sorted(set(listed) - set(upstream))),
+                *(f"Vendored {p} is missing from the corpus" for p in sorted(listed) if not (CORPUS / p).is_file())]
+    for finding in findings:
+        print(finding)
+    drifted, failed = _content_drift(listed=listed, upstream=upstream, ref=ref)
+    findings += drifted
     if failed:
         return EXIT_FETCH
     if findings:
@@ -317,10 +406,11 @@ def _previous_listing(out: Path) -> list[str]:
     return listed
 
 
-def _provenance_text(*, commit: str, committed: str, shas: dict[str, str]) -> str:
-    body: dict[str, Any] = {"repository": REPO, "commit": commit, "committed": committed,
-                            "harvested": f"{HARVESTED.name}/",
-                            "files": dict(sorted(shas.items(), key=lambda kv: kv[0].lower()))}
+def _provenance_text(*, commit: str, committed: str, tag: str | None, shas: dict[str, str]) -> str:
+    body: dict[str, Any] = {"repository": REPO, "commit": commit, "committed": committed}
+    if tag is not None:
+        body["tag"] = tag
+    body |= {"harvested": f"{HARVESTED.name}/", "files": dict(sorted(shas.items(), key=lambda kv: kv[0].lower()))}
     return PROVENANCE_HEADER + yaml.safe_dump(body, sort_keys=False, width=1000)
 
 
@@ -417,6 +507,8 @@ def vendor(*, checkout: Path, out: Path) -> int:
         removed = [path for path in _previous_listing(out) if path not in files]
         commit = _git(checkout, "rev-parse", "HEAD").strip()
         committed = _git(checkout, "log", "-1", "--format=%cI", "HEAD").strip()[:10]
+        tagged = newest_release({t: commit for t in _git(checkout, "tag", "--points-at", "HEAD").split()
+                                 if RELEASE_TAG.fullmatch(t)})
         for path in [*files, PROVENANCE.name, HARVESTED.name]:
             _inside(out, path)
     except (VendorRefused, OSError, subprocess.CalledProcessError) as exc:
@@ -433,7 +525,7 @@ def vendor(*, checkout: Path, out: Path) -> int:
              for d in _harvested_files(out / HARVESTED.name)]
     shas = {path: blob_sha(data) for path, data in files.items()}
     corpus_writes = {**files, **documents,
-                     PROVENANCE.name: _provenance_text(commit=commit, committed=committed, shas=shas).encode("utf-8")}
+                     PROVENANCE.name: _provenance_text(commit=commit, committed=committed, tag=tagged[0] if tagged else None, shas=shas).encode("utf-8")}
     deletes = [p for p in [*removed, *stale] if p not in corpus_writes]
     code = _write(out=out, corpus_writes=corpus_writes, package_writes=_package_writes(out=out, files=files),
                   deletes=deletes)
@@ -471,15 +563,22 @@ def cli(argv: list[str]) -> int:
     mode.add_argument("--vendor", type=Path, metavar="CHECKOUT", help="an apache/ossie checkout to re-vendor from")
     parser.add_argument("--out", type=Path, help="where harvested documents (default: the corpus harvested/) or the "
                                                   "vendored corpus (default: the corpus) go")
-    parser.add_argument("--ref", help="the drift check's upstream revision (default: main)")
+    mode.add_argument("--newest-release", action="store_true", help="print upstream's newest release tag and commit")
+    parser.add_argument("--ref", help="the drift check's upstream revision (default: the newest release tag)")
     args = parser.parse_args(argv)
-    if args.ref is not None and (args.harvest is not None or args.vendor is not None):
+    if args.ref is not None and (args.harvest is not None or args.vendor is not None or args.newest_release):
         parser.error("--ref names the drift check's revision")
+    if args.newest_release:
+        newest = _resolve_newest()
+        if newest is None:
+            return EXIT_FETCH
+        print(*newest)
+        return EXIT_SAME
     if args.harvest is not None:
         return harvest(checkout=args.harvest.resolve(), out=(args.out or HARVESTED).resolve())
     if args.vendor is not None:
         return vendor(checkout=args.vendor.resolve(), out=(args.out or CORPUS).resolve())
-    return main(ref=args.ref or "main")
+    return main(ref=args.ref)
 
 
 if __name__ == "__main__":

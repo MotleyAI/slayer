@@ -48,7 +48,9 @@ def test_the_in_process_job_selects_the_corpus_suites_by_marker() -> None:
     command = _run("in-process")
     assert SELECTION in command
     assert not re.findall(r"tests/\S+\.py", command), "the selection names no file"
-    assert re.search(r"-n logical\b", command) and "--dist loadscope" in command and "--timeout=600" in command
+    assert re.search(r"-n logical\b", command)
+    assert "--dist loadscope" in command
+    assert "--timeout=600" in command
 
 
 def test_the_in_process_job_has_a_time_limit() -> None:
@@ -88,4 +90,6 @@ def test_the_page_check_does_not_run_against_a_fetched_corpus() -> None:
                          check=False, timeout=300)
     assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
     summary = run.stdout.splitlines()[-1]
-    assert "skipped" in summary and "passed" not in summary and "failed" not in summary, summary
+    assert "skipped" in summary, summary
+    assert "passed" not in summary, summary
+    assert "failed" not in summary, summary

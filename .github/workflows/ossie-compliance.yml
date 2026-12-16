@@ -1,12 +1,14 @@
 name: Ossie compliance (scheduled)
 
-# The Ossie compliance gate on the server Tier-1 databases. PRs run only its in-process suites (SQLite, DuckDB, every
+# The Ossie compliance gate on every Tier-1 database. PRs run only its in-process suites (SQLite, DuckDB, every
 # dialect's compile) in full-tier.yml's unit job.
-# - Nightly: every server engine on the vendored corpus; red means SLayer regressed.
-# - Weekly: every engine, in-process suites included, against apache/ossie main; red alone means upstream moved:
-#   re-vendor tests/fixtures/ossie_corpus and adjust the gate's declarations. The compliance-page check pins the
-#   vendored revision and is left out.
-# Each run fails unless every engine passed; a skipped engine (e.g. missing secrets) fails it.
+# - Nightly: every corpus-reading suite in-process (the ossie_corpus marker, derived from each module's imports) and
+#   the gate on every server engine, on the vendored corpus; red means SLayer regressed.
+# - Weekly: the same against apache/ossie's newest release tag; red alone means upstream released: re-vendor
+#   tests/fixtures/ossie_corpus at the tag and adjust the gate's declarations. The compliance-page check pins the
+#   vendored revision and skips itself.
+# - By hand: the vendored corpus, the newest release tag, or apache/ossie main.
+# Each run fails unless every job passed; a skipped engine (e.g. missing secrets) fails it.
 on:
   schedule:
     - cron: "17 18 * * *"
@@ -14,9 +16,9 @@ on:
   workflow_dispatch:
     inputs:
       corpus:
-        description: vendored (as nightly) or upstream (as weekly)
+        description: vendored (as nightly), release (the newest upstream release tag, as weekly) or main
         type: choice
-        options: [vendored, upstream]
+        options: [vendored, release, main]
         default: vendored
 
 permissions:
@@ -24,8 +26,8 @@ permissions:
 
 jobs:
   in-process:
-    if: github.event.schedule == '41 5 * * 1' || inputs.corpus == 'upstream'
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,18 +37,14 @@ jobs:
         with:
           python-version: "3.11"
 
-      - uses: ./.github/actions/ossie-upstream
+      - if: github.event.schedule == '41 5 * * 1' || (inputs.corpus != '' && inputs.corpus != 'vendored')
+        uses: ./.github/actions/ossie-upstream
+        with:
+          ref: ${{ github.event.schedule == '41 5 * * 1' && 'release' || inputs.corpus }}
 
-      - name: Run the corpus, oracle, grader and in-process gate suites against upstream main
+      - name: Run every corpus-reading suite in-process
         run: >-
-          poetry run pytest tests/test_dev2243_corpus.py tests/test_dev2243_wide_table_oracle.py
-          tests/test_dev2217_appendix_b.py tests/test_dev2217_shape.py tests/test_dev2217_errors.py
-          tests/test_dev2217_filter.py tests/test_dev2217_output_names.py tests/test_dev2217_model_view.py
-          tests/test_dev2217_run_by_name.py tests/test_dev2217_surfaces.py
-          tests/test_dev2243_portability_grader.py tests/test_dev2446_required_constructs.py
-          tests/test_ossie_gate.py tests/test_ossie_gate_compile.py
-          tests/test_ossie_query_cases.py tests/test_ossie_l2_differential.py tests/test_ossie_l2_appendix.py
-          -m "not integration" -n logical --timeout=600
+          poetry run pytest tests -m "ossie_corpus and not integration" -n logical --dist loadscope --timeout=600
 
   server:
     runs-on: ubuntu-latest
@@ -72,8 +70,10 @@ jobs:
           gcp-project-id: ${{ secrets.GCP_PROJECT_ID }}
           gcp-sa-key-b64: ${{ secrets.GCP_SA_KEY_B64 }}
 
-      - if: github.event.schedule == '41 5 * * 1' || inputs.corpus == 'upstream'
+      - if: github.event.schedule == '41 5 * * 1' || (inputs.corpus != '' && inputs.corpus != 'vendored')
         uses: ./.github/actions/ossie-upstream
+        with:
+          ref: ${{ github.event.schedule == '41 5 * * 1' && 'release' || inputs.corpus }}
 
       - name: Run the compliance gate on ${{ matrix.engine }}
         timeout-minutes: 30
@@ -94,10 +94,9 @@ jobs:
     steps:
       - name: Fail unless every suite passed on every engine
         env:
-          UPSTREAM: ${{ github.event.schedule == '41 5 * * 1' || inputs.corpus == 'upstream' }}
           IN_PROCESS: ${{ needs.in-process.result }}
           SERVER: ${{ needs.server.result }}
         run: |
-          echo "upstream: $UPSTREAM; in-process: $IN_PROCESS; server engines: $SERVER"
+          echo "in-process: $IN_PROCESS; server engines: $SERVER"
+          [[ "$IN_PROCESS" == "success" ]]
           [[ "$SERVER" == "success" ]]
-          [[ "$UPSTREAM" != "true" || "$IN_PROCESS" == "success" ]]

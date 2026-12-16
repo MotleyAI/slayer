@@ -88,7 +88,8 @@ async def test_saving_a_document_with_a_chained_comparison_is_refused(tmp_path: 
     storage = make_storage(kind, tmp_path)
     with pytest.raises(error("OssieDocumentInvalidError")) as info:
         await storage.save_semantic_model_text(data_source=DS, name="sales", text=CHAINED_DOC)
-    assert "flagged" in str(info.value) and "comparisons do not chain" in str(info.value)
+    assert "flagged" in str(info.value)
+    assert "comparisons do not chain" in str(info.value)
     assert await storage.list_semantic_models(DS) == []
 
 
@@ -99,7 +100,8 @@ async def test_a_stored_document_with_a_chained_comparison_is_unloadable(tmp_pat
     loaded, errs = await storage.load_datasets(data_source=DS)
     assert "orders" not in {d.name for d in loaded}
     causes = {e.name: e.cause_text for e in errs if e.kind == "semantic_model"}
-    assert "flagged" in causes["sales"] and "comparisons do not chain" in causes["sales"], causes
+    assert "flagged" in causes["sales"], causes
+    assert "comparisons do not chain" in causes["sales"], causes
     assert path.read_text(encoding="utf-8") == CHAINED_DOC
 
 
@@ -123,4 +125,5 @@ def test_parenthesised_comparisons_parse(expression: str) -> None:
 
 def test_a_parenthesised_comparison_is_a_boolean_operand() -> None:
     parsed = parse_expr("(a = b) = c")
-    assert isinstance(parsed, Cmp) and isinstance(parsed.left, Cmp)
+    assert isinstance(parsed, Cmp)
+    assert isinstance(parsed.left, Cmp)

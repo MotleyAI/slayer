@@ -191,7 +191,7 @@ def test_the_pinned_release_has_no_wide_table_or_query_case_gap() -> None:
 
 def test_a_field_selected_bare_and_aliased_passes_on_every_database() -> None:
     """Spec scenario: A field selected bare and aliased on SQL Server."""
-    assert {case_state("a09_aliases", e) for e in TIER1} == {PASS}
+    assert all(case_state("a09_aliases", e) == PASS for e in TIER1)
 
 
 def test_every_query_case_is_declared() -> None:

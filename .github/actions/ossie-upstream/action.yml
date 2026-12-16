@@ -1,16 +1,42 @@
 name: Ossie upstream corpus
 description: >-
-  Clone apache/ossie main and harvest its validator test documents; sets SLAYER_OSSIE_CORPUS to the clone, so every
-  suite of the compliance gate reads upstream instead of the vendored snapshot. Needs the Poetry environment.
+  Fetch apache/ossie at its newest release tag (ref "release") or at main (ref "main") and harvest its validator test
+  documents; sets SLAYER_OSSIE_CORPUS to the checkout, so every suite of the compliance gate reads upstream instead of
+  the vendored snapshot. Needs the Poetry environment.
+
+inputs:
+  ref:
+    description: release (the commit of upstream's newest release tag) or main
+    required: true
 
 runs:
   using: composite
   steps:
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
 
-    - name: Fetch apache/ossie main
+    - name: Resolve the upstream revision
+      id: resolve
       shell: bash
-      run: git clone --depth 1 https://github.com/apache/ossie.git "$RUNNER_TEMP/ossie"
+      env:
+        REF: ${{ inputs.ref }}
+      run: |
+        case "$REF" in
+          release) read -r tag commit < <(poetry run python scripts/ossie_schema_drift.py --newest-release)
+                   [[ -n "$commit" ]]
+                   echo "Upstream's newest release tag: $tag ($commit)" ;;
+          main) commit=main ;;
+          *) echo "unknown ref '$REF': expected release or main" >&2; exit 2 ;;
+        esac
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+    - name: Fetch apache/ossie at ${{ steps.resolve.outputs.commit }}
+      shell: bash
+      env:
+        COMMIT: ${{ steps.resolve.outputs.commit }}
+      run: |
+        git init -q "$RUNNER_TEMP/ossie"
+        git -C "$RUNNER_TEMP/ossie" fetch -q --depth 1 https://github.com/apache/ossie.git "$COMMIT"
+        git -C "$RUNNER_TEMP/ossie" checkout -q FETCH_HEAD
 
     - name: Harvest upstream's validator test documents
       shell: bash

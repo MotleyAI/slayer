@@ -206,7 +206,8 @@ def test_a_newer_release_tag_is_drift(monkeypatch: pytest.MonkeyPatch, tmp_path:
     _github(monkeypatch, LOCAL, ref=RELEASE_SHA, tags=_ls_remote({TAG: SHA, RELEASE: RELEASE_SHA}))
     code, out = _check(capsys)
     assert code == drift_check.EXIT_DRIFT, out
-    assert RELEASE in out and TAG in out
+    assert RELEASE in out
+    assert TAG in out
 
 
 def test_the_pinned_release_tag_is_not_drift_whatever_main_holds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,

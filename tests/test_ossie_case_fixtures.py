@@ -81,7 +81,8 @@ def test_a_script_naming_a_missing_fixture_fails_naming_the_script_and_the_fixtu
     script = _script(wide, "a01_nowhere", data="nowhere", model="zoo_model", path="zoo/zoo_model.ossie.yaml")
     with pytest.raises(CaseScriptError) as raised:
         read_case(script)
-    assert str(script) in str(raised.value) and "nowhere" in str(raised.value)
+    assert str(script) in str(raised.value)
+    assert "nowhere" in str(raised.value)
 
 
 def test_a_script_naming_a_missing_model_fails_naming_the_script(tmp_path: Path) -> None:
@@ -90,7 +91,8 @@ def test_a_script_naming_a_missing_model_fails_naming_the_script(tmp_path: Path)
     script = _script(wide, "a01_zoo", data="zoo", model="gone_model", path="zoo/gone_model.ossie.yaml")
     with pytest.raises(CaseScriptError) as raised:
         read_case(script)
-    assert str(script) in str(raised.value) and "gone_model" in str(raised.value)
+    assert str(script) in str(raised.value)
+    assert "gone_model" in str(raised.value)
 
 
 # --------------------------------------------------------------------------- #
@@ -121,7 +123,8 @@ def test_a_model_name_loaded_from_two_files_fails_naming_both_scripts(tmp_path: 
     second = _script(wide, "a02_zoo", data="zoo", model="zoo_model", path="zoo/other.ossie.yaml")
     with pytest.raises(CaseScriptError) as raised:
         inventory(root)
-    assert first.name in str(raised.value) and second.name in str(raised.value)
+    assert first.name in str(raised.value)
+    assert second.name in str(raised.value)
 
 
 def test_the_corpus_inventory_holds_every_fixture_its_scripts_connect_to() -> None:
