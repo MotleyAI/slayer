@@ -59,8 +59,8 @@ A construct the 1.x importer reported as unconverted SHALL load per "Entities SL
 - **THEN** on SQLite and DuckDB querying `q` returns 35, and the stored metric keeps its `DUCKDB` entry
 
 #### Scenario: Each skipped candidate is reported
-- **WHEN** a stored document's field `w` has only the entries `{dialect: SNOWFLAKE, expression: "SOME_SF_UDF(amount)"}` and `{dialect: POSTGRES, expression: "amount +"}`
-- **THEN** on SQLite and DuckDB `w` loads with one load warning naming both entries, the first with its unrecognised function and the second as not parsing in its dialect, and a query reading `w` fails with a typed error carrying the same reasons
+- **WHEN** a stored document's field `w` has only the entries `{dialect: SNOWFLAKE, expression: "SOME_SF_UDF(amount)"}` and `{dialect: BIGQUERY, expression: "SOME_BQ_UDF(amount)"}`
+- **THEN** on SQLite and DuckDB `w` loads with one load warning naming both entries, each with its unrecognised function, and a query reading `w` fails with a typed error carrying the same reasons
 
 #### Scenario: ARRAY_AGG DISTINCT follows collect's NULL conventions
 - **WHEN** an imported dataset metric `statuses` has expression `ARRAY_AGG(DISTINCT status)` over the statuses `paid`, `paid`, NULL and `open`, and a query reads it once with no dimension and once grouped by a field that gives one group no rows with a non-NULL status

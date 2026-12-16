@@ -1,9 +1,9 @@
 ## 1. Tests (pr-tests stage; every test fails before the implementation)
 
-- [ ] 1.1 Fixed-point test: the in-memory upgrade returns every Ossie corpus document and every `tests/fixtures/format_freeze/` document unchanged. Verify it fails today on the 122 harvested `relationships: []` documents.
-- [ ] 1.2 Quiet-load scenario: a `0.3.0.dev0` document with `relationships: []` loads with no upgrade warning, and an unchanged dataset save reproduces the text byte for byte (YAML and SQLite stores).
-- [ ] 1.3 `tests/test_dev2243_corpus.py`: select `.json` semantic-model documents (`examples/minimal.json`) and assert that each load emits no warning beyond the pinned entities' load warnings. Give every pin its Ossie clause (opaque entry, Layer 3 code, model-metric qualification, `AGG` on a non-measure), with a check that no pin lacks one.
-- [ ] 1.4 Dialect-translation scenarios on SQLite and DuckDB, one test per spec scenario of "Every construct the 1.x importer converted keeps its meaning natively" and "Entities SLayer cannot evaluate yet still load":
+- [x] 1.1 Fixed-point test: the in-memory upgrade returns every Ossie corpus document and every `tests/fixtures/format_freeze/` document unchanged. Verify it fails today on the 122 harvested `relationships: []` documents.
+- [x] 1.2 Quiet-load scenario: a `0.3.0.dev0` document with `relationships: []` loads with no upgrade warning, and an unchanged dataset save reproduces the text byte for byte (YAML and SQLite stores).
+- [x] 1.3 `tests/test_dev2243_corpus.py`: select `.json` semantic-model documents (`examples/minimal.json`) and assert that each load emits no warning beyond the pinned entities' load warnings. Give every pin its Ossie clause (opaque entry, Layer 3 code, model-metric qualification, `AGG` on a non-measure), with a check that no pin lacks one.
+- [x] 1.4 Dialect-translation scenarios on SQLite and DuckDB, one test per spec scenario of "Every construct the 1.x importer converted keeps its meaning natively" and "Entities SLayer cannot evaluate yet still load":
   - the Snowflake `TRY_TO_DOUBLE` field;
   - the `SOME_SF_UDF` field: inert, and no query carries it;
   - the `jaccard` own-dialect entry: verbatim on DuckDB, inert on SQLite;
@@ -12,7 +12,7 @@
   - a metric with `sql` evaluating `sql`;
   - two skipped candidates, both reported;
   - a DAX/MDX-only metric.
-- [ ] 1.5 Run the local test scope and confirm the new tests fail for the stated reason, not on collection.
+- [x] 1.5 Run the local test scope and confirm the new tests fail for the stated reason, not on collection.
 
 ## 2. Implementation (pr-implement stage)
 

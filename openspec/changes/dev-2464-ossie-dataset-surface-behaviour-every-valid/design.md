@@ -59,7 +59,8 @@ See proposal.md for the motivation. Plan-time survey (2026-12-16, on this branch
 12. **Codex findings 4, 5 and 7 folded (codex).**
     - The corpus glob explicitly selects `.json`.
     - An explicitly present `relationships: []` is preserved.
-    - Scenarios cover a DAX/MDX-only metric, a candidate that does not parse, several skipped candidates with complete diagnostics, and an own-dialect field entry calling a function sqlglot does not recognise (`jaccard`).
+    - Scenarios cover a DAX/MDX-only metric, several skipped candidates with complete diagnostics, and an own-dialect field entry calling a function sqlglot does not recognise (`jaccard`).
+    - A readable entry that does not parse in its dialect makes the document invalid (upstream `validate.py` and SLayer's validity check), so no valid document reaches that skip; it stays as a defensive skip.
 
 **Architecture.**
 - Binding principles:
