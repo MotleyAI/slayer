@@ -51,7 +51,7 @@ def _q(**kw) -> SlayerQuery:
 
 
 async def _count(engine, *filters: str, **kw) -> int:
-    resp = await engine.execute(_q(metrics=[{"metric": "count(orders.*)", "alias": "n"}], filter=list(filters), **kw))
+    resp = await engine.execute(_q(metrics=[{"metric": "count(orders.*)", "alias": "n"}], filters=list(filters), **kw))
     return int(resp.data[0]["n"])
 
 
@@ -158,7 +158,7 @@ class TestSpecScenarios:
     async def test_recent_orders(self, orders_engine) -> None:
         resp = await orders_engine.execute(_q(
             population="recent", metrics=[{"metric": "count(recent.*)", "alias": "n"}],
-            filter=["recent.created_at >= date_add(current_date(), -30, 'day')"],
+            filters=["recent.created_at >= date_add(current_date(), -30, 'day')"],
         ))
         assert int(resp.data[0]["n"]) == 1
 
@@ -194,7 +194,7 @@ class TestSpecScenarios:
     async def test_date_functions_in_order_and_filters(self, orders_engine) -> None:
         resp = await orders_engine.execute(_q(
             dimensions=["orders.id"], metrics=[{"metric": "count(orders.*)", "alias": "n"}],
-            filter=["date_part('year', orders.created_at) = 2024"],
+            filters=["date_part('year', orders.created_at) = 2024"],
             order=[{"field": "max(date_diff('day', orders.created_at, orders.shipped_at))", "direction": "desc"}],
         ))
         assert [int(r["orders.id"]) for r in resp.data][-2:] == [1, 3]

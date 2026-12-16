@@ -66,7 +66,7 @@ def tags_query(**kw: Any) -> SlayerQuery:
 
 async def check_array_cast(engine: SlayerQueryEngine) -> None:
     """``contains`` / ``length`` over ``CAST(codes AS INT[])`` read it as a list of INT."""
-    resp = await engine.execute(tags_query(dimensions=["tags.id"], filter=["contains(CAST(tags.codes AS INT[]), 3)"]))
+    resp = await engine.execute(tags_query(dimensions=["tags.id"], filters=["contains(CAST(tags.codes AS INT[]), 3)"]))
     assert {int(r["tags.id"]) for r in resp.data} == CONTAINS_3, resp.sql
     resp = await engine.execute(tags_query(dimensions=["tags.id", {"field": "length(tags.codes::INT[])", "alias": "n"}]))
     got = {int(r["tags.id"]): (None if r["n"] is None else int(r["n"])) for r in resp.data}
@@ -343,7 +343,7 @@ async def check_casts_columns(engine: SlayerQueryEngine) -> None:
             cell = boolean_cell(got[rid]) if "BOOLEAN" in expr else got[rid]
             assert_cast_value(cell, want, where=f"{expr} id={rid}\n{resp.sql}")
     resp = await engine.execute(SlayerQuery.model_validate({
-        "population": "casts", "dimensions": ["casts.id"], "filter": ["CAST(casts.qty AS BOOLEAN) = TRUE"],
+        "population": "casts", "dimensions": ["casts.id"], "filters": ["CAST(casts.qty AS BOOLEAN) = TRUE"],
     }))
     assert {int(r["casts.id"]) for r in resp.data} == {2, 3}, resp.sql
 
@@ -371,13 +371,13 @@ async def check_boolean_casts(engine: SlayerQueryEngine, *, dataset: str) -> Non
         got = {int(r[id_ref]): boolean_cell(r["b"]) for r in resp.data}
         assert got == {k: int(k != 3) for k in got}, (spelling, resp.sql)
     resp = await engine.execute(SlayerQuery.model_validate({
-        "population": dataset, "dimensions": [id_ref], "filter": [f"CAST({id_ref} - 3 AS BOOLEAN) = TRUE"],
+        "population": dataset, "dimensions": [id_ref], "filters": [f"CAST({id_ref} - 3 AS BOOLEAN) = TRUE"],
     }))
     kept = {int(r[id_ref]) for r in resp.data}
     assert 3 not in kept, resp.sql
     assert len(kept) > 1, resp.sql
     resp = await engine.execute(SlayerQuery.model_validate({
-        "population": dataset, "dimensions": [id_ref], "filter": [f"NOT CAST({id_ref} - 3 AS BOOLEAN)"],
+        "population": dataset, "dimensions": [id_ref], "filters": [f"NOT CAST({id_ref} - 3 AS BOOLEAN)"],
     }))
     assert {int(r[id_ref]) for r in resp.data} == {3}, resp.sql
     resp = await engine.execute(SlayerQuery.model_validate({"population": dataset, "metrics": [

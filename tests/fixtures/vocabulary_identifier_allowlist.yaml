@@ -2,6 +2,7 @@
 # Each carve-out keeps its old word for the stated reason.
 carve_outs:
   - {name: columns, file: slayer/api/server.py, reason: "physical database or result-set column"}
+  - {name: result_columns, file: slayer/api/server.py, reason: "physical database or result-set column"}
   - {name: create_model, file: slayer/client/slayer_client.py, reason: "deprecated twin until 3.0"}
   - {name: get_model, file: slayer/client/slayer_client.py, reason: "deprecated twin until 3.0"}
   - {name: get_model_sync, file: slayer/client/slayer_client.py, reason: "deprecated twin until 3.0"}
@@ -341,6 +342,10 @@ carve_outs:
   - {name: _model_metric_problems, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
   - {name: model, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_metric, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _Column, file: slayer/engine/ossie_l3.py, reason: "physical database or result-set column"}
+  - {name: _columns, file: slayer/engine/ossie_l3.py, reason: "physical database or result-set column"}
+  - {name: column, file: slayer/engine/ossie_l3.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/engine/ossie_l3.py, reason: "physical database or result-set column"}
   - {name: _attach_semi_join_texts, file: slayer/engine/query_engine.py, reason: "SQL JOIN as an operation"}
   - {name: _collect_semi_join_pushed_warnings, file: slayer/engine/query_engine.py, reason: "SQL JOIN as an operation"}
   - {name: _column_presence_cache, file: slayer/engine/query_engine.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
@@ -371,6 +376,8 @@ carve_outs:
   - {name: planned_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
   - {name: query_backed_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
   - {name: returned_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
+  - {name: column_formats, file: slayer/engine/query_engine.py, reason: "result-set column"}
+  - {name: result_columns, file: slayer/engine/query_engine.py, reason: "result-set column"}
   - {name: column, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: expected_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: measures, file: slayer/engine/response_meta.py, reason: "deprecated twin until 3.0"}
@@ -380,6 +387,7 @@ carve_outs:
   - {name: _projected_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: result_column_types, file: slayer/engine/response_meta.py, reason: "result-set column"}
   - {name: returned_column_types, file: slayer/engine/response_meta.py, reason: "result-set column"}
+  - {name: ResultColumn, file: slayer/engine/response_meta.py, reason: "result-set column"}
   - {name: columns, file: slayer/engine/slayer_sql.py, reason: "result-set column"}
   - {name: model, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_metrics, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}

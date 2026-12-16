@@ -38,7 +38,7 @@ async def engine() -> AsyncGenerator[SlayerQueryEngine]:
 
 
 def _query(filter_text: str) -> dict:
-    return {"metrics": ["orders.n"], "filter": filter_text}
+    return {"metrics": ["orders.n"], "filters": [filter_text]}
 
 
 async def _native_count(engine: SlayerQueryEngine, filter_text: str) -> list:
@@ -72,4 +72,4 @@ async def test_other_spellings_are_refused(engine: SlayerQueryEngine, aggregate:
     ("percentile_disc(orders.amount, 0.5)", "E_INVALID_QUERY"),
 ])
 async def test_windowed_judged_alike(engine: SlayerQueryEngine, aggregate: str, code: str) -> None:
-    await strict_error(engine, {"dimensions": ["orders.id"], "filter": f"{aggregate} OVER () > 1"}, code)
+    await strict_error(engine, {"dimensions": ["orders.id"], "filters": [f"{aggregate} OVER () > 1"]}, code)

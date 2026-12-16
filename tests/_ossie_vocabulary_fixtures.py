@@ -85,7 +85,7 @@ GOLDEN_QUERIES: dict[str, tuple[Any, Any]] = {
             "dimensions": ["customers.name", {"expression": "upper(status)", "name": "status_uc"}],
             "time_dimensions": [{"dimension": "created_at", "granularity": "month"}],
             "measures": ["sum(amount)", {"formula": "avg(amount)", "name": "avg_amount"}, "count(*)"],
-            "filters": ["amount > 5"],
+            "filter": ["amount > 5"],
             "order": [{"column": "customers.name"}],
         },
         {
@@ -93,7 +93,7 @@ GOLDEN_QUERIES: dict[str, tuple[Any, Any]] = {
             "dimensions": ["customers.name", {"field": "upper(orders.status)", "alias": "status_uc"}],
             "time_dimensions": [{"field": "orders.created_at", "granularity": "month"}],
             "metrics": ["sum(orders.amount)", {"metric": "avg(orders.amount)", "alias": "avg_amount"}, "count(orders.*)"],
-            "filter": ["orders.amount > 5"],
+            "filters": ["orders.amount > 5"],
             "order": [{"field": "customers.name"}],
         },
     ),
@@ -107,8 +107,8 @@ GOLDEN_QUERIES: dict[str, tuple[Any, Any]] = {
         {"population": "orders", "dimensions": ["orders.status"], "metrics": ["orders.revenue", "doubled(orders.amount)"]},
     ),
     "root_less": (
-        {"dimensions": ["customers.name"], "measures": ["sum(orders.amount)"], "filters": ["orders.status = 'ok'"]},
-        {"dimensions": ["customers.name"], "metrics": ["sum(orders.amount)"], "filter": ["orders.status = 'ok'"]},
+        {"dimensions": ["customers.name"], "measures": ["sum(orders.amount)"], "filter": ["orders.status = 'ok'"]},
+        {"dimensions": ["customers.name"], "metrics": ["sum(orders.amount)"], "filters": ["orders.status = 'ok'"]},
     ),
     "inverse": (
         {"source_model": "customers", "dimensions": ["name"], "measures": ["sum(orders.amount)", "count(*)"]},
@@ -129,14 +129,14 @@ GOLDEN_QUERIES: dict[str, tuple[Any, Any]] = {
     "multi_stage": (
         [
             {"name": "per_customer", "source_model": "orders", "dimensions": ["customer_id"],
-             "measures": [{"formula": "sum(amount)", "name": "revenue_total"}], "filters": ["amount > 5"]},
+             "measures": [{"formula": "sum(amount)", "name": "revenue_total"}], "filter": ["amount > 5"]},
             {"source_model": "per_customer",
              "measures": [{"formula": "avg(revenue_total)", "name": "avg_revenue"}, "count(*)"],
              "order": [{"column": "avg_revenue", "direction": "desc"}]},
         ],
         [
             {"name": "per_customer", "population": "orders", "dimensions": ["orders.customer_id"],
-             "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue_total"}], "filter": ["orders.amount > 5"]},
+             "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue_total"}], "filters": ["orders.amount > 5"]},
             {"population": "per_customer",
              "metrics": [{"metric": "avg(per_customer.revenue_total)", "alias": "avg_revenue"}, "count(per_customer.*)"],
              "order": [{"field": "avg_revenue", "direction": "desc"}]},
@@ -151,13 +151,13 @@ MONTHLY_REVENUE: dict[Spelling, dict[str, Any]] = {
         "source_model": "orders",
         "time_dimensions": [{"dimension": "ordered_at", "granularity": "month"}],
         "measures": [{"formula": "sum(amount)", "name": "revenue"}],
-        "filters": ["status = 'paid'"],
+        "filter": ["status = 'paid'"],
     },
     "new": {
         "population": "orders",
         "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month"}],
         "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue"}],
-        "filter": ["orders.status = 'paid'"],
+        "filters": ["orders.status = 'paid'"],
     },
 }
 #: Refinements of ``monthly_revenue``: name -> (pre-2.0 spelling, Ossie spelling).
@@ -166,7 +166,7 @@ REFINEMENTS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
         {"measures": [{"formula": "sum(amount)", "name": "revenue"}]},
         {"metrics": [{"metric": "sum(orders.amount)", "alias": "revenue"}]},
     ),
-    "added_filter": ({"filters": ["region = 'US'"]}, {"filter": ["orders.region = 'US'"]}),
+    "added_filter": ({"filter": ["region = 'US'"]}, {"filters": ["orders.region = 'US'"]}),
 }
 
 

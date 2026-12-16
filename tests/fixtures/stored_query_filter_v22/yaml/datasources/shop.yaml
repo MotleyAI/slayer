@@ -1,0 +1,6 @@
+version: 4
+name: shop
+type: sqlite
+database: shop.sqlite
+transaction_pooler: false
+granularities: []

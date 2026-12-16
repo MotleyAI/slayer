@@ -401,7 +401,7 @@ def translate(
         "dimensions": dimensions or None,
         "time_dimensions": time_dimensions or None,
         "metrics": metrics,
-        "filter": _filters(builder.where(where or {})),
+        "filters": _filters(builder.where(where or {})),
         "order": order or None,
         "limit": limit,
         "offset": offset,

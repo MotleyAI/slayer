@@ -337,7 +337,7 @@ class TestReservedStringReparsePaths:
             "population": "grant",
             "dimensions": ["grant.namespace"],
             "metrics": ["count(grant.*)"],
-            "filter": ["grant.amount > 0"],
+            "filters": ["grant.amount > 0"],
         })
         sql = _norm(await _gen(q, _grant_dataset(), extra_datasets=[_merchant_dataset()]))
         assert '"grant".amount' in sql, sql
@@ -360,7 +360,7 @@ class TestReservedStringReparsePaths:
             "population": "grant",
             "time_dimensions": [TimeDimension(field="grant.created_at", granularity="month")],
             "metrics": [{"metric": "change(sum(grant.amount))"}],
-            "filter": ["grant.amount > 0"],
+            "filters": ["grant.amount > 0"],
         })
         sql = await _gen(q, _grant_dataset(), extra_datasets=[_merchant_dataset()])
         _assert_parses(sql)
@@ -371,7 +371,7 @@ class TestReservedStringReparsePaths:
             "population": "grant",
             "dimensions": ["grant.namespace"],
             "metrics": ["count(grant.*)"],
-            "filter": ["grant.amount > 0"],
+            "filters": ["grant.amount > 0"],
         })
         sql = _norm(await _gen(q, _grant_dataset(), extra_datasets=[_merchant_dataset()]))
         assert '"grant".amount > 0' in sql, sql
@@ -399,7 +399,7 @@ class TestReservedStringReparsePaths:
             "population": "grant",
             "dimensions": ["grant.namespace"],
             "metrics": [{"metric": "sum(grant.amount)"}],
-            "filter": ["sum(grant.amount) > 100"],
+            "filters": ["sum(grant.amount) > 100"],
         })
         sql = _norm(await _gen(q, _grant_dataset(), extra_datasets=[_merchant_dataset()]))
         assert 'HAVING SUM("grant".amount) > 100' in sql, sql
@@ -468,7 +468,7 @@ class TestReservedJoinedFromNonReservedRoot:
             "population": "orders",
             "dimensions": ["grant.status"],
             "metrics": ["count(orders.*)"],
-            "filter": ["grant.status == 'active'"],
+            "filters": ["grant.status == 'active'"],
         })
         sql = _norm(await _gen(q, orders, extra_datasets=[grant]))
         # joined reserved qualifier quoted in BOTH the ON clause and the WHERE

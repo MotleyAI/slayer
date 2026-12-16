@@ -14,7 +14,7 @@ from tests._osi_export_helpers import entities, export, make_env, payload, relat
 OSSIE_NAMES = {"String", "Integer", "Decimal", "Float", "Boolean", "Date", "Time", "DateTime", "DateTimeTz", "Opaque",
                "Array"}
 PRE_2_0_SHAPE_KEYS = {"join_pairs", "source_name", "columns", "measures", "joins", "formula", "target_model",
-                      "source_model", "filters"}
+                      "source_model"}
 
 
 def walk(value: Any, path: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], Any]]:
@@ -42,6 +42,7 @@ async def test_payloads_carry_no_pre_2_0_shape(tmp_path: Path) -> None:
     pairs = [p for b in bodies for p in walk(b)]
     assert not PRE_2_0_SHAPE_KEYS & {path[-1] for path, _ in pairs}
     assert {v for path, v in pairs if path[-1] in ("datatype", "element_type") and v is not None} <= OSSIE_NAMES
+    assert not [path for path, _ in pairs if path[-1] == "filter" and "source_queries" in path]  # a field's own filter stays
     for path, value in pairs:
         if path[-1] == "metrics" and "source_queries" in path:
             for entry in value:

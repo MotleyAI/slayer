@@ -100,7 +100,7 @@ def _query() -> SlayerQuery:
                 field="orders.created_at",
                 granularity=TimeGranularity.MONTH,
             )
-        ], "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue"}], "filter": ["change(sum(orders.amount)) > 0"]})
+        ], "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue"}], "filters": ["change(sum(orders.amount)) > 0"]})
 
 
 async def test_dev1446_change_filter_keeps_correct_rows(engine: Tuple[SlayerQueryEngine, str]):

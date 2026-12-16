@@ -1034,7 +1034,7 @@ class TestSweep:
                 "population": "SandboxInvoiceV2",
                 "dimensions": [QueryDimension(field=f"{DEEP}.name")],
                 "metrics": [{"metric": "count(SandboxInvoiceV2.*)"}],
-                "filter": [f"{DEEP}.email IS NOT NULL"],
+                "filters": [f"{DEEP}.email IS NOT NULL"],
             }),
         ]
 

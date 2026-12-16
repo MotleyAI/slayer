@@ -101,7 +101,7 @@ QUERIES: dict[str, ShapeCase] = {
         ossie=[[
             {"name": "per_customer", "population": "orders", "dimensions": ["orders.customer_id"],
              "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue_total"}, "count(orders.*)"],
-             "filter": "orders.amount > 5"},
+             "filters": "orders.amount > 5"},
             {"population": "per_customer",
              "metrics": [{"metric": "avg(per_customer.revenue_total)", "alias": "avg_revenue"}, "max(per_customer.revenue_total)"],
              "order": [{"field": "avg_revenue", "direction": "desc"}]},
@@ -110,22 +110,22 @@ QUERIES: dict[str, ShapeCase] = {
     "single_filter": ShapeCase(
         x1={"source_model": "orders", "dimensions": ["status"], "measures": ["count(*)"], "filters": ["amount > 15"]},
         ossie=[
-            {"population": "orders", "dimensions": ["orders.status"], "metrics": ["count(orders.*)"], "filter": "orders.amount > 15"},
-            {"population": "orders", "dimensions": ["orders.status"], "metrics": ["count(orders.*)"], "filter": ["orders.amount > 15"]},
+            {"population": "orders", "dimensions": ["orders.status"], "metrics": ["count(orders.*)"], "filters": "orders.amount > 15"},
+            {"population": "orders", "dimensions": ["orders.status"], "metrics": ["count(orders.*)"], "filters": ["orders.amount > 15"]},
         ],
     ),
     "filter_list": ShapeCase(
         x1={"source_model": "orders", "dimensions": ["status"], "measures": ["count(*)"],
             "filters": ["amount > 15", "status = 'ok'"]},
         ossie=[{"population": "orders", "dimensions": ["orders.status"], "metrics": ["count(orders.*)"],
-                "filter": ["orders.amount > 15", "orders.status = 'ok'"]}],
+                "filters": ["orders.amount > 15", "orders.status = 'ok'"]}],
     ),
     "no_filter": ShapeCase(
         x1={"source_model": "orders", "dimensions": ["status"], "measures": ["count(*)"], "filters": []},
         ossie=[
             {"population": "orders", "dimensions": ["orders.status"], "metrics": ["count(orders.*)"]},
-            {"population": "orders", "dimensions": ["orders.status"], "metrics": ["count(orders.*)"], "filter": None},
-            {"population": "orders", "dimensions": ["orders.status"], "metrics": ["count(orders.*)"], "filter": []},
+            {"population": "orders", "dimensions": ["orders.status"], "metrics": ["count(orders.*)"], "filters": None},
+            {"population": "orders", "dimensions": ["orders.status"], "metrics": ["count(orders.*)"], "filters": []},
         ],
     ),
 }
@@ -138,11 +138,11 @@ REFINEMENTS: dict[str, ShapeCase] = {
     ),
     "added_filter": ShapeCase(
         x1={"filters": ["region = 'US'"]},
-        ossie=[{"filter": "orders.region = 'US'"}, {"filter": ["orders.region = 'US'"]}],
+        ossie=[{"filters": "orders.region = 'US'"}, {"filters": ["orders.region = 'US'"]}],
     ),
     "repeated_filter": ShapeCase(
         x1={"filters": ["status = 'paid'"]},
-        ossie=[{"filter": "orders.status = 'paid'"}, {"filter": ["orders.status = 'paid'"]}],
+        ossie=[{"filters": "orders.status = 'paid'"}, {"filters": ["orders.status = 'paid'"]}],
     ),
     "aliased_dimension": ShapeCase(
         x1={"dimensions": [{"expression": "region", "name": "r"}]},

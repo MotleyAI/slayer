@@ -73,21 +73,21 @@ class TestPartitionKeyFilter:
     @pytest.mark.parametrize("flt", ["orders.customer_id is not null", "orders.customer_id + 0 > 0"])
     async def test_filter_on_partition_key_keeps_band_grain(self, exec_engine, flt) -> None:
         resp = await exec_engine.execute(_q(
-            dimensions=[_band("orders.customer_id", 50)], metrics=[REVENUE], filter=[flt],
+            dimensions=[_band("orders.customer_id", 50)], metrics=[REVENUE], filters=[flt],
         ))
         assert _rows(resp, "band", "revenue") == [("high", 160.0), ("other", 50.0)]
 
     async def test_restricting_filter_keeps_band_grain(self, exec_engine) -> None:
         resp = await exec_engine.execute(_q(
             dimensions=[_band("orders.customer_id", 50)], metrics=[REVENUE],
-            filter=["orders.customer_id = 1 or orders.customer_id = 2"],
+            filters=["orders.customer_id = 1 or orders.customer_id = 2"],
         ))
         assert _rows(resp, "band", "revenue") == [("high", 160.0)]
 
     async def test_single_band_is_one_row(self, exec_engine) -> None:
         resp = await exec_engine.execute(_q(
             dimensions=[_band("orders.customer_id", 10)], metrics=[REVENUE],
-            filter=["orders.customer_id is not null"],
+            filters=["orders.customer_id is not null"],
         ))
         assert _rows(resp, "band", "revenue") == [("high", 210.0)]
 
@@ -96,7 +96,7 @@ class TestPartitionKeyFilter:
             dimensions=["orders.region", _band("orders.customer_id", 50)],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s"),
                       QueryMetric(metric="sum(orders.amount, partition_by=band)", alias="bt")],
-            filter=["orders.customer_id is not null"],
+            filters=["orders.customer_id is not null"],
         ))
         assert _rows(resp, "orders.region", "band", "s", "bt") == [
             ("North", "high", 100.0, 160.0),
@@ -113,7 +113,7 @@ class TestGrainConsumersUnderPartitionKeyFilter:
         resp = await exec_engine.execute(_q(
             dimensions=[_band("orders.customer_id", 50)],
             metrics=[QueryMetric(metric="last(orders.amount, orders.ordered_at)", alias="v")],
-            filter=["orders.customer_id is not null"],
+            filters=["orders.customer_id is not null"],
         ))
         assert _rows(resp, "band", "v") == [("high", 60.0), ("other", 25.0)]
 
@@ -134,7 +134,7 @@ class TestGrainConsumersUnderPartitionKeyFilter:
         resp = await exec_engine.execute(_q(
             dimensions=[_band("orders.customer_id", 50)], time_dimensions=month_td(),
             metrics=[QueryMetric(metric=formula, alias="v")],
-            filter=["orders.customer_id is not null", *extra_filters],
+            filters=["orders.customer_id is not null", *extra_filters],
         ))
         got = sorted(((r["band"], month_key(r["orders.ordered_at"]), float(r["v"]))
                       for r in resp.data), key=repr)
@@ -149,7 +149,7 @@ class TestJoinedPartitionKeyFilter:
     async def test_band_spanning_two_key_values_is_one_row(self, exec_engine, key, threshold) -> None:
         resp = await exec_engine.execute(_q(
             dimensions=[_band(key, threshold)], metrics=[REVENUE],
-            filter=[f"{key} is not null"],
+            filters=[f"{key} is not null"],
         ))
         assert _rows(resp, "band", "revenue") == [("high", 210.0)]
 
@@ -240,7 +240,7 @@ class TestPlannedGrain:
     def test_partition_key_filter_column_is_not_a_base_column(self) -> None:
         pq = _plan(
             dimensions=[_band("orders.customer_id", 50)], metrics=[REVENUE],
-            filter=["orders.customer_id is not null"],
+            filters=["orders.customer_id is not null"],
         )
         assert pq.grain == [_slot_id_by_alias(pq, "band")]
         [hidden] = [s for s in pq.row_slots if s.key == FieldKey(path=(), leaf="customer_id")]

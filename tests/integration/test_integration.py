@@ -228,7 +228,7 @@ async def test_filter_equals(integration_env):
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["orders.status == 'completed'"],
+        filters=["orders.status == 'completed'"],
     )
     response = await engine.execute(query)
 
@@ -243,7 +243,7 @@ async def test_filter_gt(integration_env):
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["orders.amount > 50"],
+        filters=["orders.amount > 50"],
     )
     response = await engine.execute(query)
 
@@ -264,7 +264,7 @@ async def test_filter_in_tuple(integration_env):
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["orders.status in ('completed', 'pending')"],
+        filters=["orders.status in ('completed', 'pending')"],
     )
     response = await engine.execute(query)
 
@@ -283,7 +283,7 @@ async def test_filter_not_in_tuple(integration_env):
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["orders.status not in ('cancelled',)"],
+        filters=["orders.status not in ('cancelled',)"],
     )
     response = await engine.execute(query)
 
@@ -522,7 +522,7 @@ async def test_consecutive_periods_comparison_is_filterable(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["consecutive_periods(sum(orders.total_amount) > 0) >= 2"],
+        filters=["consecutive_periods(sum(orders.total_amount) > 0) >= 2"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -573,7 +573,7 @@ async def test_time_shift_default_granularity_calendar(integration_env):
             QueryMetric(metric="time_shift(sum(orders.total_amount), -2)", alias="prev2"),
             QueryMetric(metric="time_shift(sum(orders.total_amount), 1)", alias="next"),
         ],
-        filter=["orders.status == 'completed'"],
+        filters=["orders.status == 'completed'"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -819,7 +819,7 @@ async def test_post_filter_on_change(integration_env):
             QueryMetric(metric="sum(orders.total_amount)"),
             QueryMetric(metric="change(sum(orders.total_amount))", alias="amount_change"),
         ],
-        filter=["amount_change < 0"],
+        filters=["amount_change < 0"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -851,7 +851,7 @@ async def test_post_filter_with_base_filter(integration_env):
             QueryMetric(metric="sum(orders.total_amount)"),
             QueryMetric(metric="change(sum(orders.total_amount))", alias="amount_change"),
         ],
-        filter=["orders.status != 'cancelled'", "amount_change > 0"],
+        filters=["orders.status != 'cancelled'", "amount_change > 0"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -875,7 +875,7 @@ async def test_inline_transform_filter(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["change(sum(orders.total_amount)) < 0"],
+        filters=["change(sum(orders.total_amount)) < 0"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -899,7 +899,7 @@ async def test_inline_last_change_filter(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["last(change(sum(orders.total_amount))) > 0"],
+        filters=["last(change(sum(orders.total_amount))) > 0"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -915,7 +915,7 @@ async def test_inline_last_change_filter(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["last(change(sum(orders.total_amount))) < 0"],
+        filters=["last(change(sum(orders.total_amount))) < 0"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response2 = await engine.execute(query2)
@@ -937,7 +937,7 @@ async def test_arithmetic_transform_filter(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["change(sum(orders.total_amount)) / sum(orders.total_amount) > 0"],
+        filters=["change(sum(orders.total_amount)) / sum(orders.total_amount) > 0"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -962,7 +962,7 @@ async def test_transform_on_filter_rhs(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["sum(orders.total_amount) > time_shift(sum(orders.total_amount), -1)"],
+        filters=["sum(orders.total_amount) > time_shift(sum(orders.total_amount), -1)"],
         order=[OrderItem(field="orders.created_at", direction="asc")],
     )
     response = await engine.execute(query)
@@ -1040,7 +1040,7 @@ async def test_having_filter(integration_env):
         population="orders",
         dimensions=[QueryDimension(field="orders.status")],
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["count(orders.*) > 1"],
+        filters=["count(orders.*) > 1"],
         order=[OrderItem(field="count(orders.*)", direction="desc")],
     )
     response = await engine.execute(query)
@@ -1062,7 +1062,7 @@ async def test_having_filter_with_sum(integration_env):
         population="orders",
         dimensions=[QueryDimension(field="orders.status")],
         metrics=[QueryMetric(metric="sum(orders.total_amount)")],
-        filter=["sum(orders.total_amount) > 100"],
+        filters=["sum(orders.total_amount) > 100"],
         order=[OrderItem(field="sum(orders.total_amount)", direction="desc")],
     )
     response = await engine.execute(query)
@@ -1084,7 +1084,7 @@ async def test_filter_mixing_measure_and_row_conjuncts_splits(integration_env):
             granularity=TimeGranularity.MONTH,
         )],
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["count(orders.*) > 1 and orders.status == 'completed'"],
+        filters=["count(orders.*) > 1 and orders.status == 'completed'"],
     )
     response = await engine.execute(query)
 
@@ -1398,7 +1398,7 @@ DatasetField(name="total_policy_amount", expression="policy_amount", datatype=Da
         population="policy",
         metrics=[QueryMetric(metric="sum(policy.policy_amount.total_policy_amount)")],
         dimensions=[QueryDimension(field="policy.policy_number")],
-        filter=[
+        filters=[
             "policy.agreement_party_role.party_role_code = 'PH'",
             "policy.policy_amount.premium.has_premium = 1",
         ],
@@ -1961,7 +1961,7 @@ async def test_query_filter_on_joined_dimension(diamond_env):
     result = await engine.execute(query=SlayerQuery(
         population="shipments",
         metrics=[QueryMetric(metric="count(shipments.*)")],
-        filter=["customers.regions.name == 'US'"],
+        filters=["customers.regions.name == 'US'"],
     ))
 
     assert result.data[0]["shipments._count"] == 2  # Alice's 2 shipments
@@ -2242,7 +2242,7 @@ async def test_median_empty_result_sqlite(integration_env):
     response = await engine.execute(SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="median(orders.total_amount)")],
-        filter=["orders.status == 'nonexistent'"],
+        filters=["orders.status == 'nonexistent'"],
     ))
     assert response.row_count == 1
     assert response.data[0]["orders.total_amount_median"] is None
@@ -2617,7 +2617,7 @@ async def test_filter_on_windowed_column_sqlite(planets_env):
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
-        filter=["planets.rn <= 3"],
+        filters=["planets.rn <= 3"],
     )
     result = await engine.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
@@ -2863,7 +2863,7 @@ async def test_filter_on_derived_column_with_cross_table_ref_executes(
     response = await engine.execute(SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-        filter=["orders.is_eu = 1"],
+        filters=["orders.is_eu = 1"],
     ))
     # Orders 10, 12, 13 hit EU customers → 3 rows.
     # Explicit ``name="n"`` overrides the canonical alias, so the result
@@ -2924,7 +2924,7 @@ async def test_log10_round_trip_sqlite(tmp_path):
         SlayerQuery(
             population="players",
             metrics=[QueryMetric(metric="max(players.log2_score)")],
-            filter=["players.raw_score == 8.0"],
+            filters=["players.raw_score == 8.0"],
         )
     )
     assert r2.data[0]["players.log2_score_max"] == pytest.approx(_math.log2(8.0))
@@ -2964,7 +2964,7 @@ async def test_dev1341_count_over_nullif_max_executes(integration_env):
         name="filtered",
         population="orders",
         dimensions=[QueryDimension(field="orders.status"), QueryDimension(field="orders.amount")],
-        filter=["orders.status == 'completed'"],
+        filters=["orders.status == 'completed'"],
     )
     summary = SlayerQuery(
         population="filtered",
@@ -3518,7 +3518,7 @@ async def test_model_filter_with_json_extract_runs(tmp_path):
 
 
 async def test_query_filter_with_lower_function_runs(integration_env):
-    """``SlayerQuery.filter`` accepts ``lower(...)`` via SCALAR_PASSTHROUGH
+    """``SlayerQuery.filters`` accepts ``lower(...)`` via SCALAR_PASSTHROUGH
     and matches case-insensitively at runtime."""
     engine = integration_env
 
@@ -3529,14 +3529,14 @@ async def test_query_filter_with_lower_function_runs(integration_env):
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["lower(orders.status) = 'completed'"],
+        filters=["lower(orders.status) = 'completed'"],
     )
     response = await engine.execute(query)
     assert response.data[0]["orders._count"] == 3
 
 
 async def test_query_filter_with_replace_runs(integration_env):
-    """``replace(...)`` in a ``SlayerQuery.filter`` predicate
+    """``replace(...)`` in a ``SlayerQuery.filters`` predicate
     runs end-to-end on SQLite. Pre-fix, ``sqlglot.parse_one`` falls back
     to a ``Command`` (REPLACE INTO) parse and the emitted SQL is
     malformed; ``SQLGenerator._parse_predicate`` wraps in SELECT
@@ -3548,7 +3548,7 @@ async def test_query_filter_with_replace_runs(integration_env):
     query = SlayerQuery(
         population="orders",
         metrics=[QueryMetric(metric="count(orders.*)")],
-        filter=["replace(orders.status, ',', '') = 'completed'"],
+        filters=["replace(orders.status, ',', '') = 'completed'"],
     )
     response = await engine.execute(query)
     assert response.data[0]["orders._count"] == 3
@@ -3568,7 +3568,7 @@ async def test_filter_renamed_measure_colon_syntax(integration_env):
         metrics=[
             QueryMetric(metric="count_distinct(orders.customer_id)", alias="num_customers"),
         ],
-        filter=["count_distinct(orders.customer_id) >= 2"],
+        filters=["count_distinct(orders.customer_id) >= 2"],
     )
     response = await engine.execute(query)
 
@@ -3888,7 +3888,7 @@ async def test_dev1539_where_multiterm_filter_emits_outer_parens(composite_score
     query = SlayerQuery(
         population="entities",
         dimensions=[QueryDimension(field="entities.id")],
-        filter=["entities.score > 7"],
+        filters=["entities.score > 7"],
     )
     response = await engine.execute(query)
     surviving_ids = {row["entities.id"] for row in response.data}
@@ -3942,7 +3942,7 @@ async def test_dev1539_having_multiterm_measure_emits_outer_parens(composite_sco
         population="entities",
         dimensions=[QueryDimension(field="entities.id")],
         metrics=[QueryMetric(metric="wavg(entities.a)", alias="wavg_a")],
-        filter=["wavg_a > 0"],
+        filters=["wavg_a > 0"],
     )
     response = await engine.execute(query)
     # Row 1: SUM(10*10)/NULLIF(SUM(10),0) = 100/10 = 10 > 0 ✓

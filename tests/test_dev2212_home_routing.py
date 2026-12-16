@@ -80,7 +80,7 @@ async def test_a_named_population_routes_a_home_spelled_in_another_case(engine) 
 
 async def test_a_filter_restricting_a_home_is_routed_from_that_home(engine) -> None:
     resp = await run(engine, dimensions=["regions.name"], metrics=["orders.total_revenue"],
-                     filter=["customers.segment = 'retail'"])
+                     filters=["customers.segment = 'retail'"])
     assert table(resp, "regions.name", "orders.total_revenue") == rows(("North", 100), ("South", 300))
 
 
@@ -89,7 +89,7 @@ async def test_a_named_population_refuses_a_filter_it_cannot_route(engine, condi
     # regions reaches customers and orders by two routes, neither to-one: the restriction is ambiguous.
     with pytest.raises(UnresolvableDimensionRelationshipError):
         await run(engine, population="regions", dimensions=["regions.name"], metrics=["orders.total_revenue"],
-                  filter=[condition])
+                  filters=[condition])
 
 
 async def test_a_named_population_planned_on_its_home_keeps_its_datasource(engine, tmp_path) -> None:

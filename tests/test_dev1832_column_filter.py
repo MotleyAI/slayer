@@ -161,7 +161,7 @@ class TestSingleColumnUnchanged:
                 population="tsales", dimensions=[QueryDimension(field="tsales.amt")],
                 metrics=[_metric("count(tsales.id)")]),
             "filter": SlayerQuery(
-                population="tsales", metrics=[_metric("count(tsales.id)")], filter=["tsales.amt > 0"]),
+                population="tsales", metrics=[_metric("count(tsales.id)")], filters=["tsales.amt > 0"]),
             "last": SlayerQuery(population="tsales", metrics=[_metric("last(tsales.amt)")]),
         }[position]
         sql = await gen(query, datasets=[model])
@@ -223,7 +223,7 @@ class TestFilteredColumnPositions:
         expected = sum(r[4] for r in _SALES_ROWS
                        if r[3] == "Q" and r[4] is not None and r[4] > 10)
         resp = await exec_backend.execute(
-            sales_q(metrics=[_metric("sum(sales.amount)")], filter=["sales.q_amount > 10"]))
+            sales_q(metrics=[_metric("sum(sales.amount)")], filters=["sales.q_amount > 10"]))
         assert float(resp.data[0]["m"]) == pytest.approx(expected)
 
     async def test_order_reads_masked_value(self, exec_backend) -> None:

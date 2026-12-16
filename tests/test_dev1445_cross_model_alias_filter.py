@@ -122,7 +122,7 @@ async def test_dev1445_alias_filter_matches_dotted_filter(engine: Tuple[SlayerQu
             "population": "orders",
             "dimensions": ["customers.region"],
             "metrics": [{"metric": "sum(customers.revenue)", "alias": "rev"}],
-            "filter": ["rev >= 80"],
+            "filters": ["rev >= 80"],
         })
     )
     dotted = await eng.execute(
@@ -130,7 +130,7 @@ async def test_dev1445_alias_filter_matches_dotted_filter(engine: Tuple[SlayerQu
             "population": "orders",
             "dimensions": ["customers.region"],
             "metrics": [{"metric": "sum(customers.revenue)", "alias": "rev"}],
-            "filter": ["sum(customers.revenue) >= 80"],
+            "filters": ["sum(customers.revenue) >= 80"],
         })
     )
 
@@ -166,7 +166,7 @@ async def test_dev1445_filter_actually_applies(engine: Tuple[SlayerQueryEngine, 
             "population": "orders",
             "dimensions": ["customers.region"],
             "metrics": [{"metric": "sum(customers.revenue)", "alias": "rev"}],
-            "filter": ["rev >= 80"],
+            "filters": ["rev >= 80"],
         })
     )
 
@@ -193,7 +193,7 @@ async def test_dev1445_both_filter_forms_share_one_cte(engine: Tuple[SlayerQuery
         "population": "orders",
         "dimensions": ["customers.region"],
         "metrics": [{"metric": "sum(customers.revenue)", "alias": "rev"}],
-        "filter": ["rev >= 80", "sum(customers.revenue) >= 80"],
+        "filters": ["rev >= 80", "sum(customers.revenue) >= 80"],
     })
     # Idempotent: giving both filter forms is the same as giving one.
     both = await eng.execute(query)

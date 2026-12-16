@@ -113,7 +113,7 @@ class TestSingleStage:
         q = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "sum(orders.amount)"}],
-            "filter": ["orders.status == 'paid'"],
+            "filters": ["orders.status == 'paid'"],
         })
         planned = plan_query(query=q, bundle=_bundle())
         # One typed mask per filter conjunct.

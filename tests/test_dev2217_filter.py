@@ -188,7 +188,7 @@ async def engine(tmp_path: Path) -> AsyncGenerator[SlayerQueryEngine]:
 
 
 def _query(filter_text: str) -> dict[str, object]:
-    return {"metrics": ["orders.total_revenue"], "filter": filter_text}
+    return {"metrics": ["orders.total_revenue"], "filters": [filter_text]}
 
 
 @pytest.mark.parametrize("filter_text", sorted(ADMITTED))
@@ -238,8 +238,8 @@ async def test_a_filter_without_fields_reaches_unconnected_metrics(tmp_path: Pat
     """A filter without fields reaches unconnected metrics."""
     async with fixture_engine(tmp_path, "retail") as engine:
         response = await strict(engine, {"metrics": ["orders.total_revenue", "tickets.ticket_count"],
-                                         "filter": "FALSE"})
-    assert response.data == [{"total_revenue": None, "ticket_count": 0}]
+                                         "filters": ["FALSE"]})
+    assert response.data == [{"orders.total_revenue": None, "tickets.ticket_count": 0}]
 
 
 async def test_a_whole_in_list_variable_binds_as_native_binding_does(engine: SlayerQueryEngine) -> None:

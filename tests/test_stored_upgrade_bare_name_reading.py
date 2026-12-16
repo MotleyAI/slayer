@@ -74,7 +74,7 @@ async def _stages(storage: StorageBackend, name: str) -> list[SlayerQuery]:
 def _texts(query: SlayerQuery) -> dict[str, list[Any]]:
     return {
         "metrics": [(m.metric, m.alias) for m in query.metrics or []],
-        "filter": list(query.filter or []),
+        "filter": list(query.filters or []),
     }
 
 

@@ -36,7 +36,7 @@ async def engine(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEng
 async def _filtered_equals_restricted(engine: SlayerQueryEngine, expression: str, **kw) -> None:
     """``expression FILTER (WHERE paid)`` equals ``expression`` over a query restricted to the paid rows."""
     filtered = await engine.execute(q(metrics=[m(f"{expression} FILTER (WHERE {PAID})")], **kw))
-    restricted = await engine.execute(q(metrics=[m(expression)], filter=[PAID], **kw))
+    restricted = await engine.execute(q(metrics=[m(expression)], filters=[PAID], **kw))
     key = lambda r: tuple(str(v) for k, v in sorted(r.items()) if k != "v")  # noqa: E731
     got = {key(r): num(r["v"]) for r in filtered.data}
     want = {key(r): num(r["v"]) for r in restricted.data}
@@ -132,7 +132,7 @@ class TestFilterPositions:
     @MODULE_LOOP
     async def test_post_aggregate_filter(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(dimensions=["orders.region"], metrics=[m("count(orders.*)")],
-                                      filter=[f"count(orders.*) FILTER (WHERE {PAID}) > 1"]))
+                                      filters=[f"count(orders.*) FILTER (WHERE {PAID}) > 1"]))
         assert set(by_key(resp, "region")) == {"EU"}
 
     @MODULE_LOOP

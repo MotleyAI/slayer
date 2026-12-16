@@ -2,7 +2,9 @@
 
 import pytest
 
-from slayer.storage.document_keys import CURRENT_KEYS, LEGACY_KEYS, VOCABULARY_VERSIONS, keys_for
+from slayer.storage.document_keys import (
+    CURRENT_KEYS, FILTERS_VERSION, LEGACY_KEYS, SINGULAR_FILTER_KEYS, VOCABULARY_VERSIONS, keys_for,
+)
 from slayer.storage.granularity_rename import memory_source_dataset, rename_in_dataset, rename_in_memory
 from slayer.storage.mode_b_texts import rewrite_dataset_doc, rewrite_memory_doc
 
@@ -11,7 +13,12 @@ from slayer.storage.mode_b_texts import rewrite_dataset_doc, rewrite_memory_doc
 def test_keys_switch_at_the_vocabulary_version(entity: str) -> None:
     first = VOCABULARY_VERSIONS[entity]
     assert keys_for(entity=entity, version=first - 1) == LEGACY_KEYS
-    assert keys_for(entity=entity, version=first) == CURRENT_KEYS
+    assert keys_for(entity=entity, version=first) == SINGULAR_FILTER_KEYS
+
+
+def test_a_query_spells_filters_from_its_filters_version() -> None:
+    assert keys_for(entity="SlayerQuery", version=FILTERS_VERSION - 1) == SINGULAR_FILTER_KEYS
+    assert keys_for(entity="SlayerQuery", version=FILTERS_VERSION) == CURRENT_KEYS
 
 
 def _upper(text: str) -> str:
@@ -30,12 +37,12 @@ def test_mode_b_walk_reads_legacy_keys() -> None:
 
 def test_mode_b_walk_reads_current_keys() -> None:
     doc = {"metrics": [{"name": "m", "expression": "sum(x)"}],
-           "source_queries": [{"population": "o", "metrics": [{"metric": "count(*)"}], "filter": ["a > 1"]}]}
+           "source_queries": [{"population": "o", "metrics": [{"metric": "count(*)"}], "filters": ["a > 1"]}]}
     out = rewrite_dataset_doc(doc, _upper, keys=CURRENT_KEYS)
     assert out["metrics"][0]["expression"] == "SUM(X)"
     stage = out["source_queries"][0]
     assert stage["metrics"][0]["metric"] == "COUNT(*)"
-    assert stage["filter"] == ["A > 1"]
+    assert stage["filters"] == ["A > 1"]
 
 
 def test_mode_b_walk_leaves_the_other_spelling_alone() -> None:

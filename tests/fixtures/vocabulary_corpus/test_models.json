@@ -1222,7 +1222,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "status = '{val}'"
     ],
     "variables": {
@@ -1318,7 +1318,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "customers.orders.status = 'paid'"
     ]
    }
@@ -1337,7 +1337,7 @@
     "metrics": [
      "count(*)"
     ],
-    "filter": [
+    "filters": [
      "reorders.status = 'active'"
     ]
    }

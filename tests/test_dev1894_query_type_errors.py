@@ -164,13 +164,13 @@ FAMILY_CASES = [
     ("position-typing",
      lambda: (SlayerQuery(
          population="orders", time_dimensions=_MONTH, metrics=[QueryMetric(metric="count(orders.*)")],
-         filter=["widgets.weight > count(orders.*)"],
+         filters=["widgets.weight > count(orders.*)"],
      ), [_orders(), _widgets()]),
      PositionTypingError, None, True),
     ("raw-rows",
      lambda: (SlayerQuery(
          population="orders", dimensions=[QueryDimension(field="orders.status")],
-         filter=["sum(orders.amount) > 100"], distinct_dimension_values=False,
+         filters=["sum(orders.amount) > 100"], distinct_dimension_values=False,
      ), [_orders()]),
      DistinctDimensionValuesError, "filter 'sum(orders.amount) > 100'", True),
     ("time-dimension-column",

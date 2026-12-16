@@ -32,7 +32,7 @@ class TestRoutedFilterPathE2E:
         query = SlayerQuery(
             population="orders_x",
             metrics=[_TWO_HOP_AGG],
-            filter=["customers_v2.regions.name = 'x'"],
+            filters=["customers_v2.regions.name = 'x'"],
         )
         sql = await _gen(query, regions_extra=_REGIONS_EXTRA)
         _assert_valid_sql(sql)
@@ -43,7 +43,7 @@ class TestRoutedFilterPathE2E:
         query = SlayerQuery(
             population="orders_x",
             metrics=[_TWO_HOP_AGG],
-            filter=["customers_v2.regions.pop_x2 > 5"],
+            filters=["customers_v2.regions.pop_x2 > 5"],
         )
         sql = await _gen(query, regions_extra=_REGIONS_EXTRA)
         _assert_valid_sql(sql)
@@ -58,7 +58,7 @@ class TestRoutedFilterPathE2E:
         query = SlayerQuery(
             population="orders_x",
             metrics=[_TWO_HOP_AGG],
-            filter=["customers_v2.status = 'x'"],
+            filters=["customers_v2.status = 'x'"],
         )
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
@@ -79,7 +79,7 @@ class TestRoutedFilterPathE2E:
         query = SlayerQuery(
             population="orders_x",
             metrics=[_TWO_HOP_AGG],
-            filter=["customers_v2.ltv_x2 > 5"],
+            filters=["customers_v2.ltv_x2 > 5"],
         )
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")

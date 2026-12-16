@@ -465,7 +465,7 @@ class TestAdjacentParallelParity:
         engine = await self._engine(tmp_path)
         q = SlayerQuery(
             population="Root", dimensions=["Root.tgt_grp"],
-            filter=["Target.aov > 0"], distinct_dimension_values=False,
+            filters=["Target.aov > 0"], distinct_dimension_values=False,
         )
         with pytest.raises(DistinctDimensionValuesError):
             await _cols_sql(engine, q)

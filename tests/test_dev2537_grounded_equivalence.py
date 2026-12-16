@@ -24,10 +24,10 @@ REGION = "orders.region"
 
 
 async def test_the_filter_equals_the_grounded_computed_dimension(exec_engine) -> None:
-    got = table(await run(exec_engine, dimensions=[REGION], metrics=[N, S], filter=[ABOVE_UNGRAINED_AVG]))
+    got = table(await run(exec_engine, dimensions=[REGION], metrics=[N, S], filters=[ABOVE_UNGRAINED_AVG]))
     grounded = table(
         await run(exec_engine, dimensions=[REGION, workaround(ABOVE_REGION_AVG)], metrics=[N, S],
-                  filter=[WORKAROUND_FILTER]),
+                  filters=[WORKAROUND_FILTER]),
         drop=("above",),
     )
     assert got == grounded == [{REGION: "North", "n": 2, "s": 70.0}]
@@ -36,7 +36,7 @@ async def test_the_filter_equals_the_grounded_computed_dimension(exec_engine) ->
 async def test_the_ungrained_computed_dimension_stays_refused(exec_engine) -> None:
     dimensions = [REGION, workaround(ABOVE_UNGRAINED_AVG)]
     with pytest.raises(ComputedDimensionError):
-        await run(exec_engine, dimensions=dimensions, metrics=[N], filter=[WORKAROUND_FILTER])
+        await run(exec_engine, dimensions=dimensions, metrics=[N], filters=[WORKAROUND_FILTER])
 
 
 class TestCell:

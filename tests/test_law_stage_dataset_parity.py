@@ -77,7 +77,7 @@ CASES: dict[str, _Case] = {
         q(name="b", population="a", dimensions=["a.CID"], metrics=[m("sum(a.revenue)", "rev_b")])]),
     "set_query": _Case(target="u", stages=[
         _stage("s1", dimensions=["orders.customer_id"], metrics=[]),
-        _stage("s2", dimensions=["orders.customer_id"], metrics=[], filter=["orders.amount > 10"]),
+        _stage("s2", dimensions=["orders.customer_id"], metrics=[], filters=["orders.amount > 10"]),
         SetQuery.model_validate({"name": "u", "operation": "union", "inputs": ["s1", "s2"]})]),
     "renamed_pass_through_key": _Case(target="s", key="cid", datasets=with_datasets(_renamed_orders()),
                                       stages=[_stage(dimensions=["orders.cid"])]),

@@ -397,7 +397,7 @@ def seed_server(cursor: Any, *, dialect: str) -> None:
 async def check_server_forms(engine: SlayerQueryEngine) -> None:
     """Every SQL-form predicate as a filter, and the forms the spec pins on every Tier-1 dialect."""
     for pred, expected in PREDICATES:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=[pred]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=[pred]))
         assert ids(resp) == expected, (pred, resp.sql)
     for expr, values in VALUES:
         resp = await engine.execute(q(dimensions=["orders.id", {"field": expr, "alias": "x"}]))

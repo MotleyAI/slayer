@@ -552,7 +552,7 @@ class TestFrameBoundEquivalenceValues:
                 field="orders.created_at",
                 granularity=TimeGranularity.MONTH,
                 date_range=date_range,
-            )], "metrics": [{"metric": "sum(orders.revenue, window='90d')", "alias": "rev_90d"}], "filter": filters})
+            )], "metrics": [{"metric": "sum(orders.revenue, window='90d')", "alias": "rev_90d"}], "filters": filters})
         return _by_month(await engine.execute(query=query), "rev_90d")
 
     async def test_date_range_and_explicit_filter_agree(
@@ -627,7 +627,7 @@ class TestFrameBoundEquivalenceValues:
                 metrics=[{
                     "metric": "time_shift(sum(orders.revenue), -1, 'month')", "alias": "prev",
                 }],
-                filter=filters,
+                filters=filters,
             )
             return _by_month(await frame_bound_engine.execute(query=query), "prev")
 

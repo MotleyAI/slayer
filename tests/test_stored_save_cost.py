@@ -226,7 +226,7 @@ async def _rewriting_store(base: Path) -> StorageBackend:
     _regions_file(base)
     await storage.save_dataset(SlayerDataset(name="by_region", data_source=DS, source_queries=[
         SlayerQuery.model_validate({"population": "regions", "dimensions": ["name"],
-                                    "metrics": [{"metric": "count(*)", "alias": "title"}], "filter": ["title > 1"]})]))
+                                    "metrics": [{"metric": "count(*)", "alias": "title"}], "filters": ["title > 1"]})]))
     _written_before_qualified(next(base.rglob("by_region.dataset.yaml")))
     return make_storage("yaml", base)
 
@@ -235,11 +235,11 @@ async def test_the_index_rebuilds_after_a_peer_its_stage_rewrite_read_changes(tm
     reopened = await _rewriting_store(tmp_path)
     stage = query_stages((await reopened._folder_index(DS)).datasets["by_region"].source_queries)
     assert stage is not None
-    assert stage[0].filter == ["title > 1"]  # the stage's alias: regions has no field title
+    assert stage[0].filters == ["title > 1"]  # the stage's alias: regions has no field title
     _regions_file(tmp_path, columns=[{"name": "title", "type": "TEXT"}])
     stage = query_stages((await reopened._folder_index(DS)).datasets["by_region"].source_queries)
     assert stage is not None
-    assert stage[0].filter == ["regions.title > 1"]
+    assert stage[0].filters == ["regions.title > 1"]
 
 
 async def test_an_index_whose_peers_changed_while_read_is_not_cached(tmp_path: Path,
@@ -257,7 +257,7 @@ async def test_an_index_whose_peers_changed_while_read_is_not_cached(tmp_path: P
     _regions_file(tmp_path)  # back as it was before the build
     stage = query_stages((await reopened._folder_index(DS)).datasets["by_region"].source_queries)
     assert stage is not None
-    assert stage[0].filter == ["title > 1"]
+    assert stage[0].filters == ["title > 1"]
 
 
 async def test_a_peer_with_mixed_key_types_does_not_break_the_index(tmp_path: Path) -> None:

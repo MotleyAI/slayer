@@ -448,7 +448,7 @@ class TestBounds:
     async def test_bound_filters_bound_the_spine(self, engine) -> None:
         resp = await engine.execute(spine_query(
             metrics=TWO_FACTS, date_range=None,
-            filter=["time_spine.timestamp >= '2025-04-01'", "time_spine.timestamp < '2025-07-01'"],
+            filters=["time_spine.timestamp >= '2025-04-01'", "time_spine.timestamp < '2025-07-01'"],
         ))
         assert by_bucket(resp, ["o", "r", "n"]) == {k: TWO_FACT_ROWS[k] for k in MONTHS[3:]}
 
@@ -503,7 +503,7 @@ class TestBounds:
 class TestFilters:
     @MODULE_LOOP
     async def test_a_fact_filter_keeps_every_month(self, engine) -> None:
-        resp = await engine.execute(spine_query(metrics=TWO_FACTS[:2], filter=["orders.amount > 60"]))
+        resp = await engine.execute(spine_query(metrics=TWO_FACTS[:2], filters=["orders.amount > 60"]))
         assert by_bucket(resp, ["o", "r"]) == {
             "2025-01": (100.0, None), "2025-02": (70.0, 20.0), "2025-03": (None, None),
             "2025-04": (None, None), "2025-05": (None, 5.0), "2025-06": (None, None),
@@ -511,7 +511,7 @@ class TestFilters:
 
     @MODULE_LOOP
     async def test_a_filter_on_p_keeps_every_month(self, engine) -> None:
-        resp = await engine.execute(_per_group(filter=["customers.region = 'N'"]))
+        resp = await engine.execute(_per_group(filters=["customers.region = 'N'"]))
         assert by_bucket(resp, ["o", "r"], by=["region"]) == {
             k: v for k, v in PER_GROUP_ROWS.items() if k[0] == "N"
         }
@@ -522,14 +522,14 @@ class TestFilters:
         ["time_spine.timestamp >= '2025-01-01' and time_spine.timestamp < '2025-04-01' and customers.region = 'N'"],
     ], ids=["separate", "one-conjunction"])
     async def test_bounds_and_a_p_filter(self, engine, filters) -> None:
-        resp = await engine.execute(spine_query(metrics=PER_GROUP, date_range=None, filter=filters))
+        resp = await engine.execute(spine_query(metrics=PER_GROUP, date_range=None, filters=filters))
         assert by_bucket(resp, ["o", "r"]) == {
             "2025-01": (100.0, None), "2025-02": (70.0, 20.0), "2025-03": (None, None),
         }
 
     @MODULE_LOOP
     async def test_non_bound_spine_filter(self, engine) -> None:
-        query = spine_query(metrics=TWO_FACTS, filter=["date_part('day_of_week', time_spine.timestamp) = 1"])
+        query = spine_query(metrics=TWO_FACTS, filters=["date_part('day_of_week', time_spine.timestamp) = 1"])
         with pytest.raises(QueryTypeError) as exc:
             await engine.execute(query, dry_run=True)
         msg = str(exc.value)

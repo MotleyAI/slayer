@@ -145,7 +145,7 @@ class TestTemplateNaming:
     async def test_filter_and_order_by_template_name(self, exec_engine) -> None:
         resp = await exec_engine.execute(q(
             dimensions=["orders.region"], metrics=["sum(orders.amount) * {k}"],
-            filter=["orders.amount_sum_k > 550"], order=[{"field": "orders.amount_sum_k", "direction": "desc"}],
+            filters=["orders.amount_sum_k > 550"], order=[{"field": "orders.amount_sum_k", "direction": "desc"}],
             variables={"k": 10},
         ))
         assert [(r["orders.region"], r["orders.amount_sum_k"]) for r in resp.data] == [
@@ -155,7 +155,7 @@ class TestTemplateNaming:
     async def test_filter_and_order_by_substituted_formula_text(self, exec_engine) -> None:
         resp = await exec_engine.execute(q(
             dimensions=["orders.region"], metrics=["sum(orders.amount) * {k}"],
-            filter=["sum(orders.amount) * {k} > 550"], order=[{"field": "sum(orders.amount) * {k}", "direction": "desc"}],
+            filters=["sum(orders.amount) * {k} > 550"], order=[{"field": "sum(orders.amount) * {k}", "direction": "desc"}],
             variables={"k": 10},
         ))
         assert [set(r) for r in resp.data] == [{"orders.region", "orders.amount_sum_k"}] * 2
@@ -163,7 +163,7 @@ class TestTemplateNaming:
 
     async def test_computed_dimension_template_name(self, exec_engine) -> None:
         resp = await exec_engine.execute(q(
-            dimensions=["orders.amount * {k}"], metrics=["count(orders.*)"], filter=["orders.amount_k > 450"], variables={"k": 10},
+            dimensions=["orders.amount * {k}"], metrics=["count(orders.*)"], filters=["orders.amount_k > 450"], variables={"k": 10},
         ))
         assert {float(r["orders.amount_k"]) for r in resp.data} == {600.0}
 
@@ -265,7 +265,7 @@ class TestErrors:
             await exec_engine.execute(query)
 
     async def test_escaped_braces_reach_binding(self, exec_engine) -> None:
-        query = q(metrics=["sum(orders.amount)"], filter=["amount > {{k}}"])
+        query = q(metrics=["sum(orders.amount)"], filters=["amount > {{k}}"])
         with pytest.raises(UnresolvedPlaceholderError) as info:
             await exec_engine.execute(query)
         msg = str(info.value)

@@ -212,7 +212,7 @@ class TestForwardDerivedGrainShape:
             population="orders_x",
             dimensions=["customers_v2.deep_pop"],
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["customers_v2.deep_pop > 50"],
+            filters=["customers_v2.deep_pop > 50"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -502,7 +502,7 @@ class TestUnchangedBehaviourGuards:
         query = SlayerQuery(
             population="orders_x",
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["customers_v2.deep_pop > 1"],
+            filters=["customers_v2.deep_pop > 1"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -750,7 +750,7 @@ class TestDerivedGrainExecution:
             population="orders_x",
             dimensions=["customers_v2.deep_pop"],
             metrics=[QueryMetric(metric="last(customers_v2.lifetime_value, customers_v2.signup_at)")],
-            filter=["customers_v2.lifetime_value < 25"],
+            filters=["customers_v2.lifetime_value < 25"],
         ))
         by_pop = {r["customers_v2.deep_pop"]: r for r in resp.data}
         key = "customers_v2.lifetime_value_last_signup_at"

@@ -268,7 +268,7 @@ def test_a_native_expression_still_reads_a_keyword_named_field(word: str) -> Non
     parsed = parse_expr(word)
     assert isinstance(parsed, Ref)
     assert parsed.name == word
-    query = SlayerQuery.model_validate({"population": "kw", "dimensions": [f"kw.{word}"], "filter": [f"kw.{word} > 0"]})
+    query = SlayerQuery.model_validate({"population": "kw", "dimensions": [f"kw.{word}"], "filters": [f"kw.{word} > 0"]})
     assert [d.field for d in query.dimensions or []] == [f"kw.{word}"]
 
 

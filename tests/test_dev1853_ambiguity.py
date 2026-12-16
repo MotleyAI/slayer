@@ -60,7 +60,7 @@ class TestParallelEdgesFailClosed:
     async def test_filter_path_fails_closed(self, unnamed_engine) -> None:
         query = SlayerQuery(
             population="orders", dimensions=["orders.status"],
-            filter=["orders.customers.tier = 'gold'"])
+            filters=["orders.customers.tier = 'gold'"])
         with pytest.raises(AmbiguousRelationshipPathError):
             await unnamed_engine.execute(query)
 

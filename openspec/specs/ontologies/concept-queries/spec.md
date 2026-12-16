@@ -264,7 +264,7 @@ A saved query or query-backed dataset holding a concept query SHALL be stored as
 - **THEN** the export holds the query as written, and the read returns the largest average
 
 #### Scenario: A refinement of a saved concept query
-- **WHEN** that saved query runs by name with the refinement `{"filter": "Airport.city.name = 'Atlanta'"}`
+- **WHEN** that saved query runs by name with the refinement `{"filters": "Airport.city.name = 'Atlanta'"}`
 - **THEN** it returns Atlanta's airports only
 
 #### Scenario: A refinement cannot set the ontology

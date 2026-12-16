@@ -71,7 +71,7 @@ class TestPopulationRestriction:
     async def test_association_filter_restricts_shifted_evaluation(self, exec_engine) -> None:
         resp = await exec_engine.execute(orders_q(
             dimensions=["orders.status"], time_dimensions=month_td("orders"),
-            filter=[f"{EVENT_VALUE} > 40"],
+            filters=[f"{EVENT_VALUE} > 40"],
             metrics=[QueryMetric(metric=f"time_shift({SHARE}, -1)", alias="t")]))
         _assert_cells(_cells(resp, "orders.status"), ASSOC_FILTER_SHARE)
 

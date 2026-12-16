@@ -107,7 +107,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "status == 'paid'"
     ]
    }

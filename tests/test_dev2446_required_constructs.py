@@ -149,10 +149,10 @@ def _strict_code(row: Row) -> str | None:
 
 @pytest.mark.parametrize("row", ROWS, ids=lambda r: r.id)
 async def test_strict_judgement(strict_engine: SlayerQueryEngine, row: Row) -> None:
-    query = {"metrics": ["orders.n"], "filter": f"orders.id = 3 AND ({row.expression}) IS NOT NULL"}
+    query = {"metrics": ["orders.n"], "filters": [f"orders.id = 3 AND ({row.expression}) IS NOT NULL"]}
     code = _strict_code(row)
     if code is not None:
         await strict_error(strict_engine, query, code)
         return
     response = await strict(strict_engine, query)
-    assert response.data == [{"n": 0 if row.value is None else 1}]
+    assert response.data == [{"orders.n": 0 if row.value is None else 1}]

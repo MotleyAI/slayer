@@ -483,7 +483,7 @@ async def check_server_scenarios(engine: SlayerQueryEngine) -> None:
 
     async def count(filt: str, model: str = "orders") -> int:
         resp = await engine.execute(SlayerQuery.model_validate({
-            "population": model, "metrics": [{"metric": f"count({model}.*)", "alias": "n"}], "filter": [filt]}))
+            "population": model, "metrics": [{"metric": f"count({model}.*)", "alias": "n"}], "filters": [filt]}))
         return int(resp.data[0]["n"])
 
     assert await count("created_at >= date_add(current_date(), -30, 'day')", model="recent") == 1

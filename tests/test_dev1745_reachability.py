@@ -418,7 +418,7 @@ class TestInlineScalarsAreNotReferences:
                 "population": "orders",
                 "dimensions": [{"field": "orders.amount", "alias": "amount"}],
                 "metrics": [{"metric": "percentile(orders.amount, p=0.9)", "alias": "p90"}],
-                "filter": ["percentile(orders.amount, p=0.9) > 100"],
+                "filters": ["percentile(orders.amount, p=0.9) > 100"],
             }),
             bundle=_bundle(),
         )

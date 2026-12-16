@@ -453,7 +453,7 @@ class TestEscapingEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "t",
                 "metrics": [{"metric": "sum(t.amount)"}],
-                "filter": ["t.status = '{v}'"],
+                "filters": ["t.status = '{v}'"],
                 "variables": {"v": "a\\b"},
             })
             resp = await engine.execute(q)
@@ -466,7 +466,7 @@ class TestEscapingEndToEnd:
     async def test_mode_b_query_filter_matches_only_its_row(
         self, value: str, expected: float
     ) -> None:
-        # Mode-B: SlayerQuery.filter bind the value as a literal; quote values round-trip.
+        # Mode-B: SlayerQuery.filters bind the value as a literal; quote values round-trip.
         model = SlayerDataset(
             name="t",
             sql_table="t",
@@ -482,7 +482,7 @@ class TestEscapingEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "t",
                 "metrics": [{"metric": "sum(t.amount)"}],
-                "filter": ["t.status = '{v}'"],
+                "filters": ["t.status = '{v}'"],
                 "variables": {"v": value},
             })
             resp = await engine.execute(q)
@@ -1014,7 +1014,7 @@ class TestQueryFilterRegression:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region = '{region}'"],
+                "filters": ["orders.region = '{region}'"],
                 "variables": {"region": "EU"},
             })
             resp = await engine.execute(q)
@@ -1028,7 +1028,7 @@ class TestQueryFilterRegression:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.status = '{status}'"],
+                "filters": ["orders.status = '{status}'"],
                 "variables": {"status": "O'Brien"},
             })
             resp = await engine.execute(q)
@@ -1466,7 +1466,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region in ({regions})"],
+                "filters": ["orders.region in ({regions})"],
                 "variables": {"regions": ["US", "CA"]},
             })
             resp = await engine.execute(q)
@@ -1482,7 +1482,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region in ({regions})"],
+                "filters": ["orders.region in ({regions})"],
                 "variables": {"regions": ["EU"]},
             })
             resp = await engine.execute(q)
@@ -1496,7 +1496,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region not in ({regions})"],
+                "filters": ["orders.region not in ({regions})"],
                 "variables": {"regions": ["US"]},
             })
             resp = await engine.execute(q)
@@ -1513,7 +1513,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region in ({regions})"],
+                "filters": ["orders.region in ({regions})"],
                 "variables": {"regions": ["EU", "CA"]},
             })
             resp = await engine.execute(q, variables={"regions": ["US"]})
@@ -1529,7 +1529,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.status in ({statuses})"],
+                "filters": ["orders.status in ({statuses})"],
                 "variables": {"statuses": ["O'Brien"]},
             })
             resp = await engine.execute(q)
@@ -1854,7 +1854,7 @@ class TestModeBControlCharsEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "t",
                 "metrics": [{"metric": "sum(t.amount)"}],
-                "filter": ["t.status = '{v}'"],
+                "filters": ["t.status = '{v}'"],
                 "variables": {"v": value},
             })
             resp = await engine.execute(q)

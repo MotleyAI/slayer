@@ -127,8 +127,8 @@ def respell_spine(query: SlayerQuery, *, keep: Callable[[str], bool]) -> Tuple[S
             td.model_copy(update={"field": r.text(td.field)}) for td in query.time_dimensions]
     if query.metrics is not None:
         update["metrics"] = [r.metric(m) for m in query.metrics]
-    if query.filter is not None:
-        update["filter"] = map_filter(query.filter, r.text)
+    if query.filters is not None:
+        update["filters"] = map_filter(query.filters, r.text)
     if query.order is not None:
         update["order"] = [r.order(o) for o in query.order]
     if query.main_time_dimension is not None:

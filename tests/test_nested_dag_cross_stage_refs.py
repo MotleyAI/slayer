@@ -473,7 +473,7 @@ class TestCrossStageFilter:
                 "population": "s1",
                 "dimensions": ["s1.customers__regions__name"],
                 "metrics": [{"metric": "count(s1.*)"}],
-                "filter": ["s1.customers__regions__name = 'West'"],
+                "filters": ["s1.customers__regions__name = 'West'"],
             })
             resp = await engine.execute(query=[inner, outer], dry_run=True)
             sql = resp.sql or ""
@@ -511,7 +511,7 @@ class TestCrossStageFilter:
             "population": "s1",
             "dimensions": ["s1.customers__regions__name"],
             "metrics": [{"metric": "count(s1.*)"}],
-            "filter": ["s1.customers__regions__name = 'West'"],
+            "filters": ["s1.customers__regions__name = 'West'"],
         })
         resp = await engine.execute(query=[inner, outer])
         assert resp.row_count == 1, f"got {resp.row_count} rows: {resp.data}"
@@ -1022,7 +1022,7 @@ class TestCrossModelInterceptRenameBookkeeping:
             outer = SlayerQuery.model_validate({
                 "population": "s1",
                 "metrics": [{"metric": "sum(s1.customers__revenue_sum)", "alias": "rev"}],
-                "filter": ["sum(s1.customers__revenue_sum) > 100"],
+                "filters": ["sum(s1.customers__revenue_sum) > 100"],
             })
             resp = await engine.execute(query=[inner, outer], dry_run=True)
             sql = resp.sql or ""
@@ -1178,7 +1178,7 @@ class TestCrossModelInterceptDuplicateQfieldGuard:
             outer = SlayerQuery.model_validate({
                 "population": "s1",
                 "metrics": [{"metric": "sum(customers.revenue)"}],
-                "filter": ["sum(customers.revenue) > 100"],
+                "filters": ["sum(customers.revenue) > 100"],
             })
             resp = await engine.execute(query=[inner, outer], dry_run=True)
             _assert_reads_unrelated_customers(resp)

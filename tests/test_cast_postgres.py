@@ -128,7 +128,7 @@ async def test_array_cast_is_a_list(pg) -> None:
 async def test_zoned_timestamp_with_precision_executes(pg) -> None:
     resp = await pg[0].execute(q(
         dimensions=["orders.id", {"field": "CAST(orders.created_at AS TIMESTAMP(6) WITH TIME ZONE)", "alias": "x"}],
-        filter=["orders.id = 1"], distinct_dimension_values=False,
+        filters=["orders.id = 1"], distinct_dimension_values=False,
     ))
     assert len(resp.data) == 1, resp.sql
     assert by_key(resp, "id", "x")[1] is not None, resp.sql

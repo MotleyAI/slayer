@@ -35,17 +35,24 @@ LEGACY_KEYS = DocumentKeys(
 CURRENT_KEYS = DocumentKeys(
     fields="fields", metrics="metrics", relationships="relationships", expression="expression",
     raw_expression="raw_expression", to="to", population="population", query_metrics="metrics",
-    query_metric_text="metric", dimension_text="field", query_filter="filter",
+    query_metric_text="metric", dimension_text="field", query_filter="filters",
     time_field="field", order_field="field", datatype="datatype",
 )
+#: The 2.0 keys before a query's row filters became ``filters``.
+SINGULAR_FILTER_KEYS = CURRENT_KEYS.model_copy(update={"query_filter": "filter"})
 
-#: The first stored version of each entity that spells ``CURRENT_KEYS``.
+#: The first stored version of each entity that spells the 2.0 keys.
 VOCABULARY_VERSIONS: dict[str, int] = {"SlayerModel": 26, "SlayerQuery": 16, "Memory": 12}
+#: The first stored ``SlayerQuery`` version that spells ``CURRENT_KEYS``.
+FILTERS_VERSION = 23
 
 
 def keys_for(*, entity: str, version: int) -> DocumentKeys:
-    """The key set a stored ``entity`` document at ``version`` spells."""
-    return CURRENT_KEYS if version >= VOCABULARY_VERSIONS[entity] else LEGACY_KEYS
+    """The key set a stored ``entity`` document at ``version`` spells; a dataset's or memory's is that of its
+    version-less nested queries."""
+    if version < VOCABULARY_VERSIONS[entity]:
+        return LEGACY_KEYS
+    return CURRENT_KEYS if entity == "SlayerQuery" and version >= FILTERS_VERSION else SINGULAR_FILTER_KEYS
 
 
 def query_keys(query: dict, *, enclosing: DocumentKeys) -> DocumentKeys:
@@ -64,7 +71,7 @@ def dataset_in(raw: Any, keys: DocumentKeys) -> Any:
     """A raw stored dataset of any version spelled in ``keys``' vocabulary, members included (for peer lookups)."""
     if not isinstance(raw, dict):
         return raw
-    source = LEGACY_KEYS if keys == CURRENT_KEYS else CURRENT_KEYS
+    source = LEGACY_KEYS if keys.fields == CURRENT_KEYS.fields else CURRENT_KEYS
     out = _respelled(raw, {source.fields: keys.fields, source.metrics: keys.metrics,
                            source.relationships: keys.relationships})
     members = {

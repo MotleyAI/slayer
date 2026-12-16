@@ -664,7 +664,7 @@ class TestQueryTimeBackstop:
     async def test_in_filter(self, qengine) -> None:
         await _assert_circular(qengine, _cust_q(
             metrics=[QueryMetric(metric="sum(customers.spend)", alias="s")],
-            filter=["customers.revisit_spend > 0"]))
+            filters=["customers.revisit_spend > 0"]))
 
     async def test_raw_row_mode(self, qengine) -> None:
         await _assert_circular(qengine, _cust_q(

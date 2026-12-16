@@ -58,7 +58,7 @@ async def test_inferred_query_filter_over_an_attached_value_restricts_every_home
     async with seed_engine(backend) as eng:
         resp = await run(
             eng, dimensions=["customers.region"], metrics=["orders.total_revenue", "returns.total_returns"],
-            filter=["orders.amount > avg(orders.amount, partition_by=customers.region)"],
+            filters=["orders.amount > avg(orders.amount, partition_by=customers.region)"],
         )
     assert dev2212_table(resp, "customers.region", "orders.total_revenue", "returns.total_returns") == rows(
         ("EAST", 200, 25),
@@ -77,7 +77,7 @@ async def test_semi_join_constituent_grained_by_an_attached_dimension(backend: s
         resp = await run(
             eng, dimensions=["customers.region", {"field": band, "alias": "band"}],
             metrics=["orders.total_revenue", "returns.total_returns"],
-            filter=["orders.amount > avg(orders.amount, partition_by=band)"],
+            filters=["orders.amount > avg(orders.amount, partition_by=band)"],
         )
     assert dev2212_table(resp, "customers.region", "orders.total_revenue", "returns.total_returns") == rows(
         ("EAST", 200, 25),

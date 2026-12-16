@@ -81,7 +81,7 @@ A trailing window has to read rows from *before* the earliest bucket you asked f
 ```
 ```json
 {"time_dimensions": [{"field": "orders.created_at", "granularity": "month"}],
- "filter": ["orders.created_at in '2025'"]}
+ "filters": ["orders.created_at in '2025'"]}
 ```
 
 A bound is a *frame* bound when it bounds a **time dimension's own expression** (a field or any temporal row-level expression) by a time point — `<`, `<=`, `>`, `>=`, a period `=` / `in`, a `date_range`, or `date_trunc('<unit>', expr)` against a point. Everything else restricts the window's input like any row filter:

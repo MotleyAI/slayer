@@ -395,5 +395,5 @@ async def test_the_check_passes_a_zoned_query() -> None:
     async with _engine("duckdb", zone=None) as engine:
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "orders", "time_zone": NY, "dimensions": ["orders.ordered_at", "orders.paid_at"],
-            "filter": ["orders.ordered_at >= '2025-01-01'"]}), dry_run=True)
+            "filters": ["orders.ordered_at >= '2025-01-01'"]}), dry_run=True)
     assert resp.sql

@@ -127,8 +127,8 @@ def apply_variables_to_query(
     effective: Dict[str, Any] = dict(variables or {})
     date_variables = _date_variables(query, effective)
     changed: Dict[str, Any] = {}
-    if query.filter is not None:
-        changed["filter"] = map_filter(query.filter, lambda f: bind_variables(f, effective))
+    if query.filters is not None:
+        changed["filters"] = map_filter(query.filters, lambda f: bind_variables(f, effective))
     surfaces = (
         ("metrics", lambda m: _substituted_metric(m, effective)),
         ("dimensions", lambda d: _substituted_dimension(d, effective)),

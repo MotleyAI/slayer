@@ -191,6 +191,15 @@ def test_flight_refuses_ossie_l3_naming_the_doors_that_take_it(servers: Servers)
         assert door in str(raised.value), str(raised.value)
 
 
+def test_the_ossie_l3_refusal_names_the_missing_sql_query_representation(servers: Servers) -> None:
+    with pg_connect(servers.pg_port) as connection, pytest.raises(psycopg.Error) as raised:
+        connection.execute("SET slayer.conformance = 'ossie-l3'")
+    assert "no SQL query representation" in str(raised.value)
+    with pytest.raises(pa.ArrowInvalid) as flight:
+        flight_run(servers.flight_port, AGG, conformance="ossie-l3")
+    assert "no SQL query representation" in str(flight.value)
+
+
 def test_an_unknown_startup_value_is_refused(servers: Servers) -> None:
     with pytest.raises(psycopg.Error) as raised:
         _connect_and_run(servers.pg_port, options="-c slayer.conformance=ossie-l3")

@@ -331,8 +331,8 @@ _SHOP_QUERY = {"population": "orders", "dimensions": ["customers.region"], "metr
 QUERY_KEYS: tuple[Case, ...] = (
     _query_case("source_model", old={"source_model": "orders", "metrics": _COUNT}, new=_ORDERS),
     _query_case("measures", old={"population": "orders", "measures": _COUNT}, new=_ORDERS),
-    _query_case("filters", old={**_ORDERS, "filters": ["orders.amount > 15"]},
-                new={**_ORDERS, "filter": ["orders.amount > 15"]}),
+    _query_case("filter", old={**_ORDERS, "filter": ["orders.amount > 15"]},
+                new={**_ORDERS, "filters": ["orders.amount > 15"]}),
     _query_case("metric.formula", old={"population": "orders", "metrics": [{"formula": "sum(orders.amount)", "alias": "t"}]},
                 new={"population": "orders", "metrics": [{"metric": "sum(orders.amount)", "alias": "t"}]}),
     _query_case("metric.name", old={"population": "orders", "metrics": [{"metric": "sum(orders.amount)", "name": "t"}]},
@@ -384,9 +384,9 @@ QUERY_KEYS: tuple[Case, ...] = (
     Case(id="refinement key:measures", pinned=VOCABULARY, surface="refinement key", kind="deprecated_input",
          surfaced=True, check=partial(_refined_agree, old={"measures": ["count(orders.*)"]},
                                       new={"metrics": ["count(orders.*)"]})),
-    Case(id="refinement key:filters", pinned=VOCABULARY, surface="refinement key", kind="deprecated_input",
-         surfaced=True, check=partial(_refined_agree, old={"filters": ["orders.region = 'US'"]},
-                                      new={"filter": ["orders.region = 'US'"]})),
+    Case(id="refinement key:filter", pinned=VOCABULARY, surface="refinement key", kind="deprecated_input",
+         surfaced=True, check=partial(_refined_agree, old={"filter": ["orders.region = 'US'"]},
+                                      new={"filters": ["orders.region = 'US'"]})),
 )
 
 
@@ -843,7 +843,7 @@ def _dataset() -> SlayerDataset:
 
 
 def _query() -> SlayerQuery:
-    return SlayerQuery.model_validate({**_ORDERS, "filter": ["orders.amount > 1"]})
+    return SlayerQuery.model_validate({**_ORDERS, "filters": ["orders.amount > 1"]})
 
 
 def _extension() -> DatasetExtension:
@@ -884,12 +884,12 @@ ATTRIBUTES: tuple[Case, ...] = (
     _attribute_case("SourceDatasetOrigin", make=lambda: SourceDatasetOrigin(name="s", agg_field_names=frozenset({"a"})),
                     old="agg_column_names", new="agg_field_names"),
     *(_attribute_case("SlayerQuery", make=_query, old=old, new=new) for old, new in (
-        ("source_model", "population"), ("measures", "metrics"), ("filters", "filter"),
+        ("source_model", "population"), ("measures", "metrics"), ("filter", "filters"),
         ("source_model_name", "population_name"))),
     *(_attribute_case("QueryRefinement",
-                      make=lambda: QueryRefinement.model_validate({"metrics": _COUNT, "filter": ["orders.amount > 1"]}),
+                      make=lambda: QueryRefinement.model_validate({"metrics": _COUNT, "filters": ["orders.amount > 1"]}),
                       old=old, new=new)
-      for old, new in (("measures", "metrics"), ("filters", "filter"))),
+      for old, new in (("measures", "metrics"), ("filter", "filters"))),
     _attribute_case("TimeDimension", make=_time_dimension, old="dimension", new="field"),
     _attribute_case("TimeDimension", make=_time_dimension, old="column_ref", new="field_ref"),
     _attribute_case("OrderItem", make=_order_item, old="column", new="field"),
@@ -995,7 +995,7 @@ def _spelling_case(token: str, *, old: dict[str, Any], new: dict[str, Any]) -> C
 
 
 def _filtered(text: str) -> dict[str, Any]:
-    return {**_ORDERS, "filter": [text]}
+    return {**_ORDERS, "filters": [text]}
 
 
 MODE_B: tuple[Case, ...] = (
@@ -1114,8 +1114,8 @@ NOTICES: tuple[Case, ...] = (
                  old=_filtered("orders.created_at <= '2024-03-05'"),
                  new=_filtered("orders.created_at <= '2024-03-05 00:00:00'")),
     _notice_case("changed reference", pinned=BEFORE_2_0, notice="changed_reference", engine="cycle",
-                 old={"population": "x", "metrics": ["count(x.*)"], "filter": ["z.amount > 0"]},
-                 new={"population": "x", "metrics": ["count(x.*)"], "filter": ["x.y.z.amount > 0"]}),
+                 old={"population": "x", "metrics": ["count(x.*)"], "filters": ["z.amount > 0"]},
+                 new={"population": "x", "metrics": ["count(x.*)"], "filters": ["x.y.z.amount > 0"]}),
     _notice_case("read path changed", pinned=READ_PATH, notice="read_path_changed", engine="tpch",
                  old=_supplier_nations("nation.name"), new=_supplier_nations("orders.customer.nation.name")),
 )

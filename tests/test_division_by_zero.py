@@ -38,7 +38,7 @@ def _empty_population_ratios() -> SlayerQuery:
             {"metric": "sum(orders.amount) / count(orders.*)", "alias": "avg_amount"},
             {"metric": "count(orders.id) / count(orders.*)", "alias": "share"},
         ],
-        "filter": ["orders.status = 'none'"],
+        "filters": ["orders.status = 'none'"],
     })
 
 

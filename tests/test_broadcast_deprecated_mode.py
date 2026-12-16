@@ -238,7 +238,7 @@ class TestEveryRun:
 
     async def test_runtime_variables_keep_the_report(self, engine: SlayerQueryEngine) -> None:
         with recorded():
-            query = SlayerQuery.model_validate({**CROSS_B, "filter": ["orders.status = '{s}'"]})
+            query = SlayerQuery.model_validate({**CROSS_B, "filters": ["orders.status = '{s}'"]})
         response = await engine.execute(query, variables={"s": "ok"})
         assert len(deprecated_in(response.warnings)) == 1
 
@@ -364,7 +364,7 @@ class TestStoredStage:
 
 REFINEMENTS = {
     "sets_broadcast": (SAVED, {"to_many_handling": B}, 1),
-    "inherits_broadcast": (SAVED_B, {"filter": ["orders.status = 'ok'"]}, 1),
+    "inherits_broadcast": (SAVED_B, {"filters": ["orders.status = 'ok'"]}, 1),
     "overrides_to_associate": (SAVED_B, {"to_many_handling": "associate"}, 0),
 }
 
@@ -577,7 +577,7 @@ class TestConcreteReplacement:
 POSITIONS: dict[str, dict[str, Any]] = {
     "aliased": {"metrics": [{"metric": "sum(customers.spend)", "alias": "total_spend"}]},
     "repeated_in_a_composite": {"metrics": [{"metric": "sum(customers.spend) + sum(customers.spend)", "alias": "twice"}]},
-    "filter_only": {"metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filter": ["sum(customers.spend) > 100"]},
+    "filter_only": {"metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filters": ["sum(customers.spend) > 100"]},
     "order_only": {"metrics": [{"metric": "count(orders.*)", "alias": "n"}], "order": [{"field": "sum(customers.spend)", "direction": "desc"}]},
 }
 

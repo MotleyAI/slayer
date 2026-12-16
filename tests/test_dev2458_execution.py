@@ -77,7 +77,7 @@ async def test_all_null_group(engine: SlayerQueryEngine) -> None:
 async def test_over_no_rows_is_null(engine: SlayerQueryEngine) -> None:
     resp = await engine.execute(q(metrics=[m(f"{agg}(orders.qty)", agg) for agg in ("sum_distinct", "avg_distinct")]
                                   + [m("percentile_disc(orders.qty, 0.5)", "pd"), m("percentile_approx(orders.qty, 0.5)", "pa")],
-                                  filter=["orders.id > 100"]))
+                                  filters=["orders.id > 100"]))
     assert resp.data == [{"sum_distinct": None, "avg_distinct": None, "pd": None, "pa": None}]
 
 

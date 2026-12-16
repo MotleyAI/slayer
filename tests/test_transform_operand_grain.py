@@ -221,7 +221,7 @@ async def test_the_rank_family_ranks_the_query_cells(
 @MODULE_LOOP
 async def test_the_rank_as_a_filter(city: SlayerQueryEngine) -> None:
     for share in (SHARE, f"{AT_RC} / {BY_REGION}"):
-        resp = await _city(city, RC, _mt(BARE), filter=[f"rank({share}, direction='desc') = 1"])
+        resp = await _city(city, RC, _mt(BARE), filters=[f"rank({share}, direction='desc') = 1"])
         assert _by(resp, RC) == {("North", "B"): 70.0}
 
 

@@ -48,14 +48,14 @@ async def test_snowflake_float_round_takes_the_exact_tie_form(expr: str) -> None
 @pytest.mark.parametrize("expr", ["round(lib.fh * 1E308 * 10)", "round(lib.fh * 1E308 * 10, 2)"])
 async def test_sqlite_round_keeps_an_infinity(expr: str) -> None:
     async with lib_engine("sqlite") as engine:
-        got = lib_values(await engine.execute(lib_query(expr, filter=["lib.id in (1, 2)"])))
+        got = lib_values(await engine.execute(lib_query(expr, filters=["lib.id in (1, 2)"])))
     assert got == {1: math.inf, 2: -math.inf}
 
 
 @pytest.mark.parametrize("expr", ["round(lib.d, 0)", "round(lib.e, 2)"])
 async def test_decimal_round_returns_an_exact_value(expr: str) -> None:
     async with lib_engine("duckdb") as engine:
-        got = lib_values(await engine.execute(lib_query(expr, filter=["lib.id in (1, 2)"])))
+        got = lib_values(await engine.execute(lib_query(expr, filters=["lib.id in (1, 2)"])))
     assert all(isinstance(v, Decimal) for v in got.values()), got
 
 
@@ -63,7 +63,7 @@ async def test_decimal_round_returns_an_exact_value(expr: str) -> None:
 @pytest.mark.parametrize("expr", ["round(lib.x, 0)", "round(lib.x)"])
 async def test_float_ties_round_away_from_zero(backend: str, expr: str) -> None:
     async with lib_engine(backend) as engine:
-        got = lib_values(await engine.execute(lib_query(expr, filter=["lib.id in (1, 7)"])))
+        got = lib_values(await engine.execute(lib_query(expr, filters=["lib.id in (1, 7)"])))
     assert {k: float(v) for k, v in got.items()} == {1: 1.0, 7: -2.0}
 
 

@@ -295,7 +295,7 @@ class TestEndToEndBinding:
                     population="orders",
                     dimensions=[QueryDimension(field="orders.status")],
                     metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-                    filter=[predicate],
+                    filters=[predicate],
                 ),
                 dry_run=True,
             )
@@ -308,7 +308,7 @@ class TestEndToEndBinding:
             SlayerQuery(
                 population="orders",
                 metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-                filter=["mod(orders.amount + orders.qty, 3) == 0"],
+                filters=["mod(orders.amount + orders.qty, 3) == 0"],
             )
         )
         assert resp.data[0]["n"] == 2
@@ -327,7 +327,7 @@ class TestEndToEndBinding:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-            filter=[predicate],
+            filters=[predicate],
         )
         with pytest.raises(ValueError, match=func):
             await engine.execute(query, dry_run=True)

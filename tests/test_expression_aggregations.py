@@ -206,7 +206,7 @@ class TestExpressionSql:
             _q(
                 metrics=["sum(orders.amount - orders.cost)"],
                 dimensions=["orders.status"],
-                filter=["sum(orders.amount - orders.cost) > 0"],
+                filters=["sum(orders.amount - orders.cost) > 0"],
             )
         )
         assert "HAVING" in resp.sql.upper()

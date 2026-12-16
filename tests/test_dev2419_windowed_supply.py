@@ -245,7 +245,7 @@ SUPPLIERS = [_m("count(customers.*)", "c"), _m("sum(orders.amount)", "s")]
 
 async def test_a_windowed_filter_reads_the_metric_value(backend: str) -> None:
     async with _engine(backend) as eng:
-        resp = await _run(eng, STATUS_SIGNUP_MONTH, metrics=SUPPLIERS, filter=["count(customers.*, window='60d') = 1"])
+        resp = await _run(eng, STATUS_SIGNUP_MONTH, metrics=SUPPLIERS, filters=["count(customers.*, window='60d') = 1"])
     assert set(_cells(resp, STATUS_SIGNUP_KEYS, "c")) == {k for k, v in STATUS_SIGNUP_WINDOWED.items() if v == 1.0}
 
 
@@ -278,7 +278,7 @@ def _pair_cells(resp: SlayerResponse) -> dict[tuple, tuple]:
 async def test_a_home_field_filter_restricts_the_windowed_domain(backend: str) -> None:
     # guard; Eve (NULL) and Fay (25) fail credit > 30
     async with _engine(backend) as eng:
-        inferred, named = await _windowed_pair(eng, filter=["customers.credit > 30"])
+        inferred, named = await _windowed_pair(eng, filters=["customers.credit > 30"])
     expected = {("open", "2024-01"): (1.0, 60.0), ("paid", "2024-01"): (1.0, 60.0),
                 ("paid", "2024-02"): (2.0, 130.0), ("open", "2024-03"): (1.0, 50.0)}
     assert _pair_cells(inferred) == _pair_cells(named) == expected
@@ -288,8 +288,8 @@ async def test_a_cross_dataset_filter_places_the_entity_by_the_same_related_row(
     # guard; Cy's paid order (01-10) places Cy in January and February; his open April order is filtered out
     async with _engine(backend) as eng:
         metrics = [_m("count(customers.*, window='60d')", "w")]
-        inferred = await _run(eng, STATUS_ORDER_MONTH, metrics=metrics, filter=["orders.status = 'paid'"])
-        named = await _run(eng, STATUS_ORDER_MONTH, metrics=metrics, filter=["orders.status = 'paid'"],
+        inferred = await _run(eng, STATUS_ORDER_MONTH, metrics=metrics, filters=["orders.status = 'paid'"])
+        named = await _run(eng, STATUS_ORDER_MONTH, metrics=metrics, filters=["orders.status = 'paid'"],
                            population="customers")
     expected = {("paid", "2024-01"): 1.0, ("paid", "2024-02"): 2.0}
     assert _cells(inferred, STATUS_ORDER_KEYS, "w") == _cells(named, STATUS_ORDER_KEYS, "w") == expected

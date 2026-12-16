@@ -98,7 +98,7 @@ def _query(*, extra_filters: list | None = None) -> SlayerQuery:
         "population": "orders",
         "dimensions": [{"field": "orders.status", "alias": "status"}],
         "metrics": [{"metric": "sum(customers.revenue)"}],
-        "filter": [PUSHED_FILTER, *(extra_filters or [])],
+        "filters": [PUSHED_FILTER, *(extra_filters or [])],
     })
 
 
@@ -151,7 +151,7 @@ def _two_plan_query() -> SlayerQuery:
             {"metric": "sum(customers.revenue)"},
             {"metric": "sum(shippers.cost)"},
         ],
-        filter=["customers.revenue > 0 or shippers.cost > 0"],
+        filters=["customers.revenue > 0 or shippers.cost > 0"],
     )
 
 
@@ -271,13 +271,13 @@ class TestEmissionIsBoundaryNotRender:
             "population": "orders",
             "dimensions": [{"field": "orders.status", "alias": "status"}],
             "metrics": [{"metric": "sum(customers.revenue)"}],
-            "filter": [PUSHED_FILTER],
+            "filters": [PUSHED_FILTER],
         })
         outer = SlayerQuery.model_validate({
             "population": "orders",
             "dimensions": [{"field": "orders.status", "alias": "status"}],
             "metrics": [{"metric": "sum(customers.revenue)"}],
-            "filter": [PUSHED_FILTER],
+            "filters": [PUSHED_FILTER],
         })
         with tempfile.TemporaryDirectory() as d:
             engine = await _engine(d)
@@ -300,7 +300,7 @@ class TestEmissionIsBoundaryNotRender:
             "population": "orders",
             "dimensions": [{"field": "orders.status", "alias": "status"}],
             "metrics": [{"metric": "sum(customers.revenue)"}],
-            "filter": [PUSHED_FILTER],
+            "filters": [PUSHED_FILTER],
         })
         root = SlayerQuery.model_validate({"population": "a", "metrics": [{"metric": "count(a.*)"}]})
         with tempfile.TemporaryDirectory() as d:
@@ -396,7 +396,7 @@ class TestInternalFailuresRaise:
                 "population": "orders",
                 "dimensions": [{"field": "orders.status", "alias": "status"}],
                 "metrics": [{"metric": "sum(customers.revenue)"}],
-                "filter": ["orders.no_such_field == 'X'"],
+                "filters": ["orders.no_such_field == 'X'"],
             })
             with pytest.raises(SlayerError):
                 await engine.execute(bad, dry_run=True)
@@ -458,7 +458,7 @@ class TestMcpEntryPoint:
                     "population": "orders",
                     "dimensions": ["orders.status"],
                     "metrics": [{"metric": "sum(customers.revenue)"}],
-                    "filter": [PUSHED_FILTER],
+                    "filters": [PUSHED_FILTER],
                 },
                 "dry_run": True,
             })

@@ -90,7 +90,7 @@ class TestKernelSynthesis:
         planned = _plan(q(
             dimensions=["orders.region"], time_dimensions=month_td(),
             metrics=[QueryMetric(metric="sum(orders.amount, window='90d')", alias="w")],
-            filter=["orders.ordered_at >= '2024-02-01' and orders.status = 'ok'"],
+            filters=["orders.ordered_at >= '2024-02-01' and orders.status = 'ok'"],
         ))
         (attach,) = _combined_attaches(planned)
         kern = attach.kernel
@@ -103,7 +103,7 @@ class TestKernelSynthesis:
         planned = _plan(q(
             dimensions=["orders.region"], time_dimensions=month_td(),
             metrics=[QueryMetric(metric="sum(orders.amount, window='90d')", alias="w")],
-            filter=["orders.ordered_at >= '2024-02-01'"],
+            filters=["orders.ordered_at >= '2024-02-01'"],
         ))
         (attach,) = _combined_attaches(planned)
         assert attach.kernel.src_where_filter_ids == []

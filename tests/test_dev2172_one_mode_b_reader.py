@@ -189,6 +189,6 @@ async def storage(tmp_path: Path) -> YAMLStorage:
 
 
 async def test_quoted_identifier_in_a_filter_is_tagged(storage: YAMLStorage) -> None:
-    query = SlayerQuery(population="orders", filter=['orders."region" = \'x\''], metrics=[QueryMetric(metric="count(orders.*)")])
+    query = SlayerQuery(population="orders", filters=['orders."region" = \'x\''], metrics=[QueryMetric(metric="count(orders.*)")])
     result = await extract_entities_from_query(query, storage=storage)
     assert "mydb.orders.region" in result.canonical_forms

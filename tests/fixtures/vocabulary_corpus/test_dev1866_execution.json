@@ -79,7 +79,7 @@
       "alias": "rev"
      }
     ],
-    "filter": [
+    "filters": [
      "orders.status = 'ok'"
     ]
    }
@@ -112,7 +112,7 @@
       "alias": "rev"
      }
     ],
-    "filter": [
+    "filters": [
      "orders.status = 'ok'"
     ]
    }

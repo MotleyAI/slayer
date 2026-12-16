@@ -42,8 +42,8 @@ METRIC_KEYS = {"formula": "expression", "type": "datatype"}
 AGGREGATION_KEYS = {"formula": "expression"}
 RELATIONSHIP_KEYS = {"target_model": "to"}
 EXTENSION_KEYS = {"source_name": "dataset", "measures": "metrics", "joins": "relationships"}
-QUERY_KEYS = {"source_model": "population", "measures": "metrics", "fields": "metrics", "filters": "filter"}
-REFINEMENT_KEYS = {"measures": "metrics", "filters": "filter"}
+QUERY_KEYS = {"source_model": "population", "measures": "metrics", "fields": "metrics", "filter": "filters"}
+REFINEMENT_KEYS = {"measures": "metrics", "filter": "filters"}
 DIMENSION_EXPRESSION_KEYS = {"expression": "field", "name": "alias"}
 QUERY_METRIC_KEYS = {"formula": "metric", "name": "alias", "type": "datatype"}
 TIME_DIMENSION_KEYS = {"dimension": "field", "column": "field"}
@@ -55,6 +55,8 @@ EXPRESSION_KEYS = {"dialects": "nonportable_dialects"}
 RESPONSE_ATTRIBUTE_KEYS = {"measures": "metrics"}
 RECOMMENDATION_KEYS = {"root_model": "population"}
 COVERAGE_KEYS = {"model_name": "dataset_name"}
+#: The rename tables' keys deprecated after 2.0, by what a spelling conflict calls them.
+_SPELLINGS = {"filter": "deprecated spelling"}
 #: Entity kinds as ``inspect`` and search name them.
 ENTITY_KINDS = {"model": "dataset", "column": "field", "measure": "metric"}
 #: A warning payload's pre-2.0 keys, by its ``kind``.
@@ -229,7 +231,7 @@ class Spellings:
             if old not in data:
                 continue
             if new in data:
-                raise SpellingConflictError(old=old, new=new)
+                raise SpellingConflictError(old=old, new=new, spelling=_SPELLINGS.get(old, "pre-2.0 spelling"))
             data = {(new if k == old else k): v for k, v in data.items()}
             if record and not self.stored:
                 self._seen[(old, new)] = None

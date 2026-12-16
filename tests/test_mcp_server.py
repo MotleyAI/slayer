@@ -465,7 +465,7 @@ class TestInspectModelQueryBacked:
                 population="upstream",
                 metrics=[{"metric": "sum(upstream.amount)"}],
                 dimensions=["upstream.region"],
-                filter=["upstream.amount > {threshold}"],
+                filters=["upstream.amount > {threshold}"],
                 dry_run=True,
             )],
             query_variables={"threshold": 100},
@@ -511,7 +511,7 @@ class TestInspectModelQueryBacked:
             source_queries=[SlayerQuery(
                 population="upstream",
                 metrics=[{"metric": "sum(upstream.amount)"}],
-                filter=["upstream.amount > {threshold}"],
+                filters=["upstream.amount > {threshold}"],
                 dry_run=True,
             )],
             # No query_variables → 'threshold' is required
@@ -2022,7 +2022,7 @@ class TestEditModel:
             source_queries=[SlayerQuery(
                 population="upstream",
                 metrics=[{"metric": "sum(upstream.amount)"}],
-                filter=["upstream.amount > {threshold}"],
+                filters=["upstream.amount > {threshold}"],
                 dry_run=True,
             )],
             query_variables={"threshold": 100},
@@ -2517,7 +2517,7 @@ class TestInspectModelRequiredVariables:
             source_queries=[SlayerQuery(
                 population="upstream",
                 metrics=[{"metric": "sum(upstream.amount)"}],
-                filter=["upstream.amount > {x}"],
+                filters=["upstream.amount > {x}"],
                 variables={"x": 1},
                 dry_run=True,
             )],
