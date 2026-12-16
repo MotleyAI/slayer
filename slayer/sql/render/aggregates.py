@@ -8,7 +8,7 @@ generator and the Ossie exporter.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Dict, Literal, Optional, Type
+from typing import Dict, Literal, Optional, Tuple, Type
 
 from pydantic import BaseModel, ConfigDict
 from sqlglot import exp
@@ -23,8 +23,9 @@ from slayer.core.enums import (
     TypeKind,
     kind_of,
 )
+from slayer.core.errors import ArrayAggUnsupportedError
 from slayer.core.models import VALUE_PLACEHOLDER, reserved_value_param_message
-from slayer.sql.dialects.base import SqlDialect, is_stat_agg1, is_stat_agg2
+from slayer.sql.dialects.base import ArrayAggOrder, SqlDialect, is_stat_agg1, is_stat_agg2
 from slayer.sql.render.row_expr import data_type_target, int_value
 from slayer.sql.sql_template import SqlTemplateError, sql_template
 
@@ -88,6 +89,7 @@ AGG_REGISTRY: Dict[str, AggEntry] = {
         _entry(name="covar_samp", dispatch=DISPATCH_STAT),
         _entry(name="covar_pop", dispatch=DISPATCH_STAT),
         _entry(name="collect", dispatch=DISPATCH_DIALECT_HOOK),
+        _entry(name="array_agg", dispatch=DISPATCH_DIALECT_HOOK),
     )
 }
 
@@ -183,6 +185,12 @@ class AggregateSpec(BaseModel):
     input_type: Optional[DataType] = None
     element_type: Optional[DataType] = None
     expression: Optional[str] = None
+    #: ``ARRAY_AGG``'s ``DISTINCT``, in-call ``ORDER BY`` and ``FILTER`` condition (rows, never values).
+    distinct: bool = False
+    order: Tuple[ArrayAggOrder, ...] = ()
+    mask: Optional[Expression] = None
+    #: The aggregated value as written, for messages.
+    argument: Optional[str] = None
     #: The engine's ``AGG`` of a source measure.
     measure: bool = False
 
@@ -264,23 +272,38 @@ def render_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
         return _expression_aggregate(spec, dialect=dialect)
     entry = resolve_agg_entry(agg_name)
     if entry.dispatch == DISPATCH_STAT:
-        if is_stat_agg2(agg_name):
-            # other= first, so a missing-required-param error outranks the dialect-unsupported one.
-            other = _param(spec, "other")
-            return dialect.build_covar_2arg(agg_name=agg_name, col_expr=_read_value(spec), other_expr=other)
-        if is_stat_agg1(agg_name):
-            return dialect.build_stat_agg_1arg(agg_name=agg_name, col_expr=_read_value(spec))
-        raise ValueError(f"Unknown statistical aggregation {agg_name!r}.")
+        return _statistical(spec, dialect=dialect)
     if agg_name in PERCENTILE_AGGREGATIONS:
         return _percentile(spec, dialect=dialect)
-    if agg_name == "collect":
-        return dialect.build_collect(_value(spec), spec.element_type)
+    if agg_name in ("collect", "array_agg"):
+        return _list_aggregate(spec, dialect=dialect)
     if agg_name == "count_distinct_approx":
         return dialect.build_approx_count_distinct(col_expr=_value(spec))
     if agg_name == "median":
         return dialect.build_median(inner=_read_value(spec), input_type=spec.input_type)
     inner = exp.Star() if spec.value is None and agg_name == "count" else _value(spec)
     return apply_aggregate(entry=entry, value=inner, input_type=spec.input_type, dialect=dialect)
+
+
+def _statistical(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
+    agg_name = spec.aggregation
+    if is_stat_agg2(agg_name):
+        # other= first, so a missing-required-param error outranks the dialect-unsupported one.
+        other = _param(spec, "other")
+        return dialect.build_covar_2arg(agg_name=agg_name, col_expr=_read_value(spec), other_expr=other)
+    if is_stat_agg1(agg_name):
+        return dialect.build_stat_agg_1arg(agg_name=agg_name, col_expr=_read_value(spec))
+    raise ValueError(f"Unknown statistical aggregation {agg_name!r}.")
+
+
+def _list_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
+    if spec.aggregation == "collect":
+        return dialect.build_collect(_value(spec), spec.element_type)
+    try:
+        return dialect.build_array_agg(_value(spec), spec.element_type, distinct=spec.distinct, order=spec.order,
+                                       mask=None if spec.mask is None else spec.mask.copy())
+    except ArrayAggUnsupportedError as exc:
+        raise exc.with_argument(spec.argument) from None
 
 
 def _percentile(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:

@@ -80,7 +80,7 @@ A field is the unit of structure on the dataset. The same field entry can serve 
 | `datatype` | string | No | `String` | One of the [data types](#data-types), matched by exact case. A semantic-model field that declares none has an [unknown type](semantic-models.md#fields-without-a-datatype), read from the live column at query time |
 | `element_type` | string | With `Array` on a table-backed dataset | `Opaque` on an `sql`-mode dataset's `Array` | A list's element type (any data type but `Array`; `Opaque` for nested lists and records, which support only NULL tests and `count`); rejected on any other type |
 | `db_type` | string | No | — | The raw database type, recorded by ingestion where `datatype` loses information: `Opaque`, exact `NUMERIC` / `DECIMAL`, JSON, zoned timestamps and lists |
-| `primary_key` | bool | No | `false` | A dataset's sole primary key is an identifier, restricted to counting, `min` / `max` and `collect`; members of a composite key are ordinary fields |
+| `primary_key` | bool | No | `false` | A dataset's sole primary key is an identifier, restricted to counting, `min` / `max`, `collect` and `array_agg`; members of a composite key are ordinary fields |
 | `unique` | bool | No | `false` | Single-field uniqueness (non-PK). A sole `primary_key` implies unique; a composite-key member does not. Auto-set from `UNIQUE` constraints / unique indexes; used to infer one-to-one relationships |
 | `hidden` | bool | No | `false` | Left out of listings (inspect, search, `datasets_summary`, REST, GraphQL, the SQL catalog); still queryable and referable. Not access control. Stored as `extended_metadata.hidden` |
 | `group_labels` | list[str] | No | — | UI groups, such as folders. Stored in `extended_metadata` |
@@ -130,17 +130,17 @@ A field with no explicit `allowed_aggregations` whitelist gets a default set bas
 
 | Type | Default eligible aggregations |
 |------|-------------------------------|
-| `Integer` / `Decimal` / `Float` | sum, avg, min, max, count, count_distinct, count_distinct_approx, median, weighted_avg, percentile, first, last, stddev_samp, stddev_pop, var_samp, var_pop, corr, covar_samp, covar_pop, collect |
-| `String` | count, count_distinct, count_distinct_approx, first, last, min, max, collect |
+| `Integer` / `Decimal` / `Float` | sum, avg, min, max, count, count_distinct, count_distinct_approx, median, weighted_avg, percentile, first, last, stddev_samp, stddev_pop, var_samp, var_pop, corr, covar_samp, covar_pop, collect, array_agg |
+| `String` | count, count_distinct, count_distinct_approx, first, last, min, max, collect, array_agg |
 | `Boolean` | the `Integer` set |
-| `Date` / `DateTime` / `DateTimeTz` | count, count_distinct, count_distinct_approx, first, last, min, max, collect |
+| `Date` / `DateTime` / `DateTimeTz` | count, count_distinct, count_distinct_approx, first, last, min, max, collect, array_agg |
 | `Array` | count (non-NULL lists), count_distinct (distinct element sets) |
-| `Time` | count, count_distinct, count_distinct_approx, first, last, min, max, collect |
+| `Time` | count, count_distinct, count_distinct_approx, first, last, min, max, collect, array_agg |
 | `Opaque` | none |
 
 A boolean is its integer (true 1, false 0, NULL ignored) inside every numeric aggregation, so `sum` counts the true rows, `avg` is their share (formatted as a percentage), and `min` / `max` stay boolean.
 
-`count_distinct_approx` is dialect-aware: it emits the database-native approximate-distinct function where one exists and falls back to an exact `COUNT(DISTINCT)` where it does not (Postgres / SQLite / MySQL). A dataset's sole primary-key field is always restricted to `count` / `count_distinct` / `count_distinct_approx` / `min` / `max` / `collect` regardless of type, and is skipped by sampling and profiling; composite primary-key members aggregate by their type. When `allowed_aggregations` is set, every entry must already be eligible under the type-default map (or be a custom aggregation defined on this dataset); violations are caught at dataset construction time, so query-time validation is a single membership check. On a list field it may name only `count` and `count_distinct`, and a custom aggregation over a list is rejected.
+`count_distinct_approx` is dialect-aware: it emits the database-native approximate-distinct function where one exists and falls back to an exact `COUNT(DISTINCT)` where it does not (Postgres / SQLite / MySQL). A dataset's sole primary-key field is always restricted to `count` / `count_distinct` / `count_distinct_approx` / `min` / `max` / `collect` / `array_agg` regardless of type, and is skipped by sampling and profiling; composite primary-key members aggregate by their type. When `allowed_aggregations` is set, every entry must already be eligible under the type-default map (or be a custom aggregation defined on this dataset); violations are caught at dataset construction time, so query-time validation is a single membership check. On a list field it may name only `count` and `count_distinct`, and a custom aggregation over a list is rejected.
 
 ### Filtered fields
 
@@ -326,7 +326,8 @@ Aggregations are the operators that turn a field expression into a value: `sum`,
 | `var_samp` / `var_pop` | `var_samp(orders.latency)` | Sample / population variance |
 | `corr` | `corr(orders.price, other=orders.quantity)` | Pearson correlation between two fields |
 | `covar_samp` / `covar_pop` | `covar_samp(orders.price, other=orders.quantity)` | Sample / population covariance |
-| `collect` | `collect(customers.name)` | The values as a list, see [list fields](filters.md#list-fields) |
+| `collect` | `collect(customers.name)` | The distinct values as a sorted list, see [list fields](filters.md#list-fields) |
+| `array_agg` | `ARRAY_AGG(orders.status ORDER BY orders.placed)` | SQL's `ARRAY_AGG`, NULLs kept, see [list fields](filters.md#list-fields) |
 
 `count(orders.*)` is always available with no metric definition. `*` means "all rows" and is **only** valid with `count` — `sum(orders.*)` and friends are rejected. Detailed NULL / N=1 semantics for the statistical aggregations are documented in [database-support.md](../database-support.md).
 

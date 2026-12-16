@@ -1,5 +1,5 @@
-"""Ossie importer fidelity: CASE and scalars around aggregates, ARRAY_AGG(DISTINCT x), FIRST_VALUE / LAST_VALUE,
-quoted names and SQLite typing of untyped fields.
+"""Ossie importer fidelity: CASE and scalars around aggregates, ARRAY_AGG(DISTINCT x) with SQL's meaning,
+FIRST_VALUE / LAST_VALUE, quoted names and SQLite typing of untyped fields.
 
 Spec: models/semantic-model-documents, queries/identifier-case.
 
@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import importlib.util
+import re
 import shutil
 import sys
 from collections.abc import AsyncGenerator, Callable
@@ -29,7 +30,7 @@ from slayer.core.enums import DataType, JoinType
 from slayer.core.errors import (
     AmbiguousHopError,
     AmbiguousReferenceError,
-    ListTypeError,
+    SlayerError,
     UnknownReferenceError,
 )
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset
@@ -44,6 +45,7 @@ from slayer.osi.exporter import export_osi
 from slayer.osi.importer import OsiImportResult, import_osi
 from slayer.sql.dialects.sqlite import PROBE_SCAN_CAP
 from slayer.storage.sqlite_conn import transaction
+from tests._array_agg_fixtures import multiset
 from tests._dev1737_fixtures import TableSpec, seed_backend
 from tests._dev2215_fixtures import BACKENDS, dev2215_datasets, dev2215_engine, m, num, q, single, sorted_rows
 from tests._dev2217_fixtures import fixture_engine, rows, strict, strict_error
@@ -250,28 +252,33 @@ async def test_a_case_field_evaluates_per_row(tmp_path: Path, backend: str, typi
 
 
 # --------------------------------------------------------------------------- #
-# ARRAY_AGG(DISTINCT x) keeps collect's NULL conventions
+# ARRAY_AGG(DISTINCT x) keeps SQL's meaning
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("typing", TYPINGS)
-async def test_array_agg_distinct_follows_collect_on_duckdb(tmp_path: Path, typing: str) -> None:
-    """Spec: ARRAY_AGG DISTINCT follows collect's NULL conventions (DuckDB)."""
+async def test_array_agg_distinct_keeps_a_null_element_on_duckdb(tmp_path: Path, typing: str) -> None:
+    """Spec: ARRAY_AGG DISTINCT keeps SQL's meaning."""
     seed_backend("duckdb", str(seed_path(tmp_path, "duckdb")), TABLES)
     async with imported(tmp_path, backend="duckdb", text=fidelity_document(typing)) as (engine, result):
         assert not_evaluable(result) == []
         whole = await engine.execute({"population": "tickets", "metrics": [m("tickets.statuses", "s")]})
-        assert list(single(whole, "s")) == ["open", "paid"]
+        assert multiset(single(whole, "s")) == ["open", "paid", None]
         grouped = await engine.execute({"population": "tickets", "dimensions": [{"field": "tickets.grp", "alias": "g"}],
                                         "metrics": [m("tickets.statuses", "s")]})
-        assert {r["g"]: list(r["s"]) for r in grouped.data} == {"a": ["open", "paid"], "b": []}
+        # b's one input row has a NULL status: one NULL element.
+        assert {r["g"]: multiset(r["s"]) for r in grouped.data} == {"a": ["open", "paid"], "b": [None]}
 
 
-async def test_array_agg_distinct_is_a_typed_list_error_on_sqlite(tmp_path: Path) -> None:
-    """Spec: ARRAY_AGG DISTINCT follows collect's NULL conventions (SQLite has no lists)."""
+async def test_array_agg_distinct_is_refused_on_sqlite(tmp_path: Path) -> None:
+    """Spec: ARRAY_AGG DISTINCT keeps SQL's meaning."""
     seed_backend("sqlite", str(seed_path(tmp_path, "sqlite")), TABLES)
     query = {"population": "tickets", "metrics": [m("tickets.statuses", "s")]}
     async with imported(tmp_path, backend="sqlite", text=fidelity_document("typed")) as (engine, _):
-        with pytest.raises(ListTypeError):
+        with pytest.raises(SlayerError) as refused:
             await engine.execute(query)
+    message = str(refused.value)
+    assert "array_agg" in message.lower(), message
+    assert "SQLite" in message, message
+    assert re.search(r"collect\((tickets\.)?status\)", message), message
 
 
 # --------------------------------------------------------------------------- #

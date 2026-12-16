@@ -60,6 +60,9 @@ from tests._dev2120_fixtures import (
 )
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
+from tests._array_agg_fixtures import check_array_agg
+from tests._array_agg_fixtures import orders_dataset as array_agg_orders
+from tests._array_agg_fixtures import orders_statements as array_agg_statements
 from tests._cast_fixtures import check_author_casts, check_boolean_casts, check_try_cast_targets
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
 from tests._engine_helpers import disposable_engine
@@ -1496,6 +1499,19 @@ class TestTrinoLists:
         model = _ingested(_trino_lists[1], "contractors")
         typed = {c.name: (c.datatype, c.element_type) for c in model.fields if c.name in ("skills", "scores")}
         assert typed == {"skills": (DataType.ARRAY, DataType.STRING), "scores": (DataType.ARRAY, DataType.INTEGER)}
+
+
+@pytest.fixture(scope="module")
+def _trino_array_agg(trino_container, tmp_path_factory):
+    with _seeded_schema(trino_container, array_agg_statements(dialect="trino")) as schema:
+        ds = _ds_config(trino_container, schema)
+        yield _storage(str(tmp_path_factory.mktemp("trino_array_agg")), ds, [array_agg_orders(data_source=_DS)])
+
+
+@pytest.mark.integration
+async def test_array_agg_same_value(_trino_array_agg) -> None:
+    """Spec: Same value on every supporting database."""
+    await check_array_agg(SlayerQueryEngine(storage=_trino_array_agg))
 
 
 # ---------------------------------------------------------------------------

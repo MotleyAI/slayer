@@ -53,6 +53,7 @@ SQL_TOKENIZE_ALLOWED = {
     "core/models.py": "a dataset's raw SQL",
     "core/ossie_validity.py": "Ossie SQL expressions checked for vendor syntax",
     "database/client.py": "statements sent to the database",
+    "importers/aggregates.py": "source-dialect measure SQL, counting ARRAY_AGG operands",
     "sql/render/parse.py": "dialect SQL being rendered",
     "sql/reserved_keywords.py": "dialect SQL being rendered",
     "sql/sql_template.py": "SQL templates with {name} placeholders",

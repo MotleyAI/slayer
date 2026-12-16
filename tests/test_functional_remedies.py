@@ -100,3 +100,10 @@ def test_cross_model_bare_measure_remedy(formula: str) -> None:
     msg = warning.message
     assert "'sum(customers.revenue)'" in msg
     _assert_no_colon_agg(msg)
+
+
+@pytest.mark.parametrize("raw", ["ARRAY_AGG(DISTINCT orders.status)", "ARRAY_AGG(orders.status ORDER BY orders.id)"])
+def test_an_array_agg_modifier_names_no_entity(raw: str) -> None:
+    """``DISTINCT`` and an in-call ``ORDER BY`` would be lost from an ``agg(field)`` entity's suffix."""
+    with pytest.raises(ValueError, match="`agg\\(field\\)`"):
+        split_entity_agg_ref(raw)
