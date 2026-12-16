@@ -15,8 +15,10 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expression as SqlExpression
 
 from slayer.core.enums import DataType
-from slayer.core.errors import AggInFieldError, FieldExpressionError, QueryTypeError
-from slayer.core.field_expression import dialect_entries, portable_text, running_form, unquoted_identifier
+from slayer.core.errors import AggInFieldError, FieldExpressionError, QueryTypeError, VariableError
+from slayer.core.field_expression import (
+    ExpressionObject, dialect_entries, portable_text, running_form, unquoted_identifier,
+)
 from slayer.core.keys import FieldKey, FieldSqlKey, Phase
 from slayer.core.models import (
     SOURCE_READER_PREFIX,
@@ -100,6 +102,17 @@ def _metric_source_columns(dataset: SlayerDataset) -> list[tuple[str, bool, bool
         out += [(n.parts[1], n.quoted_at(1), n.evaluated) for n in walk_parsed(parsed)
                 if isinstance(n, DottedRef) and len(n.parts) == 2 and _is_source_qualifier(n.parts[0], dataset=dataset)]
     return out
+
+
+def running_field(field: DatasetField, *, ds_type: str | None) -> DatasetField:
+    """``field`` keeping only the form of its expression a ``ds_type`` datasource runs: its entry, else portable."""
+    expression = field.expression
+    if field.resolved or not isinstance(expression, ExpressionObject):
+        return field
+    entries = dialect_entries(expression, ossie_token(ds_type))
+    form = expression.model_copy(update={"sql": None, "nonportable_dialects": entries} if entries
+                                 else {"nonportable_dialects": []})
+    return field.model_copy(update={"expression": form})
 
 
 def needs_live_types(dataset: SlayerDataset, *, ds_type: str | None) -> bool:
@@ -272,7 +285,7 @@ def _resolved_field(
     field: DatasetField, *, dataset: SlayerDataset, datasets: Sequence[SlayerDataset], ds_type: str | None,
     live: ColumnTypes,
 ) -> DatasetField:
-    if field.resolved or field.load_warning is not None:
+    if field.resolved or field.load_warning is not None or field.binding_error is not None:
         return field
     if field.expression is None:
         return field.with_native(None)
@@ -281,7 +294,11 @@ def _resolved_field(
         return field.with_native(form.text, windowed=holds_window(form.text, dialect=dialect_for_ds_type(ds_type).sqlglot_name))
     if unquoted_identifier(form.text) is not None:
         return field.with_native(form.text)
-    native = portable_native(form.text, field=field.name, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live)
+    try:
+        native = portable_native(form.text, field=field.name, dataset=dataset, datasets=datasets, ds_type=ds_type,
+                                 live=live)
+    except VariableError as exc:  # it reads a field lacking a variable's value
+        return field.with_binding_error(exc)
     return field.with_native(native, windowed=holds_window(native, dialect=dialect_for_ds_type(ds_type).sqlglot_name),
                              states_nulls=True)
 

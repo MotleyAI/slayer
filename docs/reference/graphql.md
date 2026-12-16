@@ -205,7 +205,7 @@ REST, MCP and SLayer SQL still read a left-out name. You learn about it in three
   | `reserved name` | GraphQL uses the name itself: a member named `aggregate`, `and`, `or`, `not`, `null`, `true` or `false`, a custom aggregation named `count`, a custom granularity named `value`, a datasource named `_meta`, or a dataset with a query variable that starts with `__slayer_`. |
   | `collision` | Another name of the same type, or another adjusted datasource or dataset name, is the same. A field with the name of an aggregation parameter is also listed with this reason: it is left out of the `where` and `orderBy` inputs of that function only (see [Aggregation arguments](#aggregation-arguments)). |
   | `coinciding type names` | Two datasets, or a dataset and a fixed type, would get the same type name. |
-  | `needs a variable` | The dataset, or one of its saved metrics, needs a variable that has no default and whose name is not a valid GraphQL name or starts with `__`, which a GraphQL request cannot pass. |
+  | `needs a variable` | The dataset's SQL, a filter or a field, or one of its saved metrics (`metric`), needs a variable that has no default and whose name is not a valid GraphQL name or starts with `__`, which a GraphQL request cannot pass. |
   | `not a simple path` | The relationship leads back to its own dataset. |
   | `unaddressable relationship` | The relationships between two datasets have no name of their own to tell them apart. |
   | `failed to load` | The stored document of the datasource, dataset, semantic model, relationship or model-scoped metric cannot be loaded. A semantic model that fails lists each dataset it holds, or itself as `semantic_model` when those cannot be read. |
@@ -224,8 +224,9 @@ A dataset whose query uses a variable, such as a `{region}` in its SQL or a `{fl
 value in the `variables` argument of its field. See [Query variables](#query-variables). A request cannot pass a
 variable whose name is not a valid GraphQL name or starts with `__`, such as a declared `bad-name` or `__limit`. If that
 variable has a default, the default applies.
-If it has none, the dataset is left out, and `_meta` and the save warning name every saved metric that needs it. Query
-that dataset with REST and `variables`. A dataset stored with a query variable that starts with `__slayer_`, which
+If it has none and the dataset's SQL, a filter or a field uses it, the dataset is left out. If only saved metrics use
+it, those metrics are left out and the dataset stays; `_meta` and the save warning name each of them. Query them with
+REST and `variables`. A dataset stored with a query variable that starts with `__slayer_`, which
 GraphQL uses for its own filter and argument values, is left out as a reserved name.
 
 The schema follows the stored models, and you do not have to restart the server. The first schema is built in the
@@ -412,15 +413,17 @@ The values are the `variables` of the `POST /query` body, and a value keeps its 
 or a list of those. To send two values of one variable in one request, select the dataset field twice under aliases.
 
 - A variable with a default is optional. If you leave it out, or pass `null`, the default applies.
-- A variable of the dataset with no default is required, and then `variables` itself is required. SLayer refuses a
-  request without the value with `INVALID_QUERY`. For a variable in the dataset's SQL or a filter, `POST /query` does
-  not refuse that query: it compares the placeholder as text and returns no rows, or a database error.
-- The object also has a key for each variable in the SQL or a filter of a dataset that you can reach through
-  relationship fields. Such a key is always optional, and its description names the dataset. If that dataset gives the
-  variable no default and you read the dataset without a value, you get the answer of `POST /query` for the same body,
-  which can hold `null` where you expect values.
-- A saved metric that uses a variable gets no value when you read it through a relationship. `POST /query` has the
-  same limit, and the dataset field fails with its error. Read such a metric from its own dataset.
+- A variable with no default that the dataset's SQL, a filter or a field uses is required, and then `variables`
+  itself is required. SLayer refuses a request without the value with `INVALID_QUERY`. `POST /query` does not refuse
+  that query: it compares the placeholder as text and returns no rows, or a database error.
+- A variable with no default that only saved metrics use is optional, and its description names those metrics. A
+  dataset field that reads one of them without the value fails with `BAD_QUERY` and the undefined-variable error of
+  `POST /query`; one that reads none of them runs.
+- The object also has a key for each variable in the SQL, a filter, a field or a saved metric of a dataset that you
+  can reach through relationship fields. Such a key is always optional, and its description names the dataset. A
+  saved metric read through a relationship takes your value, else its own dataset's default. If that dataset gives the
+  variable no default and you read it without a value, you get the answer of `POST /query` for the same body: the
+  undefined-variable error for a metric, or rows that can hold `null` where you expect values for its SQL or a filter.
 - One value in `variables` holds at most `SLAYER_GRAPHQL_MAX_LIST_VALUES` list elements, counted through every level
   of nesting.
 

@@ -41,6 +41,7 @@ from slayer.core.errors import (
     DatasetFieldCycleError,
     DatasetFilterCycleError,
     QueryBackedCycleError,
+    VariableError,
     UnknownReferenceError,
 )
 from slayer.core.enums import RANK_FAMILY_TRANSFORMS
@@ -6428,7 +6429,7 @@ class SQLGenerator:
         when ``None``)."""
         if is_spine(dataset):
             return self._spine_relation(alias=alias)
-        windowed = [c for c in dataset.fields if c.windowed] if windows is None or windows else []
+        windowed = _bound_windows(dataset=dataset, windows=windows)
         outer_alias, alias = alias, (dataset.name if windowed else alias)
         filters = list(dataset.filters or [])
         if not filters:
@@ -7973,6 +7974,21 @@ def _user_authored_exemptions(
     return frozenset(tokens)
 
 
+def _bound_windows(*, dataset: SlayerDataset, windows: Optional[AbstractSet[str]]) -> List[DatasetField]:
+    """The windowed fields ``_emit_relation`` materialises for ``windows`` (all when ``None``); raises the dataset's
+    binding error, or a demanded field's."""
+    if dataset.binding_error is not None:
+        raise dataset.binding_error
+    if windows is not None and not windows:
+        return []
+    windowed = [c for c in dataset.fields if c.windowed]
+    failed = next((c.binding_error for c in windowed if c.binding_error is not None and c.name in (windows or ())),
+                  None)
+    if failed is not None:
+        raise failed
+    return [c for c in windowed if c.binding_error is None]
+
+
 def _stage_relation(*, planned, is_root: bool) -> Optional[str]:
     """A stage's CTE name; ``None`` for the root."""
     if is_root:
@@ -8330,6 +8346,47 @@ def _renamed_stage_entry(planned: PlannedQuery, *, relation: str, body: exp.Sele
     )
 
 
+def _stamped_stage_bundle(planned: PlannedQuery):
+    """A multi-stage plan's per-stage bundle."""
+    if planned.stage_bundle is None:
+        raise ValueError(
+            f"stage {planned.source_relation!r} carries no stamped per-stage bundle; "
+            "multi-stage plans come from plan_stages",
+        )
+    return planned.stage_bundle
+
+
+def _raise_failed_read(planned: PlannedQuery, *, unbuilt: Dict[str, VariableError]) -> None:
+    """Raise the failure of a stage ``planned`` reads, so a stage over a failed stage fails with it."""
+    failed = next((unbuilt[r] for r in planned.stage_reads if r in unbuilt), None)
+    if failed is not None:
+        raise failed
+
+
+def _non_root_stage_entries(
+    generator: "SQLGenerator", planned: PlannedQuery, *, relation: str, bundle, dialect: "str | SqlDialect",
+    seeds: Set[str],
+) -> List[CteEntry]:
+    """A non-root stage's CTE entries; adds the relations the statement reads from it to ``seeds``."""
+    if planned.relation is not None:
+        with generator._stage_scope(relation):
+            body = generator._joined_stage(planned, bundle=bundle)
+        return [CteEntry(name=relation, query=body, depends_on=list(planned.stage_reads))]
+    with generator._stage_scope(relation), generator._in_zone(bundle):
+        statement = generator._build_from_planned(planned, bundle=bundle, reuse_allocator=True)
+        hoisted, body = generator._split_ast_ctes(statement)
+    if not is_spliced(planned):
+        seeds.update([relation, *(h.name for h in hoisted)])
+    return [
+        *_with_stage_reads(entries=hoisted, reads=planned.stage_reads),
+        _renamed_stage_entry(
+            planned, relation=relation, body=body, bundle=bundle, dialect=dialect,
+            depends_on=_merged_deps([h.name for h in hoisted], generator._reuse_deps_of(relation),
+                                    planned.stage_reads),
+        ),
+    ]
+
+
 def _build_planned_stages_ast(
     planned_queries: List[PlannedQuery], *, bundle, dialect: "str | SqlDialect", kept_stages: "Optional[Set[str]]" = None,
 ) -> exp.Select:
@@ -8365,43 +8422,31 @@ def _build_planned_stages_ast(
     root_entries: List[CteEntry] = []
     root_final: Optional[exp.Select] = None
     seeds: Set[str] = set(planned_queries[-1].stage_reads)
+    unbuilt: Dict[str, VariableError] = {}
     for planned in planned_queries:
         relation = _stage_relation(planned=planned, is_root=planned is planned_queries[-1])
-        stage_bundle = planned.stage_bundle
-        if stage_bundle is None:
-            raise ValueError(
-                f"stage {planned.source_relation!r} carries no stamped per-stage bundle; "
-                "multi-stage plans come from plan_stages",
-            )
+        stage_bundle = _stamped_stage_bundle(planned)
         if planned.set_relation is not None:
             stage_entries.append(_set_relation_entry(planned.set_relation, dialect=_as_dialect(dialect)))
         generator._gen_stage_reads = frozenset(planned.stage_reads)
         generator._gen_splice_chain = stage_bundle.splice_chain
         generator._gen_splice_failures = stage_bundle.splice_failures
-        spliced = is_spliced(planned)
-        if planned.relation is not None:
-            assert relation is not None
-            with generator._stage_scope(relation):
-                body = generator._joined_stage(planned, bundle=stage_bundle)
-            stage_entries.append(CteEntry(name=relation, query=body, depends_on=list(planned.stage_reads)))
-            continue
-        with generator._stage_scope(relation), generator._in_zone(stage_bundle):
-            statement = generator._build_from_planned(
-                planned, bundle=stage_bundle, reuse_allocator=True,
-            )
-            if relation is None:
+        if relation is None:
+            _raise_failed_read(planned, unbuilt=unbuilt)
+            with generator._stage_scope(None), generator._in_zone(stage_bundle):
+                statement = generator._build_from_planned(planned, bundle=stage_bundle, reuse_allocator=True)
                 root_entries, root_final = generator._split_root_ctes(statement)
                 root_entries = _with_stage_reads(entries=root_entries, reads=planned.stage_reads)
-                continue
-            hoisted, body = generator._split_ast_ctes(statement)
-        if not spliced:
-            seeds.update([relation, *(h.name for h in hoisted)])
-        stage_entries.extend(_with_stage_reads(entries=hoisted, reads=planned.stage_reads))
-        stage_entries.append(_renamed_stage_entry(
-            planned, relation=relation, body=body, bundle=stage_bundle, dialect=dialect,
-            depends_on=_merged_deps([h.name for h in hoisted], generator._reuse_deps_of(relation),
-                                    planned.stage_reads),
-        ))
+            continue
+        rendered = dict(generator._gen_rendered_producers or {})
+        try:
+            _raise_failed_read(planned, unbuilt=unbuilt)
+            stage_entries.extend(_non_root_stage_entries(
+                generator, planned, relation=relation, bundle=stage_bundle, dialect=dialect, seeds=seeds,
+            ))
+        except VariableError as exc:
+            generator._gen_rendered_producers = rendered  # a dropped stage's producers are not emitted
+            unbuilt[relation] = exc  # raised only if the root reads this stage
 
     assert root_final is not None
     seeds.update(e.name for e in root_entries)
@@ -8412,7 +8457,7 @@ def _build_planned_stages_ast(
     entries = reachable_cte_entries(
         entries=shared.entries, seeds={shared.survivor.get(s, s) for s in seeds},
     )
-    kept = _kept_stage_relations(
+    kept =_kept_stage_relations(
         planned_queries, emitted={e.name for e in entries},
         stage_relations=generator._gen_stage_relations, survivor=shared.survivor,
     )

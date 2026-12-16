@@ -237,7 +237,6 @@ from slayer.engine.plan import bind_dataset, bind_read_datasets, plan_stages
 from slayer.ir.variables import (
     apply_variables_to_query,
     bind_extension_metrics,
-    dataset_needs_substitution_pass,
     substitute_dataset_sql_surfaces,
 )
 from slayer.memories.resolver import (
@@ -768,20 +767,21 @@ def _substitute_dataset_sql_surfaces(
 ) -> SlayerDataset:
     """Copy of ``dataset`` with ``{var}`` bound as literals into its four Mode-A surfaces (no-op when unneeded; never
     mutates input)."""
-    return substitute_dataset_sql_surfaces(dataset=dataset, variables=variables, bind_mode_a=partial(bind_mode_a, dialect=dialect))
+    return substitute_dataset_sql_surfaces(dataset=dataset, variables=variables,
+                                           bind_mode_a=partial(bind_mode_a, dialect=dialect), runs=dialect.sqlglot_name)
 
 
 def _render_probe_dataset(dataset: SlayerDataset, *, dialect: SqlDialect) -> SlayerDataset:
     """Substitute a template dataset's own ``query_variables`` defaults for type-probing (raises on
     an undefaulted Mode-A variable); metrics are dropped, since the probe reads fields only."""
     dataset = dataset.model_copy(update={"metrics": []}) if dataset.metrics else dataset
-    if dataset.source_dataset_origin is None and (
-        dataset.query_variables or dataset_needs_substitution_pass(dataset)
-    ):
-        return _substitute_dataset_sql_surfaces(
-            dataset=dataset, variables=dataset.query_variables, dialect=dialect
-        )
-    return dataset
+    if dataset.source_dataset_origin is not None:
+        return dataset
+    bound = _substitute_dataset_sql_surfaces(dataset=dataset, variables=dataset.query_variables, dialect=dialect)
+    error = bound.binding_error or next((f.binding_error for f in bound.fields if f.binding_error), None)
+    if error is not None:
+        raise error
+    return bound
 
 
 def _stage_labels(*, stages, displays=None) -> List[str]:
@@ -2062,7 +2062,7 @@ class SlayerQueryEngine:
         bundle = bundle.model_copy(update={"dialect": dialect, "datasource_type": datasource.type})
 
         # Every dataset the statement reads binds its Mode-A surfaces before anything parses them.
-        bundle = bind_read_datasets(bundle, layers=bundle.variable_layers, strict_population=True)
+        bundle = bind_read_datasets(bundle, layers=bundle.variable_layers)
         dataset = bundle.population
         assert dataset is not None
 

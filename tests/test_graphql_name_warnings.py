@@ -30,6 +30,7 @@ from slayer.core.warnings import SlayerGraphQLNameWarning
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._field_builders import native
 from tests._graphql_fixtures import build_shop, customers_dataset, gql, orders_dataset, rebuilt
 
 
@@ -53,6 +54,13 @@ def test_reserved_field_name_warns_and_still_queries(tmp_path: Path) -> None:
                                        "order": [{"field": "orders.\"not\"", "direction": "asc"}]})
     assert rest.status_code == 200, rest.text
     assert [r["orders.not"] for r in rest.json()["data"]] == ["open", "paid", "refund"]
+
+
+def test_a_field_that_needs_a_variable_graphql_cannot_name_gets_no_warning(tmp_path: Path) -> None:
+    client = TestClient(create_app(storage=build_shop(tmp_path)))
+    body = _with_fields(DatasetField(name="scaled", datatype=DataType.FLOAT,
+                                     expression=native("amount * {__k}", ("SQLITE", "DUCKDB"))))
+    assert _graphql_warnings(client.put("/datasets/orders", json=body)) == []
 
 
 def test_invalid_names_warn(tmp_path: Path) -> None:
@@ -225,7 +233,7 @@ def test_a_metric_that_needs_a_variable_at_save(tmp_path: Path) -> None:
     found = _put(client, orders_dataset().model_copy(update={"metrics": [*orders_dataset().metrics, above]}))
     assert [(w["member"], w["member_kind"], w["reason"]) for w in found] == [("above", "metric", "needs a variable")]
     assert "cannot pass the variable __threshold" in found[0]["detail"]
-    assert "leaves the whole dataset out" in found[0]["detail"]
+    assert "whole dataset" not in found[0]["detail"]
 
 
 def test_a_field_with_the_name_of_a_parameter_at_save(tmp_path: Path) -> None:

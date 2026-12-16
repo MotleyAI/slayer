@@ -17,6 +17,7 @@ import tempfile
 import pytest
 
 from slayer.core.enums import DataType
+from slayer.core.errors import VariableError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import (
     SlayerQuery,
@@ -180,15 +181,13 @@ def test_declares_variables_true_only_for_a_declaring_model():
 
 
 def test_declared_required_var_with_zero_variables_raises():
-    # The fast-path hole Codex flagged, closed for GENERATED datasets: a dataset
-    # whose pushdowns are all required has no block to force the pass, so a
-    # zero-variable call used to emit a bare {var} into the SQL.
-    model = _dataset(
-        sql="SELECT * FROM orders WHERE d >= '{cutoff}'", meta=_meta(cutoff=False)
-    )
-    dialect = SqliteDialect()  # hoisted: only one call may throw (sonar S5778)
-    with pytest.raises(ValueError, match="Undefined variable 'cutoff'"):
-        _substitute_dataset_sql_surfaces(dataset=model, variables={}, dialect=dialect)
+    # A zero-variable call records the missing value; reading the model refuses it.
+    sql = "SELECT * FROM orders WHERE d >= '{cutoff}'"
+    model = _dataset(sql=sql, meta=_meta(cutoff=False))
+    out = _substitute_dataset_sql_surfaces(dataset=model, variables={}, dialect=SqliteDialect())
+    assert isinstance(out.binding_error, VariableError)
+    assert "Undefined variable 'cutoff'" in str(out.binding_error)
+    assert out.sql == sql
 
 
 def test_hand_written_model_keeps_the_brace_literal_protection():
