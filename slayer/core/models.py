@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import warnings
-from typing import TYPE_CHECKING, AbstractSet, Annotated, Any, Callable, ClassVar, Optional, Sequence
+from typing import TYPE_CHECKING, AbstractSet, Annotated, Any, Callable, ClassVar, Optional, Sequence, get_args
 
 from pydantic import (
     BaseModel,
@@ -29,6 +29,9 @@ from slayer.core.enums import (
     BUILTIN_AGGREGATION_EXPRESSIONS,
     DEFAULT_AGGREGATIONS_BY_TYPE,
     DataType,
+    DefaultAggregation,
+    DefaultTimeGranularity,
+    DesiredDirection,
     GRANULARITY_NAMES,
     JoinType,
     LIST_AGGREGATIONS,
@@ -305,6 +308,27 @@ def _check_one_expression(*, field: str, sql: str) -> None:
         raise FieldSqlStatementError(field=field, sql=sql)
 
 
+def listed(member: Any) -> bool:
+    """Whether a field or metric appears in listings: it is not ``hidden``. Hidden is never access control; a hidden
+    member stays queryable and referable."""
+    return not member.hidden
+
+
+_VOCABULARIES: dict[str, tuple[str, ...]] = {
+    "default_aggregation": get_args(DefaultAggregation), "default_time_granularity": get_args(DefaultTimeGranularity),
+    "desired_direction": get_args(DesiredDirection),
+}
+
+
+def in_vocabulary(value: Any, *, info: ValidationInfo, owner: str) -> Any:
+    """``value`` of the Ossie vocabulary attribute ``info.field_name``; refused naming the entity and the value."""
+    allowed = _VOCABULARIES[str(info.field_name)]
+    if value is None or value in allowed:
+        return value
+    name = info.data.get("name")
+    raise ValueError(f"{owner} {name!r}: {info.field_name} {value!r} is not one of {', '.join(allowed)}")
+
+
 class DatasetField(DatasetPart):
     """A row-level field, usable per-query as a GROUP BY dimension or an aggregation metric."""
     name: str
@@ -346,8 +370,13 @@ class DatasetField(DatasetPart):
     primary_key: bool = False
     unique: bool = False  # single-field uniqueness; a sole primary key implies it, a composite member does not
     description: str | None = None
-    label: str | None = None
-    hidden: bool = False
+    label: str | None = Field(default=None, description="The display label (Ossie `display_name`).")
+    hidden: bool = Field(default=False, description="Left out of listings; still queryable. Not access control.")
+    group_labels: list[str] | None = Field(default=None, description="UI groups, such as folders.")
+    default_aggregation: DefaultAggregation | None = Field(
+        default=None, description="The aggregation to suggest; never restricts or applies one.")
+    default_time_granularity: DefaultTimeGranularity | None = Field(
+        default=None, description="The time bucket to suggest; never buckets a query.")
     format: NumberFormat | None = None
     granularity: GranularitySpec | None = Field(
         default=None,
@@ -421,6 +450,11 @@ class DatasetField(DatasetPart):
     @classmethod
     def _validate_name(cls, v: str) -> str:
         return _validate_field_name(v, "Field")
+
+    @field_validator("default_aggregation", "default_time_granularity", mode="before")
+    @classmethod
+    def _check_vocabulary(cls, v: Any, info: ValidationInfo) -> Any:
+        return in_vocabulary(v, info=info, owner="Field")
 
     @field_validator("filter")
     @classmethod
@@ -761,12 +795,17 @@ class DatasetMetric(MetricBase, DatasetPart):
     _TEXT: ClassVar[str] = "expression"
     expression: Expression = Field(
         description=(
-            "Same syntax as the query object's metrics, as a string or {sql, nonportable_dialects}; only sql (or an "
-            "OSSIE_SQL_2026 entry) is evaluated. source.x reads the dataset's source column."
+            "Same syntax as the query object's metrics, as a string or {sql, nonportable_dialects}; only sql is "
+            "evaluated. source.x reads the dataset's source column."
         ),
     )
     name: str = Field(description="The metric's name; queries, filters and order reference it.")
-    label: str | None = None
+    label: str | None = Field(default=None, description="The display label (Ossie `display_name`).")
+    # Dumped only when set, so a metric dumps as written.
+    hidden: bool = Field(default=False, exclude_if=lambda v: v is False,
+                         description="Left out of listings; still queryable. Not access control.")
+    group_labels: list[str] | None = Field(default=None, description="UI groups, such as folders.")
+    desired_direction: DesiredDirection | None = Field(default=None, description="Whether a higher value is better.")
     description: str | None = None
     datatype: DataType | None = None
     meta: dict[str, Any] | None = None
@@ -782,6 +821,11 @@ class DatasetMetric(MetricBase, DatasetPart):
     def _validate_name(cls, v: str) -> str:
         return check_metric_name(v, what="DatasetMetric name")
 
+    @field_validator("desired_direction", mode="before")
+    @classmethod
+    def _check_vocabulary(cls, v: Any, info: ValidationInfo) -> Any:
+        return in_vocabulary(v, info=info, owner="Metric")
+
     @model_validator(mode="after")
     def _require_portable_text(self) -> "DatasetMetric":
         if self.load_warning is not None:
@@ -790,7 +834,7 @@ class DatasetMetric(MetricBase, DatasetPart):
         if text is None:
             carried = ", ".join(dialect_tokens(self.expression)) or "none"
             raise FieldExpressionError(owner=f"Metric {self.name!r}", reason=f"has no portable sql (dialects carried: "
-                                       f"{carried}); only sql or an OSSIE_SQL_2026 entry is evaluated.")
+                                       f"{carried}); only sql is evaluated.")
         return self
 
     @property
@@ -1783,6 +1827,16 @@ class SlayerDataset(DatasetPart):
             return self.default_time_dimension
         temporal = [c.name for c in self.fields if c.datatype in TEMPORAL_DATATYPES]
         return temporal[0] if len(temporal) == 1 else None
+
+    @property
+    def listed_fields(self) -> list[DatasetField]:
+        """The fields every listing shows (``listed``)."""
+        return [f for f in self.fields if listed(f)]
+
+    @property
+    def listed_metrics(self) -> list[DatasetMetric]:
+        """The metrics every listing shows (``listed``)."""
+        return [m for m in self.metrics if listed(m)]
 
     def get_field(self, name: str, *, quoted: bool = False, exact: bool = False) -> DatasetField | None:
         """The field ``name`` reaches (``slayer.core.names.match_name``)."""

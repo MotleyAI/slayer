@@ -68,10 +68,10 @@ async def test_no_database_access_for_table_and_sql_mode_models(env, monkeypatch
     assert dataset_names(result.document) == ["customers", "orders", "visits"]
 
 
-async def test_name_and_description_from_datasource(env) -> None:
+async def test_a_split_datasource_model_exports_as_stored(env) -> None:
     result = await export_datasets(env, customers())
     assert result.document["name"] == env.datasource
-    assert result.document["description"] == "Shop data"
+    assert "description" not in result.document
 
 
 def _retail_document() -> dict:

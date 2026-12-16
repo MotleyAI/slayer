@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Hashable, Iterable, Sequence
+from collections.abc import Awaitable, Hashable, Iterable, Mapping, Sequence
 from typing import Any, TypeVar
 
 from slayer.core.errors import BrokenDependent
@@ -147,9 +147,11 @@ class EngineStorage(StorageBackend):
         await self._sourced(self._inner.save_dataset_extensions(dataset))
 
     async def adopt_semantic_model(self, *, data_source: str, name: str, text: str, replacing: list[str],
+                                   datasets: Mapping[str, str] | None = None, file: str | None = None,
                                    warnings_out: list[SlayerWarning] | None = None) -> None:
         await self._sourced(self._inner.adopt_semantic_model(data_source=data_source, name=name, text=text,
-                                                             replacing=replacing, warnings_out=warnings_out))
+                                                             replacing=replacing, datasets=datasets, file=file,
+                                                             warnings_out=warnings_out))
 
     async def store_split_model(self, *, data_source: str, document: dict[str, Any], merge: bool = False) -> None:
         await self._sourced(self._inner.store_split_model(data_source=data_source, document=document, merge=merge))
@@ -164,10 +166,11 @@ class EngineStorage(StorageBackend):
         return await self._inner.ignored_entities(data_source)
 
     async def create_semantic_model(self, *, data_source: str, name: str | None = None, content: str | dict[str, Any] | None = None,
-                                    datasets: list[str] | None = None,
+                                    datasets: list[str] | None = None, layout: str | None = None,
                                     warnings_out: list[SlayerWarning] | None = None) -> None:
         await self._sourced(self._inner.create_semantic_model(data_source=data_source, name=name, content=content,
-                                                              datasets=datasets, warnings_out=warnings_out))
+                                                              datasets=datasets, layout=layout,
+                                                              warnings_out=warnings_out))
 
     async def edit_semantic_model(self, name: str, *, data_source: str,
                                   warnings_out: list[SlayerWarning] | None = None, **edits: Any) -> None:

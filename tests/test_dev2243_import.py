@@ -403,6 +403,19 @@ async def test_unqualified_legacy_metrics_are_qualified(tmp_path: Path, declared
         assert not [e for e in kinds(result, "not_evaluable") if mentions(e, "total_amount")]
 
 
+async def test_a_legacy_metric_written_only_in_ossie_sql_2026_is_qualified(tmp_path: Path) -> None:
+    metric = {"name": "total_amount",
+              "expression": {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"}]}}
+    model = {"name": "a", "datasets": [{"name": "orders", "source": "orders",
+                                        "fields": [legacy_field("order_id"), legacy_field("amount")]}],
+             "metrics": [metric]}
+    wrapper = {"version": "0.2.0.dev0", "semantic_model": [model]}
+    async with seeded(tmp_path) as engine:
+        result = await run_import(engine.storage, write_yaml(tmp_path / "legacy.yaml", wrapper), engine=engine)
+        assert await scalar(engine, {"metrics": ["total_amount"]}, "total_amount") == pytest.approx(650.0)
+    assert not [e for e in kinds(result, "not_evaluable") if mentions(e, "total_amount")]
+
+
 @pytest.mark.parametrize(("sql", "offender"), [
     pytest.param("COUNT(DISTINCT customer_id)", "customer_id", id="ambiguous"),
     pytest.param("SUM(nope)", "nope", id="unresolvable"),
@@ -814,9 +827,7 @@ async def _loaded_dataset_names(storage: StorageBackend) -> list[str]:
     return sorted(d.name for d in loaded)
 
 
-@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="DEV-2663: a structured table source")) if n == "dataset_sources.yaml"
-    else n for n in CORE_EXAMPLES])
+@pytest.mark.parametrize("name", CORE_EXAMPLES)
 async def test_core_example_imports_natively_and_loads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                        name: str) -> None:
     storage = await offline_storage("yaml", tmp_path, monkeypatch)
@@ -968,6 +979,26 @@ async def test_reimport_carries_slayer_only_content_into_slayer_entries(legacy_1
     assert "max_amount" in {m.name for m in orders_ds.metrics}
     assert await scalar(legacy_1x, {"population": "orders", "metrics": ["orders.max_amount"]},
                         "orders.max_amount") == pytest.approx(300.0)
+
+
+async def test_reimport_carries_a_hidden_flag_into_core(legacy_1x: SlayerQueryEngine, tmp_path: Path) -> None:
+    storage = legacy_1x.storage
+    orders_1x = await storage.get_dataset("orders", data_source=DS)
+    assert orders_1x is not None
+    customer_id = orders_1x.get_field("customer_id")
+    assert customer_id is not None
+    customer_id.hidden = True
+    await storage.save_dataset(orders_1x)
+    await _reimport(legacy_1x, tmp_path)
+    orders_ds = await storage.get_dataset("orders", data_source=DS)
+    assert orders_ds is not None
+    reread = orders_ds.get_field("customer_id")
+    assert reread is not None
+    assert reread.hidden is True
+    doc = yaml.safe_load(await storage.get_semantic_model_text("sales", DS) or "")
+    [orders_doc] = [d for d in doc["datasets"] if d["name"] == "orders"]
+    [stored] = [f for f in orders_doc["fields"] if f["name"] == "customer_id"]
+    assert stored["extended_metadata"] == {"hidden": True}
 
 
 async def test_reimport_lists_content_naming_undeclared_entities(legacy_1x: SlayerQueryEngine, tmp_path: Path) -> None:

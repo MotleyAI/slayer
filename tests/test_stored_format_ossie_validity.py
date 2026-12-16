@@ -119,9 +119,12 @@ def test_the_vendored_multi_file_schemas_match_their_provenance() -> None:
     provenance = yaml.safe_load((PR827 / "provenance.yaml").read_text(encoding="utf-8"))
     assert provenance["repository"] == "apache/ossie"
     assert provenance["pull_request"] == 827
-    assert provenance["commit"] == "724d6f5a98a0d45d28cbe335b8396b4203bb07f4"
-    assert sorted(provenance["files"]) == ["core-spec/ossie-dataset-schema.json",
-                                           "core-spec/ossie-split-model-schema.json"]
+    assert provenance["commit"] == "bb216abe3ac7915e30b87e5a4626edbe7f09606c"
+    assert sorted(provenance["files"]) == sorted(str(p.relative_to(PR827)) for p in PR827.rglob("*")
+                                                 if p.is_file() and p.name != "provenance.yaml")
+    assert {"core-spec/ossie-dataset-schema.json", "core-spec/ossie-split-model-schema.json",
+            "examples/tpcds_semantic_model.yaml", "examples/tpcds_split/tpcds.semantic_model.yaml"} <= set(
+        provenance["files"])
     for path, sha in provenance["files"].items():
         data = (PR827 / path).read_bytes()
         assert hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest() == sha, path

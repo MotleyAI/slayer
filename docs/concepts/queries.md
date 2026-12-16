@@ -215,6 +215,7 @@ A downstream stage of a multi-stage query may declare a time dimension on any DA
 
 A sort specification: `field` is text naming a dimension (`orders.status`, `customers.region`), a declared metric's alias (`revenue`), or an expression (`count(orders.*)`); `direction` is `asc` or `desc`.
 An optional `nulls` (`first` or `last`) places NULL values first or last on every dialect; without it the database's default placement applies.
+A value named more than once in `order` (twice by one name, or by a field and its alias) sorts by its first entry.
 
 ```json
 {"field": "count(orders.*)", "direction": "desc"}

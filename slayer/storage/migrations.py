@@ -24,7 +24,7 @@ from slayer.core.vocabulary import extension_dataset, is_extension_object
 CURRENT_VERSIONS: dict[str, int] = {
     "SlayerModel": 34,
     "SlayerQuery": 23,
-    "DatasourceConfig": 4,
+    "DatasourceConfig": 5,
     "Memory": 17,
     "Embedding": 2,
 }
@@ -136,6 +136,13 @@ def _datasource_v2_to_v3(data: dict) -> dict:
 @register_migration(entity="DatasourceConfig", source_version=3)
 def _datasource_v3_to_v4(data: dict) -> dict:
     """v4: per-doc no-op; a renamed granularity records ``renamed_from``, set in the storage load path."""
+    return data
+
+
+@register_migration(entity="DatasourceConfig", source_version=4)
+def _datasource_v4_to_v5(data: dict) -> dict:
+    """v5: per-doc no-op; the documents' field labels are copied into ``display_name`` in the storage load path,
+    gated on the stored version (``slayer.storage.label_copy``)."""
     return data
 
 

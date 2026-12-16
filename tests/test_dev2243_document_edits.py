@@ -352,7 +352,6 @@ _SLAYER_ONLY: list[Any] = [
                  None, id="custom-aggregation"),
     pytest.param({"format": NumberFormat(type=NumberFormatType.CURRENCY, precision=2, symbol="$")}, "format", "amount",
                  id="field-format"),
-    pytest.param({"hidden": True}, "hidden", "amount", id="field-hidden"),
 ]
 
 
@@ -384,6 +383,22 @@ async def test_slayer_only_content_is_written_to_a_slayer_entry(
         assert attribute in slayer_text(f_after)
         [f_reread] = [f for f in reread.fields if f.name == field_name]
         assert getattr(f_reread, attribute) == update[attribute]
+    assert not in_datasource_model(kind, tmp_path, "orders")
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_hidden_field_is_written_to_its_core_extended_metadata(tmp_path: Path, kind: str) -> None:
+    storage = make_storage(kind, tmp_path)
+    await store_document(storage, SALES)
+    [f_before] = [f for f in entry(await doc_of(storage), "orders")["fields"] if f["name"] == "amount"]
+    orders = await must_get(storage, "orders")
+    await storage.save_dataset(orders.model_copy(update={"fields": [
+        f.model_copy(update={"hidden": True}) if f.name == "amount" else f for f in orders.fields]}))
+    [f_after] = [f for f in entry(await doc_of(storage), "orders")["fields"] if f["name"] == "amount"]
+    assert core(f_after) == {**core(f_before), "extended_metadata": {"hidden": True}}
+    assert "hidden" not in slayer_text(f_after)
+    [f_reread] = [f for f in (await must_get(storage, "orders")).fields if f.name == "amount"]
+    assert f_reread.hidden is True
     assert not in_datasource_model(kind, tmp_path, "orders")
 
 

@@ -11,7 +11,7 @@ all nine weekly against upstream's `main`. ClickHouse is measured on server 25.1
 |---|---|---|
 | 1. Expression language | sound: every expression SLayer accepts has Ossie's meaning; some constructs are refused or planned | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
 | 2. SQL queries | not claimed | — |
-| 3. Wide-table queries | full, under `conformance="ossie-l3"` | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, Trino, Snowflake, BigQuery |
+| 3. Wide-table queries | full, under `conformance="ossie-l3"` | SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake, BigQuery |
 | 4. Ontologies and mappings | not claimed: Ossie defines no Layer 4 compliance suite | — |
 | Semantic-model format | the vendored corpus loads, round-trips and grades portable, except the documents listed below | DuckDB |
 
@@ -100,12 +100,6 @@ under the strict binding on its data and model, seeded into each database, each 
 with the script's expected result: a JSON case's columns by name, expression and SQL name, a SQL case's header and
 positional rows. Expressions inside a query are subject to the listed Layer 1 gaps.
 
-Layer 3 is not claimed on SQL Server, where one case is planned:
-
-| Case | Behaviour | Status |
-|---|---|---|
-| `a09_aliases` | on SQL Server, a field selected bare and aliased is ordered twice and refused | planned |
-
 Under the default binding (`conformance="slayer"`), SLayer's own query language is a superset: every Ossie query
 answers with Ossie's rows (each row case of upstream's corpus runs under the default too), and SLayer also answers
 queries Ossie refuses, with warnings. By default result columns keep SLayer's dotted names, keyed by name, so a query
@@ -127,9 +121,10 @@ SLayer supports Ossie Layer 4 ontologies and mappings: it imports, checks, store
 SLayer stores Ossie semantic-model documents natively. What passes, against the vendored revision:
 
 - every document of the vendored corpus passes upstream's validator, stores and loads, binds and compiles every
-  metric, and exports back to the same document (`tests/test_dev2243_corpus.py`), except the documents using a
-  structured table source (`{kind: table, identifier: [...]}`) or reading another dataset in a non-portable dialect
-  entry, which SLayer refuses today;
+  metric, and exports back to the same document (`tests/test_dev2243_corpus.py`); a dataset-scoped metric whose only
+  form is a non-portable entry reading another dataset loads with a warning and is not evaluable;
+- a model is stored flat or split (Ossie's multi-file models), imports and exports in either layout, and round-trips
+  between them with no change in any Ossie-defined key;
 - upstream's portability grader grades `slayer ossie-roundtrip <in> <out>` portable on every rung of its ladder
   (`tests/test_dev2243_portability_grader.py`).
 
