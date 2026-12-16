@@ -20,6 +20,7 @@ UsageKey = Literal[
     "cli:validate-datasets", "cli:recommend-population",
     "cli:import-dbt", "cli:import-cube", "cli:import-osi", "cli:export-osi", "cli:ossie-roundtrip",
     "cli:semantic-models.list", "cli:semantic-models.show", "cli:semantic-models.delete",
+    "cli:semantic-models.create", "cli:semantic-models.edit",
     "cli:datasets.list", "cli:datasets.show", "cli:datasets.create", "cli:datasets.delete",
     "cli:datasources.list", "cli:datasources.show", "cli:datasources.create",
     "cli:datasources.delete", "cli:datasources.test",

@@ -65,12 +65,10 @@ def bare_identifier(expression: Expression | None) -> str | None:
 
 
 def portable_text(expression: Expression | None) -> str | None:
-    """The portable form: the shorthand, the object's ``sql``, else its first ``OSSIE_SQL_2026`` entry."""
+    """The portable form: the shorthand or the object's ``sql``; a dialect entry, ``OSSIE_SQL_2026`` included, never."""
     if expression is None or isinstance(expression, str):
         return expression
-    if expression.sql:
-        return expression.sql
-    return next((e.expression for e in expression.nonportable_dialects or [] if token(e.dialect) == OSSIE_SQL), None)
+    return expression.sql or None
 
 
 def stored_definition_text(field: dict) -> object:
@@ -113,7 +111,10 @@ def running_form(*, owner: str, expression: Expression, dialect: str) -> Running
     if portable is not None:
         return RunningForm(text=portable, native=False)
     carried = ", ".join(dialect_tokens(expression)) or "none"
+    suggestion = f"Add portable sql or a {token(dialect)} entry."
+    if any(token(t) == OSSIE_SQL for t in dialect_tokens(expression)):
+        suggestion = f"Write the {OSSIE_SQL} text in `sql`: only the top-level `sql` is portable."
     raise FieldExpressionError(
         owner=owner, reason=f"has no form that runs on {token(dialect)} (dialects carried: {carried}).",
-        suggestion=f"Add portable sql or a {token(dialect)} entry.",
+        suggestion=suggestion,
     )

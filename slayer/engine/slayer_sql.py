@@ -208,7 +208,8 @@ def catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, mod
         types={f.name: _CAST_TYPES[f.datatype] for f in dataset.fields if f.datatype is not None
                and f.datatype in _CAST_TYPES},
         measures=[CatalogMeasure(name=m.name, expression=portable_text(m.expression), label=m.label,
-                                 description=m.description, datatype=m.datatype.value if m.datatype else None)
+                                 description=m.description, datatype=m.datatype.value if m.datatype else None,
+                                 hidden=m.hidden)
                   for m in dataset.metrics or []],
         paths=[*(r.to for r in relationships), *(r.name for r in relationships if r.name)],
         model_metrics=list(model_metrics),

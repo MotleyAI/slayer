@@ -391,7 +391,7 @@ slayer import-osi ./model.yaml --datasource my_postgres
 
 | Flag | Required | Description |
 |------|----------|-------------|
-| `osi_path` | Yes | Path to an Ossie document or a directory of them (`.yaml`/`.yml`/`.json`) |
+| `osi_path` | Yes | Path to an Ossie document or a directory of them (`.yaml`/`.yml`/`.json`); a split model document imports with the dataset documents of its folder |
 | `--datasource` | Yes | Configured SLayer datasource the documents belong to; it must be reachable only to upgrade a legacy `semantic_model` wrapper document |
 | `--storage` | No | Storage path |
 
@@ -417,6 +417,7 @@ Export a datasource as one Ossie (OSI) document: its semantic models merged with
 ```bash
 slayer export-osi --datasource my_postgres --out shop.osi.yaml
 slayer export-osi --datasource my_postgres --datasets orders customers --out shop.osi.json --no-extensions
+slayer export-osi --datasource my_postgres --layout split --out shop/
 ```
 
 | Flag | Required | Description |
@@ -424,7 +425,8 @@ slayer export-osi --datasource my_postgres --datasets orders customers --out sho
 | `--datasource` | Yes, unless `--ontology` | SLayer datasource whose datasets (or, with `--mapping`, whose mapping) to export |
 | `--ontology` | No | Export this stored ontology's text instead; takes no `--datasource` or `--datasets` |
 | `--mapping` | No | Export this stored mapping of `--datasource` instead |
-| `--out` | Yes | Output file; JSON when it ends in `.json`, YAML otherwise |
+| `--out` | Yes | Output file; JSON when it ends in `.json`, YAML otherwise; with `--layout split`, the folder to write into |
+| `--layout` | No | `flat` (default): one document; `split`: one model document plus one dataset document per dataset, YAML, never overwriting a file |
 | `--datasets` | No | Export only these datasets (an unknown name fails with no file written) |
 | `--no-extensions` | No | Omit the `SLAYER` non-portable extensions; SLayer-only content is reported instead of exported |
 | `--storage` | No | Storage path |
@@ -444,11 +446,13 @@ A dataset of a semantic model is edited and deleted inside its document.
 
 ### `slayer semantic-models`
 
-List, show and delete [semantic models](../concepts/semantic-models.md).
+List, show, create, edit and delete [semantic models](../concepts/semantic-models.md).
 
 ```bash
 slayer semantic-models list --datasource shop
 slayer semantic-models show sales --datasource shop
+slayer semantic-models create sales --datasource shop --datasets orders,customers --layout flat
+slayer semantic-models edit sales --datasource shop --metrics metrics.yaml --layout split
 slayer semantic-models delete sales --datasource shop --yes
 ```
 
@@ -456,9 +460,11 @@ slayer semantic-models delete sales --datasource shop --yes
 |------|-------------|
 | `list [--datasource X]` | One line per document: `<datasource>.<name>: <datasets>` |
 | `show <name> [--datasource X]` | Print the document's stored text |
+| `create <name> --datasource X (--file F \| --datasets a,b) [--layout L]` | Create a document from an Ossie file, or from standalone datasets moved into it |
+| `edit <name> --datasource X [--description D] [--metrics F] [--remove-metrics a,b] [--add-datasets a,b] [--layout L]` | Edit in place; `--metrics` is a YAML/JSON list of model-scoped metrics (`name`, `expression`, optionally `description`, `label`, `hidden`, `group_labels`, `desired_direction`) |
 | `delete <name> [--datasource X] [--yes]` | Delete the document and its datasets, after a confirmation prompt that `--yes` skips |
 
-`--datasource` is needed for `show` and `delete` when the name exists in several datasources. An unknown document fails with an `Error:` line and exit code 1.
+`--layout` is `flat` (every dataset inline) or `split` (one dataset document per dataset). `--datasource` is needed for `show` and `delete` when the name exists in several datasources. An unknown document fails with an `Error:` line and exit code 1.
 
 ### `slayer ontologies` / `slayer ontology-mappings`
 

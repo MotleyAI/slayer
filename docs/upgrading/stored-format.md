@@ -20,10 +20,13 @@ semantic_models/shop/
 SQLite holds the same texts in its `documents` table. Datasource configs, the datasource priority, memories and
 embeddings keep their storage.
 
-Every Ossie construct is stored as Ossie defines it: `source` as a string, dataset-level `primary_key` and
-`unique_keys` (composite keys included), `nonportable_extensions` and `ai_context` at every level, `dimension.is_time`,
-every `expression.dialects` entry, exact datatypes (`Decimal`, `Time`, `DateTimeTz`), and names as written. SLayer-only
-content stays in each entity's `SLAYER` entry, whose payload is now version 4 (a version-3 payload still reads).
+Every Ossie construct is stored as Ossie defines it: `source` as a string or a structured `{kind: table, identifier}`,
+dataset-level `primary_key` and `unique_keys` (composite keys included), `nonportable_extensions` and `ai_context` at
+every level, `dimension.is_time`, every `expression.nonportable_dialects` entry, exact datatypes (`Decimal`, `Time`,
+`DateTimeTz`), a field's and metric's display label as `display_name` and its `hidden`, `group_labels` and other
+presentation attributes in `extended_metadata`, and names as written. SLayer-only content stays in each entity's
+`SLAYER` entry, whose payload is now version 4 (a version-3 payload still reads; a field's `hidden` or a metric's label
+it holds reads as core and moves there when the entity is next saved).
 
 ## Upgrading a store
 
@@ -42,6 +45,13 @@ of its text changes.
 The upgrade compares each file or row it writes over with what it read; if one changed meanwhile, the datasource is left
 as it was, the conflict is reported and the command exits 1, and a later run upgrades it. A dataset the upgrade refuses
 stays as it was beside its upgraded siblings. An interrupted upgrade converges when run again.
+
+**Field labels.** Ossie now separates a field's display label (`display_name`) from its `label`, a categorization. In a
+datasource whose config was stored before this release (config `version` below 5), each field `label` with no
+`display_name` keeps displaying: a load reads it as the display label, and the upgrade, or the first write to the
+datasource's documents, copies it into `display_name` (the `label` kept) in every document and stamps the config
+`version` 5. The copy runs once per datasource; a document imported after it reads its `label` as a categorization only.
+`slayer storage upgrade --dry-run` shows the copy.
 
 Until you upgrade, a store reads as before: each 2.0 standalone dataset loads as a dataset of its datasource model,
 with a `stored_upgrade_needed` warning, and a load writes nothing. Saving such a dataset stores it in the new format.

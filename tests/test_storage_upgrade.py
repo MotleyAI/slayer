@@ -524,9 +524,9 @@ def test_datasource_writes_keep_the_runs_rename_table(backend: str, tmp_path: Pa
     setattr(storage, "_raw_datasource_dicts", counted)
     report = asyncio.run(upgrade_store(storage))
     assert report.complete, report
-    # The plans' read, one rename table, and (YAML; SQLite checks in its write transaction) each datasource write's
-    # unchanged-check.
-    assert len(calls) == 1 + 1 + (len(names) if backend == "yaml" else 0)
+    # The plans' read, one rename table, each label copy's stamp (it reads the config under the write), and (YAML;
+    # SQLite checks in its write transaction) each datasource write's unchanged-check.
+    assert len(calls) == 1 + 1 + len(names) + (len(names) if backend == "yaml" else 0)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

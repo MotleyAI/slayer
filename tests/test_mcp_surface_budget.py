@@ -431,7 +431,9 @@ def test_refinement_clauses_point_to_the_query_fields() -> None:
 
 
 def test_metric_expression_points_to_the_metrics_field() -> None:
-    text = _tools()["query"].input_schema["$defs"]["DatasetMetric"]["properties"]["expression"].get("description") or ""
+    extension = _tools()["query"].input_schema["$defs"]["DatasetExtension"]["properties"]["metrics"]
+    [metric] = [form["items"] for form in extension["anyOf"] if form.get("type") == "array"]
+    text = metric["properties"]["expression"].get("description") or ""
     assert "metrics" in text
     assert len(text) <= 200, text
 
