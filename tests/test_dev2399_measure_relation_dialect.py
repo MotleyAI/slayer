@@ -71,6 +71,8 @@ def test_a_project_qualified_graph_keeps_its_name() -> None:
     (f"SELECT * FROM GRAPH_EXPAND('{GRAPH}') WHERE Orders_amount > 15", "WHERE"),
     (f"WITH g AS (SELECT * FROM GRAPH_EXPAND('{GRAPH}')) SELECT * FROM g", "WITH"),
     (f"SELECT * FROM GRAPH_EXPAND('{GRAPH}') AS t", "alias"),
+    (f"SELECT * FROM ds.GRAPH_EXPAND('{GRAPH}')", "qualifies"),
+    (f"SELECT * FROM proj.ds.GRAPH_EXPAND('{GRAPH}')", "qualifies"),
     (f"SELECT * FROM GRAPH_EXPAND('{GRAPH}') UNION ALL SELECT * FROM GRAPH_EXPAND('{GRAPH}')", "UNION"),
     (f"SELECT Orders_region FROM GRAPH_EXPAND('{GRAPH}')", "projection"),
     (f"SELECT *, 1 AS one FROM GRAPH_EXPAND('{GRAPH}')", "projection"),
@@ -203,6 +205,18 @@ def test_a_statement_without_parameters_keeps_its_job_config(with_config: bool) 
         cursor.execute.assert_called_once_with("SELECT 1", job_config=job_config)
     else:
         cursor.execute.assert_called_once_with("SELECT 1")
+
+
+def test_a_statement_without_a_job_config_keeps_the_dialects_own_method() -> None:
+    sa_dialect = sqlalchemy_bigquery.BigQueryDialect()
+    own = MagicMock()
+    sa_dialect.do_execute_no_params = own
+    BigqueryDialect().forward_execution_options(sa_dialect)
+    cursor, context = MagicMock(spec=Cursor), MagicMock(spec=DefaultExecutionContext)
+    context.execution_options = {}
+    sa_dialect.do_execute_no_params(cursor, "SELECT 1", context)
+    own.assert_called_once_with(cursor, "SELECT 1", context)
+    cursor.execute.assert_not_called()
 
 
 async def test_the_client_runs_a_graph_expand_statement_uncached() -> None:
