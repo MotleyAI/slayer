@@ -1,18 +1,18 @@
 ## 1. Live probes before tests (pr-tests)
 
-- [ ] 1.1 Probe live on `motley-test` whether `DECLARE s STRING; CALL BQ.SHOW_GRAPH_EXPAND_SCHEMA(...); SELECT s` returns rows through SQLAlchemy (sqlalchemy-bigquery). Record the outcome in a comment on DEV-2399; the outcome picks the execution path (design Risks). Verify: the comment exists. Probe scripts live in the scratchpad, not the repo.
-- [ ] 1.2 Probe live that `SELECT t.*, ROW_NUMBER() OVER () AS rid FROM (SELECT * FROM GRAPH_EXPAND('ds.g')) AS t` passes the measure through to an outer `AGG`, and that `CAST(AGG(m) AS FLOAT64)` and `HAVING AGG(m) > x` run. Record the outcome on DEV-2399. A failure is a plan question, raised before tests are written.
+- [x] 1.1 Probe live on `motley-test` whether `DECLARE s STRING; CALL BQ.SHOW_GRAPH_EXPAND_SCHEMA(...); SELECT s` returns rows through SQLAlchemy (sqlalchemy-bigquery). Record the outcome in a comment on DEV-2399; the outcome picks the execution path (design Risks). Verify: the comment exists. Probe scripts live in the scratchpad, not the repo.
+- [x] 1.2 Probe live that `SELECT t.*, ROW_NUMBER() OVER () AS rid FROM (SELECT * FROM GRAPH_EXPAND('ds.g')) AS t` passes the measure through to an outer `AGG`, and that `CAST(AGG(m) AS FLOAT64)` and `HAVING AGG(m) > x` run. Record the outcome on DEV-2399. A failure is a plan question, raised before tests are written.
 
 ## 2. Tests (pr-tests)
 
-- [ ] 2.1 Unit tests for the canonical-source AST check: the accepted forms (graph only, `start_node`, `flatten_results => TRUE`), and one typed reason per deviation (`WHERE`, CTE, alias, `UNION`, projection, other argument, `flatten_results => FALSE`, a table source, every non-BigQuery dialect). Verify: they fail before implementation.
-- [ ] 2.2 Unit tests for `parse_source` refusing a bare function-call source on every dialect, while names and queries still load.
-- [ ] 2.3 Unit tests with a stub catalog client:
+- [x] 2.1 Unit tests for the canonical-source AST check: the accepted forms (graph only, `start_node`, `flatten_results => TRUE`), and one typed reason per deviation (`WHERE`, CTE, alias, `UNION`, projection, other argument, `flatten_results => FALSE`, a table source, every non-BigQuery dialect). Verify: they fail before implementation.
+- [x] 2.2 Unit tests for `parse_source` refusing a bare function-call source on every dialect, while names and queries still load.
+- [x] 2.3 Unit tests with a stub catalog client:
   - discovery, cache key and reuse, a failed read failing the query;
   - binding (catalog measure → new kind; non-measure → typed error; ordinary `source.col` unchanged);
   - the rule-9 reader check, one test per reader kind;
   - save-time behaviour with a client, without a client, and with a failed read.
-- [ ] 2.4 Emission tests (BigQuery dialect, stub catalog) for every shape in design §Approach 5–7:
+- [x] 2.4 Emission tests (BigQuery dialect, stub catalog) for every shape in design §Approach 5–7:
   - plain group-by, a filter, a time grain, `HAVING`;
   - dataset `filters`, no primary key (row-number wrapper), an untrusted to-one hop;
   - a fan-out dimension, a to-one metric read from the many side;
@@ -20,8 +20,8 @@
   - the fail-closed constructs.
 
   Each test asserts `AGG(...)` reads the measure and no per-entity pick appears.
-- [ ] 2.5 Unit tests for `GRAPH_EXPAND` statements carrying `use_query_cache=False` and other statements not carrying it.
-- [ ] 2.6 Live BigQuery tests in `tests/integration/test_integration_bigquery.py` (temporary dataset + property graph, data from the spec). They cover:
+- [x] 2.5 Unit tests for `GRAPH_EXPAND` statements carrying `use_query_cache=False` and other statements not carrying it.
+- [x] 2.6 Live BigQuery tests in `tests/integration/test_integration_bigquery.py` (temporary dataset + property graph, data from the spec). They cover:
   - every value scenario of `compatibility/measure-relation-sources`;
   - the fan-out join (North 80);
   - the to-one read from the many side;
