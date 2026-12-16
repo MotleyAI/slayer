@@ -89,8 +89,9 @@ async def test_a_planned_query_refuses_a_repeated_order_slot(tmp_path: Path,
     entry = plan.order[0]
     fields = {name: getattr(plan, name) for name in PlannedQuery.model_fields}
     PlannedQuery.model_validate({**fields, "order": [entry]})
+    repeated = {**fields, "order": [entry, entry.model_copy(update={"direction": "desc"})]}
     with pytest.raises(ValidationError, match="order"):
-        PlannedQuery.model_validate({**fields, "order": [entry, entry.model_copy(update={"direction": "desc"})]})
+        PlannedQuery.model_validate(repeated)
 
 
 async def test_an_unprojected_field_ascending_and_descending_keeps_both_sorts(
@@ -104,5 +105,6 @@ async def test_an_unprojected_field_ascending_and_descending_keeps_both_sorts(
     assert len({e.slot_id for e in order}) == 2
     for sql, dialect in ((sql_of(response), "duckdb"), (sql_of(dry), "tsql")):
         assert len(order_terms(sql, dialect=dialect)) == 2
-        assert "MIN(" in sql and "MAX(" in sql
+        assert "MIN(" in sql
+        assert "MAX(" in sql
         assert unread_ctes(sql, dialect=dialect) == set()

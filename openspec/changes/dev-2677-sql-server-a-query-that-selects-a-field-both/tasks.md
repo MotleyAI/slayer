@@ -19,17 +19,17 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 In the order-entry loop of `slayer/engine/compile/stages.py`, drop an entry whose slot already has an
+- [x] 2.1 In the order-entry loop of `slayer/engine/compile/stages.py`, drop an entry whose slot already has an
   earlier entry (first entry keeps direction and NULL placement); verify 1.1–1.4 pass
-- [ ] 2.2 Add a validator on `PlannedQuery.order` in `slayer/ir/planned.py` refusing a repeated slot id; verify 1.3
+- [x] 2.2 Add a validator on `PlannedQuery.order` in `slayer/ir/planned.py` refusing a repeated slot id; verify 1.3
   passes and no existing test trips it
-- [ ] 2.3 Add one sentence to the OrderItem section of `docs/concepts/queries.md`: a value named more than once in
+- [x] 2.3 Add one sentence to the OrderItem section of `docs/concepts/queries.md`: a value named more than once in
   `order` sorts by its first entry
-- [ ] 2.4 In `docs/interfaces/ossie-compliance.md`, certify Layer 3 on SQL Server (summary row) and remove the
+- [x] 2.4 In `docs/interfaces/ossie-compliance.md`, certify Layer 3 on SQL Server (summary row) and remove the
   "Layer 3 is not claimed on SQL Server" paragraph and its `a09_aliases` row; verify
   `tests/test_dev2220_compliance_page.py` passes
-- [ ] 2.5 Run the SQL Server integration suite and the SQL Server Ossie gate locally; verify 1.5 and 1.6 pass
-- [ ] 2.6 Merge DEV-2663 (`origin/egor/dev-2663-ossie-layer-1-alignment-structured-table`, or main once it has
+- [x] 2.5 Run the SQL Server integration suite and the SQL Server Ossie gate locally; verify 1.5 and 1.6 pass
+- [x] 2.6 Merge DEV-2663 (`origin/egor/dev-2663-ossie-layer-1-alignment-structured-table`, or main once it has
   landed) once it no longer conflicts with main, and rerun the local test scope
-- [ ] 2.7 Run ruff, basedpyright (no new errors vs baseline) and the enforcement bundle (`la-arch-check`, LikeC4
+- [x] 2.7 Run ruff, basedpyright (no new errors vs baseline) and the enforcement bundle (`la-arch-check`, LikeC4
   validation, `trmv-typecheck`); verify all green
