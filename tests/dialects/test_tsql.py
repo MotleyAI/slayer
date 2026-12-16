@@ -304,13 +304,9 @@ def test_tsql_rewrite_emitted_sql_leaves_brackets_with_spaces_untouched() -> Non
     assert TsqlDialect().rewrite_emitted_sql(sql) == sql
 
 
-def test_tsql_rewrite_emitted_sql_regex_is_ascii_only() -> None:
-    """The dotted-alias regex is ASCII-only."""
-    sql = "SELECT 1 AS [café.metric]"
-    assert TsqlDialect().rewrite_emitted_sql(sql) == sql, (
-        "Non-ASCII word characters must not match. The regex must use "
-        "re.ASCII so \\w is ASCII-only."
-    )
+def test_tsql_rewrite_emitted_sql_mangles_any_dotted_alias() -> None:
+    """A dotted alias is mangled whatever characters its names hold."""
+    assert TsqlDialect().rewrite_emitted_sql("SELECT 1 AS [café.metric]") == "SELECT 1 AS [café___metric]"
 
 
 def test_tsql_rewrite_emitted_sql_idempotent_on_already_mangled() -> None:

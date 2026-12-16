@@ -61,7 +61,7 @@ from slayer.core.legacy_spellings import LegacySpan, note_legacy_spellings
 from slayer.core.keys import (
     DATE_UNIT_ARGS, RESERVED_SCALAR_NAMES, SCALAR_FUNCTIONS, SCALAR_SPELLING_REGISTRY, SPELLING_REWRITE, check_scalar_arity,
 )
-from slayer.core.names import match_name, quoted_segment
+from slayer.core.names import match_name, quoted_segment, spelled_name
 from slayer.core.regex_pattern import RegexPattern
 from slayer.core.scalar_args import STRING_SLOTS, check_path, check_pattern, check_replacement, slot_name
 
@@ -3951,9 +3951,9 @@ def split_entity_agg_ref(raw: str) -> Tuple[str, Optional[str]]:
     if isinstance(source, StarSource):
         prefix = "*"
     elif isinstance(source, Ref):
-        prefix = source.name
+        prefix = spelled_name(source.name)
     else:
-        prefix = ".".join(source.parts)
+        prefix = ".".join(p if p == "*" else spelled_name(p) for p in source.parts)
     return prefix, _functional_suffix_text(raw, agg=parsed.agg)
 
 

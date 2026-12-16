@@ -167,7 +167,10 @@ from slayer.core.recommend import (
     PopulationRecommendation,
 )
 from slayer.core.semantic_model import ModelScopedMetric
-from slayer.core.syntax import AggCall, Ref, StarSource, metric_dependency_problems, parse_expr, split_entity_agg_ref
+from slayer.core.syntax import (
+    AggCall, Ref, StarSource, entity_segments, metric_dependency_problems, name_segments, parse_expr,
+    split_entity_agg_ref,
+)
 from slayer.engine.cache import (
     CacheConfig,
     NormalizedTable,
@@ -401,11 +404,11 @@ def _emit_recommend_path(
     root, re-aggregated functionally."""
     if _anchored_route(root=root, dataset=item.dataset, datasets_by_name=datasets_by_name) == tuple(hops):
         entity, _ = split_entity_agg_ref(item.input_item)
-        if entity.split(".") != [item.data_source, item.dataset, item.leaf]:
+        if entity_segments(entity) != (item.data_source, item.dataset, item.leaf):
             return item.input_item
-        core = f"{item.dataset}.{item.leaf}"  # a datasource prefix is no query reference
+        core = qualified_reference(item.dataset, item.leaf)  # a datasource prefix is no query reference
         return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
-    core = ".".join((root.spelling, *hops, item.leaf))
+    core = qualified_reference(root.spelling, *hops, item.leaf)
     return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
 
 
@@ -431,8 +434,8 @@ def _resolve_root_hint(
     display = raw_hint.strip()
     if not display:
         return None
-    if "." in display:
-        segs = display.split(".")
+    segs = entity_segments(display) or (display,)
+    if len(segs) > 1:
         if len(segs) == 2 and segs[0] == data_source:
             dataset = segs[1]
         else:
@@ -3239,7 +3242,7 @@ class SlayerQueryEngine:
         if entity_ref.endswith(".*"):
             return await self._resolve_recommend_row_count(raw=raw, entity_ref=entity_ref, suffix=suffix,
                                                            data_source=data_source), warnings
-        if data_source and "." not in entity_ref:
+        if data_source and len(name_segments(entity_ref)) == 1:
             ds, dataset_name, leaf = await self._scope_bare_name_to_datasource(
                 raw=raw, name=entity_ref, data_source=data_source,
             )
@@ -3280,10 +3283,10 @@ class SlayerQueryEngine:
         # with it, so a dataset colliding with a datasource name still resolves
         # and a foreign-datasource ref fails as cross-datasource.
         resolution_input = entity_ref
-        if data_source and entity_ref.split(".")[0] != data_source:
+        if data_source and (entity_segments(entity_ref) or (entity_ref,))[0] != data_source:
             resolution_input = f"{data_source}.{entity_ref}"
         res = await resolve_entity(resolution_input, storage=self.storage)
-        segs = res.canonical_forms[0].split(".")
+        segs = list(entity_segments(res.canonical_forms[0]) or ())
         if len(segs) < 3:
             raise ValueError(
                 f"'{raw}' resolves to '{res.canonical_forms[0]}', which is "
@@ -3315,7 +3318,7 @@ class SlayerQueryEngine:
         if data_source and dataset_ref.split(".")[0] != data_source:
             dataset_ref = f"{data_source}.{dataset_ref}"
         res = await resolve_entity(dataset_ref, storage=self.storage)
-        segs = res.canonical_forms[0].split(".")
+        segs = list(entity_segments(res.canonical_forms[0]) or ())
         if len(segs) != 2:
             raise ValueError(f"'{raw}' is not a row count of one dataset; write count(<dataset>.*).")
         return _ResolvedItem(input_item=raw, data_source=segs[0], dataset=segs[1], leaf="*", suffix=suffix,

@@ -205,7 +205,8 @@ async def test_a_dataset_tool_creates_a_dataset_of_any_name() -> None:
         reply = await mcp_text(eng.storage, "create_dataset", name="Odd: Set.v2", data_source=DS,
                                sql_table="my_orders",
                                fields=[{"name": "order_id", "primary_key": True},
-                                       {"name": "Order Total", "expression": quoted("Order Total")}])
+                                       {"name": "Order Total", "expression": quoted("Order Total"),
+                                        "datatype": "Float"}])
         assert await eng.storage.get_dataset("Odd: Set.v2", data_source=DS) is not None, reply
         total = await _first(eng, {"metrics": [{"metric": 'sum("Odd: Set.v2"."Order Total")', "alias": "t"}]})
     assert total == 650.0
@@ -214,7 +215,8 @@ async def test_a_dataset_tool_creates_a_dataset_of_any_name() -> None:
 async def test_the_rest_api_saves_and_queries_any_name() -> None:
     body = {"name": "Odd: Set.v2", "data_source": DS, "sql_table": "my_orders",
             "fields": [{"name": "order_id", "primary_key": True},
-                       *({"name": class_field(c), "expression": quoted(class_field(c))} for c in CLASSES)],
+                       *({"name": class_field(c), "expression": quoted(class_field(c)),
+                          **({"datatype": "Float"} if c == "space" else {})} for c in CLASSES)],
             "metrics": [{"name": "Total Revenue", "expression": 'SUM("Order Total")'}]}
     async with names_engine() as eng:
         with TestClient(create_app(storage=eng.storage)) as client:

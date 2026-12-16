@@ -334,8 +334,9 @@ def canonical_relationship_keys(*, relationship: dict, source_fields: Any, targe
 
 
 def _undeclared_key(*, key: Any, fields: list) -> bool:
-    """A valid field name that no field of ``fields`` declares or spells physically."""
-    if not isinstance(key, str):
+    """A valid field name that no field of ``fields`` declares or spells physically; a stored key holding ``.`` or
+    ``:`` is the qualified spelling of a store that never held such names, never a field to declare."""
+    if not isinstance(key, str) or "." in key or ":" in key:
         return False
     try:
         check_name(key, label="relationship key name")

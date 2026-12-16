@@ -67,5 +67,5 @@
 
 - [x] 5.1 Update `docs/concepts/datasets.md`, `docs/concepts/references.md`, `docs/concepts/queries.md`, the
       pages under `docs/osi/`, and the upgrading page (changed keys of non-regular names, the reserved prefix).
-- [ ] 5.2 Run the local test scope, `ruff`, `basedpyright`, and the enforcement bundle (`la-arch-check`,
+- [x] 5.2 Run the local test scope, `ruff`, `basedpyright`, and the enforcement bundle (`la-arch-check`,
       `likec4 validate`).

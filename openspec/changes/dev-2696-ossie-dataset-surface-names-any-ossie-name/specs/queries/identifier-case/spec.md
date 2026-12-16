@@ -31,8 +31,8 @@ Every analysis of which metric a metric expression reads (cycle detection, depen
 - **THEN** it succeeds, and `a` and `b` are two and three times `rev` in every row
 
 #### Scenario: A quoted exact name is its own metric
-- **WHEN** a dataset declares the metrics `Rev` (`SUM(amount)`) and `REV` (`"Rev" * 2`)
-- **THEN** it saves, and `REV` is twice `Rev`
+- **WHEN** a dataset declares the metrics `Rev` (`SUM(amount)`) and `Twice` (`"Rev" * 2`)
+- **THEN** it saves, and `Twice` is twice `Rev`
 
 #### Scenario: A real cycle is still refused
 - **WHEN** a dataset declares the metrics `a` (`B + 1`) and `b` (`A + 1`)

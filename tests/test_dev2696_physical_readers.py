@@ -91,15 +91,15 @@ def test_drift_checks_each_quoted_column_by_its_exact_name() -> None:
     assert _diff_sql_table_columns(dataset=model, live_table=LiveTable(columns=renamed))[0] == ["xy"]
 
 
-@pytest.mark.parametrize("dropped", ["tax.rate", "Order Total"])
-def test_drift_reads_a_quoted_column_in_a_field_expression(dropped: str) -> None:
-    model = _table("t", DatasetField(name="gross", expression='"Order Total" * (1 + "tax.rate")',
-                                     datatype=DataType.FLOAT))
+@pytest.mark.parametrize(("dropped", "column"), [("rate", "tax.rate"), ("total", "Order Total")])
+def test_drift_reads_a_quoted_column_in_a_field_expression(dropped: str, column: str) -> None:
+    gross = DatasetField(name="gross", expression='"Order Total" * (1 + "tax.rate")', datatype=DataType.FLOAT)
+    model = _table("t", DatasetField(name="total", expression='"Order Total"', datatype=DataType.FLOAT),
+                   DatasetField(name="rate", expression='"tax.rate"', datatype=DataType.FLOAT), gross)
     state = _CascadeState(datasets_by_name={"t": model}, edit_entries={}, whole_entries={},
                           dropped_cols={"t": {dropped}}, dropped_metrics={}, dropped_relationships={},
                           pk_per_dataset={})
-    gross = model.fields[-1]
-    assert _first_dropped_sql_field_ref(col=gross, dataset=model, state=state) == (model, dropped)
+    assert _first_dropped_sql_field_ref(col=model.fields[-1], dataset=model, state=state) == (model, column)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

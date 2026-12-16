@@ -486,9 +486,10 @@ class EntryNames(BaseModel):
     @property
     def segments(self) -> Tuple[Tuple[str, ...], ...]:
         """Each of ``names`` as the segments a reference reads: the alias one name, a derived name read back."""
-        explicit = () if self.explicit is None else (
-            ((self.explicit,),) if self.aliased else (name_segments(self.explicit),))
-        return (*explicit, *map(name_segments, self.keys))
+        keys = tuple(map(name_segments, self.keys))
+        if self.explicit is None:
+            return keys
+        return ((self.explicit,) if self.aliased else name_segments(self.explicit), *keys)
 
 
 def query_names(query: Any, *, root: Optional[str] = None,

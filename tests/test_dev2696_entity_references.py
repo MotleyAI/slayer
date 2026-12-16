@@ -28,7 +28,7 @@ async def test_a_printed_reference_reads_back() -> None:
         hits = await SearchService(storage=eng.storage).search(question="Order Total", max_results=50)
         ids = [h.id for h in hits.results if h.kind == "field"]
         assert ORDER_TOTAL in ids, ids
-        inspected = await mcp_text(eng.storage, "inspect", reference=ORDER_TOTAL, entity_type="field")
+        inspected = await mcp_text(eng.storage, "inspect", reference=ORDER_TOTAL, entity_type="field", compact=False)
     assert "Order Total" in inspected
     assert "not found" not in inspected.lower()
 
@@ -36,7 +36,7 @@ async def test_a_printed_reference_reads_back() -> None:
 @pytest.mark.parametrize("name", [n for n, _ in CLASSES.values()])
 async def test_every_name_class_inspects_by_its_printed_reference(name: str) -> None:
     async with names_engine() as eng:
-        inspected = await mcp_text(eng.storage, "inspect", reference=f'{DS}."My Orders".{quoted(name)}',
+        inspected = await mcp_text(eng.storage, "inspect", reference=f'{DS}."My Orders".{quoted(name)}', compact=False,
                                    entity_type="field")
     assert name in inspected
     assert "not found" not in inspected.lower()
@@ -55,7 +55,8 @@ async def test_search_spells_every_non_regular_segment_quoted() -> None:
 async def test_a_dotted_name_is_one_segment() -> None:
     """Spec scenario: A dotted name is one segment."""
     async with names_engine(documents=(DOTTED,)) as eng:
-        inspected = await mcp_text(eng.storage, "inspect", reference=f'{DS}.orders."amount.usd"', entity_type="field")
+        inspected = await mcp_text(eng.storage, "inspect", reference=f'{DS}.orders."amount.usd"', entity_type="field",
+                                   compact=False)
     assert "amount.usd" in inspected
     assert "not found" not in inspected.lower()
 
@@ -64,7 +65,7 @@ async def test_regular_references_are_unchanged() -> None:
     """Spec scenario: Regular references are unchanged."""
     async with names_engine(data_source="shop-1") as eng:
         saved = await MemoryService(storage=eng.storage).save_memory(
-            learning="Amounts are net.", linked_entities={"metrics": ["sum(orders.amount)"]})
+            learning="Amounts are net.", linked_entities=["sum(orders.amount)"])
         hits = await SearchService(storage=eng.storage).search(question="region", max_results=50)
     assert saved.resolved_entities == ["shop-1.orders.amount"]
     assert "shop-1.customers.region" in [h.id for h in hits.results]
@@ -74,7 +75,7 @@ async def test_a_memory_on_a_non_regular_name_links_its_printed_reference() -> N
     async with names_engine() as eng:
         service = MemoryService(storage=eng.storage)
         by_query = await service.save_memory(learning="Totals include tax.",
-                                             linked_entities={"metrics": ['sum("My Orders"."Order Total")']})
+                                             linked_entities=['sum("My Orders"."Order Total")'])
         by_reference = await service.save_memory(learning="x.y is a ratio.",
                                                  linked_entities=[f'{DS}."My Orders"."x.y"'])
     assert by_query.resolved_entities == [ORDER_TOTAL]

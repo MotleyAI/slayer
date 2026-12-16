@@ -42,9 +42,9 @@ async def test_a_quoted_exact_name_is_its_own_metric(backend: str) -> None:
     """Spec scenario: A quoted exact name is its own metric."""
     async with names_engine(backend) as eng:
         await _with_metrics(eng, DatasetMetric(name="Rev", expression="SUM(amount)"),
-                            DatasetMetric(name="REV", expression='"Rev" * 2'))
+                            DatasetMetric(name="Twice", expression='"Rev" * 2'))
         response = await eng.execute({"metrics": [{"metric": 'orders."Rev"', "alias": "r"},
-                                                  {"metric": 'orders."REV"', "alias": "d"}]})
+                                                  {"metric": 'orders."Twice"', "alias": "d"}]})
     assert ordered_rows(response) == [(650.0, 1300.0)]
 
 

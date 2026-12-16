@@ -84,7 +84,7 @@ async def test_names_differing_in_a_space_and_an_underscore_are_two_columns(engi
     """Spec scenario: Names differing in a space and an underscore are two columns."""
     response = await engine.execute({"dimensions": ['"My Orders"."Order Total"', '"My Orders"."Order_Total"']})
     assert response.columns == ['"My Orders"."Order Total"', '"My Orders".Order_Total']
-    assert rows(response) == [(50.0, 5.0), (100.0, 10.0), (200.0, 20.0), (300.0, 30.0)]
+    assert sorted(ordered_rows(response)) == [(50.0, 5.0), (100.0, 10.0), (200.0, 20.0), (300.0, 30.0)]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -285,7 +285,7 @@ async def test_a_later_stage_reads_a_non_regular_column(engine: SlayerQueryEngin
                                             {"field": 's1."order customer__Full Name"', "alias": "n"},
                                             {"field": 's1."x.y"', "alias": "x"}]},
     ])
-    assert rows(response) == [(50.0, "Bob Ray", -1.0), (100.0, "Ann Lee", 0.5), (200.0, "Ann Lee", 1.5),
+    assert sorted(ordered_rows(response)) == [(50.0, "Bob Ray", -1.0), (100.0, "Ann Lee", 0.5), (200.0, "Ann Lee", 1.5),
                               (300.0, "Cy Dow", 2.0)]
 
 

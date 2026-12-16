@@ -887,9 +887,14 @@ def entry_renames(
             old = f"{old}__{td.granularity}"
         if old != new:
             out.setdefault(old, new)
-    for new in current_names:
-        old = pre_quoting_name(new)
-        if old != new:
+    return {**_pre_quoting_renames(current_names), **out}
+
+
+def _pre_quoting_renames(names: Sequence[str]) -> Dict[str, str]:
+    """Each of ``names`` that SLayer emitted otherwise before quoted names: old name → name, the first one kept."""
+    out: Dict[str, str] = {}
+    for new in names:
+        if (old := pre_quoting_name(new)) != new:
             out.setdefault(old, new)
     return out
 
