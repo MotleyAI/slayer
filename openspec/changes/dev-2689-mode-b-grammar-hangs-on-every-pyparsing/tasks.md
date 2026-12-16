@@ -9,19 +9,19 @@
 
 ## 2. Grammar (pr-implement)
 
-- [ ] 2.1 Merge `origin/main`; if PR #780's `pyparsing = ">=3.3.3,<3.3.4"` landed, set it back to `">=3.1"` (no upper bound). Verify: `pyproject.toml` reads `pyparsing = ">=3.1"`; `poetry lock` is consistent at 3.3.4.
-- [ ] 2.2 Replace `_concat_level`'s `infix_notation` with the flat sequence and arithmetic precedence table (design decision 1), reusing the existing fold functions unchanged and folding prefix runs iteratively. Verify: the grammar test files pass.
-- [ ] 2.3 Replace `_PREDICATE`'s `infix_notation` with the flat sequence and predicate precedence table (design decision 1). Verify: the grammar test files pass.
-- [ ] 2.4 Make a dangling operator fail its whole level (design decision 3). Verify: the dangling-operator tests pass.
-- [ ] 2.5 Remove every remaining `infix_notation` reference and its comments from `slayer/core/syntax.py`. Verify: no `infix_notation` in `slayer/`.
-- [ ] 2.6 Verify parity across releases: run the grammar test files and the new file with pyparsing 3.1.0, 3.2.5, 3.3.3 and 3.3.4 overlaid (see 1.3) and record the wall time of each run for the PR description. Verify: all pass; times within noise of each other.
+- [x] 2.1 Merge `origin/main`; if PR #780's `pyparsing = ">=3.3.3,<3.3.4"` landed, set it back to `">=3.1"` (no upper bound). Verify: `pyproject.toml` reads `pyparsing = ">=3.1"`; `poetry lock` is consistent at 3.3.4.
+- [x] 2.2 Replace `_concat_level`'s `infix_notation` with the flat sequence and arithmetic precedence table (design decision 1), reusing the existing fold functions unchanged and folding prefix runs iteratively. Verify: the grammar test files pass.
+- [x] 2.3 Replace `_PREDICATE`'s `infix_notation` with the flat sequence and predicate precedence table (design decision 1). Verify: the grammar test files pass.
+- [x] 2.4 Make a dangling operator fail its whole level (design decision 3). Verify: the dangling-operator tests pass.
+- [x] 2.5 Remove every remaining `infix_notation` reference and its comments from `slayer/core/syntax.py`. Verify: no `infix_notation` in `slayer/`.
+- [x] 2.6 Verify parity across releases: run the grammar test files and the new file with pyparsing 3.1.0, 3.2.5, 3.3.3 and 3.3.4 overlaid (see 1.3) and record the wall time of each run for the PR description. Verify: all pass; times within noise of each other.
 
 ## 3. CI (pr-implement)
 
-- [ ] 3.1 In `.github/workflows/latest-deps.yml`, add one step to `unit-test-latest-deps`, only for Python 3.11 / shard 1, after the unit tests: read the pyparsing floor from `pyproject.toml`, `pip install pyparsing==<floor>`, and run `tests/test_syntax.py tests/test_dev2101_grammar_parse.py tests/test_legacy_grammar_corpus.py tests/test_cast_type_grammar.py tests/test_dev2476_formula_grammar.py tests/test_dev2439_window_syntax.py tests/test_list_membership_syntax.py tests/test_mode_b_placeholder_parse.py tests/test_syntax_literal_comparisons.py tests/test_dev2187_syntax_readers.py tests/test_dev1737_date_functions_parse.py tests/test_time_points_parse.py tests/test_dev2458_parse.py` plus the new test file. Verify: the 1.5 assertions pass.
-- [ ] 3.2 Update `.github/workflows/README.md`'s `latest-deps.yml` row for the floor step. Verify: `tests/test_ci_workflows.py` passes.
+- [x] 3.1 In `.github/workflows/latest-deps.yml`, add one step to `unit-test-latest-deps`, only for Python 3.11 / shard 1, after the unit tests: read the pyparsing floor from `pyproject.toml`, `pip install pyparsing==<floor>`, and run `tests/test_syntax.py tests/test_dev2101_grammar_parse.py tests/test_legacy_grammar_corpus.py tests/test_cast_type_grammar.py tests/test_dev2476_formula_grammar.py tests/test_dev2439_window_syntax.py tests/test_list_membership_syntax.py tests/test_mode_b_placeholder_parse.py tests/test_syntax_literal_comparisons.py tests/test_dev2187_syntax_readers.py tests/test_dev1737_date_functions_parse.py tests/test_time_points_parse.py tests/test_dev2458_parse.py` plus the new test file. Verify: the 1.5 assertions pass.
+- [x] 3.2 Update `.github/workflows/README.md`'s `latest-deps.yml` row for the floor step. Verify: `tests/test_ci_workflows.py` passes.
 
 ## 4. Finish (pr-implement)
 
-- [ ] 4.1 Run the local test scope (`la-affected-tests --base main` plus the grammar test files), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline) and the enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`). Verify: all green.
+- [x] 4.1 Run the local test scope (`la-affected-tests --base main` plus the grammar test files), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline) and the enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`). Verify: all green.
 - [ ] 4.2 PR description records the cross-version timing from 2.6 as evidence for the issue's first acceptance criterion.

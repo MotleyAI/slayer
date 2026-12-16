@@ -1359,7 +1359,7 @@ def _trimmed(start: int, end: int) -> Tuple[int, int]:
 _on(_PRIMARY, _primary_node)
 
 
-def _fold_casts(toks: pp.ParseResults) -> Any:
+def _fold_casts(toks: Sequence[Sequence[Any]]) -> Any:
     items = list(toks[0])
     _spelled("::")
     node = items[0]
@@ -1368,18 +1368,18 @@ def _fold_casts(toks: pp.ParseResults) -> Any:
     return node
 
 
-def _signed(toks: pp.ParseResults) -> Any:
+def _signed(toks: Sequence[Sequence[Any]]) -> Any:
     sign, node = toks[0]
     return UnaryOp(op="-", operand=node) if sign == "-" else node
 
 
-def _pow(toks: pp.ParseResults) -> Any:
+def _pow(toks: Sequence[Sequence[Any]]) -> Any:
     _spelled("**")
     left, right = toks[0]
     return ScalarCall(name="pow", args=(left, right))
 
 
-def _fold_arith(toks: pp.ParseResults) -> Any:
+def _fold_arith(toks: Sequence[Sequence[Any]]) -> Any:
     items = list(toks[0])
     node = items[0]
     for op, right in zip(items[1::2], items[2::2]):
@@ -1409,7 +1409,7 @@ def _arrow_steps(operand: Any) -> Tuple[Any, ...]:
     )
 
 
-def _fold_concat(toks: pp.ParseResults) -> Any:
+def _fold_concat(toks: Sequence[Sequence[Any]]) -> Any:
     """``||`` concatenation and ``->`` / ``->>`` JSON reads share one left-associative level, as in Postgres."""
     items = list(toks[0])
     node = items[0]
@@ -1432,17 +1432,96 @@ def _fold_concat(toks: pp.ParseResults) -> Any:
     return node
 
 
+class _Op(str):
+    """An operator token in a flat operand/operator sequence."""
+
+
+class _CastTo(str):
+    """A ``::`` cast's type, trailing its operand in a flat sequence."""
+
+
+def _op(element: pp.ParserElement) -> pp.ParserElement:
+    return element.add_parse_action(lambda toks: _Op(str(toks[0]).lower()))
+
+
+#: ``(kind, operators, fold)``; an ``operand`` level's "operators" is the marker type of its trailing tokens.
+_Level = Tuple[str, Any, Callable[..., Any]]
+
+
+class _SequenceFold:
+    """Folds a flat ``prefix* operand tail* (op prefix* operand tail*)*`` run by a level table, loosest first."""
+
+    def __init__(self, items: List[Any], levels: Sequence[_Level]) -> None:
+        self.items, self.pos = items, 0
+        kinds: Dict[str, Callable[..., Any]] = {
+            "left": partial(self._infix, keep_ops=True), "nary": partial(self._infix, keep_ops=False),
+            "prefix": self._prefix, "right": self._right, "operand": self._operand,
+        }
+        # partial adds no Python frame, so each level costs one frame of recursion.
+        self.levels = [partial(kinds[kind], k, ops, fold) for k, (kind, ops, fold) in enumerate(levels)]
+
+    def _at(self, ops: Set[str]) -> bool:
+        return self.pos < len(self.items) and isinstance(self.items[self.pos], _Op) and self.items[self.pos] in ops
+
+    def _take(self) -> Any:
+        self.pos += 1
+        return self.items[self.pos - 1]
+
+    def _operand(self, _k: int, marker: type, fold: Callable[..., Any]) -> Any:
+        node = self._take()
+        tail = []
+        while self.pos < len(self.items) and isinstance(self.items[self.pos], marker):
+            tail.append(self._take())
+        return fold(node, tail) if tail else node
+
+    def _prefix(self, k: int, ops: Set[str], fold: Callable[..., Any]) -> Any:
+        prefixes = []
+        while self._at(ops):
+            prefixes.append(self._take())
+        node = self.levels[k + 1]()
+        for prefix in reversed(prefixes):
+            node = fold([[prefix, node]])
+        return node
+
+    def _right(self, k: int, ops: Set[str], fold: Callable[..., Any]) -> Any:
+        left = self.levels[k + 1]()
+        if not self._at(ops):
+            return left
+        self._take()
+        return fold([[left, self.levels[k - 1]()]])  # the prefix level above: 2 ** -1
+
+    def _infix(self, k: int, ops: Set[str], fold: Callable[..., Any], *, keep_ops: bool) -> Any:
+        run = [self.levels[k + 1]()]
+        while self._at(ops):
+            op = str(self._take())
+            run.extend((op, self.levels[k + 1]()) if keep_ops else (self.levels[k + 1](),))
+        return run[0] if len(run) == 1 else fold([run])
+
+
+def _fold_levels(items: List[Any], levels: Sequence[_Level]) -> Any:
+    return _SequenceFold(items, levels).levels[0]()
+
+
+def _sequence(element: pp.ParserElement, levels: Sequence[_Level]) -> pp.ParserElement:
+    return element.set_parse_action(lambda toks: _fold_levels(list(toks), levels))
+
+
 _FLOORDIV = _sym("//", "'//'") + _fail("'//' is not an operator; use div(a, b) or floor(a / b).")
 _PIPE = _sym(r"\|(?!\|)", "'|'") + _fail("'|' is not an operator; use || to concatenate strings.")
-# Parentheses are atoms (_PAREN), so infix_notation's own grouping is disabled.
-_concat_level <<= pp.infix_notation(_PRIMARY, [
-    (DCOLON + _need(_TYPE_SPEC, "'::' needs a type."), 1, pp.OpAssoc.LEFT, _fold_casts),
-    (pp.Suppress(_sym(r"\*\*", "'**'")), 2, pp.OpAssoc.RIGHT, _pow),
-    (_sym(r"\+|-(?!>)", "'-' or '+'"), 1, pp.OpAssoc.RIGHT, _signed),
-    (_FLOORDIV | _sym(r"\*(?!\*)|/(?!/)|%", "'*', '/' or '%'"), 2, pp.OpAssoc.LEFT, _fold_arith),
-    (_sym(r"\+|-(?!>)", "'+' or '-'"), 2, pp.OpAssoc.LEFT, _fold_arith),
-    (_PIPE | _sym(r"\|\||->>|->", "'||', '->' or '->>'"), 2, pp.OpAssoc.LEFT, _fold_concat),
-], lpar=pp.NoMatch(), rpar=pp.NoMatch())  # pyright: ignore[reportArgumentType] — unannotated; documented to accept a ParserElement
+_SIGN = _op(_sym(r"\+|-(?!>)", "'-' or '+'"))
+_CAST = (DCOLON + _need(_TYPE_SPEC, "'::' needs a type.")).add_parse_action(lambda toks: _CastTo(toks[0]))
+_ARITH_OP = _op(_FLOORDIV | _sym(r"\*\*|\*(?!\*)|/(?!/)|%|\+|-(?!>)|\|\||->>|->", "operator") | _PIPE)
+_ARITH_LEVELS: Tuple[_Level, ...] = (
+    ("left", {"||", "->", "->>"}, _fold_concat),
+    ("left", {"+", "-"}, _fold_arith),
+    ("left", {"*", "/", "%"}, _fold_arith),
+    ("prefix", {"+", "-"}, _signed),
+    ("right", {"**"}, _pow),
+    ("operand", _CastTo, lambda node, tail: _fold_casts([[node, *(str(t) for t in tail)]])),
+)
+_ARITH_OPERAND = pp.ZeroOrMore(_SIGN) + _PRIMARY + pp.ZeroOrMore(_CAST)
+# ``~_ARITH_OP``: an operator with no operand after it fails the level instead of ending it.
+_concat_level <<= _sequence(_ARITH_OPERAND + pp.ZeroOrMore(_ARITH_OP + _ARITH_OPERAND) + ~_ARITH_OP, _ARITH_LEVELS)
 
 # -- comparison level ----------------------------------------------------------
 
@@ -1620,7 +1699,7 @@ _CMP_SUFFIX = (
 )
 
 
-def _comparison_node(toks: pp.ParseResults) -> Any:
+def _comparison_node(toks: Sequence[Sequence[Any]]) -> Any:
     left, *suffixes = toks[0]
     if len(suffixes) > 1:
         raise _Problem(
@@ -1630,22 +1709,25 @@ def _comparison_node(toks: pp.ParseResults) -> Any:
     return suffixes[0].build(left) if suffixes else left
 
 
-
-
-def _not(toks: pp.ParseResults) -> Any:
+def _not(toks: Sequence[Sequence[Any]]) -> Any:
     return UnaryOp(op="not", operand=toks[0][1])
 
 
-def _bool(word: str):
+def _bool(word: str) -> Callable[[Sequence[Sequence[Any]]], Any]:
     return lambda toks: BoolOp(op=word, operands=tuple(toks[0]))
 
 
-_PREDICATE = pp.infix_notation(_concat_level, [
-    (_CMP_SUFFIX, 1, pp.OpAssoc.LEFT, _comparison_node),
-    (_kw("not"), 1, pp.OpAssoc.RIGHT, _not),
-    (pp.Suppress(_kw("and")), 2, pp.OpAssoc.LEFT, _bool("and")),
-    (pp.Suppress(_kw("or")), 2, pp.OpAssoc.LEFT, _bool("or")),
-], lpar=pp.NoMatch(), rpar=pp.NoMatch())  # pyright: ignore[reportArgumentType] — unannotated; documented to accept a ParserElement
+_NOT = _op(_kw("not"))
+_BOOL_OP = _op(_kw("and", "or"))
+_PREDICATE_LEVELS: Tuple[_Level, ...] = (
+    ("nary", {"or"}, _bool("or")),
+    ("nary", {"and"}, _bool("and")),
+    ("prefix", {"not"}, _not),
+    ("operand", _Suffix, lambda node, tail: _comparison_node([[node, *tail]])),
+)
+_PREDICATE_OPERAND = pp.ZeroOrMore(_NOT) + _concat_level + pp.ZeroOrMore(_CMP_SUFFIX)
+_PREDICATE = _sequence(_PREDICATE_OPERAND + pp.ZeroOrMore(_BOOL_OP + _PREDICATE_OPERAND) + ~_BOOL_OP,
+                       _PREDICATE_LEVELS)
 _TERNARY = _kw("if") + _fail(
     "the Python conditional 'x if cond else y' is not supported; use CASE WHEN cond THEN x ELSE y END or iif(cond, x, y).",
 )

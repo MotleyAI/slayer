@@ -181,8 +181,9 @@ def test_deep_nesting_reads_at_the_default_recursion_limit(text: str) -> None:
 @pytest.mark.usefixtures("default_recursion_limit")
 def test_parentheses_past_the_nesting_limit_are_refused() -> None:
     assert MAX_NESTING == NESTED_PARENS
+    too_deep = nested_parens(NESTED_PARENS + 1)
     with pytest.raises(ValueError, match=f"parentheses nest more than {NESTED_PARENS} deep"):
-        read_on_a_fresh_stack(nested_parens(NESTED_PARENS + 1))
+        read_on_a_fresh_stack(too_deep)
 
 
 # --------------------------------------------------------------------------- #

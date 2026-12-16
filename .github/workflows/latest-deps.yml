@@ -102,6 +102,21 @@ jobs:
           --stall-report-after 120 --stack-dump-after 1320 --hang-report-dir "$RUNNER_TEMP/hang-reports"
           --hard-timeout-grace 30
 
+      # The grammar is pyparsing's only user; its tests at the declared floor keep that floor true.
+      - name: Rerun the grammar tests at the pyparsing floor
+        if: matrix.python-version == '3.11' && matrix.shard == 1
+        timeout-minutes: 10
+        run: |
+          floor="$(python -c 'import re, tomllib; print(re.fullmatch(r">=([0-9.]+)", tomllib.load(open("pyproject.toml", "rb"))["tool"]["poetry"]["dependencies"]["pyparsing"])[1])')"
+          python -m pip install "pyparsing==$floor"
+          python -m pytest -m "not integration" --timeout=120 -n logical \
+            tests/test_syntax.py tests/test_dev2101_grammar_parse.py tests/test_legacy_grammar_corpus.py \
+            tests/test_cast_type_grammar.py tests/test_dev2476_formula_grammar.py tests/test_dev2439_window_syntax.py \
+            tests/test_list_membership_syntax.py tests/test_mode_b_placeholder_parse.py \
+            tests/test_syntax_literal_comparisons.py tests/test_dev2187_syntax_readers.py \
+            tests/test_dev1737_date_functions_parse.py tests/test_time_points_parse.py tests/test_dev2458_parse.py \
+            tests/test_grammar_reading_cost.py
+
       - name: Print hang reports
         if: failure()
         run: |
