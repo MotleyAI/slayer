@@ -169,6 +169,66 @@ def test_stored_durations_under_xdist_cover_every_worker_module(
     assert sorted(json.loads(out.read_text())) == sorted([*_MODULES, "test_marked.py"])
 
 
+_PHASES = {"setup", "call", "teardown"}
+
+
+class TestStoredTestDurations:
+    def test_every_test_gets_its_seconds_by_phase(self, pytester: pytest.Pytester) -> None:
+        _make_project(pytester)
+        out = pytester.path / "tests.json"
+        result = pytester.runpytest("-p", "tests._sharding", "--store-test-durations", str(out))
+        result.assert_outcomes(passed=sum(_MODULES.values()) + 2)
+        durations = json.loads(out.read_text())
+        assert sorted(durations) == sorted(_collected(pytester))
+        for nodeid, phases in durations.items():
+            assert set(phases) == _PHASES, nodeid
+            assert all(seconds >= 0 for seconds in phases.values()), nodeid
+
+    def test_fixture_setup_and_teardown_are_charged_to_their_phases(self, pytester: pytest.Pytester) -> None:
+        pytester.makeini("[pytest]\nasyncio_default_fixture_loop_scope = function\n")
+        pytester.makepyfile(test_slow_fixtures=(
+            "import time\nimport pytest\n\n"
+            "@pytest.fixture\ndef slow_setup():\n    time.sleep(0.05)\n\n"
+            "@pytest.fixture\ndef slow_teardown():\n    yield\n    time.sleep(0.05)\n\n"
+            "def test_setup(slow_setup):\n    pass\n\n"
+            "def test_teardown(slow_teardown):\n    pass\n"
+        ))
+        out = pytester.path / "tests.json"
+        pytester.runpytest("-p", "tests._sharding", "--store-test-durations", str(out)).assert_outcomes(passed=2)
+        durations = json.loads(out.read_text())
+        assert durations["test_slow_fixtures.py::test_setup"]["setup"] >= 0.05
+        assert durations["test_slow_fixtures.py::test_teardown"]["teardown"] >= 0.05
+
+    def test_written_alongside_the_module_file(self, pytester: pytest.Pytester) -> None:
+        _make_project(pytester)
+        modules, tests = pytester.path / "modules.json", pytester.path / "tests.json"
+        pytester.runpytest(
+            "-p", "tests._sharding", "--store-shard-durations", str(modules), "--store-test-durations", str(tests),
+        )
+        assert sorted(json.loads(modules.read_text())) == sorted([*_MODULES, "test_marked.py"])
+        assert {nodeid.split("::")[0] for nodeid in json.loads(tests.read_text())} == {*_MODULES, "test_marked.py"}
+
+    def test_a_report_of_no_known_phase_is_skipped(self, tmp_path: Path) -> None:
+        out = tmp_path / "tests.json"
+        recorder = sharding._TestDurationRecorder(out)
+        for when, seconds in (("???", 1.0), ("call", 0.5)):
+            report = pytest.TestReport(
+                "test_x.py::test_a", ("test_x.py", 0, "test_a"), {}, "failed", None, "call", duration=seconds)
+            setattr(report, "when", when)  # xdist reports a worker crash in phase "???", outside pytest's Literal
+            recorder.pytest_runtest_logreport(report)
+        recorder.pytest_sessionfinish()
+        assert json.loads(out.read_text()) == {"test_x.py::test_a": {"setup": 0.0, "call": 0.5, "teardown": 0.0}}
+
+    def test_under_xdist_the_controller_records_every_test(
+        self, pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _make_project(pytester)
+        monkeypatch.setenv("PYTHONPATH", str(_REPO_ROOT))
+        out = pytester.path / "tests.json"
+        passed = _passed_under_xdist(pytester, "--store-test-durations", str(out))
+        assert sorted(json.loads(out.read_text())) == sorted(passed)
+
+
 _WEIGHTS = {"test_a.py": 1.0, "test_b.py": 5.0, "test_c.py": 3.0, "sub/test_e.py": 4.0}
 _MEDIAN = 3.5
 

@@ -10,7 +10,6 @@ from pydantic import ValidationError
 
 from slayer.core.errors import (
     AssociationError,
-    CanonicalAliasShadowsFieldError,
     ComputedDimensionError,
     DimensionTypeError,
     DistinctDimensionValuesError,
@@ -92,7 +91,6 @@ class TestPickle:
     @pytest.mark.parametrize("exc", [
         TimeAxisError(summary="S.", location="measure 'm'", suggestion="Fix."),
         DuplicateMetricNameError(name="total", occurrences=["sum(a)", "sum(b)"]),
-        CanonicalAliasShadowsFieldError(expression="sum(amount)", canonical="amount_sum", dataset="orders"),
     ], ids=lambda e: type(e).__name__)
     def test_round_trip(self, exc) -> None:
         back = pickle.loads(pickle.dumps(exc))
@@ -101,10 +99,24 @@ class TestPickle:
         assert back.__dict__ == exc.__dict__
 
 
+class TestReworded:
+    def test_text_rewritten_type_kept(self) -> None:
+        exc = TimeAxisError(summary="`x_0` is bad.", location="measure 'm'", suggestion="Fix x_0.")
+        back = exc.reworded(lambda text: text.replace("x_0", "team"))
+        assert type(back) is TimeAxisError
+        assert (back.summary, back.location, back.suggestion) == ("`team` is bad.", "measure 'm'", "Fix team.")
+        assert str(back) == str(TimeAxisError(summary="`team` is bad.", location="measure 'm'", suggestion="Fix team."))
+        assert str(exc) == str(TimeAxisError(summary="`x_0` is bad.", location="measure 'm'", suggestion="Fix x_0."))
+
+    def test_pickles(self) -> None:
+        back = TimeAxisError(summary="S.").reworded(str.upper)
+        again = pickle.loads(pickle.dumps(back))
+        assert type(again) is TimeAxisError
+        assert str(again) == str(back) == "TIMEAXISERROR: S."
+
+
 class TestHierarchy:
-    @pytest.mark.parametrize("cls", FAMILIES + KEYWORD_REPARENTED + (
-        CanonicalAliasShadowsFieldError, DuplicateMetricNameError,
-    ))
+    @pytest.mark.parametrize("cls", FAMILIES + KEYWORD_REPARENTED + (DuplicateMetricNameError,))
     def test_every_family_is_a_query_type_error(self, cls) -> None:
         assert issubclass(cls, QueryTypeError)
         assert issubclass(cls, SlayerError)
@@ -114,11 +126,8 @@ class TestHierarchy:
     def test_time_dimension_column_error_is_a_time_axis_error(self) -> None:
         assert issubclass(TimeDimensionFieldError, TimeAxisError)
 
-    @pytest.mark.parametrize("cls", (
-        CanonicalAliasShadowsFieldError, DuplicateMetricNameError,
-    ))
-    def test_structured_collisions_are_name_collisions(self, cls) -> None:
-        assert issubclass(cls, NameCollisionError)
+    def test_structured_collisions_are_name_collisions(self) -> None:
+        assert issubclass(DuplicateMetricNameError, NameCollisionError)
 
     def test_time_axis_error_is_not_not_implemented(self) -> None:
         assert not issubclass(TimeAxisError, NotImplementedError)
@@ -128,12 +137,6 @@ class TestStructuredCollisions:
     """Structured constructors and attributes survive the move onto the family schema."""
 
     @pytest.mark.parametrize(("exc", "rendered"), [
-        pytest.param(
-            CanonicalAliasShadowsFieldError(expression="sum(amount)", canonical="amount_sum", dataset="orders"),
-            "CanonicalAliasShadowsFieldError: The canonical alias 'amount_sum' shadows a source field "
-            "on dataset 'orders'.\n  at metric 'sum(amount)'",
-            id="canonical-shadows",
-        ),
         pytest.param(
             DuplicateMetricNameError(name="total", occurrences=["sum(a)", "sum(b)"]),
             "DuplicateMetricNameError: The metric name is declared more than once.\n"
@@ -147,8 +150,6 @@ class TestStructuredCollisions:
         assert exc.suggestion is None
 
     def test_attributes_kept(self) -> None:
-        exc = CanonicalAliasShadowsFieldError(expression="sum(amount)", canonical="amount_sum", dataset="orders")
-        assert (exc.expression, exc.canonical, exc.dataset) == ("sum(amount)", "amount_sum", "orders")
         dup = DuplicateMetricNameError(name="total", occurrences=["sum(a)", "sum(b)"])
         assert (dup.name, dup.occurrences) == ("total", ["sum(a)", "sum(b)"])
         assert "sum(b)" in str(dup)

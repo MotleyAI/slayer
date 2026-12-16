@@ -20,11 +20,10 @@ from slayer.core.models import Aggregation, DatasetField, DatasourceConfig, Data
 from slayer.core.names import match_path
 from slayer.core.query import QueryRefinement, SlayerQuery, refine_query
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.facade.catalog import build_catalog
-from slayer.facade.translator import QueryResult, translate
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._slayer_sql_fixtures import run as run_sql
 from tests._dev2215_fixtures import (
     BACKENDS,
     TIER1,
@@ -87,9 +86,9 @@ class TestFolding:
             await engine.execute(query)
 
     @pytest.mark.parametrize("query", [
-        q(dimensions=['"ORDERS".status'], metrics=[m("count(orders.*)", "n")]),
-        q(metrics=[m('count("ORDERS".*)', "n")]),
-        q(time_dimensions=[{"field": '"ORDERS".created_at', "granularity": "month"}], metrics=[m("count(orders.*)", "n")]),
+        q(dimensions=['"Orders".status'], metrics=[m("count(orders.*)", "n")]),
+        q(metrics=[m('count("Orders".*)', "n")]),
+        q(time_dimensions=[{"field": '"Orders".created_at', "granularity": "month"}], metrics=[m("count(orders.*)", "n")]),
     ], ids=["dimension", "star", "time-dimension"])
     async def test_a_quoted_root_qualifier_is_exact(self, engine: SlayerQueryEngine, query: Any) -> None:
         with pytest.raises(UnknownReferenceError):
@@ -110,7 +109,7 @@ class TestFolding:
         assert quoted.columns == plain.columns
         assert sorted_rows(quoted) == sorted_rows(plain)
 
-    @pytest.mark.parametrize(("column", "error"), [('orders."status"', None), ('orders."STATUS"', UnknownReferenceError)])
+    @pytest.mark.parametrize(("column", "error"), [('orders."status"', None), ('orders."Status"', UnknownReferenceError)])
     async def test_a_quoted_order_column_is_exact(self, engine: SlayerQueryEngine, column: str,
                                                   error: type[SlayerError] | None) -> None:
         query = q(metrics=[m("count(orders.*)", "n")], dimensions=["orders.region"], order=[{"field": column, "direction": "desc"}])
@@ -125,8 +124,8 @@ class TestFolding:
         assert num(single(resp, "n")) == 6.0
 
     @pytest.mark.parametrize(("ref", "error"), [
-        ("ITEMS.value", None), ('"items".value', None), ('"ITEMS".value', UnresolvableDimensionRelationshipError),
-        ("items.VALUE", None), ('items."value"', None), ('items."VALUE"', UnknownReferenceError),
+        ("ITEMS.value", None), ('"items".value', None), ('"Items".value', UnresolvableDimensionRelationshipError),
+        ("items.VALUE", None), ('items."value"', None), ('items."Value"', UnknownReferenceError),
     ])
     async def test_a_list_element_reference_follows_quoting(self, ref: str, error: type[SlayerError] | None) -> None:
         stages: list[Any] = [
@@ -193,6 +192,10 @@ class TestExactSpellingWins:
         assert "revenue" in text
         assert '"Revenue"' in text
         assert '"revenue"' in text
+
+    async def test_slayer_sql_reads_the_exact_spelling(self, engine: SlayerQueryEngine) -> None:
+        resp = await run_sql(engine, "SELECT sum(ledger.Revenue) AS a, sum(ledger.revenue) AS b FROM ledger")
+        assert [tuple(num(v) for v in r.values()) for r in resp.data] == [(3.0, 30.0)]
 
     async def test_quoting_resolves_the_ambiguity(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(population="ledger", metrics=[m('sum(ledger."Revenue")')]))
@@ -296,11 +299,8 @@ class TestSaveCollisions:
         resp = await engine.execute(q(population="ledger", metrics=[m('sum(ledger."Revenue")')]))
         assert warnings_mentioning(resp, "Revenue", "revenue")
 
-    async def test_a_facade_query_reading_the_model_returns_the_warning(self, engine: SlayerQueryEngine) -> None:
-        catalog = build_catalog(datasets_by_datasource={"test": dev2215_datasets()})
-        result = translate("SELECT id FROM ledger", catalog)
-        assert isinstance(result, QueryResult)
-        assert warnings_mentioning(await engine.execute(result.query), "Revenue", "revenue")
+    async def test_a_sql_statement_reading_the_model_returns_the_warning(self, engine: SlayerQueryEngine) -> None:
+        assert warnings_mentioning(await run_sql(engine, "SELECT id FROM ledger"), "Revenue", "revenue")
 
     async def test_a_query_not_reading_the_model_is_silent(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(metrics=[m("count(orders.*)", "n")]))
@@ -340,7 +340,7 @@ async def test_a_stored_query_with_colliding_names_keeps_running() -> None:
 
 @pytest.mark.parametrize(("parts", "quoted", "expected"), [
     (("Foo", "BAR"), (True, False), "Foo.bar"),
-    (("FOO", "bar"), (True, False), None),
+    (("foo", "bar"), (True, False), None),
     (("foo", "Bar"), (False, True), None),
     (("FOO", "BAR"), (), "Foo.bar"),
 ])

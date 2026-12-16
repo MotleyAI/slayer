@@ -1,4 +1,4 @@
-"""DEV-1871 — rootless population inference is route-aware.
+"""Rootless population inference is route-aware.
 
 Covers the ``queries/population`` delta (short-form dims probe via the same
 safe-route enumeration binding applies, per candidate) and the
@@ -20,7 +20,6 @@ from slayer.engine.population.inference import evaluate_candidates, infer_popula
 
 from tests._dev1866_fixtures import (
     DS_CHAIN,
-    chain_datasets_by_name,
     make_chain_exec_engine,
 )
 from tests._dev1871_fixtures import (
@@ -29,6 +28,7 @@ from tests._dev1871_fixtures import (
     lit_datasets_by_name,
     make_routing_storage,
 )
+from tests._engine_helpers import owned_query_engine
 from slayer.engine.query_engine import SlayerQueryEngine
 
 
@@ -98,12 +98,11 @@ class TestToOnePathPrecedence:
 class TestFanningRoute:
     """Spec: Unique but fanning route is not determination."""
 
-    async def test_unique_fanning_route_fails_closed_for_inference(
+    async def test_unique_fanning_route_is_not_determination(
         self, storage
     ) -> None:
-        """Binding routes firm → desks (unique route, fans out at office →
-        desks); determination must reject it — and the full-path spelling
-        fails identically."""
+        """Binding routes firm → desks (unique, fanning at office → desks), so
+        firm is no anchor: the group is linked, under both spellings."""
         models = fanroute_datasets_by_name()
         assert short_form_route_or_none(
             root=models["firm"], target_dataset="desks", datasets_by_name=models,
@@ -114,10 +113,9 @@ class TestFanningRoute:
             ["firm.title", "office.desks.id_tag"],
         ):
             query = SlayerQuery.model_validate({"dimensions": dims})
-            with pytest.raises(PopulationInferenceError) as ei:
-                await infer_population(query=query, storage=storage)
-            assert ei.value.reason is PopulationErrorReason.NO_VIABLE_CANDIDATE
-            assert set(ei.value.candidates) == {"desks", "firm", "office"}
+            async with owned_query_engine(storage=storage) as engine:
+                resp = await engine.execute(query, dry_run=True)
+            assert (resp.population, resp.population_inferred) == ("desks join firm join office", True)
 
 
 class TestVerdictConsistency:
@@ -146,24 +144,6 @@ class TestAmbiguousRoutes:
         assert err.reason is PopulationErrorReason.AMBIGUOUS_PATH
         assert "sale" in str(err)
         assert "city.name" in str(err)
-
-
-class TestRoutedHops:
-    def test_hops_counted_along_the_selected_route(self) -> None:
-        """Spec: hops are counted along the selected route (orders reaches
-        regions.name in 2 routed hops; customers literally in 1; regions in 0)."""
-        verdicts = {
-            v.dataset_name: v
-            for v in evaluate_candidates(
-                items=["regions.name"],
-                candidates=["customers", "orders", "regions"],
-                datasets_by_name=chain_datasets_by_name(),
-            )
-        }
-        assert all(v.viable for v in verdicts.values())
-        assert verdicts["regions"].total_hops == 0
-        assert verdicts["customers"].total_hops == 1
-        assert verdicts["orders"].total_hops == 2
 
 
 class TestInferenceBindingAgreement:

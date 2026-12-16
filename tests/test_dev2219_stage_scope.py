@@ -11,7 +11,6 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.errors import (
-    PopulationInferenceError,
     UnknownReferenceError,
     UnrelatedDatasetError,
     UnresolvableDimensionRelationshipError,
@@ -70,10 +69,11 @@ class TestEdgeLessStage:
         assert got == {"2024-01-01": 30.0, "2024-02-01": 35.0, "2024-03-01": 62.0}
 
     async def test_population_inference_over_a_stage_root(self, engine) -> None:
-        rootless = q(dimensions=["per_customer.customer_id"], metrics=[m("sum(per_customer.revenue)", "total")])
-        stages = [per_customer(), rootless]
-        with pytest.raises(PopulationInferenceError, match="per_customer"):
-            await engine.execute(stages)
+        items = {"dimensions": ["per_customer.customer_id"], "metrics": [m("sum(per_customer.revenue)", "total")]}
+        inferred = await engine.execute([per_customer(), q(**items)])
+        named = await engine.execute([per_customer(), q(population="per_customer", **items)])
+        assert (inferred.population, inferred.population_inferred) == ("per_customer", True)
+        assert inferred.data == named.data != []
 
     async def test_list_elements(self) -> None:
         pytest.importorskip("duckdb")

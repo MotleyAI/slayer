@@ -11,12 +11,14 @@ from slayer.core.errors import AmbiguousReferenceError, DatasetNotFoundError, Qu
 from slayer.core.relationship_walker import incident_dataset_names
 from slayer.core.names import match_name
 from slayer.core.models import SlayerDataset
-from slayer.core.query import SlayerQuery, SourceSpec, extension_dataset_names
+from slayer.core.query import JoinedRelation, SlayerQuery, SourceSpec, extension_dataset_names, population_operands
 from slayer.core.scope import StageDisplay
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine, is_spine_spelling, query_host, spine_dataset
+from slayer.core.time_zones import wall_clock
 from slayer.engine.field_dependency import definition_heads
 from slayer.engine.cardinality.unrelated import first_hop_names
 from slayer.engine.extensions import respelled_stages
+from slayer.engine.stage_ordering import set_stand_ins
 from slayer.ir.source_bundle import (
     ResolvedSourceBundle,
     follow_sibling_chain,
@@ -54,6 +56,14 @@ async def _referenced_datasets(
     return referenced, query_backed
 
 
+async def _stores_time_spine(*, storage: "StorageBackend", data_source: Optional[str]) -> bool:
+    """Whether ``data_source`` stores a dataset named exactly as the built-in time spine."""
+    if data_source is None:
+        return False
+    stored = await storage.get_dataset(TIME_SPINE_DATASET, data_source=data_source)
+    return stored is not None and stored.name == TIME_SPINE_DATASET
+
+
 async def build_resolved_source_bundle(
     *,
     query: SlayerQuery,
@@ -80,6 +90,7 @@ async def build_resolved_source_bundle(
     each read dataset's unknown field types.
     """
     failures = failures or DocumentLoadFailures()
+    reading = datetime.now() if now is None else now
     named_queries = named_queries or {}
     stage_displays = stage_displays or {}
     storage = cast("StorageBackend", _DatasetReadCache(storage, resolve=resolve_types))
@@ -95,9 +106,7 @@ async def build_resolved_source_bundle(
     # dataset's own data_source, falling back to the hint only when it carries none.
     walk_ds = source_dataset.data_source or data_source or None
     await _check_spine_spellings(storage=storage, spellings=respelled_spine, data_source=walk_ds)
-    spine_clash = walk_ds is not None and (
-        await storage.get_dataset(TIME_SPINE_DATASET, data_source=walk_ds)
-    ) is not None
+    spine_clash = await _stores_time_spine(storage=storage, data_source=walk_ds)
     peer_names, peer_edge_names = await _datasource_names(storage=storage, data_source=walk_ds, failures=failures)
     query, named_queries = respelled_stages(query, named_queries, datasets=[*peer_names, TIME_SPINE_DATASET])
     referenced_datasets, query_backed = await _referenced_datasets(
@@ -135,7 +144,9 @@ async def build_resolved_source_bundle(
         query_backed=query_backed,
         splice_chain=tuple(splice_chain),
         runtime_variables=dict(runtime_variables or {}),
-        now=datetime.now() if now is None else now,
+        now=wall_clock(reading, None),
+        clock_reading=reading,
+        datasource_time_zone=ds.time_zone if ds else None,
         granularities=ds.granularity_definitions if ds else {},
         spine_clash=spine_clash,
         datasource_dataset_names=peer_names,
@@ -181,6 +192,8 @@ async def _stage_source_datasets(
     for nm, nq in named_queries.items():
         if source_name_if_sibling(spec=nq.population, sibling_names=sibling_names) is not None:
             continue  # sibling-sourced: planner resolves via upstream StageSchema
+        if isinstance(nq.population, JoinedRelation):
+            continue  # hosted at its joined relation by the planner
         # MUST resolve; a failure is a genuine error (a skip would fall back to the root source).
         resolved = await _resolve_source_spec(nq.population, storage=storage, data_source=data_source)
         if not resolved.source_queries:
@@ -189,8 +202,10 @@ async def _stage_source_datasets(
 
 
 def _written_targets(query: SlayerQuery) -> List[str]:
-    """The datasets ``query`` names: its extensions' datasets, then its references' first hops."""
-    return list(dict.fromkeys([*extension_dataset_names(query), *sorted(first_hop_names(query))]))
+    """The datasets ``query`` names: a joined population's operands, its extensions' datasets, then its references'
+    first hops."""
+    operands = population_operands(query.population) if isinstance(query.population, JoinedRelation) else []
+    return list(dict.fromkeys([*operands, *extension_dataset_names(query), *sorted(first_hop_names(query))]))
 
 
 async def _query_written_targets(
@@ -238,10 +253,11 @@ async def _named_components(
     return out
 
 
-def _reject_chain_source(*, spec: SourceSpec | None, chain: Tuple[str, ...]) -> None:
+def _reject_chain_source(*, spec: SourceSpec | JoinedRelation | None, chain: Tuple[str, ...]) -> None:
     """A source naming a dataset on the in-flight splice chain is a cycle."""
-    if spec is not None and spec in chain:
-        raise QueryBackedCycleError(path=[*chain[chain.index(spec):], spec])
+    for name in population_operands(spec):
+        if name in chain:
+            raise QueryBackedCycleError(path=[*chain[chain.index(name):], name])
 
 
 async def _split_query_backed(
@@ -290,7 +306,7 @@ async def _stage_base_components(
 ) -> List[SlayerDataset]:
     """The components of ``dataset``'s stage bases, bar bases named in ``skip`` or resolving into ``known``."""
     out: List[SlayerDataset] = []
-    own_stages: list[SlayerQuery] = dataset.source_queries or []
+    own_stages, _sets = set_stand_ins(list(dataset.source_queries or []))
     private = {q.name: q for q in own_stages if q.name}
     for stage in own_stages:
         spec = follow_sibling_chain(spec=stage.population, named_queries=private)
@@ -307,7 +323,7 @@ async def _stage_base_components(
                 failures=failures,
             ))
     out.extend(await _query_written_targets(
-        queries=list(dataset.source_queries or []), known={*known, *skip, *(m.name for m in out)},
+        queries=own_stages, known={*known, *skip, *(m.name for m in out)},
         sibling_names=set(private), storage=storage, data_source=data_source, failures=failures,
     ))
     return out
@@ -489,8 +505,18 @@ class _DatasetReadCache:
         return getattr(self._inner, name)
 
     async def load_datasets(self, **kwargs: Any) -> Any:
-        """The inner backend's ``load_datasets``, reading through this cache."""
-        return await StorageBackend.load_datasets(cast(StorageBackend, self), **kwargs)
+        """The inner backend's ``load_datasets`` (its document datasets included), each dataset read through this
+        cache."""
+        loaded, failures = await self._inner.load_datasets(**kwargs)
+        out: List[SlayerDataset] = []
+        for dataset in loaded:
+            key = (dataset.name, dataset.data_source)
+            if key not in self._datasets:
+                self._datasets[key] = await self._resolve(dataset) if self._resolve is not None else dataset
+            cached = self._datasets[key]
+            if cached is not None:
+                out.append(cached)
+        return out, failures
 
     async def get_dataset(
         self, name: str, data_source: Optional[str] = None

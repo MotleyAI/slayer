@@ -44,7 +44,7 @@ PINNED: dict[tuple[str, str], str] = {
     **{
         (f"slayer/{old.replace('.', '/')}.py", f"slayer.{old}"): "3.0"
         for old in (
-            "sql.client", "sql.engine_factory", "sql.sqlite_introspect", "sql.conformance",
+            "sql.client", "sql.engine_factory", "sql.errors", "sql.sqlite_introspect", "sql.conformance",
             "engine.ingestion", "engine.schema_drift", "engine.schema_scope", "engine.introspect_utils",
             "engine.broken_dependents", "engine.internal_tables", "engine.fk_edges", "storage.type_refinement",
             "engine.home", "engine.dimension_routing", "engine.filter_reachability",
@@ -73,6 +73,15 @@ PINNED: dict[tuple[str, str], str] = {
     # Root-relative reference spellings: one door for a bare name, `count(*)` and a non-dataset first segment.
     ("slayer/engine/legacy_references.py", ""): "3.0",
     ("slayer/engine/binding.py", "before 2.0"): "3.0",
+    # A home's former reading of a query reference, announced beside its source anchor's.
+    ("slayer/engine/population/home_reading.py", "it used to read it along"): "3.0",
+    # SLayer SQL's `expr TO MEASURE AS name`, read as `METRIC(expr) AS name`.
+    ("slayer/lang/lower.py", "TO MEASURE AS"): "3.0",
+    # The string schema methods, and an unquoted dotted schema spelling read the old way.
+    ("slayer/database/client.py", "list_schema_locations()"): "3.0",
+    ("slayer/sql/dialects/schema_names.py", "quote a schema name holding a dot"): "3.0",
+    # The retired shadowing error, under both names.
+    ("slayer/core/errors.py", "never raised"): "3.0",
 }
 
 

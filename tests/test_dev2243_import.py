@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import copy
 import json
-import shutil
 from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from typing import Any
@@ -35,10 +34,12 @@ from tests._osi_export_fixtures import BASIC_METRICS, DATASOURCE as EXPORT_DS, E
 
 EXAMPLES = CORPUS / "examples"
 SHOP_EXAMPLE = Path(__file__).parent.parent / "docs" / "examples" / "13_osi_import" / "shop.osi.yaml"
-CORE_EXAMPLES = ["flights.semantic_model.yaml", "renamed_fields.yaml", "sap_business_partner.semantic_model.yaml",
+CORE_EXAMPLES = ["dataset_sources.yaml", "flights.semantic_model.yaml", "minimal.json", "minimal.yaml",
+                 "people.semantic_model.yaml", "renamed_fields.yaml", "sap_business_partner.semantic_model.yaml",
                  "tpcds_semantic_model.yaml"]
-ONTOLOGY_EXAMPLES = ["flights.yaml", "flights.ontology.yaml", "flights.mapping.yaml",
-                     "sap_business_partner.ontology.yaml", "sap_business_partner.mapping.yaml", "foaf_owl_import.yaml"]
+ONTOLOGY_EXAMPLES = ["flights.yaml", "flights.ontology.yaml", "flights.mapping.yaml", "people.ontology.yaml",
+                     "people.mapping.yaml", "sap_business_partner.ontology.yaml", "sap_business_partner.mapping.yaml",
+                     "foaf_owl_import.yaml"]
 
 RENAMED_DDL = [
     "CREATE SCHEMA public",
@@ -141,7 +142,7 @@ def reads(entity: dict[str, Any]) -> str:
     expression = entity["expression"]
     if expression.get("sql"):
         return expression["sql"]
-    return next(d["expression"] for d in expression["dialects"] if d["dialect"] == "ANSI_SQL")
+    return next(d["expression"] for d in expression["nonportable_dialects"] if d["dialect"] == "ANSI_SQL")
 
 
 def vendors(entity: dict[str, Any]) -> list[tuple[str, Any]]:
@@ -221,8 +222,8 @@ async def test_a_windowed_metric_is_reported_not_refused(tmp_path: Path, monkeyp
     result = await run_import(storage, path)
     assert result.stored == ["tpcds_retail_model"]
     assert await storage.get_semantic_model_text("tpcds_retail_model", DS) == path.read_text(encoding="utf-8")
-    assert {e.entity for e in kinds(result, "not_evaluable")} >= {"cumulative_sales"}
-    assert all("window" in e.message.lower() for e in kinds(result, "not_evaluable"))
+    assert not {e.entity for e in kinds(result, "not_evaluable")} & {
+        "cumulative_sales", "brand_rank_in_store", "monthly_sales_change"}
 
 
 # --------------------------------------------------------------------------- #
@@ -302,7 +303,7 @@ async def test_document_level_extensions_kept(tmp_path: Path, monkeypatch: pytes
 # Legacy wrapper documents keep importing (introspection: reachable DuckDB)
 # --------------------------------------------------------------------------- #
 def legacy_field(name: str) -> dict[str, Any]:
-    return {"name": name, "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
+    return {"name": name, "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
 
 
 def legacy_model(name: str, table: str, key: str, **extra: Any) -> dict[str, Any]:
@@ -368,7 +369,7 @@ async def test_split_over_an_existing_document_names_it(tmp_path: Path) -> None:
 
 
 def legacy_metric(name: str, sql: str) -> dict[str, Any]:
-    return {"name": name, "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}}
+    return {"name": name, "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}}
 
 
 def squeezed(sql: str) -> str:
@@ -400,6 +401,19 @@ async def test_unqualified_legacy_metrics_are_qualified(tmp_path: Path, declared
         assert await scalar(engine, {"metrics": ["total_amount"]}, "total_amount") == pytest.approx(650.0)
         assert rewritten(result, name="total_amount", qualified="orders.amount")
         assert not [e for e in kinds(result, "not_evaluable") if mentions(e, "total_amount")]
+
+
+async def test_a_legacy_metric_written_only_in_ossie_sql_2026_is_qualified(tmp_path: Path) -> None:
+    metric = {"name": "total_amount",
+              "expression": {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"}]}}
+    model = {"name": "a", "datasets": [{"name": "orders", "source": "orders",
+                                        "fields": [legacy_field("order_id"), legacy_field("amount")]}],
+             "metrics": [metric]}
+    wrapper = {"version": "0.2.0.dev0", "semantic_model": [model]}
+    async with seeded(tmp_path) as engine:
+        result = await run_import(engine.storage, write_yaml(tmp_path / "legacy.yaml", wrapper), engine=engine)
+        assert await scalar(engine, {"metrics": ["total_amount"]}, "total_amount") == pytest.approx(650.0)
+    assert not [e for e in kinds(result, "not_evaluable") if mentions(e, "total_amount")]
 
 
 @pytest.mark.parametrize(("sql", "offender"), [
@@ -588,10 +602,10 @@ async def test_wrapped_0_3_document(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 async def test_ontology_document(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Ontology document."""
-    text_in = (EXAMPLES / "flights.ontology.yaml").read_text(encoding="utf-8")
-    _, text = await _refused_beside_a_valid_file(tmp_path, monkeypatch, text_in)
-    assert "semantic-model document" in text.lower()
-    assert "not" in text.lower()
+    _, text = await _refused_beside_a_valid_file(tmp_path, monkeypatch, {"version": "0.3.0.dev0", "name": "x"})
+    assert "semantic-model" in text.lower()
+    assert "ontology" in text.lower()
+    assert "mapping" in text.lower()
 
 
 # --------------------------------------------------------------------------- #
@@ -640,7 +654,10 @@ async def test_slayer_1_8_export_restores(tmp_path: Path) -> None:
     legacy_text = await stores[1].get_semantic_model_text(name, EXPORT_DS)
     assert legacy_text is not None
     assert "custom_extensions" not in legacy_text
-    assert yaml.safe_load(legacy_text) == yaml.safe_load(modern.read_text(encoding="utf-8"))
+    # The datasource model is stored split: compare the two stores' resolved documents.
+    resolved = [await store.semantic_model_document(name, data_source=EXPORT_DS) for store in stores]
+    assert resolved[0] is not None
+    assert resolved[1] == resolved[0]
     for dataset_name in ("customers", "orders"):
         modern_ds = await stores[0].get_dataset(dataset_name, data_source=EXPORT_DS)
         legacy_ds = await stores[1].get_dataset(dataset_name, data_source=EXPORT_DS)
@@ -801,7 +818,7 @@ async def test_example_validates_and_imports(tmp_path: Path) -> None:
 # Upstream examples import
 # --------------------------------------------------------------------------- #
 def test_every_upstream_example_is_vendored() -> None:
-    assert sorted(p.name for p in EXAMPLES.iterdir()) == sorted([*CORE_EXAMPLES, *ONTOLOGY_EXAMPLES])
+    assert sorted(p.name for p in EXAMPLES.iterdir()) == sorted([*CORE_EXAMPLES, *ONTOLOGY_EXAMPLES, "README.md"])
 
 
 async def _loaded_dataset_names(storage: StorageBackend) -> list[str]:
@@ -822,17 +839,6 @@ async def test_core_example_imports_natively_and_loads(tmp_path: Path, monkeypat
     assert await _loaded_dataset_names(storage) == sorted(d["name"] for d in document["datasets"])
 
 
-@pytest.mark.parametrize("name", ONTOLOGY_EXAMPLES)
-async def test_ontology_examples(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    """Ontology examples."""
-    storage = await offline_storage("yaml", tmp_path, monkeypatch)
-    shutil.copy(EXAMPLES / name, tmp_path / name)
-    result = await run_import(storage, tmp_path / name)
-    assert result.stored == []
-    assert "semantic-model document" in refusal_text(result, name).lower()
-    assert await storage.list_semantic_models(DS) == []
-
-
 async def test_renamed_fields_example(tmp_path: Path) -> None:
     """Renamed-fields example."""
     async with seeded(tmp_path, statements=RENAMED_DDL, db_name="sales.duckdb") as engine:
@@ -847,8 +853,7 @@ async def test_tpcds_example(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     storage = await offline_storage("yaml", tmp_path, monkeypatch)
     result = await run_import(storage, EXAMPLES / "tpcds_semantic_model.yaml")
     assert await _loaded_dataset_names(storage) == ["customer", "date_dim", "item", "store", "store_sales"]
-    assert sorted(e.entity for e in kinds(result, "not_evaluable")) == [
-        "brand_rank_in_store", "cumulative_sales", "monthly_sales_change"]
+    assert [e.entity for e in kinds(result, "not_evaluable")] == []
 
 
 async def test_flights_semantic_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -932,7 +937,7 @@ async def _reimport(engine: SlayerQueryEngine, base: Path) -> Any:
 
 async def test_reimport_replaces_the_converted_datasets(legacy_1x: SlayerQueryEngine, tmp_path: Path) -> None:
     storage = legacy_1x.storage
-    assert await storage.semantic_model_owner("orders", DS) is None
+    assert await storage.semantic_model_owner("orders", DS) == DS
     result = await _reimport(legacy_1x, tmp_path)
     assert result.stored == ["sales"]
     text = await storage.get_semantic_model_text("sales", DS)
@@ -974,6 +979,26 @@ async def test_reimport_carries_slayer_only_content_into_slayer_entries(legacy_1
     assert "max_amount" in {m.name for m in orders_ds.metrics}
     assert await scalar(legacy_1x, {"population": "orders", "metrics": ["orders.max_amount"]},
                         "orders.max_amount") == pytest.approx(300.0)
+
+
+async def test_reimport_carries_a_hidden_flag_into_core(legacy_1x: SlayerQueryEngine, tmp_path: Path) -> None:
+    storage = legacy_1x.storage
+    orders_1x = await storage.get_dataset("orders", data_source=DS)
+    assert orders_1x is not None
+    customer_id = orders_1x.get_field("customer_id")
+    assert customer_id is not None
+    customer_id.hidden = True
+    await storage.save_dataset(orders_1x)
+    await _reimport(legacy_1x, tmp_path)
+    orders_ds = await storage.get_dataset("orders", data_source=DS)
+    assert orders_ds is not None
+    reread = orders_ds.get_field("customer_id")
+    assert reread is not None
+    assert reread.hidden is True
+    doc = yaml.safe_load(await storage.get_semantic_model_text("sales", DS) or "")
+    [orders_doc] = [d for d in doc["datasets"] if d["name"] == "orders"]
+    [stored] = [f for f in orders_doc["fields"] if f["name"] == "customer_id"]
+    assert stored["extended_metadata"] == {"hidden": True}
 
 
 async def test_reimport_lists_content_naming_undeclared_entities(legacy_1x: SlayerQueryEngine, tmp_path: Path) -> None:

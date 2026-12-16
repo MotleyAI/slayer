@@ -1,0 +1,265 @@
+{
+  "dataset_dialect_field": {
+    "data_source": "shop",
+    "ordered": false,
+    "query": {
+      "dimensions": [
+        "items.order_id",
+        "items.doubled"
+      ],
+      "population": "items"
+    },
+    "rows": [
+      {
+        "doubled": "100",
+        "order_id": "O3"
+      },
+      {
+        "doubled": "200",
+        "order_id": "O1"
+      },
+      {
+        "doubled": "400",
+        "order_id": "O2"
+      },
+      {
+        "doubled": "600",
+        "order_id": "O4"
+      }
+    ]
+  },
+  "document_dialect_field": {
+    "data_source": "shop",
+    "ordered": false,
+    "query": {
+      "dimensions": [
+        "orders.order_id",
+        "orders.doubled"
+      ],
+      "population": "orders"
+    },
+    "rows": [
+      {
+        "doubled": "100",
+        "order_id": "O3"
+      },
+      {
+        "doubled": "200",
+        "order_id": "O1"
+      },
+      {
+        "doubled": "400",
+        "order_id": "O2"
+      },
+      {
+        "doubled": "600",
+        "order_id": "O4"
+      }
+    ]
+  },
+  "document_sql_and_dialect_field": {
+    "data_source": "shop",
+    "ordered": false,
+    "query": {
+      "dimensions": [
+        "orders.order_id",
+        "orders.amount_number"
+      ],
+      "population": "orders"
+    },
+    "rows": [
+      {
+        "amount_number": "100",
+        "order_id": "O1"
+      },
+      {
+        "amount_number": "200",
+        "order_id": "O2"
+      },
+      {
+        "amount_number": "300",
+        "order_id": "O4"
+      },
+      {
+        "amount_number": "50",
+        "order_id": "O3"
+      }
+    ]
+  },
+  "memory:m_double": {
+    "data_source": "agg",
+    "ordered": false,
+    "query": {
+      "dimensions": [
+        "orders.status"
+      ],
+      "metrics": [
+        {
+          "alias": "m",
+          "metric": "metric(orders.amount)"
+        }
+      ],
+      "population": "orders"
+    },
+    "rows": [
+      {
+        "m": "1000",
+        "status": "done"
+      },
+      {
+        "m": "300",
+        "status": "open"
+      }
+    ]
+  },
+  "metric_aggregation_dataset_metric": {
+    "data_source": "agg",
+    "ordered": false,
+    "query": {
+      "metrics": [
+        "orders.double_revenue"
+      ],
+      "population": "orders"
+    },
+    "rows": [
+      {
+        "double_revenue": "1300"
+      }
+    ]
+  },
+  "metric_aggregation_saved_query": {
+    "data_source": "agg",
+    "ordered": false,
+    "query": {
+      "dimensions": [
+        "doubled_by_status.status",
+        "doubled_by_status.m"
+      ],
+      "population": "doubled_by_status"
+    },
+    "rows": [
+      {
+        "m": "1000",
+        "status": "done"
+      },
+      {
+        "m": "300",
+        "status": "open"
+      }
+    ]
+  },
+  "metric_granularity_bucket": {
+    "data_source": "gran",
+    "ordered": false,
+    "query": {
+      "dimensions": [
+        "bucketed.created_at",
+        "bucketed.s"
+      ],
+      "population": "bucketed"
+    },
+    "rows": [
+      {
+        "created_at": "2025-01-15 00:00:00",
+        "s": 3.0
+      },
+      {
+        "created_at": "2025-02-15 00:00:00",
+        "s": 12.0
+      }
+    ]
+  },
+  "one_to_many": {
+    "data_source": "o2m",
+    "ordered": false,
+    "query": {
+      "dimensions": [
+        "customers.region"
+      ],
+      "metrics": [
+        "orders.total_revenue"
+      ]
+    },
+    "rows": [
+      {
+        "region": "EAST",
+        "total_revenue": "350"
+      },
+      {
+        "region": "WEST",
+        "total_revenue": "300"
+      }
+    ]
+  },
+  "one_to_one_forward": {
+    "data_source": "o2o",
+    "ordered": false,
+    "query": {
+      "dimensions": [
+        "invoices.invoice_id"
+      ],
+      "metrics": [
+        "orders.total_revenue"
+      ]
+    },
+    "rows": [
+      {
+        "invoice_id": "I1",
+        "total_revenue": "100"
+      },
+      {
+        "invoice_id": "I2",
+        "total_revenue": "200"
+      },
+      {
+        "invoice_id": "I3",
+        "total_revenue": "50"
+      },
+      {
+        "invoice_id": "I4",
+        "total_revenue": "300"
+      }
+    ]
+  },
+  "payload_dialect_metric": {
+    "data_source": "payload",
+    "ordered": false,
+    "query": {
+      "metrics": [
+        "orders.labelled_total"
+      ],
+      "population": "orders"
+    },
+    "rows": [
+      {
+        "labelled_total": "650"
+      }
+    ]
+  },
+  "sum_by_status": {
+    "data_source": "agg",
+    "ordered": false,
+    "query": {
+      "dimensions": [
+        "orders.status"
+      ],
+      "metrics": [
+        {
+          "alias": "s",
+          "metric": "sum(orders.amount)"
+        }
+      ],
+      "population": "orders"
+    },
+    "rows": [
+      {
+        "s": "150",
+        "status": "open"
+      },
+      {
+        "s": "500",
+        "status": "done"
+      }
+    ]
+  }
+}

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re as _re
 from collections.abc import Callable, Sequence
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 from urllib.parse import quote
 
@@ -16,21 +18,34 @@ from sqlglot.expressions.datatypes import DType
 from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType, DatePart, TimeGranularity
+from slayer.core.errors import WindowFunctionError
+from slayer.core.keys import WindowFrameSpec, WindowKey
 from slayer.core.json_path import JsonPath
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql import connection_policy
+from slayer.sql.schema_spelling import read_schema_spelling
+from slayer.sql.dialects.schema_names import persisted_schema_location
 from slayer.sql.dialects.base import (
-    LIST_POSITION, LIST_VALUE, PORTABLE_LIBRARY, ExtremumFn, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
+    LIST_POSITION, LIST_VALUE, PORTABLE_LIBRARY, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
     case, either,
     element_lambda, lit, operand_copy, setting, text_try_cast,
+    iso_text,
+    trimmed_fraction,
+    zone_name,
 )
+from slayer.sql.dialects._ordered_set_split import marked_ranked, ranked_unless_numeric, split_percentile_selects
 from slayer.sql.dialects.patterns import POSIX, RegexFlavour
 from slayer.sql.dialects.drivers import import_driver
 from slayer.sql.dialects.reflection import (
+    CatalogConnection,
+    NameEquality,
     ResultColumnType,
+    SchemaLocation,
     TableLocation,
     call,
+    fetch,
     info_schema_comments_query,
+    recover,
     result_column_type_of_name,
 )
 
@@ -74,8 +89,52 @@ _FIELD_TYPE_NAMES: dict[int, str] = {
 }
 
 
+#: Ranking, offset and value functions: Snowflake refuses them with no ``ORDER BY``.
+_NEEDS_ORDER = frozenset({
+    "row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile", "lag", "lead",
+    "first_value", "last_value", "nth_value",
+})
+_VALUE_FUNCTIONS = frozenset({"first_value", "last_value", "nth_value"})
+_CURRENT = "current row"
+_RUNNING = ("unbounded preceding", _CURRENT)
+_WHOLE = ("unbounded preceding", "unbounded following")
+#: (function, governing ``RANGE`` bounds) Snowflake refuses whose value is its peer group's.
+_PEER_GROUP_FRAMES = frozenset({
+    ("last_value", _RUNNING),
+    ("first_value", (_CURRENT, "unbounded following")),
+    ("nth_value", (_CURRENT, _CURRENT)),
+})
+
+
+def _whole_rows() -> exp.WindowSpec:
+    return exp.WindowSpec(kind="ROWS", start="UNBOUNDED", start_side="PRECEDING", end="UNBOUNDED", end_side="FOLLOWING")
+
+
+def _running_range() -> exp.WindowSpec:
+    return exp.WindowSpec(kind="RANGE", start="UNBOUNDED", start_side="PRECEDING", end="CURRENT ROW")
+
+
+def _peer_group_form(window: exp.Window) -> exp.Window:
+    """``f(x) OVER (PARTITION BY P, K ORDER BY K ROWS <whole partition>)``: the value over each row's peers."""
+    keys = [o.this.copy() for o in window.args["order"].expressions]
+    window.set("partition_by", [*(window.args.get("partition_by") or []), *keys])
+    window.set("spec", _whole_rows())
+    return window
+
+
+def _counted_nth_value(window: exp.Window) -> Expression:
+    """A running ``NTH_VALUE(x, n)``: the partition's ``n``-th value once the running frame holds ``n`` rows."""
+    count = window.copy()
+    count.set("this", exp.Count(this=exp.Star()))
+    count.set("spec", _running_range())
+    window.set("spec", _whole_rows())
+    guard = exp.GTE(this=count, expression=window.this.args["offset"].copy())
+    return exp.Case(ifs=[exp.If(this=guard, true=window)])
+
+
 # snowflake-sqlalchemy has no ``connection_name=`` knob, so this sentinel routes via ``creator=``.
-_CONNECTION_NAME_PREFIX = "snowflake://?connection_name="
+_SCHEME = "snowflake://"
+_CONNECTION_NAME_PREFIX = f"{_SCHEME}?connection_name="
 
 _CONNECTOR_MODULE = "snowflake.connector"
 
@@ -99,9 +158,29 @@ def _validate_unquoted_identifier(*, field: str, value: str) -> str:
     return value
 
 
+def _use_identifier(name: str) -> exp.Identifier:
+    """A live name for ``USE``: a plain one unquoted (Snowflake folds it), a ``quoted_name`` or any other exactly."""
+    exact = getattr(name, "quote", None) is True or not _SAFE_SNOWFLAKE_IDENT.match(name)
+    return exp.Identifier(this=str(name), quoted=exact)
+
+
+def _schema_target(location: SchemaLocation) -> exp.Table:
+    """``USE SCHEMA``'s target for the persisted ``schema_name``'s location."""
+    return exp.Table(this=_use_identifier(location.name),
+                     db=_use_identifier(location.catalog) if location.catalog else None)
+
+
+def _plain_schema(spelling: str | None) -> str | None:
+    """A persisted ``schema_name`` safe in the connection URL (one plain unquoted name), else ``None``."""
+    parts = read_schema_spelling(spelling) if spelling else None
+    if parts is None or len(parts) != 1 or parts[0].quoted or not _SAFE_SNOWFLAKE_IDENT.match(parts[0].text):
+        return None
+    return parts[0].text
+
+
 def _is_connection_name_sentinel(connection_string: str) -> bool:
     """True iff the URL is the sentinel with ``connection_name`` as its only non-empty param."""
-    if not connection_string.startswith("snowflake://"):
+    if not connection_string.startswith(_SCHEME):
         return False
     try:
         url = _sa_url.make_url(connection_string)
@@ -152,6 +231,7 @@ def _snowflake_path(path: JsonPath) -> str:
 class SnowflakeDialect(SqlDialect):
     """Snowflake dialect."""
     enforces_unique_keys: ClassVar[bool] = False
+    windowed_holistic: ClassVar[frozenset[str]] = frozenset({"count_distinct", "median", "percentile_cont"})
 
     sqlglot_name: str = "snowflake"
     aliased_integer_types: ClassVar[frozenset[DType]] = frozenset({
@@ -171,16 +251,98 @@ class SnowflakeDialect(SqlDialect):
     log2_native: bool = False
     max_identifier_bytes: int | None = 255
     approx_count_distinct_native: bool = True
+    approx_percentile_native: bool = True
     row_number_needs_order: bool = True
     url_scheme: str | None = "snowflake"
     install_extra: str | None = "snowflake"
 
-    def normalize_reflected_name(self, name: str) -> str:
-        return name.lower() if name == name.upper() else name
+    def finish_window(self, key: WindowKey, window: exp.Window, *, frame: Optional[WindowFrameSpec]) -> Expression:
+        """``MEDIAN`` / ``PERCENTILE_CONT`` take only ``PARTITION BY``; a window Snowflake demands an order for orders
+        by ``NULL``; a value function under a ``RANGE`` frame Snowflake refuses is rewritten exactly, or refused."""
+        if key.function in ("median", "percentile_cont") and (key.order or key.frame is not None):
+            raise WindowFunctionError(
+                summary=f"{key.function.upper()} under OVER on Snowflake takes only PARTITION BY, not ORDER BY or a "
+                f"frame.",
+                suggestion="Drop the ORDER BY and frame, or run the query on a database that windows it.",
+            )
+        if window.args.get("order") is None and (key.function in _NEEDS_ORDER or window.args.get("spec") is not None):
+            window.set("order", exp.Order(expressions=[exp.Ordered(this=exp.Null())]))
+        if frame is None or frame.unit != "range" or key.function not in _VALUE_FUNCTIONS:
+            return window
+        bounds = (frame.start[0], frame.end[0] if frame.end is not None else _CURRENT)
+        if (key.function, bounds) in _PEER_GROUP_FRAMES:
+            return _peer_group_form(window)
+        if key.function != "nth_value" or bounds == _WHOLE:
+            return window
+        if bounds == _RUNNING:
+            return _counted_nth_value(window)
+        raise WindowFunctionError(
+            summary=f"NTH_VALUE over the frame {window.args['spec'].sql(dialect='snowflake')} cannot run on Snowflake, "
+            f"which refuses NTH_VALUE under a RANGE frame other than the whole partition.",
+            suggestion="Use a ROWS frame, or a RANGE frame over the whole partition.",
+        )
+
+    def convert_zone(self, value: Expression, *, source: Optional[ZoneInfo], target: ZoneInfo) -> Expression:
+        """``CONVERT_TIMEZONE(S, Q, v)``; an instant: ``CONVERT_TIMEZONE(Q, v)::TIMESTAMP_NTZ``."""
+        if source is not None:
+            return exp.ConvertTimezone(source_tz=zone_name(source), target_tz=zone_name(target), timestamp=value)
+        converted = exp.ConvertTimezone(target_tz=zone_name(target), timestamp=value)
+        return exp.Cast(this=converted, to=exp.DataType.build("TIMESTAMP_NTZ", dialect="snowflake"))
+
+    def instant_literal(self, value: datetime) -> Optional[Expression]:
+        return exp.Cast(this=exp.Literal.string(f"{iso_text(value)}+00:00"),
+                        to=exp.DataType.build("TIMESTAMP_TZ", dialect="snowflake"))
+
+    def reflect_name_equality(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+    ) -> NameEquality:
+        """Full case folding where the session's ``QUOTED_IDENTIFIERS_IGNORE_CASE`` is on, read by its effect: a
+        quoted ``"q"`` then names column ``Q``."""
+        probe = exp.select(exp.JSONKeys(this=exp.StarMap(this=exp.Star()))).from_(exp.Subquery(
+            this=exp.select(exp.alias_(exp.Literal.number(1), exp.to_identifier("q", quoted=True)))))
+        rows = fetch(connection, probe, dialect=self.sqlglot_name)
+        keys = rows[0][0] if rows else None
+        if isinstance(keys, str):
+            keys = json.loads(keys)
+        return NameEquality.uniform("fold") if keys == ["Q"] else NameEquality()
+
+    def current_catalog_sql(self) -> str | None:
+        return "SELECT CURRENT_DATABASE()"
+
+    def reflect_default_schema(self, *, connection: sa.Connection | None, inspector: Any) -> str | None:
+        """The session's current schema, read live: the Inspector's is cached before ``USE SCHEMA`` applies."""
+        if connection is not None:
+            try:
+                row = connection.exec_driver_sql("SELECT CURRENT_SCHEMA()").fetchone()
+            except Exception:  # noqa: BLE001 — the Inspector's reading below
+                recover(connection)
+            else:
+                if row and isinstance(row[0], str) and row[0]:
+                    return connection.dialect.normalize_name(row[0])
+        return super().reflect_default_schema(connection=connection, inspector=inspector)
+
+    def inspector_schema(self, location: SchemaLocation | None) -> str | None:
+        """A dotted name double-quoted, exact case (SQLAlchemy folds only a plain name): the Inspector splits it
+        otherwise, a ``quoted_name`` too."""
+        if location is None or "." not in location.name:
+            return super().inspector_schema(location)
+        quoted = '"' + str(location.name).replace('"', '""') + '"'
+        return quoted if location.catalog is None else f"{location.catalog}.{quoted}"
 
     def naive_timestamp_type(self) -> exp.DataType:
         """``TIMESTAMP_NTZ``: a bare ``TIMESTAMP`` follows the session's ``TIMESTAMP_TYPE_MAPPING``."""
         return exp.DataType.build("TIMESTAMPNTZ")
+
+    def build_percentile_disc(
+        self, *, p: Expression, col_expr: Expression, input_type: Optional[DataType],
+    ) -> Expression:
+        """Native over a number; ranked otherwise (Snowflake's ``PERCENTILE_DISC`` orders numbers only)."""
+        node = super().build_percentile_disc(p=p, col_expr=col_expr, input_type=input_type)
+        return ranked_unless_numeric(node, input_type=input_type) if isinstance(node, exp.WithinGroup) else node
+
+    def rewrite_statement(self, statement: Expression) -> Expression:
+        """A ``PERCENTILE_DISC`` over a non-number is ranked in a subquery."""
+        return split_percentile_selects(statement.copy(), columns=marked_ranked)
 
     def column_comments_query(self, location: TableLocation) -> exp.Select:
         return info_schema_comments_query(
@@ -192,14 +354,24 @@ class SnowflakeDialect(SqlDialect):
         DatePart.ISO_YEAR: "YEAROFWEEKISO", DatePart.WEEK: "WEEKISO",
         DatePart.DAY_OF_WEEK: "DAYOFWEEKISO", DatePart.DAY_OF_YEAR: "DAYOFYEAR",
     }
+    _SUBSECOND_FIELD: ClassVar[tuple[str, int]] = ("NANOSECOND", 1_000_000)
     regex_flavour: ClassVar[Optional[RegexFlavour]] = POSIX
     json_db_types: ClassVar[frozenset[str]] = frozenset({"VARIANT", "OBJECT", "ARRAY"})
     database_name: ClassVar[str] = "Snowflake"
+    system_schemas: ClassVar[frozenset[str]] = frozenset({"INFORMATION_SCHEMA"})
     native_lists: ClassVar[bool] = True
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
+    time_of_day_parts: ClassVar[bool] = True
+    # A bare ``TIME`` is ``TIME(9)`` here.
+    time_of_day_precision: ClassVar[Optional[int]] = 6
+
+    def build_time_text(self, value: Expression) -> Expression:
+        """A fixed format: a plain cast follows the session's ``TIME_OUTPUT_FORMAT``."""
+        return trimmed_fraction(anon("TO_CHAR", value, lit("HH24:MI:SS.FF6")))
     native_functions: ClassVar[frozenset[NativeFn]] = frozenset({
-        "REPEAT", "LPAD", "RPAD", "REVERSE", "CHR", "SPLIT_PART", "PI", "CBRT",
+        "REPEAT", "LPAD", "RPAD", "REVERSE", "CHR", "SPLIT_PART", "PI", "CBRT", "GREATEST", "LEAST",
     })
+    extremum_propagates_null: ClassVar[bool] = True
 
     def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:
         """The connector returns an ARRAY (type code 10) as JSON text."""
@@ -291,8 +463,9 @@ class SnowflakeDialect(SqlDialect):
         digits = anon("REGEXP_LIKE", anon("TRIM", as_text(value)), lit("[+-]?[0-9]+"))
         return case((digits, exp.Null()), default=converted)
 
-    def build_extremum(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
-        return anon(f"{fn.upper()}_IGNORE_NULLS", *args)
+    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+        """A FLOAT takes the exact-tie form: ``ROUND`` overflows near the maximum and is NaN past ±308 digits."""
+        return self.exact_tie_round(value, digits) if floating else None
 
     def build_regexp_like(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
         """``REGEXP_LIKE`` matches the whole string here; ``REGEXP_INSTR`` finds a partial match."""
@@ -314,6 +487,9 @@ class SnowflakeDialect(SqlDialect):
         return anon("REGEXP_REPLACE", value, self.regex_text(pattern), self.replacement_text(replacement), lit(1),
                     lit(0), _parameters(case_insensitive))
 
+    def build_regexp_count(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
+        return anon("REGEXP_COUNT", value, self.regex_text(pattern), lit(1), _parameters(case_insensitive))
+
     def build_json_value(self, value: Expression, path: JsonPath, native: bool) -> Expression:
         """``GET_PATH`` on the VARIANT (text parsed with ``TRY_PARSE_JSON``); objects, arrays and null are NULL."""
         document = value.copy() if native else anon("TRY_PARSE_JSON", anon("TO_VARCHAR", value))
@@ -325,6 +501,11 @@ class SnowflakeDialect(SqlDialect):
         document = value.copy() if native else anon("TRY_PARSE_JSON", anon("TO_VARCHAR", value))
         found = anon("GET_PATH", document, lit(_snowflake_path(path)))
         return case((either(anon("IS_DOUBLE", found), anon("IS_DECIMAL", found.copy())), anon("TO_DOUBLE", found.copy())))
+
+    def epoch_part(self, expr: Expression) -> Expression:
+        """``EPOCH_MICROSECOND`` of the wall clock, in seconds."""
+        micro = exp.Anonymous(this="DATE_PART", expressions=[exp.var("EPOCH_MICROSECOND"), expr])
+        return exp.Div(this=micro, expression=exp.Literal.number("1000000.0"))
 
     def _second_gap(self, *, start: Expression, end: Expression) -> Expression:
         """No interval type: ``DATEDIFF`` of second-aligned timestamps is exact."""
@@ -353,10 +534,7 @@ class SnowflakeDialect(SqlDialect):
         word = "WEEK" if unit is TimeGranularity.WEEK_SUNDAY else unit.value.upper()
         return exp.Anonymous(this="DATEADD", expressions=[exp.var(word), count.copy(), expr.copy()])
 
-    def build_connection_url(
-        self,
-        datasource: DatasourceConfig,
-    ) -> str | None:
+    def build_connection_url(self, datasource: DatasourceConfig) -> str:
         """Sentinel URL when ``connection_name`` is set, else a snowflake-sqlalchemy URL."""
         if datasource.connection_name:
             return f"{_CONNECTION_NAME_PREFIX}{quote(datasource.connection_name, safe='')}"
@@ -376,8 +554,8 @@ class SnowflakeDialect(SqlDialect):
             kwargs["password"] = datasource.password
         if datasource.database:
             kwargs["database"] = datasource.database
-        if datasource.schema_name:
-            kwargs["schema"] = datasource.schema_name
+        if schema := _plain_schema(datasource.schema_name):
+            kwargs["schema"] = schema
         if datasource.warehouse:
             kwargs["warehouse"] = datasource.warehouse
         if datasource.role:
@@ -391,7 +569,7 @@ class SnowflakeDialect(SqlDialect):
         connection_string: str,
     ) -> sa.Engine | None:
         """Route the sentinel URL through ``creator=``; None for the default engine path."""
-        if connection_string.startswith("snowflake://"):
+        if connection_string.startswith(_SCHEME):
             try:
                 parsed = _sa_url.make_url(connection_string)
             except sa.exc.ArgumentError:
@@ -420,8 +598,8 @@ class SnowflakeDialect(SqlDialect):
             sf = import_driver(_CONNECTOR_MODULE, datasource=datasource, dialect=self)
             return sf.connect(connection_name=name)
 
-        return sa.create_engine("snowflake://", **connection_policy.engine_kwargs(
-            url="snowflake://", dialect=self, datasource=datasource, creator=_create_snowflake_connection,
+        return sa.create_engine(_SCHEME, **connection_policy.engine_kwargs(
+            url=_SCHEME, dialect=self, datasource=datasource, creator=_create_snowflake_connection,
         ))
 
     def deferred_driver_modules(self, connection_string: str) -> tuple[str, ...]:
@@ -453,18 +631,18 @@ class SnowflakeDialect(SqlDialect):
             _validate_unquoted_identifier(field="database", value=datasource.database)
             if datasource.database else None
         )
-        schema_name = (
-            _validate_unquoted_identifier(field="schema_name", value=datasource.schema_name)
-            if datasource.schema_name else None
-        )
         cur = dbapi_connection.cursor()
         try:
             # Role first: it gates warehouse access; database before schema for bare names.
-            uses = (("ROLE", role), ("WAREHOUSE", warehouse), ("DATABASE", database), ("SCHEMA", schema_name))
-            for kind, name in uses:
-                if name:
-                    target = exp.Table(this=exp.Identifier(this=name, quoted=False))
-                    cur.execute(exp.Use(kind=exp.Var(this=kind), this=target).sql(dialect="snowflake"))
+            uses = [
+                (kind, exp.Table(this=exp.Identifier(this=name, quoted=False)))
+                for kind, name in (("ROLE", role), ("WAREHOUSE", warehouse), ("DATABASE", database)) if name
+            ]
+            location = persisted_schema_location(datasource.schema_name, dialect=self, catalog=datasource.database)
+            if location is not None:
+                uses.append(("SCHEMA", _schema_target(location)))
+            for kind, target in uses:
+                cur.execute(exp.Use(kind=exp.Var(this=kind), this=target).sql(dialect="snowflake"))
         finally:
             cur.close()
 

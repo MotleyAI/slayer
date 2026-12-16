@@ -16,7 +16,7 @@ from sqlalchemy import exc as sa_exc
 import slayer.live_schema.ingestion as ingestion_mod
 from slayer.core.enums import DataType
 from slayer.core.field_expression import DialectEntry, ExpressionObject
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.core.models import (
     Aggregation,
     AggregationParam,
@@ -67,7 +67,7 @@ def _shared_mcp_server(_shared_storage: YAMLStorage):
 def _reset_yaml_storage(storage: YAMLStorage) -> None:
     """Wipe dataset/datasource files (recursively) plus ``priority.yaml`` so the
     session-scoped storage looks fresh; priority leakage makes tests order-dependent."""
-    for sub in ("models", "datasources"):
+    for sub in ("models", "datasources", "semantic_models"):
         d = os.path.join(storage.base_dir, sub)
         if os.path.isdir(d):
             for entry in os.listdir(d):
@@ -2001,7 +2001,7 @@ class TestEditModel:
         assert reloaded is not None
         assert reloaded.source_queries is not None
         assert len(reloaded.source_queries) == 1
-        assert reloaded.source_queries[0].population == "orders_source"
+        assert query_stages(reloaded.source_queries)[0].population == "orders_source"
         assert not reloaded.sql_table
         assert reloaded.fields
         assert "amount" in (await _dry_run_sql(storage, "orders")).lower()
@@ -2268,15 +2268,14 @@ class TestEditModelDatasourceMoveSafety:
         ))
 
         # Force the save under the new datasource to fail; the source row must survive.
-        # The engine's storage view writes through the store's ``_save_dataset_impl``.
-        original_save = storage._save_dataset_impl
+        original_write = storage._write_document_dataset
 
-        async def _failing_save(model):
-            if model.data_source == "db_b":
+        async def _failing_write(**kwargs):
+            if kwargs["data_source"] == "db_b":
                 raise RuntimeError("simulated storage failure on new key")
-            return await original_save(model)
+            return await original_write(**kwargs)
 
-        monkeypatch.setattr(storage, "_save_dataset_impl", _failing_save)
+        monkeypatch.setattr(storage, "_write_document_dataset", _failing_write)
 
         result = await _call(mcp_server, name="edit_dataset", arguments={
             "dataset_name": "orders",
@@ -3122,7 +3121,7 @@ class TestDatabaseFailuresAreToolErrors:
             name="orders", sql_table="orders", data_source="shop",
             fields=[
                 DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="broken", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(amount)")]), datatype=DataType.FLOAT),
+                DatasetField(name="broken", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(amount)")]), datatype=DataType.FLOAT),
             ],
         ))
         await storage.save_dataset(SlayerDataset(

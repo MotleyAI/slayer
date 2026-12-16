@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pyarrow.flight as fl
 import pytest
 from pydantic import BaseModel
 
@@ -12,7 +13,6 @@ import slayer.flight.server as flight_server
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.flight.cli import run_flight_serve
 from slayer.flight.handlers import FlightHandlers
-from slayer.facade.translator import QueryResult
 from tests._gateway_harness import (
     GatewayFactory,
     customers_dataset,
@@ -22,6 +22,7 @@ from tests._gateway_harness import (
     shop_storage,
 )
 
+STATUS_TOTALS = "SELECT status, SUM(amount) FROM orders GROUP BY status"
 COUNT_ORDERS = {"population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}]}
 
 
@@ -79,7 +80,7 @@ async def test_flight_server_stop_closes_the_factory_clients(tmp_path: Path, mon
         return _StubServer()
 
     def _serve(**_kw: Any) -> None:
-        captured["handlers"].do_get_for_sql("SELECT status, amount_sum FROM orders")
+        captured["handlers"].do_get_for_sql(STATUS_TOTALS)
 
     monkeypatch.setattr(flight_server, "build_server", _build_server)
     factory = GatewayFactory()
@@ -99,10 +100,8 @@ async def test_flight_query_execution_leaves_custom_clients_open(tmp_path: Path)
     )
     factory = GatewayFactory()
     handlers = FlightHandlers(engine=SlayerQueryEngine(storage=storage, client_factory=factory))
-    sql = "SELECT status, amount_sum FROM orders"
-    result = handlers._translate(sql)
-    assert isinstance(result, QueryResult), result
-    handlers._derive_query_schema(result)
-    assert [c.acloses for c in factory.clients] == [0]
-    handlers._execute_full(result)
+    descriptor = fl.FlightDescriptor.for_command(b"q")  # pyright: ignore[reportPrivateImportUsage]
+    handlers.get_flight_info_for_sql(descriptor, STATUS_TOTALS)
+    assert all(c.acloses == 0 for c in factory.clients)
+    handlers.do_get_for_sql(STATUS_TOTALS)
     assert [c.acloses for c in factory.clients] == [0]

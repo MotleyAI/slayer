@@ -587,7 +587,7 @@ def _sqlite_datasets() -> "list[SlayerDataset]":
                 DatasetField(name="lifetime_value", datatype=DataType.FLOAT),
                 DatasetField(name="signup_at", datatype=DataType.DATETIME),
                 DatasetField(name="ltv_x2", expression="lifetime_value * 2", datatype=DataType.FLOAT),
-                DatasetField(name="ltv_third", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="lifetime_value / 3.0")]), datatype=DataType.INTEGER),
+                DatasetField(name="ltv_third", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="lifetime_value / 3.0")]), datatype=DataType.INTEGER),
                 DatasetField(name="deep_pop", expression="regions.population", datatype=DataType.FLOAT),
             ],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
@@ -695,7 +695,7 @@ class TestDerivedGrainExecution:
             metrics=[QueryMetric(metric="last(customers_v2.lifetime_value, customers_v2.signup_at)")],
         ))
         by_pop = {r["customers_v2.deep_pop"]: r for r in resp.data}
-        key = "customers_v2.lifetime_value_last_customers_v2_signup_at"
+        key = "customers_v2.lifetime_value_last_signup_at"
         # region 1 (pop 100): customers 1 (2024-01) & 2 (2024-03) → latest = 30.
         assert by_pop[100.0][key] == 30.0, resp.data
         # region 2 (pop 200): single customer → 20.
@@ -712,7 +712,7 @@ class TestDerivedGrainExecution:
             metrics=[QueryMetric(metric="first(customers_v2.lifetime_value, customers_v2.signup_at)")],
         ))
         by_pop = {r["customers_v2.deep_pop"]: r for r in resp.data}
-        key = "customers_v2.lifetime_value_first_customers_v2_signup_at"
+        key = "customers_v2.lifetime_value_first_signup_at"
         # region 1 (pop 100): earliest customer is customer 1 (2024-01) → 10.
         assert by_pop[100.0][key] == 10.0, resp.data
         assert by_pop[200.0][key] == 20.0, resp.data
@@ -753,7 +753,7 @@ class TestDerivedGrainExecution:
             filter=["customers_v2.lifetime_value < 25"],
         ))
         by_pop = {r["customers_v2.deep_pop"]: r for r in resp.data}
-        key = "customers_v2.lifetime_value_last_customers_v2_signup_at"
+        key = "customers_v2.lifetime_value_last_signup_at"
         # region 1: customer 2 (ltv 30) filtered out; only customer 1 (ltv 10)
         # remains → last = 10 (NOT 30, which broken post-rank filtering gives).
         assert by_pop[100.0][key] == 10.0, resp.data

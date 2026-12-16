@@ -13,8 +13,13 @@ from packaging.version import InvalidVersion, Version
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _GUIDE = _REPO_ROOT / "CONTRIBUTING.md"
-_CI = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
-_GATE_JOBS = ("lint", "unit-tests", "integration-tests", "type-check")
+_WORKFLOWS = _REPO_ROOT / ".github" / "workflows"
+_GATE_JOBS = (
+    ("ci.yml", "lint"),
+    ("full-tier.yml", "unit-tests"),
+    ("full-tier.yml", "integration-tests"),
+    ("ci.yml", "type-check"),
+)
 _SETUP_TOOLS = frozenset({"pip", "python"})
 _PATH_SUFFIXES = (".md", ".yaml", ".toml", ".c4", ".py", ".json")
 _SKIP_MARKERS = ("://", "<", "#", "@", "$")
@@ -132,13 +137,13 @@ def _shell_poetry_commands(script: str) -> list[str]:
 
 def _ci_gate_commands() -> list[str]:
     """Every ``poetry run`` command in the gate jobs, setup tools excluded."""
-    jobs = yaml.safe_load(_CI.read_text())["jobs"]
     commands: list[str] = []
-    for job in _GATE_JOBS:
-        assert job in jobs, f"ci.yml has no '{job}' job; update _GATE_JOBS to match the rename"
+    for workflow, job in _GATE_JOBS:
+        jobs = yaml.safe_load((_WORKFLOWS / workflow).read_text())["jobs"]
+        assert job in jobs, f"{workflow} has no '{job}' job; update _GATE_JOBS to match the rename"
         for step in jobs[job]["steps"]:
             commands += [c for c in _shell_poetry_commands(step.get("run", "")) if _tool(c) not in _SETUP_TOOLS]
-    assert commands, "found no `poetry run` gates in ci.yml"
+    assert commands, "found no `poetry run` gates in the gate jobs"
     return commands
 
 

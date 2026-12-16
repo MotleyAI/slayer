@@ -13,12 +13,9 @@ from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
-from slayer.facade.catalog import build_catalog
-from slayer.facade.translator import QueryResult, translate
-from slayer.flight.handlers import FlightHandlers
 from slayer.storage.sqlite_conn import transaction
-from tests._arrow_types import ArrowTable
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
+from tests._wire_engine import wire_of
 
 REVENUE = "sum(orders.order_total)"
 STORE_MONTH: dict[str, Any] = {
@@ -396,16 +393,14 @@ class TestCombinations:
 
 
 class TestFacades:
+    SQL = "SELECT status, SUM(order_total) FROM orders GROUP BY status"
+
     async def test_pg_facade_query_is_ordered(self, engine) -> None:
-        catalog = build_catalog(datasets_by_datasource={"test": _datasets()})
-        result = translate(sql="SELECT status, order_total_sum FROM orders", catalog=catalog, dialect="postgres")
-        assert isinstance(result, QueryResult), result
-        resp = await engine.execute(query=result.query, data_source=result.data_source)
-        assert _column(resp, "orders.status") == ["a", "b", "c", "d", None]
+        async with wire_of(engine, data_source="test") as wire:
+            rows = (await wire.pg(self.SQL)).rows
+        assert [row[0] for row in rows] == ["a", "b", "c", "d", None]
 
     async def test_flight_facade_query_is_ordered(self, engine) -> None:
-        handlers = FlightHandlers(engine=engine)
-        result = handlers._translate("SELECT status, order_total_sum FROM orders")
-        assert isinstance(result, QueryResult), result
-        table: ArrowTable = handlers._execute_full(result)
+        async with wire_of(engine, data_source="test") as wire:
+            table = await wire.flight(self.SQL)
         assert table.column(0).to_pylist() == ["a", "b", "c", "d", None]

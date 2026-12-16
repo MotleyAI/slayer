@@ -21,7 +21,7 @@ Newest active balance: customer 1 → 150, customer 2 → 80.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncGenerator, Iterable
 from typing import Any
 
 import pytest
@@ -33,9 +33,9 @@ from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.storage.sqlite_conn import transaction
 
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
+from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
 
 #: Tier-1 dialects whose emission every SQL form must survive.
-TIER1 = ["sqlite", "postgres", "duckdb", "mysql", "clickhouse", "tsql", "trino", "snowflake", "bigquery"]
 EXEC_BACKENDS = ["sqlite", "duckdb"]
 ALL_IDS = frozenset({1, 2, 3, 4, 5})
 
@@ -196,7 +196,7 @@ def seed_duckdb(db_path: str) -> None:
         con.close()
 
 
-async def engine_for(dialect: str) -> AsyncIterator[SlayerQueryEngine]:
+async def engine_for(dialect: str) -> AsyncGenerator[SlayerQueryEngine]:
     """An executing engine over the seeded dataset on ``sqlite`` or ``duckdb`` (fixture body)."""
     if dialect == "duckdb":
         pytest.importorskip("duckdb")
@@ -205,7 +205,7 @@ async def engine_for(dialect: str) -> AsyncIterator[SlayerQueryEngine]:
         yield engine
 
 
-async def make_exec_engine(request) -> AsyncIterator[SlayerQueryEngine]:
+async def make_exec_engine(request) -> AsyncGenerator[SlayerQueryEngine]:
     """Body for a ``params=EXEC_BACKENDS`` fixture."""
     async for engine in engine_for(request.param):
         yield engine
@@ -328,7 +328,7 @@ def day(value: Any) -> str | None:
     return None if value is None else str(value)[:10]
 
 
-async def emit(query: SlayerQuery, *, dialect: str, datasets: Iterable[SlayerDataset] | None = None,
+async def emit(query: SlayerQuery | list[SlayerQuery | dict], *, dialect: str, datasets: Iterable[SlayerDataset] | None = None,
                datasource_fields: dict | None = None) -> str:
     """Dry-run SQL for ``query`` over the dev2101 datasets on ``dialect`` (asserts it parses there)."""
     first, *rest = list(datasets) if datasets is not None else dev2101_datasets()

@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import os
 import tempfile
-from typing import AsyncIterator, List
+from typing import Any, AsyncIterator, List
 
 import pytest
-from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import TimeGranularity
 from slayer.core.keys import TransformKey
@@ -17,7 +16,6 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
 from slayer.sql.generator import SQLGenerator
-from slayer.sql.scope import ScopeFrame
 
 from tests._cross_dataset_chain import (
     _countries,
@@ -235,7 +233,7 @@ class TestB7DeclarationOrderProjection:
         inner = {s.id: s for s in _all_slots(producer)}
         [running] = [s.key for s in inner.values() if isinstance(s.key, TransformKey)]
         placeholders = {sub.placeholder for a in producer.regroup_attach_plans
-                        if a.producer_root_dataset == "customers_v2" for sub in a.substitutions}
+                        if a.producer_root == "customers_v2" for sub in a.substitutions}
         assert running.input in placeholders, (
             "precondition: the transform's operand must be the producer's customers_v2 attach"
         )
@@ -243,7 +241,7 @@ class TestB7DeclarationOrderProjection:
         # (2) The cross-dataset path, in the outer plan and in the transform's producer.
         assert slots[ltv_sid].key in {
             sub.placeholder for a in planned.regroup_attach_plans
-            if a.producer_root_dataset == "customers_v2" for sub in a.substitutions
+            if a.producer_root == "customers_v2" for sub in a.substitutions
         }, "precondition: this query must take the cross-dataset path"
         assert producer.transform_layers, (
             "precondition: the transform's producer must carry a transform chain"
@@ -784,20 +782,14 @@ class TestB11JoinOrdering:
     ) -> None:
         """Whatever the host scope registers must end up in the FROM; a path in one list but not the other becomes a missing join (order is not pinned — B11 is execution-identical)."""
         registered: List[str] = []
-        original = ScopeFrame._register_relationship_paths
+        original = SQLGenerator._build_from_and_joins
 
-        def _wrapped(self_frame: ScopeFrame, parsed: Expression) -> None:
-            result = original(self_frame, parsed)
-            # Only the HOST scope; throwaway frames' join_paths are intentionally discarded and need not appear in the FROM.
-            if self_frame.root_relation == "orders_x":
-                registered.extend(
-                    "__".join(p) for p in self_frame.relationship_paths.as_list()
-                )
-            return result
+        def _wrapped(self_gen: SQLGenerator, **kwargs: Any) -> Any:
+            if kwargs.get("source_relation") == "orders_x":
+                registered.extend("__".join(p) for p in kwargs["joined_paths"])
+            return original(self_gen, **kwargs)
 
-        monkeypatch.setattr(
-            ScopeFrame, "_register_relationship_paths", _wrapped, raising=True,
-        )
+        monkeypatch.setattr(SQLGenerator, "_build_from_and_joins", _wrapped, raising=True)
         query = SlayerQuery(
             population="orders_x",
             dimensions=[QueryDimension(field="customers_v2.status")],
@@ -805,6 +797,7 @@ class TestB11JoinOrdering:
             filter=["customers_v2.status != 'x'"],
         )
         sql = await _gen(query, dialect="postgres")
+        assert registered, "the host FROM was never built: the hook observed nothing"
         emitted = set(_join_aliases(sql))
         missing = {p for p in registered if p not in emitted}
         assert not missing, (

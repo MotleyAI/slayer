@@ -1,0 +1,16 @@
+# Provenance of the multi-file model schemas and examples vendored from apache/ossie pull request 827 (byte-identical
+# copies at upstream paths, relative to this directory). Each file maps to its upstream git blob sha. Their `$ref`s to
+# ossie-schema.json resolve to tests/fixtures/ossie_corpus/core-spec/ossie-schema.json.
+repository: apache/ossie
+pull_request: 827
+commit: bb216abe3ac7915e30b87e5a4626edbe7f09606c
+files:
+  core-spec/ossie-dataset-schema.json: 1e498bd283fc8cc45f4b357844c0b93ccb621ad5
+  core-spec/ossie-split-model-schema.json: feab79ae65a7bb4b18cfae953c824685360c059e
+  examples/tpcds_semantic_model.yaml: daa513a21a12ed616d52cb33a4e87ae325d5ff25
+  examples/tpcds_split/customer.dataset.yaml: fe36c0dfaadd7cb4614ac124adfd46fbcc3a3e02
+  examples/tpcds_split/date_dim.dataset.yaml: e59c08073016d2f9a7061b3168e21295bf0bbdd6
+  examples/tpcds_split/item.dataset.yaml: a3db8dffac8efc1a49bee04b1c2c89e6e0af519b
+  examples/tpcds_split/store.dataset.yaml: db3c9fab04a18c35a39b8f6a2d20a967388c880a
+  examples/tpcds_split/store_sales.dataset.yaml: ff1084e7deb07a74ce16f8e04511b50056e4b3f5
+  examples/tpcds_split/tpcds.semantic_model.yaml: fe136d5ac8641e5e7cae376c2581f7fb2efe5804

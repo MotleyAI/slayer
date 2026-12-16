@@ -19,6 +19,16 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.client import SlayerSQLClient
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import owned_query_engine
+from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
+from tests._dev2457_matrix import (
+    CASE_IDS as WINDOW_CASE_IDS,
+    CASES as WINDOW_CASES,
+    HOLISTIC,
+    HOLISTIC_IDS,
+    WindowCase,
+    assert_typed_refusal,
+    check_case,
+)
 from tests._pg_helpers import pg_query_engine
 from tests._reserved_alias_probe import keyword_universe, unquoted_alias_failures
 from tests.integration._consecutive_periods_calendar import (
@@ -27,6 +37,7 @@ from tests.integration._consecutive_periods_calendar import (
     seed_statements,
     streak_dataset,
 )
+from tests.integration import _dev2458_matrix as dev2458
 
 pytest.importorskip("pytest_postgresql")
 
@@ -863,6 +874,37 @@ class TestPostgresMedianPercentile:
         assert by_status["cancelled"] == pytest.approx(75)
 
 
+@pytest.fixture(scope="module")
+def _pg_dev2458_storage(postgresql_proc, tmp_path_factory):
+    conn, db_name = _create_module_db(postgresql_proc)
+    try:
+        with conn.cursor() as cur:
+            for stmt in dev2458.statements(dialect="postgres"):
+                cur.execute(cast(LiteralString, stmt))
+        conn.commit()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("pg_dev2458")))
+        info = postgresql_proc
+        run_sync(storage.save_datasource(DatasourceConfig(
+            name="testpg", type="postgres", host=info.host, port=info.port, database=db_name, username=info.user,
+            password="")))
+        for model in dev2458.datasets(data_source="testpg"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        conn.close()
+        _drop_module_db(postgresql_proc, db_name)
+
+
+@pytest.mark.integration
+class TestPostgresDistinctAndPercentiles:
+    """Spec: aggregations/distinct-and-percentiles."""
+
+    @pytest.mark.parametrize("check", [*dev2458.COMMON_CHECKS, dev2458.check_approx_exact],
+                             ids=lambda c: c.__name__)
+    async def test_matrix(self, _pg_dev2458_storage, check) -> None:
+        await dev2458.run_check(check, storage=_pg_dev2458_storage)
+
+
 @pytest.mark.integration
 class TestPostgresStatAggregations:
     """Cross-dialect smoke: the new statistical aggregations
@@ -964,7 +1006,7 @@ class TestPostgresStatAggregations:
         existing = await pg_env.storage.get_dataset("orders")
         assert existing is not None
         cols = list(existing.fields) + [
-            DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="log10(amount)")]), datatype=DataType.FLOAT),
+            DatasetField(name="log_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="log10(amount)")]), datatype=DataType.FLOAT),
         ]
         await pg_env.save_dataset(
             SlayerDataset(
@@ -1055,7 +1097,7 @@ async def planets_pg_env(postgresql):
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1066,17 +1108,16 @@ async def planets_pg_env(postgresql):
 
 
 @pytest.mark.integration
-async def test_filter_on_windowed_column_postgres_raises(planets_pg_env):
-    """Postgres parity: filtering a windowed DatasetField.sql
-    raises (use rank-family transforms instead)."""
+async def test_filter_on_windowed_column_postgres(planets_pg_env):
+    """Postgres parity: a filter on a windowed field applies outside the materialised window."""
     engine = planets_pg_env
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
         filter=["planets.rn <= 3"],
     )
-    with pytest.raises(ValueError, match="(?i)window function|rank"):
-        await engine.execute(query)
+    result = await engine.execute(query)
+    assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
 
 # ---------------------------------------------------------------------------
 # Cross-dataset derived ``DatasetField.sql`` chaining (Postgres)
@@ -1116,7 +1157,7 @@ async def pg_derived_chain_env(postgresql):
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
-                DatasetField(name="foo_normalized", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
+                DatasetField(name="foo_normalized", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
             ],
         )
     )
@@ -1132,7 +1173,7 @@ async def pg_derived_chain_env(postgresql):
                 DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_derived",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="a_tbl.bar / b_tbl.foo_normalized")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1476,7 +1517,7 @@ def _pg_reserved_storage(postgresql_proc, tmp_path_factory):
                 DatasetField(name="grant_id", expression="grant_id", datatype=DataType.INTEGER),
                 DatasetField(name="qty", expression="qty", datatype=DataType.INTEGER),
                 # derived field referencing the reserved joined dataset `grant`
-                DatasetField(name="bumped", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="grant.amount + 1")]), datatype=DataType.FLOAT),
+                DatasetField(name="bumped", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="grant.amount + 1")]), datatype=DataType.FLOAT),
             ],
             relationships=[DatasetRelationship(to="grant", from_columns=["grant_id"], to_columns=["id"])],
         )
@@ -1613,3 +1654,49 @@ def test_every_postgres_alias_failure_is_quoted(postgresql_proc) -> None:
     finally:
         conn.close()
         _drop_module_db(postgresql_proc, db_name)
+
+
+# ---------------------------------------------------------------------------
+# Window functions (spec: queries/window-functions › Every database runs the required windows or refuses
+# with a typed error)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _pg_windows_storage(postgresql_proc, tmp_path_factory):
+    conn, db_name = _create_module_db(postgresql_proc)
+    try:
+        cur = conn.cursor()
+        for stmt in window_statements("postgres"):
+            cur.execute(cast(LiteralString, stmt))
+        conn.commit()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("pg_windows")))
+        info = postgresql_proc
+        run_sync(storage.save_datasource(DatasourceConfig(
+            name="testpg", type="postgres", host=info.host, port=info.port,
+            database=db_name, username=info.user, password="",
+        )))
+        for model in window_datasets(data_source="testpg"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        conn.close()
+        _drop_module_db(postgresql_proc, db_name)
+
+
+@pytest.fixture
+async def pg_windows(_pg_windows_storage) -> AsyncIterator[SlayerQueryEngine]:
+    async with owned_query_engine(storage=_pg_windows_storage) as engine:
+        yield engine
+
+
+@pytest.mark.integration
+class TestPostgresWindows:
+    @pytest.mark.parametrize("case", WINDOW_CASES, ids=WINDOW_CASE_IDS)
+    async def test_the_matrix(self, pg_windows: SlayerQueryEngine, case: WindowCase) -> None:
+        await check_case(pg_windows, case)
+
+    @pytest.mark.parametrize(("expression", "function"), HOLISTIC, ids=HOLISTIC_IDS)
+    async def test_a_holistic_aggregate_where_the_database_does_not(
+        self, pg_windows: SlayerQueryEngine, expression: str, function: str,
+    ) -> None:
+        await assert_typed_refusal(pg_windows, "orders", expression, function, "(?i)postgre")

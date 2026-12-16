@@ -8,10 +8,9 @@ pass level are re-expressed here against the real binder path (through the
 engine), importing nothing from the deleted module.
 
 Positive bare-name resolution (root / arithmetic / transform / chained) is
-already covered end-to-end by ``test_named_measures.py``; this suite pins the
-NEGATIVE eligibility edges (a metric in an aggregation source / arg / kwarg is
-NOT expanded), plus cycle-chain naming and the depth cap — the rules the unit
-suites uniquely covered.
+already covered end-to-end by ``test_named_measures.py``; this suite pins
+expansion inside an aggregation source / arg / kwarg and a transform's
+``partition_by``, plus cycle-chain naming and the depth cap.
 """
 
 from __future__ import annotations
@@ -103,27 +102,22 @@ class TestPositiveResolutionThroughBinder:
             _dataset([]), "cumsum(sum(orders.amount))", time_dimensions=td)
 
 
-class TestAggregationScopeNotExpanded:
-    """A saved-metric name inside an aggregation's source / arg / kwarg is
-    field-level by contract and is NOT expanded — the binder rejects it."""
+class TestAggregationScopeExpanded:
+    """A saved-metric name inside an aggregation's source / arg / kwarg expands to its formula."""
 
-    async def test_agg_source_not_expanded(self) -> None:
+    async def test_agg_source_expanded(self) -> None:
         model = _dataset([_REV])
-        with pytest.raises(ValueError) as ei:
-            await _gen(model, "sum(orders.rev)")
-        assert "saved metric" in str(ei.value).lower()
+        assert await _gen(model, "sum(orders.rev)") == await _gen(_dataset([]), "sum(sum(orders.amount))")
 
-    async def test_agg_positional_arg_not_expanded(self) -> None:
+    async def test_agg_positional_arg_expanded(self) -> None:
         model = _dataset([_REV])
-        with pytest.raises(ValueError) as ei:
-            await _gen(model, "last(orders.amount, orders.rev)")
-        assert "saved metric" in str(ei.value).lower()
+        assert await _gen(model, "last(orders.amount, orders.rev)") == await _gen(
+            _dataset([]), "last(orders.amount, sum(orders.amount))")
 
-    async def test_agg_kwarg_not_expanded(self) -> None:
+    async def test_agg_kwarg_expanded(self) -> None:
         model = _dataset([_REV])
-        with pytest.raises(ValueError) as ei:
-            await _gen(model, "weighted_avg(orders.amount, weight=orders.rev)")
-        assert "saved metric" in str(ei.value).lower()
+        assert await _gen(model, "weighted_avg(orders.amount, weight=orders.rev)") == await _gen(
+            _dataset([]), "weighted_avg(orders.amount, weight=sum(orders.amount))")
 
 
 class TestCycleAndDepthThroughBinder:
@@ -163,22 +157,15 @@ class TestCycleAndDepthThroughBinder:
         assert await _gen(model, "orders.m1") == await _gen(_dataset([]), "sum(orders.amount)")
 
 
-class TestTransformArgEligibilityDropped:
-    """D2 — a transform's ``partition_by`` (and scalar args) DROP metric
-    eligibility. This is a deliberate change from the deleted pass, which
-    expanded transform kwargs. With ``status`` a real query dimension, the ONLY
-    variable is whether ``grp`` (a metric whose expression is the bare dimension
-    ``status``) expands: under D2 ``grp`` is not expanded in a transform's
-    ``partition_by`` and the reference is rejected (the deleted pass substituted
-    ``status`` and the query succeeded)."""
+class TestTransformArgExpanded:
+    """A row-level metric in a transform's ``partition_by`` expands to its formula."""
 
-    async def test_transform_partition_by_measure_not_expanded(self) -> None:
-        model = _dataset([_REV, _GRP])
-        with pytest.raises(ValueError):
-            await _gen(model, "rank(sum(orders.amount), partition_by=orders.grp, direction='desc')",
-                       dimensions=["orders.status"],
-                       time_dimensions=[{"field": "orders.created_at",
-                                         "granularity": "month"}])
+    async def test_transform_partition_by_measure_expanded(self) -> None:
+        kw = {"dimensions": ["orders.status"],
+              "time_dimensions": [{"field": "orders.created_at", "granularity": "month"}]}
+        assert await _gen(
+            _dataset([_REV, _GRP]), "rank(sum(orders.amount), partition_by=orders.grp, direction='desc')", **kw,
+        ) == await _gen(_dataset([]), "rank(sum(orders.amount), partition_by=orders.status, direction='desc')", **kw)
 
 
 class TestStageSchemaScope:

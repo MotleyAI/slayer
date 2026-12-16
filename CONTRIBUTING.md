@@ -44,7 +44,11 @@ poetry run pytest tests/ -m "integration and not metabase_e2e" --timeout=180 --d
   --ignore=tests/integration/test_integration_mysql.py \
   --ignore=tests/integration/test_integration_clickhouse.py \
   --ignore=tests/integration/test_integration_sqlserver.py \
-  --ignore=tests/integration/test_integration_trino.py
+  --ignore=tests/integration/test_integration_trino.py \
+  --ignore=tests/integration/test_integration_oracle.py \
+  --ignore=tests/integration/test_integration_presto.py \
+  --ignore=tests/integration/test_integration_spark.py \
+  --ignore=tests/integration/test_integration_ossie_gate.py
 
 # Performance benchmarks
 poetry run pytest tests/perf/ --benchmark-only
@@ -55,6 +59,7 @@ Backends:
 - **SQLite and DuckDB** run in-process. Tests that use them are unit tests.
 - **Postgres** is spawned from your local Postgres binaries by `pytest-postgresql`; no Docker needed.
 - **MySQL, ClickHouse, SQL Server and Trino** run through testcontainers (Docker). SQL Server also needs the ODBC Driver 18. In CI, each runs in its own path-gated `.github/workflows/integration-*.yml` workflow.
+- **Oracle, Presto and Spark** run through testcontainers (Docker). Their `.github/workflows/integration-*.yml` workflows run only by manual dispatch.
 - **BigQuery and Snowflake** need credentials, so locally only their SQL-emission tests run.
 
 The Docker examples (`examples/postgres`, `examples/mysql`, `examples/clickhouse`, `examples/trino`, `examples/sqlserver`) all expose SLayer on port 5143, so run them one at a time:
@@ -84,7 +89,7 @@ Make changes with `/la:pr` in [Claude Code](https://docs.claude.com/en/docs/clau
 **Install the `la` plugin** at the version pinned in `pyproject.toml`, from inside Claude Code:
 
 ```text
-/plugin marketplace add MotleyAI/living-architecture#v0.12.0
+/plugin marketplace add MotleyAI/living-architecture#v0.14.0
 /plugin install la@living-architecture
 ```
 
@@ -95,7 +100,7 @@ eval $(poetry env activate)
 claude
 ```
 
-Then run `/la:pr` and describe your change. After the pin in `pyproject.toml` changes, re-add the marketplace at the new tag.
+Then run `/la:pr` and describe your change. After the pin in `pyproject.toml` changes, run `/plugin marketplace remove living-architecture`, then both install commands above again: adding the marketplace at a new tag fails while the old one is registered.
 
 **Outside contributors:** `living-architecture.yaml` sets this repo up for MotleyAI's Linear tracker and the Codex reviewer. To override that, create a `living-architecture.local.yaml` at the repo root. It's git-ignored and is merged over the committed config:
 

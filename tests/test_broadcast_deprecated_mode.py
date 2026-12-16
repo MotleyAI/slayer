@@ -13,17 +13,15 @@ import json
 import tempfile
 import warnings
 from collections.abc import AsyncGenerator, AsyncIterator
-from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from slayer.api.server import QueryRequest, create_app
 from slayer.core.models import SlayerDataset
-from slayer.core.query import QueryRefinement, SlayerQuery
+from slayer.core.query import QueryRefinement, SlayerQuery, query_stages
 from slayer.core.warnings import DICE_SLICE_HINT, BroadcastGrainWarningPayload
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.mcp.server import create_mcp_server
@@ -45,6 +43,7 @@ from tests._deprecated_input_helpers import (
 )
 from tests._dev1840_fixtures import make_exec_engine
 from tests._stored_upgrade_fixtures import rev_query
+from tests._stored_format_fixtures import hand_edit_stage
 
 B = "broadcast"
 SAVED_B = "by_status_b"
@@ -307,10 +306,7 @@ def _store_broadcast_stage(engine: SlayerQueryEngine) -> None:
     assert isinstance(engine.storage, EngineStorage)
     storage = engine.storage.inner
     assert isinstance(storage, YAMLStorage)
-    path = next(Path(storage.base_dir).glob(f"models/*/{SAVED}.yaml"))
-    doc = yaml.safe_load(path.read_text())
-    doc["source_queries"][0]["to_many_handling"] = B
-    path.write_text(yaml.safe_dump(doc))
+    hand_edit_stage(storage.base_dir, SAVED, {"to_many_handling": B}, reader="sqlite")
 
 
 class TestStoredStage:
@@ -321,7 +317,7 @@ class TestStoredStage:
             dataset = await engine.storage.get_dataset(SAVED_B)
         assert dataset is not None
         assert dataset.source_queries is not None
-        assert dataset.source_queries[0].to_many_handling == B
+        assert query_stages(dataset.source_queries)[0].to_many_handling == B
         assert futures(caught) == []
 
     async def test_queried_twice_as_a_source(self, engine: SlayerQueryEngine) -> None:
@@ -424,7 +420,7 @@ async def _stored_mode(engine: SlayerQueryEngine, name: str) -> str | None:
     dataset = await engine.storage.get_dataset(name)
     assert dataset is not None
     assert dataset.source_queries is not None
-    return dataset.source_queries[0].to_many_handling
+    return query_stages(dataset.source_queries)[0].to_many_handling
 
 
 class TestSaves:
@@ -507,7 +503,7 @@ class TestKeptForm:
             reloaded = await engine.storage.get_dataset("kept")
             assert reloaded is not None
             assert reloaded.source_queries is not None
-            [stored] = reloaded.source_queries
+            [stored] = query_stages(reloaded.source_queries)
             second = await engine.execute(stored)
         assert stored.to_many_handling == B
         assert rows(first.data) == rows(second.data)

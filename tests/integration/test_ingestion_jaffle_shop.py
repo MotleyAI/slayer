@@ -9,7 +9,6 @@ ingested datasets through YAMLStorage to confirm no v1 keys leak to disk.
 """
 
 import asyncio
-import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -17,20 +16,13 @@ from pathlib import Path
 import pytest
 import yaml
 
-import duckdb
-
 from slayer.async_utils import run_sync
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.format import NumberFormatType
 from slayer.core.models import DatasourceConfig, SlayerDataset
-from slayer.demo.jaffle_shop import (
-    create_schema,
-    generate_data,
-    load_data,
-)
+from slayer.demo.jaffle_shop import build_jaffle_shop
 from slayer.live_schema import ingestion
 from slayer.database.client import SlayerSQLClient
-from slayer.storage import migrations as mig
 from slayer.storage.yaml_storage import YAMLStorage
 
 from tests.integration._demo_build import NOTEBOOK_DEMO_DB
@@ -41,27 +33,15 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture(scope="module")
 def jaffle_duckdb_path(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """Path to a Jaffle Shop DuckDB file. Reuses the project-wide cached DB
-    at docs/examples/jaffle_data/demo/jaffle_shop.duckdb when present; falls
-    back to ``jafgen`` for fresh checkouts."""
-    tmpdir = tmp_path_factory.mktemp("jaffle_ingest")
-    db_path = tmpdir / "jaffle_ingest.duckdb"
-
-    if NOTEBOOK_DEMO_DB.exists():
+    """Path to a current Jaffle Shop DuckDB: a copy of the notebooks' cached demo DB, rebuilt when stale."""
+    db_path = tmp_path_factory.mktemp("jaffle_ingest") / "jaffle_ingest.duckdb"
+    copied = NOTEBOOK_DEMO_DB.exists()
+    if copied:
         shutil.copy(NOTEBOOK_DEMO_DB, db_path)
-        return str(db_path)
-
     try:
-        data_dir = generate_data(output_dir=str(tmpdir), years=1)
+        build_jaffle_shop(db_path=str(db_path), years=None if copied else 1)
     except (FileNotFoundError, RuntimeError) as exc:
         pytest.skip(f"Jaffle shop prerequisite missing: {exc}")
-
-    conn = duckdb.connect(str(db_path))
-    try:
-        create_schema(conn=conn)
-        load_data(conn=conn, data_dir=data_dir)
-    finally:
-        conn.close()
     return str(db_path)
 
 
@@ -143,6 +123,20 @@ _EXPECTED_FIELDS: dict[str, dict[str, tuple]] = {
         "tweeted_at": (DataType.DATE, False, None),
         "content": (DataType.STRING, False, None),
     },
+    "loyalty_accounts": {
+        "customer_id": (DataType.STRING, True, None),
+        "tier": (DataType.STRING, False, None),
+        "joined_at": (DataType.DATE, False, None),
+        "referrer_id": (DataType.STRING, False, None),
+        "home_store_id": (DataType.STRING, False, None),
+    },
+    "promotions": {
+        "id": (DataType.STRING, True, None),
+        "product_type": (DataType.STRING, False, None),
+        "discount": (DataType.FLOAT, False, NumberFormatType.FLOAT),
+        "starts_at": (DataType.DATE, False, None),
+        "ends_at": (DataType.DATE, False, None),
+    },
 }
 
 
@@ -168,6 +162,11 @@ _EXPECTED_RELATIONSHIPS: dict[str, set] = {
     "tweets": {
         ("customers", "user_id", "id"),
     },
+    "loyalty_accounts": {
+        ("customers", "customer_id", "id"),
+        ("customers", "referrer_id", "id"),
+    },
+    "promotions": set(),
 }
 
 
@@ -224,6 +223,14 @@ def test_jaffle_model_joins(jaffle_datasets: dict[str, SlayerDataset], model_nam
     assert actual == expected
 
 
+def test_loyalty_relationships_are_named_after_their_columns(jaffle_datasets: dict[str, SlayerDataset]) -> None:
+    shapes = {(j.name, j.cardinality, j.from_columns[0]) for j in jaffle_datasets["loyalty_accounts"].relationships}
+    assert shapes == {
+        ("customer", RelationshipCardinality.ONE_TO_ONE, "customer_id"),
+        ("referrer", RelationshipCardinality.MANY_TO_ONE, "referrer_id"),
+    }
+
+
 async def test_jaffle_yaml_round_trip_omits_v1_keys(jaffle_datasets: dict[str, SlayerDataset]) -> None:
     """Saving an ingested dataset to YAML must produce current-schema shape with no v1 keys."""
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -232,13 +239,12 @@ async def test_jaffle_yaml_round_trip_omits_v1_keys(jaffle_datasets: dict[str, S
             await storage.save_dataset(model)
 
         for model_name, model in jaffle_datasets.items():
-            # v4: files are nested under models/<data_source>/<name>.yaml.
-            path = os.path.join(
-                storage.models_dir, model.data_source, f"{model_name}.yaml"
-            )
-            raw = await asyncio.to_thread(Path(path).read_text)
-            on_disk = yaml.safe_load(raw)
-            assert on_disk["version"] == mig.CURRENT_VERSIONS["SlayerModel"], model_name
+            # Each dataset is a dataset document in its datasource folder.
+            folder = Path(tmpdir, "semantic_models", model.data_source)
+            documents = [yaml.safe_load(await asyncio.to_thread(p.read_text)) for p in sorted(folder.glob("*.yaml"))]
+            [document] = [d for d in documents if (d.get("dataset") or {}).get("name") == model_name]
+            assert document["version"] == "0.3.0.dev0", model_name
+            on_disk = document["dataset"]
             assert "fields" in on_disk, model_name
             assert "dimensions" not in on_disk, (
                 f"{model_name}: v1 'dimensions' key should not be on disk"

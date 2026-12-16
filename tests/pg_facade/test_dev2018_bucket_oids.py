@@ -1,4 +1,4 @@
-"""A facade bucket projection advertises the bucket's type, and its executed value encodes under that OID."""
+"""A bucket select item is described with the bucket's type, and its executed value encodes under that OID."""
 
 from __future__ import annotations
 
@@ -7,20 +7,18 @@ from datetime import date, datetime
 
 import pytest
 
-from slayer.facade.catalog import build_catalog
-from slayer.facade.translator import QueryResult, translate
+from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.pg_facade import types as t
 from slayer.pg_facade.protocol import OID_DATE, OID_TIMESTAMP
-
-from tests._dev2018_fixtures import all_datasets, lt_engine
+from tests._dev2018_fixtures import lt_engine
 
 _PG_EPOCH = datetime(2000, 1, 1)
 
 
-def _translate(sql: str) -> QueryResult:
-    result = translate(sql=sql, catalog=build_catalog(datasets_by_datasource={"test": all_datasets()}))
-    assert isinstance(result, QueryResult)
-    return result
+async def _described_oids(engine: SlayerQueryEngine, sql: str) -> list[int]:
+    """The OID of each output column ``describe_slayer_sql`` types."""
+    columns = await engine.describe_slayer_sql(sql)
+    return [t.datatype_to_oid(column.datatype) for column in columns]
 
 
 @pytest.mark.parametrize(("unit", "column", "oid"), [
@@ -29,9 +27,9 @@ def _translate(sql: str) -> QueryResult:
     ("month", "ts", OID_TIMESTAMP),
     ("day", "ts", OID_TIMESTAMP),
 ])
-def test_bucket_projection_oid(unit, column, oid) -> None:
-    result = _translate(f"SELECT date_trunc('{unit}', {column}) AS b FROM bk")
-    assert t.datatype_to_oid(result.projection_types[0]) == oid
+async def test_bucket_projection_oid(unit: str, column: str, oid: int) -> None:
+    async with lt_engine("duckdb") as engine:
+        assert await _described_oids(engine, f"SELECT date_trunc('{unit}', {column}) AS b FROM bk") == [oid]
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "duckdb"])
@@ -40,13 +38,13 @@ def test_bucket_projection_oid(unit, column, oid) -> None:
     ("hour", OID_TIMESTAMP, b"2024-06-15 00:00:00",
      struct.pack(">q", int((datetime(2024, 6, 15) - _PG_EPOCH).total_seconds()) * 1_000_000)),
 ], ids=["month", "hour"])
-async def test_executed_bucket_encodes_under_its_oid(backend, unit, oid, text, binary) -> None:
-    result = _translate(f"SELECT id, date_trunc('{unit}', d) AS b FROM bk WHERE id = 1")
-    out_oid = t.datatype_to_oid(result.projection_types[1])
-    assert out_oid == oid
-    async with lt_engine(backend) as eng:
-        resp = await eng.execute(result.query)
-    [row] = resp.data
-    value = next(v for k, v in row.items() if not k.endswith(".id"))
-    assert t.value_to_text(value, out_oid) == text
-    assert t.value_to_binary(value, out_oid) == binary
+async def test_executed_bucket_encodes_under_its_oid(backend: str, unit: str, oid: int, text: bytes,
+                                                     binary: bytes) -> None:
+    sql = f"SELECT id, date_trunc('{unit}', d) AS b FROM bk WHERE id = 1"
+    async with lt_engine(backend) as engine:
+        out_oid = (await _described_oids(engine, sql))[1]
+        assert out_oid == oid
+        response = await engine.execute_slayer_sql(sql)
+    [row] = response.data
+    assert t.value_to_text(row["b"], out_oid) == text
+    assert t.value_to_binary(row["b"], out_oid) == binary

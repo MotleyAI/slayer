@@ -191,6 +191,14 @@ class TestABackendWithoutTheHooks:
                                          "metrics": ["orders.total_revenue"]})
         assert by(resp, "customers.region", "orders.total_revenue") == {"EAST": 350.0, "WEST": 300.0}
 
+    @pytest.mark.parametrize("relation", [f"{SEED_DS}.orders", "orders"], ids=["datasource model", "bare"])
+    async def test_slayer_sql_names_its_datasets_through_their_datasource(self, registered: str, tmp_path: Path,
+                                                                          relation: str) -> None:
+        storage = resolve_storage(registered)
+        async with _engine(storage, tmp_path=tmp_path, data_source=SEED_DS, datasets=tuple(seed_datasets())) as engine:
+            resp = await engine.execute_slayer_sql(f"SELECT AGG(total_revenue) AS r FROM {relation}")
+        assert [float(row["r"]) for row in resp.data] == [650.0]
+
     async def test_listing_documents_returns_none(self, registered: str) -> None:
         """Spec: storage/custom-backends › A backend without the hooks (listing returns none)."""
         storage = resolve_storage(registered)

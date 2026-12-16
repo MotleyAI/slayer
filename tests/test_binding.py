@@ -10,7 +10,6 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.errors import (
-    IllegalWindowInFilterError,
     UnknownReferenceError,
     UnresolvableDimensionRelationshipError,
 )
@@ -28,9 +27,11 @@ from slayer.core.keys import (
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.scope import DatasetScope, StageField, StageSchema
 from slayer.engine.binding import (
+    QueryNames,
     bind_expr,
     bind_filter,
 )
+from slayer.engine.definitions import resolved_dataset
 from slayer.ir.source_bundle import ResolvedSourceBundle, dataset_from_stage_schema
 from slayer.core.syntax import Ref, parse_expr
 
@@ -510,15 +511,12 @@ class TestFilterBinder:
 
 
 # ---------------------------------------------------------------------------
-# Windowed DatasetField.sql in filter → IllegalWindowInFilterError
+# Portable windowed DatasetField resolves as a windowed field
 # ---------------------------------------------------------------------------
 
 
-class TestWindowInFilter:
-    def test_filter_on_windowed_column_sql_raises(self):
-        # A DatasetField.sql containing a window function. A filter referencing
-        # that field raises IllegalWindowInFilterError (no
-        # auto-promotion).
+class TestWindowedField:
+    def test_portable_windowed_field_resolves_as_windowed(self):
         model = _orders().model_copy(update={
             "fields": list(_orders().fields) + [
                 DatasetField(
@@ -528,26 +526,22 @@ class TestWindowInFilter:
                 ),
             ],
         })
-        scope = DatasetScope(population=model)
-        bundle = ResolvedSourceBundle(
-            dialect="postgres",
-            population=model,
-            referenced_datasets=[_customers(), _regions()],
-        )
-        expr = parse_expr("rolling_rank > 1")
-        with pytest.raises(IllegalWindowInFilterError):
-            bind_filter(expr, scope=scope, bundle=bundle)
+        peers = [_customers(), _regions()]
+        resolved = resolved_dataset(model, ds_type="postgres", datasets=peers, live={})
+        field = resolved.get_field("rolling_rank")
+        assert field is not None
+        assert field.windowed
 
 
 class TestNestedAggregateParamDimAliasMap:
     def test_nested_partition_by_resolves_computed_dim(self) -> None:
-        # dim_alias_map must thread into a nested aggregate param's partition_by.
+        # The query's names must thread into a nested aggregate param's partition_by.
         parsed = parse_expr(
             "weighted_avg(amount, weight=count(id, partition_by=my_dim))")
         computed = FieldKey(leaf="status")
         outer = bind_expr(
             parsed=parsed, scope=_scope(), bundle=_bundle(),
-            dimension_alias_map={"my_dim": computed},
+            names=QueryNames().with_entry(["my_dim"], entry="my_dim", value=computed),
         ).value_key
         assert isinstance(outer, AggregateKey)
         weight = dict(outer.kwargs)["weight"]
@@ -556,7 +550,7 @@ class TestNestedAggregateParamDimAliasMap:
         assert computed in weight.partition_keys
 
     def test_nested_partition_by_without_thread_is_unresolved(self) -> None:
-        # Guard: the bare computed-dim name only binds through dim_alias_map.
+        # Guard: the bare computed-dim name only binds through the query's names.
         parsed = parse_expr(
             "weighted_avg(amount, weight=count(id, partition_by=my_dim))")
         scope, bundle = _scope(), _bundle()

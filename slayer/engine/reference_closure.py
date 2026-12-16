@@ -20,6 +20,7 @@ from sqlglot import exp
 
 from slayer.core.keys import (
     AggregateKey,
+    AttachedKey,
     ArithmeticKey,
     CastKey,
     ListSetKey,
@@ -33,7 +34,9 @@ from slayer.core.keys import (
     StarKey,
     TimePointCmpKey,
     TimeTruncKey,
+    TRANSFORM_KINDS,
     TransformKey,
+    WindowKey,
     ValueKey,
     source_row_leaves,
 )
@@ -73,27 +76,6 @@ def parse_fragment_any_dialect(sql: str) -> Optional[exp.Expression]:  # pyright
             return sqlglot.parse_one(sql, dialect=dialect)  # pyright: ignore[reportReturnType] — parse_one's Expr TypeVar
         except Exception:
             continue
-    return None
-
-
-def _expand_derived_refs_any_dialect(
-    *, sql: str, dataset: SlayerDataset, alias_path: str, bundle: ResolvedSourceBundle,
-) -> Optional[str]:
-    """First successful ``expand_derived_refs_sync`` across the chain, else ``None``."""
-    for dialect in _PLANNER_PARSE_DIALECT_CHAIN:
-        if dialect is None:
-            continue
-        try:
-            expanded = expand_derived_refs_sync(
-                sql=sql, dataset=dataset, alias_path=alias_path,
-                datasets_by_name=bundle.datasets_by_name, dialect=dialect,
-            )
-        except (DatasetFieldCycleError, CircularRelationshipPathError, UnreachableDefinitionError):
-            raise
-        except Exception:
-            continue
-        if expanded:
-            return expanded
     return None
 
 
@@ -257,8 +239,7 @@ class UnhandledValueKindError(SlayerError, TypeError):
 
 
 def _child_keys(node, *, descend_aggregates: bool = True) -> List:
-    """The child keys of a composite node, in a STABLE order (moved from
-    ``filter_reachability``). Fails closed on an unknown kind. A ``DatasetField.filter``
+    """The child keys of a composite node, in a STABLE order. Fails closed on an unknown kind. A ``DatasetField.filter``
     rides its source ``FieldSqlKey``, whose closure walks both value and filter.
     ``descend_aggregates=False`` stops at an aggregate (routed by where it is
     computed, not by its inputs)."""
@@ -272,6 +253,13 @@ def _child_keys(node, *, descend_aggregates: bool = True) -> List:
         return [node.source, *node.args, *(v for _name, v in node.kwargs), *([node.filter] if node.filter else [])]
     if isinstance(node, TransformKey):
         return [node.input, *sorted(node.partition_keys, key=repr), node.time_key]
+    if isinstance(node, (WindowKey, AttachedKey)):
+        return list(node.children())
+    return _row_children(node)
+
+
+def _row_children(node) -> List:
+    """The child keys of a row-level composite, failing closed on an unknown kind."""
     if isinstance(node, ArithmeticKey):
         return list(node.operands)
     if isinstance(node, ScalarCallKey):
@@ -483,7 +471,7 @@ def _refs_closure(
     for ref in refs:
         c = _closure(
             ref, anchor_dataset=anchor_dataset, anchor_relation=anchor_relation,
-            bundle=bundle, cache=None, opaque=(AggregateKey, TransformKey),
+            bundle=bundle, cache=None, opaque=(AggregateKey, *TRANSFORM_KINDS),
         )
         if c is None:
             return None

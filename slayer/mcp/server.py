@@ -1,5 +1,7 @@
 """MCP server for SLayer."""
 
+import asyncio
+import base64
 import functools
 import json
 import logging
@@ -7,10 +9,14 @@ import sys
 import weakref
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Coroutine, Sequence
+from contextlib import asynccontextmanager
 from inspect import cleandoc
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
+import anyio
+import anyio.to_thread
 from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 from pydantic import (
@@ -21,11 +27,15 @@ from sqlalchemy.exc import DatabaseError
 from slayer import __version__, usage_reporting
 from slayer import otel
 from slayer.usage_reporting.payload import USAGE_KEYS
+from slayer.api.query_runner import cap_leaf, cap_rows
 from slayer.core.enums import Conformance
+from slayer.demo.jaffle_shop import DemoSetupError
 from slayer.core.errors import (
     AmbiguousDatasetError,
+    HiddenContentConflictError,
     MemoryNotFoundError,
     SlayerError,
+    StoredDependentBreakError,
 )
 from slayer.core.models import (
     Aggregation,
@@ -34,15 +44,18 @@ from slayer.core.models import (
     DatasetRelationship,
     DatasetMetric,
     SlayerDataset,
+    listed,
 )
 from slayer.core.format import encode_json, encode_text
 from slayer.core.granularity import CustomGranularity
 from slayer.core.relationship_edges import RelationshipEdgeRef, edge_reference, resolve_relationship_refs, without_relationships
-from slayer.core.query import QueryRefinement, SlayerQuery, deprecated_inputs_of
+from slayer.core.query import (
+    QueryListEntry, QueryRefinement, SetQuery, SlayerQuery, deprecated_inputs_of, query_list_entry,
+)
 from slayer.core.recommend import render_recommendation_markdown
 from slayer.core import vocabulary
 from slayer.core.vocabulary import DATASET_KEYS, Spellings, converted_document, current_spellings, deprecated_spelling, renamed_arguments
-from slayer.core.warnings import DeprecatedInputWarning, ResponseTruncationWarning, SlayerWarning
+from slayer.core.warnings import DeprecatedInputWarning, SlayerWarning
 from slayer import async_utils
 from slayer.live_schema import ingestion as engine_ingestion
 from slayer.live_schema.ingestion import (
@@ -58,12 +71,13 @@ from slayer.live_schema.ingestion import (
     list_ingestable_objects,
 )
 from slayer.live_schema.schema_drift import IdempotentIngestResult, IngestionError, DatasetAddition, ToDeleteEntry
-from slayer.live_schema.schema_scope import schema_ref_from_token, validate_scope_args
+from slayer.live_schema.schema_scope import split_spelling_list, validate_scope_args
 from slayer.search.service import handle_edit_refresh
-from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine, SlayerResponse
+from slayer.engine.query_engine import ClientFactory, SaveWarningProvider, SlayerQueryEngine, SlayerResponse
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
 from slayer.database.client import SqlClient, SqlClientError
-from slayer.memories.help_seed import seed_help_memories
+from slayer.memories.help_seed import seed_help_memories, with_bundled_help
+from slayer.ontology.documents import content_text, document_name
 from slayer.inspect.dataset_render import (  # noqa: F401 — re-exported for backward-compat (tests + other modules import these names from slayer.mcp.server)
     _build_sample_query_args,
     _escape_md_cell,
@@ -93,7 +107,7 @@ if TYPE_CHECKING:
     from mcp.server.mcpserver import Context, MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
     from mcp.shared.exceptions import MCPError
-    from mcp.types import CallToolResult, InputRequiredResult
+    from mcp.types import CallToolResult, Icon, InputRequiredResult, ToolAnnotations
 
 logger = logging.getLogger(__name__)
 
@@ -124,13 +138,38 @@ _MCP_REMEDY = (
 # Claude Code's default cap on each tool description and on the server instructions.
 MAX_TOOL_DESCRIPTION_CHARS = 2048
 
-SERVER_INSTRUCTIONS = """SLayer is a semantic layer for querying databases: describe the data you want (metrics, dimensions, filters) and SLayer writes the SQL, joins included.
+SERVER_TITLE = "SLayer semantic layer"
+SERVER_DESCRIPTION = (
+    "Query databases by describing the data you want (metrics, dimensions, filters); SLayer writes and runs the SQL, "
+    "joins included. Also connects datasources, builds and edits datasets, and keeps agent memories."
+)
+SERVER_WEBSITE = "https://docs.motley.ai/slayer/"
+_ICONS_DIR = Path(__file__).parent / "icons"
+#: Icon file -> theme, light first: a client ignoring ``theme`` most likely renders on light.
+_ICON_THEMES: tuple[tuple[str, Literal["light", "dark"]], ...] = (
+    ("slayer-light.png", "light"), ("slayer-dark.png", "dark"),
+)
+_ICON_SIZES = ["180x160"]
+_HINT_FIELDS = ("read_only_hint", "destructive_hint", "idempotent_hint", "open_world_hint")
+
+SERVER_DESCRIPTION_READ_ONLY = (
+    "Query databases by describing the data you want (metrics, dimensions, filters); SLayer writes and runs the SQL, "
+    "joins included. Read-only: it explores and queries the stored datasets, and changes nothing."
+)
+_INSTRUCTIONS_BODY = """SLayer is a semantic layer for querying databases: describe the data you want (metrics, dimensions, filters) and SLayer writes the SQL, joins included.
 ONE QUESTION = ONE QUERY. Build the whole answer in a single `query` call. Do NOT split it into several queries, do NOT combine or recompute query results yourself (by hand or in Python), and do NOT add stages for what one stage can do. One SLayer query computes all of these together: totals at any coarser grain and shares of them, ranks and top N per group, period-over-period changes, running totals, trailing windows, aggregates of aggregates, and aggregates over several joined datasets. Each aggregate runs over its own dataset's rows, so one query NEVER fans out or double counts. Explore the data first if you need to; then write the one query.
 The query syntax is in the descriptions of the query tool's input fields. Overview: inspect(reference='memory:help.intro', entity_type='memory'). Full reference: inspect(reference=['memory:help.aggregations', 'memory:help.transforms', 'memory:help.time', 'memory:help.relationships', 'memory:help.queries'], entity_type='memory').
-Typical workflow: search(question='...') → inspect the dataset → query.
+Typical workflow: search(question='...') → inspect the dataset → query."""
+SERVER_INSTRUCTIONS = _INSTRUCTIONS_BODY + """
 To connect a new database: create_datasource → describe_datasource (verify + list tables) → ingest_datasource → datasets_summary."""
+SERVER_INSTRUCTIONS_READ_ONLY = _INSTRUCTIONS_BODY + """
+This server is read-only: datasources, datasets and memories cannot be changed through it."""
 
 _ALWAYS_LOAD_META = {"anthropic/alwaysLoad": True}
+_DESCRIBE_READ_ONLY = (
+    "Show datasource details: connection status, available schemas, and (by default) the tables in the given or "
+    "default schema."
+)
 
 
 def _query_form(value: Any) -> str:
@@ -166,7 +205,7 @@ def _keep_submitted(value: Any, handler: Callable[[Any], Any]) -> _SubmittedQuer
 
 #: Validates only the chosen form, so an error never lists the other forms' mismatches.
 _QUERY_FORMS = Annotated[
-    Annotated[str, Tag("name")] | Annotated[SlayerQuery, Tag("object")] | Annotated[list[SlayerQuery], Tag("stages")],
+    Annotated[str, Tag("name")] | Annotated[SlayerQuery, Tag("object")] | Annotated[list[QueryListEntry], Tag("stages")],
     Discriminator(_query_form),
 ]
 _QUERY_ADAPTER: TypeAdapter[Any] = TypeAdapter(_QUERY_FORMS)
@@ -183,9 +222,15 @@ def _check_budget(*, what: str, text: str) -> None:
         raise ValueError(f"{what} is {len(text)} chars, over the {MAX_TOOL_DESCRIPTION_CHARS}-char budget.")
 
 
-def _agent_description(fn: Callable[..., Any]) -> str:
-    """``fn``'s dedented docstring, checked against the description budget."""
-    text = cleandoc(fn.__doc__ or "")
+def check_opened_read_only(storage: StorageBackend) -> None:
+    """Refuse serving ``read_only_storage`` over a store that can still write."""
+    if storage.opened_read_only() is None:
+        raise ValueError("read_only_storage needs a store opened read-only: resolve_storage(path, read_only=True).")
+
+
+def _agent_description(fn: Callable[..., Any], *, text: str | None = None) -> str:
+    """``text`` (default ``fn``'s docstring) dedented, checked against the description budget."""
+    text = cleandoc((fn.__doc__ if text is None else text) or "")
     _check_budget(what=f"MCP tool {fn.__name__!r} description", text=text)
     return text
 
@@ -198,8 +243,11 @@ def _mcp_supported(version_str: str) -> bool:
         return False
 
 
-def _import_mcp_sdk() -> "tuple[type[MCPServer], type[ToolError], type[MCPError]]":
-    """mcp 2.x's ``MCPServer``, ``ToolError`` and ``MCPError``, or an actionable ImportError."""
+def _import_mcp_sdk() -> (
+    "tuple[type[MCPServer], type[ToolError], type[MCPError], type[Icon], type[ToolAnnotations]]"
+):
+    """mcp 2.x's ``MCPServer``, ``ToolError``, ``MCPError``, ``Icon`` and ``ToolAnnotations``, or an actionable
+    ImportError."""
     try:
         installed = _pkg_version("mcp")
     except PackageNotFoundError as exc:
@@ -210,11 +258,52 @@ def _import_mcp_sdk() -> "tuple[type[MCPServer], type[ToolError], type[MCPError]
         from mcp.server.mcpserver import MCPServer  # ALLOW(import-not-top): SDK probe — at build time, so an out-of-range install gets the remedy, not a raw import error
         from mcp.server.mcpserver.exceptions import ToolError  # ALLOW(import-not-top): SDK probe, as above
         from mcp.shared.exceptions import MCPError  # ALLOW(import-not-top): SDK probe, as above
+        from mcp.types import Icon, ToolAnnotations  # ALLOW(import-not-top): SDK probe, as above
     except ImportError as exc:
         raise ImportError(
             f"mcp {installed} is installed, but 'mcp.server.mcpserver' could not be imported: {exc} {_MCP_REMEDY}"
         ) from exc
-    return MCPServer, ToolError, MCPError
+    return MCPServer, ToolError, MCPError, Icon, ToolAnnotations
+
+
+def _server_icons(icon_cls: "type[Icon]") -> "list[Icon]":
+    """SLayer's themed PNG icons as embedded data URIs."""
+    return [
+        icon_cls(
+            src="data:image/png;base64," + base64.b64encode((_ICONS_DIR / file).read_bytes()).decode("ascii"),
+            mime_type="image/png", sizes=_ICON_SIZES, theme=theme,
+        )
+        for file, theme in _ICON_THEMES
+    ]
+
+
+def _tool_registrar(
+    server: "MCPServer", *, tool_error: "type[ToolError]", mcp_error: "type[MCPError]", read_only: bool = False,
+) -> "Callable[..., Callable[[Callable[..., Any]], Callable[..., Any]]]":
+    """``server.tool`` requiring a title and all four hints, with the budgeted docstring (or ``description``) as the
+    description and every failure's text kept; ``read_only`` registers only the tools whose ``readOnlyHint`` is
+    true."""
+
+    def tool(
+        *, title: str, hints: "ToolAnnotations", description: str | None = None, **kwargs: Any,
+    ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        if not title:
+            raise ValueError("A tool needs a non-empty title.")
+        unset = [name for name in _HINT_FIELDS if getattr(hints, name) is None]
+        if unset:
+            raise ValueError(f"A tool's hints must set all four; unset: {', '.join(unset)}.")
+        if read_only and not hints.read_only_hint:
+            return lambda fn: fn
+
+        def register(fn: Callable[..., Any]) -> Callable[..., Any]:
+            text = _agent_description(fn, text=description)
+            return server.tool(description=text, title=title, annotations=hints, **kwargs)(
+                _keeping_failure_text(fn, tool_error=tool_error, mcp_error=mcp_error),
+            )
+
+        return register
+
+    return tool
 
 
 def _keeping_failure_text(
@@ -251,6 +340,107 @@ _OLD_ARGUMENTS: dict[str, dict[str, str]] = {
     "edit_dataset": {"model_name": "dataset_name", **DATASET_KEYS},
 }
 _OLD_REMOVE_KEYS = {**DATASET_KEYS, "join_edges": "relationship_edges"}
+
+
+_PROGRESS_INTERVAL_S = 1.0
+_PREPARING = "Waiting for SLayer startup preparation (demo setup / startup ingest)"
+
+
+class StartupOutcome(BaseModel):
+    """Where startup preparation stands; only a demo failure fails tool calls."""
+
+    state: Literal["pending", "ready", "demo_failed"] = "pending"
+    reason: str | None = None
+
+
+class StartupPreparation:
+    """Demo setup, then startup ingest, run once in the background on the server's loop; tool calls wait for it."""
+
+    def __init__(
+        self,
+        *,
+        demo_setup: Callable[[], object] | None,
+        ingest: Callable[[], Coroutine[Any, Any, object]] | None,
+    ) -> None:
+        self._demo_setup = demo_setup
+        self._ingest = ingest
+        self._task: asyncio.Task[None] | None = None
+        self._sessions = 0
+        self.outcome = StartupOutcome() if demo_setup or ingest else StartupOutcome(state="ready")
+
+    @asynccontextmanager
+    async def lifespan(self, _app: object) -> AsyncGenerator[None]:
+        """Run preparation while any session is open (mcp enters this per connection); the last one out cancels it."""
+        if self.outcome.state != "pending":
+            yield
+            return
+        self._sessions += 1
+        self._ensure_running()
+        try:
+            yield
+        finally:
+            self._sessions -= 1
+            if self._sessions == 0 and self._task is not None:
+                with anyio.CancelScope(shield=True):
+                    if not self._task.cancelling():  # a repeat cancel would cut the demo-thread drain short
+                        self._task.cancel()
+                    await asyncio.wait({self._task})
+                if self._sessions:  # a session arrived while the cancel was awaited
+                    self._ensure_running()
+
+    def _ensure_running(self) -> None:
+        """Start preparation unless it is running or has finished; a cancelled run starts afresh."""
+        if self.outcome.state == "pending" and (self._task is None or self._task.done()):
+            self._task = asyncio.get_running_loop().create_task(self._run())
+
+    async def _run(self) -> None:
+        if self._demo_setup is not None:
+            try:
+                await self._finish_on_cancel(anyio.to_thread.run_sync(self._demo_setup))
+            except Exception as exc:  # noqa: BLE001 — becomes every tool call's error
+                failure = exc if isinstance(exc, DemoSetupError) else DemoSetupError(str(exc))
+                print(failure, file=sys.stderr, flush=True)
+                self.outcome = StartupOutcome(state="demo_failed", reason=failure.reason)
+                return
+        if self._ingest is not None:
+            try:
+                await self._ingest()
+            except Exception as exc:  # noqa: BLE001 — a startup-ingest failure never blocks tool calls
+                print(f"Ingest-on-startup failed: {exc}", file=sys.stderr, flush=True)
+        self.outcome = StartupOutcome(state="ready")
+
+    @staticmethod
+    async def _finish_on_cancel(work: Coroutine[Any, Any, object]) -> None:
+        """Await ``work``; a cancel waits for it to finish (a thread cannot be stopped) before propagating."""
+        task = asyncio.ensure_future(work)
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.wait({task})
+            raise
+
+    async def wait(self, *, report_progress: Callable[[float, str], Coroutine[Any, Any, None]]) -> None:
+        """Hold the calling request until preparation ends, reporting progress; a cancelled caller never cancels it."""
+        tick = 0
+        while (task := self._task) is not None and not task.done():
+            tick += 1
+            try:
+                await report_progress(tick, _PREPARING)
+            except Exception:  # noqa: BLE001 — progress is best-effort
+                logger.debug("MCP progress notification failed", exc_info=True)
+            await asyncio.wait({task}, timeout=_PROGRESS_INTERVAL_S)
+        if self.outcome.state == "demo_failed":
+            raise DemoSetupError(self.outcome.reason or "unknown error")
+        if self.outcome.state == "pending" and self._task is not None:
+            raise RuntimeError("SLayer startup preparation was interrupted; reconnect to retry")
+
+
+
+async def _report_progress(context: "Context | None", progress: float, message: str) -> None:
+    """Progress on ``context``'s request; none without a context."""
+    if context is not None:
+        await context.report_progress(progress, message=message)
+
 
 
 def _respelled(
@@ -305,12 +495,14 @@ def _with_deprecations(
     return result.model_copy(update={"content": blocks, "structured_content": structured})
 
 
-def _counted(server_cls: "type[MCPServer]", *, tool_error: "type[ToolError]") -> "type[MCPServer]":
-    """``server_cls`` counting every tool call, and each session's client once."""
+def _counted(
+    server_cls: "type[MCPServer]", *, tool_error: "type[ToolError]", preparation: StartupPreparation,
+) -> "type[MCPServer]":
+    """``server_cls`` counting every tool call, and each session's client once; calls wait for ``preparation``."""
 
     class CountedMCPServer(server_cls):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            super().__init__(*args, **kwargs)
+            super().__init__(*args, lifespan=preparation.lifespan, **kwargs)
             self._usage_reporting_sessions: weakref.WeakSet = weakref.WeakSet()
 
         @otel.request(surface="mcp", extract=_tool_operation)
@@ -320,6 +512,10 @@ def _counted(server_cls: "type[MCPServer]", *, tool_error: "type[ToolError]") ->
             session = self._observe_session(context)
             with usage_reporting.action() as action:
                 try:
+                    try:
+                        await preparation.wait(report_progress=functools.partial(_report_progress, context))
+                    except Exception as exc:
+                        raise tool_error(str(exc)) from exc
                     # One request is one input document: its pre-2.0 spellings each warn once.
                     with converted_document(stored=False) as (spellings, _):
                         arguments, renamed = _converted_arguments(tool=name, arguments=arguments)
@@ -356,8 +552,10 @@ def _counted(server_cls: "type[MCPServer]", *, tool_error: "type[ToolError]") ->
     return CountedMCPServer
 
 
-def _ambiguous_with_mcp_hint(exc: AmbiguousDatasetError) -> str:
+def _ambiguous_with_mcp_hint(exc: AmbiguousDatasetError, *, read_only: bool = False) -> str:
     """Render an ``AmbiguousModelError`` with an MCP-specific remediation hint."""
+    if read_only:
+        return f"{exc} Pass data_source=... to this tool."
     return (
         f"{exc} Pass data_source=... to this tool, or use the "
         f"set_datasource_priority tool to set a priority."
@@ -404,14 +602,7 @@ async def _fetch_tables(
     default schema. Views are always included so a views-only schema isn't empty.
     """
     try:
-        # Route through a SchemaRef so schema_name=None resolves to the
-        # catalog-qualified default rather than sweeping every schema.
-        ref = (
-            schema_ref_from_token(schema_name, dialect_name=client.datasource.type, requested=schema_name)
-            if schema_name
-            else None
-        )
-        objects = await list_ingestable_objects(client=client, ref=ref, include_views=True)
+        objects = await list_ingestable_objects(client=client, schema=schema_name or None, include_views=True)
         return sorted(objects, key=lambda o: o.name), None
     except Exception as e:
         if isinstance(e, _DB_FAILURES):
@@ -596,15 +787,27 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     ingest_on_startup: bool = False,
     always_load_query: bool = False,
     client_factory: ClientFactory | None = None,
+    demo_setup: Callable[[], object] | None = None,
+    save_warning_providers: Sequence[SaveWarningProvider] = (),
     _seed_help: bool = True,
+    read_only_storage: bool = False,
 ):
-    _check_budget(what="MCP server instructions", text=SERVER_INSTRUCTIONS)
+    """``read_only_storage`` lists only the read-only tools, names no other in what it tells agents, and reads the
+    bundled help topics."""
+    if read_only_storage and (ingest_on_startup or demo_setup is not None):
+        raise ValueError("read_only_storage cannot be combined with a startup demo or ingest, which write to the store.")
+    instructions = SERVER_INSTRUCTIONS_READ_ONLY if read_only_storage else SERVER_INSTRUCTIONS
+    _check_budget(what="MCP server instructions", text=instructions)
+    if read_only_storage:
+        check_opened_read_only(storage)
+        storage = with_bundled_help(storage)
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)
+    engine.save_warning_providers.extend(save_warning_providers)
     # Seed conceptual-help memories (idempotent; _seed_help=False when
     # create_app already seeds). Best-effort — never abort the build on a
     # seed failure, and skip for metadata-only (non-StorageBackend) builds.
-    if _seed_help and isinstance(storage, StorageBackend):
+    if _seed_help and not read_only_storage and isinstance(storage, StorageBackend):
         try:
             # Via the modules so tests can monkeypatch both seams.
             async_utils.run_sync(seed_help_memories(storage=storage))
@@ -613,29 +816,48 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 "SLayer help-memory seeding skipped: %s", exc, exc_info=True
             )
 
+    raw_storage = storage
+
+    async def startup_ingest() -> None:
+        # Its own engine, so no client bound to this job outlives it in the serving engine.
+        prep = SlayerQueryEngine(storage=raw_storage, client_factory=client_factory)
+        try:
+            await engine_ingestion.ingest_all_datasources_idempotent(
+                storage=prep.storage, client_for=prep.client_for, stream=sys.stderr,
+            )
+        finally:
+            try:
+                await prep.aclose()
+            finally:
+                prep.close()
+
+    preparation = StartupPreparation(demo_setup=demo_setup, ingest=startup_ingest if ingest_on_startup else None)
     # Every tool reads datasets, and the live database, through the server's engine.
     storage = engine.storage
-    if ingest_on_startup:
-        engine.run_sync(
-            engine_ingestion.ingest_all_datasources_idempotent(
-                storage=storage, client_for=engine.client_for, stream=sys.stderr,
-            )
-        )
-    server_cls, tool_error, mcp_error = _import_mcp_sdk()
+    server_cls, tool_error, mcp_error, icon_cls, annotations_cls = _import_mcp_sdk()
 
-    mcp = _counted(server_cls, tool_error=tool_error)("SLayer", instructions=SERVER_INSTRUCTIONS, version=__version__)
+    mcp = _counted(server_cls, tool_error=tool_error, preparation=preparation)(
+        "SLayer", title=SERVER_TITLE, description=SERVER_DESCRIPTION_READ_ONLY if read_only_storage
+        else SERVER_DESCRIPTION, instructions=instructions,
+        website_url=SERVER_WEBSITE, icons=_server_icons(icon_cls), version=__version__,
+    )
     # Expose the closure engine so callers can dispose per-task pools via
     # mcp._slayer_engine.aclose() (idempotent; leaves the engine reusable).
     # The read-only introspection tools share this same engine.
     mcp._slayer_engine = engine
+    tool = _tool_registrar(mcp, tool_error=tool_error, mcp_error=mcp_error, read_only=read_only_storage)
 
-    def tool(**kwargs: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-        """``mcp.tool`` with the budgeted docstring as the description, keeping every failure's text."""
-        return lambda fn: mcp.tool(description=_agent_description(fn), **kwargs)(
-            _keeping_failure_text(fn, tool_error=tool_error, mcp_error=mcp_error),
-        )
+    def hints(*, read_only: bool, destructive: bool, idempotent: bool, open_world: bool) -> "ToolAnnotations":
+        return annotations_cls(read_only_hint=read_only, destructive_hint=destructive,
+                               idempotent_hint=idempotent, open_world_hint=open_world)
 
-    @tool(meta=_ALWAYS_LOAD_META if always_load_query else None)
+    # Open-world = can connect to a datasource's database.
+    reads_db = hints(read_only=True, destructive=False, idempotent=True, open_world=True)
+    reads_store = hints(read_only=True, destructive=False, idempotent=True, open_world=False)
+    writes_db = hints(read_only=False, destructive=True, idempotent=True, open_world=True)
+    writes_store = hints(read_only=False, destructive=True, idempotent=True, open_world=False)
+
+    @tool(title="Query data", hints=reads_db, meta=_ALWAYS_LOAD_META if always_load_query else None)
     async def query(
         query: Annotated[QueryArgument, Field(
             description="A query object, a list of query objects (stages), or a saved query-backed dataset's name.",
@@ -703,7 +925,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             if dry_run:
                 return _format_dry_run(result=result, fmt=fmt)
             if capped:
-                _cap_rows(result, hint=cap_hint)
+                cap_rows(result, rows=_MCP_ROW_CAP, hint=cap_hint)
             if explain:
                 output = f"SQL:\n{result.sql}\n\nQuery Plan:\n"
                 output += _format_output(result=result, fmt=fmt)
@@ -717,7 +939,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     # Dataset discovery
 
-    @tool()
+    @tool(title="Summarize datasets", hints=reads_store)
     async def datasets_summary(
         datasource_name: Annotated[str, Field(description="Datasource name (from list_datasources).")],
         format: Annotated[str, Field(description='"markdown" (default) or "json".')] = "markdown",
@@ -754,14 +976,16 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             fmt=fmt,
             compact=compact,
             inherited_errors=inherited_errors,
-            model_metrics=await storage.list_model_scoped_metrics(datasource_name),
+            model_metrics=[m for m in await storage.list_model_scoped_metrics(datasource_name) if listed(m)],
+            ignored=await storage.ignored_entities(datasource_name),
         )
 
-    @tool()
+    @tool(title="Inspect entity", hints=reads_db)
     async def inspect(
         entity_type: Annotated[str, Field(
             description=(
-                "Required: datasource, dataset, field, metric, aggregation, memory or semantic_model. Asserts the "
+                "Required: datasource, dataset, field, metric, aggregation, memory, semantic_model, ontology or "
+                "ontology_mapping (<datasource>.<name>). Asserts the "
                 "resolved kind and disambiguates a name shared by, e.g., a field and an aggregation."
             ),
         )],
@@ -813,7 +1037,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     # Dataset creation and editing
 
-    @tool()
+    @tool(title="Create dataset", hints=writes_db)
     async def create_dataset(
         name: Annotated[str, Field(description="Unique dataset name (lowercase, underscores).")],
         sql_table: Annotated[str | None, Field(description='Database table, e.g. "public.orders".')] = None,
@@ -824,18 +1048,20 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description=(
                 'Field definitions: {"name", "expression", "datatype"}; expression is SQL over the source '
                 "columns (a bare name reads a source column, dataset.field a field; unset reads the column "
-                "named like the field); datatype TEXT, INT, DOUBLE, BOOLEAN, "
-                "DATE, TIMESTAMP, UNKNOWN, or ARRAY with element_type (one of the others); optional "
+                "named like the field); datatype String, Integer, Decimal, Float, Boolean, Date, Time, "
+                "DateTime, DateTimeTz, Opaque, or Array with element_type (one of the others); optional "
                 "primary_key, unique (single-field uniqueness other than the primary key), "
                 "allowed_aggregations, filter (a condition masking the field's value "
                 "inside aggregates), granularity (only for a field truly bucketed at that grain), "
-                "label, description, hidden, meta."
+                "label, description, hidden (left out of listings, still queryable), group_labels, "
+                "default_aggregation and default_time_granularity (suggestions only), meta."
             ),
         )] = None,
         metrics: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 'Saved metrics, {"name": "aov", "expression": "sum(revenue) / count(*)"} plus optional '
-                'label, description, meta; queries reference them by dataset ("orders.aov").'
+                'label, description, hidden, group_labels, desired_direction (higher_is_better, lower_is_better '
+                'or neutral), meta; queries reference them by dataset ("orders.aov").'
             ),
         )] = None,
         aggregations: Annotated[list[dict[str, Any]] | None, Field(
@@ -866,7 +1092,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
         Host a field or metric on the dataset whose row grain is 1:1 with what it describes, not merely one where its inputs live. Choose relationship keys by field Description (author intent); on ties take the shortest declared relationship path (long chains through lookup or log tables fan out rows). Define entities in dependency order and reference already-defined ones by name; in row-level SQL parenthesise weighted sums in comparisons ((a*w1 + b*w2) > t).
 
-        Example: create_dataset(name="orders", sql_table="public.orders", data_source="mydb", fields=[{"name": "amount", "sql": "amount", "datatype": "Float"}], metrics=[{"name": "aov", "expression": "sum(amount) / count(*)"}])
+        Example: create_dataset(name="orders", sql_table="public.orders", data_source="mydb", fields=[{"name": "amount", "expression": "amount", "datatype": "Float"}], metrics=[{"name": "aov", "expression": "sum(amount) / count(*)"}])
 
         A custom aggregation named sum_sq is called like a built-in: sum_sq(field). Authoring guide: inspect(reference="memory:help.datasets", entity_type="memory").
         """
@@ -887,7 +1113,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             try:
                 # Accept a single SlayerQuery dict or a list of stage dicts.
                 if isinstance(query, list):
-                    parsed_query = [SlayerQuery.model_validate(q) for q in query]
+                    parsed_query = [query_list_entry(q) for q in query]
                 else:
                     parsed_query = SlayerQuery.model_validate(query)
                 dataset = await engine.create_dataset_from_query(
@@ -1018,7 +1244,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     VALID_REMOVE_KEYS = {"fields", "metrics", "aggregations", "relationships", "relationship_edges", "enforced_keys"}
 
-    @tool()
+    @tool(title="Edit dataset", hints=writes_db)
     async def edit_dataset(
         dataset_name: Annotated[str, Field(description="Dataset to edit.")],  # NOSONAR(S107) — each parameter is a field of the agent-facing MCP tool schema
         *,
@@ -1050,8 +1276,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description=(
                 'Fields to upsert by name; only the given keys change. {"name", "datatype", "element_type", "expression", '
                 '"description", "primary_key", "unique", "hidden", "allowed_aggregations", "filter", '
-                '"label", "granularity"}; datatype TEXT, INT, DOUBLE, BOOLEAN, DATE, TIMESTAMP, UNKNOWN, or '
-                'ARRAY with element_type (one of the others); unique marks '
+                '"label", "granularity", "group_labels", "default_aggregation", "default_time_granularity"}; '
+                'default_aggregation and default_time_granularity are suggestions that never change a result; '
+                'datatype String, Integer, Decimal, Float, Boolean, Date, Time, DateTime, '
+                'DateTimeTz, Opaque, or Array with element_type (one of the others); unique marks '
                 "single-field uniqueness other than the primary key (used for relationship cardinality); set "
                 "granularity only for a field truly bucketed at that grain (null clears it)."
             ),
@@ -1059,7 +1287,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         metrics: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 'Saved metrics to upsert by name, {"name": "aov", "expression": "sum(revenue) / '
-                'count(*)"} plus optional label, description, meta; queries use them by dataset (orders.aov).'
+                'count(*)"} plus optional label, description, hidden, group_labels, desired_direction, meta; queries '
+                'use them by dataset (orders.aov).'
             ),
         )] = None,
         aggregations: Annotated[list[dict[str, Any]] | None, Field(
@@ -1106,7 +1335,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         try:
             dataset = await storage.get_dataset(dataset_name, data_source=data_source)
         except AmbiguousDatasetError as exc:
-            return _ambiguous_with_mcp_hint(exc)
+            return _ambiguous_with_mcp_hint(exc, read_only=read_only_storage)
         if dataset is None:
             return f"Dataset '{dataset_name}' not found."
 
@@ -1147,6 +1376,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                     f"the existing target first, or move to a different "
                     f"datasource."
                 )
+            try:
+                await storage.guard_dataset_deletion(name=dataset.name, data_source=original_data_source)
+            except (StoredDependentBreakError, HiddenContentConflictError) as exc:
+                return _refusal(f"moving dataset '{dataset.name}'", exc)
             dataset.data_source = new_data_source
             dataset.enforced_keys = []
             changes.append(
@@ -1243,7 +1476,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             changes.append(f"set sql to '{sql}'")
         if source_queries is not None:
             # Query-backed: the cached fields are cleared here and refreshed by engine.save_dataset.
-            dataset.assign(source_queries=[SlayerQuery.model_validate(q) for q in source_queries],
+            dataset.assign(source_queries=[query_list_entry(q) for q in source_queries],
                            sql_table=None, sql=None, fields=[])
             dataset_level_change = True
             changes.append(f"set source_queries ({len(source_queries)} stage(s))")
@@ -1377,9 +1610,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     # Datasource management
 
-    @tool()
+    @tool(title="Create datasource", hints=writes_db)
     async def create_datasource(
-        name: Annotated[str, Field(description="Unique datasource name.")],
+        name: Annotated[str, Field(description="Unique datasource name.")],  # NOSONAR(S107) — each parameter is a field of the agent-facing MCP tool schema
         type: Annotated[str, Field(description="Database type: postgres, mysql, sqlite, bigquery, snowflake, ...")],
         host: Annotated[str | None, Field(description="Database host (default localhost).")] = None,
         port: Annotated[int | None, Field(description="Database port, e.g. 5432.")] = None,
@@ -1393,7 +1626,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description="Default schema, also the single schema auto-ingested.",
         )] = None,
         schemas: Annotated[str, Field(
-            description="Comma-separated schemas to ingest; excludes schema_name and all_schemas.",
+            description='Comma-separated schemas to ingest; quote a name holding a dot or comma ("sales.v1"); '
+                        "excludes schema_name and all_schemas.",
         )] = "",
         all_schemas: Annotated[bool, Field(
             description="Ingest every non-system schema; excludes schema_name and schemas.",
@@ -1406,13 +1640,16 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 '"2000-04-01"}; usable wherever a built-in granularity is.'
             ),
         )] = None,
+        time_zone: Annotated[str | None, Field(
+            description="IANA zone its DateTime columns are stored in, e.g. 'UTC'; a field's own time_zone wins.",
+        )] = None,
     ) -> str:
         """Create a database connection, verify it, and auto-ingest datasets. Use ${ENV_VAR} in credentials to read environment variables.
 
         Example: create_datasource(name="mydb", type="postgres", host="localhost", port=5432, database="app", username="user", password="${DB_PASSWORD}")
         """
 
-        schemas_list = [s.strip() for s in schemas.split(",") if s.strip()] or None
+        schemas_list = split_spelling_list(schemas) or None
         # Validate the scope BEFORE persisting — a conflicting request must not
         # leave a half-created datasource behind (§3.9).
         try:
@@ -1435,7 +1672,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             connection_string=connection_string,
             schema_name=schema_name,
         )
-        ds = DatasourceConfig.model_validate({**data, "granularities": granularities or []})
+        try:
+            ds = DatasourceConfig.model_validate({**data, "granularities": granularities or [], "time_zone": time_zone})
+        except ValueError as exc:
+            return f"Cannot create datasource: {exc}"
         existed = await storage.get_datasource(name) is not None
         try:
             await storage.save_datasource(ds)
@@ -1474,7 +1714,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             lines.extend(["", "Use datasets_summary and inspect to explore, then query to fetch data."])
         return "\n".join(lines)
 
-    @tool()
+    @tool(title="List datasources", hints=reads_store)
     async def list_datasources() -> str:
         """List all configured database connections (names and types only, credentials are not shown). Use describe_datasource for connection details and status."""
         names = await storage.list_datasources()
@@ -1487,9 +1727,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             except Exception as exc:
                 logger.warning(_DS_LOAD_FAILED, name, exc)
                 pairs.append((name, None))
-        return render_datasource_list(pairs=pairs, fmt="markdown")
+        return render_datasource_list(pairs=pairs, fmt="markdown", read_only=read_only_storage)
 
-    @tool()
+    @tool(title="Describe datasource", hints=reads_db, description=_DESCRIBE_READ_ONLY if read_only_storage else None)
     async def describe_datasource(
         name: Annotated[str, Field(description="Datasource name (from list_datasources).")],
         list_tables: Annotated[bool, Field(description="Also list the tables of schema_name (default true).")] = True,
@@ -1545,17 +1785,17 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                     # Label non-table objects (views/matviews) explicitly.
                     suffix = "" if o.kind == "table" else f" ({o.kind})"
                     lines.append(f"  - {o.name}{suffix}")
-                lines.append(
-                    "\nUse ingest_datasource to create datasets from these tables."
-                )
+                if not read_only_storage:
+                    lines.append("\nUse ingest_datasource to create datasets from these tables.")
             else:
                 lines.append(f"\nNo tables found{schema_label}.")
 
         return "\n".join(lines)
 
-    @tool()
+    @tool(title="Edit datasource", hints=writes_store)
     async def edit_datasource(
         name: Annotated[str, Field(description="Datasource to update.")],
+        *,
         description: Annotated[str | None, Field(description="New datasource description.")] = None,
         granularities: Annotated[list[CustomGranularity] | None, Field(
             description=(
@@ -1563,8 +1803,16 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 "start at origin + k * multiple * base."
             ),
         )] = None,
+        time_zone: Annotated[str | None, Field(
+            default_factory=_unset,
+            description=(
+                "IANA zone its DateTime columns are stored in, e.g. 'UTC'; a field's own time_zone wins. "
+                "null clears it."
+            ),
+        )],
     ) -> str:
-        """Update a datasource's metadata."""
+        """Update a datasource's metadata. To change its connection settings, call create_datasource with the same
+        name, which replaces it."""
         ds = await storage.get_datasource(name)
         if ds is None:
             return f"Datasource '{name}' not found."
@@ -1576,6 +1824,11 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         if granularities is not None:
             update["granularities"] = granularities
         ds = ds.model_copy(update=update)
+        if time_zone is not _UNSET:
+            try:
+                ds.time_zone = time_zone
+            except ValueError as exc:
+                return f"Cannot update datasource '{name}': {exc}"
 
         try:
             await storage.save_datasource(ds)
@@ -1608,18 +1861,20 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     # Delete operations
 
-    @tool()
+    @tool(title="Delete dataset", hints=writes_store)
     async def delete_dataset(
         name: Annotated[str, Field(description="Dataset to delete.")],
         data_source: Annotated[str | None, Field(
             description="The dataset's datasource; required when the name exists in several datasources.",
         )] = None,
     ) -> str:
-        """Delete a semantic dataset."""
+        """Delete a semantic dataset. Refused when a stored model-scoped metric or ontology mapping depends on it."""
         try:
             deleted = await storage.delete_dataset(name, data_source=data_source)
         except AmbiguousDatasetError as exc:
-            return _ambiguous_with_mcp_hint(exc)
+            return _ambiguous_with_mcp_hint(exc, read_only=read_only_storage)
+        except (StoredDependentBreakError, HiddenContentConflictError) as exc:
+            return _refusal(f"deleting dataset '{name}'", exc)
         if deleted:
             return f"Dataset '{name}' deleted."
         return f"Dataset '{name}' not found."
@@ -1632,7 +1887,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             logger.warning("semantic model search refresh failed for %r: %s", data_source, exc)
             return [f"search refresh failed: {exc}"]
 
-    @tool()
+    @tool(title="Create semantic model", hints=writes_store)
     async def create_semantic_model(
         name: Annotated[str, Field(description="The semantic model's name, unique in its datasource.")],
         data_source: Annotated[str, Field(description="The datasource it describes (from list_datasources).")],
@@ -1642,15 +1897,22 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         datasets: Annotated[list[str] | None, Field(
             description="Standalone datasets of the datasource to move into the new semantic model, instead of content.",
         )] = None,
+        layout: Annotated[Literal["flat", "split"] | None, Field(
+            description="How the model is stored: flat (every dataset inline in one file) or split (one dataset "
+                        "document per dataset). Omit to keep the default.",
+        )] = None,
     ) -> str:
         """Create a semantic model: an Ossie document holding datasets, their relationships and model-scoped metrics (metrics a query names bare). Give its Ossie content, or the standalone datasets it takes over (they keep their names)."""
+        notes: list[SlayerWarning] = []
         try:
-            await storage.create_semantic_model(data_source=data_source, name=name, content=content, datasets=datasets)
+            await storage.create_semantic_model(data_source=data_source, name=name, content=content, datasets=datasets,
+                                                layout=layout, warnings_out=notes)
         except Exception as exc:
             return f"Error creating semantic model '{name}': {type(exc).__name__}: {exc}"
-        return f"Semantic model '{name}' created." + "".join(f"\nWarning: {w}" for w in await _refreshed_documents(data_source))
+        return (f"Semantic model '{name}' created." + _warning_lines(notes)
+                + "".join(f"\nWarning: {w}" for w in await _refreshed_documents(data_source)))
 
-    @tool()
+    @tool(title="Edit semantic model", hints=writes_store)
     async def edit_semantic_model(
         name: Annotated[str, Field(description="Semantic model to edit.")],
         data_source: Annotated[str, Field(description="Its datasource.")],
@@ -1659,33 +1921,41 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description="New AI context: instructions text, or {instructions, synonyms, examples}.",
         )] = None,
         metrics: Annotated[list[dict[str, Any]] | None, Field(
-            description='Model-scoped metrics to add or replace, {"name", "expression", "description", "ai_context"}; '
-                        'the expression reads like a query: qualified fields inside aggregates, AGG(dataset.metric), '
-                        'other model-scoped metrics by bare name.',
+            description='Model-scoped metrics to add or replace, {"name", "expression", "description", "ai_context", '
+                        '"label", "hidden", "group_labels", "desired_direction"}; the expression reads like a query: '
+                        'qualified fields inside aggregates, AGG(dataset.metric), other model-scoped metrics by bare '
+                        'name. desired_direction is higher_is_better, lower_is_better or neutral.',
         )] = None,
         remove_metrics: Annotated[list[str] | None, Field(description="Model-scoped metrics to remove.")] = None,
         relationships: Annotated[list[dict[str, Any]] | None, Field(
-            description='Relationships to add or replace, {"name", "from", "to", "from_columns", "to_columns"} '
-                        '(many-to-one from "from").',
+            description='Relationships to add or replace, {"name", "from", "to", "from_columns", "to_columns", '
+                        '"cardinality"}; cardinality is ManyToOne (the default), OneToMany or OneToOne, from "from" '
+                        'to "to".',
         )] = None,
         remove_relationships: Annotated[list[str] | None, Field(description="Relationships to remove, by name.")] = None,
         add_datasets: Annotated[list[str] | None, Field(
             description="Standalone datasets of the datasource to move into the semantic model.",
         )] = None,
+        layout: Annotated[Literal["flat", "split"] | None, Field(
+            description="How the model is stored: flat (every dataset inline in one file) or split (one dataset "
+                        "document per dataset). Omit to keep the default.",
+        )] = None,
     ) -> str:
         """Edit a semantic model in place: its description and AI context, its model-scoped metrics and relationships, and standalone datasets moved into it. Edit its datasets with edit_dataset."""
         edits = {k: v for k, v in {"description": description, "ai_context": ai_context}.items() if v is not None}
+        notes: list[SlayerWarning] = []
         try:
             await storage.edit_semantic_model(
                 name, data_source=data_source, metrics=metrics, remove_metrics=remove_metrics,
                 relationships=relationships, remove_relationships=remove_relationships, add_datasets=add_datasets,
-                **edits,
+                layout=layout, warnings_out=notes, **edits,
             )
         except Exception as exc:
             return f"Error editing semantic model '{name}': {type(exc).__name__}: {exc}"
-        return f"Semantic model '{name}' edited." + "".join(f"\nWarning: {w}" for w in await _refreshed_documents(data_source))
+        return (f"Semantic model '{name}' edited." + _warning_lines(notes)
+                + "".join(f"\nWarning: {w}" for w in await _refreshed_documents(data_source)))
 
-    @tool()
+    @tool(title="Delete semantic model", hints=writes_store)
     async def delete_semantic_model(
         name: Annotated[str, Field(description="Semantic model to delete.")],
         data_source: Annotated[str | None, Field(
@@ -1696,16 +1966,149 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         try:
             deleted = await storage.delete_semantic_model(name, data_source=data_source)
         except AmbiguousDatasetError as exc:
-            return _ambiguous_with_mcp_hint(exc)
+            return _ambiguous_with_mcp_hint(exc, read_only=read_only_storage)
+        except (StoredDependentBreakError, HiddenContentConflictError) as exc:
+            return _refusal(f"deleting semantic model '{name}'", exc)
         return f"Semantic model '{name}' deleted." if deleted else f"Semantic model '{name}' not found."
 
-    @tool()
+    def _refusal(action: str, exc: Exception) -> str:
+        return f"Error {action}: {type(exc).__name__}: {exc}"
+
+    async def _refreshed_concepts(data_source: str | None = None) -> str:
+        """Best-effort search refresh of the datasets whose concepts a mapping or ontology change touches."""
+        return "".join(f"\nWarning: {w}" for w in await search_service.refresh_after_concept_change(data_source))
+
+    @tool(title="Create ontology", hints=writes_store)
+    async def create_ontology(
+        content: Annotated[str | dict[str, Any], Field(
+            description="A whole Ossie 0.3.0.dev0 ontology document, as YAML/JSON text or an object.",
+        )],
+    ) -> str:
+        """Store an Ossie ontology (concepts, relationships, identifiers, rules) under its own name, replacing one of that name. Its mappings annotate inspect and search; validate_datasets checks the model and data against it."""
+        notes: list[SlayerWarning] = []
+        try:
+            text = content_text(content)
+            name = document_name(text)
+            await storage.save_ontology_text(name=name, text=text, warnings_out=notes)
+        except Exception as exc:
+            return _refusal("creating ontology", exc)
+        return f"Ontology '{name}' stored." + _warning_lines(notes) + await _refreshed_concepts()
+
+    @tool(title="Edit ontology", hints=writes_store)
+    async def edit_ontology(
+        name: Annotated[str, Field(description="Ontology to edit.")],
+        description: Annotated[str | None, Field(description="New description.")] = None,
+        ai_context: Annotated[str | dict[str, Any] | None, Field(description="New document-level AI context.")] = None,
+        prefixes: Annotated[dict[str, str] | None, Field(description="New QName prefixes, prefix to IRI.")] = None,
+        requires: Annotated[list[str] | None, Field(description="New document-level rule expressions.")] = None,
+        concepts: Annotated[list[dict[str, Any]] | None, Field(
+            description='Whole concepts to add or replace by name, each an entry of the root `concepts` list '
+                        '{"name", "type", ...}.',
+        )] = None,
+        remove_concepts: Annotated[list[str] | None, Field(description="Concepts to remove, by name.")] = None,
+        relationships: Annotated[list[dict[str, Any]] | None, Field(
+            description='Relationships to add or replace by name: {"concept", "relationship": {"name", "roles", '
+                        '"verbalizes", ...}}, each pattern naming every role once as {Concept} or {Concept:<role>}.',
+        )] = None,
+        remove_relationships: Annotated[list[str] | None, Field(
+            description="Relationships to remove, as Concept.name.",
+        )] = None,
+    ) -> str:
+        """Edit an ontology in place; the rest of its text stays as written. Refused when the result is invalid or breaks a stored mapping."""
+        edits = {k: v for k, v in {"description": description, "ai_context": ai_context, "prefixes": prefixes,
+                                   "requires": requires}.items() if v is not None}
+        notes: list[SlayerWarning] = []
+        try:
+            await storage.edit_ontology(name, concepts=concepts, remove_concepts=remove_concepts,
+                                        relationships=relationships, remove_relationships=remove_relationships,
+                                        warnings_out=notes, **edits)
+        except Exception as exc:
+            return _refusal(f"editing ontology '{name}'", exc)
+        return f"Ontology '{name}' edited." + _warning_lines(notes) + await _refreshed_concepts()
+
+    @tool(title="Delete ontology", hints=writes_store)
+    async def delete_ontology(
+        name: Annotated[str, Field(description="Ontology to delete.")],
+    ) -> str:
+        """Delete an ontology; refused while a stored mapping resolves against it."""
+        try:
+            deleted = await storage.delete_ontology(name)
+        except Exception as exc:
+            return _refusal(f"deleting ontology '{name}'", exc)
+        return f"Ontology '{name}' deleted." + await _refreshed_concepts() if deleted else f"Ontology '{name}' not found."
+
+    @tool(title="Create ontology mapping", hints=writes_store)
+    async def create_ontology_mapping(
+        data_source: Annotated[str, Field(description="The datasource whose datasets the mapping reads.")],
+        content: Annotated[str | dict[str, Any], Field(
+            description="A whole Ossie 0.3.0.dev0 mapping document, as YAML/JSON text or an object.",
+        )],
+    ) -> str:
+        """Store an Ossie mapping of a datasource under its own name: it populates a stored ontology's concepts from one semantic model of the datasource (or the datasource itself). Refused unless it resolves, and when another mapping of the datasource already relates that ontology and semantic model."""
+        warnings_out: list[SlayerWarning] = []
+        try:
+            text = content_text(content)
+            name = document_name(text)
+            notes = await storage.save_ontology_mapping_text(data_source=data_source, name=name, text=text,
+                                                             warnings_out=warnings_out)
+        except Exception as exc:
+            return _refusal("creating mapping", exc)
+        return (f"Mapping '{name}' stored in datasource '{data_source}'." + "".join(f"\nNote: {n}" for n in notes)
+                + _warning_lines(warnings_out) + await _refreshed_concepts(data_source))
+
+    @tool(title="Edit ontology mapping", hints=writes_store)
+    async def edit_ontology_mapping(
+        name: Annotated[str, Field(description="Mapping to edit.")],
+        data_source: Annotated[str, Field(description="Its datasource.")],
+        description: Annotated[str | None, Field(description="New description.")] = None,
+        ontology_ref: Annotated[dict[str, str] | None, Field(description='New ontology reference {"name", "iri"}.')] = None,
+        semantic_model_ref: Annotated[dict[str, str] | None, Field(
+            description='New semantic model reference {"name", "iri"}: a semantic model of the datasource, or the '
+                        "datasource's own name.",
+        )] = None,
+        concept_mappings: Annotated[list[dict[str, Any]] | None, Field(
+            description='Concept mappings to add or replace by concept, each {"concept", "object_mappings", '
+                        '"link_mappings"}.',
+        )] = None,
+        remove_concept_mappings: Annotated[list[str] | None, Field(
+            description="Concept mappings to remove, by concept.",
+        )] = None,
+    ) -> str:
+        """Edit a mapping in place; the rest of its text stays as written. Refused unless the result resolves."""
+        edits = {k: v for k, v in {"description": description, "ontology_ref": ontology_ref,
+                                   "semantic_model_ref": semantic_model_ref}.items() if v is not None}
+        warnings_out: list[SlayerWarning] = []
+        try:
+            notes = await storage.edit_ontology_mapping(name, data_source=data_source,
+                                                        concept_mappings=concept_mappings,
+                                                        remove_concept_mappings=remove_concept_mappings,
+                                                        warnings_out=warnings_out, **edits)
+        except Exception as exc:
+            return _refusal(f"editing mapping '{name}'", exc)
+        return (f"Mapping '{name}' edited." + "".join(f"\nNote: {n}" for n in notes) + _warning_lines(warnings_out)
+                + await _refreshed_concepts(data_source))
+
+    @tool(title="Delete ontology mapping", hints=writes_store)
+    async def delete_ontology_mapping(
+        name: Annotated[str, Field(description="Mapping to delete.")],
+        data_source: Annotated[str, Field(description="Its datasource.")],
+    ) -> str:
+        """Delete a mapping."""
+        try:
+            deleted = await storage.delete_ontology_mapping(name, data_source)
+        except Exception as exc:
+            return _refusal(f"deleting mapping '{name}'", exc)
+        if not deleted:
+            return f"Mapping '{name}' not found."
+        return f"Mapping '{name}' deleted." + await _refreshed_concepts(data_source)
+
+    @tool(title="Validate datasets", hints=reads_db)
     async def validate_datasets(
         data_source: Annotated[str | None, Field(description="Datasource to validate; omit for all.")] = None,
     ) -> str:
-        """Diff stored datasets against the live database schemas.
+        """Diff stored datasets against the live database schemas, and check them and their data against the stored ontologies.
 
-        Returns, as JSON, the deletes (fields, metrics, relationships, filters, whole datasets) needed to keep the stored datasets valid. Read-only.
+        Returns, as JSON, the deletes (fields, metrics, relationships, filters, whole datasets) needed to keep the stored datasets valid, and report-only ontology findings: identifier (a concept's identifier vs the dataset's keys), multiplicity (vs a relationship's cardinality), constraint, required_link and rule (data violating a requires rule, with samples), and what is not checked (not_checked: each rule, position, check or mapping SLayer cannot check, with a typed reason and its detail). Read-only.
         """
         if data_source is not None:
             # Fail loudly on an unknown name — an empty result is otherwise
@@ -1721,7 +2124,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             raise _db_tool_failure(exc) from exc
         return json.dumps([e.model_dump(mode="json") for e in entries], indent=2)
 
-    @tool()
+    @tool(title="Recommend population", hints=reads_store)
     async def recommend_population(
         items: Annotated[list[str], Field(
             description="Entity references: orders.revenue, customers.name, sum(orders.revenue), a saved metric's bare name, ...",
@@ -1739,7 +2142,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     ) -> str:
         """Recommend the population (a query's root dataset) for a set of dataset.field / metric items, with each item's reference path from that root, ready to drop into the query (a joined field comes back as customers.regions.name, a root-owned one as status; aggregations are kept).
 
-        The root is the dataset from which every item is reachable with the fewest relationship hops. With at least one field item, an aggregated item on a dataset with no relationship path to the root does not block it: its path is flagged unrelated (aggregated over that dataset's own rows). When none reaches everything, population is null and coverage lists the best partial roots for a multi-stage query.
+        The root is a field item's own dataset that alone reaches every other field item's dataset along declared many-to-one relationships, else the closest dataset determining the field items: the one every other dataset that determines them reaches them through. When several determine them and none is closest, population is null and a warning names them. With at least one field item, an aggregated item on a dataset with no relationship path to the root does not block it: its path is flagged unrelated (aggregated over that dataset's own rows). When none reaches everything, population is null and coverage lists the best partial roots for a multi-stage query.
 
         Call it once the item list is final; explore with search / inspect first.
         """
@@ -1755,29 +2158,31 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 items, data_source=data_source, root_hint=root_hint
             )
         except AmbiguousDatasetError as exc:
-            return _ambiguous_with_mcp_hint(exc)
+            return _ambiguous_with_mcp_hint(exc, read_only=read_only_storage)
         except ValueError as exc:
             return f"recommend_population failed: {exc}"
         if fmt == "json":
             return json.dumps(rec.model_dump(mode="json"), indent=2)
         return render_recommendation_markdown(rec)
 
-    @tool()
+    @tool(title="Delete datasource", hints=writes_store)
     async def delete_datasource(name: Annotated[str, Field(description="Datasource to delete.")]) -> str:
-        """Delete a datasource configuration."""
+        """Delete a datasource configuration and its ontology mappings, and strip it from memories' linked entities.
+        Its datasets are kept."""
         if await storage.delete_datasource(name):
             return f"Datasource '{name}' deleted."
         return f"Datasource '{name}' not found."
 
     # Ingestion
 
-    @tool()
+    @tool(title="Ingest datasource", hints=writes_db)
     async def ingest_datasource(
         datasource_name: Annotated[str, Field(description="An existing datasource (from list_datasources).")],
         include_tables: Annotated[str, Field(description="Comma-separated tables to ingest; empty for all.")] = "",
         schema_name: Annotated[str, Field(description='One schema, e.g. "public"; empty is the default schema.')] = "",
         schemas: Annotated[str, Field(
-            description="Comma-separated schemas; excludes schema_name and all_schemas.",
+            description='Comma-separated schemas; quote a name holding a dot or comma ("sales.v1"); '
+                        "excludes schema_name and all_schemas.",
         )] = "",
         all_schemas: Annotated[bool, Field(
             description="Every non-system schema; excludes schema_name and schemas.",
@@ -1785,14 +2190,14 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     ) -> str:
         """Discover a database's tables and create or additively update datasets from them.
 
-        Idempotent and additive: new fields and relationships are appended; existing definitions are never overwritten. Also returns the pending validate_datasets deletes.
+        Idempotent and additive: new fields and relationships are appended and nothing is deleted. Existing definitions are kept, except that an existing field may be re-typed to the type the database now reports; the result lists the stored definitions that re-type breaks. Also returns the pending validate_datasets deletes.
         """
 
         ds = await storage.get_datasource(datasource_name)
         if ds is None:
             return f"Datasource '{datasource_name}' not found."
 
-        schemas_list = [s.strip() for s in schemas.split(",") if s.strip()] or None
+        schemas_list = split_spelling_list(schemas) or None
         try:
             validate_scope_args(
                 schema=schema_name or None,
@@ -1821,7 +2226,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             result, schema_name=schema_name, ds=ds, client=client,
         )
 
-    @tool()
+    @tool(title="Set datasource priority", hints=writes_store)
     async def set_datasource_priority(
         priority: Annotated[list[str], Field(
             description="Existing datasource names, most preferred first; an empty list clears it.",
@@ -1836,7 +2241,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             return "Datasource priority cleared."
         return f"Datasource priority set: {list(priority)}."
 
-    @tool()
+    @tool(title="Get datasource priority", hints=reads_store)
     async def get_datasource_priority() -> str:
         """Return the datasource priority list (most preferred first), or [] when none is set."""
         priority = await storage.get_datasource_priority()
@@ -1851,11 +2256,11 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         a friendly text response (matches the existing convention of
         never raising back to the agent)."""
         if isinstance(exc, AmbiguousDatasetError):
-            return _ambiguous_with_mcp_hint(exc)
+            return _ambiguous_with_mcp_hint(exc, read_only=read_only_storage)
         prefix = f"{type(exc).__name__}: "
         return f"Error: {exc}" if str(exc).startswith(prefix) else f"Error: {prefix}{exc}"
 
-    @tool()
+    @tool(title="Save memory", hints=hints(read_only=False, destructive=True, idempotent=False, open_world=False))
     async def save_memory(
         learning: Annotated[str, Field(description="The note text; required, non-empty.")],
         linked_entities: Annotated[Any, Field(
@@ -1894,7 +2299,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             return _format_resolution_error(exc)
         return response.model_dump_json(indent=2)
 
-    @tool()
+    @tool(title="Forget memory", hints=writes_store)
     async def forget_memory(
         id: Annotated[Any, Field(description="The memory_id returned by save_memory (a legacy int is accepted).")],  # noqa: A002 — MCP arg name
     ) -> str:
@@ -1912,10 +2317,12 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     # field-hit hook can auto-refresh stale categorical fields.
     search_service = SearchService(storage=storage, engine=engine)
 
-    @tool()
+    @tool(title="Search memories and entities", hints=reads_db)
     async def search(
         entities: Annotated[list[str] | None, Field(
-            description="Entity references; ranks memories tagged with overlapping entities.",
+            description=("Entity references; ranks memories tagged with overlapping entities. concept:<Concept> or "
+                         "concept:<Ontology>.<Concept> selects every field and dataset mapped to that ontology concept "
+                         "or a subtype."),
         )] = None,
         query: Annotated[Any, Field(
             description="A query object whose entities are extracted and searched like entities.",
@@ -2002,6 +2409,8 @@ def _json_metadata(result: SlayerResponse) -> dict[str, Any]:
             meta["population"] = result.population
         meta["population_inferred"] = True
         meta["row_sources"] = list(result.row_sources)
+    if result.time_zone is not None:
+        meta["time_zone"] = result.time_zone
     return meta
 
 
@@ -2013,6 +2422,7 @@ def _text_envelope(result: SlayerResponse, fmt: str, body: str) -> str:
         return (
             _population_comment(population)
             + ("" if not sources else f"# row sources: {', '.join(sources)}\n")
+            + ("" if result.time_zone is None else f"# time zone: {result.time_zone}\n")
             + _csv_attribute_comments(result)
             + _csv_warning_comments(result)
             + body
@@ -2022,6 +2432,7 @@ def _text_envelope(result: SlayerResponse, fmt: str, body: str) -> str:
         + _attributes_footer(result.attributes)
         + _population_footer(population)
         + _row_sources_footer(sources, after_population=population is not None)
+        + ("" if result.time_zone is None else f"\n\nTime zone: {result.time_zone}")
         + _format_warnings(result)
     )
 
@@ -2046,34 +2457,9 @@ def _format_csv(data: list[dict[str, Any]], columns: list[str]) -> str:
     return "\n".join(lines)
 
 
-def _cap_rows(result: SlayerResponse, *, hint: str) -> None:
-    """Slice past-cap rows and append the truncation notice. No-limit paths only."""
-    if len(result.data) <= _MCP_ROW_CAP:
-        return
-    result.data = result.data[:_MCP_ROW_CAP]
-    result.warnings = [
-        *result.warnings,
-        ResponseTruncationWarning(returned_rows=_MCP_ROW_CAP, hint=hint),
-    ]
-
-
-def _cap_leaf(query: "SlayerQuery | dict") -> "tuple[SlayerQuery | dict, bool]":
-    """Push ``limit = cap + 1`` into one query object with no limit; returns
-    ``(query_or_capped, capped)`` and never mutates the caller's input."""
-    limit = query.limit if isinstance(query, SlayerQuery) else query.get("limit")
-    if limit is not None:
-        return query, False
-    capped = (
-        query.model_copy(update={"limit": _MCP_ROW_CAP + 1})
-        if isinstance(query, SlayerQuery)
-        else {**query, "limit": _MCP_ROW_CAP + 1}
-    )
-    return capped, True
-
-
 def _apply_mcp_row_cap(
-    query: "str | SlayerQuery | dict | Sequence[SlayerQuery | dict]",
-) -> "tuple[str | SlayerQuery | dict | list[SlayerQuery | dict], bool, str]":
+    query: "str | SlayerQuery | dict | Sequence[SlayerQuery | SetQuery | dict]",
+) -> "tuple[str | SlayerQuery | SetQuery | dict | list[SlayerQuery | SetQuery | dict], bool, str]":
     """Push the default row cap into the root query when the caller set no limit.
 
     Returns ``(query_to_execute, capped, hint)``. A run-by-name string is opaque,
@@ -2084,11 +2470,11 @@ def _apply_mcp_row_cap(
     if isinstance(query, str):
         return query, True, _CAP_HINT
     if isinstance(query, (SlayerQuery, dict)):
-        capped_query, capped = _cap_leaf(query)
+        capped_query, capped = cap_leaf(query, rows=_MCP_ROW_CAP)
         return capped_query, capped, _CAP_HINT
     stages = list(query)
     if stages:
-        capped_root, capped = _cap_leaf(stages[-1])
+        capped_root, capped = cap_leaf(stages[-1], rows=_MCP_ROW_CAP)
         return [*stages[:-1], capped_root], capped, _NESTED_CAP_HINT
     return stages, False, _CAP_HINT
 

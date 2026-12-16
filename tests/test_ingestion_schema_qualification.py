@@ -44,16 +44,20 @@ from slayer.live_schema.schema_drift import (
     LiveTable,
     DatasetAddition,
     _live_schema_refs,
+    LiveTables,
     _resolve_live_table,
     validate_datasource,
 )
 from slayer.live_schema.schema_scope import (
+    SchemaContext,
     SchemaEnumerationError,
+    SchemaRef,
     resolve_ingest_scope,
 )
 from slayer.mcp.server import _fetch_tables, create_mcp_server
 from slayer.database.client import DelegatingSqlClient, SlayerSQLClient
 from slayer.sql.dialects import DuckdbDialect, ReflectedColumn, TableKeys, dialect_for_sa_backend
+from slayer.sql.dialects.reflection import SchemaLocation
 from slayer.database import engine_factory
 from slayer.storage.sqlite_conn import transaction
 from slayer.live_schema.type_refinement import _parse_sql_table_with_default_schema
@@ -412,10 +416,10 @@ class TestAttachedCatalogs:
                 client=client, requested=None,
                 all_schemas=True, datasource_schema=None,
             )
-            names = {r.name for r in scope.schemas}
+            names = {_at(r).name for r in scope.schemas}
             assert "main" in names
             assert "openfda_rest" in names
-            assert all(r.catalog == "att_main" for r in scope.schemas)
+            assert all(_at(r).catalog == "att_main" for r in scope.schemas)
             # aaa is a foreign catalog → reported as skipped, never silent, with
             # an actionable reason that names the catalog and the fix.
             aaa_skip = next(s for s in scope.skipped if s.token == "aaa.main")
@@ -431,7 +435,8 @@ class TestAttachedCatalogs:
                 all_schemas=False, datasource_schema=None,
             )
             assert len(scope.schemas) == 1
-            assert scope.schemas[0].token == "att_main.main"
+            location = _at(scope.schemas[0])
+            assert (location.catalog, location.name) == ("att_main", "main")
             assert scope.schemas[0].is_default is True
 
     def test_columns_read_from_a_qualified_schema(self, attached_paths) -> None:
@@ -565,7 +570,7 @@ class TestScopeResolution:
 
     async def test_bare_resolves_to_the_default_and_hints_the_rest(self, basic_db) -> None:
         scope = await self._scope(basic_db)
-        assert [r.name for r in scope.schemas] == ["main"]
+        assert [_at(r).name for r in scope.schemas] == ["main"]
         assert scope.schemas[0].is_default is True
         assert "openfda_rest" in scope.other_schemas
 
@@ -577,7 +582,7 @@ class TestScopeResolution:
 
     async def test_multi_request_is_not_verbatim(self, basic_db) -> None:
         scope = await self._scope(basic_db, requested=["main", "openfda_rest"])
-        by_name = {r.name: r for r in scope.schemas}
+        by_name = {_at(r).name: r for r in scope.schemas}
         assert by_name["main"].explicit is False
         assert by_name["main"].qualify("t", dialect=DuckdbDialect()) == "t"               # default bare
         assert by_name["openfda_rest"].qualify("t", dialect=DuckdbDialect()) == "openfda_rest.t"
@@ -858,8 +863,8 @@ class TestSelfHeal:
         self, same_name_db, tmp_path
     ) -> None:
         """A fresh DEFAULT-schema-qualified ``main.reports`` (from explicit
-        ``--schema main``) heals a persisted bare ``reports`` rather than being
-        treated as a cross-schema conflict — main IS the default (§3.6)."""
+        ``--schema main``) names the same table as a persisted bare ``reports``:
+        it is updated in place, its stored spelling kept, never a conflict."""
         storage = YAMLStorage(base_dir=str(tmp_path / "store"))
         ds = _ds(same_name_db)
         await storage.save_datasource(ds)
@@ -871,7 +876,7 @@ class TestSelfHeal:
             datasource=ds, storage=storage, schemas=["main"],   # verbatim → main.reports
         )
         healed = await storage.get_dataset("reports", data_source="ds")
-        assert healed.sql_table == "main.reports"
+        assert healed.sql_table == "reports"
         assert {c.name for c in healed.fields} == {"a"}         # still main's table
 
 
@@ -1029,7 +1034,7 @@ class TestValidateModels:
 
         async def _maybe_raise(**kwargs):
             ref = kwargs.get("ref")
-            if ref is not None and getattr(ref, "name", None) == "openfda_rest":
+            if ref is not None and _at(ref).name == "openfda_rest":
                 raise sa.exc.OperationalError("boom", {}, Exception())
             return await real(**kwargs)
 
@@ -1093,14 +1098,10 @@ class TestValidateModels:
         )
         await storage.save_dataset(model)
 
-        real = drift_mod.resolve_ingest_scope
+        async def _no_enumerate(_client):
+            return None  # simulated least-privilege connection: the schema list cannot be read
 
-        async def _no_enumerate(**kwargs):
-            if kwargs.get("all_schemas"):
-                raise SchemaEnumerationError("simulated least-privilege connection")
-            return await real(**kwargs)
-
-        monkeypatch.setattr(drift_mod, "resolve_ingest_scope", _no_enumerate)
+        monkeypatch.setattr(drift_mod, "listed_schema_locations", _no_enumerate)
         to_delete = await self._validate(ds, [model])
         assert to_delete                                              # verdict, not a skip
         assert not [e for e in to_delete if e.tool == "delete_dataset"]  # table resolved
@@ -1124,14 +1125,10 @@ class TestValidateModels:
         )
         await storage.save_dataset(model)
 
-        real = drift_mod.resolve_ingest_scope
+        async def _no_enumerate(_client):
+            return None  # simulated least-privilege connection: the schema list cannot be read
 
-        async def _no_enumerate(**kwargs):
-            if kwargs.get("all_schemas"):
-                raise SchemaEnumerationError("simulated least-privilege connection")
-            return await real(**kwargs)
-
-        monkeypatch.setattr(drift_mod, "resolve_ingest_scope", _no_enumerate)
+        monkeypatch.setattr(drift_mod, "listed_schema_locations", _no_enumerate)
         to_delete = await self._validate(ds, [model])
         assert not [e for e in to_delete if e.tool == "delete_dataset"]
 
@@ -1163,16 +1160,27 @@ class TestValidateModels:
         for m in models:
             await storage.save_dataset(m)
 
-        real = drift_mod.resolve_ingest_scope
+        async def _no_enumerate(_client):
+            return None  # simulated least-privilege connection: the schema list cannot be read
 
-        async def _no_enumerate(**kwargs):
-            if kwargs.get("all_schemas"):
-                raise SchemaEnumerationError("simulated least-privilege connection")
-            return await real(**kwargs)
-
-        monkeypatch.setattr(drift_mod, "resolve_ingest_scope", _no_enumerate)
+        monkeypatch.setattr(drift_mod, "listed_schema_locations", _no_enumerate)
         to_delete = await self._validate(ds, models)
         assert not [e for e in to_delete if e.tool == "delete_dataset"]
+
+
+def _at(ref: SchemaRef) -> SchemaLocation:
+    """``ref``'s location, which every ref these tests read has."""
+    assert ref.location is not None
+    return ref.location
+
+
+def _resolve(*, sql_table: str, live_tables: dict, dialect) -> LiveTable | None:
+    """``_resolve_live_table`` over a map keyed by the ``sql_table`` spellings in ``live_tables`` (current catalog
+    ``cat``, default schema ``main``)."""
+    ctx = SchemaContext(ds_type=dialect.sqlglot_name, current_catalog="cat", default_schema="main")
+    keyed = LiveTables(ctx=ctx, by_identity={key: v for k, v in live_tables.items()
+                                             if (key := ctx.table_identity(k)) is not None})
+    return _resolve_live_table(sql_table=sql_table, live_tables=keyed)
 
 
 class TestLiveTableResolution:
@@ -1186,7 +1194,7 @@ class TestLiveTableResolution:
 
     def test_three_part_resolves_via_last_two_segments(self) -> None:
         live = self._live()
-        assert _resolve_live_table(
+        assert _resolve(
             sql_table="cat.schema.tbl", live_tables={"schema.tbl": live}, dialect=DuckdbDialect()
         ) is live
 
@@ -1194,7 +1202,7 @@ class TestLiveTableResolution:
         """A legacy unqualified dataset finds its default-schema live table (which
         ``_collect_live_tables`` keys bare)."""
         live = self._live()
-        assert _resolve_live_table(
+        assert _resolve(
             sql_table="orders", live_tables={"orders": live}, dialect=DuckdbDialect()
         ) is live
 
@@ -1202,7 +1210,7 @@ class TestLiveTableResolution:
         """An explicit ``main.orders`` resolves because the default schema is
         dual-keyed (bare AND qualified) in the live map."""
         live = self._live()
-        assert _resolve_live_table(
+        assert _resolve(
             sql_table="main.orders", live_tables={"main.orders": live}, dialect=DuckdbDialect()
         ) is live
 
@@ -1212,13 +1220,13 @@ class TestLiveTableResolution:
         same-named default ``orders`` twin — which would silently hide the drop.
         The pre-fix ``full → last-two → last-one`` walk returned the bare twin."""
         live = self._live()
-        assert _resolve_live_table(
+        assert _resolve(
             sql_table="analytics.orders", live_tables={"orders": live}, dialect=DuckdbDialect()
         ) is None
 
     def test_quoted_identifier_is_unquoted(self) -> None:
         live = self._live()
-        assert _resolve_live_table(
+        assert _resolve(
             sql_table='prod."Company"', live_tables={"prod.Company": live}, dialect=DuckdbDialect()
         ) is live
 
@@ -1227,13 +1235,12 @@ class TestLiveTableResolution:
         schema must carry the current catalog on DuckDB, else the bare token
         re-arms the cross-catalog sweep. Pre-fix the ref's catalog was None."""
         async with _client(_ds(basic_db)) as client:
-            refs = await _live_schema_refs(
+            scope = await _live_schema_refs(
                 client=client, datasource=_ds(basic_db),
-                schema="openfda_rest",
+                locations=[SchemaLocation(name="openfda_rest")],
             )
-            assert len(refs) == 1
-            assert refs[0].catalog is not None
-            assert refs[0].token == f"{refs[0].catalog}.openfda_rest"
+            (ref,) = [r for r in scope.refs if _at(r).name == "openfda_rest"]
+            assert _at(ref).catalog is not None
 
 
 # ===========================================================================

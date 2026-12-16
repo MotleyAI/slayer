@@ -9,6 +9,8 @@ the Postgres catalog queries duckdb-engine inherits.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime, time
+from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 import sqlglot
@@ -18,6 +20,7 @@ from sqlglot.errors import SqlglotError
 from sqlglot.expressions.core import Expression
 from sqlalchemy.engine.url import URL
 
+from slayer.core.keys import WindowKey
 from slayer.core.json_path import JsonPath
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.core.enums import DataType
@@ -36,17 +39,26 @@ from slayer.sql.dialects.base import (
     lit,
     pad_fill,
     text_try_cast,
+    at_time_zone,
+    iso_text,
+    time_precision,
 )
+from slayer.sql.dialects.connection import file_database_url
 from slayer.sql.dialects.patterns import RE2, RegexFlavour
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
+    NameEquality,
+    ObjectListing,
     ReflectedColumn,
     ReflectedForeignKey,
     ResultColumnType,
+    SchemaLocation,
     TableKeys,
+    TableLocation,
     all_of,
     best_effort,
     call,
+    clean_comment,
     col,
     column_from_type_string,
     eq_literal,
@@ -75,19 +87,50 @@ def _compact(values: Expression) -> Expression:
     )])
 
 
+def _exact_operand(value: Expression) -> Expression:
+    """``value`` as DOUBLE: DuckDB interpolates a DECIMAL percentile in floating point, then truncates to its scale."""
+    return exp.Cast(this=value.copy(), to=exp.DataType.build("DOUBLE"))
+
+
 # DuckDB's JSON is VARCHAR-backed and comparable, unlike Postgres ``json``.
 _TYPE_NAME_OVERRIDES = {"JSON": DataType.STRING}
 
 
-def _scope(*, table: str, schema: str | None, catalog: str | None) -> list[Expression]:
-    """One table of one schema of one catalog; unset parts are the connection's current ones."""
+def _schema_scope(*, schema: str | None, catalog: str | None) -> list[Expression]:
+    """One schema of one catalog; unset parts are the connection's current ones."""
     return [
-        eq_literal(col("table_name"), table),
         eq_literal(col("schema_name"), schema) if schema
         else exp.EQ(this=col("schema_name"), expression=call("current_schema")),
         eq_literal(col("database_name"), catalog) if catalog
         else exp.EQ(this=col("database_name"), expression=call("current_database")),
     ]
+
+
+def _scope(*, table: str, schema: str | None, catalog: str | None) -> list[Expression]:
+    """One table of one schema of one catalog; unset parts are the connection's current ones."""
+    return [eq_literal(col("table_name"), table), *_schema_scope(schema=schema, catalog=catalog)]
+
+
+def _relation_names(
+    connection: CatalogConnection | None, *, function: str, name_field: str, scope: list[Expression],
+) -> list[str]:
+    """The non-internal relation names ``function()`` lists in ``scope``, ordered."""
+    query = (
+        exp.select(col(name_field)).from_(table_function(function))
+        .where(all_of([*scope, exp.Not(this=col("internal"))])).order_by(col(name_field))
+    )
+    return [name for (name,) in fetch(connection, query, dialect="duckdb")]
+
+
+def _relation_comments(connection: CatalogConnection | None, *, location: TableLocation) -> list[tuple[Any, ...]]:
+    """The comment of each table or view at ``location``."""
+    rows: list[tuple[Any, ...]] = []
+    for function, name_field in (("duckdb_tables", "table_name"), ("duckdb_views", "view_name")):
+        scope = [eq_literal(col(name_field), location.name),
+                 *_schema_scope(schema=location.schema_name, catalog=location.catalog)]
+        query = exp.select(col("comment")).from_(table_function(function)).where(all_of(scope))
+        rows.extend(fetch(connection, query, dialect="duckdb"))
+    return rows
 
 
 def _plain_index_columns(sql: str | None) -> list[str] | None:
@@ -110,14 +153,18 @@ def _plain_index_columns(sql: str | None) -> list[str] | None:
 
 class DuckdbDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = True
+    windowed_holistic: ClassVar[frozenset[str]] = frozenset({"count_distinct", "median", "percentile_cont"})
     sqlglot_name: str = "duckdb"
     number_cast_rounds: ClassVar[bool] = True
+    #: An unsigned HUGEINT stays below 10^39.
+    _WIDEST_INTEGER: ClassVar[tuple[str, int]] = ("HUGEINT", 38)
     array_cast_types: ClassVar[bool] = True
     unsigned_cast_types: ClassVar[frozenset[DType]] = frozenset({
         exp.DataType.Type.UTINYINT, exp.DataType.Type.USMALLINT, exp.DataType.Type.UINT, exp.DataType.Type.UBIGINT,
     })
     vendor_cast_types: ClassVar[frozenset[DType]] = frozenset({exp.DataType.Type.INT128})
     ilike_native: ClassVar[bool] = True
+    set_all_native: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"duckdb"})
     sa_backend_names: frozenset[str] = frozenset({"duckdb"})
     explain_prefix: str | None = "EXPLAIN ANALYZE"
@@ -125,8 +172,12 @@ class DuckdbDialect(SqlDialect):
     log2_native: bool = True
     max_identifier_bytes: int | None = 256  # safe documented ceiling
     approx_count_distinct_native: bool = True
+    approx_percentile_native: bool = True
     url_scheme: str | None = "duckdb"
     catalog_qualified_schema_tokens: bool = True
+    system_catalogs: ClassVar[frozenset[str]] = frozenset({"system", "temp"})
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema", "pg_catalog"})
+    name_equality: ClassVar[NameEquality] = NameEquality.uniform("ascii")
     regex_flavour: ClassVar[Optional[RegexFlavour]] = RE2
     database_name: ClassVar[str] = "DuckDB"
     native_lists: ClassVar[bool] = True
@@ -135,8 +186,48 @@ class DuckdbDialect(SqlDialect):
         "REVERSE", "CONCAT_WS", "CHR", "ASCII", "SPLIT_PART", "PI", "CBRT", "GREATEST", "LEAST",
     })
 
+    def window_call(self, key: WindowKey, args: list[Expression], *, input_type: Optional[DataType] = None) -> Expression:
+        """``PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)`` windows only as ``quantile_cont(x, p)``; continuous
+        percentiles read a DOUBLE operand."""
+        if key.function == "percentile_cont":
+            return exp.Anonymous(this="quantile_cont", expressions=[_exact_operand(args[0]), *args[1:]])
+        if key.function == "median":
+            args = [_exact_operand(args[0]), *args[1:]]
+        return super().window_call(key, args, input_type=input_type)
+
+    def build_percentile(
+        self, p: Expression, col_expr: Expression, *, input_type: Optional[DataType] = None,
+    ) -> Expression:
+        """The base percentile over a DOUBLE operand."""
+        return super().build_percentile(p=p, col_expr=_exact_operand(col_expr), input_type=input_type)
+
+    def convert_zone(self, value: Expression, *, source: Optional[ZoneInfo], target: ZoneInfo) -> Expression:
+        """``(v AT TIME ZONE S) AT TIME ZONE Q``; an instant: ``v AT TIME ZONE Q``."""
+        return at_time_zone(value, source=source, target=target)
+
+    def instant_literal(self, value: datetime) -> Optional[Expression]:
+        return exp.Cast(this=exp.Literal.string(f"{iso_text(value)}+00:00"), to=exp.DataType.build("TIMESTAMPTZ"))
+
     def build_try_cast(self, value: Expression, to: exp.DataType) -> Expression:
         return text_try_cast(value, to)
+
+    time_of_day_parts: ClassVar[bool] = True
+    # ``TRY_CAST('24:00:00' AS TIME)`` is ``24:00:00`` here.
+    time_of_day_range_check: ClassVar[bool] = True
+    rounds_time_precision: ClassVar[bool] = True
+
+    def build_time_cast(
+        self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool,
+    ) -> Expression:
+        """``TIME`` takes no precision here: a ``TIME(p)`` cast is rounded to ``p`` digits."""
+        digits = time_precision(to)
+        cast = super().build_time_cast(value, self.time_of_day_type(), source=source, try_=try_)
+        if digits is None or digits >= 6:
+            return cast
+        unit = lit(10 ** (6 - digits))
+        rounded = exp.Mul(this=exp.Round(this=exp.Div(this=anon("EPOCH_US", cast), expression=unit)), expression=unit.copy())
+        micros = exp.Cast(this=rounded, to=exp.DataType.build("BIGINT"))
+        return exp.Add(this=self.build_time_literal(time(0, 0)), expression=anon("TO_MICROSECONDS", micros))
 
     def build_text_call(self, fn: TextFn, args: tuple[Expression, ...]) -> Expression:
         """``left`` / ``right`` / ``lpad`` / ``rpad`` / ``repeat`` are native with the reference meaning."""
@@ -161,6 +252,13 @@ class DuckdbDialect(SqlDialect):
     ) -> Expression:
         return anon("REGEXP_REPLACE", value, self.regex_text(pattern, case_insensitive=case_insensitive),
                     self.replacement_text(replacement), lit("g"))
+
+    def build_regexp_count(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
+        return anon("LEN", anon("REGEXP_EXTRACT_ALL", value, self.regex_text(pattern, case_insensitive=case_insensitive)))
+
+    def build_trunc(self, value: Expression, digits: Expression, *, integer: bool) -> Expression:
+        """``TRUNC(x, d)`` arrived in DuckDB 1.5."""
+        return self.rounded_trunc(value, digits, integer=integer)
 
     def build_json_value(self, value: Expression, path: JsonPath, native: bool) -> Expression:
         text = lit(path.text)
@@ -205,6 +303,48 @@ class DuckdbDialect(SqlDialect):
 
     def current_catalog_sql(self) -> str | None:
         return "SELECT current_database()"
+
+    # Schemas and relations come from DuckDB's catalog functions: duckdb_engine's Inspector splits a dotted name.
+
+    def reflect_schema_locations(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+    ) -> list[SchemaLocation]:
+        query = (
+            exp.select(col("database_name"), col("schema_name")).from_(table_function("duckdb_schemas"))
+            .where(exp.Not(this=call("starts_with", col("schema_name"), exp.Literal.string("pg_"))))
+            .order_by(col("database_name"), col("schema_name"))
+        )
+        return [SchemaLocation(name=name, catalog=catalog)
+                for catalog, name in fetch(connection, query, dialect=self.sqlglot_name)]
+
+    def reflect_schema_objects(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+        location: SchemaLocation | None,
+    ) -> ObjectListing:
+        def scope() -> list[Expression]:
+            return _schema_scope(schema=location.name if location else None,
+                                 catalog=location.catalog if location else None)
+
+        return ObjectListing(
+            tables=_relation_names(connection, function="duckdb_tables", name_field="table_name", scope=scope()),
+            views=_relation_names(connection, function="duckdb_views", name_field="view_name", scope=scope()),
+        )
+
+    def reflect_table_comment(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+        location: TableLocation,
+    ) -> str | None:
+        rows = _relation_comments(connection, location=location)
+        return clean_comment(rows[0][0]) if rows else None
+
+    def reflect_table_exists(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+        location: TableLocation,
+    ) -> bool:
+        return bool(_relation_comments(connection, location=location))
+
+    def build_connection_url(self, datasource: DatasourceConfig) -> str:
+        return file_database_url(datasource)
 
     def local_database(self, url: URL) -> LocalDatabase:
         database = url.database or ""

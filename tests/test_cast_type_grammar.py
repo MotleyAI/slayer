@@ -53,8 +53,7 @@ async def _refused(expr: str, *, dialect: str, needle: str) -> None:
 
 def _bind(text: str, *, dialect: str) -> ValueKey:
     bundle = ResolvedSourceBundle(dialect=dialect, population=ORDERS, referenced_datasets=[customers_dataset()])
-    return bind_expr(parse_expr(text), scope=DatasetScope(population=ORDERS), bundle=bundle,
-                     allow_metrics=True).value_key
+    return bind_expr(parse_expr(text), scope=DatasetScope(population=ORDERS), bundle=bundle).value_key
 
 
 def _planned_type(text: str, *, dialect: str) -> DataType | None:

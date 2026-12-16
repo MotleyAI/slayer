@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 
-from slayer.core.keys import REGROUP_LEAF_PREFIX, AggregateKey, FieldKey, Grain
+from slayer.core.keys import AggregateKey, AttachedKey, FieldKey, Grain
 from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
@@ -104,10 +104,8 @@ class TestCombinedAttachReplacesCrossModelPlan:
         assert sub.original_key.partition_keys == Grain.of(
             {FieldKey(path=(), leaf="region")}
         )
-        # ...swapped for a reserved-leaf placeholder ColumnKey...
-        assert isinstance(sub.placeholder, FieldKey)
-        assert sub.placeholder.path == ()
-        assert sub.placeholder.leaf.startswith(REGROUP_LEAF_PREFIX)
+        # ...swapped for an attached value...
+        assert isinstance(sub.placeholder, AttachedKey)
         # ...that resolves to an aggregate slot inside the producer.
         producer_agg_ids = {s.id for s in rap.producer_plan.aggregate_slots}
         assert sub.producer_slot_id in producer_agg_ids
@@ -229,10 +227,10 @@ class TestCoexistenceWithIsolatedFamilies:
         # target-rooted regroup producer, so it coexists as a SECOND combined
         # attach rather than a top-level cross-dataset plan.
         assert len(planned.regroup_attach_plans) == 2
-        # One local producer (rooted at the consumer → None) + one target-rooted
+        # One local producer (rooted at the consumer ``orders``) + one target-rooted
         # cross-dataset producer rooted at ``customers``.
-        roots = {rap.producer_root_dataset for rap in planned.regroup_attach_plans}
-        assert roots == {None, "customers"}, roots
+        roots = {rap.producer_root for rap in planned.regroup_attach_plans}
+        assert roots == {"orders", "customers"}, roots
         assert "__regroup__" not in await gen(q)
 
     async def test_combined_attach_plus_windowed_measure(self) -> None:

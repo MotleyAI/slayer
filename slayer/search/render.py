@@ -39,10 +39,13 @@ from slayer.core.models import (
     DatasetMetric,
     SlayerDataset,
     field_type_text,
+    listed,
 )
 from slayer.core.semantic_model import AIContext, AIContextObject, ModelScopedMetric
 from slayer.core.vocabulary import name_twins
 from slayer.memories.models import Memory
+from slayer.ontology.use import Annotations
+from slayer.search.concepts import dataset_concept_lines, field_concept_lines
 
 
 class RenderedEntity(BaseModel):
@@ -135,9 +138,9 @@ def render_datasource_pair(
 # ---------------------------------------------------------------------------
 
 
-def render_dataset_text(*, dataset: SlayerDataset) -> str:
+def render_dataset_text(*, dataset: SlayerDataset, concepts: Annotations | None = None) -> str:
     """Dataset doc: own metadata, non-named children in full, named children
-    by name + kind only."""
+    by name + kind only, then its ontology concepts."""
     lines: list[str] = [
         f"Dataset: {dataset.data_source}.{dataset.name}",
     ]
@@ -165,17 +168,17 @@ def render_dataset_text(*, dataset: SlayerDataset) -> str:
     if dataset.filters:
         # Non-named children: include each filter expression in full.
         lines.append("Filters: " + "; ".join(dataset.filters))
-    visible_fields = [c for c in dataset.fields if not c.hidden]
+    visible_fields = dataset.listed_fields
     if visible_fields:
         lines.append(
             "Fields: " + _named_children_csv(
                 [(c.name, "field") for c in visible_fields]
             )
         )
-    if dataset.metrics:
+    if dataset.listed_metrics:
         lines.append(
             "Metrics: " + _named_children_csv(
-                [(m.name or "", "metric") for m in dataset.metrics if m.name]
+                [(m.name or "", "metric") for m in dataset.listed_metrics if m.name]
             )
         )
     if dataset.aggregations:
@@ -195,6 +198,7 @@ def render_dataset_text(*, dataset: SlayerDataset) -> str:
         for j in dataset.relationships:
             pairs = "; ".join(f"{src}={tgt}" for src, tgt in j.column_pairs)
             lines.append(f"Relationship keys to {j.to}: {pairs}")
+    lines.extend(dataset_concept_lines(concepts, dataset=dataset))
     return "\n".join(lines)
 
 
@@ -211,7 +215,7 @@ def _definition_lines(field: DatasetField) -> list[str]:
     if portable and portable.strip() != field.name:
         lines.append(f"Expression: {portable}")
     if expression is not None and not isinstance(expression, str):
-        lines.extend(f"Expression ({e.dialect}): {e.expression}" for e in expression.dialects or [])
+        lines.extend(f"Expression ({e.dialect}): {e.expression}" for e in expression.nonportable_dialects or [])
     if field.sql:
         lines.append(f"SQL: {field.sql}")
     return lines
@@ -232,8 +236,8 @@ def _sample_lines(field: DatasetField) -> list[str]:
     return lines
 
 
-def render_field_text(*, dataset: SlayerDataset, field: DatasetField) -> str:
-    """Field doc: parent qualifier + per-field metadata + cached sample."""
+def render_field_text(*, dataset: SlayerDataset, field: DatasetField, concepts: Annotations | None = None) -> str:
+    """Field doc: parent qualifier + per-field metadata + cached sample + ontology concepts."""
     lines: list[str] = [
         f"Field: {dataset.data_source}.{dataset.name}.{field.name}",
         f"Type: {field_type_text(field)}",
@@ -242,10 +246,12 @@ def render_field_text(*, dataset: SlayerDataset, field: DatasetField) -> str:
         lines.append(f"Description: {field.description}")
     if ai := meta_ai_context_text(field.meta):
         lines.append(f"AI context: {ai}")
-    if field.label:
-        lines.append(f"Label: {field.label}")
+    lines.extend(label_lines(field))
+    lines.extend(presentation_lines(field))
     if field.format:
         lines.append(f"Format: {field.format}")
+    if field.time_zone:
+        lines.append(f"Time zone: {field.time_zone}")
     if field.allowed_aggregations:
         lines.append("Allowed aggregations: " + ", ".join(field.allowed_aggregations))
     lines.extend(_definition_lines(field))
@@ -256,6 +262,7 @@ def render_field_text(*, dataset: SlayerDataset, field: DatasetField) -> str:
         lines.append("Primary key: yes")
     if field.load_warning:
         lines.append(f"Load warning: {field.load_warning}")
+    lines.extend(field_concept_lines(concepts, dataset=dataset, field=field.name))
     return "\n".join(lines)
 
 
@@ -276,6 +283,7 @@ def render_metric_text(*, dataset: SlayerDataset, metric: DatasetMetric) -> str:
         lines.append(f"AI context: {ai}")
     if metric.label:
         lines.append(f"Label: {metric.label}")
+    lines.extend(presentation_lines(metric))
     if metric.load_warning:
         lines.append(f"Load warning: {metric.load_warning}")
     return "\n".join(lines)
@@ -286,7 +294,7 @@ def expression_text(expression: Expression | None) -> str:
     portable = portable_text(expression)
     if portable is not None or not isinstance(expression, ExpressionObject):
         return portable or ""
-    return "; ".join(f"{e.dialect}: {e.expression}" for e in expression.dialects or [])
+    return "; ".join(f"{e.dialect}: {e.expression}" for e in expression.nonportable_dialects or [])
 
 
 def ai_context_text(ai_context: AIContext | dict[str, Any] | None) -> str:
@@ -327,11 +335,35 @@ def render_model_scoped_metric_text(*, metric: ModelScopedMetric) -> str:
     ]
     if metric.description:
         lines.append(f"Description: {metric.description}")
+    if metric.label:
+        lines.append(f"Label: {metric.label}")
+    lines.extend(presentation_lines(metric))
     if ai := ai_context_text(metric.ai_context):
         lines.append(f"AI context: {ai}")
     if metric.load_warning:
         lines.append(f"Load warning: {metric.load_warning}")
     return "\n".join(lines)
+
+
+def label_lines(member: Any) -> list[str]:
+    """A field's or metric's display label and its Ossie ``label`` (a categorization), each when set."""
+    out = [f"Label: {member.label}"] if getattr(member, "label", None) else []
+    ossie = (getattr(member, "meta", None) or {}).get("osi_label")
+    return [*out, f"Ossie label: {ossie}"] if ossie else out
+
+
+def presentation_lines(member: Any) -> list[str]:
+    """A field's or metric's set presentation metadata, one line each."""
+    out = []
+    if groups := getattr(member, "group_labels", None):
+        out.append("Groups: " + ", ".join(groups))
+    if suggested := getattr(member, "default_aggregation", None):
+        out.append(f"Suggested aggregation: {suggested}")
+    if bucket := getattr(member, "default_time_granularity", None):
+        out.append(f"Suggested time bucket: {bucket}")
+    if direction := getattr(member, "desired_direction", None):
+        out.append(f"Desired direction: {direction}")
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -419,7 +451,7 @@ def render_memory_text_for_embedding(*, memory: Memory) -> str:
 
 
 def collect_dataset_entity_pairs(
-    *, dataset: SlayerDataset, include_hidden: bool = False
+    *, dataset: SlayerDataset, include_hidden: bool = False, concepts: Annotations | None = None,
 ) -> list[RenderedEntity]:
     """Walk a dataset's subtree (dataset + fields + named metrics
     + custom aggregations) into the unified ``RenderedEntity`` shape.
@@ -448,20 +480,20 @@ def collect_dataset_entity_pairs(
     out: list[RenderedEntity] = [RenderedEntity(
         canonical_id=qualifier,
         kind="dataset",
-        text=render_dataset_text(dataset=dataset),
+        text=render_dataset_text(dataset=dataset, concepts=concepts),
         description=dataset.description,
     )]
     for field in dataset.fields:
-        if field.hidden and not include_hidden:
+        if not listed(field) and not include_hidden:
             continue
         out.append(RenderedEntity(
             canonical_id=f"{qualifier}.{field.name}",
             kind="field",
-            text=render_field_text(dataset=dataset, field=field),
+            text=render_field_text(dataset=dataset, field=field, concepts=concepts),
             description=field.description,
         ))
     for metric in dataset.metrics:
-        if metric.name is None:
+        if metric.name is None or (not listed(metric) and not include_hidden):
             continue
         out.append(RenderedEntity(
             canonical_id=f"{qualifier}.{metric.name}",

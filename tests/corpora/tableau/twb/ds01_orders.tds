@@ -1,0 +1,14 @@
+<?xml version='1.0' encoding='utf-8' ?>
+
+<!-- build 20231.24.1212.0335                               -->
+<datasource formatted-name='federated.tds01' inline='true' source-platform='win' version='18.1' xmlns:user='http://www.tableausoftware.com/xml/user'>
+  <connection class='federated'>
+        <named-connections>
+          <named-connection caption='127.0.0.1' name='postgres.slayerconn0001'>
+            <connection authentication='username-password' class='postgres' dbname='jaffle_shop' odbc-native-protocol='' one-time-sql='' port='42747' server='127.0.0.1' sslmode='' username='probe' />
+          </named-connection>
+        </named-connections>
+    <relation connection='postgres.slayerconn0001' name='orders' table='[jaffle_shop].[orders]' type='table' />
+  </connection>
+  <aliases enabled='yes' />
+</datasource>

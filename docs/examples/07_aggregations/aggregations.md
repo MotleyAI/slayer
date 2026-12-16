@@ -86,12 +86,15 @@ These are always available — no definition needed:
 | `<agg>(window='90d')` | any aggregation over the source rows in the trailing range ending at each output bucket |
 | `min` / `max` | MIN/MAX(expr) |
 | `count` | COUNT(expr), or COUNT(\*) with `*` |
-| `count_distinct` | COUNT(DISTINCT expr) |
+| `count_distinct` | COUNT(DISTINCT expr), also written `count(distinct expr)` |
+| `sum_distinct` / `avg_distinct` | SUM / AVG(DISTINCT expr), also written `sum(distinct expr)` / `avg(distinct expr)` |
 | `count_distinct_approx` | Database-native approximate distinct count; exact `COUNT(DISTINCT expr)` fallback — see database support below |
 | `first` / `last` | Value from the earliest/latest record per group (by time) |
 | `weighted_avg` | SUM(expr \* weight) / SUM(weight), a NULL `expr` skipping its weight |
 | `median` | PERCENTILE_CONT(0.5) — see database support below |
 | `percentile` | PERCENTILE_CONT(p) — specify `p` as an argument; see database support below |
+| `percentile_disc` | PERCENTILE_DISC(p): an observed value, over numbers, text, dates and booleans |
+| `percentile_approx` | APPROX_PERCENTILE(expr, p): the database's approximate percentile, else the exact one |
 | `stddev_samp` / `stddev_pop` | Sample / population standard deviation |
 | `var_samp` / `var_pop` | Sample / population variance |
 | `corr` | `corr(price, other=quantity)` — Pearson correlation between two fields |
@@ -99,13 +102,8 @@ These are always available — no definition needed:
 
 ### Database support for `median` / `percentile`
 
-| Engine | Supported? | How |
-|---|---|---|
-| Postgres | yes | Native `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)`. |
-| DuckDB | yes | sqlglot rewrites ordered-set percentiles to DuckDB's `QUANTILE_CONT(x, p ORDER BY x)` syntax. |
-| SQLite | yes | Python aggregate UDFs registered on every connection by SLayer. |
-| ClickHouse | yes | Native `median(x)` and parametric `quantile(p)(x)`. |
-| MySQL | **no** | No native function and no Python-UDF mechanism — SLayer raises `NotImplementedError`. Use MariaDB or compute client-side. |
+`median`, `percentile` and `percentile_disc` are exact on every Tier-1 database; see
+[Database support](../../database-support.md#aggregation-support) for how each database computes them.
 
 ### Database support for `count_distinct_approx`
 
@@ -207,7 +205,7 @@ If you want to use a specific time field (overriding the query's time dimension)
 
 This explicit time argument takes priority over everything — query-level `time_dimensions`, `main_time_dimension`, and the dataset's `default_time_dimension`.
 
-Don't confuse the `last` *aggregation* (`last(accounts.balance)`) with the `last()` *transform* (`last(sum(orders.revenue))`). The aggregation picks the latest record's value within each time bucket. The transform broadcasts the latest time bucket's aggregated value to every row. Different operations, different use cases.
+`last` is one aggregation over two kinds of operand. Over a field (`last(accounts.balance)`) it picks the latest record's value within each time bucket. Over an aggregate (`last(sum(orders.revenue))`) it picks the aggregate's value at the latest time bucket; that bucket is its ranking key, so it is consumed and the value repeats on every bucket's row.
 
 ## Percentiles
 
@@ -286,6 +284,14 @@ The aggregation and field join with an underscore in result keys:
 | `avg(orders.revenue)` | `orders.revenue_avg` |
 | `count(customers.*)` | `customers._count` |
 | `sum(orders.revenue, partition_by=orders.region)` | `orders.revenue_sum_partition_by_region` |
+| `sum(orders.revenue, partition_by=orders.status \|\| orders.region)` | `orders.revenue_sum_partition_by_concat_status_region` |
+| `sum(orders.revenue, partition_by=date_trunc('month', orders.created_at))` | `orders.revenue_sum_partition_by_created_at_month` |
+| `sum(orders.revenue) FILTER (WHERE orders.status = 'paid')` | `orders.revenue_sum_filter_status_paid` |
+| `weighted_avg(orders.revenue, weight=sum(orders.revenue * 2))` | `orders.revenue_weighted_avg_weight_revenue_2_sum` |
+| `sum(orders.revenue - 1) * 2` | `orders.revenue_1_sum_2` |
+| `sum(orders.revenue, partition_by=sum(orders.revenue, partition_by=orders.region))` | `orders.revenue_sum_partition_by_rev_e60932a9_y_region` |
+
+Every part of a name is named as that part would be as a column of its own, at every depth: an aggregate inside a partition key, a parameter or a formula by its own result name, a time bucket by its source and granularity, a saved metric by its name, and any other expression by its text with symbolic operators dropped (word operators such as `and`, `or` and `in` stay). A name longer than 48 characters is folded once, at the end, to its first 28 characters, a short hash of the whole name and its last 8 characters.
 
 When a query is saved as a dataset (`create_dataset` with a `query` parameter), these canonical names become the new dataset's field names.
 

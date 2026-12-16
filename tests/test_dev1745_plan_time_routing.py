@@ -111,7 +111,7 @@ class TestPlanCarriesOuterWhereRouting:
         HOST-rooted regroup producer, its filter routed to the outer WHERE."""
         planned = plan_query(query=_outer_where_query(), bundle=_bundle())
         assert any(
-            a.producer_root_dataset is None and a.attach_phase == "combined"
+            a.producer_root == "orders" and a.attach_phase == "combined"
             for a in planned.regroup_attach_plans
         ), planned.regroup_attach_plans
         assert _lower_positions(planned).outer_where_ids, (

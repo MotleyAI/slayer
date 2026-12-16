@@ -2166,14 +2166,14 @@ async def test_label_propagation_enrichment(integration_env: SlayerQueryEngine):
 
     result = await engine.execute(query=SlayerQuery(
         population="orders",
-        metrics=[QueryMetric(metric="sum(orders.labeled_rev)")],
+        metrics=[QueryMetric(metric="max(orders.labeled_rev)")],
         dimensions=[QueryDimension(field="orders.status")],
     ))
     # Labels should appear in result meta
     status_meta = result.attributes.dimensions.get("orders.status")
     assert status_meta is not None
     assert status_meta.label == "Order Status"
-    rev_meta = result.attributes.metrics.get("orders.labeled_rev_sum")
+    rev_meta = result.attributes.metrics.get("orders.labeled_rev_max")
     assert rev_meta is not None
     assert rev_meta.label == "Total Revenue"
 
@@ -2319,9 +2319,9 @@ async def stat_env(tmp_path):
                 DatasetField(name="y", expression="y", datatype=DataType.FLOAT),
                 DatasetField(name="bucket", expression="bucket", datatype=DataType.STRING),
                 # DatasetField.sql exercising scalar math UDFs
-                DatasetField(name="ln_x", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="ln(x)")]), datatype=DataType.FLOAT),
-                DatasetField(name="sqrt_x", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="sqrt(x)")]), datatype=DataType.FLOAT),
-                DatasetField(name="x_squared", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="pow(x, 2)")]), datatype=DataType.FLOAT),
+                DatasetField(name="ln_x", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="ln(x)")]), datatype=DataType.FLOAT),
+                DatasetField(name="sqrt_x", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="sqrt(x)")]), datatype=DataType.FLOAT),
+                DatasetField(name="x_squared", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="pow(x, 2)")]), datatype=DataType.FLOAT),
             ],
         )
     )
@@ -2602,7 +2602,7 @@ async def planets_env(tmp_path):
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="row_number() over (order by mass desc)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -2611,21 +2611,16 @@ async def planets_env(tmp_path):
     return SlayerQueryEngine(storage=storage)
 
 
-async def test_filter_on_windowed_column_sqlite_raises(planets_env):
-    """End-to-end: filtering on a `DatasetField.sql` with a window function used to
-    auto-promote to a post-aggregation outer WHERE. That escape
-    hatch is removed — users must use rank-family transforms
-    (`rank(<metric>, direction='desc') <= 3`) or factor the windowed field into a
-    multi-stage `source_queries` dataset instead. The engine raises a
-    clear error with that suggestion."""
+async def test_filter_on_windowed_column_sqlite(planets_env):
+    """A filter on a windowed field applies outside the materialised window."""
     engine = planets_env
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
         filter=["planets.rn <= 3"],
     )
-    with pytest.raises(ValueError, match="(?i)window function|rank"):
-        await engine.execute(query)
+    result = await engine.execute(query)
+    assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
 
 
 async def test_json_extract_case_when_matches_in_sqlite(tmp_path):
@@ -2667,7 +2662,7 @@ async def test_json_extract_case_when_matches_in_sqlite(tmp_path):
                 DatasetField(
                     name="is_owner",
                     expression=(
-                        ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="CASE LOWER(TRIM(json_extract(socioeconomic, '$.Tenure_Type'))) WHEN 'owned' THEN 1 ELSE 0 END")])
+                        ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="CASE LOWER(TRIM(json_extract(socioeconomic, '$.Tenure_Type'))) WHEN 'owned' THEN 1 ELSE 0 END")])
                     ),
                     datatype=DataType.FLOAT,
                 ),
@@ -2727,7 +2722,7 @@ async def derived_chain_env(tmp_path):
                 DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
                 DatasetField(
                     name="foo_normalized",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="foo_raw / 100.0")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="foo_raw / 100.0")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -2745,12 +2740,12 @@ async def derived_chain_env(tmp_path):
                 DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_base",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_raw")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_raw")]),
                     datatype=DataType.FLOAT,
                 ),
                 DatasetField(
                     name="ratio_using_derived",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_normalized")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="A.bar / B.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
                 # Local derived chain: c1 derived; c2 references c1.
@@ -2911,8 +2906,8 @@ async def test_log10_round_trip_sqlite(tmp_path):
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="raw_score", expression="raw_score", datatype=DataType.FLOAT),
-                DatasetField(name="log_score", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="log10(raw_score)")]), datatype=DataType.FLOAT),
-                DatasetField(name="log2_score", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="log2(raw_score)")]), datatype=DataType.FLOAT),
+                DatasetField(name="log_score", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="log10(raw_score)")]), datatype=DataType.FLOAT),
+                DatasetField(name="log2_score", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="log2(raw_score)")]), datatype=DataType.FLOAT),
             ],
         )
     )
@@ -3040,7 +3035,7 @@ async def test_json_extract_double_casts_to_real_in_sqlite(tmp_path):
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(
                     name="score",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="json_extract(payload, '$.score')")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="json_extract(payload, '$.score')")]),
                     datatype=DataType.FLOAT,
                 ),
             ],

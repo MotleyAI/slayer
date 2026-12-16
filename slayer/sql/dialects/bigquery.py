@@ -6,23 +6,32 @@ BigQuery rejects ``.`` in column names, so dotted aliases are mangled to ``___``
 
 from __future__ import annotations
 
+import contextlib
+import importlib
 import json
 import re
-from datetime import date
+import threading
+from collections.abc import Generator, Sequence
+from contextvars import ContextVar
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 import sqlalchemy as sa
 from sqlalchemy.engine.url import URL
 from sqlglot import exp
 from sqlglot.expressions.datatypes import DType
-from sqlglot.expressions.core import Expression
+from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType, DatePart, SUB_DAY_GRANULARITIES, TimeGranularity, TypeKind, kind_of
 from slayer.core.granularity import bucket_type
+from slayer.core.errors import WindowFunctionError
 from slayer.core.json_path import JsonPath
+from slayer.core.keys import WindowFrameSpec, WindowKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
+    AngleFn,
     DEFAULT_DECIMAL_PRECISION,
     NativeFn,
     COMPARISON_NODES,
@@ -49,10 +58,24 @@ from slayer.sql.dialects.base import (
     number_literal_text,
     operand_copy,
     text_try_cast,
+    zone_name,
+)
+from slayer.sql.dialects._ordered_set_split import (
+    Columns, PercentileColumns, complement_fraction, discrete_percentile, split_percentile_selects,
 )
 from slayer.sql.dialects.patterns import RE2, RegexFlavour
 from slayer.sql.dialects.drivers import import_driver
-from slayer.sql.dialects.reflection import TableLocation, clean_comment, col, eq_literal, relation
+from slayer.sql.dialects.reflection import (
+    CatalogConnection,
+    NameEquality,
+    TableLocation,
+    all_of,
+    clean_comment,
+    col,
+    eq_literal,
+    fetch,
+    relation,
+)
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -136,6 +159,70 @@ def _durable_oauth_material(raw: str) -> str:
     return json.dumps(durable, sort_keys=True, default=str)
 
 
+def _analytic(function: type[exp.PercentileCont] | type[exp.PercentileDisc]) -> PercentileColumns:
+    """``F(v, p) OVER (PARTITION BY <keys>)`` per row, its MAX per group; a descending ``PERCENTILE_DISC`` is ranked
+    (no ascending fraction picks its value)."""
+
+    def columns(p: Expr, value: Expr, partition: Sequence[Expr], *, descending: bool) -> Columns:
+        if descending and function is exp.PercentileDisc:
+            return discrete_percentile(p, value, partition, descending=True)
+        fraction = complement_fraction(p) if descending else p
+        window = exp.Window(this=function(this=value.copy(), expression=fraction.copy()),
+                            partition_by=[k.copy() for k in partition])
+        return [window], lambda reads: exp.Max(this=reads[0])
+
+    return columns
+
+
+def _percentile_columns(node: exp.WithinGroup) -> Optional[PercentileColumns]:
+    kind = type(node.this)
+    return _analytic(kind) if kind in (exp.PercentileCont, exp.PercentileDisc) else None
+
+
+#: Set while SLayer's client executes and fetches: the library's JSON cells stay the server's text.
+_JSON_AS_TEXT: ContextVar[bool] = ContextVar("slayer_bigquery_json_as_text", default=False)
+_KEEPS_JSON_TEXT = "_slayer_keeps_json_text"
+_PARSER_LOCK = threading.Lock()
+
+
+def _keep_json_text_in_slayer_reads() -> None:
+    """Wrap the library's cell parser, once: a top-level JSON cell is the server's text under ``_JSON_AS_TEXT``; a
+    JSON field inside a record stays decoded."""
+    parser = importlib.import_module("google.cloud.bigquery._helpers").CellDataParser
+    with _PARSER_LOCK:
+        parse, parse_record = parser.json_to_py, parser.record_to_py
+        if getattr(parse, _KEEPS_JSON_TEXT, False):
+            return
+
+        def json_to_py(self: Any, value: Any, field: Any) -> Any:
+            return value if _JSON_AS_TEXT.get() else parse(self, value, field)
+
+        def record_to_py(self: Any, value: Any, field: Any) -> Any:
+            token = _JSON_AS_TEXT.set(False)
+            try:
+                return parse_record(self, value, field)
+            finally:
+                _JSON_AS_TEXT.reset(token)
+
+        setattr(json_to_py, _KEEPS_JSON_TEXT, True)
+        parser.json_to_py, parser.record_to_py = json_to_py, record_to_py
+
+
+@contextlib.contextmanager
+def _json_as_text() -> Generator[None, None, None]:
+    token = _JSON_AS_TEXT.set(True)
+    try:
+        yield
+    finally:
+        _JSON_AS_TEXT.reset(token)
+
+
+#: Ranking (but ``ROW_NUMBER``), offset and value functions: BigQuery refuses them with no ``ORDER BY``.
+_NEEDS_ORDER = frozenset({
+    "rank", "dense_rank", "percent_rank", "cume_dist", "ntile", "lag", "lead", "first_value", "last_value", "nth_value",
+})
+
+
 class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     """BigQuery dialect."""
     enforces_unique_keys: ClassVar[bool] = False
@@ -162,18 +249,83 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     regex_flavour: ClassVar[Optional[RegexFlavour]] = RE2
     like_escape_clause: ClassVar[bool] = False
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset({"TIMESTAMP"})
+    naive_instant_reads: ClassVar[bool] = True
+
+    def emulates_full_join(self, *, equality: bool) -> bool:
+        """BigQuery refuses a ``FULL JOIN`` whose condition holds no equality of both sides."""
+        return not equality
+
+    def keep_json_text(self, engine: sa.Engine) -> None:
+        """The client library parses JSON in one process-wide parser: it keeps the text only in SLayer's reads."""
+        _keep_json_text_in_slayer_reads()
+
+    def reading_results(self) -> contextlib.AbstractContextManager[None]:
+        return _json_as_text()
+
     json_db_types: ClassVar[frozenset[str]] = frozenset({"JSON"})
+    session_null_order: ClassVar[bool] = False
 
     database_name: ClassVar[str] = "BigQuery"
+    system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema"})
     native_lists: ClassVar[bool] = True
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
+    time_of_day_parts: ClassVar[bool] = True
+
+    def build_time_text(self, value: Expression) -> Expression:
+        """``%E*S``: the seconds with only the fraction digits they need."""
+        return anon("FORMAT_TIME", lit("%H:%M:%E*S"), value)
     native_functions: ClassVar[frozenset[NativeFn]] = frozenset({
         "REPEAT", "LPAD", "RPAD", "REVERSE", "CHR", "CBRT", "GREATEST", "LEAST",
     })
     extremum_propagates_null: ClassVar[bool] = True
 
+    def window_order_item(
+        self, value: Expression, *, descending: bool, nulls_first: bool, range_frame: bool, range_offset: bool,
+        label: str,
+    ) -> list[Expression]:
+        """Under a ``RANGE`` frame, which takes no ``NULLS`` clause here, the placement through a sort key."""
+        if not range_frame:
+            return super().window_order_item(value, descending=descending, nulls_first=nulls_first,
+                                             range_frame=range_frame, range_offset=range_offset, label=label)
+        return self.null_keyed_order_item(value, descending=descending, nulls_first=nulls_first,
+                                          range_offset=range_offset, label=label)
+
+    def finish_window(self, key: WindowKey, window: exp.Window, *, frame: Optional[WindowFrameSpec]) -> Expression:
+        """With no ``ORDER BY``, a ``RANGE`` frame (the whole partition) is dropped; a function or ``ROWS`` frame BigQuery
+        needs an order for is refused."""
+        if key.order:
+            return window
+        if key.function in _NEEDS_ORDER:
+            raise WindowFunctionError(
+                summary=f"{key.function.upper()} cannot run on BigQuery without an ORDER BY in its window.",
+                suggestion="Add an ORDER BY to the window.",
+            )
+        if frame is None or frame.unit == "range":
+            window.set("spec", None)
+            return window
+        if (frame.start[0], frame.end[0] if frame.end is not None else None) != (
+                "unbounded preceding", "unbounded following"):
+            raise WindowFunctionError(
+                summary="A ROWS frame other than the whole partition cannot run on BigQuery without an ORDER BY in "
+                "its window.",
+                suggestion="Add an ORDER BY to the window, or use the whole partition.",
+            )
+        return window
+
+    def convert_zone(self, value: Expression, *, source: Optional[ZoneInfo], target: ZoneInfo) -> Expression:
+        """``DATETIME(TIMESTAMP(v, S), Q)``; an instant (a ``TIMESTAMP``): ``DATETIME(v, Q)``."""
+        instant = value if source is None else exp.Timestamp(this=value, zone=zone_name(source))
+        return exp.Datetime(this=instant, expression=zone_name(target))
+
+    def instant_literal(self, value: datetime) -> Optional[Expression]:
+        return exp.Timestamp(this=exp.Literal.string(f"{iso_text(value)}+00"))
+
     def build_try_cast(self, value: Expression, to: exp.DataType) -> Expression:
         return text_try_cast(value, to)
+
+    def rewrite_statement(self, statement: Expression) -> Expression:
+        """``PERCENTILE_CONT`` and ``PERCENTILE_DISC`` are analytic only."""
+        return split_percentile_selects(statement.copy(), columns=_percentile_columns)
 
     def cast_type_supported(self, data_type: exp.DataType) -> bool:
         """``BIGNUMERIC`` holds 38 integer and 38 fractional digits; a wider ``DECIMAL`` cannot be expressed."""
@@ -308,6 +460,21 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         return anon("REGEXP_REPLACE", value, self.regex_text(pattern, case_insensitive=case_insensitive),
                     self.replacement_text(replacement))
 
+    def build_regexp_count(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
+        """``REGEXP_EXTRACT_ALL`` takes at most one capturing group: every group becomes non-capturing."""
+        matches = anon("REGEXP_EXTRACT_ALL", value, self.regex_text(pattern, case_insensitive=case_insensitive,
+                                                                     capture=0))
+        return case((exp.Not(this=any_null(value)), anon("ARRAY_LENGTH", matches)))
+
+    def angle(self, fn: AngleFn, value: Expression) -> Expression:
+        """No ``RADIANS`` / ``DEGREES``: scaled by π (``ACOS(-1)``)."""
+        pi = anon("ACOS", lit(-1))
+        if fn == "radians":
+            return exp.Div(this=exp.Paren(this=exp.Mul(this=operand_copy(value), expression=pi)), expression=lit(180))
+        # A FLOAT64 factor: INT64 * 180 can overflow.
+        factor = exp.Literal.number("180.0")
+        return exp.Div(this=exp.Paren(this=exp.Mul(this=operand_copy(value), expression=factor)), expression=pi)
+
     def build_json_value(self, value: Expression, path: JsonPath, native: bool) -> Expression:
         return anon("JSON_VALUE", _json_document(value, native=native), lit(path.text))
 
@@ -346,6 +513,34 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         """The connection URL's dataset (the driver reports no ``default_schema_name``); no SQL runs."""
         dataset = getattr(getattr(connection, "dialect", None), "dataset_id", None)
         return dataset if isinstance(dataset, str) and dataset else None
+
+    def reflect_name_equality(
+        self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
+    ) -> NameEquality:
+        """Exact, except datasets created ``is_case_insensitive``, read in one statement from the default
+        dataset's region (unknown: BigQuery's default region)."""
+        region = self._default_region(connection)
+        options = exp.Table(
+            this=exp.to_identifier("INFORMATION_SCHEMA.SCHEMATA_OPTIONS", quoted=True),
+            db=exp.to_identifier(f"region-{region}", quoted=True) if region else None,
+            alias=exp.TableAlias(this=exp.to_identifier("SCHEMATA_OPTIONS")),
+        )
+        flagged = exp.select(col("schema_name")).from_(options).where(all_of([
+            eq_literal(col("option_name"), "is_case_insensitive"), eq_literal(col("option_value"), "true"),
+        ]))
+        rows = fetch(connection, flagged, dialect=self.sqlglot_name)
+        return NameEquality(case_insensitive_schemas=frozenset(str(name) for (name,) in rows if name))
+
+    def _default_region(self, connection: Any) -> str | None:
+        """The driver client's location, else the default dataset's; ``None`` when unknown."""
+        try:
+            # Private handle sqlalchemy-bigquery itself uses; no public accessor.
+            client = connection.connection._client
+            dataset = self.reflect_default_schema(connection=connection, inspector=None)
+            location = client.location or (client.get_dataset(dataset).location if dataset else None)
+        except Exception:  # noqa: BLE001 — unknown region: BigQuery's default
+            return None
+        return str(location).lower() if location else None
 
     def reflect_schema_description(
         self, *, connection: sa.Connection, schema: str | None, configured_schema: str | None,
@@ -424,6 +619,11 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         **SqlDialect._EXTRACT_FIELDS,
         DatePart.WEEK: "ISOWEEK", DatePart.DAY_OF_YEAR: "DAYOFYEAR",
     }
+
+    def epoch_part(self, expr: Expression) -> Expression:
+        """``UNIX_MICROS`` of the wall clock read as UTC, in seconds."""
+        micro = exp.Anonymous(this="UNIX_MICROS", expressions=[exp.Anonymous(this="TIMESTAMP", expressions=[expr])])
+        return exp.Div(this=micro, expression=exp.Literal.number("1000000.0"))
 
     def _date_part(self, part: DatePart, expr: Expression) -> Expression:
         """``EXTRACT``; BigQuery's ``DAYOFWEEK`` is Sunday=1, shifted to ISO Monday=1."""

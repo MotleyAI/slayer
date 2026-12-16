@@ -7,7 +7,7 @@ from slayer.core.deprecation import raise_moved
 #: Public names of the 1.x ``slayer.engine.population`` module, now in ``inference``.
 _MOVED = frozenset({
     "PopulationChoice", "determination_items", "probe_item", "determined_path", "ambiguity_resolved_path",
-    "item_blockers", "CandidateVerdict", "evaluate_candidates", "select_from_verdicts", "spine_factor_out",
+    "item_blockers", "CandidateVerdict", "evaluate_candidates", "spine_factor_out",
     "infer_spine_population", "spine_datasource", "infer_population",
 })
 

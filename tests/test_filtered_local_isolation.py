@@ -200,9 +200,9 @@ class TestCrossModelPlannerTriggerPredicate:
         assert len(attaches) == 1, (
             f"Expected 1 host-rooted producer; got {attaches}"
         )
-        assert attaches[0].producer_root_dataset is None, (
+        assert attaches[0].producer_root == "claim_amount", (
             f"Expected a HOST-rooted producer for filtered-local; got root "
-            f"{attaches[0].producer_root_dataset!r}"
+            f"{attaches[0].producer_root!r}"
         )
 
     def test_derived_ref_cross_model_filter_triggers_isolation(self):
@@ -223,7 +223,7 @@ class TestCrossModelPlannerTriggerPredicate:
             f"Derived-ref cross-dataset filter must trigger isolation; got "
             f"{attaches}"
         )
-        assert attaches[0].producer_root_dataset is None
+        assert attaches[0].producer_root == "orders"
 
     def test_cross_model_agg_still_triggers_via_path(self):
         """A non-empty ``source.path`` triggers the cross-dataset planner; the producer roots at the relationship target ``loss_payment``."""
@@ -235,7 +235,7 @@ class TestCrossModelPlannerTriggerPredicate:
         })
         planned = plan_query(query=q, bundle=_bundle(host))
         assert len(planned.regroup_attach_plans) == 1
-        assert planned.regroup_attach_plans[0].producer_root_dataset == "loss_payment"
+        assert planned.regroup_attach_plans[0].producer_root == "loss_payment"
 
     def test_cross_model_agg_with_target_column_filter_does_not_become_filtered_local(self):
         """A cross-dataset aggregate whose TARGET field has its own filter keeps genuine cross-dataset semantics, not host-rooted filtered-local."""
@@ -278,7 +278,7 @@ class TestCrossModelPlannerTriggerPredicate:
         })
         planned = plan_query(query=q, bundle=bundle)
         assert len(planned.regroup_attach_plans) == 1
-        assert planned.regroup_attach_plans[0].producer_root_dataset == "customers"
+        assert planned.regroup_attach_plans[0].producer_root == "customers"
 
 
 # Producer mode
@@ -401,7 +401,7 @@ class TestFirstLastNoNestedCmaPlans:
         assert len(planned.regroup_attach_plans) == 1
         attach = planned.regroup_attach_plans[0]
         assert attach.kernel.kind == "ranked"
-        assert attach.producer_root_dataset is None  # rooted at the host
+        assert attach.producer_root == "claim_amount"  # rooted at the host
         # The crossing filter rides on the source field; no second plan needed.
         assert len(attach.producer_plan.aggregate_slots) == 1
 
@@ -495,7 +495,7 @@ def _s5_plans(expression: str, *, dimensions=None, **plan_kwargs):
     return planned, [
         a for a in planned.regroup_attach_plans
         if a.attach_phase == "combined"
-        and a.producer_root_dataset is None
+        and a.producer_root == "orders"
         and a.kernel.kind == "plain"
     ]
 
@@ -508,7 +508,7 @@ def _assert_single_ranked_host(planned: PlannedQuery) -> RegroupAttachPlan:
     )
     attach = planned.regroup_attach_plans[0]
     assert attach.kernel.kind == "ranked", attach.kernel
-    assert attach.producer_root_dataset is None, attach.producer_root_dataset
+    assert attach.producer_root == "orders", attach.producer_root
     assert attach.producer_plan.regroup_attach_plans == [], (
         f"the ranked producer must hold its metric inline; "
         f"got nested attaches: {attach.producer_plan.regroup_attach_plans}"
@@ -522,9 +522,9 @@ def _assert_single_host_rooted(plans: list[RegroupAttachPlan]) -> RegroupAttachP
         f"Expected exactly one host-rooted producer; got {len(plans)}: {plans}"
     )
     attach = plans[0]
-    assert attach.producer_root_dataset is None, (
+    assert attach.producer_root == "orders", (
         f"Widened Law-3 trigger must produce a HOST-rooted producer; got "
-        f"root {attach.producer_root_dataset!r}"
+        f"root {attach.producer_root!r}"
     )
     assert attach.producer_plan.regroup_attach_plans == [], (
         f"Host-rooted producer must hold its metric inline (recursion "
@@ -641,7 +641,7 @@ class TestWidenedLaw3TriggerCrossingInputs:
         planned, cma = _s5_plans("sum(customers.weight)")
         assert cma == []
         assert len(planned.regroup_attach_plans) == 1
-        assert planned.regroup_attach_plans[0].producer_root_dataset == "customers"
+        assert planned.regroup_attach_plans[0].producer_root == "customers"
 
     def test_producer_mode_keeps_target_rooted(self):
         # Producer mode still plans a cross-dataset aggregate target-rooted.
@@ -653,7 +653,7 @@ class TestWidenedLaw3TriggerCrossingInputs:
             a for a in planned.regroup_attach_plans
             if a.attach_phase == "combined"
         ]
-        assert attach.producer_root_dataset == "customers"
+        assert attach.producer_root == "customers"
 
     def test_identical_key_shared_between_public_and_composite_leaf(self):
         # Identical AggregateKeys intern to one slot → one plan, even across a

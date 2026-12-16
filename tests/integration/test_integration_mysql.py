@@ -2,8 +2,8 @@
 
 Mirror of test_integration_postgres.py, exercising the MySQL
 dialect's variance-decomposition path for corr/covar_*, the MySQL-specific
-``VAR_SAMP``/``VAR_POP`` Anonymous overrides, and the NotImplementedError
-emitted for median/percentile.
+``VAR_SAMP``/``VAR_POP`` Anonymous overrides, and median/percentile interpolated
+over windows.
 
 Skipped silently when:
 - ``testcontainers[mysql]`` is not installed (importorskip)
@@ -14,11 +14,13 @@ The CI workflow at .github/workflows/integration-mysql.yml asserts
 in CI surfaces as a workflow failure, not a silent skip.
 """
 
+import asyncio
+import contextlib
 import math as _math
 import statistics
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 import uuid
 from typing import Any
 
@@ -27,19 +29,41 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.engine.url import make_url
+from tests.integration._json_cells import check_json_cells
+from tests.integration._live_env import skip_unavailable
 from tests._dev1737_fixtures import (
     DateCase,
+    TableSpec,
     all_datasets,
     assert_case,
     check_server_scenarios,
     matrix_cases,
     matrix_query,
     server_seed_statements,
+    server_table_statements,
+)
+from tests._dev2000_fixtures import (
+    DS as TZ_DS,
+    MARKS as TZ_MARKS,
+    NY as TZ_NY,
+    ROWS as TZ_ROWS,
+    TOKYO as TZ_TOKYO,
+    amount as tz_amount,
+    day as tz_day,
+    instant_typing_queries,
+    local as tz_local,
+    marks_dataset as tz_marks_dataset,
+    orders_dataset as tz_orders_dataset,
+    orders_naive_instant_dataset,
+    row_values,
 )
 from tests._engine_helpers import disposable_engine
+from tests._dotted_schema import TABLE_COMMENT, DottedSchemaChecks, Seed
 from tests._reserved_alias_probe import keyword_universe, unquoted_alias_failures
+from tests.integration import _dev2458_matrix as dev2458
 
 from slayer.async_utils import run_sync
+from slayer.core import errors as core_errors
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import (
@@ -50,6 +74,8 @@ from slayer.core.models import (
 )
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.live_schema import ingestion
+from slayer.live_schema.schema_drift import WholeDatasetDelete, validate_datasource
+from slayer.live_schema.schema_scope import IngestScope, resolve_ingest_scope
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database import client as client_module
 from slayer.database import engine_factory
@@ -82,11 +108,21 @@ from tests._dev2101_fixtures import (
 from tests._dev2120_fixtures import (
     DOCS_ROWS,
     LIB,
+    REFUSED_FUNCTIONS,
     check_library,
     check_native_json,
     lib_dataset,
     lib_query,
     server_table_statements as dev2120_table_statements,
+)
+from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
+from tests._dev2457_matrix import (
+    CASE_IDS as WINDOW_CASE_IDS,
+    CASES as WINDOW_CASES,
+    WindowCase,
+    assert_typed_refusal,
+    check_case,
+    window_values,
 )
 from tests.integration._consecutive_periods_calendar import (
     CALENDAR_CASES,
@@ -120,7 +156,7 @@ def _docker_available_or_skip():
         import docker  # noqa: PLC0415  # ALLOW(import-not-top): optional DB driver, gated by pytest.importorskip above
         docker.from_env().ping()
     except Exception as exc:  # pragma: no cover — exercised on local dev
-        pytest.skip(f"Docker not available: {exc}")
+        skip_unavailable(f"Docker not available: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -322,7 +358,7 @@ class TestMySQLQueries:
         orders = await mysql_env.storage.get_dataset("orders")
         assert orders is not None
         await mysql_env.storage.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
-            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(dialect="MYSQL", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
+            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="MYSQL", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
         ]}))
         query = SlayerQuery(
             population="orders_rx",
@@ -930,34 +966,68 @@ class TestRollupIngestionMySQL:
 
 
 # ---------------------------------------------------------------------------
-# Median / percentile — MySQL raises NotImplementedError
+# Median / percentile — interpolated over windows
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.integration
-class TestMySQLMedianPercentileRaises:
-    async def test_median_raises(self, mysql_env: SlayerQueryEngine) -> None:
+class TestMySQLMedianPercentile:
+    async def test_median(self, mysql_env: SlayerQueryEngine) -> None:
+        # amounts = [100, 200, 50, 150, 75, 300] -> median 125
         query = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "median(orders.total)"}]})
-        with pytest.raises(NotImplementedError, match="(?i)median.*mysql"):
-            await mysql_env.execute(query=query)
+        result = await mysql_env.execute(query=query)
+        assert float(result.data[0]["orders.total_median"]) == pytest.approx(125.0)
 
-    async def test_median_grouped_raises(self, mysql_env: SlayerQueryEngine) -> None:
-        """Grouped median path goes through the same dialect hook; must also raise."""
+    async def test_percentile_quartiles(self, mysql_env: SlayerQueryEngine) -> None:
+        query = SlayerQuery.model_validate({
+            "population": "orders",
+            "metrics": [{"metric": "percentile(orders.total, p=0.25)"}, {"metric": "percentile(orders.total, p=0.75)"}],
+        })
+        row = (await mysql_env.execute(query=query)).data[0]
+        assert float(row["orders.total_percentile_p_0_25"]) == pytest.approx(81.25)
+        assert float(row["orders.total_percentile_p_0_75"]) == pytest.approx(187.5)
+
+    async def test_median_grouped(self, mysql_env: SlayerQueryEngine) -> None:
+        # completed: [100, 150, 200] -> 150; pending: [50, 300] -> 175; cancelled: [75] -> 75
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "median(orders.total)"}],
             "dimensions": ["orders.status"],
         })
-        with pytest.raises(NotImplementedError, match="(?i)median.*mysql"):
-            await mysql_env.execute(query=query)
+        result = await mysql_env.execute(query=query)
+        by_status = {r["orders.status"]: float(r["orders.total_median"]) for r in result.data}
+        assert by_status == pytest.approx({"completed": 150, "pending": 175, "cancelled": 75})
 
-    async def test_percentile_raises(self, mysql_env: SlayerQueryEngine) -> None:
-        query = SlayerQuery.model_validate({
-            "population": "orders",
-            "metrics": [{"metric": "percentile(orders.total, p=0.5)"}],
-        })
-        with pytest.raises(NotImplementedError, match="(?i)percentile.*mysql"):
-            await mysql_env.execute(query=query)
+
+@pytest.fixture(scope="module")
+def _mysql_dev2458_storage(mysql_container, tmp_path_factory):
+    db_name = _create_module_db(mysql_container)
+    try:
+        conn = _admin_connect(mysql_container, dbname=db_name)
+        try:
+            with conn.cursor() as cur:
+                for stmt in dev2458.statements(dialect="mysql"):
+                    cur.execute(stmt)
+            conn.commit()
+        finally:
+            conn.close()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("mysql_dev2458")))
+        run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
+        for model in dev2458.datasets(data_source="testmysql"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        _drop_module_db(mysql_container, db_name)
+
+
+@pytest.mark.integration
+class TestMySQLDistinctAndPercentiles:
+    """Spec: aggregations/distinct-and-percentiles — the ordered-set split's discrete pick, executed."""
+
+    @pytest.mark.parametrize("check", [*dev2458.COMMON_CHECKS, dev2458.check_approx_exact],
+                             ids=lambda c: c.__name__)
+    async def test_matrix(self, _mysql_dev2458_storage, check) -> None:
+        await dev2458.run_check(check, storage=_mysql_dev2458_storage)
 
 
 # ---------------------------------------------------------------------------
@@ -1185,7 +1255,7 @@ def mysql_log10_env(mysql_container):
         fields=[
             DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="MYSQL", expression="log10(amount)")]), datatype=DataType.FLOAT),
+            DatasetField(name="log_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="MYSQL", expression="log10(amount)")]), datatype=DataType.FLOAT),
         ],
     )))
     yield SlayerQueryEngine(storage=storage)
@@ -1268,7 +1338,7 @@ def planets_mysql_env(mysql_container):
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="MYSQL", expression="row_number() over (order by mass desc)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="MYSQL", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1279,15 +1349,16 @@ def planets_mysql_env(mysql_container):
 
 
 @pytest.mark.integration
-async def test_filter_on_windowed_column_mysql_raises(planets_mysql_env) -> None:
+async def test_filter_on_windowed_column_mysql(planets_mysql_env) -> None:
+    """A filter on a windowed field applies outside the materialised window."""
     engine = planets_mysql_env
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
         filter=["planets.rn <= 3"],
     )
-    with pytest.raises(ValueError, match="(?i)window function|rank"):
-        await engine.execute(query)
+    result = await engine.execute(query)
+    assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
 
 
 # ---------------------------------------------------------------------------
@@ -1345,7 +1416,7 @@ def mysql_derived_chain_env(mysql_container):
                 DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_derived",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="MYSQL", expression="a_tbl.bar / b_tbl.foo_normalized")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="MYSQL", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1541,6 +1612,47 @@ class TestMySQLDateFunctions:
         assert str(buckets[4])[:19] == "2024-06-02 10:00:00"
 
 
+#: Six-digit fractions MySQL's ``div_precision_increment`` would cut to four.
+_EPOCH_FRACTIONS = TableSpec(
+    name="ep", columns=[("id", "INT"), ("ts", "TIMESTAMP")],
+    rows=[(1, "1970-01-01 00:00:00.000001"), (2, "1970-01-01 00:00:00.123456")],
+)
+
+
+@pytest.fixture(scope="module")
+def _mysql_epoch_storage(mysql_container, tmp_path_factory):
+    db_name = _create_module_db(mysql_container)
+    try:
+        conn = _admin_connect(mysql_container, dbname=db_name)
+        try:
+            with conn.cursor() as cur:
+                for stmt in server_table_statements(_EPOCH_FRACTIONS, backend="mysql"):
+                    cur.execute(stmt)
+        finally:
+            conn.close()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("mysql_epoch")))
+        run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
+        run_sync(storage.save_dataset(SlayerDataset(name="ep", sql_table="ep", data_source="testmysql", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="ts", datatype=DataType.DATETIME)])))
+        yield storage
+    finally:
+        _drop_module_db(mysql_container, db_name)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("shape", [
+    {"distinct_dimension_values": False, "dimensions": ["ep.id", {"field": "date_part('epoch', ep.ts)", "alias": "v"}]},
+    {"distinct_dimension_values": False,
+     "dimensions": ["ep.id", {"field": "round(date_part('epoch', ep.ts), 6)", "alias": "v"}]},
+    {"dimensions": ["ep.id"], "metrics": [{"metric": "max(date_part('epoch', ep.ts))", "alias": "v"}]},
+], ids=["plain", "round", "max"])
+async def test_epoch_keeps_a_six_digit_fraction_mysql(_mysql_epoch_storage, shape: dict[str, Any]) -> None:
+    resp = await SlayerQueryEngine(storage=_mysql_epoch_storage).execute(SlayerQuery.model_validate({
+        "population": "ep", **shape}))
+    assert {int(r["ep.id"]): float(r["v"]) for r in resp.data} == {1: 0.000001, 2: 0.123456}
+
+
 # ---------------------------------------------------------------------------
 # Time spine and custom granularities
 # ---------------------------------------------------------------------------
@@ -1709,7 +1821,8 @@ def _mysql_dev2120_storage(mysql_container, tmp_path_factory):
 @pytest.mark.integration
 class TestMySQLPortableLibrary:
     async def test_library(self, _mysql_dev2120_storage) -> None:
-        await check_library(SlayerQueryEngine(storage=_mysql_dev2120_storage))
+        await check_library(SlayerQueryEngine(storage=_mysql_dev2120_storage), gated=REFUSED_FUNCTIONS["mysql"],
+                            refusal="MySQL")
 
     async def test_native_json_column(self, _mysql_dev2120_storage) -> None:
         await check_native_json(SlayerQueryEngine(storage=_mysql_dev2120_storage))
@@ -1719,6 +1832,53 @@ class TestMySQLPortableLibrary:
         for filt, expected in (("lib.word = 'ada'", {3, 4}), ("lib.word IN ('paid')", {1, 2}), ("lib.word LIKE 'ada%'", {3, 4})):
             resp = await engine.execute(lib_query(filter=[filt]))
             assert {int(r["lib.id"]) for r in resp.data} == expected, (filt, resp.sql)
+
+
+# ---------------------------------------------------------------------------
+# Window functions (spec: queries/window-functions › Every database runs the required windows or refuses
+# with a typed error; NULL sorts as the largest value in a window's ordering)
+# ---------------------------------------------------------------------------
+
+_RANGE_OFFSET = "SUM(scores.score) OVER (ORDER BY scores.score{nulls} RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)"
+
+
+@pytest.fixture(scope="module")
+def _mysql_windows_storage(mysql_container, tmp_path_factory):
+    db_name = _create_module_db(mysql_container)
+    try:
+        conn = _admin_connect(mysql_container, dbname=db_name)
+        try:
+            with conn.cursor() as cur:
+                for stmt in window_statements("mysql"):
+                    cur.execute(stmt)
+        finally:
+            conn.close()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("mysql_windows")))
+        run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
+        for model in window_datasets(data_source="testmysql"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        _drop_module_db(mysql_container, db_name)
+
+
+@pytest.fixture
+def mysql_windows(_mysql_windows_storage) -> SlayerQueryEngine:
+    return SlayerQueryEngine(storage=_mysql_windows_storage)
+
+
+@pytest.mark.integration
+class TestMySQLWindows:
+    @pytest.mark.parametrize("case", WINDOW_CASES, ids=WINDOW_CASE_IDS)
+    async def test_the_matrix(self, mysql_windows: SlayerQueryEngine, case: WindowCase) -> None:
+        await check_case(mysql_windows, case)
+
+    async def test_a_placement_the_database_cannot_give_is_refused(self, mysql_windows: SlayerQueryEngine) -> None:
+        await assert_typed_refusal(mysql_windows, "scores", _RANGE_OFFSET.format(nulls=""), r"scores\.score", "MySQL")
+
+    async def test_a_stated_placement_the_database_can_give_runs(self, mysql_windows: SlayerQueryEngine) -> None:
+        got = await window_values(mysql_windows, "scores", _RANGE_OFFSET.format(nulls=" NULLS FIRST"))
+        assert {k: None if v is None else float(v) for k, v in got.items()} == {1: 10.0, 2: None, 3: 5.0}
 
 
 @pytest.fixture
@@ -1979,3 +2139,542 @@ def test_queries_keep_their_timeout_on_a_read_only_session(read_only_ds: Datasou
     finally:
         client.close()
     assert [float(r["t"]) for r in rows] == [_TIMEOUT_SET[ds_type]]
+
+
+# ---------------------------------------------------------------------------
+# Time zones (spec: queries/time-zones › Executed per dialect; MySQL without time-zone tables)
+# ---------------------------------------------------------------------------
+
+_TZ_SESSION = "--default-time-zone=+05:30"
+_TZ_MARKER = "tz_marker_total"
+
+
+def _tz_container(*, skip_tz_tables: bool) -> MySqlContainer:
+    container = MySqlContainer(
+        "mysql:8.0", username="slayer", password="slayer",  # NOSONAR(S2068) — testcontainer credentials
+        dbname="slayer_root", root_password="root",  # NOSONAR(S2068) — testcontainer credentials
+    ).with_command(_TZ_SESSION)
+    return container.with_env("MYSQL_INITDB_SKIP_TZINFO", "1") if skip_tz_tables else container
+
+
+@pytest.fixture(scope="module")
+def mysql_tz_container():
+    """A MySQL server with time-zone tables and a +05:30 session zone."""
+    with _tz_container(skip_tz_tables=False) as c:
+        yield c
+
+
+@pytest.fixture(scope="module")
+def mysql_no_tz_container():
+    """A MySQL server without time-zone tables."""
+    with _tz_container(skip_tz_tables=True) as c:
+        yield c
+
+
+def _seed_tz_db(container) -> str:
+    db_name = _create_module_db(container)
+    conn = _admin_connect(container, dbname=db_name)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SET time_zone = '+00:00'")  # TIMESTAMP rows hold the UTC instants of ordered_at
+            cur.execute(
+                "CREATE TABLE orders (id INTEGER PRIMARY KEY, amount DOUBLE, ordered_at DATETIME, "
+                "paid_at TIMESTAMP NULL, local_slot DATETIME, order_day DATE, created_raw DATETIME)"
+            )
+            cur.executemany(
+                "INSERT INTO orders VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                [(i, a, ts, ts, slot, d, ts) for i, (a, ts, slot, d) in TZ_ROWS.items()],
+            )
+            cur.execute("CREATE TABLE marks (marked_at DATETIME PRIMARY KEY, label VARCHAR(32))")
+            cur.executemany("INSERT INTO marks VALUES (%s, %s)", list(TZ_MARKS.items()))
+            cur.execute("SET GLOBAL log_output = 'TABLE'")
+            cur.execute("SET GLOBAL general_log = 'ON'")
+    finally:
+        conn.close()
+    return db_name
+
+
+def _probe_count(container) -> int:
+    conn = _admin_connect(container)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) FROM mysql.general_log WHERE command_type = 'Query' "
+                "AND argument LIKE %s AND argument NOT LIKE %s",
+                ("%CONVERT_TZ('2000-01-01 00:00:00', '+00:00'%", "%general_log%"),
+            )
+            row = cur.fetchone()
+            assert row is not None
+            return int(row[0])
+    finally:
+        conn.close()
+
+
+def _data_statements(container) -> int:
+    conn = _admin_connect(container)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) FROM mysql.general_log WHERE command_type = 'Query' "
+                "AND argument LIKE %s AND argument NOT LIKE %s",
+                (f"%{_TZ_MARKER}%", "%general_log%"),
+            )
+            row = cur.fetchone()
+            assert row is not None
+            return int(row[0])
+    finally:
+        conn.close()
+
+
+def _tz_storage(container, db_name: str, base_dir: str) -> YAMLStorage:
+    storage = YAMLStorage(base_dir=base_dir)
+    ds = DatasourceConfig.model_validate({**_ds_config(container, db_name).model_dump(), "name": TZ_DS, "time_zone": "UTC"})
+    run_sync(storage.save_datasource(ds))
+    run_sync(storage.save_dataset(tz_orders_dataset()))
+    run_sync(storage.save_dataset(orders_naive_instant_dataset()))
+    run_sync(storage.save_dataset(tz_marks_dataset()))
+    return storage
+
+
+@pytest.fixture
+def mysql_tz_env(mysql_tz_container, tmp_path) -> Iterator[SlayerQueryEngine]:
+    db_name = _seed_tz_db(mysql_tz_container)
+    try:
+        yield SlayerQueryEngine(storage=_tz_storage(mysql_tz_container, db_name, str(tmp_path / "store")))
+    finally:
+        _drop_module_db(mysql_tz_container, db_name)
+
+
+@pytest.fixture
+def mysql_no_tz_env(mysql_no_tz_container, tmp_path) -> Iterator[SlayerQueryEngine]:
+    db_name = _seed_tz_db(mysql_no_tz_container)
+    try:
+        yield SlayerQueryEngine(storage=_tz_storage(mysql_no_tz_container, db_name, str(tmp_path / "store")))
+    finally:
+        _drop_module_db(mysql_no_tz_container, db_name)
+
+
+def _local_day_query(field: str, *, zone: str = TZ_NY) -> SlayerQuery:
+    return SlayerQuery.model_validate({
+        "population": "orders", "time_zone": zone, "metrics": [{"metric": "sum(orders.amount)", "alias": _TZ_MARKER}],
+        "time_dimensions": [{"field": f"orders.{field}", "granularity": "day"}],
+    })
+
+
+@pytest.mark.integration
+class TestMySQLTimeZones:
+    @pytest.mark.parametrize("field", ["ordered_at", "paid_at"])
+    async def test_local_day_under_a_non_utc_session(self, mysql_tz_env: SlayerQueryEngine, field: str) -> None:
+        resp = await mysql_tz_env.execute(_local_day_query(field))
+        got = {tz_day(r[f"orders.{field}"]): float(r[_TZ_MARKER]) for r in resp.data}
+        assert got == {tz_local(i, TZ_NY).date(): tz_amount(i) for i in TZ_ROWS}, resp.sql
+
+    async def test_the_zone_probe_runs_once_per_engine(self, mysql_tz_env: SlayerQueryEngine, mysql_tz_container) -> None:
+        before = _probe_count(mysql_tz_container)
+        await mysql_tz_env.execute(_local_day_query("ordered_at"))
+        await mysql_tz_env.execute(_local_day_query("paid_at"))
+        assert _probe_count(mysql_tz_container) - before == 2  # New York and the datasource's UTC
+
+    async def test_concurrent_statements_share_the_probe(self, mysql_tz_env: SlayerQueryEngine, mysql_tz_container) -> None:
+        before = _probe_count(mysql_tz_container)
+        await asyncio.gather(*(mysql_tz_env.execute(_local_day_query("ordered_at")) for _ in range(4)))
+        assert _probe_count(mysql_tz_container) - before == 2  # New York and the datasource's UTC
+
+    async def test_each_zone_probes_once(self, mysql_tz_env: SlayerQueryEngine, mysql_tz_container) -> None:
+        before = _probe_count(mysql_tz_container)
+        for zone in (TZ_NY, TZ_TOKYO, TZ_NY, TZ_TOKYO):
+            await mysql_tz_env.execute(_local_day_query("ordered_at", zone=zone))
+        assert _probe_count(mysql_tz_container) - before == 3  # New York, Tokyo and the datasource's UTC
+
+    async def test_instant_typing_changes_nothing_without_a_zone(self, mysql_tz_env: SlayerQueryEngine) -> None:
+        for zoned, naive in zip(instant_typing_queries("orders"), instant_typing_queries("orders_naive")):
+            got, want = await mysql_tz_env.execute(zoned), await mysql_tz_env.execute(naive)
+            assert row_values(got) == row_values(want), got.sql
+
+    async def test_missing_time_zone_tables_fail_before_the_statement(
+        self, mysql_no_tz_env: SlayerQueryEngine, mysql_no_tz_container,
+    ) -> None:
+        probes, data = _probe_count(mysql_no_tz_container), _data_statements(mysql_no_tz_container)
+        query = _local_day_query("ordered_at")
+        for _ in range(2):
+            with pytest.raises(core_errors.TimeZoneError) as info:
+                await mysql_no_tz_env.execute(query)
+            message = str(info.value)
+            assert TZ_NY in message, message
+            assert "time zone tables" in message.lower().replace("-", " "), message
+        assert _probe_count(mysql_no_tz_container) - probes == 1
+        assert _data_statements(mysql_no_tz_container) == data
+
+    async def test_a_zoned_query_converting_nothing_needs_no_zone_tables(
+        self, mysql_no_tz_env: SlayerQueryEngine, mysql_no_tz_container,
+    ) -> None:
+        probes = _probe_count(mysql_no_tz_container)
+        resp = await mysql_no_tz_env.execute(SlayerQuery.model_validate({
+            "population": "orders", "time_zone": TZ_NY, "metrics": [{"metric": "sum(orders.amount)", "alias": "s"}],
+        }))
+        assert float(resp.data[0]["s"]) == sum(tz_amount(i) for i in TZ_ROWS), resp.sql
+        assert _probe_count(mysql_no_tz_container) == probes
+
+
+# ---------------------------------------------------------------------------
+# Time of day (spec: queries/time-of-day): the driver returns a duration, and ``TIME`` also holds durations
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(params=["mysql", "mariadb"])
+def shifts_env(request: pytest.FixtureRequest) -> Iterator[SlayerQueryEngine]:
+    container = request.getfixturevalue(f"{request.param}_container")
+    db_name = _create_module_db(container)
+    conn = _admin_connect(container, dbname=db_name)
+    try:
+        with conn.cursor() as cur:
+            for table in ("shifts", "long_shifts"):
+                cur.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY, starts_at TIME(6), label VARCHAR(20))")
+            cur.execute("INSERT INTO shifts VALUES (1, '09:30:00', 'a'), (2, '17:00:00.25', 'b'), (3, NULL, 'c')")
+            cur.execute("INSERT INTO long_shifts VALUES (1, '25:00:00', 'x'), (2, '-01:30:00', 'y')")
+    finally:
+        conn.close()
+    datasource = _ds_config(container, db_name).model_copy(update={"type": request.param})
+    storage = YAMLStorage(base_dir=tempfile.mkdtemp())
+    run_sync(storage.save_datasource(datasource))
+    for table in ("shifts", "long_shifts"):
+        run_sync(storage.save_dataset(SlayerDataset(name=table, sql_table=table, data_source="testmysql", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="starts_at", datatype=DataType.TIME),
+            DatasetField(name="label", datatype=DataType.STRING)])))
+    yield SlayerQueryEngine(storage=storage)
+    _drop_module_db(container, db_name)
+
+
+def _shift_query(**fields: Any) -> SlayerQuery:
+    return SlayerQuery.model_validate({"population": "shifts", **fields})
+
+
+async def _shift_value(engine: SlayerQueryEngine, expression: str) -> Any:
+    resp = await engine.execute(_shift_query(dimensions=[{"field": expression, "alias": "v"}], filter=["shifts.id = 1"]))
+    assert len(resp.data) == 1, resp.sql
+    return resp.data[0]["v"]
+
+
+@pytest.mark.integration
+class TestTimeOfDay:
+    async def test_a_time_column_is_a_time_of_day(self, shifts_env: SlayerQueryEngine) -> None:
+        rows = await shifts_env.execute(_shift_query(dimensions=["shifts.id", "shifts.starts_at"]))
+        ends = await shifts_env.execute(_shift_query(metrics=[{"metric": "min(shifts.starts_at)", "alias": "lo"},
+                                                              {"metric": "max(shifts.starts_at)", "alias": "hi"}]))
+        late = await shifts_env.execute(_shift_query(dimensions=["shifts.id"], filter=["shifts.starts_at >= '12:00'"]))
+        got = {int(r["shifts.id"]): r["shifts.starts_at"] for r in rows.data}
+        assert got == {1: time(9, 30), 2: time(17, 0, 0, 250000), 3: None}
+        assert all(v is None or type(v) is time for v in got.values()), got
+        assert ends.data == [{"lo": time(9, 30), "hi": time(17, 0, 0, 250000)}], ends.sql
+        assert [int(r["shifts.id"]) for r in late.data] == [2]
+
+    @pytest.mark.parametrize(("expression", "expected"), [
+        ("TIME '10:30:00'", time(10, 30)), ("TIME '10:30:00.123456'", time(10, 30, 0, 123456)),
+        ("CAST('10:30:00' AS TIME)", time(10, 30)), ("TRY_CAST('10:30:00' AS TIME)", time(10, 30)),
+        ("CAST(TIMESTAMP '2024-01-15 10:30:45' AS TIME)", time(10, 30, 45)),
+        ("TRY_CAST('25:00:00' AS TIME)", None), ("TRY_CAST('-01:00:00' AS TIME)", None),
+        ("TRY_CAST('bogus' AS TIME)", None),
+        ("TRY_CAST('10:30:00junk' AS TIME)", None), ("TRY_CAST('10:30:' AS TIME)", None),
+        ("TRY_CAST('1a:30' AS TIME)", None), ("TRY_CAST('10:30' AS TIME)", time(10, 30)),
+        ("TRY_CAST('10:30:45.5' AS TIME)", time(10, 30, 45, 500000)),
+        ("date_part('hour', shifts.starts_at)", 9), ("EXTRACT(MINUTE FROM shifts.starts_at)", 30),
+        ("SECOND(TIME '10:30:45')", 45), ("CAST(shifts.starts_at AS VARCHAR)", "09:30:00"),
+        ("CAST(TIME '10:30:00.5' AS VARCHAR)", "10:30:00.5"),
+    ])
+    async def test_a_construct(self, shifts_env: SlayerQueryEngine, expression: str, expected: Any) -> None:
+        got = await _shift_value(shifts_env, expression)
+        if isinstance(expected, int):
+            assert int(got) == expected
+            return
+        assert type(got) is type(expected), (got, expected)
+        assert got == expected
+
+    async def test_the_clock(self, shifts_env: SlayerQueryEngine) -> None:
+        resp = await shifts_env.execute(_shift_query(
+            dimensions=[{"field": "CURRENT_TIME", "alias": "ct"}, {"field": "current_time()", "alias": "fn"}]))
+        [row] = resp.data
+        assert type(row["ct"]) is time, row
+        assert row["ct"] == row["fn"], row
+
+    @pytest.mark.parametrize(("row", "stored"), [(1, "25:00:00"), (2, "-01:30:00")])
+    async def test_a_stored_duration_fails_the_query(self, shifts_env: SlayerQueryEngine, row: int, stored: str) -> None:
+        query = SlayerQuery.model_validate({
+            "population": "long_shifts", "dimensions": ["long_shifts.starts_at"],
+            "filter": [f"long_shifts.id = {row}"]})
+        with pytest.raises(core_errors.SlayerError) as info:
+            await shifts_env.execute(query)
+        assert "long_shifts.starts_at" in str(info.value)
+        assert stored in str(info.value)
+
+    async def test_time_columns_ingest_as_time(self, shifts_env: SlayerQueryEngine) -> None:
+        datasource = await shifts_env.storage.get_datasource("testmysql")
+        assert datasource is not None
+        datasets = await _ingest(datasource, include_tables=["shifts"])
+        assert {f.name: f.datatype for f in datasets[0].fields}["starts_at"] is DataType.TIME
+
+
+# ---------------------------------------------------------------------------
+# A database whose name holds a dot (spec: database/client-contract, models/table-names)
+# ---------------------------------------------------------------------------
+
+_DOTTED_DDL = [
+    "CREATE DATABASE `sales.v1`",
+    "CREATE TABLE `sales.v1`.customers (id INT PRIMARY KEY, name VARCHAR(20))",
+    "CREATE TABLE `sales.v1`.orders (id INT PRIMARY KEY, customer_id INT, code VARCHAR(20) UNIQUE, amount INT, "
+    f"FOREIGN KEY (customer_id) REFERENCES `sales.v1`.customers(id)) COMMENT='{TABLE_COMMENT}'",
+    "INSERT INTO `sales.v1`.customers VALUES (1, 'a'), (2, 'b')",
+    "INSERT INTO `sales.v1`.orders VALUES (1, 1, 'x', 10), (2, 2, 'y', 20)",
+    "CREATE VIEW `sales.v1`.orders_v AS SELECT * FROM `sales.v1`.orders",
+]
+_DOTTED_USER = "dotted"
+
+
+def _run_admin(mysql_container, statements: list[str]) -> None:
+    conn = _admin_connect(mysql_container)
+    try:
+        with conn.cursor() as cur:
+            for statement in statements:
+                cur.execute(statement)
+    finally:
+        conn.close()
+
+
+@pytest.fixture(scope="module")
+def dotted_ds(mysql_container) -> Iterator[DatasourceConfig]:
+    # Its own user sees only its database and ``sales.v1``: ``--all-schemas`` must not sweep other suites' databases.
+    db_name = _create_module_db(mysql_container)
+    _run_admin(mysql_container, [
+        *_DOTTED_DDL,
+        f"CREATE USER '{_DOTTED_USER}'@'%' IDENTIFIED BY '{_DOTTED_USER}'",
+        f"GRANT ALL PRIVILEGES ON `{db_name}`.* TO '{_DOTTED_USER}'@'%'",
+        f"GRANT ALL PRIVILEGES ON `sales.v1`.* TO '{_DOTTED_USER}'@'%'",
+    ])
+    try:
+        yield _ds_config(mysql_container, db_name).model_copy(
+            update={"username": _DOTTED_USER, "password": _DOTTED_USER})
+    finally:
+        _drop_module_db(mysql_container, db_name)
+        _run_admin(mysql_container, ["DROP DATABASE IF EXISTS `sales.v1`", f"DROP USER IF EXISTS '{_DOTTED_USER}'@'%'"])
+
+
+@pytest.mark.integration
+class TestMySQLDottedSchema(DottedSchemaChecks):
+    seed = Seed()
+
+
+# ---------------------------------------------------------------------------
+# The server's own schemas (spec: models/ingest-scope)
+# ---------------------------------------------------------------------------
+
+_MYSQL_OWN = {"mysql", "sys", "information_schema", "performance_schema"}
+
+
+@pytest.fixture
+def root_with_upper_sys(mysql_container) -> Iterator[DatasourceConfig]:
+    """A root datasource on a server holding a user database ``SYS`` beside the system ``sys``."""
+    db_name = _create_module_db(mysql_container)
+    conn = _admin_connect(mysql_container)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("CREATE DATABASE `SYS`")
+            cur.execute("CREATE TABLE `SYS`.t_upper (id INT)")
+    finally:
+        conn.close()
+    try:
+        yield _ds_config(mysql_container, db_name).model_copy(update={"username": "root", "password": "root"})
+    finally:
+        _drop_module_db(mysql_container, db_name)
+        conn = _admin_connect(mysql_container)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("DROP DATABASE IF EXISTS `SYS`")
+        finally:
+            conn.close()
+
+
+async def _mysql_scope(ds: DatasourceConfig, *, requested: list[str] | None = None,
+                       all_schemas: bool = False) -> IngestScope:
+    client = SlayerSQLClient(datasource=ds)
+    try:
+        return await resolve_ingest_scope(client=client, requested=requested, all_schemas=all_schemas,
+                                          datasource_schema=None)
+    finally:
+        await client.aclose()
+        client.close()
+
+
+@pytest.mark.integration
+class TestMySQLSystemSchemas:
+    async def test_all_schemas_keeps_a_user_database_differing_in_case(
+        self, root_with_upper_sys: DatasourceConfig,
+    ) -> None:
+        """Spec: models/ingest-scope › A MySQL user database differing in case from a system one is ingested."""
+        scope = await _mysql_scope(root_with_upper_sys, all_schemas=True)
+        in_scope = {str(ref.location.name) for ref in scope.schemas if ref.location is not None}
+        assert {"SYS", root_with_upper_sys.database} <= in_scope
+        assert not in_scope & _MYSQL_OWN
+        client = SlayerSQLClient(datasource=root_with_upper_sys)
+        try:
+            report = await ingestion.ingest_datasource_report_async(root_with_upper_sys, client=client, schemas=["SYS"])
+        finally:
+            await client.aclose()
+            client.close()
+        assert [d.sql_table for d in report.datasets] == ["SYS.t_upper"]
+
+    @pytest.mark.parametrize("requested", ["INFORMATION_SCHEMA", "PERFORMANCE_SCHEMA"])
+    async def test_a_system_schema_is_skipped_in_any_case(
+        self, root_with_upper_sys: DatasourceConfig, requested: str,
+    ) -> None:
+        """Spec: models/ingest-scope › A MySQL system schema is skipped in any case."""
+        scope = await _mysql_scope(root_with_upper_sys, requested=[requested])
+        assert scope.schemas == []
+        assert [s.token for s in scope.skipped] == [requested]
+
+
+# ---------------------------------------------------------------------------
+# Names compare by the server's lower_case_table_names (spec: models/table-names, models/schema-drift)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session")
+def mysql_ci_container():
+    """A MySQL 8 server initialised with ``lower_case_table_names=1`` (fixed at initialisation)."""
+    container = MySqlContainer(
+        "mysql:8.0",
+        username="slayer",
+        password="slayer",  # NOSONAR(S2068) — testcontainer credentials, not real secrets
+        dbname="slayer_root",
+        root_password="root",  # NOSONAR(S2068) — testcontainer credentials, not real secrets
+    ).with_command("--lower-case-table-names=1")
+    with container as c:
+        yield c
+
+
+def _shop_orders(sql_table: str, *, name: str = "orders") -> SlayerDataset:
+    return SlayerDataset(name=name, sql_table=sql_table, data_source="testmysql", fields=[
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+        DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
+    ])
+
+
+@contextlib.contextmanager
+def _root_with(container, statements: list[str], *, drop: list[str]) -> Generator[DatasourceConfig]:
+    """A root datasource on a fresh database of ``container``, after running ``statements``."""
+    db_name = _create_module_db(container)
+    try:
+        _run_admin(container, statements)
+        yield _ds_config(container, db_name).model_copy(update={"username": "root", "password": "root"})
+    finally:
+        _drop_module_db(container, db_name)
+        _run_admin(container, [f"DROP DATABASE IF EXISTS `{d}`" for d in drop])
+
+
+@pytest.fixture
+def ci_shop(mysql_ci_container) -> Iterator[DatasourceConfig]:
+    """``lower_case_table_names=1``: database ``Shop`` (stored ``shop``) holding ``Orders`` (stored ``orders``)."""
+    with _root_with(mysql_ci_container, ["CREATE DATABASE `Shop`",
+                                         "CREATE TABLE `Shop`.`Orders` (id INT, amount INT)"], drop=["Shop"]) as ds:
+        yield ds
+
+
+@pytest.fixture
+def cs_shop(mysql_container) -> Iterator[DatasourceConfig]:
+    """``lower_case_table_names=0``: database ``Shop`` holding ``Orders``, and no ``shop``."""
+    with _root_with(mysql_container, ["CREATE DATABASE `Shop`",
+                                      "CREATE TABLE `Shop`.`Orders` (id INT, amount INT)"], drop=["Shop"]) as ds:
+        yield ds
+
+
+async def _mysql_validate(ds: DatasourceConfig, datasets: list[SlayerDataset]) -> list:
+    client = SlayerSQLClient(datasource=ds)
+    try:
+        return await validate_datasource(datasource=ds, datasets=datasets, client=client)
+    finally:
+        await client.aclose()
+        client.close()
+
+
+@pytest.mark.integration
+class TestMySQLCaseInsensitiveNames:
+    async def test_the_name_equality_lower_cases_schemas_and_tables(self, ci_shop: DatasourceConfig) -> None:
+        """Spec: database/client-contract › A case-insensitive MySQL server is reported."""
+        client = SlayerSQLClient(datasource=ci_shop)
+        try:
+            equality = await client.name_equality()
+        finally:
+            await client.aclose()
+            client.close()
+        assert (equality.schemas.rule, equality.tables.rule) == ("lower", "lower")
+        assert equality.schema_key("Shop") == equality.schema_key("shop")
+
+    async def test_a_request_in_another_case(self, ci_shop: DatasourceConfig) -> None:
+        """Spec: models/table-names › A request in another case on a case-insensitive MySQL server."""
+        client = SlayerSQLClient(datasource=ci_shop)
+        try:
+            report = await ingestion.ingest_datasource_report_async(ci_shop, client=client, schemas=["Shop"])
+        finally:
+            await client.aclose()
+            client.close()
+        assert [d.sql_table for d in report.datasets] == ["shop.orders"]
+        assert "shop" not in report.other_schemas
+        assert await _mysql_validate(ci_shop, [_shop_orders("shop.orders")]) == []
+
+    async def test_case_differing_spellings_are_the_same_table(self, ci_shop: DatasourceConfig) -> None:
+        """Spec: models/schema-drift › A case-differing spelling on a case-insensitive MySQL server."""
+        models = [_shop_orders(t, name=f"m{i}") for i, t in enumerate(["Shop.orders", "Shop.Orders", "SHOP.ORDERS"])]
+        assert await _mysql_validate(ci_shop, models) == []
+
+    async def test_reingest_keeps_a_stored_spelling(self, ci_shop: DatasourceConfig, tmp_path) -> None:
+        """Spec: models/table-names › Re-ingest keeps a stored spelling of the same table."""
+        storage = YAMLStorage(base_dir=str(tmp_path / "store"))
+        await storage.save_datasource(ci_shop)
+        await storage.save_dataset(_shop_orders("Shop.orders"))
+        client = SlayerSQLClient(datasource=ci_shop)
+        try:
+            result = await ingestion.ingest_datasource_idempotent(datasource=ci_shop, storage=storage, client=client,
+                                                                  schemas=["shop"])
+        finally:
+            await client.aclose()
+            client.close()
+        assert await storage.list_datasets(data_source=ci_shop.name) == ["orders"]
+        stored = await storage.get_dataset("orders", data_source=ci_shop.name)
+        assert stored is not None
+        assert stored.sql_table == "Shop.orders"
+        assert result.skipped == []
+
+    @pytest.mark.parametrize("requested", ["SYS", "MYSQL"])
+    async def test_a_system_schema_in_another_case_is_skipped(self, ci_shop: DatasourceConfig, requested: str) -> None:
+        """Spec: models/ingest-scope › A MySQL system schema in another case on a case-insensitive server is
+        skipped."""
+        scope = await _mysql_scope(ci_shop, requested=[requested])
+        assert scope.schemas == []
+        assert [(s.token, "never ingested" in s.reason) for s in scope.skipped] == [(requested, True)]
+
+
+@pytest.mark.integration
+class TestMySQLCaseSensitiveNames:
+    async def test_the_name_equality_is_exact(self, cs_shop: DatasourceConfig) -> None:
+        client = SlayerSQLClient(datasource=cs_shop)
+        try:
+            equality = await client.name_equality()
+        finally:
+            await client.aclose()
+            client.close()
+        assert equality.schema_key("Shop") != equality.schema_key("shop")
+
+    async def test_a_case_differing_spelling_is_drift(self, cs_shop: DatasourceConfig) -> None:
+        """Spec: models/schema-drift › A case-differing spelling on a database comparing names exactly is drift."""
+        entries = await _mysql_validate(cs_shop, [_shop_orders("shop.orders")])
+        assert [e.dataset_name for e in entries if isinstance(e, WholeDatasetDelete)] == ["orders"]
+
+
+@pytest.mark.integration
+def test_json_column_cells_are_the_servers_json_text(mysql_container) -> None:
+    db_name = _create_module_db(mysql_container)
+    try:
+        check_json_cells(
+            _ds_config(mysql_container, db_name),
+            "SELECT CAST('{\"a\":1}' AS JSON) AS o, CAST('null' AS JSON) AS jn, CAST(NULL AS JSON) AS sn",
+        )
+    finally:
+        _drop_module_db(mysql_container, db_name)

@@ -14,6 +14,7 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.pg_facade.connection import PgConnection
 from slayer.search import graph as search_graph
 from slayer.storage.base import StorageBackend
@@ -30,6 +31,9 @@ from tests._dataset_access_fixtures import (
     access_store,
     must_get,
 )
+from tests._dev2474_fixtures import FLIGHTS_DS, hide, view
+from tests._dev2476_fixtures import flights_engine
+from tests._wire_fixtures import pg_connect
 from tests._stored_upgrade_fixtures import customers_v10, orders_v10, raw_store
 
 DATASETS = "MATCH (m:Dataset) RETURN m.id AS id"
@@ -174,18 +178,39 @@ class TestViewFreshness:
         assert set(await fin.list_datasets(DS)) == (VISIBLE_TO_FIN | {"extra"}) - {"pub"}
         assert HIDDEN_FROM_FIN.isdisjoint(await fin.list_datasets(DS))
 
-    async def test_facade_catalog_rebuilds_without_a_fingerprint(self) -> None:
+    async def test_wire_catalog_rebuilds_without_a_fingerprint(self) -> None:
+        """One connection lists a dataset saved after its first catalog answer."""
+        listing = "SELECT table_name FROM information_schema.tables WHERE table_name IN ('first', 'second')"
         with tempfile.TemporaryDirectory() as tmp:
             storage = _NoFingerprintYAML(base_dir=tmp)
             await storage.save_datasource(DatasourceConfig(name=DS, type="sqlite", database=os.path.join(tmp, "x.db")))
             await storage.save_dataset(_table_dataset("first"), _validate=False)
-            conn = PgConnection(asyncio.StreamReader(), cast(asyncio.StreamWriter, None), engine=None, storage=storage, catalog_ttl_seconds=0.0)
-            conn._catalog = await conn._build_catalog()
-            conn._catalog_fingerprint = await conn._read_fingerprint()
-            await storage.save_dataset(_table_dataset("second"), _validate=False)
-            await conn._maybe_refresh_catalog()
-            assert conn._catalog is not None
-            assert "second" in {t.name for s in conn._catalog.schemas for t in s.tables}
+            engine = SlayerQueryEngine(storage=storage)
+            loop = asyncio.get_running_loop()
+
+            async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+                try:
+                    await PgConnection(reader, writer, engine=engine, storage=storage, token=None, tls_ctx=None,
+                                       catalog_ttl_seconds=0.0).run()
+                finally:
+                    writer.close()
+
+            def client(port: int) -> tuple[set[str], set[str]]:
+                with pg_connect(port, dbname=DS) as connection:
+                    before = {name for (name,) in connection.execute(listing).fetchall()}
+                    asyncio.run_coroutine_threadsafe(
+                        storage.save_dataset(_table_dataset("second"), _validate=False), loop).result(timeout=30)
+                    return before, {name for (name,) in connection.execute(listing).fetchall()}
+
+            server = await asyncio.start_server(handle, host="127.0.0.1", port=0)
+            try:
+                before, after = await asyncio.to_thread(client, server.sockets[0].getsockname()[1])
+            finally:
+                server.close()
+                await server.wait_closed()
+                await engine.aclose()
+                engine.close()
+        assert (before, after) == ({"first"}, {"first", "second"})
 
 
 @pytest.mark.parametrize("backend", ["yaml", "sqlite"])
@@ -201,3 +226,18 @@ async def test_concurrent_first_reads_of_a_pre_v15_store_agree(backend: str) -> 
         assert all(sorted(names) == ["customers", "orders"] for names in listings)
         assert all(m is not None and [j.to for j in m.relationships] == ["customers"] for m in models)
         assert sorted(await fin.list_datasets("shop")) == ["customers", "orders"]
+
+
+@pytest.mark.parametrize("first", ["load_datasets", "ontology_use"])
+async def test_a_view_first_built_by_load_datasets_sees_the_document_datasets(tmp_path, first: str) -> None:
+    """The caller's view is the same whichever read builds it first, document datasets included."""
+    async with flights_engine("duckdb", tmp_path) as engine:
+        await hide(engine.storage, "AIRCRAFT", data_source=FLIGHTS_DS)
+        caller = view(engine.storage)
+        if first == "load_datasets":
+            loaded, _ = await caller.load_datasets(data_source=FLIGHTS_DS)
+        else:
+            loaded = (await caller.ontology_use(FLIGHTS_DS)).datasets
+        again, _ = await caller.load_datasets(data_source=FLIGHTS_DS)
+    expected = {"AIRPORT", "CARRIER", "FLIGHT", "ROUTE", "RUNWAY"}
+    assert {d.name for d in loaded} == {d.name for d in again} == expected

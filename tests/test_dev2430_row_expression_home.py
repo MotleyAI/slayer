@@ -17,8 +17,8 @@ import pytest
 
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import (
+    AssociationError,
     ModeASqlParseError,
-    SlayerError,
     UnrelatedDatasetError,
     UnresolvableDimensionRelationshipError,
     UnsafeRelationshipInputError,
@@ -236,7 +236,7 @@ async def test_a_derived_operand_reading_only_across_a_many_to_many_hop_is_homed
                                        "alias": "x"}]}, id="time-dimension"),
 ])
 async def test_an_unanalysable_derived_operand_keeps_its_resolution_error(backend: str, extra: dict) -> None:
-    bad = DatasetField(name="bad_ts", datatype=DataType.DATE, expression=ExpressionObject(dialects=[
+    bad = DatasetField(name="bad_ts", datatype=DataType.DATE, expression=ExpressionObject(nonportable_dialects=[
         DialectEntry(dialect=d, expression=UNPARSEABLE_SQL) for d in ("DUCKDB", "SQLITE")]))
     async with _engine(backend, orders=_plus(orders_dataset(), bad)) as eng:
         err = await _refused(eng, q(population="customers", metrics=[COUNT], **extra), error=ModeASqlParseError)
@@ -347,9 +347,9 @@ async def test_a_parent_and_child_dimension_broadcasts_under_broadcast(backend: 
 async def test_a_parent_and_child_dimension_is_refused_by_error_mode_not_as_homeless(backend: str) -> None:
     async with _engine(backend) as eng:
         err = await _refused(eng, q(population="customers", dimensions=[{"field": PARENT_CHILD, "alias": "x"}],
-                                    metrics=[COUNT], to_many_handling="error"), error=SlayerError)
+                                    metrics=[COUNT], to_many_handling="error"), error=AssociationError)
     assert not isinstance(err, UnsafeRelationshipInputError)
-    assert "error mode" in str(err)
+    assert "unattributable dimension(s)" in str(err)
 
 
 async def test_parent_and_child_operands_in_a_time_dimension_are_homed_on_the_child(backend: str) -> None:

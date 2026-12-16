@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from slayer.core.query import query_stages
+
 from slayer.core.errors import StoredDocumentLoadError
 from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
@@ -49,7 +51,7 @@ def variant(name: str) -> dict:
 async def first_stage(storage: StorageBackend, name: str):
     model = await storage.get_dataset(name, data_source=DS)
     assert model is not None
-    return (model.source_queries or [])[0]
+    return (query_stages(model.source_queries))[0]
 
 
 class TestSpinePopulation:

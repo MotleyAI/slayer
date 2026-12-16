@@ -4,10 +4,14 @@ path funnels through. Dialect-agnostic; cached by connection string + runtime fi
 from __future__ import annotations
 
 import atexit
+import contextlib
+import hashlib
 import logging
 import os
 import threading
+import weakref
 from collections import OrderedDict
+from collections.abc import Generator, Iterator
 from typing import Any
 
 import sqlalchemy as sa
@@ -18,19 +22,17 @@ from sqlalchemy.pool import ConnectionPoolEntry, QueuePool
 
 from slayer.core.models import DatasourceConfig
 from slayer.database import server_profiles
-from slayer.database.errors import DatabaseUnavailable
+from slayer.database.errors import AuthenticationRefused, ConnectFailure, DatabaseUnavailable
 from slayer.sql import connection_policy
-from slayer.sql.dialects import dialect_for_ds_type, dialect_for_sa_backend
+from slayer.sql.dialects import ca_files, dialect_for_ds_type, dialect_for_sa_backend
 from slayer.sql.dialects.base import LocalDatabase, ServerProfile, SqlDialect, _digest
+from slayer.sql.dialects.connection import MEMORY_DATABASE as _MEMORY_DB_NAME
 from slayer.sql.dialects.drivers import load_driver
 
 logger = logging.getLogger(__name__)
 
 
 EngineCacheKey = tuple[str, str, str]
-
-# SQLite in-memory sentinel (bare value or path of ``sqlite:///:memory:``).
-_MEMORY_DB_NAME = ":memory:"
 
 # LRU-ordered, bounded. Credential leg is a security boundary: with the secret out of the URL (BigQuery), two identities would otherwise share one engine.
 _engine_cache: "OrderedDict[EngineCacheKey, sa.Engine]" = OrderedDict()
@@ -41,6 +43,12 @@ _cache_lock = threading.Lock()
 DEFAULT_MAX_CACHED_ENGINES = 64
 
 MAX_CACHED_ENGINES_ENV = "SLAYER_MAX_CACHED_ENGINES"
+
+# Each engine's connect limit, where its type bounds connecting.
+_connect_limits: "weakref.WeakKeyDictionary[sa.Engine, float]" = weakref.WeakKeyDictionary()
+
+# Engines disposed here; a holder re-resolves rather than keep using one.
+_retired: "weakref.WeakSet[sa.Engine]" = weakref.WeakSet()
 
 
 def _max_cached_engines() -> int:
@@ -66,16 +74,33 @@ def _max_cached_engines() -> int:
 
 
 def loggable_key(key: EngineCacheKey) -> str:
-    """Log-safe (irreversible) digest — ``key[0]`` embeds a plaintext secret, never log it raw."""
+    """One log-safe digest of ``key``."""
     return _digest("\x00".join(key))
 
 
+def _close_on_checkin(_dbapi_connection: Any, connection_record: ConnectionPoolEntry) -> None:
+    """Close a connection of a retired engine as it is returned."""
+    connection_record.invalidate()
+
+
 def _dispose_quietly(*, engine: sa.Engine, reason: str) -> None:
-    """Dispose an engine's pool, logging rather than raising (safe while others hold it). Keep secrets out of ``reason`` — it's logged."""
+    """Retire a sync engine: close idle connections now, every other one on return; log rather than raise.
+    Keep secrets out of ``reason`` — it's logged."""
+    try:
+        _retired.add(engine)
+        if not sa_event.contains(engine, "checkin", _close_on_checkin):
+            sa_event.listen(engine, "checkin", _close_on_checkin)
+    except Exception:
+        logger.warning("Failed to retire engine (%s).", reason, exc_info=True)
     try:
         engine.dispose()
     except Exception:
         logger.warning("Failed to dispose engine (%s).", reason, exc_info=True)
+
+
+def is_retired(engine: sa.Engine) -> bool:
+    """Whether ``engine`` was disposed here: it pools nothing, so a holder should resolve a current one."""
+    return engine in _retired
 
 
 def _take_evictions_over_limit() -> list[sa.Engine]:
@@ -89,9 +114,9 @@ def _take_evictions_over_limit() -> list[sa.Engine]:
 
 
 def _cache_key(datasource: DatasourceConfig, connection_string: str) -> EngineCacheKey:
-    """Cache identity: URL + runtime fields + credentials (shared with ``_sql_client_cache_key``)."""
+    """Cache identity: URL digest + runtime fields + credentials (shared with ``_sql_client_cache_key``)."""
     return (
-        connection_string,
+        hashlib.sha256(connection_string.encode("utf-8")).hexdigest(),
         _runtime_fingerprint(datasource),
         dialect_for_ds_type(datasource.type).credential_fingerprint(datasource),
     )
@@ -119,7 +144,11 @@ def _runtime_fingerprint(datasource: DatasourceConfig) -> str:
 
 
 def _dialect_fingerprint(datasource: DatasourceConfig) -> str:
-    """Snowflake's session fields and an in-memory SQLite's name; ``""`` elsewhere."""
+    """The connection fields the dialect builds an engine from, Snowflake's session fields and an in-memory
+    database's name; ``""`` elsewhere."""
+    fields = dialect_for_ds_type(datasource.type).engine_fingerprint(datasource)
+    if fields:
+        return f"fields={fields}"
     if datasource.type == "snowflake":
         parts = (
             ("wh", datasource.warehouse or ""),
@@ -129,12 +158,21 @@ def _dialect_fingerprint(datasource: DatasourceConfig) -> str:
         )
         return "|".join(f"{k}={v}" for k, v in parts)
     # An in-memory database is unique to its datasource: two ``:memory:`` sources
-    # share one connection string, so the name must key them apart (D2).
-    if datasource.type == "sqlite" and _is_in_memory_sqlite(
-        datasource.get_connection_string()
-    ):
+    # share one connection string, so the name must key them apart.
+    if local_database(datasource.get_connection_string()).kind == "memory":
         return f"mem={datasource.name}"
     return ""
+
+
+@contextlib.contextmanager
+def _closing_on_failure(dbapi_connection: Any) -> Generator[None]:
+    """Close a new connection whose connect-time step fails: the pool drops it without closing it."""
+    try:
+        yield
+    except BaseException:
+        with contextlib.suppress(Exception):
+            dbapi_connection.close()
+        raise
 
 
 def _attach_session_overrides_listener(
@@ -149,12 +187,13 @@ def _attach_session_overrides_listener(
     if dialect_method is base_method:
         return
 
-    @sa_event.listens_for(engine, "connect")
+    @sa_event.listens_for(engine, "connect", insert=dialect.session_overrides_first)
     def _slayer_session_overrides(dbapi_connection, _connection_record):
-        dialect.apply_session_overrides(
-            dbapi_connection=dbapi_connection,
-            datasource=datasource,
-        )
+        with _closing_on_failure(dbapi_connection):
+            dialect.apply_session_overrides(
+                dbapi_connection=dbapi_connection,
+                datasource=datasource,
+            )
 
 
 def _attach_register_udfs_for_dialect(*, engine: sa.Engine, dialect: SqlDialect) -> None:
@@ -164,7 +203,8 @@ def _attach_register_udfs_for_dialect(*, engine: sa.Engine, dialect: SqlDialect)
 
     @sa_event.listens_for(engine, "connect")
     def _slayer_register_udfs(dbapi_connection, _connection_record):
-        dialect.register_udfs(dbapi_connection)
+        with _closing_on_failure(dbapi_connection):
+            dialect.register_udfs(dbapi_connection)
 
 
 def _attach_register_udfs_listener(
@@ -285,13 +325,14 @@ def _attach_read_only_listeners(
             def _apply(profile: ServerProfile) -> None:
                 dialect.make_connection_read_only(dbapi_connection, profile=profile)
 
-            profile = ServerProfile()
-            if dialect.read_only_reads_profile:
-                profile = server_profiles.cached_profile(
-                    engine=engine, dialect=dialect, on_base=_apply,
-                    first_row=lambda sql: _dbapi_first_row(dbapi_connection, sql),
-                )
-            _apply(profile)
+            with _closing_on_failure(dbapi_connection):
+                profile = ServerProfile()
+                if dialect.read_only_reads_profile:
+                    profile = server_profiles.cached_profile(
+                        engine=engine, dialect=dialect, on_base=_apply,
+                        first_row=lambda sql: _dbapi_first_row(dbapi_connection, sql),
+                    )
+                _apply(profile)
 
     if dialect.begins_read_only(url=make_url(connection_string), datasource=datasource):
 
@@ -309,6 +350,82 @@ def _attach_read_only_listeners(
             return None
 
 
+def _attach_connect_failure_listener(*, engine: sa.Engine, datasource: DatasourceConfig, dialect: SqlDialect) -> None:
+    """Where the dialect bounds connecting: a failure to connect, a timed-out exchange, and refused credentials, as
+    typed failures naming the datasource (and its connect limit)."""
+    limit = dialect.connect_limit(datasource)
+    if limit is None:
+        return
+    _connect_limits[engine] = limit
+    _raise_driver_failures_as_dbapi_errors(engine)
+
+    @sa_event.listens_for(engine, "handle_error")
+    def _slayer_connect_failure(context):
+        failure = context.original_exception
+        if dialect.credentials_rejected(failure):
+            return AuthenticationRefused(f"Datasource {datasource.name!r}: its credentials were refused: {failure}")
+        connecting = context.connection is None
+        if _timed_out(failure, through_causes=connecting):
+            failed, reason = "did not answer", ConnectFailure.NO_ANSWER
+        elif connecting:
+            failed, reason = "could not connect", ConnectFailure.FAILED_TO_CONNECT
+        else:
+            return None
+        return DatabaseUnavailable(
+            f"Datasource {datasource.name!r} {failed} within its connect limit of {limit:g} seconds "
+            f"(connect_timeout): {failure}",
+            reason=reason, connect_limit=limit,
+        )
+
+
+def connect_limit(engine: sa.Engine) -> float | None:
+    """Seconds establishing one of ``engine``'s connections may take; ``None`` where nothing bounds it."""
+    return _connect_limits.get(engine)
+
+
+def _failure_chain(exc: BaseException) -> Iterator[BaseException]:
+    """``exc`` and the failures beneath it: a Thrift transport's ``inner`` (its only link), else cause or context."""
+    current: BaseException | None = exc
+    for _ in range(5):
+        if current is None:
+            return
+        yield current
+        inner = getattr(current, "inner", None)
+        current = inner if isinstance(inner, BaseException) else current.__cause__ or current.__context__
+
+
+def _timed_out(exc: BaseException, *, through_causes: bool) -> bool:
+    """Whether ``exc`` is a timeout, or (``through_causes``) was raised from one."""
+    return any(isinstance(failure, TimeoutError) for failure in (_failure_chain(exc) if through_causes else (exc,)))
+
+
+def _failure_text(exc: BaseException) -> str:
+    """``exc``'s message and those of the failures beneath it (a transport error hides its TLS failure there)."""
+    texts: list[str] = []
+    for failure in _failure_chain(exc):
+        text = str(failure)
+        if text and text not in texts:
+            texts.append(text)
+    return ": ".join(texts) or type(exc).__name__
+
+
+def _raise_driver_failures_as_dbapi_errors(engine: sa.Engine) -> None:
+    """A connect failure the driver raises outside its DB-API errors (a Thrift transport's) as its
+    ``OperationalError``, so ``handle_error`` sees it."""
+    sa_dialect: Any = engine.dialect
+    connect, dbapi = sa_dialect.connect, sa_dialect.loaded_dbapi
+
+    def _connect(*cargs: Any, **cparams: Any) -> Any:
+        try:
+            return connect(*cargs, **cparams)
+        except dbapi.Error:
+            raise
+        except Exception as exc:
+            raise dbapi.OperationalError(_failure_text(exc)) from exc
+
+    sa_dialect.connect = _connect
+
+
 def _build_engine(*, datasource: DatasourceConfig, connection_string: str) -> sa.Engine:
     """Build a new engine (no cache). In-memory SQLite goes through its one builder; otherwise ``build_engine``, falling back to ``sa.create_engine`` when the dialect declines."""
     connection_policy.check_transaction_pooler_backend(datasource, url=connection_string)
@@ -322,12 +439,23 @@ def _build_engine(*, datasource: DatasourceConfig, connection_string: str) -> sa
         engine = sa.create_engine(connection_string, **connection_policy.engine_kwargs(
             url=connection_string, dialect=dialect, datasource=datasource,
         ))
-    _attach_register_udfs_listener(engine=engine, datasource=datasource)
-    _attach_session_overrides_listener(engine=engine, datasource=datasource)
-    _attach_read_only_listeners(
-        engine=engine, datasource=datasource, connection_string=connection_string, dialect=dialect,
-    )
+    try:
+        _attach_register_udfs_listener(engine=engine, datasource=datasource)
+        _attach_session_overrides_listener(engine=engine, datasource=datasource)
+        _attach_read_only_listeners(
+            engine=engine, datasource=datasource, connection_string=connection_string, dialect=dialect,
+        )
+        _attach_connect_failure_listener(engine=engine, datasource=datasource, dialect=dialect)
+    except BaseException:
+        _discard_unused(engine, reason="its build failed")
+        raise
     return engine
+
+
+def _discard_unused(engine: sa.Engine, *, reason: str) -> None:
+    """Retire an engine nothing connects through, and free the files it holds."""
+    _dispose_quietly(engine=engine, reason=reason)
+    ca_files.release(engine)
 
 
 def get_engine(datasource: DatasourceConfig) -> sa.Engine:
@@ -364,7 +492,7 @@ def get_engine(datasource: DatasourceConfig) -> sa.Engine:
             _engine_cache[cache_key] = engine
         evicted = _take_evictions_over_limit()
     if loser is not None:
-        _dispose_quietly(engine=loser, reason="lost a concurrent build race")
+        _discard_unused(loser, reason="lost a concurrent build race")
     for stale in evicted:
         _dispose_quietly(engine=stale, reason="evicted from engine cache")
     return engine
@@ -402,9 +530,7 @@ def invalidate_engine(datasource: DatasourceConfig) -> bool:
 def reset_cache() -> None:
     """Discard and dispose every cached engine (teardown / test isolation).
 
-    Always disposes: a reset that leaves live pools behind is the leak (D5).
-    Dispose closes checked-in connections and lets a checked-out one finish and
-    close on return.
+    A checked-out connection keeps working and is closed on return.
     """
     with _cache_lock:
         dropped = list(_engine_cache.items())

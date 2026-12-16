@@ -99,7 +99,8 @@ class PopulationRecommendation(BaseModel):
 
 def _render_item_paths(rec: PopulationRecommendation) -> list[str]:
     lines = [
-        f"Recommended root dataset: `{rec.population}`",
+        f"Recommended root dataset: `{rec.population}`" if rec.population is not None
+        else f"Recommended root dataset: _none needed_ — {rec.message}",
         "",
         "| Input item | Path from root |",
         "|------------|----------------|",
@@ -132,7 +133,7 @@ def _render_coverage(rec: PopulationRecommendation) -> list[str]:
 def render_recommendation_markdown(rec: PopulationRecommendation) -> str:
     """Render a recommendation as human-readable markdown (MCP / CLI)."""
     lines = [f"Datasource: `{rec.data_source}`"]
-    if rec.reachable and rec.population is not None:
+    if rec.reachable:
         lines.extend(_render_item_paths(rec))
     else:
         lines.extend(_render_coverage(rec))

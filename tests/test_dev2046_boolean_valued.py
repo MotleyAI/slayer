@@ -26,7 +26,7 @@ FIELD_TYPE = dataset_field_type(dataset=ORDERS, datasets_by_name={"orders": ORDE
 
 def _bind(text: str) -> ValueKey:
     return bind_expr(
-        parse_expr(text), scope=DatasetScope(population=ORDERS), bundle=BUNDLE, allow_metrics=True,
+        parse_expr(text), scope=DatasetScope(population=ORDERS), bundle=BUNDLE,
     ).value_key
 
 

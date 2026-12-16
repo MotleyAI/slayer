@@ -21,13 +21,16 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 
 from slayer.client.slayer_client import SlayerClient
 from slayer.core.enums import DataType
+from slayer.core.errors import NameCollisionError
 from slayer.core.models import (
-    Aggregation, DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset, SourceDatasetOrigin,
+    Aggregation, DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset,
+    SourceDatasetOrigin,
 )
 from slayer.core.query import (
     DatasetExtension, FieldRef, OrderItem, QueryMetric, QueryRefinement, SlayerQuery, TimeDimension,
@@ -37,10 +40,14 @@ from slayer.core.recommend import CandidateCoverage, PopulationRecommendation
 from slayer.core.warnings import (
     AssociatedWarningPayload, BrokenDependentWarning, SpineRelationshipDroppedWarning, UnrelatedDatasetWarningPayload,
 )
+from slayer.database.client import schema_locations_of
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
 from slayer.search import graph as search_graph
 from slayer.search.service import SearchService
+from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects.reflection import SchemaLocation
+from slayer.sql.dialects.schema_names import read_schema_location
 from slayer.storage.base import StorageBackend
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.yaml_storage import YAMLStorage
@@ -57,13 +64,15 @@ ROOT_EXTENSION = ("slayer/core/query.py", "An extension object in `population`")
 BROADCAST = ("slayer/core/query.py", "broadcast")
 MIDNIGHT = ("slayer/engine/elaborate_env.py", "midnight")
 BEFORE_2_0 = ("slayer/engine/binding.py", "before 2.0")
+READ_PATH = ("slayer/engine/population/home_reading.py", "it used to read it along")
+RETIRED_ERROR = ("slayer/core/errors.py", "never raised")
 SPELLINGS = "slayer/core/legacy_spellings.py"
 
 Surface = Literal[
     "dataset key", "query key", "refinement key", "extension key", "datatype value", "root-relative reference",
     "REST route", "CLI", "MCP argument", "search vocabulary", "environment", "Python name", "attribute", "method",
     "error", "storage hook", "Mode-B spelling", "strict", "source_model extension", "field sql", "broadcast",
-    "notice", "stored",
+    "notice", "stored", "expression key", "SLayer SQL", "schema spelling",
 ]
 Kind = Literal["deprecated_input", "deprecated_spelling", "notice", "silent"]
 #: ``python``: a ``FutureWarning`` per conversion; ``stderr``: the CLI prints it as one ``Deprecated: …`` line.
@@ -81,6 +90,7 @@ class Env(BaseModel):
     refs: SlayerQueryEngine
     lists: SlayerQueryEngine
     cycle: SlayerQueryEngine
+    tpch: SlayerQueryEngine
     shop: StorageBackend
     shop_base: Path
     rest: TestClient
@@ -735,9 +745,20 @@ PYTHON_NAMES: tuple[Case, ...] = (
     _function_case("slayer.search.render", old="collect_model_entity_pairs", new="collect_dataset_entity_pairs"),
 )
 
-ERRORS: tuple[Case, ...] = tuple(_name_case("slayer.core.errors", old=old, new=new, surface="error") for old, new in (
+async def _retired_error(_ctx: Ctx, *, name: str) -> Observed:
+    assert issubclass(getattr(importlib.import_module("slayer.core.errors"), name), NameCollisionError)
+    return Observed()
+
+
+RETIRED_ERRORS: tuple[Case, ...] = tuple(
+    Case(id=f"error:slayer.core.errors.{name}", pinned=RETIRED_ERROR, surface="error", kind="deprecated_spelling",
+         check=partial(_retired_error, name=name))
+    for name in ("CanonicalAliasShadowsFieldError", "CanonicalAliasShadowsColumnError")
+)
+
+ERRORS: tuple[Case, ...] = RETIRED_ERRORS + tuple(
+    _name_case("slayer.core.errors", old=old, new=new, surface="error") for old, new in (
     ("AmbiguousJoinPathError", "AmbiguousRelationshipPathError"), ("AmbiguousModelError", "AmbiguousDatasetError"),
-    ("CanonicalAliasShadowsColumnError", "CanonicalAliasShadowsFieldError"),
     ("CircularJoinPathError", "CircularRelationshipPathError"), ("ColumnCycleError", "DatasetFieldCycleError"),
     ("ColumnSqlStatementError", "FieldSqlStatementError"), ("DerivedColumnAmbiguousError", "DerivedFieldAmbiguousError"),
     ("DerivedColumnCircularError", "DerivedFieldCircularError"),
@@ -916,6 +937,21 @@ _HOOKS: dict[str, tuple[str, dict[str, str], Callable[[StorageBackend, SlayerDat
 }
 
 
+#: Hooks reached only for a 2.0 standalone dataset: a stored-format dataset is read and written without them.
+_STANDALONE_HOOKS = frozenset({"get_model", "update_column_sampled"})
+#: Hooks reached only on a store without the stored format: a built-in store's sample moves a 2.0 dataset into it.
+_NO_STORED_FORMAT = frozenset({"update_column_sampled"})
+
+
+async def _as_standalone(storage: YAMLStorage, dataset: SlayerDataset) -> None:
+    """Store ``dataset`` as a 2.0 standalone row instead of in its datasource model."""
+    await storage.delete_dataset(dataset.name, data_source=DS)
+    folder = os.path.join(storage.base_dir, "models", DS)
+    os.makedirs(folder, exist_ok=True)
+    data = dataset.model_copy(update={"semantic_model": None}).model_dump(mode="json", exclude_none=True)
+    Path(folder, f"{dataset.name}.yaml").write_text(yaml.safe_dump(data))
+
+
 async def _old_hook_reached(ctx: Ctx, *, old: str) -> Observed:
     new, keywords, call = _HOOKS[old]
     back = {o: n for n, o in keywords.items()}
@@ -926,14 +962,20 @@ async def _old_hook_reached(ctx: Ctx, *, old: str) -> Observed:
         return await getattr(YAMLStorage, new)(self, *args, **{back.get(k, k): v for k, v in kwargs.items()})
 
     plain_base, base = ctx.tmp_path / "plain", ctx.tmp_path / "hooks"
-    plain, _ = await seeded_shop(plain_base), await seeded_shop(base)
+    plain, hooked = await seeded_shop(plain_base), await seeded_shop(base)
     dataset = await plain.get_dataset("orders", data_source=DS)
     assert dataset is not None
-    backend = type("Backend1x", (YAMLStorage,), {old: hook})(base_dir=str(base))
+    if old in _STANDALONE_HOOKS:
+        for store in (plain, hooked):
+            assert isinstance(store, YAMLStorage)
+            await _as_standalone(store, dataset)
+    configured: dict[str, Any] = {"_supports_stored_format": lambda self: False} if old in _NO_STORED_FORMAT else {}
+    backend = type("Backend1x", (YAMLStorage,), {old: hook, **configured})(base_dir=str(base))
+    reference = type("Backend2x", (YAMLStorage,), configured)(base_dir=str(plain_base)) if configured else plain
     got = await call(backend, dataset)
     assert reached
     assert set(reached) == {old}
-    assert got == await call(plain, dataset)
+    assert got == await call(reference, dataset)
     return Observed()
 
 
@@ -1012,8 +1054,18 @@ async def _saved_fields_agree(ctx: Ctx, *, old: dict[str, Any], new: dict[str, A
 FIELD_SQL: tuple[Case, ...] = (
     Case(id="field sql:sql", pinned=VOCABULARY, surface="field sql", kind="deprecated_input", surfaced=True,
          check=partial(_saved_fields_agree, old={"name": "net", "sql": "amount * 2"},
-                       new={"name": "net", "expression": {"dialects": [{"dialect": "SQLITE",
+                       new={"name": "net", "expression": {"nonportable_dialects": [{"dialect": "SQLITE",
                                                                        "expression": "amount * 2"}]}})),
+)
+
+EXPRESSION_KEYS: tuple[Case, ...] = (
+    Case(id="expression key:dialects", pinned=VOCABULARY, surface="expression key", kind="deprecated_input",
+         surfaced=True,
+         check=partial(_saved_fields_agree,
+                       old={"name": "net", "expression": {"dialects": [{"dialect": "SQLITE",
+                                                                        "expression": "amount * 2"}]}},
+                       new={"name": "net", "expression": {"nonportable_dialects": [{"dialect": "SQLITE",
+                                                                                    "expression": "amount * 2"}]}})),
 )
 
 
@@ -1046,6 +1098,11 @@ BROADCAST_CASES: tuple[Case, ...] = (
 )
 
 
+def _supplier_nations(dimension: str) -> dict[str, Any]:
+    return {"population": "orders", "dimensions": [{"field": dimension, "alias": "d"}],
+            "metrics": [{"metric": "count_distinct(orders.lineitem.supplier.supp_key)", "alias": "n"}]}
+
+
 def _notice_case(name: str, *, pinned: tuple[str, str], notice: str, engine: str, old: dict[str, Any],
                  new: dict[str, Any]) -> Case:
     return Case(id=f"notice:{name}", pinned=pinned, surface="notice", kind="notice", notice=notice, surfaced=True,
@@ -1059,6 +1116,8 @@ NOTICES: tuple[Case, ...] = (
     _notice_case("changed reference", pinned=BEFORE_2_0, notice="changed_reference", engine="cycle",
                  old={"population": "x", "metrics": ["count(x.*)"], "filter": ["z.amount > 0"]},
                  new={"population": "x", "metrics": ["count(x.*)"], "filter": ["x.y.z.amount > 0"]}),
+    _notice_case("read path changed", pinned=READ_PATH, notice="read_path_changed", engine="tpch",
+                 old=_supplier_nations("nation.name"), new=_supplier_nations("orders.customer.nation.name")),
 )
 
 
@@ -1081,8 +1140,55 @@ STORED: tuple[Case, ...] = (
                  "metrics": ["orders.n_orders"], "version": 3}),
 )
 
+
+async def _statements_agree(ctx: Ctx, *, old: str, new: str) -> Observed:
+    expected = await ctx.env.vocab.execute_slayer_sql(new)
+    converted = await ctx.env.vocab.execute_slayer_sql(old)
+    assert converted.data == expected.data
+    return Observed(warnings=list(converted.warnings or []))
+
+
+SLAYER_SQL: tuple[Case, ...] = (
+    Case(id="SLayer SQL:TO MEASURE AS", pinned=("slayer/lang/lower.py", "TO MEASURE AS"), surface="SLayer SQL",
+         kind="deprecated_input", surfaced=True, check=partial(
+             _statements_agree, old="SELECT AGG(s) AS s FROM (SELECT SUM(amount) TO MEASURE AS s FROM orders) AS t",
+             new="SELECT AGG(s) AS s FROM (SELECT METRIC(SUM(amount)) AS s FROM orders) AS t")),
+)
+
+
+class _StringOnlyClient:
+    """A client with the string schema methods only (DuckDB's ``catalog.schema`` tokens)."""
+
+    datasource = DatasourceConfig(name="duck", type="duckdb", database=":memory:")
+
+    async def list_schemas(self) -> list[str]:
+        return ["memory.main", "memory.sales"]
+
+
+async def _string_methods_read_as_locations(_ctx: Ctx) -> Observed:
+    expected = [SchemaLocation(name="main", catalog="memory"), SchemaLocation(name="sales", catalog="memory")]
+    assert await schema_locations_of(_StringOnlyClient()) == expected
+    return Observed()
+
+
+async def _unquoted_dotted_schema_reads_as_quoted(_ctx: Ctx) -> Observed:
+    postgres = get_dialect("postgres")
+    new = read_schema_location('"sales.v1"', dialect=postgres, current_catalog="shop")
+    assert read_schema_location("sales.v1", dialect=postgres, current_catalog="shop") == new
+    return Observed()
+
+
+SCHEMA_FORMS: tuple[Case, ...] = (
+    Case(id="method:list_schemas", pinned=("slayer/database/client.py", "list_schema_locations()"), surface="method",
+         kind="deprecated_spelling", check=_string_methods_read_as_locations),
+    Case(id="schema spelling:unquoted dotted", surface="schema spelling", kind="deprecated_spelling",
+         pinned=("slayer/sql/dialects/schema_names.py", "quote a schema name holding a dot"),
+         check=_unquoted_dotted_schema_reads_as_quoted),
+)
+
+
 CASES: tuple[Case, ...] = (
     *DATASET_KEYS, *DATATYPE_VALUES, *QUERY_KEYS, *REST_ROUTES, *CLI, *MCP, *SEARCH, *ENVIRONMENT, *PYTHON_NAMES,
-    *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL,
-    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED,
+    *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL, *EXPRESSION_KEYS,
+    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *SLAYER_SQL, *SCHEMA_FORMS,
 )

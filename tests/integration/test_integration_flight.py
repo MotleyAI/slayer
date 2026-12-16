@@ -1,26 +1,38 @@
 """Live integration tests for the Flight SQL facade via JayDeBeAPI.
 
 Drives the production Flight SQL server through the upstream Apache
-``flight-sql-jdbc-driver`` JAR — the same client a Power BI / Sigma /
-Looker / dbt-SL deployment uses in production. Skipped automatically
-when Java isn't on PATH or the JAR can't be downloaded.
+``flight-sql-jdbc-driver`` JAR — the client a Power BI / Sigma / Looker
+deployment uses in production. Skipped automatically when Java isn't on
+PATH or the JAR can't be downloaded.
 
 Covers introspection, the four probe queries, dataset selects
-(prepared-statement path), time grain, cross-dataset dimensions,
-``SELECT *`` rejection, DML rejection, bearer-token auth, and an
+(prepared-statement path), bound parameters, time grain, cross-dataset
+fields, ``SELECT *``, DML rejection, bearer-token auth, and an
 N=10 concurrent ``executeQuery`` smoke test.
 """
 
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
 import threading
+from pathlib import Path
 from typing import Any
 from collections.abc import Callable
 
 import pytest
 
+from slayer.core.models import SlayerDataset
+from tests.facade._bi_corpus import DATASOURCE, ForeignKey, foreign_keys
+from tests.integration._demo_build import prepare_demo_storage
+
 
 pytestmark = pytest.mark.integration
+
+ORDERS_FIELDS = ["id", "customer_id", "ordered_at", "store_id", "subtotal", "tax_paid", "order_total", "status",
+                 "item_skus"]
+ORDERS_MEASURES = ["total_revenue", "net_sales", "tax_collected", "order_count", "unique_customers",
+                   "avg_order_value", "effective_tax_rate", "sales_weighted_aov"]
 
 
 def _exec_query_to_rows(jconn, sql: str):
@@ -113,38 +125,71 @@ def test_get_schemas_and_tables(
         conn.close()
 
 
-def test_get_primary_keys_empty(
+def test_get_primary_keys_lists_the_declared_key(
     flight_demo_server: tuple[str, int],
     flight_jdbc_url: Callable[..., str],
     jaydebeapi_connect: Callable[..., Any],
 ) -> None:
-    """Primary-keys stub returns no rows (Phase 1 — §5.2 of the spec).
-
-    Note: the Apache JDBC driver collapses an empty pa.Table to a 0-row /
-    0-column ResultSet on the JDBC side regardless of the column metadata
-    our pa.Schema advertises; we only assert the row count here.
-    """
+    """``getPrimaryKeys`` of ``orders``: its declared key ``id``."""
     host, port = flight_demo_server
     conn = jaydebeapi_connect(flight_jdbc_url(host=host, port=port))
     try:
         meta = conn.jconn.getMetaData()
         rs = meta.getPrimaryKeys(None, None, "orders")
-        assert _drain_count(rs) == 0
+        rows = []
+        try:
+            while rs.next():
+                rows.append((str(rs.getObject(2)), str(rs.getObject(3)), str(rs.getObject(4)),
+                             int(str(rs.getObject(5))), str(rs.getObject(6))))
+        finally:
+            rs.close()
+        assert rows == [("jaffle_shop", "orders", "id", 1, "orders_pkey")]
     finally:
         conn.close()
 
 
-def test_get_keys_and_cross_reference_empty(
+def _key_columns(rs) -> set[tuple[str, str, str, str]]:
+    """``(PKTABLE_NAME, PKCOLUMN_NAME, FKTABLE_NAME, FKCOLUMN_NAME)`` of each key row; closes ``rs``."""
+    try:
+        found = set()
+        while rs.next():
+            found.add((str(rs.getObject(3)), str(rs.getObject(4)), str(rs.getObject(7)), str(rs.getObject(8))))
+        return found
+    finally:
+        rs.close()
+
+
+def _demo_foreign_keys(base: Path, prebuilt_duckdb: str) -> list[ForeignKey]:
+    _, storage = prepare_demo_storage(base_dir=str(base), prebuilt_duckdb=prebuilt_duckdb)
+
+    async def stored() -> dict[str, SlayerDataset]:
+        found = {}
+        for name in await storage.list_datasets():
+            held = await storage.get_dataset(name)
+            if held is not None and held.data_source == DATASOURCE:
+                found[held.name] = held
+        return found
+
+    return foreign_keys(asyncio.run(stored()))
+
+
+def test_get_keys_and_cross_reference(
     flight_demo_server: tuple[str, int],
     flight_jdbc_url: Callable[..., str],
     jaydebeapi_connect: Callable[..., Any],
+    shared_demo_duckdb: str,
+    tmp_path: Path,
 ) -> None:
+    exported = {(fk.target, pk, fk.table, column) for fk in _demo_foreign_keys(tmp_path, shared_demo_duckdb)
+                if fk.target == "orders" for pk, column in zip(fk.target_columns, fk.columns)}
+    by_customer = ("customers", "id", "orders", "customer_id")
     host, port = flight_demo_server
     conn = jaydebeapi_connect(flight_jdbc_url(host=host, port=port))
     try:
         meta = conn.jconn.getMetaData()
-        assert _drain_count(meta.getExportedKeys(None, None, "orders")) == 0
-        assert _drain_count(meta.getImportedKeys(None, None, "orders")) == 0
+        assert _key_columns(meta.getExportedKeys(None, None, "orders")) == exported
+        assert by_customer in _key_columns(meta.getImportedKeys(None, None, "orders"))
+        assert _key_columns(meta.getCrossReference(None, None, "customers", None, None, "orders")) == {by_customer}
         assert _drain_count(
             meta.getCrossReference(None, None, "orders", None, None, "customers")
         ) == 0
@@ -180,7 +225,7 @@ def test_get_type_info_returns_jdbc_shape(
 # ----- INFORMATION_SCHEMA + dataset SELECTs ----------------------------------
 
 
-def test_select_information_schema_metrics(
+def test_select_information_schema_columns_marks_measures(
     flight_demo_server: tuple[str, int],
     flight_jdbc_url: Callable[..., str],
     jaydebeapi_connect: Callable[..., Any],
@@ -189,35 +234,86 @@ def test_select_information_schema_metrics(
     conn = jaydebeapi_connect(flight_jdbc_url(host=host, port=port))
     try:
         cols, rows = _exec_query_to_rows(
-            conn.jconn, "SELECT * FROM INFORMATION_SCHEMA.METRICS"
+            conn.jconn, "SELECT * FROM INFORMATION_SCHEMA.COLUMNS"
         )
         lower = [c.lower() for c in cols]
-        assert "metric_name" in lower
-        assert "table_name" in lower
-        # At least one metric should exist on the demo's orders table.
-        assert any(
-            str(r[lower.index("table_name")]).lower() == "orders" for r in rows
-        )
+        kinds = {
+            str(r[lower.index("column_name")]): str(r[lower.index("column_kind")])
+            for r in rows
+            if (str(r[lower.index("table_schema")]), str(r[lower.index("table_name")])) == ("jaffle_shop", "orders")
+        }
+        assert [c for c, kind in kinds.items() if kind == "FIELD"] == ORDERS_FIELDS
+        assert kinds["order_count"] == "MEASURE"
     finally:
         conn.close()
 
 
-def test_select_row_count_via_prepared_statement(
+@pytest.mark.parametrize("relation", ["METRICS", "DIMENSIONS"])
+def test_the_metric_and_dimension_registries_are_gone(
+    flight_demo_server: tuple[str, int],
+    flight_jdbc_url: Callable[..., str],
+    jaydebeapi_connect: Callable[..., Any],
+    relation: str,
+) -> None:
+    host, port = flight_demo_server
+    conn = jaydebeapi_connect(flight_jdbc_url(host=host, port=port))
+    try:
+        with pytest.raises(Exception) as excinfo:
+            _exec_query_to_rows(conn.jconn, f"SELECT * FROM INFORMATION_SCHEMA.{relation}")
+        assert relation.lower() in str(excinfo.value).lower()
+    finally:
+        conn.close()
+
+
+def test_select_a_measure_via_prepared_statement(
     flight_demo_server: tuple[str, int],
     flight_jdbc_url: Callable[..., str],
     jaydebeapi_connect: Callable[..., Any],
 ) -> None:
-    """The Apache JDBC driver routes every executeQuery through the prepared-
-    statement triplet — `SELECT row_count FROM orders` exercises Path B."""
+    """The Apache JDBC driver routes every executeQuery through the prepared-statement triplet."""
     host, port = flight_demo_server
     conn = jaydebeapi_connect(flight_jdbc_url(host=host, port=port))
     try:
-        cols, rows = _exec_query_to_rows(conn.jconn, "SELECT row_count FROM orders")
-        assert cols == ["row_count"]
+        cols, rows = _exec_query_to_rows(conn.jconn, "SELECT order_count FROM orders")
+        assert cols == ["order_count"]
         assert len(rows) == 1
         assert int(rows[0][0]) > 0
     finally:
         conn.close()
+
+
+def test_a_bound_parameter_via_prepared_statement(
+    flight_demo_server: tuple[str, int],
+    flight_jdbc_url: Callable[..., str],
+    jaydebeapi_connect: Callable[..., Any],
+) -> None:
+    host, port = flight_demo_server
+    conn = jaydebeapi_connect(flight_jdbc_url(host=host, port=port))
+    try:
+        _cols, sample = _exec_query_to_rows(conn.jconn, "SELECT id FROM orders LIMIT 1")
+        stmt = conn.jconn.prepareStatement("SELECT COUNT(*) AS n FROM orders WHERE id = ?")
+        try:
+            counts = []
+            for value in (str(sample[0][0]), "no' OR '1'='1"):
+                stmt.setString(1, value)
+                rs = stmt.executeQuery()
+                try:
+                    assert rs.next()
+                    counts.append(int(rs.getObject(1)))
+                finally:
+                    rs.close()
+            assert counts == [1, 0]
+        finally:
+            stmt.close()
+    finally:
+        conn.close()
+
+
+def _recent_window() -> tuple[str, str]:
+    """The current month and the eleven before it: the demo's dates end today."""
+    today = dt.date.today()
+    months = today.year * 12 + today.month - 1 - 11
+    return dt.date(months // 12, months % 12 + 1, 1).isoformat(), today.isoformat()
 
 
 def test_time_grain_select(
@@ -226,15 +322,16 @@ def test_time_grain_select(
     jaydebeapi_connect: Callable[..., Any],
 ) -> None:
     host, port = flight_demo_server
+    start, end = _recent_window()
     conn = jaydebeapi_connect(flight_jdbc_url(host=host, port=port))
     try:
         cols, rows = _exec_query_to_rows(
             conn.jconn,
-            "SELECT DATE_TRUNC('month', ordered_at) AS m, row_count FROM orders "
-            "WHERE ordered_at BETWEEN '2024-01-01' AND '2024-12-31' "
+            "SELECT DATE_TRUNC('month', ordered_at) AS m, order_count FROM orders "
+            f"WHERE ordered_at BETWEEN '{start}' AND '{end}' "
             "ORDER BY m",
         )
-        assert cols == ["m", "row_count"]
+        assert cols == ["m", "order_count"]
         assert 1 <= len(rows) <= 12
         # Each bucket should have a positive count.
         for row in rows:
@@ -248,14 +345,14 @@ def test_cross_model_dim_select(
     flight_jdbc_url: Callable[..., str],
     jaydebeapi_connect: Callable[..., Any],
 ) -> None:
-    """`customers.name` joins orders→customers via the catalog's dotted form."""
+    """`customers.name` reads the customer's name through the relationship path."""
     host, port = flight_demo_server
     conn = jaydebeapi_connect(flight_jdbc_url(host=host, port=port))
     try:
         cols, rows = _exec_query_to_rows(
-            conn.jconn, "SELECT customers.name, row_count FROM orders"
+            conn.jconn, "SELECT customers.name, order_count FROM orders"
         )
-        assert cols == ["customers.name", "row_count"]
+        assert cols == ["name", "order_count"]
         assert len(rows) > 0
         # Every row carries a non-empty customer name + a positive count.
         for row in rows[:5]:
@@ -268,7 +365,7 @@ def test_cross_model_dim_select(
 # ----- error paths -----------------------------------------------------------
 
 
-def test_select_star_rejected(
+def test_select_star_returns_the_fields(
     flight_demo_server: tuple[str, int],
     flight_jdbc_url: Callable[..., str],
     jaydebeapi_connect: Callable[..., Any],
@@ -276,9 +373,9 @@ def test_select_star_rejected(
     host, port = flight_demo_server
     conn = jaydebeapi_connect(flight_jdbc_url(host=host, port=port))
     try:
-        with pytest.raises(Exception) as excinfo:
-            _exec_query_to_rows(conn.jconn, "SELECT * FROM orders")
-        assert "SELECT *" in str(excinfo.value) or "select *" in str(excinfo.value).lower()
+        cols, rows = _exec_query_to_rows(conn.jconn, "SELECT * FROM orders LIMIT 1")
+        assert cols == [*ORDERS_FIELDS, *ORDERS_MEASURES]
+        assert len(rows) == 1
     finally:
         conn.close()
 
@@ -424,7 +521,7 @@ def test_n10_concurrent_executequery(
             conn = jaydebeapi_connect(url)
             try:
                 _cols, rows = _exec_query_to_rows(
-                    conn.jconn, "SELECT row_count FROM orders"
+                    conn.jconn, "SELECT order_count FROM orders"
                 )
                 with lock:
                     results.append(int(rows[0][0]))

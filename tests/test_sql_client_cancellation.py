@@ -151,12 +151,12 @@ def _exclusively_locked(ds: DatasourceConfig) -> Generator[None, None, None]:
 
 @pytest.fixture
 def read_spy(monkeypatch: pytest.MonkeyPatch) -> _Spy:
-    spy = _Spy(SlayerSQLClient._list_objects_sync)
+    spy = _Spy(SlayerSQLClient._list_schema_objects_sync)
 
-    def _list_objects_sync(self: SlayerSQLClient, *args: Any, **kwargs: Any) -> Any:
+    def _list_schema_objects_sync(self: SlayerSQLClient, *args: Any, **kwargs: Any) -> Any:
         return spy(self, *args, **kwargs)
 
-    monkeypatch.setattr(SlayerSQLClient, "_list_objects_sync", _list_objects_sync)
+    monkeypatch.setattr(SlayerSQLClient, "_list_schema_objects_sync", _list_schema_objects_sync)
     return spy
 
 
@@ -205,7 +205,7 @@ async def _bounded_while_locked(
 
 
 async def test_timeout_bounds_a_blocking_metadata_read(lite: DatasourceConfig, read_spy: _Spy) -> None:
-    elapsed, max_gap, ticks = await _bounded_while_locked(lite, lambda c: c.list_objects(None), read_spy)
+    elapsed, max_gap, ticks = await _bounded_while_locked(lite, lambda c: c.list_schema_objects(None), read_spy)
     assert elapsed < _LOCKED_BOUND
     assert max_gap < _PROMPT
     assert ticks > 0
@@ -289,7 +289,7 @@ def test_abandoned_outcome_is_dropped_after_loop_closed(
 async def test_close_right_after_a_cancellation(lite: DatasourceConfig, read_spy: _Spy) -> None:
     client = SlayerSQLClient(lite)
     with _exclusively_locked(lite):
-        pending = client.list_objects(None)
+        pending = client.list_schema_objects(None)
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(pending, _TIMEOUT)
         started = time.monotonic()

@@ -4,7 +4,8 @@
 Categorical fields: top 50 values by frequency in one scan (overflow keeps the top 50, total
 unknown). Numeric/temporal fields: one batched min/max query. Failures are classified by a
 row-count probe plus a consecutive-failure breaker and cached per engine; under a session policy
-samples live only in the engine, never in storage.
+samples live only in the engine, never in storage. Over a store opened read-only, a stored sample is
+served and a profiled one is held by the engine, unexpiring, never saved.
 """
 
 from __future__ import annotations
@@ -12,12 +13,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import time
 from collections.abc import Callable
 from typing import Any
 from weakref import WeakKeyDictionary
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, InstanceOf, Field
 
 from slayer.core.enums import DataType, NUMERIC_DATATYPES, TEMPORAL_DATATYPES
 from slayer.core.models import DatasetField, SlayerDataset, is_identifier
@@ -33,7 +35,7 @@ logger = logging.getLogger(__name__)
 _MAX_CATEGORICAL_VALUES = 50
 _TEXT_SAMPLE_CAP = 20
 _CATEGORICAL_TYPES = (DataType.STRING, DataType.BOOLEAN)
-_NUMERIC_TEMPORAL_TYPES = NUMERIC_DATATYPES | TEMPORAL_DATATYPES
+_RANGE_TYPES = NUMERIC_DATATYPES | TEMPORAL_DATATYPES | {DataType.TIME}
 _ALL_NULL = "all NULL"
 _TTL_SECONDS = 3600.0
 _BREAKER_THRESHOLD = 3
@@ -58,7 +60,7 @@ _NO_SAMPLE = _Sample()
 class ProfileOutcome(BaseModel):
     """The input fields (refreshed where profiled, in input order) plus error strings."""
 
-    fields: list[DatasetField]
+    fields: list[InstanceOf[DatasetField]]
     errors: list[str] = Field(default_factory=list)
 
 
@@ -139,7 +141,7 @@ def _is_profilable(field: DatasetField, *, dataset: SlayerDataset) -> bool:
     return (
         not field.hidden
         and not is_identifier(field=field, fields=dataset.fields)
-        and (kind in _CATEGORICAL_TYPES or kind in _NUMERIC_TEMPORAL_TYPES)
+        and (kind in _CATEGORICAL_TYPES or kind in _RANGE_TYPES)
     )
 
 
@@ -218,7 +220,7 @@ async def _probe(*, dataset: SlayerDataset, engine: SlayerQueryEngine) -> Except
 
 class _Target(BaseModel):
     index: int
-    field: DatasetField
+    field: InstanceOf[DatasetField]
     key: _Key
 
 
@@ -243,6 +245,7 @@ class _Run:
         self.dataset_key = dataset_key
         self.result = result
         self.scoped = engine.policy is not None
+        self.held = not self.scoped and storage.opened_read_only() is not None
         self.errors: list[str] = []
         self.healthy: bool | None = None
         self.dataset_failed = False
@@ -262,7 +265,7 @@ class _Run:
                 await self._on_failure(target=t, exc=exc)
                 continue
             await self._on_success(target=t, sample=sample)
-        numeric = [t for t in targets if _profile_type(t.field) in _NUMERIC_TEMPORAL_TYPES]
+        numeric = [t for t in targets if _profile_type(t.field) in _RANGE_TYPES]
         if numeric and not self.dataset_failed:
             await self._run_numeric(numeric)
         if not self.dataset_failed:
@@ -331,8 +334,9 @@ class _Run:
         self.state.failures.pop(target.key, None)
         self.state.failures.pop(self.dataset_key, None)
         self.result[target.index] = target.field.model_copy(update=sample.model_dump())
-        if self.scoped:
-            self.state.samples[target.key] = _Entry(expires_at=self._expiry(), sample=sample)
+        if self.scoped or self.held:
+            expires_at = math.inf if self.held else self._expiry()
+            self.state.samples[target.key] = _Entry(expires_at=expires_at, sample=sample)
             return
         try:
             await self.storage.update_field_sampled(
@@ -359,14 +363,13 @@ def _served_from_cache(
     now: float,
     scoped: bool,
 ) -> bool:
-    """True when ``target`` needs no query; scoped sample hits are written into ``result``."""
+    """True when ``target`` needs no query; engine-held sample hits are written into ``result``."""
     c = target.field
-    if scoped:
-        hit = state.live(table=state.samples, key=target.key, now=now)
-        if hit is not None and hit.sample is not None:
-            result[target.index] = c.model_copy(update=hit.sample.model_dump())
-            return True
-    elif _is_sample_cached(c, dataset=dataset):
+    if not scoped and _is_sample_cached(c, dataset=dataset):
+        return True
+    hit = state.live(table=state.samples, key=target.key, now=now)
+    if hit is not None and hit.sample is not None:
+        result[target.index] = c.model_copy(update=hit.sample.model_dump())
         return True
     if state.live(table=state.failures, key=target.key, now=now) is not None:
         logger.debug("sample profiling: %s.%s.%s skipped (cached failure)", dataset.data_source, dataset.name, c.name)

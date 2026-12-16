@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import pytest_asyncio
 
 from slayer.core.query import SlayerQuery
 
@@ -20,13 +21,15 @@ from tests._dev2015_fixtures import (
     spine_query,
     value,
 )
+from tests._module_engines import MODULE_LOOP, checked
 
 FY = ["2023-04-01", "2024-04-01", "2025-04-01"]
 
 
-@pytest.fixture(params=BACKENDS)
+@pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
 async def cg(request):
-    async with cg_engine(request.param) as eng:
+    """Read-only, one per param per module."""
+    async with checked(cg_engine(request.param)) as eng:
         yield eng
 
 
@@ -46,6 +49,7 @@ def _rows(resp, names: list[str], *, column: str = "order_date", width: int = 10
 # ---------------------------------------------------------------------------
 
 class TestCustomSteps:
+    @MODULE_LOOP
     async def test_shift_and_change_by_the_fiscal_year(self, cg) -> None:
         resp = await cg.execute(_orders(granularity="fiscal_year", metrics=[
             m("time_shift(sum(orders.amount), -1)", "prev"), m("change(sum(orders.amount))", "chg"),
@@ -56,6 +60,7 @@ class TestCustomSteps:
         assert got[FY[1]][2] == pytest.approx(4.0)
         assert got[FY[2]][2] == pytest.approx(-0.2)
 
+    @MODULE_LOOP
     async def test_custom_unit_on_a_finer_axis(self, cg) -> None:
         resp = await cg.execute(_orders(granularity="month", metrics=[
             m("time_shift(sum(orders.amount), -1, 'fiscal_year')", "fy"), m("time_shift(sum(orders.amount), -1, 'year')", "y"),
@@ -65,6 +70,7 @@ class TestCustomSteps:
             "2024-03": (None, None), "2024-04": (None, None), "2025-03": (10.0, 10.0), "2025-04": (20.0, 20.0),
         }
 
+    @MODULE_LOOP
     async def test_streaks_count_custom_buckets(self, cg) -> None:
         resp = await cg.execute(SlayerQuery.model_validate({
             "population": "events", "filter": ["events.series = 'streak'"],

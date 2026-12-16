@@ -3,22 +3,26 @@ are rewritten."""
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, MutableMapping, Sequence
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Any
 
 import yaml
 from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedSeq
-from ruamel.yaml.util import load_yaml_guess_indent
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.scalarstring import ScalarString, SingleQuotedScalarString
 from yaml.constructor import ConstructorError
 
 from slayer.core.errors import UnreadableDocumentError
 
-__all__ = ["edit_text", "parse_document_text", "plain", "without_vendor"]
+__all__ = ["edit_list_items", "edit_text", "parse_document_text", "plain", "without_vendor"]
 
 _MERGE_TAG = "tag:yaml.org,2002:merge"
 _VALUE_TAG = "tag:yaml.org,2002:value"
@@ -135,6 +139,19 @@ def parse_document_text(text: str) -> Any:
     """A document's YAML or JSON text as data, read as Ossie's loader reads it; raises ``UnreadableDocumentError``
     listing every repeated key and unbuildable scalar."""
     try:
+        return copy.deepcopy(_parsed_once(text))
+    except RecursionError as exc:
+        raise UnreadableDocumentError(reasons=["the document is too deeply nested"]) from exc
+
+
+@lru_cache(maxsize=512)
+def _parsed_once(text: str) -> Any:
+    """``_parsed``, kept per text: a store re-reads its unchanged documents on every write. Callers get copies."""
+    return _parsed(text)
+
+
+def _parsed(text: str) -> Any:
+    try:
         loader = _Loader(text)
     except yaml.YAMLError as exc:
         raise UnreadableDocumentError(reasons=[f"the document is not valid YAML or JSON: {exc}"]) from exc
@@ -187,34 +204,74 @@ def plain(node: Any) -> Any:
     return node
 
 
-def _named(items: list[Any]) -> bool:
-    names = [i.get("name") for i in items if isinstance(i, MutableMapping)]
+_ITEM_KEYS = ("name", "concept")
+
+
+def _named(items: list[Any], key: str) -> bool:
+    names = [i.get(key) for i in items if isinstance(i, MutableMapping)]
     return len(names) == len(items) and all(isinstance(n, str) for n in names) and len(set(names)) == len(names)
 
 
-def _apply_named_list(node: list[Any], desired: list[Any]) -> None:
-    wanted = {d["name"]: d for d in desired}
+def _reads_as_other(text: str) -> bool:
+    """Whether a YAML 1.1 reader takes plain ``text`` for something other than that string (``no``, ``1.0``, ``~``)."""
+    try:
+        return yaml.safe_load(text) != text
+    except (yaml.YAMLError, ValueError):  # a scalar the reader types but cannot construct (``2024-02-30``)
+        return True
+
+
+def _written(value: Any) -> Any:
+    """``value`` for the round-trip tree: every string a YAML 1.1 reader would type otherwise single-quoted."""
+    if isinstance(value, str) and not isinstance(value, ScalarString):
+        return SingleQuotedScalarString(value) if _reads_as_other(value) else value
+    if isinstance(value, dict):
+        return {k: _written(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_written(v) for v in value]
+    return value
+
+
+def _apply_named_list(node: list[Any], desired: list[Any], key: str) -> None:
+    wanted = {d[key]: d for d in desired}
     for i in reversed(range(len(node))):
-        if node[i]["name"] not in wanted:
+        if node[i][key] not in wanted:
             del node[i]
-    held = {item["name"]: item for item in node}
+    held = {item[key]: item for item in node}
     for item in desired:
-        if item["name"] in held:
-            _apply(held[item["name"]], item)
+        if item[key] in held:
+            _apply(held[item[key]], item)
         else:
-            node.append(item)
+            node.append(_written(item))
+    _reorder(node, order=[d[key] for d in desired], key=key)
+
+
+def _reorder(node: list[Any], *, order: list[Any], key: str) -> None:
+    """``node``'s items in the order of their ``key`` in ``order``, each keeping its comments."""
+    position = {k: i for i, k in enumerate(order)}
+    old = sorted(range(len(node)), key=lambda i: position[node[i][key]])
+    if old == list(range(len(node))):
+        return
+    items = [node[i] for i in old]
+    comments = node.ca.items if isinstance(node, CommentedSeq) else None
+    moved = {new: comments[i] for new, i in enumerate(old) if i in comments} if comments is not None else {}
+    for new, item in enumerate(items):
+        list.__setitem__(node, new, item)
+    if comments is not None:
+        comments.clear()
+        comments.update(moved)
 
 
 def _apply_list(node: list[Any], desired: list[Any]) -> None:
-    if node and desired and _named(node) and _named(desired):
-        _apply_named_list(node, desired)
+    key = next((k for k in _ITEM_KEYS if node and desired and _named(node, k) and _named(desired, k)), None)
+    if key is not None:
+        _apply_named_list(node, desired, key)
         return
     kept = _subsequence(node, desired)
     if kept is not None:
         for i in reversed([i for i in range(len(node)) if i not in kept]):
             del node[i]
         return
-    node[:] = desired
+    node[:] = _written(desired)
 
 
 def _subsequence(node: list[Any], desired: list[Any]) -> set[int] | None:
@@ -235,6 +292,8 @@ def _apply(node: MutableMapping[str, Any], desired: dict[str, Any]) -> None:
     """Rewrite ``node`` in place to equal ``desired``, keeping every unchanged node (and its comments) as it is."""
     for key in [k for k in node if k not in desired]:
         del node[key]
+        if isinstance(node, CommentedMap):
+            node.ca.items.pop(key, None)  # a key added again later must not take back the dropped key's comments
     for key, value in desired.items():
         if key in node and plain(node[key]) == value:
             continue
@@ -244,11 +303,41 @@ def _apply(node: MutableMapping[str, Any], desired: dict[str, Any]) -> None:
         elif isinstance(current, list) and isinstance(value, list) and (isinstance(current, CommentedSeq) or value):
             _apply_list(current, value)
         else:
-            node[key] = value
+            node[key] = _written(value)
+
+
+def _leading_spaces(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _guess_indent(text: str) -> tuple[int | None, int | None]:
+    """``ruamel.yaml.util.load_yaml_guess_indent``'s ``(indent, block sequence indent)``, without its full load."""
+    map_indent = indent = offset = previous_key = None
+    key_indent = 0
+    for line in text.splitlines():
+        stripped = line.rstrip()
+        content = stripped.lstrip()
+        if content.startswith("- "):
+            spaces = _leading_spaces(line)
+            offset = spaces - key_indent
+            after = spaces + 1 + _leading_spaces(line[spaces + 1:])
+            if line[after] == "#":  # a comment after the dash
+                continue
+            indent = after - key_indent
+            break
+        if map_indent is None and previous_key is not None and stripped:
+            depth = len(line) - len(line.lstrip(" -"))
+            if depth > previous_key:
+                map_indent = depth - previous_key
+        if stripped.endswith(":"):
+            key_indent = previous_key = _leading_spaces(line)
+            continue
+        previous_key = None
+    return (map_indent if indent is None else indent), offset
 
 
 def _yaml(text: str) -> YAML:
-    _, indent, offset = load_yaml_guess_indent(text)
+    indent, offset = _guess_indent(text)
     yaml = YAML()
     yaml.preserve_quotes = True
     yaml.width = 1 << 16
@@ -338,12 +427,192 @@ def edit_text(text: str, edit: Callable[[dict[str, Any]], dict[str, Any]]) -> st
         indent = found.group(1) if found else None
         newline = "\n" if text.endswith("\n") else ""
         base = json.dumps(data, indent=indent, ensure_ascii=False) + newline
-        _apply(data, edit(json.loads(text)))
-        return _splice(ours=text, base=base, theirs=json.dumps(data, indent=indent, ensure_ascii=False) + newline)
-    yaml = _yaml(text)
-    tree = yaml.load(text)
-    base, theirs = io.StringIO(), io.StringIO()
-    yaml.dump(tree, base)
-    _apply(tree, edit(plain(tree)))
-    yaml.dump(tree, theirs)
-    return _splice(ours=text, base=base.getvalue(), theirs=theirs.getvalue())
+        desired = edit(json.loads(text))
+        try:
+            _apply(data, desired)
+            theirs = json.dumps(data, indent=indent, ensure_ascii=False) + newline
+        except RecursionError:
+            return _as_json(desired, indent=indent) + newline
+        return _faithful(ours=text, base=base, theirs=theirs)
+    guess = _guess_indent(text)
+    loaded = _take_tree(text, guess=guess) or _round_trip(text)
+    if loaded is None:
+        desired = edit(parse_document_text(text))
+        return text if desired == parse_document_text(text) else _re_emitted(desired)
+    rt, tree, base = loaded
+    desired = edit(plain(tree))
+    try:
+        _apply(tree, desired)
+        theirs = io.StringIO()
+        rt.dump(tree, theirs)
+    except RecursionError:
+        return _re_emitted(desired)
+    dumped = theirs.getvalue()
+    result = _faithful(ours=text, base=base, theirs=dumped)
+    if result == dumped and not _merges(tree):
+        _keep_tree(result, guess=guess, rt=rt, tree=tree)
+    return result
+
+
+def _merges(tree: Any) -> bool:
+    """Whether ``tree`` holds a ``<<`` merge, whose merged values ruamel does not refresh when the source changes."""
+    stack, seen = [tree], set()
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, CommentedMap):
+            if node.merge:
+                return True
+            stack.extend(node.values())
+        elif isinstance(node, CommentedSeq):
+            stack.extend(node)
+    return False
+
+
+_TREE_CACHE_SIZE = 64
+_trees: OrderedDict[str, tuple[tuple[int | None, int | None], YAML, Any]] = OrderedDict()
+_trees_lock = threading.Lock()
+
+
+def _take_tree(text: str, *, guess: tuple[int | None, int | None]) -> tuple[YAML, Any, str] | None:
+    """The round-trip tree whose dump ``text`` is, removed from the cache, when dumped under ``text``'s indent guess."""
+    with _trees_lock:
+        found = _trees.pop(text, None)
+    if found is None or found[0] != guess:
+        return None
+    return found[1], found[2], text
+
+
+def _keep_tree(text: str, *, guess: tuple[int | None, int | None], rt: YAML, tree: Any) -> None:
+    """Cache ``tree`` (whose dump is ``text``) for the next edit of ``text``."""
+    with _trees_lock:
+        _trees[text] = (guess, rt, tree)
+        _trees.move_to_end(text)
+        while len(_trees) > _TREE_CACHE_SIZE:
+            _trees.popitem(last=False)
+
+
+def _round_trip(text: str) -> tuple[YAML, Any, str] | None:
+    """``text``'s round-trip loader, tree and re-emitted text; ``None`` when its nesting exceeds ruamel's recursion."""
+    try:
+        rt = _yaml(text)
+        tree = rt.load(text)
+        base = io.StringIO()
+        rt.dump(tree, base)
+    except RecursionError:
+        return None
+    return rt, tree, base.getvalue()
+
+
+def _re_emitted(data: Any) -> str:
+    """``data`` as block YAML, or as JSON (also YAML) when too deep for the YAML emitter and JSON holds it exactly;
+    ``UnreadableDocumentError`` when the text would not read back."""
+    try:
+        text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1 << 16)
+    except RecursionError:
+        return _as_json(data, indent="  ") + "\n"
+    parse_document_text(text)
+    return text
+
+
+def _as_json(data: Any, *, indent: str | None) -> str:
+    """``data`` as JSON; ``UnreadableDocumentError`` when JSON cannot hold it exactly."""
+    try:
+        text = json.dumps(data, indent=indent, ensure_ascii=False)
+    except (TypeError, ValueError, RecursionError):
+        text = None
+    if text is None or parse_document_text(text) != data:
+        raise UnreadableDocumentError(reasons=["the document is too deeply nested"])
+    return text
+
+
+def _faithful(*, ours: str, base: str, theirs: str) -> str:
+    """``_splice``'s text when it reads as ``theirs`` does, else ``theirs`` itself; ``UnreadableDocumentError`` when
+    ``theirs`` does not read back."""
+    wanted = parse_document_text(theirs)
+    if ours == base:  # a text re-emitting as itself: the splice is ``theirs``
+        return theirs
+    spliced = _splice(ours=ours, base=base, theirs=theirs)
+    try:
+        if parse_document_text(spliced) == wanted:
+            return spliced
+    except UnreadableDocumentError:
+        pass
+    return theirs
+
+
+def _item_spans(text: str, *, key: str) -> tuple[list[str], list[int], int, int] | None:
+    """Block YAML ``text``'s lines, the first line of each item of its top-level block list ``key``, the end of the
+    list and the column of its dashes; ``None`` for any other layout."""
+    loaded = None if _is_json(text) else _round_trip(text)
+    if loaded is None:
+        return None
+    tree = loaded[1]
+    if not isinstance(tree, CommentedMap):
+        return None
+    seq = tree.get(key)
+    if not isinstance(seq, CommentedSeq) or not seq or seq.fa.flow_style():
+        return None
+    lines = text.splitlines(keepends=True)
+    starts: list[int] = []
+    dashes: set[int] = set()
+    for i in range(len(seq)):
+        line, col = seq.lc.item(i)
+        before = lines[line][:col].rstrip()
+        if not before.endswith("-") or before[:-1].strip():
+            return None
+        starts.append(line)
+        dashes.add(len(before) - 1)
+    keys = list(tree)
+    following = keys[keys.index(key) + 1:]
+    end = tree.lc.key(following[0])[0] if following else len(lines)
+    return (lines, starts, end, dashes.pop()) if len(dashes) == 1 else None
+
+
+def _item_text(item_lines: list[str], *, dash: int, desired: dict[str, Any]) -> str:
+    """One list item's text edited to ``desired``, its unchanged parts kept as written."""
+    body = [line[dash + 2:] if i == 0 or not line[:dash + 2].strip() else line.lstrip(" ")
+            for i, line in enumerate(item_lines)]
+    edited = edit_text("".join(body), lambda _doc: desired)
+    out = edited.splitlines(keepends=True)
+    return "".join(f"{' ' * dash}{'- ' if i == 0 else '  '}{line}" if line.strip() else line
+                   for i, line in enumerate(out))
+
+
+def _new_item_text(desired: dict[str, Any], *, dash: int) -> str:
+    dumped = yaml.safe_dump(desired, sort_keys=False, allow_unicode=True, width=1 << 16).splitlines(keepends=True)
+    return "".join(f"{' ' * dash}{'- ' if i == 0 else '  '}{line}" for i, line in enumerate(dumped))
+
+
+def edit_list_items(text: str, *, key: str, item_key: str, desired: list[dict[str, Any]]) -> str:
+    """``text`` with its top-level list ``key`` rewritten to ``desired``, items matched by ``item_key``: an unchanged
+    item keeps its text, a changed one is edited within its own span, a new one is written in the list's style."""
+    spans = _item_spans(text, key=key)
+    held = parse_document_text(text)
+    if spans is None or not isinstance(held, dict):
+        return edit_text(text, lambda doc: {**doc, key: desired})
+    lines, starts, end, dash = spans
+    items = held[key]
+    chunks = {str(item.get(item_key)): (item, lines[start:stop]) for item, start, stop in
+              zip(items, starts, [*starts[1:], end]) if isinstance(item, dict)}
+    out: list[str] = []
+    for item in desired:
+        found = chunks.get(str(item.get(item_key)))
+        if found is None:
+            out.append(_new_item_text(item, dash=dash))
+        elif found[0] == item:
+            out.append("".join(found[1]))
+        else:
+            out.append(_item_text(found[1], dash=dash, desired=item))
+    if out and not out[-1].endswith("\n"):
+        out[-1] += "\n"
+    result = "".join(lines[:starts[0]] + out + lines[end:])
+    expected = {**held, key: desired}
+    try:
+        if parse_document_text(result) == expected:
+            return result
+    except UnreadableDocumentError:
+        pass
+    return edit_text(text, lambda doc: {**doc, key: desired})

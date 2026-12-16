@@ -126,7 +126,7 @@ class TestDuckDBQueries:
         orders = await duckdb_env.storage.get_dataset("orders")
         assert orders is not None
         await duckdb_env.storage.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
-            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
+            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
         ]}))
         query = SlayerQuery(
             population="orders_rx",
@@ -638,7 +638,7 @@ class TestDuckDBStatAggregations:
         existing = await duckdb_env.storage.get_dataset("orders")
         assert existing is not None
         cols = list(existing.fields) + [
-            DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="log10(amount)")]), datatype=DataType.FLOAT),
+            DatasetField(name="log_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="log10(amount)")]), datatype=DataType.FLOAT),
         ]
         await duckdb_env.save_dataset(
             SlayerDataset(
@@ -724,7 +724,7 @@ async def planets_duckdb_env(tmp_path):
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="row_number() over (order by mass desc)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -734,17 +734,16 @@ async def planets_duckdb_env(tmp_path):
 
 
 @pytest.mark.integration
-async def test_filter_on_windowed_column_duckdb_raises(planets_duckdb_env):
-    """DuckDB parity: filtering a windowed DatasetField.sql raises
-    (use rank-family transforms instead)."""
+async def test_filter_on_windowed_column_duckdb(planets_duckdb_env):
+    """DuckDB parity: a filter on a windowed field applies outside the materialised window."""
     engine = planets_duckdb_env
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
         filter=["planets.rn <= 3"],
     )
-    with pytest.raises(ValueError, match="(?i)window function|rank"):
-        await engine.execute(query)
+    result = await engine.execute(query)
+    assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
 
 
 # ---------------------------------------------------------------------------
@@ -778,7 +777,7 @@ async def duckdb_derived_chain_env(tmp_path):
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
-                DatasetField(name="foo_normalized", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
+                DatasetField(name="foo_normalized", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
             ],
         )
     )
@@ -793,7 +792,7 @@ async def duckdb_derived_chain_env(tmp_path):
                 DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_derived",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="a_tbl.bar / b_tbl.foo_normalized")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1396,7 +1395,7 @@ class TestDev1728DerivedSharedGrain:
         result = await dev1728_env.execute(query=query)
         by_pop = {
             r["customers.deep_pop"]:
-                r["customers.lifetime_value_last_customers_signup_at"]
+                r["customers.lifetime_value_last_signup_at"]
             for r in result.data
         }
         # region 1 (pop 100): customers 1 (Jan) & 2 (Mar) → latest = 30.
@@ -1405,16 +1404,14 @@ class TestDev1728DerivedSharedGrain:
 
 
 # ---------------------------------------------------------------------------
-# Greatest/least NULL-ignoring witness (GREATEST-native backend).
+# Greatest/least NULL witness (an engine whose native GREATEST skips NULLs).
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
-def _dev1753_storage(tmp_path_factory):
-    """A DuckDB with a nullable ``disc`` column: DuckDB's ``GREATEST``/``LEAST``
-    IGNORE NULLs (the ratified Postgres-side of the divergence), the
-    counterpart to SQLite's propagating ``MAX(a,b)``."""
-    tmp_path = tmp_path_factory.mktemp("dev1753")
+def _nullable_disc_storage(tmp_path_factory):
+    """A DuckDB with a nullable ``disc`` column; DuckDB's native ``GREATEST`` / ``LEAST`` skip NULLs."""
+    tmp_path = tmp_path_factory.mktemp("nullable_disc")
     db_path = tmp_path / "nulls.duckdb"
     conn = duckdb.connect(str(db_path))
     conn.execute(
@@ -1442,12 +1439,11 @@ def _dev1753_storage(tmp_path_factory):
 
 
 @pytest.fixture
-def dev1753_env(_dev1753_storage) -> SlayerQueryEngine:
-    return SlayerQueryEngine(storage=_dev1753_storage)
+def nullable_disc_env(_nullable_disc_storage) -> SlayerQueryEngine:
+    return SlayerQueryEngine(storage=_nullable_disc_storage)
 
 
-@pytest.mark.integration
-class TestDev1753GreatestLeastIgnoreNulls:
+class TestGreatestLeastNullSemantics:
     async def _values(self, engine, expression):
         result = await engine.execute(query=SlayerQuery(
             population="orders",
@@ -1456,24 +1452,19 @@ class TestDev1753GreatestLeastIgnoreNulls:
         ))
         return {int(r["orders.id"]): r["g"] for r in result.data}
 
-    async def test_greatest_ignores_null(self, dev1753_env) -> None:
-        got = await self._values(dev1753_env, "greatest(max(orders.amount), max(orders.disc))")
-        # id 1/3: the non-null operand wins; id 4: both NULL -> NULL.
-        assert got[1] == pytest.approx(10.0)
+    async def test_greatest_is_null_on_a_null_argument(self, nullable_disc_env) -> None:
+        got = await self._values(nullable_disc_env, "greatest(max(orders.amount), max(orders.disc))")
         assert got[2] == pytest.approx(20.0)
-        assert got[3] == pytest.approx(30.0)
-        assert got[4] is None
+        assert [got[i] for i in (1, 3, 4)] == [None, None, None]
 
-    async def test_least_ignores_null(self, dev1753_env) -> None:
-        got = await self._values(dev1753_env, "least(max(orders.amount), max(orders.disc))")
-        assert got[1] == pytest.approx(10.0)
+    async def test_least_is_null_on_a_null_argument(self, nullable_disc_env) -> None:
+        got = await self._values(nullable_disc_env, "least(max(orders.amount), max(orders.disc))")
         assert got[2] == pytest.approx(5.0)
-        assert got[3] == pytest.approx(30.0)
-        assert got[4] is None
+        assert [got[i] for i in (1, 3, 4)] == [None, None, None]
 
-    async def test_trunc_executes(self, dev1753_env) -> None:
+    async def test_trunc_executes(self, nullable_disc_env) -> None:
         """DuckDB ``TRUNC`` toward zero on a live server."""
-        result = await dev1753_env.execute(query=SlayerQuery(
+        result = await nullable_disc_env.execute(query=SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
             filter=["trunc(orders.amount) == 10"],

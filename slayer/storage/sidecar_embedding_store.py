@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 
 from sqlglot import exp
 
@@ -34,11 +35,23 @@ _FIELDS = ("canonical_id", "embedding_model_name", "entity_kind", "content_hash"
 
 
 class SidecarEmbeddingStore:
-    """SQLite-backed embedding sidecar."""
+    """SQLite-backed embedding sidecar; ``read_only`` never creates or writes the file, and reads a missing one as
+    holding no embeddings."""
 
-    def __init__(self, db_path: str) -> None:
+    def __init__(self, db_path: str, *, read_only: bool = False) -> None:
         self.db_path = db_path
-        self._init_db()
+        self._read_only = read_only
+        if not read_only:
+            self._init_db()
+
+    def _holds_table(self) -> bool:
+        if not self._read_only:
+            return True
+        if not os.path.isfile(self.db_path):
+            return False
+        with transaction(self.db_path, read_only=True) as conn:
+            found = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'embeddings'")
+            return found.fetchone() is not None
 
     # ------------------------------------------------------------------
     # Init
@@ -86,7 +99,7 @@ class SidecarEmbeddingStore:
         return Embedding.model_validate({
             "canonical_id": raw[0],
             "embedding_model_name": raw[1],
-            "entity_kind": raw[2],
+            "entity_kind": ENTITY_KINDS.get(raw[2], raw[2]),  # a read-only store keeps pre-2.0 kinds
             "content_hash": raw[3],
             "embedding": json.loads(raw[4]),
             "created_at": raw[5],
@@ -115,7 +128,9 @@ class SidecarEmbeddingStore:
     def _get_sync(
         self, canonical_id: str, embedding_model_name: str,
     ) -> tuple[str, str, str, str, str, str] | None:
-        with transaction(self.db_path) as conn:
+        if not self._holds_table():
+            return None
+        with transaction(self.db_path, read_only=self._read_only) as conn:
             row = conn.execute(
                 "SELECT canonical_id, embedding_model_name, entity_kind, "
                 "content_hash, embedding, created_at "
@@ -138,7 +153,9 @@ class SidecarEmbeddingStore:
         embedding_model_name: str,
     ) -> list[tuple[str, str, str, str, str, str]]:
         rows: list[tuple[str, str, str, str, str, str]] = []
-        with transaction(self.db_path) as conn:
+        if not self._holds_table():
+            return rows
+        with transaction(self.db_path, read_only=self._read_only) as conn:
             for start in range(0, len(canonical_ids), self._GET_MANY_CHUNK_SIZE):
                 chunk = canonical_ids[start : start + self._GET_MANY_CHUNK_SIZE]
                 select = (
@@ -152,7 +169,9 @@ class SidecarEmbeddingStore:
     def _list_sync(
         self, embedding_model_name: str,
     ) -> list[tuple[str, str, str, str, str, str]]:
-        with transaction(self.db_path) as conn:
+        if not self._holds_table():
+            return []
+        with transaction(self.db_path, read_only=self._read_only) as conn:
             rows = conn.execute(
                 "SELECT canonical_id, embedding_model_name, entity_kind, "
                 "content_hash, embedding, created_at "

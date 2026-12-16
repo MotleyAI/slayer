@@ -6,7 +6,7 @@
 
 A lightweight, open-source semantic layer by [MotleyAI](https://github.com/motleyai). Agents describe what data they want — metrics, dimensions, filters — and SLayer generates the SQL.
 
-[GitHub](https://github.com/MotleyAI/slayer) | [PyPI](https://pypi.org/project/motley-slayer/) | [Discord](https://discord.gg/egWxMctHCA)
+[GitHub](https://github.com/MotleyAI/slayer) | [PyPI](https://pypi.org/project/motley-slayer/)
 
 **Upgrading from 1.x?** See [Upgrading to 2.0](upgrading/2.0.md) for every breaking change and how to migrate.
 
@@ -66,6 +66,7 @@ One query, and SLayer handles:
 - **[MCP](getting-started/mcp.md)** — for AI agents (Claude Code, Cursor, etc.)
 - **[CLI](getting-started/cli.md)** — query from the terminal, manage datasets and datasources
 - **[REST API](getting-started/rest-api.md)** — build apps in any language
+- **[GraphQL](reference/graphql.md)** — typed, introspectable queries for apps
 - **[Python SDK](getting-started/python.md)** — embed SLayer directly, no server needed
 
 ## Under the hood

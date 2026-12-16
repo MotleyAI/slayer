@@ -10,6 +10,7 @@ from typing import Any
 from slayer.core import slayer_extension as ext
 from slayer.core.models import SlayerDataset
 from slayer.core.portable_sql import portable_entity_expression
+from slayer.core.semantic_model import METRIC_METADATA
 from slayer.storage.document_mapping import document_payload, with_dataset, with_document_payload
 
 __all__ = ["UNSET", "MetricSpec", "edited_document", "metric_spec", "with_datasets"]
@@ -32,16 +33,40 @@ class MetricSpec:
     @property
     def text(self) -> str:
         expression = self.entity["expression"]
-        return expression.get("sql") or next(d["expression"] for d in expression.get("dialects") or [])
+        return expression.get("sql") or next(d["expression"] for d in expression.get("nonportable_dialects") or [])
 
 
 def metric_spec(raw: dict[str, Any]) -> dict[str, Any]:
-    """A metric argument (its ``expression`` a SQL text or an Ossie expression object) as an Ossie metric entity."""
+    """A metric argument (its ``expression`` a SQL text or an Ossie expression object) as an Ossie metric entity, its
+    SLayer ``label`` as ``display_name`` and its other presentation attributes in ``extended_metadata``, an explicit
+    ``False`` or empty value kept so it clears the stored one."""
     expression = raw.get("expression")
-    entity = {k: v for k, v in raw.items() if v is not None}
+    entity = {k: v for k, v in raw.items() if v is not None and k != "label" and k not in METRIC_METADATA}
     entity["expression"] = portable_entity_expression(
         {"sql": expression} if isinstance(expression, str) else dict(expression or {}))
+    if raw.get("label") is not None:
+        entity["display_name"] = raw["label"]
+    held = {**(entity.get("extended_metadata") or {}),
+            **{k: raw[k] for k in METRIC_METADATA if raw.get(k) is not None}}
+    if held:
+        entity["extended_metadata"] = held
     return entity
+
+
+_CLEARED = (None, False, [])
+
+
+def _replaced_core_metric(stored: dict[str, Any], entity: dict[str, Any]) -> dict[str, Any]:
+    """Core metric ``stored`` with ``entity`` written over it, key by key in ``extended_metadata``; a cleared value
+    removes its key."""
+    out = {**stored, **entity}
+    metadata = {k: v for k, v in {**(stored.get("extended_metadata") or {}),
+                                  **(entity.get("extended_metadata") or {})}.items() if v not in _CLEARED}
+    if metadata:
+        out["extended_metadata"] = metadata
+    else:
+        out.pop("extended_metadata", None)
+    return out
 
 
 def _fold(name: Any) -> str:
@@ -67,6 +92,16 @@ def with_datasets(doc: dict[str, Any], datasets: list[SlayerDataset], *, reader:
     return out
 
 
+def _slayer_only_metric(spec: MetricSpec) -> ext.ModelMetricContent:
+    """``spec`` as the document's ``SLAYER`` entry holds a metric core cannot; a cleared value is left unset."""
+    metadata = spec.entity.get("extended_metadata") or {}
+    kept = {k: metadata.get(k) for k in METRIC_METADATA}
+    return ext.ModelMetricContent(
+        name=spec.name, expression=spec.text, description=spec.entity.get("description"),
+        datatype=spec.entity.get("datatype"), ai_context=spec.entity.get("ai_context"),
+        label=spec.entity.get("display_name"), **{k: None if v in _CLEARED else v for k, v in kept.items()})
+
+
 def edited_document(doc: dict[str, Any], *, description: Any = UNSET, ai_context: Any = UNSET,
                     metrics: Sequence[MetricSpec] = (), remove_metrics: Sequence[str] = (),
                     relationships: Sequence[dict[str, Any]] = (), remove_relationships: Sequence[str] = (),
@@ -86,11 +121,9 @@ def edited_document(doc: dict[str, Any], *, description: Any = UNSET, ai_context
     held = {_fold(m.get("name")): m for m in out.get("metrics") or []}
     for spec in metrics:
         if spec.slayer_only:
-            payload.metrics.append(ext.ModelMetricContent(
-                name=spec.name, expression=spec.text, description=spec.entity.get("description"),
-                datatype=spec.entity.get("datatype"), ai_context=spec.entity.get("ai_context")))
+            payload.metrics.append(_slayer_only_metric(spec))
         else:
-            core.append({**held.get(_fold(spec.name), {}), **spec.entity})
+            core.append(_replaced_core_metric(held.get(_fold(spec.name), {}), spec.entity))
     _set_or_pop(out, key="metrics", value=core)
     with_document_payload(out, payload)
     dropped = {_fold(n) for n in remove_relationships} | {_fold(r.get("name")) for r in relationships}

@@ -143,3 +143,182 @@ Wherever generated SQL casts a value to SLayer's INT type, the cast target SHALL
 #### Scenario: No double cast
 - **WHEN** a derived INT column's expression is itself a cast to the 64-bit integer type
 - **THEN** the generated SQL casts it once
+
+### Requirement: A column reference renders the same in every clause
+
+Within one relational scope, every reference that reads the same physical column of a dataset field — a host
+field or a joined dataset's field across any relationship path — SHALL render as the same identifier in every
+clause that reads it: the projection, `GROUP BY`, `ORDER BY`, `WHERE`, `HAVING`, aggregate arguments, ranking
+and partition expressions, time truncation, a semi-join `EXISTS`, and the inner reads of an untrusted to-one
+hop's distinct projection. That identifier SHALL be quoted exactly as the dialect quotes any other emitted
+column identifier, so a mixed-case column reaches the same physical column on a case-folding dialect; a value
+the distinct projection carries out under the field's own name SHALL be projected and read back under that
+same quoted identifier. Other result aliases and columns read back from a materialised stage or CTE are outside
+this requirement. A plain field reference whose relationship path or leaf does not resolve to a declared field
+SHALL fail closed with the typed unknown-reference error in every clause, filters and ordering included, and no
+SQL SHALL be emitted.
+
+Each scenario that names no relationship shape holds both for untrusted relationships (read through the
+distinct projection) and for trusted ones (a flat join).
+
+#### Scenario: A joined mixed-case dimension filtered on itself
+
+- **WHEN** `orders` (`orderNumber`) relates to `accounts` (`extRef`) and a query with population `orders` has
+  dimensions `orderNumber` and `accounts.extRef` and the filter `accounts.extRef = 'a'`, on Postgres or
+  Snowflake
+- **THEN** every read of `extRef` is quoted under one qualifier in the projection, `GROUP BY` and `WHERE`, and
+  on an untrusted relationship the distinct projection reads the quoted column from the `accounts` table and
+  projects it under the same quoted name
+
+#### Scenario: A joined mixed-case dimension grouped under a measure
+
+- **WHEN** a query with population `orders` has the dimension `accounts.extRef` and the measure
+  `{"formula": "count(*)"}`, with no filter, on Postgres or Snowflake
+- **THEN** `extRef` is quoted in the projection and `GROUP BY`, and inside the distinct projection on an
+  untrusted relationship
+
+#### Scenario: A joined mixed-case field as an aggregate argument and in a post-aggregation filter
+
+- **WHEN** a query with population `orders` has the dimension `orderNumber`, the measures
+  `max(accounts.signedUpAt)` and `count(distinct accounts.extRef)`, and a filter on that count
+- **THEN** every read of `signedUpAt` and `extRef` is quoted, inside the aggregates and in the `HAVING` that
+  filters on them
+
+#### Scenario: A two-hop mixed-case field
+
+- **WHEN** `accounts` relates to `regions` (`regionName`) and a query with population `orders` groups by
+  `accounts.regions.regionName`
+- **THEN** `regionName` is quoted and qualified by the alias under which the `regions` table is read
+
+#### Scenario: The same mixed-case leaf on two hops
+
+- **WHEN** `accounts` and `regions` both declare `displayName` and a query with population `orders` groups by
+  `accounts.displayName` and `accounts.regions.displayName` over untrusted relationships
+- **THEN** both reads are quoted, each qualified by the alias of the table it reads, inside the nested distinct
+  projections
+
+#### Scenario: A two-hop field under a fitted or colliding relationship alias
+
+- **WHEN** a two-hop path's alias is shortened to the dialect's identifier limit, or disambiguated against a
+  dataset literally named `<a>__<b>`
+- **THEN** the mixed-case field's qualifier equals the alias under which its table is read, and the field is
+  quoted
+
+#### Scenario: A filter on a two-hop path whose alias collides with a dataset name
+
+- **WHEN** `orders` relates to `stores` → `regions` and to a dataset literally named `stores__regions`, and a
+  query filters on `stores.regions.population = 1`
+- **THEN** every read of `population` is qualified by the alias under which the `regions` table is read
+
+#### Scenario: A joined mixed-case time dimension
+
+- **WHEN** a query with population `orders` has the time dimension `month(accounts.signedUpAt)`, directly and
+  as the time axis of a duration window and of a collapsed window grain
+- **THEN** `signedUpAt` is quoted inside every truncation and window-source expression that reads it
+
+#### Scenario: A ranked aggregate partitioned or ordered by a joined mixed-case field
+
+- **WHEN** a `first` / `last` measure is partitioned by `accounts.extRef`, and separately ranked by the joined
+  mixed-case time field `accounts.signedUpAt`
+- **THEN** the joined field is quoted inside the ranked subquery
+
+#### Scenario: Ordering by a joined mixed-case field
+
+- **WHEN** a query orders by `accounts.extRef` while projecting it, while grouping without projecting it, and
+  in an ungrouped query that neither projects nor materialises it
+- **THEN** every source-column read of `extRef` is quoted
+
+#### Scenario: A mixed-case field inside a semi-join
+
+- **WHEN** a query with population `accounts` filters through its to-many relationship to `orders` on
+  `orders.orderNumber = 'n1'`, lowered to an `EXISTS`
+- **THEN** `orderNumber` is quoted inside the `EXISTS`
+
+#### Scenario: Lowercase fields are unchanged
+
+- **WHEN** every field name is lowercase
+- **THEN** the emitted SQL is byte-identical to the SQL emitted before this requirement
+
+#### Scenario: Joined mixed-case fields execute on Postgres
+
+- **WHEN** Postgres tables are created with quoted camelCase names and the first two scenarios' queries execute
+  against them
+- **THEN** both return the hand-computed rows
+
+#### Scenario: An unresolvable plain field fails closed
+
+- **WHEN** a plain field reference reaching SQL emission names a leaf its terminal dataset does not declare, or
+  a relationship path that does not resolve, in a projection, a filter, an ordering, or a semi-join node
+- **THEN** generation fails with the typed unknown-reference error and no SQL is emitted
+
+### Requirement: A producer is emitted once per statement
+
+A producer — an aggregate that needs its own rows, compiled as one planned body over one set of rows — SHALL be
+emitted once per statement and read from every plan that reads it, wherever that plan is rooted. Sharing it SHALL
+NOT change any result.
+
+#### Scenario: Read by the outer plan and by a producer inside it
+
+- **WHEN** a query with population `customers`, dimension `customers.region`, metric `count(customers.*)` and filter
+  `orders.amount > avg(orders.amount, partition_by=CASE WHEN sum(orders.amount, partition_by=orders.status) > 250 THEN 1 ELSE 0 END)`
+  is compiled on SQLite and on DuckDB
+- **THEN** the statement holds exactly one CTE computing `sum(orders.amount)` by `orders.status`
+- **AND** both the outer plan's filter and the `avg` producer read that CTE
+- **AND** executing it returns the same rows as before this change
+
+#### Scenario: Keyed through a dimension alias
+
+- **WHEN** a query with dimensions `customers.region` and `band` =
+  `CASE WHEN sum(orders.amount, partition_by=customers.region) > 250 THEN 1 ELSE 0 END`, metrics
+  `orders.total_revenue` and `returns.total_returns`, and filter `orders.amount > avg(orders.amount, partition_by=band)`
+  is compiled on SQLite and on DuckDB
+- **THEN** the statement holds exactly one CTE computing `sum(orders.amount)` by `customers.region`
+- **AND** executing it returns the same rows as before this change
+
+### Requirement: Each distinct relation is emitted once per statement
+A generated statement SHALL hold no two CTEs with the same definition — the same body, column list and quoting, once
+the CTEs each reads are themselves shared. Every place that needs such a relation SHALL read the one CTE emitted for it:
+the other CTEs and the final select alike. A relation's references SHALL be rebound by SQL scoping, so a derived table,
+alias or nested definition that shadows a CTE name is never redirected. A recursive CTE is never shared. A stage
+relation survives in place of a non-stage twin. Sharing SHALL NOT change any executed value, response warning,
+reported stage or result key.
+
+#### Scenario: Two producers over the same rows share their row relation
+- **WHEN** a query by `account_snapshots.customer_id` selects `avg` and `count` of a `last` and `sum` of a `first`, each partitioned by `account_id` and `customer_id`
+- **THEN** the emitted SQL holds one relation grouping `account_snapshots` by `account_id` and `customer_id`, read by both pick producers, and every value is unchanged
+
+#### Scenario: Nested producers share their row supply
+- **WHEN** a nested second-order metric over two datasets' constituents supplies its constituents' cells
+- **THEN** the emitted SQL holds one cell-union relation and one host-row relation for that grain, and every value is unchanged
+
+#### Scenario: A spine stage's row-supply branch shares the stage's host rows
+- **WHEN** a downstream stage filters over a spine stage whose rows are supplied by its population's in-frame cells
+- **THEN** the emitted SQL holds one relation of the host's grouped rows over the spine, and every value is unchanged
+
+#### Scenario: The unit row is emitted once
+- **WHEN** a dimensionless query nests a producer that is itself dimensionless
+- **THEN** the emitted SQL holds one unit-row relation
+
+#### Scenario: A shift with no frame to move reads the base relation
+- **WHEN** a self-joined `time_shift` runs with no frame bound to move
+- **THEN** the emitted SQL holds no shifted relation equal to the base relation; the self-join reads the base relation on both sides, and every value is unchanged
+
+#### Scenario: Equal definitions from separate sources share one relation
+- **WHEN** one query-backed model is read by two stages, or two stages have equal definitions
+- **THEN** the emitted SQL holds one relation per distinct definition, and the result rows and keys are unchanged
+
+#### Scenario: A chain of equal relations collapses bottom-up
+- **WHEN** two relations are equal and two others are equal once each reads its own one of the first pair
+- **THEN** the emitted SQL holds one of each pair, the survivor of the second reading the survivor of the first
+
+#### Scenario: Equal bodies under different column lists stay separate
+- **WHEN** two CTEs have equal bodies but different column lists
+- **THEN** both are emitted
+
+#### Scenario: A shadowing name is never redirected
+- **WHEN** a CTE body uses a derived table, alias or nested definition spelled like a shared CTE's dropped twin
+- **THEN** that local name keeps its binding, and the statement parses and runs on every Tier-1 dialect
+
+#### Scenario: The final select reads a shared relation
+- **WHEN** the final select reads a relation whose equal twin was emitted earlier
+- **THEN** the final select reads the twin, and no dropped name is bound anywhere in the statement

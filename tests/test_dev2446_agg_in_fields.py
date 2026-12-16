@@ -114,7 +114,7 @@ async def test_a_field_filter_calling_agg_is_not_judged(shop: SlayerQueryEngine)
 
 async def test_a_dialect_entry_calling_agg_is_not_judged(shop: SlayerQueryEngine) -> None:
     await shop.storage.save_dataset(orders(agg_field("e", {
-        "sql": "amount", "dialects": [{"dialect": "SQLITE", "expression": "AGG(amount)"}]})))
+        "sql": "amount", "nonportable_dialects": [{"dialect": "SQLITE", "expression": "AGG(amount)"}]})))
     assert "e" in await stored_field_names(shop)
     resp = await shop.execute(SlayerQuery.model_validate({"population": "orders",
                                                           "dimensions": ["orders.order_id", "orders.e"]}),

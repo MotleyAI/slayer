@@ -17,7 +17,7 @@ def test_token_reads_as_the_datasource_dialect(ds_type: str) -> None:
 @pytest.mark.parametrize("ds_type", _DS_TYPES)
 def test_token_is_selected_as_target_native(ds_type: str) -> None:
     token = ossie_token(ds_type)
-    expression = OSIExpression.model_validate({"dialects": [{"dialect": "MDX", "expression": "[x]"},
+    expression = OSIExpression.model_validate({"nonportable_dialects": [{"dialect": "MDX", "expression": "[x]"},
                                                             {"dialect": token, "expression": "amount*4"}]})
     selection = select_expression(expression, override=None, target=dialect_for_ds_type(ds_type).sqlglot_name)
     assert selection.candidate is not None
@@ -35,6 +35,7 @@ def test_token_entry_is_kept_verbatim(ds_type: str) -> None:
 @pytest.mark.parametrize(("ds_type", "token"), [
     ("postgres", "POSTGRES"), ("postgresql", "POSTGRES"), ("duckdb", "DUCKDB"), ("sqlite", "SQLITE"),
     ("sqlserver", "TSQL"), ("mssql", "TSQL"), ("mariadb", "MYSQL"), ("athena", "PRESTO"),
+    ("motherduck", "DUCKDB"),
 ])
 def test_alias_tokens(ds_type: str, token: str) -> None:
     assert ossie_token(ds_type) == token

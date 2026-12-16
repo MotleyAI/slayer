@@ -132,7 +132,7 @@ A query sent by a client SHALL keep being rejected for these shapes.
 
 On load of a stored query, a string literal in a stored filter SHALL be repaired with the same offset and slash rules, before its whole-day upgrade and its qualified-reference upgrade, when both of these hold:
 - It is a direct comparison operand (`=`, `==`, `!=`, `<>`, `<`, `<=`, `>`, `>=`, either operand order, or any element of an all-literal `IN` or `NOT IN` list).
-- The other side is a column reference that the binder reads, from the query's population by the reading its qualified-reference upgrade keeps, as a DATE or TIMESTAMP column: its own qualifier dropped, each hop over a join declared on either model, a lone unmatched hop routed by a unique short-form route, the query's extensions applied, a column an extension declares typed by its declared type, and a double-quoted segment matched only by its exact spelling. A memory's query is read in the datasource its qualified-reference upgrade reads (the datasource priority applied); a population naming an earlier stage reads only the columns that stage's extension joins name, untyped.
+- The other side is a column reference that the binder reads, from the query's population by the reading its qualified-reference upgrade keeps, as a DATE or TIMESTAMP column: its own qualifier dropped, each hop over a join declared on either model, a lone unmatched hop routed by a unique short-form route, the query's extensions applied, a column an extension declares typed by its declared type, and a double-quoted segment matched by its exact spelling, else by its Ossie normalized form. A memory's query is read in the datasource its qualified-reference upgrade reads (the datasource priority applied); a population naming an earlier stage reads only the columns that stage's extension joins name, untyped.
 
 A literal whose column cannot be typed, or that compares a non-temporal column, SHALL be left unchanged; the qualified-reference upgrade then keeps or refuses the document.
 
@@ -173,7 +173,7 @@ A literal whose column cannot be typed, or that compares a non-temporal column, 
 
 #### Scenario: Quoted segments are matched by their exact spelling
 
-- **WHEN** a stored query on `orders` filters `"Regions"."Opened_On" >= '2024/01/01'`, where `Regions` holds the DATE column `Opened_On`, and other stored queries spell the hop `"REGIONS"` or the leaf `"OPENED_ON"`
+- **WHEN** a stored query on `orders` filters `"Regions"."Opened_On" >= '2024/01/01'`, where `Regions` holds the DATE column `Opened_On`, and other stored queries spell the hop `"regions"` or the leaf `"opened_on"`
 - **THEN** the first loads repaired and runs, and neither of the others has its literal repaired
 
 #### Scenario: A stage population types only its extension joins
@@ -297,6 +297,8 @@ On load, every time dimension of a stored model's `source_queries`, a saved quer
 
 Every name the Mode-B library reserves — scalar and list functions, function spellings, date-part aliases, transforms, built-in granularities, built-in aggregations, and names reserved with no meaning (`agg`) — SHALL be pinned, so a newly reserved name is only accepted when it is a function or function spelling (which a model's own definition shadows) or when a stored-upgrade migration covers stored documents already using it. A stored model whose custom aggregation takes any reserved function or spelling name SHALL load and answer its aggregation, and a stored datasource whose custom granularity takes any reserved name SHALL load after migration and answer through the renamed granularity.
 
+Every name a custom granularity may not take SHALL have a rename gate: the dataset, query and memory versions current when the library reserved it. Every name reserved when the gates were introduced SHALL have the gate dataset 30, query 19, memory 14. A gate added later SHALL be strictly higher, for each of the three, than every earlier gate, so the release that reserves a name also steps the versions its dependents are written at.
+
 #### Scenario: Every reserved function name as a stored aggregation
 
 - **WHEN** for each reserved function and spelling name a stored model defines a custom aggregation of that name with formula `SUM({value})`
@@ -304,7 +306,7 @@ Every name the Mode-B library reserves — scalar and list functions, function s
 
 #### Scenario: Every reserved name as a stored granularity
 
-- **WHEN** for each reserved name other than a built-in granularity (never storable as a custom one) a stored datasource defines a custom granularity of that name used by a stored model's time dimension
+- **WHEN** for each reserved name other than a built-in granularity (never storable as a custom one) a stored datasource defines a custom granularity of that name used by a stored model's time dimension written below its gate
 - **THEN** the datasource and model load and the time dimension buckets by the renamed granularity
 
 #### Scenario: An unpinned reservation is caught
@@ -312,29 +314,58 @@ Every name the Mode-B library reserves — scalar and list functions, function s
 - **WHEN** the library reserves a name outside the pinned set that is neither a function nor a function spelling and no migration covers it
 - **THEN** the library-growth check fails, naming the unpinned name
 
+#### Scenario: A reservation without a rename gate is caught
+
+- **WHEN** the library reserves a name, a function included, that has no rename gate
+- **THEN** the library-growth check fails, naming the name
+
+#### Scenario: A later gate that does not step the versions is caught
+
+- **WHEN** a newly reserved name's gate is not higher than every earlier gate for the dataset, query and memory versions
+- **THEN** the library-growth check fails, naming the name
+
 ### Requirement: Stored granularities colliding with a library name are renamed
 
-On every load, whatever the document's version, a stored datasource custom granularity whose name case-insensitively matches any reserved library name SHALL be renamed to `<name>_granularity`, or `<name>_granularity_<n>` with the smallest `n` ≥ 2 that is free, and every reference to it in that datasource's stored models, saved queries, query-backed models and memories SHALL be rewritten to the new name in every position a granularity name is accepted. Each rename SHALL be logged as a warning naming the datasource and both names. The rename SHALL be a function of the stored datasource alone and SHALL be applied in memory on every load, which writes nothing. `slayer storage upgrade` SHALL persist the dependent documents before the datasource, so an upgrade interrupted at any point completes on its next run. This SHALL hold on both the YAML and the SQLite store. A client saving a custom granularity with a reserved name SHALL still be refused.
+On every load, whatever the datasource's version, a stored datasource custom granularity whose name case-insensitively matches any reserved library name SHALL be renamed to `<name>_granularity`, or `<name>_granularity_<n>` with the smallest `n` ≥ 2 that is free, and the renamed granularity SHALL record its former name as `renamed_from`. A stored granularity carrying `renamed_from` SHALL keep that record. The datasource's renames SHALL be its pending renames together with its recorded ones; a record SHALL decide the new name of its former name, and when two granularities record one former name, the first in list order SHALL decide it.
+
+A reference to a former name SHALL be rewritten to the new name, in every position a granularity name is accepted, only in a document of that datasource written below that former name's rename gate: a dataset, a saved query, a query-backed dataset's stages, or a memory. A nested stored query SHALL be judged by its own version, and a document without a version SHALL count as old. A document at or above the gate SHALL be read as written.
+
+Each pending rename SHALL be logged as a warning naming the datasource and both names; a recorded rename SHALL log nothing. Every rename SHALL apply in memory on every load, which writes nothing. This SHALL hold on both the YAML and the SQLite store. A client saving a custom granularity with a reserved name SHALL still be refused.
 
 #### Scenario: Granularity named left
 
-- **WHEN** a stored datasource defines the granularity `left` and a stored model's query-backed source and a memory's query both bucket `created_at` by it
-- **THEN** after load the granularity is `left_granularity`, both documents reference `left_granularity`, a warning names the rename, both queries return the rows they returned before, and no stored document changes
+- **WHEN** a stored datasource defines the granularity `left` and a stored model's query-backed source and a memory's query, both written below the gate, bucket `created_at` by it
+- **THEN** after load the granularity is `left_granularity` with `renamed_from: left`, both documents reference `left_granularity`, a warning names the rename, both queries return the rows they returned before, and no stored document changes
 
 #### Scenario: Granularity named collect
 
 - **WHEN** a stored datasource defines the granularity `collect`
-- **THEN** it loads as `collect_granularity`
+- **THEN** it loads as `collect_granularity`, recording `renamed_from: collect`
 
 #### Scenario: The new name is taken
 
 - **WHEN** a stored datasource defines the granularities `left` and `left_granularity`
 - **THEN** `left` is renamed to `left_granularity_2` and references to `left_granularity` are untouched
 
+#### Scenario: A recorded rename renames an old document that arrives later
+
+- **WHEN** a store whose datasource was upgraded to `left_granularity` with `renamed_from: left` receives a dataset written below the gate that buckets by `left(created_at)`
+- **THEN** the dataset loads reading `left_granularity(created_at)`, returns the rows it returned before, and no rename warning is logged
+
+#### Scenario: A current document is read as written
+
+- **WHEN** a stored datasource defines `left_granularity` with `renamed_from: left`, or still defines the pending `left`, and a dataset at version 30 calls the library function `left(name, 2)`
+- **THEN** the dataset loads with `left(name, 2)` unchanged
+
+#### Scenario: A nested stage is judged by its own version
+
+- **WHEN** a dataset at version 30 holds a stored stage at query version 18 that buckets by `left(created_at)`, and its datasource records `renamed_from: left`
+- **THEN** the stage loads reading `left_granularity(created_at)`
+
 #### Scenario: An interrupted load completes
 
-- **WHEN** `slayer storage upgrade` is interrupted after some dependent documents were persisted with the new name and before the datasource was
-- **THEN** a load in between reads every document with the new name, and the next upgrade renames the datasource's granularity to the same name and persists the remaining documents, leaving one consistent store
+- **WHEN** `slayer storage upgrade` is interrupted after storing the datasource with its record but before storing some dependents, or after storing some dependents but before the datasource
+- **THEN** a load in between reads every document with the new name, and the next run stores the rest, leaving one consistent store
 
 #### Scenario: A rename converges
 
@@ -343,7 +374,7 @@ On every load, whatever the document's version, a stored datasource custom granu
 
 #### Scenario: A granularity colliding with a later library addition
 
-- **WHEN** a datasource stored at the current version defines the granularity `left`, which a later library release reserves, and a stored query buckets by `left(created_at)`
+- **WHEN** a later library release reserves `left` with a gate above the current versions, a datasource stored at the current version defines the granularity `left`, and a stored query written at the current query version buckets by `left(created_at)`
 - **THEN** on load the granularity is `left_granularity`, the query reads `left_granularity(created_at)`, and it returns the rows it returned before
 
 #### Scenario: A new reserved-name granularity is refused
@@ -548,7 +579,7 @@ A converted document SHALL be converted on every load, which writes nothing; a s
 
 ### Requirement: Stored date-only comparisons keep their whole-day meaning
 
-On load, a stored model, saved query or memory written before this change — judged by each nested document's own stored version, so a current document holding an older nested query, extension or memory query is upgraded where it nests — SHALL have every Mode-B comparison of a temporal operand with a date-only literal `D` rewritten to the comparison it meant before: `x <= 'D'` → `x < '<D+1>'`; `x > 'D'` → `x >= '<D+1>'`; `x = 'D'` → `x in 'D'`; `x != 'D'` → `x not in 'D'`; `x BETWEEN 'A' AND 'B'` → `(x >= 'A' and x < '<B+1>')` and `x NOT BETWEEN 'A' AND 'B'` → `(x < 'A' or x >= '<B+1>')`, each with only date-only bounds rewritten; a literal on the left mirrored. On the last representable day `9999-12-31`, `< '<D+1>'` SHALL be `<= 'D 23:59:59.999999'` and `>= '<D+1>'` SHALL be `> 'D 23:59:59.999999'`. `x >= 'D'` and `x < 'D'` SHALL be untouched. This covers query measures, filters, dimensions, time dimensions, order keys and `main_time_dimension`, saved-measure formulas, Mode-B column filters, and every nested saved query, model extension, query-backed model and memory query, with the rest of the text byte-identical and no warning on the response. Whether an operand is temporal SHALL be decided as the binder reads it, with the models of the datasource the document runs in, the built-in time spine included: a query's operand from the query's population by the reading its qualified-reference upgrade keeps (its own qualifier dropped, each hop over a join declared on either model, a lone unmatched hop routed by a unique short-form route, the query's extensions applied, a column an extension declares typed by its declared type, and a double-quoted segment matched only by its exact spelling), and a saved-measure formula or column filter from its own model; a memory's query SHALL use the datasource its qualified-reference upgrade reads (the datasource priority applied): an unquoted model name spelt `time_spine` in any case SHALL name the spine unless a stored model has exactly that spelling, and SHALL be untypable when it also reaches a stored model in another case; a path SHALL reach the spine from any model, a query or extension on the spine SHALL reach the datasource's models, and a path that continues past the spine SHALL be untypable. A comparison with a non-temporal operand, an operand whose type cannot be decided (an undeclared column, a missing or unloadable model), a `BETWEEN` whose tested expression is the literal, and a comparison with a variable SHALL be left unchanged, each untypable one with a logged warning naming the document and the text. Mode-A text and `date_range` SHALL be untouched. The upgrade SHALL be idempotent and SHALL complete on the next load when a load is interrupted. Every upgraded query SHALL return the rows it returned before.
+On load, a stored model, saved query or memory written before this change — judged by each nested document's own stored version, so a current document holding an older nested query, extension or memory query is upgraded where it nests — SHALL have every Mode-B comparison of a temporal operand with a date-only literal `D` rewritten to the comparison it meant before: `x <= 'D'` → `x < '<D+1>'`; `x > 'D'` → `x >= '<D+1>'`; `x = 'D'` → `x in 'D'`; `x != 'D'` → `x not in 'D'`; `x BETWEEN 'A' AND 'B'` → `(x >= 'A' and x < '<B+1>')` and `x NOT BETWEEN 'A' AND 'B'` → `(x < 'A' or x >= '<B+1>')`, each with only date-only bounds rewritten; a literal on the left mirrored. On the last representable day `9999-12-31`, `< '<D+1>'` SHALL be `<= 'D 23:59:59.999999'` and `>= '<D+1>'` SHALL be `> 'D 23:59:59.999999'`. `x >= 'D'` and `x < 'D'` SHALL be untouched. This covers query measures, filters, dimensions, time dimensions, order keys and `main_time_dimension`, saved-measure formulas, Mode-B column filters, and every nested saved query, model extension, query-backed model and memory query, with the rest of the text byte-identical and no warning on the response. Whether an operand is temporal SHALL be decided as the binder reads it, with the models of the datasource the document runs in, the built-in time spine included: a query's operand from the query's population by the reading its qualified-reference upgrade keeps (its own qualifier dropped, each hop over a join declared on either model, a lone unmatched hop routed by a unique short-form route, the query's extensions applied, a column an extension declares typed by its declared type, and a double-quoted segment matched by its exact spelling, else by its Ossie normalized form), and a saved-measure formula or column filter from its own model; a memory's query SHALL use the datasource its qualified-reference upgrade reads (the datasource priority applied): an unquoted model name spelt `time_spine` in any case SHALL name the spine unless a stored model has exactly that spelling, and SHALL be untypable when it also reaches a stored model in another case; a path SHALL reach the spine from any model, a query or extension on the spine SHALL reach the datasource's models, and a path that continues past the spine SHALL be untypable. A comparison with a non-temporal operand, an operand whose type cannot be decided (an undeclared column, a missing or unloadable model), a `BETWEEN` whose tested expression is the literal, and a comparison with a variable SHALL be left unchanged, each untypable one with a logged warning naming the document and the text. Mode-A text and `date_range` SHALL be untouched. The upgrade SHALL be idempotent and SHALL complete on the next load when a load is interrupted. Every upgraded query SHALL return the rows it returned before.
 
 #### Scenario: Saved query with an inclusive upper bound
 
@@ -642,7 +673,7 @@ On load, a stored model, saved query or memory written before this change — ju
 
 #### Scenario: A quoted operand is typed by its exact spelling
 
-- **WHEN** stored queries on `orders` filter `"Regions"."Opened_At" <= '2024-01-31'` and `"Regions"."OPENED_AT" <= '2024-01-31'`, where `Regions` has the TIMESTAMP column `Opened_At` and no column spelt `OPENED_AT`
+- **WHEN** stored queries on `orders` filter `"Regions"."Opened_At" <= '2024-01-31'` and `"Regions"."opened_at" <= '2024-01-31'`, where `Regions` has the TIMESTAMP column `Opened_At` and no column spelt `opened_at`
 - **THEN** the first reads `< '2024-02-01'` after load and the second keeps its comparison as written
 
 ### Requirement: Stored field sql converts to its expression
@@ -651,7 +682,7 @@ A stored dataset written before this version SHALL load with each field's `sql` 
 
 #### Scenario: A stored dataset of every shape loads
 - **WHEN** a store holding a DuckDB datasource config and a dataset `orders` written with fields `amount` (`sql: amount`), `label` (`sql: '"Label"'`), `doubled` (`sql: "amount * 2"`) and `ratio` (`sql: "doubled / qty"`) is opened
-- **THEN** the fields load as `expression: amount`, `expression: '"Label"'`, `{dialects: [{dialect: DUCKDB, expression: "amount * 2"}]}` and `{dialects: [{dialect: DUCKDB, expression: "orders.doubled / qty"}]}`, no `FutureWarning` is emitted, the stored document is unchanged until `slayer storage upgrade` persists it at the current version, and every field returns its former values
+- **THEN** the fields load as `expression: amount`, `expression: '"Label"'`, `{nonportable_dialects: [{dialect: DUCKDB, expression: "amount * 2"}]}` and `{nonportable_dialects: [{dialect: DUCKDB, expression: "orders.doubled / qty"}]}`, no `FutureWarning` is emitted, the stored document is unchanged until `slayer storage upgrade` persists it at the current version, and every field returns its former values
 
 #### Scenario: A stored dataset without its datasource config
 - **WHEN** the same dataset is opened from a store that holds no datasource config
@@ -694,7 +725,7 @@ A stored query written before this change — a saved query, a query-backed mode
 - a rewritten path SHALL be kept only if it resolves back to the same oriented sequence of relationships;
 - an unaliased entry whose references share no anchor SHALL get an alias equal to its column name before this change, so every later stage, query-backed model consumer and `DatasetField.sql` reading that column keeps working;
 - `count(*)` SHALL become `count(<population>.*)`.
-- a double-quoted segment SHALL match only its exact spelling, and a rewritten reference SHALL keep each double-quoted segment of its leaf double-quoted.
+- a double-quoted segment SHALL match its exact spelling, else its Ossie normalized form, and a rewritten reference SHALL keep each double-quoted segment of its leaf double-quoted.
 
 A stored query that cannot be converted this way (a dataset it reads is missing, or an old path has no unique explicit spelling) SHALL fail to load through the existing unloadable-document boundary, untouched on disk, with a warning naming the document and the reference. Every stored query SHALL convert on each load, which writes nothing, and SHALL be persisted only by a save or `slayer storage upgrade`, as other migrated documents are.
 
@@ -847,11 +878,11 @@ Loading a stored dataset, semantic-model document, saved query, memory or dataso
 
 #### Scenario: Opening a pre-v4 flat-layout YAML store
 - **WHEN** a YAML store in the pre-v4 flat layout is opened
-- **THEN** its files move into the per-datasource layout and no document's content changes
+- **THEN** its files move into the per-datasource layout, an empty `data_source` is filled when exactly one datasource is registered, and no other content changes
 
 ### Requirement: A load warns when a document needs upgrading
 
-Loading a stored document that the upgrade would change SHALL emit one structured warning per document per storage instance. The warning SHALL name the entity kind, the document's identity and `slayer storage upgrade`. It is emitted whether the change comes from the document's own version or from a nested stage, removed form or repair. A document the upgrade would not change SHALL load without that warning.
+Loading a stored document that the upgrade would change SHALL emit one structured warning per document per storage instance. The warning SHALL name the entity kind, the document's identity and `slayer storage upgrade`. It is emitted whether the change comes from the document's own version, from a nested stage, removed form or repair, or from a rewrite of stored input that the document's model applies while validating (at any nesting depth). Filling a default for an omitted key SHALL NOT count as a change. A document the upgrade would not change SHALL load without that warning.
 
 #### Scenario: An old dataset warns once
 - **WHEN** a dataset stored at version 15 is loaded three times through one storage instance
@@ -861,16 +892,24 @@ Loading a stored document that the upgrade would change SHALL emit one structure
 - **WHEN** a query-backed dataset stored at the current version holds a stage written in a form the upgrade converts
 - **THEN** loading it warns naming the dataset
 
+#### Scenario: A validator-level rewrite warns and is persisted
+- **WHEN** a datasource stored at the current version spells its user as `user`
+- **THEN** loading it warns naming the datasource, and `slayer storage upgrade` stores it with `username`
+
+#### Scenario: A defaulted key does not warn
+- **WHEN** a datasource stored at the current version defines a custom granularity without an `origin`
+- **THEN** loading it emits no upgrade warning
+
 #### Scenario: An upgraded store is quiet
 - **WHEN** a store that `slayer storage upgrade` has upgraded is loaded
 - **THEN** no upgrade warning is emitted
 
 ### Requirement: slayer storage upgrade persists the current format
 
-`slayer storage upgrade` SHALL bring every stored document that needs it to the current format, through the same upgrade a load applies. The documents are datasets, semantic-model documents, saved queries, memories and datasources, optionally limited by `--data-source`. Each changed document SHALL be written with its upgraded content and without the semantic checks of a client save, so a legacy document that loads (for instance one holding a cycle or a fanning reference) is upgraded rather than refused. A document SHALL be written only if its stored form is unchanged since the upgrade read it. Otherwise it SHALL be reported as a conflict and left as it is. The library-granularity settle SHALL persist dependent documents before their datasource, and SHALL leave a renaming datasource unwritten while one of its dependents is refused, conflicted or unreadable. `--dry-run` SHALL print, per document, the difference the upgrade would make and SHALL write nothing.
+`slayer storage upgrade` SHALL bring every stored document that needs it to the current format, through the same upgrade a load applies. The documents are datasets, semantic-model documents, saved queries, memories and datasources, optionally limited by `--data-source`. Each changed document SHALL be written with its upgraded content and without the semantic checks of a client save, so a legacy document that loads (for instance one holding a cycle or a fanning reference) is upgraded rather than refused. A document SHALL be written only if its stored form is unchanged since the upgrade read it. Otherwise it SHALL be reported as a conflict and left as it is. Documents SHALL be written in no particular order, and no document SHALL be held back because another was refused, conflicted or unreadable. `--dry-run` SHALL print, per document, the difference the upgrade would make and SHALL write no document; opening the store still performs its one-time layout moves.
 
 A document the upgrade cannot complete SHALL be reported with its identity and the reason, and SHALL be left untouched, while every other document is upgraded. The command SHALL then exit 1. Such documents include:
-- one that fails to load;
+- one that fails to load, including a memory file that is not UTF-8 text;
 - one with field `sql` waiting for a datasource dialect that neither the store nor `--datasource-type NAME=TYPE` supplies;
 - one below version 8 whose datasource cannot be reached for type refinement.
 
@@ -896,21 +935,25 @@ A document the upgrade cannot complete SHALL be reported with its identity and t
 - **WHEN** one stored dataset is corrupt and the others are valid
 - **THEN** the valid ones are upgraded, the corrupt one is reported and untouched, embeddings are preserved, and the command exits 1
 
+#### Scenario: An undecodable memory file does not stop the others
+- **WHEN** a YAML store holds one memory file that is not UTF-8 text beside a valid v15 memory and a v15 dataset
+- **THEN** a whole-store run reports that memory by its id and leaves it untouched, upgrades the others and exits 1; a `--data-source` run upgrades the dataset without failing on the memory
+
 #### Scenario: A concurrent edit is not overwritten
 - **WHEN** a document is changed in the store after the upgrade read it and before it would write it
 - **THEN** the upgrade reports a conflict for it, leaves the newer content in place and exits 1
 
 #### Scenario: An interrupted settle converges
-- **WHEN** an upgrade that renames a datasource's library-colliding granularity is interrupted after writing some dependent documents
+- **WHEN** an upgrade that renames a datasource's library-colliding granularity is interrupted after writing some documents, whichever they are
 - **THEN** a second run completes the rename and leaves one consistent store
 
 #### Scenario: A refused dependent holds its datasource's rename
 - **WHEN** a datasource defines the granularity `left`, one dependent dataset upgrades and another conflicts
-- **THEN** the datasource is reported not upgraded and stays unrenamed, the command exits 1, the conflicted dataset still loads with `left_granularity`, and a later run that can complete it leaves one consistent store
+- **THEN** the datasource is not held back: it is stored with `left_granularity` and `renamed_from: left`, which keeps the rename for the conflicted dataset; the command exits 1, the conflicted dataset still loads with `left_granularity`, and a later run that can complete it leaves one consistent store
 
 ### Requirement: Documents SLayer does not own upgrade without a store
 
-A public entry point SHALL take one datasource's stored dataset documents, an optional datasource type and an optional datasource config, and return each document in the current format. It SHALL apply the same upgrade a load applies, open no store and write nothing. The result of each document SHALL be the same as `slayer storage upgrade` would store. A document the entry point cannot complete without a live datasource (below version 8) or without a dialect SHALL be reported with its identity and the reason, and SHALL not be returned upgraded.
+A public entry point SHALL take one datasource's stored dataset documents, an optional datasource type and an optional datasource config, and return each document in the current format. It SHALL apply the same upgrade a load applies, open no store and write nothing. The result of each document SHALL be the same as `slayer storage upgrade` would store. A document the entry point cannot complete SHALL be reported with its identity and the reason that `slayer storage upgrade` gives for it, and SHALL not be returned upgraded, while every other document is returned. Such documents include one that fails to validate, one waiting for a dialect, and one below version 8 that needs live type refinement.
 
 #### Scenario: A v15 model set upgrades in memory
 - **WHEN** two v15 dataset documents of one datasource, one with field `sql` `UPPER(status)`, are passed with the datasource type `duckdb`
@@ -920,20 +963,143 @@ A public entry point SHALL take one datasource's stored dataset documents, an op
 - **WHEN** a v5 dataset document with a refineable DOUBLE field is passed
 - **THEN** it is reported as needing live type refinement through `slayer storage upgrade`
 
-### Requirement: A datasource save waits for its pending granularity rename
+#### Scenario: An invalid document is refused on its own
+- **WHEN** a valid document and one whose field has an unknown data type are passed together
+- **THEN** the valid one comes back upgraded and the invalid one is reported with its name and the validation reason
 
-A datasource save SHALL be refused while the stored datasource of that name still defines a custom granularity
-whose name a library name reserves. The error SHALL name the stored granularity and point to `slayer storage upgrade`.
-Nothing SHALL be written. This SHALL hold on both the YAML and the SQLite store, through every save path.
+#### Scenario: The same refusal as the store upgrade
+- **WHEN** the same pre-v8 or dialect-waiting document is upgraded through the entry point and through `slayer storage upgrade`
+- **THEN** both report it with the same reason
+
+### Requirement: A datasource save keeps its granularity rename records
+
+Saving a datasource SHALL keep every rename the stored datasource of that name holds, pending or recorded. When no granularity of the saved config records that former name and the saved config defines its new name, the stored result SHALL carry `renamed_from` with the former name if that granularity has none; if it records another former name, the save SHALL be refused with an error naming the granularity, and nothing SHALL be written. A save SHALL NOT be refused because a rename is pending. A saved `renamed_from` SHALL name a reserved library name and SHALL be unique, case-insensitively, among the datasource's granularities; otherwise the save SHALL be refused with an error naming the granularity, and nothing SHALL be written. This SHALL hold on both the YAML and the SQLite store, through every save path.
 
 #### Scenario: Saving a loaded datasource whose rename is pending
 
-- **WHEN** a stored datasource defines the granularity `left`, a stored dataset buckets by it, and the datasource
-  as loaded (with `left_granularity`) is saved
-- **THEN** the save is refused naming `left` and `slayer storage upgrade`, the stored datasource still defines
-  `left`, and after reopening the store the dataset still loads and buckets by `left_granularity`
+- **WHEN** a stored datasource defines the granularity `left`, a stored dataset written below the gate buckets by it, and the datasource as loaded (with `left_granularity`) is saved
+- **THEN** the save succeeds, the stored datasource defines `left_granularity` with `renamed_from: left`, and after reopening the store the dataset still loads and buckets by `left_granularity`
 
-#### Scenario: Saving after the upgrade
+#### Scenario: A config built without the record keeps it
 
-- **WHEN** `slayer storage upgrade` has stored the rename and the datasource is then saved
-- **THEN** the save succeeds
+- **WHEN** the stored datasource defines `left_granularity` with `renamed_from: left`, and a config defining `left_granularity` without `renamed_from` is saved under its name
+- **THEN** the stored datasource defines `left_granularity` with `renamed_from: left`
+
+#### Scenario: A record replaced by another former name is refused
+
+- **WHEN** the stored datasource defines `left_granularity` with `renamed_from: left`, and a config defining `left_granularity` with `renamed_from: collect` is saved under its name
+- **THEN** the save fails naming `left_granularity`, and nothing is written
+
+#### Scenario: A record moved to another granularity is kept
+
+- **WHEN** the stored datasource defines `left_granularity` with `renamed_from: left`, and a config defining `left_granularity` without `renamed_from` and `left_g` with `renamed_from: left` is saved under its name
+- **THEN** the save succeeds and the stored datasource records `renamed_from: left` on `left_g` only
+
+#### Scenario: A record naming no reserved name is refused
+
+- **WHEN** a client saves a datasource whose granularity `fw` records `renamed_from: fiscal_week`
+- **THEN** the save fails naming `fw`, and nothing is written
+
+#### Scenario: Two records of one former name are refused
+
+- **WHEN** a client saves a datasource whose granularities `left_granularity` and `left_g` both record `renamed_from: left`
+- **THEN** the save fails naming the second, and nothing is written
+
+### Requirement: Stored BigQuery instant fields load as DateTimeTz
+
+On load, a stored dataset below schema version 31 whose datasource is BigQuery SHALL type each `DateTime` field whose `db_type` is `TIMESTAMP` as `DateTimeTz`; a load SHALL not write it back. Queries without a time zone SHALL return the same values and emit the same SQL before and after the upgrade.
+
+#### Scenario: A stored BigQuery TIMESTAMP field
+- **WHEN** a raw v30 BigQuery dataset with a `DateTime` field of `db_type` `TIMESTAMP` and a `DateTime` field with no `db_type` is loaded
+- **THEN** the first is `DateTimeTz`, the second `DateTime`, and the stored document is unchanged
+
+#### Scenario: No change without a zone
+- **WHEN** a query without a time zone filters and buckets the upgraded field
+- **THEN** its SQL and result equal those before the upgrade
+
+#### Scenario: Other datasources untouched
+- **WHEN** a raw v30 Postgres dataset with a `DateTime` field of `db_type` `TIMESTAMP` is loaded
+- **THEN** the field stays `DateTime`
+
+### Requirement: Standalone datasets stored by 2.0 upgrade into the stored format
+A load SHALL read each 2.0 standalone dataset (YAML `models/<data_source>/<name>.yaml`, SQLite `models` rows) through the existing upgrade, and present it as a dataset of its datasource model (`models/stored-format`), with the upgrade warning of "A load warns when a document needs upgrading" and without writing. `slayer storage upgrade` SHALL, per datasource, write each such dataset as a dataset document and write the datasource model listing them, then delete the legacy files or rows. A 2.0 document already named like its datasource SHALL become the datasource model and gain, at the end of its `datasets`, one reference entry per dataset it adopts; its existing entries SHALL keep their positions. On the way, a dataset's `meta` entries `osi_ai_context`, `osi_nonportable_extensions`, `osi_is_time` and `osi_unique_keys` SHALL become its core `ai_context`, `nonportable_extensions`, `dimension.is_time` and `unique_keys`, and its `sql_table` SHALL become a `source` spelled per `models/table-names`. The upgrade of a datasource SHALL run under the datasource's write serialisation and SHALL compare every participating legacy file or row and model document with what it read; on any difference it SHALL leave the datasource's legacy form intact and report a conflict. An interrupted upgrade SHALL converge when run again. A dataset the upgrade refuses SHALL stay in its legacy form while the other datasets of its datasource are upgraded. A save of a legacy standalone dataset SHALL store it in the final form and remove its legacy file or row. A store holding both forms SHALL read correctly. Backends that do not implement the semantic-model hooks, and the public entry point of "Documents SLayer does not own upgrade without a store", SHALL keep the 2.0 dataset form.
+
+#### Scenario: A 2.0 store upgrades
+- **WHEN** `slayer storage upgrade` runs on a 2.0 YAML store whose datasource `shop` holds standalone datasets `orders` (`sql_table: public.Orders` on Postgres, a composite primary key, `meta.osi_ai_context`) and `customers`, with a many-to-one relationship between them
+- **THEN** `semantic_models/shop/` holds `orders.dataset.yaml`, `customers.dataset.yaml` and the model document `shop` listing both, with the relationship in its `relationships`; `orders` has `source: public."Orders"`, a dataset-level `primary_key` and its `ai_context` in core; `models/shop/` is gone; and every query returns what it returned before
+
+#### Scenario: A relationship with no cardinality upgrades into its dataset's SLAYER entry
+- **WHEN** the same 2.0 store's relationship from `orders` to `customers` declares no cardinality
+- **THEN** after the upgrade it is held in the `SLAYER` entry of `orders.dataset.yaml`, the model `shop` has no `relationships`, and it loads on `orders` with no cardinality
+
+#### Scenario: Loading before the upgrade writes nothing
+- **WHEN** the same 2.0 store is loaded before the upgrade
+- **THEN** `orders` and `customers` load as datasets of the datasource model `shop` with the upgrade warning, and no file changes
+
+#### Scenario: A same-named document is adopted
+- **WHEN** a 2.0 store holds the document `shop` in `semantic_models/shop/` and standalone dataset `returns` of datasource `shop`
+- **THEN** the upgrade appends the entry `{name: returns, iri: returns.dataset.yaml}` to `datasets` of document `shop` and changes nothing else of its text
+
+#### Scenario: A concurrent edit is not overwritten
+- **WHEN** a legacy standalone dataset is changed after the upgrade read it and before the upgrade wrote its datasource
+- **THEN** the datasource's legacy form is intact, the upgrade reports a conflict and exits 1, and a later run upgrades it
+
+### Requirement: Stored documents in an earlier form SLayer wrote upgrade
+A stored semantic-model document, dataset document or `SLAYER` payload in an earlier form SLayer wrote that changes how its Ossie core content reads SHALL load: it SHALL be upgraded in memory on every load, the load SHALL warn per "A load warns when a document needs upgrading", and `slayer storage upgrade` SHALL store it in the current form, each part the upgrade does not change kept as written. An ordinary save SHALL store the current form of only the entities it edits. The forms SHALL be exactly these, each read as its requirement specifies: an expression's `dialects` key ("Stored dialects keys are renamed") and a version 1–3 relationship entry ("Released relationship entries upgrade to the core cardinality"). Because Ossie's own `version` did not change with these forms, a form SHALL be recognised by its content. A `SLAYER` payload's structural version steps (the version-1 vocabulary, a version-1 or -2 field `sql`, a version-3 payload without `source_kind`) SHALL stay governed by its version (`models/stored-format` › Each Ossie construct is stored as Ossie defines it) and read silently; the two listed forms warn wherever they appear, inside an older payload included. Any other key Ossie does not define SHALL refuse the document per `models/semantic-model-documents` › Only Ossie's current document shape is accepted natively.
+
+#### Scenario: Only listed forms upgrade
+- **WHEN** a stored document holds a field expression with the key `dialects` and another stored document holds a model document key `dataset_refs`
+- **THEN** the first loads with one upgrade warning naming it, and the second is unloadable with an error naming the unknown key `dataset_refs`
+
+#### Scenario: The upgrade keeps the rest of the text
+- **WHEN** `slayer storage upgrade` runs on a store whose split model's dataset document holds a field with `dialects`
+- **THEN** that dataset document holds `nonportable_dialects` and every other byte of every stored file is unchanged
+
+### Requirement: Stored dialects keys are renamed
+On load, an expression stored with the key `dialects` SHALL be read with `nonportable_dialects`, entries unchanged, without a `FutureWarning`: in a stored dataset, in a stored semantic-model document's core content, and in a `SLAYER` payload. A semantic-model document is included although the key is Ossie core content, because released SLayer versions wrote it. The rename SHALL count as a change the upgrade makes, so the load warns per "A load warns when a document needs upgrading" and `slayer storage upgrade` stores the new key. A stored expression carrying both keys SHALL make its document unloadable, naming both.
+
+#### Scenario: A stored dataset
+- **WHEN** a dataset stored by 2.1 holds the field `{dialects: [{dialect: DUCKDB, expression: "amount * 2"}]}`
+- **THEN** it loads as `{nonportable_dialects: [{dialect: DUCKDB, expression: "amount * 2"}]}` with one upgrade warning and no `FutureWarning`, the stored document is unchanged, and the field returns its former values
+
+#### Scenario: A stored semantic-model document
+- **WHEN** a document stored by 2.1 holds a field whose expression is `{sql: "amount", dialects: [{dialect: SNOWFLAKE, expression: "amount::NUMBER"}]}`
+- **THEN** the document loads, its datasets are visible, one upgrade warning names the document, and the stored text is unchanged
+
+#### Scenario: The upgrade persists the new key
+- **WHEN** `slayer storage upgrade` runs on that store
+- **THEN** the dataset and the document are stored with `nonportable_dialects`, every other part of the document's text is unchanged, and loading the store afterwards emits no upgrade warning
+
+### Requirement: Stored metric aggregations are renamed
+On load, a stored model written before this change whose custom aggregation is named `metric` in any case SHALL have it renamed to `metric_aggregation`, and every Mode-B call `metric(` in any case in that model and in the saved queries, query-backed models and memories of the same store SHALL be rewritten to `metric_aggregation(`, with one logged warning naming the model and both names. When the model already defines `metric_aggregation`, the aggregation SHALL be left unrenamed with a logged warning, and calls to it fail per `models/aggregation-names` › metric is reserved for metric definition.
+
+#### Scenario: Aggregation named metric
+- **WHEN** a stored model defines the aggregation `metric` with formula `SUM({value}) * 2` and a saved query of the store measures `metric(amount)`
+- **THEN** after load the aggregation is `metric_aggregation`, the saved query reads `metric_aggregation(amount)`, a warning names the rename, and the query returns twice the sum as before
+
+#### Scenario: The new name is taken
+- **WHEN** a stored model defines both `metric` and `metric_aggregation`
+- **THEN** it loads with a warning, `metric` unrenamed, and a query calling `metric(amount)` fails with the reserved-name error
+
+### Requirement: Released relationship entries upgrade to the core cardinality
+A relationship `SLAYER` entry written before this change SHALL be matched against the relationship's core content as that version fingerprinted it (`from`, `to` and the two key lists), so an entry that matched before still matches. On load, such an entry's `one_to_one` or `one_to_many` cardinality SHALL be read as the relationship's declared cardinality, on the dataset the entry declares it on, exactly as the core `cardinality` key would declare it. Such an entry declaring `many_to_many` or no cardinality SHALL be read as a relationship of its declaring dataset that the core `relationships` list does not hold (`models/semantic-model-documents` › Relationships Ossie cannot express live in the dataset's SLAYER entry). Either reading SHALL count as a change the upgrade makes. `slayer storage upgrade` SHALL store the relationship in its declared direction with the core `cardinality` key, without a cardinality in its entry, and SHALL move a many-to-many or unset relationship out of the core list. A save that edits other entities SHALL leave such a relationship's stored text as it is.
+
+#### Scenario: A released one-to-one entry
+- **WHEN** a document stored by 2.1 holds `orders_to_invoices` (`from: orders`, `to: invoices`) with a `SLAYER` entry declaring it `one_to_one` on `orders`
+- **THEN** it loads as a one-to-one relationship of `orders` with no load warning about the entry, one upgrade warning names the document, and under `ossie-l3` `invoices` reaches `orders` as well as `orders` reaches `invoices`
+
+#### Scenario: A released flipped one-to-many entry
+- **WHEN** a document stored by 2.1 holds a relationship `from: orders`, `to: customers` whose `SLAYER` entry declares it `one_to_many` on `customers`
+- **THEN** it loads as a one-to-many relationship of `customers`, the stored text is unchanged, and `slayer storage upgrade` stores it as `from: customers`, `to: orders`, `cardinality: OneToMany` with its key lists swapped
+
+#### Scenario: A released many-to-many entry
+- **WHEN** a document stored by 2.1 holds a relationship between `orders` and `tags` whose `SLAYER` entry declares it `many_to_many` on `orders`
+- **THEN** it loads as a many-to-many relationship of `orders`, and `slayer storage upgrade` removes it from the core `relationships` list and stores it in the `SLAYER` entry of `orders`
+
+#### Scenario: A hand edit still makes a released entry stale
+- **WHEN** the `to_columns` of that one-to-one relationship is edited by hand in the stored text
+- **THEN** it loads as a many-to-one relationship from its core content alone, and `inspect` shows a load warning naming it
+
+#### Scenario: An unrelated save keeps the stored text
+- **WHEN** `edit_dataset` changes the description of another dataset of the document holding the released one-to-one entry
+- **THEN** the saved text differs from the original only in that description

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -11,12 +14,14 @@ from slayer.core.models import DatasetField, DatasetRelationship, DatasetMetric,
 from slayer.core.query import SlayerQuery
 from slayer.core.syntax import canonical_metric_text, parse_expr
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.facade.catalog import FacadeCatalog, build_catalog
-from slayer.facade.translator import QueryResult, translate
 from slayer.live_schema.broken_dependents import _Dependent, _probe
 from slayer.memories.resolver import _field_entity_tokens, _expression_entity_tokens, extract_entities_from_query
 from slayer.memories.service import MemoryService
+from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev1920_fixtures import DS, StoreFactory, make_store  # noqa: F401 — fixture
+from tests._engine_helpers import owned_query_engine
+from tests._slayer_sql_fixtures import converted
+from tests.facade._served_catalog import add_datasets
 
 _STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
 _COLON_SPAN = re.compile(r"[\w*\"]:[A-Za-z_]")
@@ -46,45 +51,28 @@ class TestCanonicalText:
         assert parse_expr(rendered) == parse_expr(text)
 
 
-def _catalog() -> FacadeCatalog:
+def _jaffle(*, configured: bool) -> list[SlayerDataset]:
+    """``orders`` → ``customers``, and → ``stores`` when ``configured``."""
+    relationships = [DatasetRelationship.model_validate({
+        "to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"], "cardinality": "many_to_one"})]
+    if configured:
+        relationships.append(DatasetRelationship(to="stores", from_columns=["store_id"], to_columns=["id"],
+                                                 join_type=JoinType.LEFT))
     orders = SlayerDataset(
         name="orders", data_source="jaffle", sql_table="orders",
         fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
+            DatasetField(name="store_id", datatype=DataType.INTEGER),
             DatasetField(name="revenue", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
         ],
         metrics=[DatasetMetric(name="aov", expression="sum(revenue) / count(*)", datatype=DataType.FLOAT)],
-        relationships=[DatasetRelationship.model_validate({
-            "to": "customers",
-            "from_columns": ["customer_id"], "to_columns": ["id"],
-            "cardinality": "many_to_one",
-        })],
+        relationships=relationships,
     )
     customers = SlayerDataset(
         name="customers", data_source="jaffle", sql_table="customers",
         fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="region", datatype=DataType.STRING)],
-    )
-    return build_catalog(datasets_by_datasource={"jaffle": [orders, customers]})
-
-
-def _translated(sql: str, *, catalog: FacadeCatalog | None = None) -> QueryResult:
-    result = translate(sql=sql, catalog=catalog or _catalog(), dialect="postgres")
-    assert isinstance(result, QueryResult)
-    return result
-
-
-def _stores_catalog(*, configured: bool) -> FacadeCatalog:
-    orders = SlayerDataset(
-        name="orders", data_source="jaffle", sql_table="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="store_id", datatype=DataType.INTEGER),
-            DatasetField(name="status", datatype=DataType.STRING),
-        ],
-        relationships=[DatasetRelationship(to="stores", from_columns=["store_id"], to_columns=["id"], join_type=JoinType.LEFT)]
-        if configured else [],
     )
     stores = SlayerDataset(
         name="stores", data_source="jaffle", sql_table="stores",
@@ -94,76 +82,64 @@ def _stores_catalog(*, configured: bool) -> FacadeCatalog:
             DatasetField(name="tax_rate", datatype=DataType.FLOAT),
         ],
     )
-    return build_catalog(datasets_by_datasource={"jaffle": [orders, stores]})
+    return [orders, customers, stores]
 
 
-def _joined_having(metric: str) -> str:
-    """A Metabase-shaped LEFT JOIN onto ``stores`` filtering on the joined ``metric``."""
+@pytest.fixture(params=[True, False], ids=["configured-join", "dynamic-join"])
+async def jaffle(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[SlayerQueryEngine]:
+    """An engine over the jaffle datasets; no statement here reaches its database."""
+    storage = YAMLStorage(base_dir=str(tmp_path / "store"))
+    datasources = await add_datasets(storage, tmp_path, {"jaffle": _jaffle(configured=request.param)})
+    async with owned_query_engine(storage=storage, datasources=datasources) as engine:
+        yield engine
+
+
+def _text(item: Any, key: str) -> str:
+    return item if isinstance(item, str) else item[key]
+
+
+def _emitted(query: dict[str, Any]) -> list[str]:
+    """Every expression text of a native query a statement lowers to."""
+    return [*(_text(d, "field") for d in query.get("dimensions", [])),
+            *(_text(m, "metric") for m in query.get("metrics", [])),
+            *query.get("filter", []), *(_text(o, "field") for o in query.get("order", []))]
+
+
+def _joined_having(predicate: str) -> str:
+    """A Metabase-shaped LEFT JOIN onto ``stores`` filtering on an aggregate of the joined relation."""
     return (
         'SELECT "public"."orders"."status" FROM "public"."orders" '
-        f'LEFT JOIN (SELECT "public"."stores"."id" AS "id", "public"."stores"."{metric}" AS "{metric}" '
-        'FROM "public"."stores") AS "Stores" ON "public"."orders"."store_id" = "Stores"."id" '
-        f'GROUP BY "public"."orders"."status" HAVING "Stores"."{metric}" > 1'
-    )
+        'LEFT JOIN (SELECT "public"."stores"."id" AS "id", "public"."stores"."name" AS "name", '
+        '"public"."stores"."tax_rate" AS "tax_rate" FROM "public"."stores") AS "Stores" '
+        'ON "public"."orders"."store_id" = "Stores"."id" '
+        f'GROUP BY "public"."orders"."status" HAVING {predicate}'
+    ).replace('"public".', '"jaffle".')
 
 
-class TestFacade:
-    def test_catalog_formulas_are_functional(self) -> None:
-        tables = [t for schema in _catalog().schemas for t in schema.tables]
-        formulas = [m.metric_expression for t in tables for m in t.metrics]
-        assert formulas
-        assert [f for f in formulas if _has_colon_span(f)] == []
-        for formula in formulas:
-            parse_expr(formula)
+class TestSqlFrontEnd:
+    """What a wire statement lowers to carries no colon span."""
 
-    def test_catalog_joined_metrics(self) -> None:
-        [orders] = [t for schema in _catalog().schemas for t in schema.tables if t.name == "orders"]
-        by_name = {m.name: m.metric_expression for m in orders.metrics}
-        assert by_name["row_count"] == "count(*)"
-        assert by_name["revenue_sum"] == "sum(revenue)"
-        assert by_name["customers.row_count"] == "count(customers.*)"
-        assert by_name["customers.region_count"] == "count(customers.region)"
-
-    def test_aggregates_and_having(self) -> None:
-        result = _translated(
-            "SELECT status, COUNT(*), SUM(revenue) FROM orders GROUP BY status HAVING SUM(revenue) > 1000")
-        assert [m.metric for m in result.query.metrics or []] == ["count(orders.*)", "sum(orders.revenue)"]
-        assert result.query.filter == ["sum(orders.revenue) > 1000"]
-        assert dict(result.field_name_mapping) == {
-            "orders.status": "status", "row_count": "row_count", "revenue_sum": "revenue_sum"}
-
-    @pytest.mark.parametrize(("sql", "formula"), [
-        ("SELECT COUNT(status) FROM orders", "count(orders.status)"),
-        ("SELECT COUNT(DISTINCT status) FROM orders", "count_distinct(orders.status)"),
-        ("SELECT AVG(revenue) FROM orders", "avg(orders.revenue)"),
-        ("SELECT row_count FROM orders", "count(orders.*)"),
-        ("SELECT revenue_sum FROM orders", "sum(orders.revenue)"),
+    @pytest.mark.parametrize("sql", [
+        "SELECT status, COUNT(*), SUM(revenue) FROM orders GROUP BY status HAVING SUM(revenue) > 1000",
+        "SELECT COUNT(status) FROM orders",
+        "SELECT COUNT(DISTINCT status) FROM orders",
+        "SELECT AVG(revenue) FROM orders",
+        "SELECT COUNT(*) FROM orders",
+        "SELECT aov FROM orders",
+        "SELECT status FROM orders GROUP BY status HAVING COUNT(*) > 1",
+        "SELECT status, COUNT(*) FROM orders GROUP BY status HAVING COUNT(*) >= 5",
+        "SELECT status, SUM(revenue) FROM orders GROUP BY status ORDER BY SUM(revenue) DESC",
+        "SELECT status, COUNT(customers.*), COUNT(customers.region) FROM orders GROUP BY status",
+        _joined_having('COUNT(*) > 1'),
+        _joined_having('COUNT("Stores"."name") > 1'),
+        _joined_having('AVG("Stores"."tax_rate") > 1'),
     ])
-    def test_projected_metric(self, sql: str, formula: str) -> None:
-        assert [m.metric for m in _translated(sql).query.metrics or []] == [formula]
-
-    @pytest.mark.parametrize(("sql", "filters"), [
-        ("SELECT status FROM orders WHERE revenue_sum > 1000", ["sum(orders.revenue) > 1000"]),
-        ("SELECT status FROM orders WHERE row_count > 1", ["count(orders.*) > 1"]),
-        ("SELECT status, COUNT(*) FROM orders GROUP BY status HAVING COUNT(*) >= 5", ["count(orders.*) >= 5"]),
-    ])
-    def test_metric_filters(self, sql: str, filters: list[str]) -> None:
-        assert _translated(sql).query.filter == filters
-
-    def test_order_by_aggregate(self) -> None:
-        result = _translated("SELECT status, SUM(revenue) FROM orders GROUP BY status ORDER BY SUM(revenue) DESC")
-        assert [(o.field, o.raw_expression) for o in result.query.order or []] == [("revenue_sum", None)]
-        assert [m.metric for m in result.query.metrics or []] == ["sum(orders.revenue)"]
-
-    @pytest.mark.parametrize("configured", [True, False], ids=["configured-join", "dynamic-join"])
-    @pytest.mark.parametrize(("metric", "filter_"), [
-        ("row_count", "count(orders.stores.*) > 1"),
-        ("name_count", "count(orders.stores.name) > 1"),
-        ("tax_rate_avg", "avg(orders.stores.tax_rate) > 1"),
-    ])
-    def test_joined_metric_filter(self, configured: bool, metric: str, filter_: str) -> None:
-        result = _translated(_joined_having(metric), catalog=_stores_catalog(configured=configured))
-        assert result.query.filter == [filter_]
+    async def test_a_statement_lowers_to_functional_text(self, jaffle: SlayerQueryEngine, sql: str) -> None:
+        emitted = [text for query in await converted(jaffle, sql) for text in _emitted(query)]
+        assert emitted
+        assert [text for text in emitted if _has_colon_span(text)] == []
+        for text in emitted:
+            parse_expr(text)
 
 
 class TestBrokenDependentsProbe:

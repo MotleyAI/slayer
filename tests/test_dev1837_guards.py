@@ -177,6 +177,7 @@ class TestCteBodyArms:
     def _split_cte_body(planned, bundle):
         generator = SQLGenerator(dialect="postgres")
         generator.install_generation()
+        generator._gen_attached_types = planned.attached_types
         hoisted, body = generator._split_ast_ctes(generator._build_from_planned(
             planned, bundle=bundle, as_cte_body=True, reuse_allocator=True,
         ))

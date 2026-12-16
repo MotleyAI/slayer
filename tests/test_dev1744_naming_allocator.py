@@ -39,14 +39,12 @@ from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDime
 from slayer.engine.compile.projection import _canonical_name
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine import bind_inputs
-from slayer.engine.bind_inputs import _canonical_alias_for_expression
 from slayer.sql import generator as generator_module
 from slayer.sql import naming
 from slayer.sql import stage_wrapper as sw_module
 from slayer.sql.generator import SQLGenerator
 from slayer.sql.naming import AliasAllocator
 from slayer.storage.yaml_storage import YAMLStorage
-from slayer.ir.bound import BoundExpr
 from slayer.engine.compile import projection, stages
 
 
@@ -767,21 +765,14 @@ class TestCanonicalAggregateAlias:
             key, profile="stage_expression",
         ) == expected_d
 
-    def test_missing_leaf_edge_keeps_each_profiles_escape_hatch(self) -> None:
-        """The one edge where the four disagree: star form / ``_agg_`` / None."""
+    def test_an_aggregate_source_is_named_as_its_own_column_by_every_profile(self) -> None:
+        """An aggregate over an aggregate: every profile names it by the one namer."""
         assert naming.canonical_aggregate_alias(
             _MISSING_LEAF_KEY, profile="cross_dataset_cte",
             source_relation="orders",
-        ) == "orders._sum"
-        assert naming.canonical_aggregate_alias(
-            _MISSING_LEAF_KEY, profile="cte_schema",
-        ) == "_sum"
-        assert naming.canonical_aggregate_alias(
-            _MISSING_LEAF_KEY, profile="declared_name",
-        ) == "_agg_sum"
-        assert naming.canonical_aggregate_alias(
-            _MISSING_LEAF_KEY, profile="stage_expression",
-        ) is None
+        ) == "orders.x_sum_sum"
+        for profile in ("cte_schema", "declared_name", "stage_expression"):
+            assert naming.canonical_aggregate_alias(_MISSING_LEAF_KEY, profile=profile) == "x_sum_sum"
 
     def test_source_relation_is_required_by_the_cross_model_profile(
         self,
@@ -822,9 +813,6 @@ class TestProductionCallersDelegate:
             source_relation="orders", key=key,
         ) == expected_a
         assert _canonical_name(key) == expected_c
-        assert _canonical_alias_for_expression(
-            "IGNORED_TEXT", bound=BoundExpr(value_key=key),
-        ) == expected_d
 
     def test_each_caller_actually_delegates_with_its_profile(
         self, monkeypatch: pytest.MonkeyPatch,
@@ -856,10 +844,5 @@ class TestProductionCallersDelegate:
 
         projection._canonical_name(key)
         assert calls[-1].get("profile") == "declared_name"
-
-        bind_inputs._canonical_alias_for_expression(
-            "IGNORED_TEXT", bound=BoundExpr(value_key=key),
-        )
-        assert calls[-1].get("profile") == "stage_expression"
 
 

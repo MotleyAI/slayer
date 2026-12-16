@@ -8,13 +8,11 @@ from __future__ import annotations
 
 import pytest
 
-from slayer.sql.dialects._tier2 import (
-    DatabricksDialect,
-    OracleDialect,
-    PrestoDialect,
-    RedshiftDialect,
-    SparkDialect,
-)
+from slayer.sql.dialects.databricks import DatabricksDialect
+from slayer.sql.dialects.oracle import OracleDialect
+from slayer.sql.dialects.presto import PrestoDialect
+from slayer.sql.dialects.redshift import RedshiftDialect
+from slayer.sql.dialects.spark import SparkDialect
 
 
 # ---------------------------------------------------------------------------
@@ -35,7 +33,7 @@ def test_redshift_log_native_flags() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Presto (Athena)
+# Presto
 # ---------------------------------------------------------------------------
 
 
@@ -49,9 +47,9 @@ def test_presto_log_native_flags() -> None:
     assert d.should_use_native_log(2) is True
 
 
-def test_presto_aliases_include_athena() -> None:
-    """Athena uses Presto dialect — preserves the legacy alias."""
-    assert "athena" in PrestoDialect().ds_type_aliases
+def test_athena_is_not_a_presto_alias() -> None:
+    """Athena is its own type, with its own dialect."""
+    assert "athena" not in PrestoDialect().ds_type_aliases
 
 
 # ---------------------------------------------------------------------------

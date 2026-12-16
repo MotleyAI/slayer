@@ -62,7 +62,7 @@ Each piece of query-language guidance SHALL appear in exactly one place across t
 - `order`: sorting by any aggregate or transform, displayed or not, with `limit` for top N; returning only the columns the question asks for, never adding the sort value to the measures.
 - `time_dimensions`: buckets without rows are absent; a time dimension on `time_spine.timestamp` with a lower `date_range` bound returns every bucket, empty ones included, and lines several models up on one time axis.
 - a time dimension's `date_range`: its forms; that `change`, `change_pct`, `time_shift` and `window=` read rows before the range (a forward `time_shift`, after it) so the range is not widened; that `cumsum` starts at the range start.
-- `population`: rooting at the model whose every row must appear when the question asks for every such row, with a named conditional aggregate; otherwise rooting where the facts are, so rows without facts drop out, or omitting it to infer the smallest model determining every dimension and row-level condition column; a per-query column written as an expression in the position that uses it.
+- `population`: rooting at the model whose every row must appear when the question asks for every such row, with a named conditional aggregate; otherwise rooting where the facts are, so rows without facts drop out, or omitting it to infer the closest model determining every dimension and row-level condition column; a per-query column written as an expression in the position that uses it.
 - `name` (stages): what needs no stage (top N per group, averaging or bucketing per-entity totals, shares and totals); that a filter on a transform's value applies after it, which is computed over every row the other filters keep; that a stage is needed only to drop rows by a dimension or time condition that a cross-row value must still see, or to join or reuse a whole result, because a row filter or `date_range` applies before a running total, `lag` / `lead`, rank, `ntile`, `consecutive_periods` or `partition_by` total while `change`, `change_pct`, `time_shift` and `window=` read past `date_range` or a filter on their own time dimension only; and that an outer stage references inner dotted columns by their flattened `__` names.
 
 The one-query rule SHALL appear only in the server `instructions` and the `query` tool description. The gap-filling, several-child-models, parentless-child-row, cross-model-ratio, unrelated-model, projection, conditional-rooting and stage guidance SHALL also appear in no help topic and not in the server `instructions`; the instructions' fan-out reason SHALL appear only in the instructions. No description, the instructions or a help topic SHALL tell agents to use a stage to filter after a rank or window, to re-query a whole result, or to answer with one query only "whenever" it can.
@@ -366,3 +366,144 @@ The query tool's schema guidance SHALL state, once, on the field that owns metri
 #### Scenario: A documented bare-metric query works as documented
 - **WHEN** the documented example query naming a model-scoped metric by bare name runs on the demo
 - **THEN** it returns the documented result
+
+### Requirement: Startup preparation never delays the handshake
+`slayer mcp` SHALL answer the MCP handshake (`initialize` and `tools/list`) without waiting for startup
+preparation. Startup preparation is the demo setup requested by `--demo` followed by the startup ingest
+requested by `--ingest-on-startup` or `SLAYER_INGEST_ON_STARTUP`; it SHALL run in the background once the
+server starts. Every tool call SHALL wait until preparation has finished and then run normally. While a call
+waits, the server SHALL send it progress notifications when the request carries a progress token. A
+cancelled call SHALL NOT stop preparation for other calls. When the demo setup fails, the server SHALL keep
+running and every tool call SHALL return the error `Failed to set up the Jaffle Shop demo: <reason>`, which
+is also written to stderr. A startup-ingest failure — of a datasource or of individual tables — SHALL be
+reported on stderr and SHALL NOT fail tool calls. Preparation SHALL write nothing to stdout. Without
+startup preparation, tool calls SHALL NOT wait. `slayer serve` SHALL keep finishing its preparation before
+it starts serving.
+
+#### Scenario: The handshake answers during the demo build
+- **WHEN** `slayer mcp --demo` starts on empty storage and the client sends `initialize` and `tools/list`
+  while the demo is still being built
+- **THEN** both answer without waiting for the build
+
+#### Scenario: A tool call waits for the demo
+- **WHEN** the client calls `query` on the demo while the demo is still being built
+- **THEN** the call returns the query's rows once the build has finished
+
+#### Scenario: Progress while waiting
+- **WHEN** a tool call carrying a progress token waits for preparation
+- **THEN** the client receives progress notifications for that call until it runs
+
+#### Scenario: A cancelled call does not stop preparation
+- **WHEN** one of two waiting tool calls is cancelled
+- **THEN** preparation continues and the other call returns its result
+
+#### Scenario: A failed demo setup becomes a tool error
+- **WHEN** the demo setup fails
+- **THEN** the server keeps running, every tool call returns `Failed to set up the Jaffle Shop demo:`
+  followed by the reason, and stderr holds the reason
+
+#### Scenario: Startup ingest runs behind the gate
+- **WHEN** `slayer mcp --ingest-on-startup` starts and one configured datasource fails to ingest
+- **THEN** the handshake answers without waiting for the ingest, stderr reports the failed datasource,
+  and tool calls succeed once the ingest has finished
+
+### Requirement: The ontology tools fit the surface rules
+The tools `create_ontology`, `edit_ontology`, `delete_ontology`, `create_ontology_mapping`, `edit_ontology_mapping` and `delete_ontology_mapping` SHALL obey every rule of this capability: their descriptions SHALL fit the client description budget, and every parameter SHALL be described in the input schema. `inspect`'s `entity_type` description SHALL list `ontology` and `ontology_mapping`.
+
+#### Scenario: The ontology tools fit the budget
+- **WHEN** the MCP server lists its tools
+- **THEN** each ontology tool's description fits the budget, every parameter carries a description, and `inspect`'s `entity_type` description names `ontology` and `ontology_mapping`
+
+### Requirement: Search and validate_datasets describe their ontology use within the budget
+The `search` tool's description of `entities` SHALL name the `concept:<Concept>` and `concept:<Ontology>.<Concept>` references, and the `validate_datasets` description SHALL state that it also reports ontology findings (identifier, multiplicity, constraint and required-link checks, and what is not checked), each within the client description budget.
+
+#### Scenario: The descriptions fit and name the ontology use
+- **WHEN** the MCP server lists its tools
+- **THEN** `search`'s `entities` description names `concept:<Concept>`, `validate_datasets`' description names ontology findings, and both fit the budget
+
+### Requirement: Every tool carries a title and behaviour annotations
+Every tool in `tools/list` SHALL carry a non-empty human-readable `title` and annotations with all four hints
+(`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) set explicitly, none left to the protocol
+default. The hints SHALL follow these criteria, where *stored definitions* are the datasources, datasets (their
+cached sampled values excluded), semantic models, ontologies, ontology mappings, memories and the datasource
+priority list, and derived state (cached field samples, embeddings, search indexes) is not part of them:
+
+- `readOnlyHint` is true iff the tool changes no stored definition;
+- `destructiveHint` is true iff the tool can remove, replace or re-type existing stored content, a same-name
+  replace included; a read-only tool sets it false;
+- `idempotentHint` is true iff a repeat call with the same arguments leaves the stored definitions as the first
+  call left them, a refusal or "not found" on the repeat included; a read-only tool sets it true;
+- `openWorldHint` is true iff the tool can connect to a datasource's database; a call to an embedding provider
+  does not count.
+
+The tools, their titles and hints (R = read-only, D = destructive, I = idempotent, O = open-world; `-` = false)
+SHALL be exactly the following; on a server started with read-only storage (`cli/read-only-storage`) they SHALL be
+exactly the rows marked R:
+
+| Tool | Title | R | D | I | O |
+|------|-------|---|---|---|---|
+| `query` | Query data | R | - | I | O |
+| `inspect` | Inspect entity | R | - | I | O |
+| `search` | Search memories and entities | R | - | I | O |
+| `describe_datasource` | Describe datasource | R | - | I | O |
+| `validate_datasets` | Validate datasets | R | - | I | O |
+| `datasets_summary` | Summarize datasets | R | - | I | - |
+| `list_datasources` | List datasources | R | - | I | - |
+| `get_datasource_priority` | Get datasource priority | R | - | I | - |
+| `recommend_population` | Recommend population | R | - | I | - |
+| `create_dataset` | Create dataset | - | D | I | O |
+| `edit_dataset` | Edit dataset | - | D | I | O |
+| `create_datasource` | Create datasource | - | D | I | O |
+| `ingest_datasource` | Ingest datasource | - | D | I | O |
+| `edit_datasource` | Edit datasource | - | D | I | - |
+| `set_datasource_priority` | Set datasource priority | - | D | I | - |
+| `delete_dataset` | Delete dataset | - | D | I | - |
+| `delete_datasource` | Delete datasource | - | D | I | - |
+| `create_semantic_model` | Create semantic model | - | D | I | - |
+| `edit_semantic_model` | Edit semantic model | - | D | I | - |
+| `delete_semantic_model` | Delete semantic model | - | D | I | - |
+| `create_ontology` | Create ontology | - | D | I | - |
+| `edit_ontology` | Edit ontology | - | D | I | - |
+| `delete_ontology` | Delete ontology | - | D | I | - |
+| `create_ontology_mapping` | Create ontology mapping | - | D | I | - |
+| `edit_ontology_mapping` | Edit ontology mapping | - | D | I | - |
+| `delete_ontology_mapping` | Delete ontology mapping | - | D | I | - |
+| `forget_memory` | Forget memory | - | D | I | - |
+| `save_memory` | Save memory | - | D | - | - |
+
+A tool registered without a title or without its four hints SHALL fail the server build.
+
+#### Scenario: Titles and hints match the table
+- **WHEN** a client lists the tools
+- **THEN** the set of tool names equals the table's, and each tool's title and four hints equal its row, none of them null
+
+#### Scenario: A read-only server lists the read-only rows
+- **WHEN** a client lists the tools of a server started with read-only storage
+- **THEN** the set of tool names equals the table's rows marked R, and each tool's title and four hints equal its row
+
+#### Scenario: A tool without metadata cannot be registered
+- **WHEN** the server registers a tool without a title or without its hints
+- **THEN** building the server fails
+
+### Requirement: Read-only tools leave stored definitions unchanged
+A tool whose `readOnlyHint` is true SHALL leave every stored definition (as defined by the annotation criteria)
+unchanged; it MAY refresh derived state such as cached field samples, embeddings and search indexes.
+
+#### Scenario: Read-only calls on seeded storage
+- **WHEN** each read-only tool is called with valid arguments against storage seeded with a datasource, table-backed and query-backed datasets, a memory and a datasource priority list
+- **THEN** a snapshot of the stored definitions, taken without cached sampled values, is identical before and after the call
+
+### Requirement: Closed-world tools open no database connection
+A tool whose `openWorldHint` is false SHALL complete without connecting to any datasource's database.
+
+#### Scenario: Closed-world calls with an unreachable database
+- **WHEN** each closed-world tool is called with valid arguments against storage seeded with table-backed and query-backed datasets, and every attempt to obtain a database client fails
+- **THEN** no database client is requested and the call does not fail for want of one
+
+### Requirement: Tool output schemas stay the wrapped result string
+Every tool SHALL advertise the output schema of a single required string property `result`, and no other output
+schema.
+
+#### Scenario: Output schemas
+- **WHEN** a client lists the tools
+- **THEN** every tool's output schema is an object whose only property is the required string `result`

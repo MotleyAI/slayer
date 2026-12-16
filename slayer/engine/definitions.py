@@ -6,12 +6,16 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from pydantic import BaseModel
+import hashlib
+import re
+
+import sqlglot
+from pydantic import BaseModel, InstanceOf, ConfigDict
 from sqlglot import exp
 from sqlglot.expressions.core import Expression as SqlExpression
 
 from slayer.core.enums import DataType
-from slayer.core.errors import AggInFieldError, FieldExpressionError
+from slayer.core.errors import AggInFieldError, FieldExpressionError, QueryTypeError
 from slayer.core.field_expression import dialect_entries, portable_text, running_form, unquoted_identifier
 from slayer.core.keys import FieldKey, FieldSqlKey, Phase
 from slayer.core.models import (
@@ -26,13 +30,19 @@ from slayer.core.relationship_walker import dataset_field_element, dataset_field
 from slayer.core.scope import DatasetScope
 from slayer.core.syntax import DottedRef, Ref, parse_expr, walk_parsed
 from slayer.engine.binding import bind_expr
+from slayer.engine.elaborate_env import check_numeric_arguments
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.definitions import check_metric_forms, with_converted_sql
 from slayer.sql.dialects import dialect_for_ds_type, ossie_token
 from slayer.sql.render.row_expr import render_row_expression
+from slayer.sql.window_detect import holds_window
+
+#: Name prefix of a field filter's windowed column (reserved ``__slayer_`` space).
+WINDOW_FIELD_PREFIX = "__slayer_window_"
 
 __all__ = [
-    "SOURCE_READER_PREFIX", "ColumnTypes", "check_metric_forms", "needs_live_types", "portable_columns",
+    "SOURCE_READER_PREFIX", "ColumnTypes", "check_metric_forms", "check_portable_fields", "needs_live_types",
+    "portable_columns",
     "portable_native", "resolved_dataset", "source_reader",
 ]
 
@@ -123,6 +133,11 @@ def _dotted(parts: Sequence[str]) -> SqlExpression:
     return exp.Dot.build([exp.column(quals[1], table=quals[0]), *(exp.to_identifier(p) for p in (*quals[2:], leaf))])
 
 
+_READER_PREFIX = "__slayer_column_"
+#: A reader's name in a message, double-quoted or bare.
+_READER_NAME = re.compile(rf'"({_READER_PREFIX}\d+)"|\b({_READER_PREFIX}\d+)\b')
+
+
 class _Translation:
     """One portable definition's references, bound against ``dataset`` with its source columns as typed readers."""
 
@@ -131,10 +146,22 @@ class _Translation:
         self.live = live
         self.readers: dict[tuple[str, bool], DatasetField] = {}
 
+    def written(self, text: str) -> str:
+        """``text`` with each reader's name as its source column is written."""
+        columns = {r.name: (c, q) for (c, q), r in self.readers.items()}
+
+        def column(m: re.Match[str]) -> str:
+            name = m.group(1) or m.group(2)
+            if name not in columns:
+                return m.group(0)
+            spelled, quoted = columns[name]
+            return '"' + spelled.replace('"', '""') + '"' if quoted else spelled
+        return _READER_NAME.sub(column, text)
+
     def reader_ref(self, column: str, *, quoted: bool) -> Ref:
         key = (column, quoted)
         if key not in self.readers:
-            name = f"__slayer_column_{len(self.readers)}"
+            name = f"{_READER_PREFIX}{len(self.readers)}"
             self.readers[key] = _reader(self.dataset, name=name, column=column, quoted=quoted, live=self.live)
         return Ref(name=self.readers[key].name)
 
@@ -157,11 +184,21 @@ class _Translation:
         return _dotted((*(ref.path or (self.dataset.name,)), leaf))
 
 
-def portable_native(
+class _BoundPortable(BaseModel):
+    """A portable definition bound against its dataset, its source columns as typed readers."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    key: Any
+    host: InstanceOf[SlayerDataset]
+    peers: list[InstanceOf[SlayerDataset]]
+    translation: Any
+
+
+def _bound_portable(
     text: str, *, field: str, dataset: SlayerDataset, datasets: Sequence[SlayerDataset], ds_type: str | None,
     live: ColumnTypes,
-) -> str:
-    """A portable definition as the datasource's own SQL: Mode B's meaning, source columns bare, fields by path."""
+) -> _BoundPortable:
     sql_dialect = dialect_for_ds_type(ds_type)
     translation = _Translation(dataset=dataset, live=live)
     parsed = parse_expr(text)
@@ -172,18 +209,58 @@ def portable_native(
     peers = [host, *(d for d in datasets if d.name != dataset.name)]
     bundle = ResolvedSourceBundle(dialect=sql_dialect.sqlglot_name, datasource_type=ds_type, population=host,
                                   referenced_datasets=peers)
-    key = bind_expr(rewritten, scope=DatasetScope(population=host), bundle=bundle).value_key
+    try:
+        key = bind_expr(rewritten, scope=DatasetScope(population=host), bundle=bundle).value_key
+    except QueryTypeError as e:
+        raise e.reworded(translation.written) from e
     if key.phase is not Phase.ROW:
         raise FieldExpressionError(owner=f"Field {field!r}", reason=f"expression {text!r} is not row-level.",
                                    suggestion="Aggregate it in a metric instead.")
-    by_name = {d.name: d for d in peers}
+    return _BoundPortable(key=key, host=host, peers=peers, translation=translation)
+
+
+def _checked_field_type(bound: _BoundPortable) -> Callable[[Any], DataType | None]:
+    """The bound definition's field types, its number functions checked against them."""
+    field_type = dataset_field_type(dataset=bound.host, datasets_by_name={d.name: d for d in bound.peers})
+    check_numeric_arguments(bound.key, field_type=field_type)
+    return field_type
+
+
+def portable_native(
+    text: str, *, field: str, dataset: SlayerDataset, datasets: Sequence[SlayerDataset], ds_type: str | None,
+    live: ColumnTypes,
+) -> str:
+    """A portable definition as the datasource's own SQL: Mode B's meaning, source columns bare, fields by path."""
+    sql_dialect = dialect_for_ds_type(ds_type)
+    bound = _bound_portable(text, field=field, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live)
     rendered = render_row_expression(
-        key=key, dialect=sql_dialect,
-        resolve_field=translation.column,
-        field_type=dataset_field_type(dataset=host, datasets_by_name=by_name),
-        field_element=dataset_field_element(dataset=host, datasets_by_name=by_name),
+        key=bound.key, dialect=sql_dialect,
+        resolve_field=bound.translation.column,
+        field_type=_checked_field_type(bound),
+        field_element=dataset_field_element(dataset=bound.host, datasets_by_name={d.name: d for d in bound.peers}),
     )
     return rendered.sql(dialect=sql_dialect.sqlglot_name)
+
+
+def check_portable_fields(dataset: SlayerDataset, *, datasets: Sequence[SlayerDataset], ds_type: str | None) -> None:
+    """Refuse a portable field definition whose number function reads a TEXT value its declared types show; one
+    that does not bind yet is reported by the query reading it."""
+    for field in dataset.fields:
+        if field.resolved or field.load_warning is not None or field.expression is None:
+            continue
+        try:
+            form = running_form(owner=f"Field {field.name!r}", expression=field.expression,
+                                dialect=ossie_token(ds_type))
+        except FieldExpressionError:  # its forms are ``check_forms``'s to refuse
+            continue
+        if form.native or unquoted_identifier(form.text) is not None:
+            continue
+        try:
+            bound = _bound_portable(form.text, field=field.name, dataset=dataset, datasets=datasets, ds_type=ds_type,
+                                    live={})
+        except Exception:  # noqa: BLE001 — binding without live types; the query reading it reports the problem
+            continue
+        _checked_field_type(bound)
 
 
 def _resolved_field(
@@ -195,10 +272,13 @@ def _resolved_field(
     if field.expression is None:
         return field.with_native(None)
     form = running_form(owner=f"Field {field.name!r}", expression=field.expression, dialect=ossie_token(ds_type))
-    if form.native or unquoted_identifier(form.text) is not None:
+    if form.native:
+        return field.with_native(form.text, windowed=holds_window(form.text, dialect=dialect_for_ds_type(ds_type).sqlglot_name))
+    if unquoted_identifier(form.text) is not None:
         return field.with_native(form.text)
-    return field.with_native(portable_native(form.text, field=field.name, dataset=dataset, datasets=datasets,
-                                              ds_type=ds_type, live=live))
+    native = portable_native(form.text, field=field.name, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live)
+    return field.with_native(native, windowed=holds_window(native, dialect=dialect_for_ds_type(ds_type).sqlglot_name),
+                             states_nulls=True)
 
 
 def _metric_readers(dataset: SlayerDataset, *, live: ColumnTypes, ds_type: str | None) -> list[DatasetField]:
@@ -223,4 +303,29 @@ def resolved_dataset(
     check_metric_forms(dataset, ds_type=ds_type)
     fields = [_resolved_field(c, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live)
               for c in dataset.fields]
+    fields = _filter_windows(fields, dataset=dataset.name, dialect=dialect_for_ds_type(ds_type).sqlglot_name)
     return dataset.model_copy(update={"fields": [*fields, *_metric_readers(dataset, live=live, ds_type=ds_type)]})
+
+
+def _filter_windows(fields: list[DatasetField], *, dataset: str, dialect: str) -> list[DatasetField]:
+    """Each window in a field's ``filter`` read as a windowed column of ``dataset``: a hidden field running it as
+    written (the database's own NULL placement), the filter masking on that column."""
+    extra: dict[str, DatasetField] = {}
+    out: list[DatasetField] = []
+    for field in fields:
+        if not field.filter or not holds_window(field.filter, dialect=dialect):
+            out.append(field)
+            continue
+
+        def column(node: SqlExpression) -> SqlExpression:
+            if not isinstance(node, exp.Window):
+                return node
+            native = node.sql(dialect=dialect)
+            name = WINDOW_FIELD_PREFIX + hashlib.sha256(native.encode()).hexdigest()[:16]
+            extra.setdefault(name, DatasetField.model_construct(name=name, hidden=True).with_native(
+                native, windowed=True))
+            return exp.column(name, table=dataset)
+
+        masked = sqlglot.parse_one(field.filter, dialect=dialect).transform(column)
+        out.append(field.model_copy(update={"filter": masked.sql(dialect=dialect)}))
+    return [*out, *extra.values()]

@@ -68,6 +68,14 @@ for row in result.data:
 # {"orders.status": "completed", "orders._count": 248238, "orders.order_total_sum": 2822104.17}
 ```
 
+A SQL statement runs the same way; a dataset's metrics are its measure columns, evaluated by `AGG` (see [SLayer SQL](../interfaces/slayer-sql.md)):
+
+```python
+result = engine.execute_slayer_sql_sync(
+    "SELECT status, COUNT(*) AS n, SUM(order_total) AS total FROM orders GROUP BY status"
+)
+```
+
 Call `engine.close()` when you are done with an engine over an in-memory SQLite datasource (`":memory:"`) to dispose its private connection.
 
 Pass `client_factory=` to `SlayerQueryEngine` (or the local-mode client) to run every database access through your own client, such as a credential-holding gateway — see [SQL Clients](../configuration/sql-clients.md).
@@ -199,6 +207,8 @@ for hit in resp.results:
 See [Search](../concepts/search.md), [Memories](../concepts/memories.md), and the [Python Client Reference](../reference/python-client.md#memories-semantic-search) for the full signature.
 
 ## Embedded REST / MCP servers
+
+`create_app` also serves [GraphQL](../reference/graphql.md) at `/graphql`; pass `graphiql=True` to serve the GraphiQL page too.
 
 If you're mounting SLayer's REST or MCP surface inside your own process and want datasets freshly ingested by the time the server starts handling requests, pass `ingest_on_startup=True` to the constructor:
 

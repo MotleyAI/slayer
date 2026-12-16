@@ -1,0 +1,81 @@
+name: Integration - MotherDuck
+
+# Live MotherDuck suite over the Postgres endpoint. MotherDuck is Tier 2 for now: this runs nightly on main, and
+# by hand. A PR that touches the MotherDuck dialect, the shared connection code or the test gets a by-hand run on
+# its branch: `gh workflow run integration-motherduck.yml --ref <branch>`.
+# Restore the commented triggers when it moves to Tier 1.
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: '15 7 * * *'
+  workflow_dispatch:
+#  pull_request:
+#    # Every base branch: stacked PRs need the same gate as PRs to main.
+#    branches: ['**']
+#    paths:
+#      - 'slayer/sql/dialects/motherduck.py'
+#      - 'slayer/sql/dialects/duckdb.py'
+#      - 'slayer/sql/dialects/connection.py'
+#      - 'slayer/database/deadline.py'
+#      - 'tests/integration/test_integration_motherduck.py'
+#      - 'tests/integration/_tier2_smoke.py'
+#      - '.github/workflows/integration-motherduck.yml'
+#  push:
+#    branches: [main]
+
+# A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  motherduck-gate:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/expensive-job-gate.yml
+    with:
+      workflow: integration-motherduck.yml
+      jobs: motherduck-integration
+
+  motherduck-integration:
+    needs: motherduck-gate
+    # Forked-PR runs have no secrets.
+    if: >-
+      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && needs.motherduck-gate.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if the MotherDuck token is unset
+        id: gate
+        env:
+          SLAYER_MOTHERDUCK_TOKEN: ${{ secrets.SLAYER_MOTHERDUCK_TOKEN }}
+        run: |
+          if [[ -z "$SLAYER_MOTHERDUCK_TOKEN" ]]; then
+            echo "MotherDuck token unset — skipping the integration suite."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.gate.outputs.skip != 'true'
+        uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+          install-args: "-E postgres"
+
+      - name: Run MotherDuck integration tests
+        if: steps.gate.outputs.skip != 'true'
+        timeout-minutes: 20
+        env:
+          SLAYER_MOTHERDUCK_TOKEN: ${{ secrets.SLAYER_MOTHERDUCK_TOKEN }}
+          SLAYER_MOTHERDUCK_REGION: ${{ vars.SLAYER_MOTHERDUCK_REGION }}
+          SLAYER_MOTHERDUCK_DATABASE: ${{ vars.SLAYER_MOTHERDUCK_DATABASE }}
+          # The token is present (gate above), so a missing setting fails rather than skips.
+          SLAYER_MOTHERDUCK_REQUIRED: "1"
+        run: poetry run pytest tests/integration/test_integration_motherduck.py -v -rs -m integration --timeout=600

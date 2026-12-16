@@ -28,19 +28,23 @@ MINIMAL: dict[str, dict[str, Any]] = {
     "TimeDimension": {"field": "orders.ordered_at", "granularity": "month"},
     "OrderItem": {"field": "orders.status"},
     "DatasetExtension": {"dataset": "orders"},
+    "JoinedRelation": {"dataset": "orders"},
+    "RelationJoin": {"type": "cross", "dataset": "customers"},
 }
 
 #: Every multi-word field of each model; a new one must be added here (and to ``VALUES``).
 MULTI_WORD_FIELDS: dict[str, set[str]] = {
     "SlayerQuery": {"population_inferred", "time_dimensions", "main_time_dimension", "whole_periods_only",
-                    "distinct_dimension_values", "to_many_handling"},
+                    "distinct_dimension_values", "to_many_handling", "time_zone"},
     "QueryRefinement": {"time_dimensions", "main_time_dimension", "whole_periods_only", "distinct_dimension_values",
-                        "to_many_handling"},
+                        "to_many_handling", "time_zone"},
     "QueryDimension": set(),
     "QueryMetric": set(),
     "TimeDimension": {"date_range"},
     "OrderItem": {"raw_expression"},
     "DatasetExtension": set(),
+    "JoinedRelation": set(),
+    "RelationJoin": set(),
 }
 
 #: Each model's pre-2.0 key table.
@@ -52,6 +56,8 @@ PRE_2_0_TABLES: dict[str, Mapping[str, str]] = {
     "TimeDimension": vocabulary.TIME_DIMENSION_KEYS,
     "OrderItem": vocabulary.ORDER_ITEM_KEYS,
     "DatasetExtension": vocabulary.EXTENSION_KEYS,
+    "JoinedRelation": {},
+    "RelationJoin": {},
 }
 
 #: Every multi-word pre-2.0 key, as model -> old -> new.
@@ -65,7 +71,7 @@ _TD = [{"field": "orders.ordered_at", "granularity": "month"}]
 #: A valid value per multi-word key (canonical or pre-2.0).
 VALUES: dict[str, Any] = {
     "population_inferred": True, "time_dimensions": _TD, "main_time_dimension": "orders.ordered_at",
-    "whole_periods_only": True, "distinct_dimension_values": True, "to_many_handling": "error",
+    "whole_periods_only": True, "distinct_dimension_values": True, "to_many_handling": "error", "time_zone": "UTC",
     "date_range": ["2024-01-01", "2024-06-30"], "raw_expression": "sum(orders.amount)",
     "source_model": "orders", "raw_formula": "sum(orders.amount)", "source_name": "orders",
 }

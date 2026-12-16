@@ -10,9 +10,11 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.errors import AmbiguousReferenceError, ReservedDatasetNameError, TimeSpineError, UnknownReferenceError
+from slayer.core.errors import (
+    AmbiguousReferenceError, ReservedDatasetNameError, SlayerSqlRelationError, TimeSpineError, UnknownReferenceError,
+)
 from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.core.syntax import respell_path_heads
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
@@ -32,6 +34,7 @@ from tests._dev2015_fixtures import (
     value,
 )
 from tests._dev2215_fixtures import messages, recorded_warnings, warnings_mentioning
+from tests._slayer_sql_fixtures import run as run_sql
 
 JAN_FEB = ["2025-01-01", "2025-02-28"]
 VARIANTS = ("TIME_SPINE", "Time_Spine")
@@ -112,11 +115,17 @@ class TestSpineInAnyCase:
 
     async def test_a_quoted_spelling_is_exact(self, engine) -> None:
         quoted = SlayerQuery.model_validate(
-            {"population": "time_spine", "time_dimensions": [td('"TIME_SPINE"')], **sum_orders()})
+            {"population": "time_spine", "time_dimensions": [td('"Time_Spine"')], **sum_orders()})
         with pytest.raises(UnknownReferenceError):
             await engine.execute(quoted)
         assert await outcome(engine, {"time_dimensions": [td('"time_spine"')], **sum_orders()}) == \
             await outcome(engine, {"time_dimensions": [td("time_spine")], **sum_orders()})
+
+    async def test_a_quoted_spine_name_in_ossie_normalized_form_is_the_spine(self, engine) -> None:
+        normalized = await engine.execute(SlayerQuery.model_validate(
+            {"time_dimensions": [td('"TIME_SPINE"')], **sum_orders()}))
+        plain = await engine.execute(SlayerQuery.model_validate({"time_dimensions": [td("time_spine")], **sum_orders()}))
+        assert by_bucket(normalized, ["o"]) == by_bucket(plain, ["o"]) == {"2025-01": (150.0,), "2025-02": (70.0,)}
 
     async def test_a_string_literal_is_unchanged(self, engine) -> None:
         query = SlayerQuery.model_validate({"time_dimensions": [td("time_spine")], "dimensions": ["customers.region"],
@@ -131,7 +140,7 @@ class TestSpineInAnyCase:
         await engine.create_dataset_from_query(query=stage, name="saved_monthly")
         stored = await engine.storage.get_dataset("saved_monthly", data_source="test")
         assert stored is not None
-        assert [s.population for s in stored.source_queries or []] == ["time_spine"]
+        assert [s.population for s in query_stages(stored.source_queries or [])] == ["time_spine"]
 
     async def test_a_stage_named_like_the_spine_wins(self, engine) -> None:
         stages = [SlayerQuery.model_validate({"name": "Time_Spine", "population": "orders",
@@ -186,8 +195,22 @@ class TestReservedName:
         assert warnings_mentioning(resp, "Time_Spine", "time_spine")
 
     @pytest.mark.parametrize("variant_engine", BACKENDS, indirect=True)
+    async def test_slayer_sql_reads_the_variant_by_its_spelling(self, variant_engine) -> None:
+        resp = await run_sql(variant_engine, "SELECT count(Time_Spine.*) AS n FROM Time_Spine")
+        assert [num(r["n"]) for r in resp.data] == [181.0]
+        with pytest.raises(SlayerSqlRelationError):
+            await run_sql(variant_engine, "SELECT count(TIME_SPINE.*) AS n FROM TIME_SPINE")
+
+    @pytest.mark.parametrize("variant_engine", BACKENDS, indirect=True)
     async def test_other_spellings_are_ambiguous(self, variant_engine) -> None:
         query = spine_query(metrics=TWO_FACTS, population="TIME_SPINE", time_dimensions=[td("TIME_SPINE")])
+        with pytest.raises(AmbiguousReferenceError) as err:
+            await variant_engine.execute(query)
+        assert {"time_spine", "Time_Spine"} <= set(err.value.candidates)
+
+    @pytest.mark.parametrize("variant_engine", BACKENDS, indirect=True)
+    async def test_the_quoted_normalized_spelling_is_ambiguous(self, variant_engine) -> None:
+        query = spine_query(metrics=TWO_FACTS, time_dimensions=[td('"TIME_SPINE"')])
         with pytest.raises(AmbiguousReferenceError) as err:
             await variant_engine.execute(query)
         assert {"time_spine", "Time_Spine"} <= set(err.value.candidates)

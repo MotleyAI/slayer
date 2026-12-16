@@ -31,31 +31,39 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from slayer import async_utils
 from slayer.async_utils import on_caller_thread, run_sync
+from slayer.core.deprecation import warn_deprecated
 from slayer.core.enums import DataType
+from slayer.core.format import JsonText
 from slayer.core.models import DatasourceConfig
 from slayer.core.warnings import SlayerStatementTimeoutSkippedWarning, StatementTimeoutSkippedWarning
 from slayer.database import engine_factory, server_profiles
+from slayer.database.deadline import StatementDeadline
 from slayer.database.errors import (
     AuthenticationRefused,
+    ConnectFailure,
     DatabaseUnavailable,
     ObjectNotFound,
     SessionStatementRefused,
     SqlClientError,
+    StatementTimedOut,
     WriteStatementRefused,
 )
 from slayer.sql import connection_policy
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.dialects.base import ExplainStatements, ServerProfile, describe_type_name_code
+from slayer.sql.dialects.connection import DEFAULT_CONNECT_TIMEOUT
 from slayer.sql.dialects.drivers import load_driver, plugin_errors
+from slayer.sql.dialects.schema_names import location_of_legacy_token
 from slayer.sql.dialects.reflection import (
-    LiveName,
+    NameEquality,
+    ObjectListing,
     ReflectedColumn,
+    ResultCellKind,
     ResultColumnType,
+    SchemaLocation,
     TableKeys,
     TableLocation,
-    clean_comment,
     recover,
-    schema_token,
 )
 from slayer.sql.render.parse import is_read_only_query, parse_query
 from slayer.sql.reserved_keywords import prequote_reserved_identifiers
@@ -192,21 +200,61 @@ class UnparseableTypeProbeError(ValueError):
         self.sql = sql
 
 
-class ObjectListing(BaseModel):
-    """The relations of one schema as the database lists them by kind (a name may repeat across kinds), in
-    SQLAlchemy's spelling."""
+def _warn_string_schema_methods(what: str) -> None:
+    warn_deprecated(
+        f"{what}: list_schemas() / list_objects(schema) are deprecated and removed in 3.0; implement "
+        "list_schema_locations() and list_schema_objects(location).",
+        removal="3.0", stacklevel=3,
+    )
 
-    tables: list[LiveName] = Field(default_factory=list)
-    views: list[LiveName] = Field(default_factory=list)
-    materialized_views: list[LiveName] = Field(default_factory=list)
+
+def legacy_token_of_location(location: SchemaLocation | None, *, dialect: SqlDialect) -> str | None:
+    """``location`` as the deprecated string methods' token (``None``: the connection default)."""
+    if location is None:
+        return None
+    if location.catalog is not None and dialect.catalog_qualified_schema_tokens:
+        return f"{location.catalog}.{location.name}"
+    return location.name
 
 
-def _dispose_engine_quietly(engine: sa.Engine) -> None:
-    """Dispose a private engine, logging rather than raising (finalizer / close backstop)."""
-    try:
-        engine.dispose()
-    except Exception:  # pragma: no cover - dispose failures are best-effort
-        logger.warning("Failed to dispose a private in-memory engine.", exc_info=True)
+def _implemented(client: Any, name: str) -> Callable[..., Any] | None:
+    """``client``'s own ``name`` method; ``None`` when absent or only the ``SqlClient`` Protocol's stub."""
+    method = getattr(client, name, None)
+    if method is None or getattr(type(client), name, None) is getattr(SqlClient, name):
+        return None
+    return method
+
+
+async def schema_locations_of(client: Any) -> list[SchemaLocation]:
+    """``client``'s schema locations; a client with only ``list_schemas()`` is read by its token rule, deprecated."""
+    listed = _implemented(client, "list_schema_locations")
+    if listed is not None:
+        return await listed()
+    _warn_string_schema_methods(f"{type(client).__name__} lists schemas by list_schemas() only")
+    dialect = dialect_for_ds_type(client.datasource.type)
+    return [location_of_legacy_token(t, dialect=dialect) for t in await client.list_schemas()]
+
+
+async def name_equality_of(client: Any) -> NameEquality:
+    """``client``'s name equality; a client predating ``name_equality()`` compares names exactly."""
+    reported = _implemented(client, "name_equality")
+    return NameEquality() if reported is None else await reported()
+
+
+async def schema_objects_of(client: Any, location: SchemaLocation | None) -> ObjectListing:
+    """``client``'s objects at ``location``; a client with only ``list_objects(schema)`` is read by its token rule,
+    deprecated."""
+    listed = _implemented(client, "list_schema_objects")
+    if listed is not None:
+        return await listed(location)
+    _warn_string_schema_methods(f"{type(client).__name__} lists objects by list_objects(schema) only")
+    return await client.list_objects(
+        legacy_token_of_location(location, dialect=dialect_for_ds_type(client.datasource.type)),
+    )
+
+
+_PRIVATE_ENGINE_CLOSED = "private in-memory engine closed"
+_PRIVATE_ENGINE_COLLECTED = "private in-memory engine collected"
 
 
 def _release_bridge_engine(engine: AsyncEngine, token: int) -> None:
@@ -448,13 +496,50 @@ async def _set_timeout_async(
 
 
 @contextlib.contextmanager
+def _cancelled_at_timeout(
+    conn, *, engine: Any, dialect: SqlDialect, datasource_name: str, timeout_seconds: float,
+) -> Generator[None, None, None]:
+    """Cancel the block's statement at the server once ``timeout_seconds`` pass, failing the block; the statement
+    then has ``engine``'s connect limit to end, and ``conn`` is discarded unless the cancel is what ended it."""
+    deadline = StatementDeadline(
+        conn.connection.dbapi_connection, dialect=dialect, timeout_seconds=timeout_seconds,
+        limit=engine_factory.connect_limit(engine) or DEFAULT_CONNECT_TIMEOUT,
+    )
+    deadline.start()
+    failure: Exception | None = None
+    fired = False
+    try:
+        yield
+    except Exception as exc:  # noqa: BLE001 — re-raised below unless the deadline fired
+        failure = exc
+    finally:
+        fired = deadline.end()
+        if fired and (failure is None or deadline.unclear) and not conn.invalidated:
+            conn.invalidate()  # the cancel may still reach this connection
+    if fired:
+        raise StatementTimedOut(
+            f"Datasource {datasource_name!r}: the statement was cancelled at its timeout of "
+            f"{timeout_seconds:g} seconds.",
+        ) from failure
+    if failure is not None:
+        raise failure
+
+
+@contextlib.contextmanager
 def _statement_timeout(
     conn, *, engine: Any, dialect: SqlDialect, datasource_name: str, timeout_seconds: int,
     transaction_local: bool = False,
 ) -> Generator[list[StatementTimeoutSkippedWarning], None, None]:
-    """Put the dialect's timeout on ``conn`` for the block (a session statement once per value); yields the skips."""
+    """Put the dialect's timeout on ``conn`` for the block (a session statement once per value, or the client's own
+    cancel); yields the skips."""
     if dialect.timeout_reads_profile and not dialect.timeout_permitted(_server_profile(conn, engine=engine, dialect=dialect)):
         yield [_skip(datasource_name, timeout_seconds, "readonly_user")]
+        return
+    if dialect.client_side_timeout:
+        with _cancelled_at_timeout(
+            conn, engine=engine, dialect=dialect, datasource_name=datasource_name, timeout_seconds=timeout_seconds,
+        ):
+            yield []
         return
     dbapi_connection = conn.connection.dbapi_connection
     prior = dialect.set_connection_timeout(dbapi_connection, timeout_seconds)
@@ -526,7 +611,10 @@ def _probe_sync(conn: Any, *, probe: TypeProbe, db_type: str | None) -> dict[str
     if census_sql is None:
         return _types_from_cursor(result, dialect=dialect)
     result.fetchall()
-    return dialect.result_census_types(columns=columns, row=_first_row(_exec_verbatim(conn, census_sql)))
+    types = dialect.result_census_types(columns=columns, row=_first_row(_exec_verbatim(conn, census_sql)))
+    declared_sql = probe.declared_sql(dialect=dialect)
+    declared = dialect.declared_result_types(_exec_verbatim(conn, declared_sql).fetchall()) if declared_sql else {}
+    return {name: declared.get(name, found) for name, found in types.items()}
 
 
 async def _probe_async(conn: Any, *, probe: TypeProbe, db_type: str | None) -> dict[str, ResultColumnType]:
@@ -546,9 +634,13 @@ async def _probe_async(conn: Any, *, probe: TypeProbe, db_type: str | None) -> d
     if census_sql is None:
         return _types_from_cursor(result, dialect=dialect)
     result.fetchall()
-    return dialect.result_census_types(
+    types = dialect.result_census_types(
         columns=columns, row=_first_row(await _exec_verbatim_async(conn, census_sql)),
     )
+    declared_sql = probe.declared_sql(dialect=dialect)
+    declared = dialect.declared_result_types(
+        (await _exec_verbatim_async(conn, declared_sql)).fetchall()) if declared_sql else {}
+    return {name: declared.get(name, found) for name, found in types.items()}
 
 
 def _open_probe_transaction(conn: sa.Connection) -> bool:
@@ -655,13 +747,15 @@ class SqlClient(Protocol):
 
     async def ping(self) -> None: ...
 
-    async def list_schemas(self) -> list[str]: ...
+    async def list_schema_locations(self) -> list[SchemaLocation]: ...
 
     async def default_schema(self) -> str | None: ...
 
     async def current_catalog(self) -> str | None: ...
 
-    async def list_objects(self, schema: str | None) -> ObjectListing: ...
+    async def name_equality(self) -> NameEquality: ...
+
+    async def list_schema_objects(self, location: SchemaLocation | None) -> ObjectListing: ...
 
     async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]: ...
 
@@ -756,7 +850,7 @@ class SlayerSQLClient:
             self._sync_engine_finalizer = None
             if finalizer is not None:
                 finalizer.detach()
-            _dispose_engine_quietly(engine)
+            engine_factory._dispose_quietly(engine=engine, reason=_PRIVATE_ENGINE_CLOSED)
             return True
         return False
 
@@ -822,8 +916,11 @@ class SlayerSQLClient:
         return engine_factory.local_database(self._connection_datasource().get_connection_string()).kind == "memory"
 
     def _async_url(self) -> URL | None:
-        """The connection URL when its driver runs async; ``None`` for a caller's engine or a sync-only driver."""
+        """The connection URL when its driver runs async; ``None`` for a caller's engine, a sync-only driver, or a type
+        whose engines are synchronous."""
         if self._sync_engine_owner is not None and self._sync_engine_owner != "factory":
+            return None
+        if self._dialect.builds_sync_engines:
             return None
         ds = self._connection_datasource()
         conn_str = ds.get_connection_string()
@@ -881,14 +978,19 @@ class SlayerSQLClient:
 
         In-memory SQLite gets a private one-connection engine (isolated per client),
         owned and disposed here with a finalizer backstop; everything else
-        delegates to engine_factory, which owns and disposes it.
+        delegates to engine_factory, which owns and disposes it, and is re-resolved once retired there.
         """
-        if self._sync_engine is not None:
-            return self._sync_engine
+        engine = self._sync_engine
+        if engine is not None and not self._holds_retired_engine(engine):
+            return engine
         with self._sync_engine_lock:
-            if self._sync_engine is not None:
-                return self._sync_engine
+            engine = self._sync_engine
+            if engine is not None and not self._holds_retired_engine(engine):
+                return engine
             return self._build_sync_engine()
+
+    def _holds_retired_engine(self, engine: sa.Engine) -> bool:
+        return self._sync_engine_owner == "factory" and engine_factory.is_retired(engine)
 
     def _build_sync_engine(self) -> sa.Engine:
         """Build and retain this client's sync engine; the caller holds ``_sync_engine_lock``."""
@@ -900,7 +1002,7 @@ class SlayerSQLClient:
             self._sync_engine = engine
             self._sync_engine_owner = "client"
             self._sync_engine_finalizer = weakref.finalize(
-                self, _dispose_engine_quietly, engine,
+                self, engine_factory._dispose_quietly, engine=engine, reason=_PRIVATE_ENGINE_COLLECTED,
             )
             return engine
         self._sync_engine = engine_factory.get_engine(ds)
@@ -1061,12 +1163,14 @@ class SlayerSQLClient:
             return ServerProfile()
         try:
             async_engine = self._async_engine_here()
+            engine = async_engine if async_engine is not None else self._get_sync_engine_for_client()
+            known = server_profiles.known_profile(engine)
+            if known is not None:
+                return known
             if async_engine is not None:
                 async with async_engine.connect() as conn:
                     return await _server_profile_async(conn, engine=async_engine, dialect=dialect)
-            return await self._blocking(
-                _server_profile_sync, engine=self._get_sync_engine_for_client(), dialect=dialect,
-            )
+            return await self._blocking(_server_profile_sync, engine=engine, dialect=dialect)
         except Exception as exc:
             await self._typed(exc)
             raise
@@ -1089,8 +1193,18 @@ class SlayerSQLClient:
         """Raise unless the database answers a trivial statement."""
         await self._metadata(lambda conn: _exec_verbatim(conn, "SELECT 1"))
 
+    async def list_schema_locations(self) -> list[SchemaLocation]:
+        return await self._metadata(lambda conn: self._dialect.reflect_schema_locations(
+            connection=conn, inspector=_LazyInspector(conn),
+        ))
+
     async def list_schemas(self) -> list[str]:
-        return await self._metadata(lambda conn: list(sa.inspect(conn).get_schema_names() or []))
+        """Deprecated: the schema tokens (``catalog.schema`` on DuckDB); use :meth:`list_schema_locations`."""
+        _warn_string_schema_methods("SlayerSQLClient.list_schemas()")
+        return [
+            token for location in await self.list_schema_locations()
+            if (token := legacy_token_of_location(location, dialect=self._dialect)) is not None
+        ]
 
     async def default_schema(self) -> str | None:
         try:
@@ -1103,8 +1217,17 @@ class SlayerSQLClient:
     async def current_catalog(self) -> str | None:
         return await self._metadata(self._current_catalog_sync)
 
+    async def name_equality(self) -> NameEquality:
+        return await self._metadata(self._name_equality_sync)
+
+    async def list_schema_objects(self, location: SchemaLocation | None) -> ObjectListing:
+        return await self._metadata(functools.partial(self._list_schema_objects_sync, location=location))
+
     async def list_objects(self, schema: str | None) -> ObjectListing:
-        return await self._metadata(functools.partial(self._list_objects_sync, schema=schema))
+        """Deprecated: the objects of a schema token; use :meth:`list_schema_objects`."""
+        _warn_string_schema_methods("SlayerSQLClient.list_objects(schema)")
+        location = None if schema is None else location_of_legacy_token(schema, dialect=self._dialect)
+        return await self.list_schema_objects(location)
 
     async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]:
         return await self._metadata(functools.partial(self._reflect_columns_sync, location=location))
@@ -1137,31 +1260,35 @@ class SlayerSQLClient:
         value = row[0] if row else None
         return value if isinstance(value, str) and value else None
 
-    def _default_token(self, conn: sa.Connection) -> str | None:
-        """The connection default as an Inspector token: catalog-qualified where tokens are."""
-        if not self._dialect.catalog_qualified_schema_tokens:
-            return None
-        return schema_token(schema=self._default_schema_sync(conn), catalog=self._current_catalog_sync(conn))
+    def _name_equality_sync(self, conn: sa.Connection) -> NameEquality:
+        """The database's name equality; a failed read (other than an unreachable database) compares exactly."""
+        try:
+            return self._dialect.reflect_name_equality(connection=conn, inspector=_LazyInspector(conn))
+        except Exception as exc:  # noqa: BLE001 — an unknown equality is exact
+            if _typed_failure(exc) is not None:
+                raise
+            logger.debug("Reading the name equality failed", exc_info=True)
+            recover(conn)
+            return NameEquality()
 
-    def _location_token(self, conn: sa.Connection, location: TableLocation) -> str | None:
-        """``location``'s Inspector token; unset parts are the connection's current ones where tokens qualify."""
-        if location.catalog is None and self._dialect.catalog_qualified_schema_tokens:
-            return schema_token(
-                schema=location.schema_name or self._default_schema_sync(conn),
-                catalog=self._current_catalog_sync(conn),
-            )
-        return schema_token(schema=location.schema_name, catalog=location.catalog)
+    def _listed_location(self, conn: sa.Connection, location: SchemaLocation) -> SchemaLocation | None:
+        """``location`` as the database lists it; ``None`` when absent; unreadable → as given."""
+        try:
+            return self._dialect.reflect_listed_location(connection=conn, inspector=_LazyInspector(conn),
+                                                         location=location, equality=self._name_equality_sync(conn))
+        except Exception as exc:  # noqa: BLE001 — unknown listing never claims absence
+            if _typed_failure(exc) is not None:
+                raise
+            recover(conn)
+            return location
 
-    def _list_objects_sync(self, conn: sa.Connection, *, schema: str | None) -> ObjectListing:
-        inspector = sa.inspect(conn)
-        if schema is not None and not _schema_listed(inspector, schema, conn=conn):
-            raise ObjectNotFound(f"schema {schema!r} not found")
-        token = schema if schema is not None else self._default_token(conn)
-        return ObjectListing(
-            tables=list(inspector.get_table_names(schema=token) or []),
-            views=_object_names(inspector, accessor="get_view_names", token=token),
-            materialized_views=_object_names(inspector, accessor="get_materialized_view_names", token=token),
-        )
+    def _list_schema_objects_sync(self, conn: sa.Connection, *, location: SchemaLocation | None) -> ObjectListing:
+        if location is not None:
+            listed = self._listed_location(conn, location)
+            if listed is None:
+                raise ObjectNotFound(f"schema {location.name!r} not found")
+            location = listed
+        return self._dialect.reflect_schema_objects(connection=conn, inspector=_LazyInspector(conn), location=location)
 
     def _reflect_columns_sync(self, conn: sa.Connection, *, location: TableLocation) -> list[ReflectedColumn]:
         try:
@@ -1182,7 +1309,9 @@ class SlayerSQLClient:
     def _absent(self, conn: sa.Connection, location: TableLocation) -> bool:
         """Whether the Inspector confirms ``location`` does not exist (unconfirmable → ``False``)."""
         try:
-            return not sa.inspect(conn).has_table(location.name, schema=self._location_token(conn, location))
+            return not self._dialect.reflect_table_exists(
+                connection=conn, inspector=_LazyInspector(conn), location=location,
+            )
         except Exception:  # noqa: BLE001 — unconfirmable
             recover(conn)
             return False
@@ -1198,12 +1327,11 @@ class SlayerSQLClient:
 
     def _table_comment_sync(self, conn: sa.Connection, *, location: TableLocation) -> str | None:
         try:
-            comment = sa.inspect(conn).get_table_comment(
-                location.name, schema=self._location_token(conn, location),
+            return self._dialect.reflect_table_comment(
+                connection=conn, inspector=_LazyInspector(conn), location=location,
             )
         except NotImplementedError:
             return None
-        return clean_comment(comment.get("text"))
 
     def execute_sync(
         self,
@@ -1329,6 +1457,7 @@ _AUTH_ERROR_SIGNALS = (
 
 # Matched by class name (dependency-free — google-auth is an optional extra).
 _AUTH_ERROR_TYPE_NAMES = frozenset({
+    "AuthenticationRefused",    # an engine's own typed refusal
     "RefreshError",             # google.auth.exceptions
     "DefaultCredentialsError",  # google.auth.exceptions
     "Unauthorized",             # google.api_core.exceptions — HTTP 401
@@ -1418,20 +1547,24 @@ async def _retry_with_backoff(
     initial_delay: float,
     max_delay: float,
     writes: bool = False,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] | None = None,
 ) -> ExecutionResult:
     """Retry an async DB call with exponential backoff on transient errors.
 
     `sql` is only the warning excerpt; the DBAPI message comes from exc.orig.
     """
     _check_max_attempts(max_attempts)
-    delay = initial_delay
+    delay, started = initial_delay, clock()
     for attempt in range(max_attempts - 1):
         try:
             return await do_call()
         except _RETRYABLE_ERRORS as exc:
-            _log_transient_or_raise(exc=exc, sql=sql, attempt=attempt, delay=delay, writes=writes)
-            await asyncio.sleep(delay)
-            _record_retry(exc=exc, attempt=attempt)
+            _log_retry_or_raise(
+                exc=exc, sql=sql, attempt=attempt, delay=delay, elapsed=clock() - started, writes=writes,
+            )
+            await (sleep or asyncio.sleep)(delay)
+            _record_retry_or_raise(exc=exc, attempt=attempt, elapsed=clock() - started, writes=writes)
             delay = min(delay * 2, max_delay)
     return await do_call()
 
@@ -1441,19 +1574,32 @@ def _check_max_attempts(max_attempts: int) -> None:
         raise ValueError(f"max_attempts must be >= 1, got {max_attempts}")
 
 
-_RETRYABLE_ERRORS = (sqlalchemy.exc.OperationalError, sqlalchemy.exc.DisconnectionError)
+_RETRYABLE_ERRORS = (sqlalchemy.exc.OperationalError, sqlalchemy.exc.DisconnectionError, DatabaseUnavailable)
 
 
-def _record_retry(*, exc: Exception, attempt: int) -> None:
-    """A retry event once the backoff is over and the next attempt starts."""
+def _retries(exc: Exception, *, wait_ends: float, writes: bool) -> bool:
+    """The one retry decision: whether another attempt follows ``exc`` after a wait ending ``wait_ends`` seconds
+    into the statement. A bounded connect failure is judged by how it failed and its limit, never by its message;
+    a failed connection ran no statement, so it is retried for a write too."""
+    if isinstance(exc, DatabaseUnavailable):
+        if exc.reason is not ConnectFailure.FAILED_TO_CONNECT:
+            return False
+        return exc.connect_limit is None or wait_ends <= exc.connect_limit
+    return _is_transient_db_error(exc, writes=writes)
+
+
+def _record_retry_or_raise(*, exc: Exception, attempt: int, elapsed: float, writes: bool) -> None:
+    """Once the wait is over: re-raise when it ended later than the retry decision allows, else a retry event."""
+    if not _retries(exc, wait_ends=elapsed, writes=writes):
+        raise exc
     probes.current().add_event(
         name="db.retry", attributes={"db.attempt": attempt + 1, "error.type": type(exc).__qualname__},
     )
 
 
-def _log_transient_or_raise(*, exc: Exception, sql: str, attempt: int, delay: float, writes: bool = False) -> None:
-    """Re-raise a non-transient error; log the retry of a transient one."""
-    if not _is_transient_db_error(exc, writes=writes):
+def _log_retry_or_raise(*, exc: Exception, sql: str, attempt: int, delay: float, elapsed: float, writes: bool) -> None:
+    """Re-raise an error no attempt follows; log the retry of one it does."""
+    if not _retries(exc, wait_ends=elapsed + delay, writes=writes):
         raise exc
     sql_lines = (sql or "").strip().splitlines()
     sql_excerpt = sql_lines[0][:120] if sql_lines else _EMPTY_SQL_PLACEHOLDER
@@ -1508,8 +1654,11 @@ async def _execute_sql_async(
         ) as skipped:
             timing.record("set_timeout", _t)
             _t = timing.start()
-            result = await _exec_verbatim_async(conn, sql)
-            rows = _fetch_rows(result, dialect=dialect_for_ds_type(db_type))
+            dialect = dialect_for_ds_type(db_type)
+            json_text = connection_policy.keeps_json_text(conn.dialect)
+            with _reading_results(dialect, json_text=json_text):
+                result = await _exec_verbatim_async(conn, sql)
+                rows = _fetch_rows(result, dialect=dialect, json_text=json_text)
             if writes or not result.returns_rows:
                 await conn.commit()
             timing.record("query", _t)
@@ -1529,6 +1678,8 @@ async def _execute_with_retry_threaded(
     initial_delay: float = 1.0,
     max_delay: float = 10.0,
     run: Callable[..., Awaitable[Any]] = _run_sync_in_thread,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] | None = None,
 ) -> ExecutionResult:
     return await _retry_with_backoff(
         sql=sql,
@@ -1546,6 +1697,8 @@ async def _execute_with_retry_threaded(
         max_attempts=max_attempts,
         initial_delay=initial_delay,
         max_delay=max_delay,
+        clock=clock,
+        sleep=sleep,
     )
 
 
@@ -1561,6 +1714,8 @@ def _execute_with_retry_sync(
     max_attempts: int = 3,
     initial_delay: float = 1.0,
     max_delay: float = 10.0,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] | None = None,
 ) -> ExecutionResult:
     _check_max_attempts(max_attempts)
 
@@ -1575,14 +1730,16 @@ def _execute_with_retry_sync(
             writes=writes,
         )
 
-    delay = initial_delay
+    delay, started = initial_delay, clock()
     for attempt in range(max_attempts - 1):
         try:
             return _call()
         except _RETRYABLE_ERRORS as exc:
-            _log_transient_or_raise(exc=exc, sql=sql, attempt=attempt, delay=delay, writes=writes)
-            time.sleep(delay)
-            _record_retry(exc=exc, attempt=attempt)
+            _log_retry_or_raise(
+                exc=exc, sql=sql, attempt=attempt, delay=delay, elapsed=clock() - started, writes=writes,
+            )
+            (sleep or time.sleep)(delay)
+            _record_retry_or_raise(exc=exc, attempt=attempt, elapsed=clock() - started, writes=writes)
             delay = min(delay * 2, max_delay)
     return _call()
 
@@ -1597,13 +1754,16 @@ def _execute_sql_sync(
     transaction_local: bool = False,
     writes: bool = False,
 ) -> ExecutionResult:
+    dialect = dialect_for_ds_type(db_type)
     with engine.connect() as conn, _statement_timeout(
-        conn, engine=engine, dialect=dialect_for_ds_type(db_type),
+        conn, engine=engine, dialect=dialect,
         datasource_name=datasource_name or str(engine.url), timeout_seconds=timeout_seconds,
         transaction_local=transaction_local,
     ) as skipped:
-        result = _exec_verbatim(conn=conn, sql=sql)
-        rows = _fetch_rows(result, dialect=dialect_for_ds_type(db_type))
+        json_text = connection_policy.keeps_json_text(conn.dialect)
+        with _reading_results(dialect, json_text=json_text):
+            result = _exec_verbatim(conn=conn, sql=sql)
+            rows = _fetch_rows(result, dialect=dialect, json_text=json_text)
         if writes or not result.returns_rows:
             conn.commit()
     return ExecutionResult(rows=rows, warnings=skipped)
@@ -1625,11 +1785,12 @@ def _explain_sync(
 
 def _plan_rows_sync(conn: Any, statements: ExplainStatements, *, dialect: SqlDialect) -> list[dict[str, Any]]:
     """The plan rows; plan mode is switched off whatever happens, and ``conn`` invalidated unless that is confirmed."""
+    json_text = connection_policy.keeps_json_text(conn.dialect)
     if statements.session_on is None or statements.session_off is None:
-        return _fetch_rows(_exec_verbatim(conn, statements.statement), dialect=dialect)
+        return _fetch_rows(_exec_verbatim(conn, statements.statement), dialect=dialect, json_text=json_text)
     try:
         _exec_verbatim(conn, statements.session_on)
-        rows = _fetch_rows(_exec_verbatim(conn, statements.statement), dialect=dialect)
+        rows = _fetch_rows(_exec_verbatim(conn, statements.statement), dialect=dialect, json_text=json_text)
     except BaseException:
         if _switch_off_sync(conn, statements.session_off) is not None:
             conn.invalidate()
@@ -1665,11 +1826,12 @@ async def _explain_async(
 
 async def _plan_rows_async(conn: Any, statements: ExplainStatements, *, dialect: SqlDialect) -> list[dict[str, Any]]:
     """Async sibling of ``_plan_rows_sync``; a cancelled plan statement also invalidates ``conn``."""
+    json_text = connection_policy.keeps_json_text(conn.dialect)
     if statements.session_on is None or statements.session_off is None:
-        return _fetch_rows(await _exec_verbatim_async(conn, statements.statement), dialect=dialect)
+        return _fetch_rows(await _exec_verbatim_async(conn, statements.statement), dialect=dialect, json_text=json_text)
     try:
         await _exec_verbatim_async(conn, statements.session_on)
-        rows = _fetch_rows(await _exec_verbatim_async(conn, statements.statement), dialect=dialect)
+        rows = _fetch_rows(await _exec_verbatim_async(conn, statements.statement), dialect=dialect, json_text=json_text)
     except BaseException as exc:
         failure = await _switch_off_async(conn, statements.session_off)
         if failure is not None or isinstance(exc, asyncio.CancelledError):
@@ -1718,21 +1880,53 @@ async def _until_done(fut: asyncio.Future[Any]) -> None:
         raise
 
 
-def _fetch_rows(result, *, dialect: SqlDialect) -> list[dict[str, Any]]:
-    """A row-returning result's rows, each cell read by its dialect reader and each driver tuple as a Python
-    list; a statement returning none (DDL) yields ``[]``."""
+def _json_elements(value: Any) -> Any:
+    """A list (or driver tuple) with each text element, at any depth, as JSON text; anything else unchanged."""
+    if isinstance(value, str):
+        return JsonText.of(value)
+    if isinstance(value, (list, tuple)):
+        return [_json_elements(e) for e in value]
+    return value
+
+
+def _cell_reader(*, reader: Callable[[Any], Any] | None, kind: ResultCellKind) -> Callable[[Any], Any]:
+    """One column's read of a cell: the dialect's reader, then JSON text marking by ``kind``, then a tuple as a list."""
+
+    def read(v: Any) -> Any:
+        if v is None:
+            return None
+        if reader is not None:
+            v = reader(v)
+        # A list in a JSON column is a repeated one (BigQuery): driver JSON decoding is off.
+        if (kind is ResultCellKind.JSON and isinstance(v, (str, list, tuple))) or (
+            kind is ResultCellKind.JSON_LIST and isinstance(v, (list, tuple))
+        ):
+            return _json_elements(v)
+        return list(v) if isinstance(v, tuple) else v
+
+    return read
+
+
+def _reading_results(dialect: SqlDialect, *, json_text: bool) -> contextlib.AbstractContextManager[None]:
+    """The dialect's read context on an engine SLayer built; none on a caller's."""
+    return dialect.reading_results() if json_text else contextlib.nullcontext()
+
+
+def _fetch_rows(result, *, dialect: SqlDialect, json_text: bool) -> list[dict[str, Any]]:
+    """A row-returning result's rows, each column classified once from the cursor description (JSON-typed only when
+    ``json_text``: the driver returns JSON text) and each cell read by ``_cell_reader``; a statement returning none
+    (DDL) yields ``[]``."""
     if not result.returns_rows:
         return []
     columns = list(result.keys())
-    description = getattr(getattr(result, "cursor", None), "description", None)
+    description = getattr(getattr(result, "cursor", None), "description", None) or []
     readers = dialect.result_readers(description) if description else {}
-
-    def cell(i: int, v: Any) -> Any:
-        if v is not None and i in readers:
-            v = readers[i](v)
-        return list(v) if isinstance(v, tuple) else v
-
-    return [{c: cell(i, v) for i, (c, v) in enumerate(zip(columns, row))} for row in result.fetchall()]
+    kinds = [dialect.result_cell_kind(d) for d in description] if json_text else []
+    cells = [
+        _cell_reader(reader=readers.get(i), kind=kinds[i] if i < len(kinds) else ResultCellKind.OTHER)
+        for i in range(len(columns))
+    ]
+    return [{c: read(v) for c, read, v in zip(columns, cells, row)} for row in result.fetchall()]
 
 
 def _typed_failure(exc: BaseException) -> SqlClientError | None:
@@ -1759,28 +1953,6 @@ class _LazyInspector:
         if self._inspector is None:
             self._inspector = sa.inspect(self._conn)
         return getattr(self._inspector, name)
-
-
-def _schema_listed(inspector: Any, schema: str, *, conn: sa.Connection) -> bool:
-    """Whether ``schema`` (bare or catalog-qualified) is among the listed schemas; unlistable → ``True``."""
-    try:
-        names = [n.casefold() for n in inspector.get_schema_names() or []]
-    except Exception:  # noqa: BLE001 — unknown listing never claims absence
-        recover(conn)
-        return True
-    wanted = schema.casefold()
-    return any(n == wanted or ("." not in wanted and n.rpartition(".")[2] == wanted) for n in names)
-
-
-def _object_names(inspector: Any, *, accessor: str, token: str | None) -> list[str]:
-    """An optional ``get_*_names`` accessor's names; ``[]`` when the dialect lacks the kind, raises when reading it fails."""
-    read = getattr(inspector, accessor, None)
-    if read is None:
-        return []
-    try:
-        return list(read(schema=token) or [])
-    except NotImplementedError:
-        return []
 
 
 class DelegatingSqlClient:
@@ -1811,8 +1983,23 @@ class DelegatingSqlClient:
     async def ping(self) -> None:
         await self.inner.ping()
 
+    def _serves_strings_only(self, *, string_method: str, location_method: str) -> bool:
+        """Whether this subclass overrides the deprecated ``string_method`` but not ``location_method``."""
+        own = type(self)
+        return (getattr(own, string_method) is not getattr(DelegatingSqlClient, string_method)
+                and getattr(own, location_method) is getattr(DelegatingSqlClient, location_method))
+
+    async def list_schema_locations(self) -> list[SchemaLocation]:
+        """The wrapped client's; a subclass overriding only ``list_schemas()`` lists by its tokens, deprecated."""
+        if self._serves_strings_only(string_method="list_schemas", location_method="list_schema_locations"):
+            _warn_string_schema_methods(f"{type(self).__name__} overrides list_schemas() only")
+            dialect = dialect_for_ds_type(self.datasource.type)
+            return [location_of_legacy_token(t, dialect=dialect) for t in await self.list_schemas()]
+        return await schema_locations_of(self.inner)
+
     async def list_schemas(self) -> list[str]:
-        return await self.inner.list_schemas()
+        """Deprecated: forwards ``list_schemas()``; use :meth:`list_schema_locations`."""
+        return await self.inner.list_schemas()  # type: ignore[attr-defined]
 
     async def default_schema(self) -> str | None:
         return await self.inner.default_schema()
@@ -1820,8 +2007,20 @@ class DelegatingSqlClient:
     async def current_catalog(self) -> str | None:
         return await self.inner.current_catalog()
 
+    async def name_equality(self) -> NameEquality:
+        return await name_equality_of(self.inner)
+
+    async def list_schema_objects(self, location: SchemaLocation | None) -> ObjectListing:
+        """The wrapped client's; a subclass overriding only ``list_objects(schema)`` lists by tokens, deprecated."""
+        if self._serves_strings_only(string_method="list_objects", location_method="list_schema_objects"):
+            _warn_string_schema_methods(f"{type(self).__name__} overrides list_objects(schema) only")
+            return await self.list_objects(legacy_token_of_location(location,
+                                                                    dialect=dialect_for_ds_type(self.datasource.type)))
+        return await schema_objects_of(self.inner, location)
+
     async def list_objects(self, schema: str | None) -> ObjectListing:
-        return await self.inner.list_objects(schema)
+        """Deprecated: forwards ``list_objects(schema)``; use :meth:`list_schema_objects`."""
+        return await self.inner.list_objects(schema)  # type: ignore[attr-defined]
 
     async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]:
         return await self.inner.reflect_columns(location)

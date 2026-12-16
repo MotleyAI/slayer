@@ -24,7 +24,7 @@ BACKENDS = ("sqlite", "duckdb")
 
 PARTS = (
     "year", "iso_year", "quarter", "month", "week", "day",
-    "day_of_week", "day_of_year", "hour", "minute", "second",
+    "day_of_week", "day_of_year", "hour", "minute", "second", "millisecond",
 )
 UNITS = ("second", "minute", "hour", "day", "week", "week_sunday", "month", "quarter", "year")
 
@@ -202,6 +202,8 @@ def oracle_part(part: str, v: date | datetime | None) -> Optional[int]:
     sub_day = {"hour": "hour", "minute": "minute", "second": "second"}
     if part in sub_day:
         return getattr(v, sub_day[part]) if isinstance(v, datetime) else 0
+    if part == "millisecond":
+        return v.microsecond // 1000 if isinstance(v, datetime) else 0
     return {
         "year": d.year, "iso_year": iso.year, "quarter": (d.month - 1) // 3 + 1,
         "month": d.month, "week": iso.week, "day": d.day,
@@ -392,9 +394,9 @@ def sql_literal(value: Any, *, bits: bool = False) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def _typed_literal(value: Any, *, kind: str, bits: bool, typed_temporals: bool) -> str:
+def _typed_literal(value: Any, *, kind: str, column_type: str, bits: bool, typed_temporals: bool) -> str:
     if typed_temporals and value is not None and kind in ("DATE", "TIMESTAMP"):
-        return f"{kind} {sql_literal(value)}"
+        return f"{column_type.split('(')[0]} {sql_literal(value)}"
     return sql_literal(value, bits=bits)
 
 
@@ -404,13 +406,14 @@ def seed_statements(
 ) -> list[str]:
     """CREATE + one multi-row INSERT for a server backend (``types``: kind → column type).
 
-    ``typed_temporals`` writes DATE / TIMESTAMP values as typed literals (Trino coerces no text).
+    ``typed_temporals`` writes DATE / TIMESTAMP values as literals of their column's base type.
     """
     cols = ", ".join(f"{c} {types[k]}" for c, k in table.columns)
     kinds = [k for _, k in table.columns]
     values = ", ".join(
         "(" + ", ".join(
-            _typed_literal(v, kind=k, bits=bits, typed_temporals=typed_temporals) for v, k in zip(row, kinds)
+            _typed_literal(v, kind=k, column_type=types[k], bits=bits, typed_temporals=typed_temporals)
+            for v, k in zip(row, kinds)
         ) + ")"
         for row in table.rows
     )
@@ -439,6 +442,14 @@ SERVER_TYPES: dict[str, dict[str, str]] = {
         "INT": "INTEGER", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR", "BOOLEAN": "BOOLEAN",
         "DATE": "DATE", "TIMESTAMP": "TIMESTAMP(6)",
     },
+    "snowflake": {
+        "INT": "INTEGER", "DOUBLE": "DOUBLE", "TEXT": "VARCHAR", "BOOLEAN": "BOOLEAN",
+        "DATE": "DATE", "TIMESTAMP": "TIMESTAMP_NTZ",
+    },
+    "bigquery": {
+        "INT": "INT64", "DOUBLE": "FLOAT64", "TEXT": "STRING", "BOOLEAN": "BOOL",
+        "DATE": "DATE", "TIMESTAMP": "DATETIME",
+    },
 }
 _SERVER_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY tuple()"}
 
@@ -447,7 +458,7 @@ def server_table_statements(table: TableSpec, *, backend: str) -> list[str]:
     """``seed_statements`` for ``table`` with ``backend``'s types and literal conventions."""
     return seed_statements(
         table, types=SERVER_TYPES[backend], suffix=_SERVER_SUFFIX.get(backend, ""),
-        bits=backend == "tsql", typed_temporals=backend == "trino",
+        bits=backend == "tsql", typed_temporals=backend in ("trino", "bigquery"),
     )
 
 

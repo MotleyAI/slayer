@@ -185,7 +185,7 @@ def _cases() -> dict:
             ],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ),
-        "guard/filter_no_common_scope": q(
+        "lift/filter_mixed_grain_or": q(
             dimensions=["orders.region", "orders.city"],
             filter=["sum(orders.amount, partition_by=orders.region) > 50 or orders.status == 'ok'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
@@ -193,10 +193,6 @@ def _cases() -> dict:
         "lift/nested_attach": q(
             dimensions=[
                 {"field": BAND35, "alias": "band"},
-                # partition_by carries extra keys so the internal CTE alias stays
-                # over bigquery's 300-byte limit — the tier-1 identifier-fitting
-                # premise pinned in test_dev1891_internal_identifier_fit.py (D5's
-                # DatasetField.filter desugar shortened the encoding).
                 {"field": "sum(orders.amount, partition_by=[band, orders.region, orders.customer_id])",
                  "alias": "b2"},
             ],

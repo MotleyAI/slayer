@@ -12,15 +12,16 @@ from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import (
     Any, Callable, Dict, Iterable, Iterator, List, Literal, Mapping, NamedTuple, NoReturn, Optional,
-    Sequence, Tuple, TypeGuard, cast,
+    Sequence, Set, Tuple, TypeGuard, cast,
 )
 
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import (
-    AXIS_COLLAPSING_TRANSFORMS,
     DataType,
+    DatePart,
     NUMERIC_DATATYPES,
+    OBSERVED_VALUE_AGGREGATIONS,
     RANK_FAMILY_TRANSFORMS,
     TEMPORAL_DATATYPES,
     TIME_TRANSFORMS,
@@ -29,9 +30,10 @@ from slayer.core.enums import (
     kind_of,
 )
 from slayer.core.errors import (
+    AggregationFilterError,
     AmbiguousRelationshipPathError,
     AmbiguousReferenceError,
-    CanonicalAliasShadowsFieldError,
+    AssociationError,
     CircularRelationshipPathError,
     ComputedDimensionError,
     DateOperandTypeError,
@@ -43,6 +45,7 @@ from slayer.core.errors import (
     NameCollisionError,
     ParameterGrainError,
     PartitionKeyError,
+    PartitionKeyWithoutPrimaryKeyError,
     PositionTypingError,
     ReaggregationError,
     ScalarOperandTypeError,
@@ -55,10 +58,18 @@ from slayer.core.errors import (
     UnknownGranularityError,
     UnrelatedDatasetError,
     UnsafeRelationshipInputError,
+    WindowFunctionError,
 )
 from slayer.core.granularity import CustomGranularity, Granularity, nests_into, unknown_granularity_message
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.keys import (
+    Phase,
+    is_row_leaf,
+    WindowKey,
+    window_operand_grain,
+    is_transform,
+    reads_query_window,
+    transform_operands,
     display_token,
     DATE_ADD_COUNT_ARG,
     DATE_OPERAND_ARGS,
@@ -67,6 +78,7 @@ from slayer.core.keys import (
     NULL_SAFE_COMPARISON_OPS,
     NUMERIC_ARG_SCALARS,
     AggregateKey,
+    AttachedKey,
     ArrayLiteralKey,
     FieldTypeFn,
     ConsumerNode,
@@ -75,7 +87,11 @@ from slayer.core.keys import (
     is_list_call,
     is_local_combined_regroup_ref,
     is_local_partitioned_agg,
+    is_ranked,
+    is_ranked_over_cells,
     is_reaggregation_key,
+    explicit_ranking_key,
+    window_kwarg_of,
     boolean_valued,
     conditional_branch_conflict,
     elements_as_numbers,
@@ -94,6 +110,7 @@ from slayer.core.keys import (
     ListSetKey,
     SCALAR_SPECS,
     ScalarCallKey,
+    scalar_result_type,
     StarKey,
     TimePointCmpKey,
     TimeTruncKey,
@@ -104,28 +121,31 @@ from slayer.core.keys import (
     field_leaf,
     field_path,
     value_arg_positions,
+    unit_word,
     value_type,
     source_anchor_path,
     transform_operand_grain,
     walk_value_keys,
     list_set_key,
+    constituent_grain,
+    substitute_value_keys,
 )
 from slayer.core.date_only import normal_op, scan_date_only, whole_day_spelling
 from slayer.core.deprecation import scheduled_notice
 from slayer.core.models import SlayerDataset
 from slayer.core.relationship_walker import walk_terminal
 from slayer.core.names import folded_collisions, match_name, match_path
-from slayer.core.refs import bucket_remedy, dotted_key_display, key_display
+from slayer.core.refs import bucket_remedy, dotted_key_display, field_display, key_display
 from slayer.core.scope import peek_dataset_field
 from slayer.core.warnings import DateOnlyMidnightWarning
+from slayer.core.time_zones import check_bucketed_zones
 from slayer.core.time_points import (
-    TIME_POINT_FORMS, Instant, Period, TimePoint, ceil_to, floor_to, is_date_only, is_relative_token, is_time_point,
-    resolve_time_point, units_after,
+    TIME_OF_DAY_FORMS, TIME_POINT_FORMS, Instant, Period, TimePoint, ceil_to, floor_to, is_date_only,
+    is_relative_token, is_time_point, parse_time_of_day, resolve_time_point, units_after,
 )
-from slayer.sql.sql_expr import has_window_function
 from slayer.ir.planned import MaskTyping
 from slayer.ir.elaborated import (
-    ConjunctTyping, ElaboratedQuery, ExpressionEntry, PositionVerdict, Term,
+    AttachedConstituent, ConjunctTyping, ElaboratedQuery, ExpressionEntry, PositionVerdict, Term,
 )
 from slayer.ir.bound import BoundFilter, DeclaredMetric, OrderSpec, WholeListRead, bound_filter_from_key
 from slayer.ir.prebound import ModePolicy, PreboundQuery
@@ -154,7 +174,7 @@ def _field_blockers(cj: ValueKey, row_agg_set: frozenset) -> Tuple[List[ValueKey
 
     def _walk(k: ValueKey) -> None:
         nonlocal attached
-        if isinstance(k, (AggregateKey, TransformKey)):
+        if isinstance(k, (AggregateKey, TransformKey)) or is_transform(k):
             # A row-attach root (partitioned aggregate or transform root of a
             # computed dimension) resolves row-side; its subtree is its own scope.
             if k in row_agg_set:
@@ -169,6 +189,133 @@ def _field_blockers(cj: ValueKey, row_agg_set: frozenset) -> Tuple[List[ValueKey
     return blockers, attached
 
 
+def _reads_aggregate(k: ValueKey) -> bool:
+    return any(isinstance(n, (AggregateKey, TransformKey, AttachedKey)) or is_transform(n) for n in walk_value_keys(k))
+
+
+def filter_constituents(cj: ValueKey, *, dim_keys: frozenset) -> Tuple[List[ValueKey], bool]:
+    """(the outermost aggregates and transforms of ``cj`` outside whole-dimension subtrees, whether it reads an
+    aggregate's value otherwise: through a dimension, or attached)."""
+    out: List[ValueKey] = []
+    through_dimension = False
+
+    def _walk(k: ValueKey) -> None:
+        nonlocal through_dimension
+        if k in dim_keys or isinstance(k, AttachedKey):
+            through_dimension = through_dimension or _reads_aggregate(k)
+            return
+        if isinstance(k, (AggregateKey, TransformKey)) or is_transform(k):
+            if k not in out:
+                out.append(k)
+            return
+        for c in k.children():
+            _walk(c)
+
+    _walk(cj)
+    return out, through_dimension
+
+
+def ground_filter_constituents(cj: ValueKey, *, dim_keys: frozenset, query_grain: Grain) -> ValueKey:
+    """``cj`` with every ungrained aggregate among its constituents, and in a transform constituent's operand,
+    grained at the query grain (a first / last over cells keeps its operand's)."""
+    constituents, _ = filter_constituents(cj, dim_keys=dim_keys)
+
+    def _grained(k: ValueKey) -> ValueKey:
+        if isinstance(k, AggregateKey):
+            if k.partition_keys is not None or is_ranked_over_cells(k) or is_reaggregation_key(k):
+                return k
+            return k.model_copy(update={"partition_keys": query_grain, "grain_defaulted": True})
+        return cast(ValueKey, k.map_children(_grained)) if is_transform(k) else k
+
+    mapping = {c: g for c in constituents if (g := _grained(c)) != c}
+    return substitute_value_keys(cj, mapping) if mapping else cj
+
+
+#: The first sub-key of a key a grain does not determine (semantics Axiom 5), else ``None``.
+GrainWitness = Callable[[ValueKey, Grain], Optional[ValueKey]]
+
+
+def undetermined_partition_keys(
+    root: ValueKey, *, position: ConsumerPosition, classes: "PositionClasses", witness: GrainWitness,
+) -> Iterator[Tuple[ValueKey, ValueKey]]:
+    """``(aggregate, key)`` per partition key of a combined-consumed partitioned aggregate that the query grain does
+    not determine."""
+    grain = Grain.of(classes.dim_keys)
+    for n in walk_consumer_positions(root, dim_keys=classes.dim_keys):
+        if not (is_partitioned_consumer(n.key) and classes.combined_admits(n, position=position, root=root)):
+            continue
+        for pk in n.key.partition_keys or ():
+            if witness(pk, grain) is not None:
+                yield n.key, pk
+
+
+def _metric_failure(cj: ValueKey, *, classes: "PositionClasses", witness: GrainWitness) -> Optional[str]:
+    """Why ``cj`` is not legal as a measure, or ``None``."""
+    off_grain = row_refs_off_grain(cj, classes.dim_keys)
+    if off_grain:
+        return (
+            f"it references row-level {', '.join(_key_display(k) for k in off_grain)}, not available at the query "
+            f"grain (not among the query dimensions)"
+        )
+    undetermined = next(undetermined_partition_keys(
+        cj, position="metric_filter", classes=classes, witness=witness), None)
+    if undetermined is not None:
+        agg, pk = undetermined
+        return f"{_key_display(agg)} is partitioned by '{dotted_key_display(pk)}', which is not a query dimension"
+    return None
+
+
+def _attached_failure(
+    cj: ValueKey, *, unrelated_read: Optional[Callable[[ValueKey], Optional[Tuple[ValueKey, str]]]],
+) -> Optional[str]:
+    """Why ``cj`` has no home to broadcast its attached constituents onto, or ``None``."""
+    found = unrelated_read(cj) if unrelated_read is not None else None
+    if found is None:
+        return None
+    reference, dataset = found
+    return (
+        f"it reads row-level {_key_display(reference)} of {dataset}, which no join path from the population "
+        f"reaches, so its attached values have no home rows to broadcast onto"
+    )
+
+
+def type_filter_conjunct(
+    cj: ValueKey,
+    *,
+    classes: "PositionClasses",
+    projected_dim_keys: Sequence[ValueKey],
+    projected_td_keys: Sequence[ValueKey],
+    active_bucket: Optional[ValueKey],
+    witness: GrainWitness,
+    unrelated_read: Optional[Callable[[ValueKey], Optional[Tuple[ValueKey, str]]]] = None,
+) -> ConjunctTyping:
+    """Type one filter conjunct (``queries/positions``): aggregate-free → field; else measure when legal as one;
+    else field over its attached constituents; else :class:`PositionTypingError` naming each failure."""
+    constituents, through_dimension = filter_constituents(cj, dim_keys=classes.dim_keys)
+    if not constituents:
+        return ConjunctTyping(MaskTyping.FIELD, 1 if through_dimension or reads_query_window(cj) else 0)
+    metric = _metric_failure(cj, classes=classes, witness=witness)
+    if metric is None:
+        return ConjunctTyping(MaskTyping.METRIC, 1)
+    attached = _attached_failure(cj, unrelated_read=unrelated_read)
+    if attached is None:
+        return ConjunctTyping(MaskTyping.FIELD, 1, tuple(
+            AttachedConstituent(key=c, grain=constituent_grain(
+                c=c, projected_dim_keys=list(projected_dim_keys), projected_td_keys=list(projected_td_keys),
+                active_bucket=active_bucket,
+            ))
+            for c in constituents
+        ))
+    raise PositionTypingError(
+        summary=f"This filter expression is valid as neither a field, a metric, nor a field over its attached "
+        f"values. Field typing failed: it references {', '.join(_key_display(k) for k in constituents)}, "
+        f"available only after aggregation. Metric typing failed: {metric}. Typing as a field over "
+        f"its attached values failed: {attached}.",
+        suggestion="Read only fields the population reaches beside the aggregate, or split the top-level AND "
+        "conjuncts so each resolves in one typing.",
+    )
+
+
 def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset) -> List[ValueKey]:
     """Row-level refs outside aggregate subtrees not available at query grain.
     A subtree equal to a query dimension's bound key IS the grouped value —
@@ -178,12 +325,14 @@ def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset) -> List[ValueKey]:
     def _walk(k: ValueKey) -> None:
         if k in dim_keys or isinstance(k, AggregateKey):
             return
-        if isinstance(k, (FieldKey, FieldSqlKey, TimeTruncKey)):
+        if is_row_leaf(k):
             blockers.append(k)
             return
         if isinstance(k, TransformKey):
             _walk(k.input)  # partition/time keys are transform machinery, not refs
             return
+        if is_transform(k):
+            return  # its keys and operands are judged against its operand grain
         for c in k.children():
             _walk(c)
 
@@ -196,13 +345,15 @@ def _key_display(k: ValueKey) -> str:
         leaf = getattr(k.source, "leaf", None) or getattr(k.source, "field_name", None) or "*"
         path = source_anchor_path(k.source)
         name = f"{k.agg}({'.'.join((*map(display_token, path), leaf))})"
-        return f"{name} (partition_by)" if k.partition_keys is not None else name
+        return f"{name} (partition_by)" if k.written_grain is not None else name
     if isinstance(k, TransformKey):
         return f"{k.op}(...)"
+    if isinstance(k, WindowKey):
+        return key_display(k)
     if isinstance(k, TimeTruncKey):
         return _key_display(k.source) if isinstance(k.source, (FieldKey, FieldSqlKey)) else key_display(k.source)
     if isinstance(k, (FieldKey, FieldSqlKey)):
-        return ".".join((*map(display_token, k.path), field_leaf(k)))
+        return field_display(k.path, field_leaf(k))
     return type(k).__name__
 
 
@@ -219,7 +370,7 @@ def type_position_conjunct(
     :class:`PositionTypingError` naming both failures. Field wins a tie."""
     field_blockers, attached = _field_blockers(cj, row_agg_set)
     if not field_blockers:
-        return ConjunctTyping(MaskTyping.FIELD, 1 if attached else 0)
+        return ConjunctTyping(MaskTyping.FIELD, 1 if attached or reads_query_window(cj) else 0)
     if has_metric_position:
         metric_blockers = row_refs_off_grain(cj, dim_keys)
         if not metric_blockers:
@@ -242,6 +393,27 @@ def type_position_conjunct(
         f"field, and metric typing is unavailable because the query has no "
         f"metric position (distinct_dimension_values=False).",
     )
+
+
+def check_row_window(key: WindowKey) -> None:
+    """A row-level window names a dataset: a reference other than the time spine's (semantics Axiom 1)."""
+    if key.anchor is None:
+        raise WindowFunctionError(
+            summary=f"The window `{key_display(key)}` names no dataset, so no rows to run over: it reads no field, "
+            f"or only the time spine's.",
+            suggestion="Read a field of the dataset whose rows it numbers or aggregates, e.g. ORDER BY orders.id.",
+        )
+
+
+def check_keyless_window_anchor(*, window: WindowKey, dataset: str, keyless: bool) -> None:
+    """A query window over a dataset with no primary key runs only over the population's rows (queries/window-functions)."""
+    if keyless:
+        raise WindowFunctionError(
+            summary=f"The window `{key_display(window)}` runs over the rows of {dataset!r}, which has no primary key, "
+            f"read from another dataset's rows: its values cannot be matched back to those rows.",
+            suggestion=f"Declare a primary key on {dataset!r}, or compute the window in an inner raw-row stage over "
+            f"{dataset!r} and read it from there.",
+        )
 
 
 def check_metrics_at_query_grain(prebound: PreboundQuery) -> None:
@@ -318,8 +490,8 @@ def is_partitioned_consumer(k: ValueKey) -> TypeGuard[AggregateKey]:
 
 def is_dimension_transform_root(k: ValueKey) -> bool:
     """A transform over a grained aggregate — in a dimension, it owns its input."""
-    return isinstance(k, TransformKey) and any(
-        is_grained_aggregate(g) for g in opaque_keys(k.input)
+    return is_transform(k) and any(
+        is_grained_aggregate(g) for o in transform_operands(k) for g in opaque_keys(o)
     )
 
 
@@ -349,6 +521,26 @@ def consumer_roots(
         )
 
 
+def uniform_coercions(keys: Iterable[ValueKey]) -> Dict[ValueKey, CastKey]:
+    """Each value every read of which in ``keys`` is one declared coercion: its producer may compute it cast."""
+    coercions: Dict[ValueKey, Set[CastKey]] = {}
+    bare: Set[ValueKey] = set()
+
+    def visit(k: ValueKey) -> None:
+        if isinstance(k, CastKey) and k.declared:
+            coercions.setdefault(k.source, set()).add(k)
+            children = k.source.children()
+        else:
+            bare.add(k)
+            children = k.children()
+        for c in children:
+            visit(c)
+
+    for k in keys:
+        visit(k)
+    return {v: next(iter(cs)) for v, cs in coercions.items() if len(cs) == 1 and v not in bare}
+
+
 class PositionClasses(BaseModel):
     """Row-role keys of the computed dimensions and the combined-position rule."""
 
@@ -359,10 +551,12 @@ class PositionClasses(BaseModel):
     row_aggregates: frozenset
     #: Transforms over a grained aggregate inside a computed dimension.
     row_transform_roots: frozenset
+    #: The attached constituents of the field-typed filter conjuncts over them.
+    filter_constituents: frozenset = frozenset()
 
     @property
     def row_attached(self) -> frozenset:
-        return self.row_aggregates | self.row_transform_roots
+        return self.row_aggregates | self.row_transform_roots | self.filter_constituents
 
     def opaque(self, position: ConsumerPosition) -> Optional[Callable[[ValueKey], bool]]:
         """Keys a position's walk yields but never enters: a dimension's transform
@@ -387,8 +581,11 @@ class PositionClasses(BaseModel):
         return not (is_partitioned_consumer(node.key) and node.key in self.row_aggregates)
 
 
-def position_classes(declared_metrics: Sequence[DeclaredMetric], *, n_grain: int) -> PositionClasses:
-    """The computed dimensions' row-role keys."""
+def position_classes(
+    declared_metrics: Sequence[DeclaredMetric], *, n_grain: int, attached_filters: Sequence[ValueKey] = (),
+) -> PositionClasses:
+    """The row-role keys of the computed dimensions and of the ``attached_filters`` (field-typed filter conjuncts
+    over attached constituents)."""
     aggs: set = set()
     troots: set = set()
     for dm in declared_metrics:
@@ -401,7 +598,17 @@ def position_classes(declared_metrics: Sequence[DeclaredMetric], *, n_grain: int
     return PositionClasses(
         dim_keys=dim_keys,
         row_aggregates=frozenset(aggs), row_transform_roots=frozenset(troots),
+        filter_constituents=frozenset(
+            c for f in attached_filters for c in filter_constituents(f, dim_keys=dim_keys)[0]
+        ),
     )
+
+
+def attached_filter_keys(
+    bound_filters: Sequence[BoundFilter], filter_typings: Sequence[ConjunctTyping],
+) -> List[ValueKey]:
+    """The field-typed filter conjuncts over attached constituents."""
+    return [bf.value_key for bf, ct in zip(bound_filters, filter_typings) if ct.constituents]
 
 
 def position_typing_context(prebound: PreboundQuery) -> Tuple[frozenset, frozenset]:
@@ -433,11 +640,11 @@ def _combined_consumers(
 
 
 def check_combined_partition_keys(
-    prebound: PreboundQuery, *, filter_typings: Sequence[ConjunctTyping],
+    prebound: PreboundQuery, *, filter_typings: Sequence[ConjunctTyping], witness: GrainWitness,
     order_texts: Sequence[Optional[str]] = (),
 ) -> None:
     """Every partition key of a combined-consumed partitioned aggregate — plain,
-    cross-dataset or re-aggregation — is a query dimension; judged after typing."""
+    cross-dataset or re-aggregation — is determined by the query grain; judged after typing."""
     n_grain = prebound.n_dims + prebound.n_time_dimensions
     classes = position_classes(prebound.declared_metrics, n_grain=n_grain)
     consumers = _combined_consumers(
@@ -448,16 +655,11 @@ def check_combined_partition_keys(
         if dm.declared_name is not None
     ]
     for root, position, location in consumers:
-        for n in walk_consumer_positions(root, dim_keys=classes.dim_keys):
-            if not (is_partitioned_consumer(n.key)
-                    and classes.combined_admits(n, position=position, root=root)):
-                continue
-            for pk in n.key.partition_keys or ():
-                check_partition_key_resolves(
-                    label=location, pk=pk, is_query_dim=pk in classes.dim_keys,
-                    ambiguous=False, maps_to_bucket=False, lenient=False,
-                    available_dims=available,
-                )
+        for _, pk in undetermined_partition_keys(root, position=position, classes=classes, witness=witness):
+            check_partition_key_resolves(
+                label=location, pk=pk, is_query_dim=False, ambiguous=False, maps_to_bucket=False, lenient=False,
+                available_dims=available,
+            )
 
 
 def _has_partitioned_ref(
@@ -478,57 +680,72 @@ def _has_partitioned_ref(
 def type_and_split_filters(
     prebound: PreboundQuery,
     *,
+    witness: GrainWitness,
     crossing_root: Optional[Callable[[ValueKey], bool]] = None,
     split: bool = True,
     homes: Optional[AggregateHomes] = None,
+    unrelated_read: Optional[Callable[[ValueKey], Optional[Tuple[ValueKey, str]]]] = None,
 ) -> Tuple[PreboundQuery, List[ConjunctTyping]]:
-    """Type every filter conjunct as field or metric (raising the typing error for
-    neither), splitting a filter string into per-conjunct masks when its conjuncts
-    route differently. Returns (rebuilt prebound, typings aligned with its filters)."""
+    """Type every filter conjunct (raising the typing error for none), splitting a filter string into per-conjunct
+    masks when its conjuncts route differently; a field over attached constituents has its ungrained ones grained at
+    the query grain. Returns (rebuilt prebound, typings aligned with its filters)."""
     old = list(prebound.bound_filters)
-    dim_keys, row_agg_set = position_typing_context(prebound)
+    n_grain = prebound.n_dims + prebound.n_time_dimensions
+    classes = position_classes(prebound.declared_metrics, n_grain=n_grain)
+    dim_keys, row_agg_set = classes.dim_keys, classes.row_attached
     has_metric_position = prebound.distinct_dimension_values is not False
+    grain_keys = [dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]]
+    query_grain = Grain.of(grain_keys)
 
-    def _typed(cj: ValueKey) -> ConjunctTyping:
-        return type_position_conjunct(
-            cj, dim_keys=dim_keys, row_agg_set=row_agg_set,
-            has_metric_position=has_metric_position,
+    def _typed(cj: ValueKey) -> Tuple[ValueKey, ConjunctTyping]:
+        if not has_metric_position:
+            return cj, type_position_conjunct(
+                cj, dim_keys=dim_keys, row_agg_set=row_agg_set, has_metric_position=False,
+            )
+        grounded = ground_filter_constituents(cj, dim_keys=dim_keys, query_grain=query_grain)
+        typing = type_filter_conjunct(
+            grounded, classes=classes, projected_dim_keys=grain_keys[:prebound.n_dims],
+            projected_td_keys=grain_keys[prebound.n_dims:], active_bucket=prebound.main_time_key,
+            witness=witness, unrelated_read=unrelated_read,
         )
+        return (grounded, typing) if typing.constituents else (cj, typing)
 
     texts = list(prebound.bound_filter_texts)
-    new_filters: List[BoundFilter] = []
-    new_texts: List[Optional[str]] = []
-    typings: List[ConjunctTyping] = []
-    changed = False
+    entries: List[Tuple[BoundFilter, Optional[str], ConjunctTyping]] = []
     for i, bf in enumerate(old):
         conjuncts = (
             split_top_level_and(bf.value_key)
             if split and i >= prebound.n_date_range
             else [bf.value_key]
         )
-        conjunct_typings = [_typed(cj) for cj in conjuncts]
-        if len(conjuncts) > 1 and (
-            _has_partitioned_ref(
-                bf.value_key, row_agg_set=row_agg_set, homes=homes, crossing_root=crossing_root,
-            )
+        typed = [_typed(cj) for cj in conjuncts]
+        conjunct_typings = [ct for _, ct in typed]
+        entries.extend(_retyped_filter(bf, text=texts[i], typed=typed, split=len(conjuncts) > 1 and (
+            _has_partitioned_ref(bf.value_key, row_agg_set=row_agg_set, homes=homes, crossing_root=crossing_root)
             or len(set(conjunct_typings)) > 1
-        ):
-            changed = True
-            for cj, ct in zip(conjuncts, conjunct_typings):
-                new_filters.append(bound_filter_from_key(cj))
-                new_texts.append(None)
-                typings.append(ct)
-        else:
-            new_filters.append(bf)
-            new_texts.append(texts[i])
-            typings.append(max(conjunct_typings, key=lambda ct: ct.stratum))
-    if not changed:
+            or any(ct.constituents for ct in conjunct_typings)
+        )))
+    typings = [ct for _, _, ct in entries]
+    if len(entries) == len(old) and all(bf is o for (bf, _, _), o in zip(entries, old)):
         return prebound, typings
     updated = prebound.model_copy(update={
-        "bound_filters": new_filters,
-        "bound_filter_texts": new_texts,
+        "bound_filters": [bf for bf, _, _ in entries],
+        "bound_filter_texts": [text for _, text, _ in entries],
     })
     return updated, typings
+
+
+def _retyped_filter(
+    bf: BoundFilter, *, text: Optional[str], typed: Sequence[Tuple[ValueKey, ConjunctTyping]], split: bool,
+) -> List[Tuple[BoundFilter, Optional[str], ConjunctTyping]]:
+    """``bf`` as the filters its typed conjuncts make: one per conjunct when split, else itself (a grounded single
+    conjunct rebuilt)."""
+    if split:
+        return [(bound_filter_from_key(cj), None, ct) for cj, ct in typed]
+    if len(typed) == 1 and typed[0][0] is not bf.value_key:
+        grounded = bound_filter_from_key(typed[0][0]).model_copy(update={"row_restriction": bf.row_restriction})
+        return [(grounded, text, typed[0][1])]
+    return [(bf, text, max((ct for _, ct in typed), key=lambda ct: ct.stratum))]
 
 
 def type_order_positions(prebound: "PreboundQuery") -> None:
@@ -576,23 +793,32 @@ def check_metric_dedupe_collision(
         raise NameCollisionError(
             summary=f"Metrics {prior_expression!r} and {expression!r} both derive "
             f"the result key {public_name!r} but compute different values.",
-            suggestion="Rename one (set 'name') to disambiguate.",
+            suggestion="Rename one (set 'alias') to disambiguate.",
         )
     if not same_meta:
         raise NameCollisionError(
             summary=f"Metrics {prior_expression!r} and {expression!r} merge into "
             f"one result column {public_name!r} but declare different label/type.",
-            suggestion="Rename one (set 'name') to disambiguate.",
+            suggestion="Rename one (set 'alias') to disambiguate.",
         )
 
 
-def check_canonical_alias_shadows_field(
-    *, expression: str, canonical: Optional[str], dataset: str,
-) -> None:
-    """A renamed metric's canonical alias shadowing a source field raises."""
-    if canonical is not None:
-        raise CanonicalAliasShadowsFieldError(
-            expression=expression, canonical=canonical, dataset=dataset,
+def check_derived_name_collision(*, name: str, first: str, second: str, collides: bool) -> None:
+    """Two distinct entries may not take one name, one of them derived."""
+    if collides:
+        raise NameCollisionError(
+            summary=f"{first!r} and {second!r} both take the name {name!r}.",
+            suggestion="Give one an 'alias' to disambiguate.",
+        )
+
+
+def check_coerced_expression_reference(*, expression: str, aliases: List[str]) -> None:
+    """A filter or order naming by its text a formula that entries coerce differently names no single column."""
+    if len(aliases) > 1:
+        raise NameCollisionError(
+            summary=f"{expression!r} is listed by {', '.join(repr(a) for a in aliases)} with different datatypes, so "
+            f"its text names none of those columns.",
+            suggestion="Refer to the column by its alias.",
         )
 
 
@@ -611,18 +837,8 @@ def check_result_names_case(*, names: Iterable[str]) -> None:
         )
 
 
-def check_reserved_regroup_prefix(fields: List[str]) -> None:
-    """A real field may not carry the reserved regroup placeholder prefix while a regroup is active."""
-    if fields:
-        raise NameCollisionError(
-            summary=f"Field(s) {fields!r} use the reserved '__regroup__' prefix, which "
-            f"collides with the regroup primitive's placeholders.",
-            suggestion="Rename them.",
-        )
-
-
 def validate_dataset_filter(*, mf: str, references: Iterable[Tuple[SlayerDataset, str]]) -> None:
-    """Reject a dataset filter naming a saved metric or a windowed field, each ``(owner, leaf)`` reference judged on its owner."""
+    """Reject a dataset filter naming a saved metric, each ``(owner, leaf)`` reference judged on its owner."""
     for owner, col in references:
         if col in {m.name for m in owner.metrics or []}:
             raise DatasetFilterError(
@@ -630,15 +846,6 @@ def validate_dataset_filter(*, mf: str, references: Iterable[Tuple[SlayerDataset
                 f"Dataset filters can only reference row-level fields (WHERE).",
                 location=f"dataset filter {mf!r}",
                 suggestion="Use query-level filters for metric conditions.",
-            )
-        field = owner.get_field(col)
-        if field is not None and field.definition_sql and has_window_function(field.definition_sql):
-            raise DatasetFilterError(
-                summary=f"The dataset filter references field {col!r} whose "
-                f"SQL contains a window function.",
-                location=f"dataset filter {mf!r}",
-                suggestion="Factor it into a multi-stage source_queries dataset "
-                "or use a rank-family transform at query time.",
             )
 
 
@@ -741,8 +948,9 @@ def _entry(
 
 
 
-def check_computed_dimension(*, name, bound, distinct_dimension_values) -> None:  # NOSONAR(S3776) — sequential fail-closed guard checks over one shared walk (all_keys / transforms / inner_aggs); each arm raises its own contract error, and extracting them scatters the shared state and the ordered narrative.
-    """Grain rules for one computed dimension."""
+def check_computed_dimension(*, name, bound, distinct_dimension_values, location: Optional[str] = None) -> None:  # NOSONAR(S3776) — sequential fail-closed guard checks over one shared walk (all_keys / transforms / inner_aggs); each arm raises its own contract error, and extracting them scatters the shared state and the ordered narrative.
+    """Grain rules for one computed dimension; ``location`` defaults to ``dimension '<name>'``."""
+    location = location or f"dimension {name!r}"
     all_keys = list(walk_value_keys(bound.value_key))
     transforms = [k for k in all_keys if isinstance(k, TransformKey)]
     for tk in transforms:
@@ -755,9 +963,9 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values) -> None:
                 summary=f"The transform '{tk.op}' inside the computed dimension "
                 f"must take an aggregate input — a transform acts on "
                 f"aggregates, e.g. {tk.op}(sum(orders.amount, partition_by=orders.city)).",
-                location=f"dimension {name!r}",
+                location=location,
             )
-        ungrained = [a for a in inner_aggs if a.partition_keys is None]
+        ungrained = [a for a in inner_aggs if a.partition_keys is None and not is_ranked_over_cells(a)]
         if ungrained:
             raise ComputedDimensionError(
                 summary=f"The aggregate '{ungrained[0].agg}"
@@ -765,7 +973,7 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values) -> None:
                 f"computed dimension must declare partition_by= explicitly: "
                 f"the ungrained default (the query's own dimensions) would "
                 f"include the dimension being defined.",
-                location=f"dimension {name!r}",
+                location=location,
             )
     aggs = [k for k in all_keys if isinstance(k, AggregateKey)]
     if not aggs:
@@ -774,19 +982,20 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values) -> None:
         raise DistinctDimensionValuesError(
             summary="The computed dimension references an aggregate, so it cannot "
             "be used with distinct_dimension_values=False (raw rows).",
-            location=f"dimension {name!r}",
+            location=location,
             suggestion="Remove the flag (the default aggregates) or drop the "
             "aggregate from the dimension.",
         )
     for agg in aggs:
-        if agg.partition_keys is None:
+        # A first / last over an aggregate is typed by its operand (semantics Axiom 5).
+        if agg.partition_keys is None and not is_ranked_over_cells(agg):
             raise ComputedDimensionError(
                 summary="The aggregate inside the computed dimension must declare "
                 "the grain it aggregates over with partition_by=, e.g. "
                 "'CASE WHEN sum(orders.amount, partition_by=orders.city) > 5000 THEN 1 ELSE 0 END'. "
                 "Without partition_by the group key is a function of the query's "
                 "own dimensions and adds no grouping.",
-                location=f"dimension {name!r}",
+                location=location,
             )
 
 
@@ -806,49 +1015,53 @@ def check_opaque_grouping_dim(
         )
 
 
-def _axis_suggestion(
-    tk: TransformKey, *, time_key: ValueKey, query_grain: Grain, active_bucket: Optional[ValueKey],
-) -> str:
-    """The remedy for ``tk``'s missing axis: the dropping first/last's operand, else ``partition_by=``."""
+def _axis_suggestion(operand: ValueKey, *, op: str, time_key: ValueKey) -> str:
+    """The remedy for a missing axis: the consuming nested first/last's operand, else ``partition_by=``."""
     axis = dotted_key_display(time_key)
-    kept = transform_operand_grain(
-        tk.input, query_grain=query_grain, active_bucket=active_bucket, collapse_axis=False,
-    )
-    collapser = next(
-        (k for k in walk_value_keys(tk.input)
-         if isinstance(k, TransformKey) and k.op in AXIS_COLLAPSING_TRANSFORMS and k.time_key == time_key),
+    consumer = next(
+        (k for k in walk_value_keys(operand) if is_ranked_over_cells(k) and explicit_ranking_key(k) == time_key),
         None,
     )
-    if collapser is not None and time_key in kept:
-        return (f"The nested {collapser.op}() removes the time axis '{axis}': apply {tk.op}() to "
-                f"the {collapser.op}()'s operand instead, or to another operand that keeps '{axis}'.")
+    if consumer is not None:
+        return (f"The nested {consumer.agg}() consumes the time bucket '{axis}': apply {op}() to "
+                f"the {consumer.agg}()'s operand instead, or to another operand that keeps '{axis}'.")
     return f"Include the time key '{axis}' in the inner aggregate's partition_by= so the operand varies along it."
+
+
+def _time_ordered(
+    k: ValueKey, *, active_bucket: Optional[ValueKey],
+) -> Optional[Tuple[str, str, ValueKey, ValueKey]]:
+    """``(kind, op, operand, time key)`` of a time-ordered term: a time-ordered transform, a ``first`` / ``last``
+    over an aggregate ranked by a time bucket, or a windowed aggregation over an aggregate (along the active bucket)."""
+    if isinstance(k, TransformKey) and k.op in TIME_TRANSFORMS and k.time_key is not None:
+        return "transform", k.op, k.input, k.time_key
+    if not is_reaggregation_key(k):
+        return None
+    if window_kwarg_of(k) is not None:
+        return None if active_bucket is None else ("aggregation", k.agg, k.source, active_bucket)
+    rk = explicit_ranking_key(k)
+    return ("aggregation", k.agg, k.source, rk) if is_ranked(k) and isinstance(rk, TimeTruncKey) else None
 
 
 def check_temporal_axis(
     declared_metrics, *, bound_filters=(), order_specs=(), query_grain: Grain = Grain.EMPTY,
     active_bucket: Optional[ValueKey] = None,
 ) -> None:
-    """Every time-ordered transform's operand grain contains its time axis, in every position (Axiom 11.3)."""
+    """Every time-ordered term's operand grain contains its time axis, in every position (Axioms 2.4, 11.3)."""
     roots = [dm.bound.value_key for dm in declared_metrics]
     roots += [bf.value_key for bf in bound_filters]
     roots += [sp.bound.value_key for sp in order_specs]
-    for tk in (k for root in roots for k in walk_value_keys(root)):
-        if not isinstance(tk, TransformKey) or tk.op not in TIME_TRANSFORMS:
+    for found in (_time_ordered(k, active_bucket=active_bucket) for root in roots for k in walk_value_keys(root)):
+        if found is None:
             continue
-        time_key = tk.time_key
-        if time_key is None:
-            continue
-        grain = transform_operand_grain(tk.input, query_grain=query_grain, active_bucket=active_bucket)
-        if time_key in grain:
+        kind, op, operand, time_key = found
+        if time_key in transform_operand_grain(operand, query_grain=query_grain, active_bucket=active_bucket):
             continue
         raise TimeAxisError(
-            summary=f"The operand of {tk.op}() is at a grain that does not contain the time axis "
+            summary=f"The operand of {op}() is at a grain that does not contain the time axis "
             f"'{dotted_key_display(time_key)}', so it does not vary along it.",
-            location=f"transform {tk.op!r}",
-            suggestion=_axis_suggestion(
-                tk, time_key=time_key, query_grain=query_grain, active_bucket=active_bucket,
-            ),
+            location=f"{kind} {op!r}",
+            suggestion=_axis_suggestion(operand, op=op, time_key=time_key),
         )
 
 
@@ -893,6 +1106,18 @@ def check_unrelated_row_read(
         f"{spelling}: it meets {spelling} as a product, so it is read only through aggregates.",
         location=location,
         suggestion=_unrelated_read_remedy(field, ref=ref, population=population),
+    )
+
+
+def check_reaggregation_in_one_group(*, alias: str, population: str, planned: bool) -> None:
+    """Over a product anchor a re-aggregation is computed at one home: an operand no one group holds, or one with a
+    written grain or a window, raises."""
+    if planned:
+        return
+    raise UnrelatedDatasetError(
+        summary=f"Metric {alias!r} re-aggregates over the product {population}, which is computed only for an "
+        "operand homed in one of its groups, with no partition_by= and no window= of its own.",
+        suggestion="Re-aggregate one group's datasets without partition_by= or window=, or query that group alone.",
     )
 
 
@@ -1024,6 +1249,8 @@ def check_time_dimension_field(
     requested_granularity: Granularity,
     bucketed_leaves: Sequence[Tuple[str, Granularity]] = (),
     is_expression: bool = False,
+    zone: Optional[str] = None,
+    bucketed_zones: Sequence[Tuple[str, str]] = (),
 ) -> None:
     """A time dimension must be temporal (DATE / TIMESTAMP); every bucketed leaf — stage, query-backed cache, or hand-set ``DatasetField.granularity`` — re-buckets only to the same or a nesting-coarser granularity (closure Axiom 9). One message for all three origins."""
     if field_type not in TEMPORAL_DATATYPES:
@@ -1035,6 +1262,7 @@ def check_time_dimension_field(
             suggestion="Wrap it in CAST(… AS TIMESTAMP) or CAST(… AS DATE)."
             if is_expression and field_type is None else None,
         )
+    check_bucketed_zones(name=name, zone=zone, bucketed_zones=bucketed_zones)
     for leaf, upstream in bucketed_leaves:
         if requested_granularity == upstream or nests_into(upstream, requested_granularity):
             continue
@@ -1046,16 +1274,6 @@ def check_time_dimension_field(
             location=f"time dimension {name!r}",
             suggestion="Request the same or a nesting-coarser granularity, or "
             "bucket the raw field instead.",
-        )
-
-
-def check_time_dimension_row_level(*, name: str, source: ValueKey) -> None:
-    """A time dimension's expression is row-level: no aggregate, transform or attached value."""
-    if any(isinstance(k, (AggregateKey, TransformKey)) for k in walk_value_keys(source)):
-        raise TimeDimensionFieldError(
-            summary="A time dimension is row-level; its expression reads an aggregate or transform.",
-            location=f"time dimension {name!r}",
-            suggestion="Bucket a field or a row-level expression of fields.",
         )
 
 
@@ -1098,7 +1316,7 @@ def check_raw_row_determined(
 
 
 _NON_NUMERIC_TYPES = frozenset(t for t in DataType if t.kind in (
-    TypeKind.TEXT, TypeKind.BOOLEAN, TypeKind.DATE, TypeKind.TIMESTAMP, TypeKind.UNKNOWN))
+    TypeKind.TEXT, TypeKind.BOOLEAN, TypeKind.DATE, TypeKind.TIMESTAMP, TypeKind.TIME, TypeKind.UNKNOWN))
 
 
 def _operand_display(k: object) -> str:
@@ -1114,7 +1332,7 @@ def _operand_display(k: object) -> str:
         if len(k.operands) == 1:
             return f"{k.op}{_operand_display(k.operands[0])}"
         return f" {k.op} ".join(_operand_display(o) for o in k.operands)
-    if isinstance(k, (AggregateKey, TransformKey, FieldKey, FieldSqlKey, TimeTruncKey)):
+    if isinstance(k, (AggregateKey, TransformKey, WindowKey, FieldKey, FieldSqlKey, TimeTruncKey)):
         return _key_display(k)
     if isinstance(k, ArrayLiteralKey):
         return f"[{', '.join(_operand_display(v) for v in k.values)}]"
@@ -1136,8 +1354,7 @@ def _leaf_count_type(key: object, *, field_type: FieldTypeFn) -> Optional[DataTy
     if isinstance(key, (ArithmeticKey, TimePointCmpKey, InKey)) and is_boolean_shaped(key):
         return DataType.BOOLEAN
     if isinstance(key, ScalarCallKey):
-        spec = SCALAR_SPECS.get(key.name)
-        return None if spec is None else spec.result
+        return scalar_result_type(key)
     if isinstance(key, CastKey) and kind_of(key.data_type) is not TypeKind.UNKNOWN:
         return key.data_type
     return None
@@ -1145,7 +1362,7 @@ def _leaf_count_type(key: object, *, field_type: FieldTypeFn) -> Optional[DataTy
 
 def _count_type_operands(key: object) -> Sequence[object]:
     if isinstance(key, AggregateKey):
-        return [key.source] if key.agg.lower() in ("min", "max", "first", "last") else []
+        return [key.source] if key.agg.lower() in OBSERVED_VALUE_AGGREGATIONS else []
     if isinstance(key, ArithmeticKey):
         return key.operands
     if isinstance(key, ScalarCallKey):
@@ -1165,9 +1382,23 @@ def _count_type(key: object, *, field_type: FieldTypeFn) -> Optional[DataType]:
     return None
 
 
+#: The parts a time of day has.
+_TIME_OF_DAY_PARTS = frozenset({DatePart.HOUR.value, DatePart.MINUTE.value, DatePart.SECOND.value})
+
+
+def _is_time_of_day(key: object, *, field_type: FieldTypeFn) -> bool:
+    return value_type(key, field_type=field_type) is DataType.TIME
+
+
 def _require_temporal(fn: str, operand: object, *, field_type: FieldTypeFn) -> None:
     if temporal_type(operand, field_type=field_type) is not None:
         return
+    if _is_time_of_day(operand, field_type=field_type):
+        raise DateOperandTypeError(
+            summary=f"{fn}() does not take `{_operand_display(operand)}`: it is a time of day (Time), which only "
+            f"hour, minute and second read.",
+            suggestion="Read a part with date_part('hour' | 'minute' | 'second', x), or pass a DATE / TIMESTAMP value.",
+        )
     conflict = (
         conditional_branch_conflict(operand, field_type=field_type) if isinstance(operand, ScalarCallKey) else None
     )
@@ -1188,6 +1419,9 @@ def _require_temporal(fn: str, operand: object, *, field_type: FieldTypeFn) -> N
 
 
 def _check_date_call(key: ScalarCallKey, *, field_type: FieldTypeFn) -> None:
+    if (key.name == "date_part" and unit_word(key.args[0]) in _TIME_OF_DAY_PARTS
+            and _is_time_of_day(key.args[1], field_type=field_type)):
+        return
     for pos in DATE_OPERAND_ARGS[key.name]:
         _require_temporal(key.name, key.args[pos], field_type=field_type)
     if key.name != "date_add":
@@ -1242,6 +1476,7 @@ def resolve_time_points(
     rebuilt = cast(ValueKey, key.map_children(
         lambda c: resolve_time_points(c, field_type=field_type, now=now, units=units),
     ))
+    rebuilt = _type_time_of_day_strings(rebuilt, field_type=field_type)
     if isinstance(rebuilt, TimePointCmpKey):
         return _lower_time_point(rebuilt, field_type=field_type, now=now, units=units)
     if isinstance(rebuilt, ArithmeticKey):
@@ -1250,6 +1485,123 @@ def resolve_time_points(
 
 
 _ANNOUNCED_OPS = frozenset({"<=", ">", "=", "!="})
+#: Comparisons whose string operand, facing a time of day, is its ``TIME`` literal.
+_COMPARISON_OPS = frozenset({*_PLAIN_COMPARISON_OPS, "=", "<>", *NULL_SAFE_COMPARISON_OPS})
+_COMPUTING_OPS = frozenset({"+", "-", "*", "/", "%"})
+
+
+def _is_text_literal(key: object) -> TypeGuard[LiteralKey]:
+    return isinstance(key, LiteralKey) and isinstance(key.value, str)
+
+
+def _time_literal(text: object, *, beside: object) -> LiteralKey:
+    moment = parse_time_of_day(text) if isinstance(text, str) else None
+    if moment is None:
+        raise TimeLiteralError(
+            summary=f"'{text}' is not a time of day.",
+            location=f"comparison with `{_operand_display(beside)}`",
+            suggestion=f"Write {TIME_OF_DAY_FORMS}.",
+        )
+    return LiteralKey(value=moment)
+
+
+def _timed_point_cmp(key: TimePointCmpKey) -> ValueKey:
+    literal = _time_literal(key.point, beside=key.operand)
+    if key.op in _MEMBERSHIP_SQL:
+        return InKey(field=key.operand, values=(literal,), negated=key.op == _NOT_IN)
+    op = _arith_op(key.op)
+    if key.literal_on_left:
+        return ArithmeticKey(op=_MIRRORED[op], operands=(literal, key.operand))
+    return ArithmeticKey(op=op, operands=(key.operand, literal))
+
+
+def _timed_comparison(key: ArithmeticKey, *, timed: Callable[[object], bool]) -> ValueKey:
+    if key.op.lower() not in _COMPARISON_OPS or len(key.operands) != 2:
+        return key
+    left, right = key.operands
+    if _is_text_literal(right) and timed(left):
+        return key.model_copy(update={"operands": (left, _time_literal(right.value, beside=left))})
+    if _is_text_literal(left) and timed(right):
+        return key.model_copy(update={"operands": (_time_literal(left.value, beside=right), right)})
+    return key
+
+
+def _timed_in(key: InKey, *, timed: Callable[[object], bool]) -> ValueKey:
+    if not timed(key.field) or not any(_is_text_literal(v) for v in key.values):
+        return key
+    values = tuple(_time_literal(v.value, beside=key.field) if _is_text_literal(v) else v for v in key.values)
+    return key.model_copy(update={"values": values})
+
+
+def _timed_nullif(key: ScalarCallKey, *, timed: Callable[[object], bool]) -> ValueKey:
+    if key.name != "nullif" or len(key.args) != 2 or not _is_text_literal(key.args[1]) or not timed(key.args[0]):
+        return key
+    return key.model_copy(update={"args": (key.args[0], _time_literal(key.args[1].value, beside=key.args[0]))})
+
+
+def _type_time_of_day_strings(key: ValueKey, *, field_type: FieldTypeFn) -> ValueKey:
+    """``key`` with a string in a comparison slot facing a time of day read as its ``TIME`` literal."""
+    def timed(k: object) -> bool:
+        return _is_time_of_day(k, field_type=field_type)
+
+    if isinstance(key, TimePointCmpKey):
+        return _timed_point_cmp(key) if timed(key.operand) else key
+    if isinstance(key, ArithmeticKey):
+        return _timed_comparison(key, timed=timed)
+    if isinstance(key, InKey):
+        return _timed_in(key, timed=timed)
+    if isinstance(key, ScalarCallKey):
+        return _timed_nullif(key, timed=timed)
+    return key
+
+
+def _refuse_time_of_day(key: object, operand: object, *, why: str) -> NoReturn:
+    raise ScalarOperandTypeError(
+        summary=f"`{_operand_display(key)}` {why}: `{_operand_display(operand)}` is a time of day (Time).",
+        suggestion="A time of day compares with another time of day (or a 'HH:MM:SS' string) and takes no "
+        "arithmetic; read its parts with hour(), minute() and second().",
+    )
+
+
+def _other_typed(operands: Sequence[object], *, field_type: FieldTypeFn) -> Optional[DataType]:
+    """The first known type among ``operands`` that is no time of day."""
+    for operand in operands:
+        t = None if _is_null_literal(operand) else value_type(operand, field_type=field_type)
+        if t is not None and t is not DataType.TIME and not t.is_opaque:
+            return t
+    return None
+
+
+def _checked_operands(key: object) -> Sequence[object]:
+    if isinstance(key, ArithmeticKey):
+        return key.operands
+    if isinstance(key, InKey):
+        return (key.field, *key.values)
+    if isinstance(key, ScalarCallKey) and key.name == "nullif":
+        return key.args
+    return ()
+
+
+def _check_time_of_day_key(key: object, *, field_type: FieldTypeFn) -> None:
+    operands = _checked_operands(key)
+    timed = next((o for o in operands if _is_time_of_day(o, field_type=field_type)), None)
+    if timed is None:
+        return
+    if isinstance(key, ArithmeticKey):
+        if key.op in _COMPUTING_OPS:
+            _refuse_time_of_day(key, timed, why="computes with a time of day")
+        if key.op.lower() not in _COMPARISON_OPS:
+            return
+    other = _other_typed(operands, field_type=field_type)
+    if other is not None:
+        _refuse_time_of_day(key, timed, why=f"compares a time of day with a {other.value} value")
+
+
+def check_time_of_day_operands(*, roots: Sequence[ValueKey], field_type: FieldTypeFn) -> None:
+    """A time of day takes no arithmetic and compares only with another time of day."""
+    for root in roots:
+        for key in walk_value_keys(root):
+            _check_time_of_day_key(key, field_type=field_type)
 
 
 def _field_parts(key: object) -> Optional[Tuple[str, ...]]:
@@ -1506,7 +1858,6 @@ def _non_temporal_comparison(key: TimePointCmpKey, *, units: Mapping[str, Custom
 
 # Positions where TEXT beside a number reads as a number (spec: queries/mixed-type-coercion).
 _COERCED_OPS = frozenset({"==", "!=", "<", "<=", ">", ">=", *NULL_SAFE_COMPARISON_OPS, "+", "-", "*", "/", "%"})
-_TEXT_PRESERVING_AGGS = frozenset({"min", "max", "first", "last"})
 
 
 def _text_valued(key: object, *, field_type: FieldTypeFn) -> bool:
@@ -1518,7 +1869,7 @@ def _text_valued(key: object, *, field_type: FieldTypeFn) -> bool:
     if isinstance(key, CastKey):
         return key.data_type is DataType.STRING
     if isinstance(key, AggregateKey):
-        return key.agg.lower() in _TEXT_PRESERVING_AGGS and _text_valued(key.source, field_type=field_type)
+        return key.agg.lower() in OBSERVED_VALUE_AGGREGATIONS and _text_valued(key.source, field_type=field_type)
     if isinstance(key, ScalarCallKey):
         spec = SCALAR_SPECS.get(key.name)
         if spec is not None and spec.result is not None:
@@ -1636,6 +1987,14 @@ def _coerce_in(key: InKey, *, text: Callable[[object], bool], number: Callable[[
     return key
 
 
+def _raise_numeric_text(key: ScalarCallKey, arg: object) -> NoReturn:
+    display = _operand_display(arg)
+    raise ScalarOperandTypeError(
+        summary=f"{key.name}() reads numbers, but `{display}` is TEXT.",
+        suggestion=f"Convert numbers stored as text: {key.name}(TRY_CAST({display} AS DOUBLE)).",
+    )
+
+
 def _numeric_scalar_args(key: ScalarCallKey, *, text: Callable[[object], bool]) -> list:
     """A number function's arguments: TEXT literals converted, any other TEXT refused."""
     args = list(key.args)
@@ -1643,12 +2002,18 @@ def _numeric_scalar_args(key: ScalarCallKey, *, text: Callable[[object], bool]) 
         if isinstance(arg, LiteralKey) and isinstance(arg.value, str):
             args[i] = LiteralKey(value=_number_literal(arg.value, beside=key))
         elif text(arg):
-            display = _operand_display(arg)
-            raise ScalarOperandTypeError(
-                summary=f"{key.name}() reads numbers, but `{display}` is TEXT.",
-                suggestion=f"Convert numbers stored as text: {key.name}(TRY_CAST({display} AS DOUBLE)).",
-            )
+            _raise_numeric_text(key, arg)
     return args
+
+
+def check_numeric_arguments(key: ValueKey, *, field_type: FieldTypeFn) -> None:
+    """Refuse a number function over a TEXT value (a TEXT literal aside), as a query's binding does."""
+    for k in walk_value_keys(key):
+        if isinstance(k, ScalarCallKey) and k.name in NUMERIC_ARG_SCALARS:
+            bad = next((a for a in k.args if not isinstance(a, LiteralKey) and _text_valued(a, field_type=field_type)),
+                       None)
+            if bad is not None:
+                _raise_numeric_text(k, bad)
 
 
 def _text_concat_args(
@@ -2048,19 +2413,21 @@ def _time_search_children(key: ValueKey) -> List[ValueKey]:
         return [
             key.source,
             *[a for a in key.args if isinstance(
-                a, (AggregateKey, TransformKey, ArithmeticKey, ScalarCallKey, CastKey))],
+                a, (AggregateKey, TransformKey, WindowKey, ArithmeticKey, ScalarCallKey, CastKey))],
             *[v for _, v in key.kwargs if isinstance(
-                v, (AggregateKey, TransformKey, ArithmeticKey, ScalarCallKey, CastKey))],
+                v, (AggregateKey, TransformKey, WindowKey, ArithmeticKey, ScalarCallKey, CastKey))],
         ]
     if isinstance(key, TransformKey):
         return [key.input]
+    if isinstance(key, WindowKey):
+        return list(key.children())
     if isinstance(key, ArithmeticKey):
         return list(key.operands)
     if isinstance(key, ScalarCallKey):
         return [
             a for a in key.args
             if isinstance(
-                a, (AggregateKey, TransformKey, ArithmeticKey, ScalarCallKey, TimePointCmpKey, InKey, CastKey),
+                a, (AggregateKey, TransformKey, WindowKey, ArithmeticKey, ScalarCallKey, TimePointCmpKey, InKey, CastKey),
             )
         ]
     if isinstance(key, (CastKey, ListSetKey)):
@@ -2072,13 +2439,17 @@ def _time_search_children(key: ValueKey) -> List[ValueKey]:
     return []
 
 
-def _find_unresolved_time_needing_op(key: ValueKey) -> Optional[str]:
+def _find_unresolved_time_needing_op(key: ValueKey) -> Optional[Tuple[str, str]]:
+    """``(kind, name)`` of a time-ordered term left without its axis: a transform, or a ``first`` / ``last`` over an
+    aggregate with no ranking key."""
     if (
         isinstance(key, TransformKey)
         and key.op in TIME_TRANSFORMS
         and key.time_key is None
     ):
-        return key.op
+        return "transform", key.op
+    if is_ranked_over_cells(key) and not key.args and window_kwarg_of(key) is None:
+        return "aggregation", key.agg
     for child in _time_search_children(key):
         found = _find_unresolved_time_needing_op(child)
         if found:
@@ -2099,11 +2470,12 @@ def check_whole_periods_axis(*, has_time_dimension: bool, remedy: Optional[str])
 def check_time_transforms_resolved(*, roots, remedy: Optional[str] = None) -> None:
     """A time-needing transform still at ``time_key=None`` after attachment means no resolvable TD."""
     for vk in roots:
-        op = _find_unresolved_time_needing_op(vk)
-        if op is not None:
+        term = _find_unresolved_time_needing_op(vk)
+        if term is not None:
+            kind, name = term
             raise TimeAxisError(
-                summary="The transform requires an unambiguous time dimension.",
-                location=f"transform {op!r}",
+                summary=f"The {kind} requires an unambiguous time dimension.",
+                location=f"{kind} {name!r}",
                 suggestion=with_bucket_remedy(_AXIS_REMEDY, remedy),
             )
 
@@ -2124,7 +2496,7 @@ def _first_row_leaf(key: ValueKey, *, exempt: frozenset) -> Optional[ValueKey]:
 def _first_opaque_row_leaf(key: ValueKey, *, exempt: frozenset) -> Optional[ValueKey]:
     if key in exempt or isinstance(key, (AggregateKey, TransformKey)):
         return None
-    if isinstance(key, (FieldKey, FieldSqlKey, TimeTruncKey)):
+    if is_row_leaf(key):
         return key
     for c in key.children():
         found = _first_opaque_row_leaf(c, exempt=exempt)
@@ -2173,6 +2545,17 @@ def check_transform_inputs(*, roots, projected_grain_keys: frozenset) -> None:
             )
 
 
+def check_partition_rows_keyed(*, label: str, pk: ValueKey, dataset: Optional[str]) -> None:
+    """A dataset named as a partition key stands for its primary key: a keyless one's rows are refused."""
+    if isinstance(pk, StarKey):
+        raise PartitionKeyWithoutPrimaryKeyError(
+            summary=f"The partition_by key names the rows of {dataset!r}, which declares no primary key.",
+            location=label,
+            suggestion=f"Declare `primary_key` on the fields that identify a row of {dataset!r}, or partition by "
+            f"those fields.",
+        )
+
+
 def check_partition_key_resolves(
     *, label: str, pk: ValueKey, is_query_dim: bool, ambiguous: bool,
     maps_to_bucket: bool, lenient: bool, available_dims: Sequence[str],
@@ -2206,9 +2589,9 @@ def check_partition_key_resolves(
 
 
 def check_transform_partition_keys_in_operand_grain(
-    *, roots, query_grain: Grain, active_bucket: Optional[ValueKey],
+    *, roots, query_grain: Grain, active_bucket: Optional[ValueKey], witness: GrainWitness,
 ) -> None:
-    """A rank-family transform's own partition keys name operand-grain members (Axiom 11.2)."""
+    """A rank-family transform's own partition keys are determined by its operand grain (Axiom 11.2)."""
     for root in roots:
         for k in walk_value_keys(root):
             if not (isinstance(k, TransformKey) and k.op in RANK_FAMILY_TRANSFORMS):
@@ -2217,18 +2600,50 @@ def check_transform_partition_keys_in_operand_grain(
                 k.input, query_grain=query_grain, active_bucket=active_bucket,
             )
             for pk in k.partition_keys:
-                if pk in operand:
+                if witness(pk, operand) is None:
                     continue
                 members = ", ".join(sorted(dotted_key_display(m) for m in operand))
                 raise PartitionKeyError(
                     summary=f"The partition_by field "
-                    f"'{dotted_key_display(pk)}' is not a member of the transform's "
+                    f"'{dotted_key_display(pk)}' is not determined by the transform's "
                     f"operand grain ({members}); a rank-family transform partitions "
                     f"its operand's cells.",
                     location=f"transform {k.op!r}",
                     suggestion=f"Add it to the inner aggregate's partition_by=, or "
                     f"partition by one of: {members or '(none)'}.",
                 )
+
+
+def check_window_keys_in_operand_grain(
+    *, roots, query_grain: Grain, active_bucket: Optional[ValueKey], root: Optional[str], witness: GrainWitness,
+) -> None:
+    """Each row-level operand of a measure-level window is determined by its operand grain (semantics Axiom 11.7)."""
+    for top in roots:
+        for k in walk_value_keys(top):
+            if isinstance(k, WindowKey) and not k.row_level:
+                _check_window_operands(k, grain=window_operand_grain(
+                    k, query_grain=query_grain, active_bucket=active_bucket), root=root, witness=witness)
+
+
+def _check_window_operands(k: WindowKey, *, grain: Grain, root: Optional[str], witness: GrainWitness) -> None:
+    for c in k.children():
+        if c.phase is not Phase.ROW or isinstance(c, (LiteralKey, StarKey)) or witness(c, grain) is None:
+            continue
+        shown = _window_operand_display(c, root=root)
+        raise WindowFunctionError(
+            summary=f"The window `{key_display(k)}` reads `{shown}` per cell, but it is neither "
+            f"aggregate-valued nor determined by the window's operand grain.",
+            suggestion=f"Add `{shown}` as a dimension, or aggregate it.",
+        )
+
+
+def _window_operand_display(c: ValueKey, *, root: Optional[str]) -> str:
+    """``c`` spelled from its anchor, else qualified by the query root."""
+    if isinstance(c, (FieldKey, FieldSqlKey)) and c.anchor is not None:
+        return ".".join((*c.anchor, field_leaf(c)))
+    if root is not None and isinstance(c, (FieldKey, FieldSqlKey)) and not c.path:
+        return f"{root}.{dotted_key_display(c)}"
+    return dotted_key_display(c)
 
 
 def check_partition_key_analysable(*, label: str, pk: ValueKey, analysable: bool) -> None:
@@ -2313,6 +2728,22 @@ def check_partition_keys_attributable(
         location=f"metric {alias!r}",
         suggestion=f"Omit to_many_handling (or set 'associate') to compute at that grain over the distinct "
         f"{root_name} rows, or declare relationship cardinality or a covering unique key on the target.",
+    )
+
+
+def check_dims_attributable(
+    *, alias: Optional[str], policy: ModePolicy, unattributable: Sequence[Tuple[str, str]],
+) -> None:
+    """Under to_many_handling='error' an unattributable dimension is refused; ``unattributable`` = (name, reason)."""
+    if not policy.refuses or not unattributable:
+        return
+    names = ", ".join(name for name, _ in unattributable)
+    raise AssociationError(
+        summary=f"The aggregate has unattributable dimension(s) {names} ({unattributable[0][1]}), and "
+        "to_many_handling='error' forbids associating them.",
+        location=f"metric {alias!r}",
+        suggestion="Omit to_many_handling (or set 'associate') to associate them, declare relationship "
+        "cardinality or a covering unique key on the target, or remove the dimension.",
     )
 
 
@@ -2442,15 +2873,33 @@ def check_parameter_determined(
 
 
 
-def check_reaggregation_no_window(*, alias: str, window_val) -> None:
-    """window= on the outer aggregation has no defined cell-time semantics."""
-    if window_val is not None:
-        raise ReaggregationError(
-            summary="The re-aggregation cannot carry window= on its outer aggregation.",
-            location=f"metric {alias!r}",
-            suggestion="Apply the window inside the operand or consume the "
-            "re-aggregated value through a transform.",
-        )
+def grain_display(grain: Grain) -> str:
+    """A grain's members, sorted, for an error message."""
+    return ", ".join(sorted(dotted_key_display(m) for m in grain)) or "the grand total"
+
+
+def check_ranking_key_determined(*, term: ValueKey, key: ValueKey, home: str, determined: bool) -> None:
+    """A ``first`` / ``last`` ranks by a field of its home dataset, rows or an aggregate's cells (Axiom 2.4)."""
+    if determined:
+        return
+    raise UnsafeRelationshipInputError(
+        summary=f"The ranking key {dotted_key_display(key)} is not determined by {home}; each ranked row needs "
+        f"one key value.",
+        location=f"aggregation {dotted_key_display(term)!r}",
+        suggestion="Rank by a field of the ranked dataset, or by an aggregate grained within it.",
+    )
+
+
+def check_reaggregation_filter_determined(*, alias: str, field: Optional[str], grain_display: str) -> None:
+    """A second-order aggregation's FILTER condition must be determined by its operand grain (Axiom 14)."""
+    if field is None:
+        return
+    raise AggregationFilterError(
+        summary=f"FILTER (WHERE …) reads {field}, which the operand grain ({grain_display}) does not determine; "
+        "the outer aggregation filters the operand's cells.",
+        location=f"metric {alias!r}",
+        suggestion="Add its determining keys to the operand's partition_by=, or filter the query's rows instead.",
+    )
 
 
 def check_reaggregation_dims_attributable(

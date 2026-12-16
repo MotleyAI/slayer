@@ -4,7 +4,7 @@ rather than by call site so one key can't render two ways. Field-like leaves anc
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlglot import exp
@@ -16,6 +16,7 @@ from slayer.core.keys import (
     NULL_SAFE_COMPARISON_OPS,
     AggregateKey,
     ArithmeticKey,
+    AttachedKey,
     ArrayLiteralKey,
     CastKey,
     FieldKey,
@@ -24,12 +25,14 @@ from slayer.core.keys import (
     InKey,
     ListSetKey,
     LiteralKey,
+    is_slot_composite,
     ScalarCallKey,
     SqlFragmentKey,
     StarKey,
     TimePointCmpKey,
     TimeTruncKey,
     TransformKey,
+    WindowKey,
     ValueKey,
     _FrozenKey,
     aggregation_source_type,
@@ -51,10 +54,13 @@ from slayer.sql.render.parse import (  # noqa: F401 — re-exported render surfa
 # The pure operator / scalar / literal composers live in the scope-free leaf
 # module ``row_expr`` so ``ScopeFrame`` can reuse them; re-imported
 # here so this module keeps its full render surface.
+from slayer.core.refs import key_display
+from slayer.sql.render.window import render_window
 from slayer.sql.render.row_expr import (  # noqa: F401 — re-exported render surface
     DATE_FUNCTIONS,
     _literal,
     data_type_target,
+    wrap_cast_for_type as _wrap_cast_for_type,
     group_is_operands,
     group_unary_operand,
     coerced_parts,
@@ -83,26 +89,6 @@ _AGG_BUILDER = "composites.agg_builder"
 
 # Stands in when a HAVING aggregate wasn't materialised in the base SELECT (so the ``filtered_rn_map`` lookup misses to the unfiltered ranked path).
 _HAVING_PLACEHOLDER = "__having_ref__"
-
-
-def _wrap_cast_for_type(
-    expr: Expression, dt: Optional[DataType], *, dialect: SqlDialect,
-) -> Expression:
-    """Wrap ``expr`` in ``CAST(expr AS <dt>)`` to enforce a declared ``DataType``. Skipped for
-    ``None`` / ``TEXT`` / opaque types and a bare ``exp.Column`` (on SQLite the cast can truncate).
-    Idempotent: a cast that renders as the same ``dialect`` type (a re-parsed one included) is kept."""
-    if dt is None or dt == DataType.STRING or dt.is_opaque:
-        return expr
-    if isinstance(expr, exp.Column):
-        return expr
-    target = data_type_target(dt)
-    if isinstance(expr, exp.Cast):
-        existing = expr.args.get("to")
-        if isinstance(existing, exp.DataType) and (
-            existing.sql(dialect=dialect.sqlglot_name) == target.sql(dialect=dialect.sqlglot_name)
-        ):
-            return expr
-    return exp.Cast(this=expr, to=target)
 
 
 def keeps_native_type(*, col: DatasetField | None, dialect: SqlDialect) -> bool:
@@ -351,7 +337,8 @@ def _render_builtin_aggregate(  # NOSONAR(S3776) — sequential fail-closed guar
             detail="a nested-aggregate source must desugar to a producer",
         )
     else:
-        assert not isinstance(key.source, TimePointCmpKey)  # lowered by the checker before planning
+        # Lowered before planning: a comparison by the checker, a row-level window to a windowed column.
+        assert not isinstance(key.source, (TimePointCmpKey, WindowKey))
         inner = _require_scope(ctx, key).resolve(
             key.source, consumer=ctx.consumer,
         )
@@ -362,20 +349,31 @@ def _render_builtin_aggregate(  # NOSONAR(S3776) — sequential fail-closed guar
     )
 
 
+def _window_labels(key: WindowKey, *, ctx: RenderContext) -> Optional[List[str]]:
+    """A row-level window's order items as written: one of its scope's dataset qualified by that dataset's name."""
+    if not key.row_level or ctx.scope is None:
+        return None
+    root = ctx.scope.root_dataset.name
+    return [key_display(o) if isinstance(o, (FieldKey, FieldSqlKey)) and o.path else f"{root}.{key_display(o)}"
+            for o in key.order]
+
+
 def render_value_key(  # NOSONAR(S3776) — sequential dispatch over the closed ValueKey union; each branch IS that type's render contract, and splitting them is exactly the fragmentation this module removes.
     *, key: ValueKey, ctx: RenderContext,
 ) -> Expression:
     """Render ``key`` to sqlglot AST in ``ctx``."""
-    # ALIAS mode: any available slot reads by its slot; an unavailable slotted kind RAISES.
+    # ALIAS mode: any available slot reads by its slot; an unavailable slotted kind RAISES (a composite renders over
+    # its parts).
     if ctx.aliases is not None and (
-        _slot_available(key, ctx.aliases) or isinstance(key, ctx.aliases.slotted_kinds)
+        _slot_available(key, ctx.aliases)
+        or (isinstance(key, ctx.aliases.slotted_kinds) and not is_slot_composite(key))
     ):
         return _render_via_alias(key, ctx)
     # Aggregate internals render through their builder's own scope, never here.
     if ctx.dimension_values is not None and key in ctx.dimension_values:
         return ctx.dimension_values[key].copy()
 
-    if isinstance(key, (FieldKey, SqlFragmentKey)):
+    if isinstance(key, (FieldKey, AttachedKey, SqlFragmentKey)):
         return _require_scope(ctx, key).resolve(key, consumer=ctx.consumer)
 
     if isinstance(key, FieldSqlKey):
@@ -440,7 +438,12 @@ def render_value_key(  # NOSONAR(S3776) — sequential dispatch over the closed 
             operands = [_paren_if_binary(o) for o in operands]
         if op == "%":
             return render_modulo(key=key, operands=operands, dialect=ctx.dialect, field_type=_known_field_types(ctx))
-        return render_arithmetic(op=op, operands=operands)
+        rendered = render_arithmetic(op=op, operands=operands)
+        return ctx.dialect.true_division(rendered) if op == "/" else rendered
+
+    if isinstance(key, WindowKey):
+        return render_window(key, part=lambda a: render_value_key(key=cast(ValueKey, a), ctx=ctx), dialect=ctx.dialect,
+                             labels=_window_labels(key, ctx=ctx), field_type=_known_field_types(ctx))
 
     if isinstance(key, ScalarCallKey):
         if key.name == "iif":

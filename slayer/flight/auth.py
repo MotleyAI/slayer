@@ -1,18 +1,12 @@
-"""Bearer-token auth for the Flight SQL facade (DEV-1390 §4.3).
-
-Two surfaces:
+"""Bearer-token auth for the Flight SQL facade, and the per-call conformance header.
 
 * :class:`BearerTokenMiddlewareFactory` — pyarrow Flight server
   middleware that validates the ``authorization`` gRPC metadata
   header on every RPC.
+* :class:`ConformanceMiddlewareFactory` — reads the ``x-slayer-conformance``
+  header of a call, for the server to read its statements under.
 * :func:`validate_bind_address` — startup-time check that refuses
   to bind a non-loopback address without a configured token.
-
-The middleware honours the dbt-SL JDBC URL convention:
-``token=<secret>`` is forwarded as ``Authorization: Bearer <secret>``;
-``environmentId=<n>`` is forwarded too and surfaces as the
-``environmentid`` (lowercased per gRPC convention) header. We log
-``environmentid`` at INFO for traceability and otherwise ignore it.
 """
 
 from __future__ import annotations
@@ -22,6 +16,8 @@ import ipaddress
 import logging
 
 import pyarrow.flight as fl
+
+from slayer.facade.statements import CONFORMANCE_HEADER
 
 logger = logging.getLogger(__name__)
 
@@ -74,24 +70,43 @@ def validate_tls_pair(*, cert: str | None, key: str | None) -> None:
         )
 
 
+def _header(headers: dict, name: str) -> str | None:
+    """Header ``name`` of a call, its key matched in any letter case; ``None`` when absent."""
+    for key, value in (headers or {}).items():
+        if (key if isinstance(key, str) else key.decode()).lower() != name:
+            continue
+        first = value[0] if isinstance(value, list) and value else value
+        if isinstance(first, (bytes, bytearray)):
+            return first.decode("utf-8", errors="replace")
+        return first if isinstance(first, str) else None
+    return None
+
+
 class _BearerTokenMiddleware(fl.ServerMiddleware):
     """No-op once-per-call middleware; auth check happened in the factory."""
-
-    def __init__(self, *, environment_id: str | None = None) -> None:
-        self._environment_id = environment_id
-
-    def call_completed(self, exception: BaseException | None) -> None:
-        if exception is not None and self._environment_id is not None:
-            logger.debug(
-                "Flight SQL call (environmentId=%s) failed: %r",
-                self._environment_id, exception,
-            )
 
     def sending_headers(self) -> dict:
         return {}
 
 
-class BearerTokenMiddlewareFactory(fl.ServerMiddlewareFactory):
+class ConformanceMiddleware(fl.ServerMiddleware):  # pyright: ignore[reportPrivateImportUsage]
+    """Holds the conformance a call's header asks for (``None`` when it sends none), as written."""
+
+    def __init__(self, *, conformance: str | None) -> None:
+        self.conformance = conformance
+
+    def sending_headers(self) -> dict:
+        return {}
+
+
+class ConformanceMiddlewareFactory(fl.ServerMiddlewareFactory):
+    """Reads the ``x-slayer-conformance`` header of every call."""
+
+    def start_call(self, info: fl.CallInfo, headers: dict) -> fl.ServerMiddleware | None:  # pyright: ignore[reportPrivateImportUsage]
+        return ConformanceMiddleware(conformance=_header(headers, CONFORMANCE_HEADER))
+
+
+class BearerTokenMiddlewareFactory(fl.ServerMiddlewareFactory):  # pyright: ignore[reportPrivateImportUsage]
     """Validate ``Authorization: Bearer <token>`` on every incoming RPC.
 
     Construct with the configured token (or ``None`` for no-auth mode).
@@ -112,26 +127,8 @@ class BearerTokenMiddlewareFactory(fl.ServerMiddlewareFactory):
     def start_call(
         self, info: fl.CallInfo, headers: dict
     ) -> fl.ServerMiddleware | None:
-        # Extract and lowercase header keys (gRPC standardises to lowercase
-        # but client implementations differ).
-        normalised = {
-            (k.lower() if isinstance(k, str) else k.decode().lower()):
-            (v[0] if isinstance(v, list) and v else v)
-            for k, v in (headers or {}).items()
-        }
-        env_id_raw = normalised.get("environmentid")
-        environment_id: str | None = None
-        if isinstance(env_id_raw, (bytes, bytearray)):
-            environment_id = env_id_raw.decode("utf-8", errors="replace")
-        elif isinstance(env_id_raw, str):
-            environment_id = env_id_raw
-        if environment_id:
-            logger.info("Flight SQL request environmentId=%s", environment_id)
-
-        auth_raw = normalised.get("authorization")
+        auth_raw = _header(headers, "authorization")
         provided: str | None = None
-        if isinstance(auth_raw, (bytes, bytearray)):
-            auth_raw = auth_raw.decode("utf-8", errors="replace")
         if isinstance(auth_raw, str) and auth_raw.lower().startswith("bearer "):
             provided = auth_raw[len("Bearer "):].strip()
 
@@ -139,11 +136,11 @@ class BearerTokenMiddlewareFactory(fl.ServerMiddlewareFactory):
             # No-auth mode. Server startup already rejected non-loopback
             # binds via validate_bind_address; pyarrow CallInfo does not
             # expose the peer address at this layer, so we cannot recheck.
-            return _BearerTokenMiddleware(environment_id=environment_id)
+            return _BearerTokenMiddleware()
 
         if provided is None:
             raise fl.FlightUnauthenticatedError("Missing bearer token")
         if not hmac.compare_digest(provided, self._expected):
             raise fl.FlightUnauthenticatedError("invalid bearer token")
 
-        return _BearerTokenMiddleware(environment_id=environment_id)
+        return _BearerTokenMiddleware()

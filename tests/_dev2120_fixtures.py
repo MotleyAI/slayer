@@ -21,15 +21,21 @@ from slayer.core.errors import SlayerError
 from slayer.core.keys import SCALAR_SPECS
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.core.scope import DatasetScope
+from slayer.core.syntax import parse_expr
+from slayer.engine.binding import bind_expr
+from slayer.engine.key_metadata import SlotTyping
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.database.client import SlayerSQLClient
+from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects.base import ServerProfile
 from slayer.storage.sqlite_conn import transaction
 from tests._dev1737_fixtures import SERVER_TYPES, TableSpec, as_temporal, seed_backend
 from tests._dev2101_fixtures import emit
 from tests._engine_helpers import seeded_exec_engine
+from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
+from tests._slayer_sql_harvest import harvesting_now
 
-TIER1 = ("sqlite", "postgres", "duckdb", "mysql", "clickhouse", "tsql", "trino", "snowflake", "bigquery")
 EXEC_BACKENDS = ("sqlite", "duckdb")
 IDS = tuple(range(1, 11))
 
@@ -45,6 +51,15 @@ SPELLINGS = frozenset({
     "strpos", "POSITION", "date_trunc", "json_extract", "json_extract_scalar",
     "json_extract_path_text", "jsonb_extract_path_text",
 })
+#: Ossie Layer 1 functions added to ``SCALAR_SPECS`` after the first library.
+OSSIE_FUNCTIONS = frozenset({"zeroifnull", "nullifzero", "radians", "degrees", "regexp_count"})
+#: Ossie spellings of library nodes, part words and literal keywords.
+OSSIE_SPELLINGS = frozenset({
+    "if", "nvl", "nvl2", "startswith", "endswith", "charindex", "truncate", "to_date", "to_timestamp",
+    "TIMESTAMP_NTZ", "dayofweek", "millisecond",
+})
+#: Library functions a Tier-1 dialect refuses for want of a translation.
+REFUSED_FUNCTIONS = {"mysql": frozenset({"regexp_count"})}
 #: Mode-B operators whose meaning the library fixes.
 OPERATORS = frozenset({
     "=", "<>", "<", "<=", ">", ">=", "IN", "BETWEEN", "IS DISTINCT FROM",
@@ -67,28 +82,29 @@ LIB = TableSpec(
         ("code", "TEXT"), ("word", "TEXT"), ("tag", "TEXT"), ("notes", "TEXT"), ("prefix", "TEXT"),
         ("payload", "TEXT"), ("num_txt", "TEXT"), ("qty", "INT"), ("ts", "TIMESTAMP"), ("doc", "TEXT"),
         ("big", "TEXT"), ("k", "INT"), ("d", "DECIMAL"), ("e", "DECIMAL"), ("h", "INT"), ("g", "DECIMAL"),
+        ("fh", "DOUBLE"), ("fe", "DOUBLE"),
     ],
     rows=[
         (1, "ABCDE", "CD", 2, 7, 2, 0.5, 1.0, None, 2, 1, 65, "ab123", "paid", "+1 (555) 01",
-         "paid\nlate", "ab1", P1, "120.5", 3, "2025-03-05 10:00:00", '{"v": null}', "12345678901234567", 5, 2.5, 0.125, 1250, 1234.567),
+         "paid\nlate", "ab1", P1, "120.5", 3, "2025-03-05 10:00:00", '{"v": null}', "12345678901234567", 5, 2.5, 0.125, 1250, 1234.567, 2.5, 0.125),
         (2, "€é", "é", -2, -7, -2, 2.0, -1.0, 3, None, 1, 8364, "ab12", "PAID", "5 USD",
-         "line1\nline2", "zz", '{"a": {}, "qty": "3"}', "99", 0, "2025-03-31 23:59:59", '{}', None, -5, -2.5, -0.125, -1250, None),
+         "line1\nline2", "zz", '{"a": {}, "qty": "3"}', "99", 0, "2025-03-31 23:59:59", '{}', None, -5, -2.5, -0.125, -1250, None, -2.5, -0.125),
         (3, "a/b/c", "/", 0, 7, 0, -1.0, 0.5, 1, 2, None, 128512, "a_1", "ada", "a@x.org",
-         "nothing", "a_", '{"a": {"b": null}, "qty": "x"}', "abc", 1, "2025-04-01 00:00:00", '{"v": {"k": 1}}', None, 4, None, None, 1249, None),
+         "nothing", "a_", '{"a": {"b": null}, "qty": "x"}', "abc", 1, "2025-04-01 00:00:00", '{"v": {"k": 1}}', None, 4, None, None, 1249, None, 0.49999999999999994, None),
         (4, "", "x", 9, -7, 3, 1.0, 1.0, None, None, None, 55296, "abc1", "Ada", "nobody",
-         "paid late", "a_", '{"a": {"b": [1]}}', None, 2, "2024-12-31 12:00:00", '{"v": [1]}', None, None, None, None, None, None),
+         "paid late", "a_", '{"a": {"b": [1]}}', None, 2, "2024-12-31 12:00:00", '{"v": [1]}', None, None, None, None, None, None, 2.4999999999999996, None),
         (5, None, "a", None, 7, None, None, 1.0, 5, 5, 5, None, None, None, None,
-         None, None, "not json", "3.0", 3, None, '{"v": "x"}', None, None, None, None, None, None),
+         None, None, "not json", "3.0", 3, None, '{"v": "x"}', None, None, None, None, None, None, None, None),
         (6, "Ada Lovelace", "Love", 3, 7, -3, -8.0, None, -1, 0, 1, 1114112, "[ab]1", "123", "15%",
-         "Paid Later", "[a", None, "10", 1, "2025-02-10 08:00:00", '{"v": 0}', None, None, None, None, None, None),
+         "Paid Later", "[a", None, "10", 1, "2025-02-10 08:00:00", '{"v": 0}', None, None, None, None, None, None, None, None),
         (7, "x\U0001F600y", "\U0001F600", -9, -7, 7, -1.5, 2.0, 2, None, None, 57343, "a1", "١٢٣", "150",
-         "x", "%", P7, "1.5", 2, "2025-03-15 00:00:00", '{"v": false}', None, None, None, None, None, None),
+         "x", "%", P7, "1.5", 2, "2025-03-15 00:00:00", '{"v": false}', None, None, None, None, None, None, None, None),
         (8, "ab", "", 1, 0, 1, 0.0, 1.0, None, None, 4, 1114111, "a*?1", "admin", "x",
-         "late paid", "a*", "{}", "1", 1, "2025-01-01 00:00:00", '{"v": "2024-02-29"}', None, None, None, None, None, None),
+         "late paid", "a*", "{}", "1", 1, "2025-01-01 00:00:00", '{"v": "2024-02-29"}', None, None, None, None, None, None, None, None),
         (9, "abc", "z", -1, None, -1, 27.0, -3.0, 0, -3, None, 233, "ab\n", "Adele", "USD USD",
-         "a\nb", None, P9, "02", 2, "2025-06-30 18:30:00", '{"v": "2024-02-29 10:00:00"}', None, None, None, None, None, None),
+         "a\nb", None, P9, "02", 2, "2025-06-30 18:30:00", '{"v": "2024-02-29 10:00:00"}', None, None, None, None, None, None, None, None),
         (10, "Ünïcode", None, 5, 8, 4, 0.25, 0.5, 7, 1, 3, 97, "1_2", "c:\\x1", "",
-         "", "1\\_", P10, "x", None, "2025-03-01 00:00:00", '{"v": 12}', None, None, None, None, None, None),
+         "", "1\\_", P10, "x", None, "2025-03-01 00:00:00", '{"v": 12}', None, None, None, None, None, None, None, None),
     ],
 )
 LIB_DECIMAL = "DECIMAL(10,3)"
@@ -104,6 +120,16 @@ def lib_dataset(*, data_source: str = "test") -> SlayerDataset:
         fields=[DatasetField(name=c, datatype=types[k], primary_key=c == "id", db_type=LIB_DECIMAL if k == "DECIMAL" else None)
                  for c, k in LIB.columns],
     )
+
+
+def derived_type(expr: str, *, dialect: str, decimal: Iterable[str] = ()) -> Optional[DataType]:
+    """The logical type ``expr`` derives over ``lib`` on ``dialect`` (``decimal``: columns typed DECIMAL)."""
+    dataset = lib_dataset()
+    dataset.fields = [f.model_copy(update={"datatype": DataType.DECIMAL}) if f.name in decimal else f
+                      for f in dataset.fields]
+    scope = DatasetScope(population=dataset)
+    bundle = ResolvedSourceBundle(dialect=dialect, population=dataset)
+    return SlotTyping(scope=scope, bundle=bundle).value_type(bind_expr(parse_expr(expr), scope=scope, bundle=bundle).value_key)
 
 
 # --------------------------------------------------------------------------- #
@@ -157,14 +183,14 @@ def pg_div(a: float, b: float) -> Optional[float]:
     return None if b == 0 else math.trunc(a / b)
 
 
-def pg_greatest(*args: Any) -> Any:
-    present = [a for a in args if a is not None]
-    return max(present) if present else None
+@_nulls
+def greatest_of(*args: Any) -> Any:
+    return max(args)
 
 
-def pg_least(*args: Any) -> Any:
-    present = [a for a in args if a is not None]
-    return min(present) if present else None
+@_nulls
+def least_of(*args: Any) -> Any:
+    return min(args)
 
 
 @_nulls
@@ -285,6 +311,11 @@ def _ts(row: dict[str, Any]) -> Optional[datetime]:
     return None if row["ts"] is None else datetime.fromisoformat(row["ts"])
 
 
+def _day(row: dict[str, Any]) -> Optional[date]:
+    t = _ts(row)
+    return None if t is None else t.date()
+
+
 def _month(row: dict[str, Any]) -> Optional[date]:
     t = _ts(row)
     return None if t is None else date(t.year, t.month, 1)
@@ -376,9 +407,17 @@ def _math_cases() -> list[Case]:
         _v("atan2", ["atan2"], "atan2(lib.y, lib.x)",
            every(lambda r: None if r["x"] is None or r["y"] is None else math.atan2(r["y"], r["x"]))),
         _v("cbrt", ["cbrt"], "cbrt(lib.x)", every(lambda r: cbrt(r["x"]))),
-        _v("greatest|nulls", ["greatest"], "greatest(lib.a, lib.b, lib.c)", every(lambda r: pg_greatest(r["a"], r["b"], r["c"]))),
-        _v("least|nulls", ["least"], "least(lib.a, lib.b, lib.c)", every(lambda r: pg_least(r["a"], r["b"], r["c"]))),
-        _v("greatest|two", ["greatest"], "greatest(lib.a, lib.b)", every(lambda r: pg_greatest(r["a"], r["b"]))),
+        _v("greatest|nulls", ["greatest"], "greatest(lib.a, lib.b, lib.c)", every(lambda r: greatest_of(r["a"], r["b"], r["c"]))),
+        _v("least|nulls", ["least"], "least(lib.a, lib.b, lib.c)", every(lambda r: least_of(r["a"], r["b"], r["c"]))),
+        _v("greatest|two", ["greatest"], "greatest(lib.a, lib.b)", every(lambda r: greatest_of(r["a"], r["b"]))),
+        _v("least|two-last-null", ["least"], "least(lib.c, lib.b)", every(lambda r: least_of(r["c"], r["b"]))),
+        _v("greatest|decimal", ["greatest"], "greatest(lib.d, lib.g)", only({1: 1234.567})),
+        _v("least|double", ["least"], "least(lib.x, lib.y)", every(lambda r: least_of(r["x"], r["y"]))),
+        _v("greatest|date", ["greatest"], "greatest(CAST(lib.ts AS DATE), DATE '2025-03-10')",
+           every(lambda r: greatest_of(_day(r), date(2025, 3, 10)))),
+        _v("greatest|date-timestamp", ["greatest"], "greatest(CAST(lib.ts AS DATE), lib.ts)", every(_ts)),
+        _v("least|date-timestamp", ["least"], "least(CAST(lib.ts AS DATE), lib.ts)",
+           every(lambda r: None if (day := _day(r)) is None else datetime.combine(day, datetime.min.time()))),
         _v("nullif", ["nullif"], "nullif(lib.qty, 0)", every(lambda r: None if r["qty"] == 0 else r["qty"])),
         _v("coalesce", ["coalesce"], "coalesce(lib.p, 'zz')", every(lambda r: "zz" if r["p"] is None else r["p"])),
         _v("ifnull", ["ifnull"], "ifnull(lib.a, -100)", every(lambda r: -100 if r["a"] is None else r["a"])),
@@ -439,6 +478,9 @@ def _date_cases() -> list[Case]:
         _f("current_date", ["current_date"], "date_diff('day', lib.ts, current_date()) > 0",
            [rid for rid, r in ROWS.items() if r["ts"] is not None]),
         _f("now", ["now"], "lib.ts < now()", [rid for rid, r in ROWS.items() if r["ts"] is not None]),
+        _f("current_time", ["current_time"],
+           "CAST(lib.ts AS TIME) <= current_time() OR CAST(lib.ts AS TIME) > current_time()",
+           [rid for rid, r in ROWS.items() if r["ts"] is not None]),
         _v("iif", ["iif"], "iif(lib.qty > 1, 'many', 'few')",
            every(lambda r: "many" if r["qty"] is not None and r["qty"] > 1 else "few")),
     ]
@@ -607,29 +649,94 @@ def _coercion_cases() -> list[Case]:
         _v("coerce|boolean-stays-numeric", ["*"], "(lib.qty > 1) * 2",
            every(lambda r: None if r["qty"] is None else 2 * int(r["qty"] > 1))),
         _v("coerce|greatest", ["greatest"], "greatest(lib.num_txt, 5)",
-           every(lambda r: pg_greatest(num_text(r["num_txt"]), 5))),
-        _v("coerce|least", ["least"], "least(lib.num_txt, 5)", every(lambda r: pg_least(num_text(r["num_txt"]), 5))),
+           every(lambda r: greatest_of(num_text(r["num_txt"]), 5))),
+        _v("coerce|least", ["least"], "least(lib.num_txt, 5)", every(lambda r: least_of(num_text(r["num_txt"]), 5))),
     ]
 
 
 def _numeric_semantics_cases() -> list[Case]:
-    """True division of INT operands; two-argument ``round`` ties on DECIMAL away from zero, negative digits included."""
+    """True division of INT operands; ``round`` ties away from zero on DECIMAL and DOUBLE, one argument and negative digits included."""
     return [
         _v("divide|int-operands", ["/"], "lib.k / 2", only({1: 2.5, 2: -2.5, 3: 2.0})),
         _v("round|decimal-tie-scale-0", ["round"], "round(lib.d, 0)", only({1: 3, 2: -3})),
         _v("round|decimal-tie-scale-2", ["round"], "round(lib.e, 2)", only({1: 0.13, 2: -0.13})),
         _v("round|int-negative-digits", ["round"], "round(lib.h, -2)", only({1: 1300, 2: -1300, 3: 1200})),
         _v("round|decimal-negative-digits", ["round"], "round(lib.g, -1)", only({1: 1230})),
+        _v("round|double-ties-scale-0", ["round"], "round(lib.fh, 0)", only({1: 3, 2: -3, 3: 0, 4: 2})),
+        _v("round|double-ties-scale-2", ["round"], "round(lib.fe, 2)", only({1: 0.13, 2: -0.13})),
+        _v("round|int-quotient-tie", ["round", "/"], "round(lib.h / 100, 0)", only({1: 13, 2: -13, 3: 12})),
+        _v("round|decimal-quotient-tie", ["round", "/"], "round(lib.d * 500 / 100, 0)", only({1: 13, 2: -13})),
+        _v("round|one-argument-double", ["round"], "round(lib.fh)", only({1: 3, 2: -3, 3: 0, 4: 2})),
+        _v("round|one-argument-int", ["round"], "round(lib.i)", every(lambda r: r["i"])),
+        _v("round|double-near-max", ["round"], "round(lib.fh * 1E307, 2)",
+           every(lambda r: None if r["fh"] is None else r["fh"] * 1e307)),
+        _v("round|double-past-every-digit", ["round"], "round(lib.fh, 400)", every(lambda r: r["fh"])),
+        _v("round|double-left-of-every-digit", ["round"], "round(lib.fh, -400)",
+           every(lambda r: None if r["fh"] is None else 0)),
+        _v("round|double-column-digits-left-of-every-digit", ["round"], "round(lib.fh, lib.k - 400)",
+           every(lambda r: None if r["fh"] is None or r["k"] is None else 0)),
+        _v("round|double-column-digits-far-left", ["round"], "round(lib.fh, lib.k - 300)", only({1: 0, 2: 0, 3: 0})),
+        _v("round|double-column-negative-digits-tie", ["round"], "round(lib.fh * 10, lib.k - 6)",
+           only({1: 30, 2: 0, 3: 0})),
+    ]
+
+
+@_nulls
+def trunc_to(x: float, d: int) -> float:
+    """``x`` truncated toward zero to ``d`` fractional digits."""
+    scale = Decimal(10) ** -d
+    return float((Decimal(str(x)) / scale).to_integral_value(rounding="ROUND_DOWN") * scale)
+
+
+def _ossie_cases() -> list[Case]:
+    x = lambda r: r["x"]  # noqa: E731
+    word = lambda r: r["word"]  # noqa: E731
+    return [
+        _v("zeroifnull|int", ["zeroifnull"], "zeroifnull(lib.a)", every(lambda r: 0 if r["a"] is None else r["a"])),
+        _v("zeroifnull|double", ["zeroifnull"], "ZEROIFNULL(lib.x)", every(lambda r: 0.0 if x(r) is None else x(r))),
+        _v("nullifzero", ["nullifzero"], "nullifzero(lib.b)", every(lambda r: None if r["b"] in (0, None) else r["b"])),
+        _v("radians", ["radians"], "radians(lib.x)", every(lambda r: None if x(r) is None else math.radians(x(r)))),
+        _v("degrees", ["degrees"], "degrees(lib.x)", every(lambda r: None if x(r) is None else math.degrees(x(r)))),
+        _v("trunc|digits", ["trunc", "/"], "trunc(lib.x / 3, 2)",
+           every(lambda r: None if x(r) is None else trunc_to(x(r) / 3, 2))),
+        _v("trunc|column-digits", ["trunc"], "trunc(lib.x, lib.n)", every(lambda r: trunc_to(x(r), r["n"]))),
+        _v("trunc|decimal-negative-digits", ["trunc"], "trunc(lib.g, -1)", only({1: 1230})),
+        _v("trunc|decimal-digits", ["trunc"], "trunc(lib.g, 2)", only({1: 1234.56})),
+        _v("trunc|decimal-zero-digits", ["trunc"], "trunc(lib.d, 0)", only({1: 2, 2: -2})),
+        _v("truncate", ["truncate"], "TRUNCATE(lib.x, 1)", every(lambda r: trunc_to(x(r), 1))),
+        _v("regexp_count|plain", ["regexp_count"], "regexp_count(lib.word, 'a')",
+           every(lambda r: None if word(r) is None else word(r).count("a"))),
+        _v("regexp_count|flag-i", ["regexp_count"], "REGEXP_COUNT(lib.word, 'a', 'i')",
+           every(lambda r: None if word(r) is None else word(r).lower().count("a"))),
+        _v("regexp_count|class", ["regexp_count"], "regexp_count(lib.code, '[0-9]')",
+           every(lambda r: None if r["code"] is None else sum(ch in "0123456789" for ch in r["code"]))),
+        _v("regexp_count|alternation", ["regexp_count"], "regexp_count(lib.word, 'aa|ad')",
+           every(lambda r: None if word(r) is None else word(r).count("ad"))),
+        _v("if", ["if"], "IF(lib.qty > 1, 'many', 'few')",
+           every(lambda r: "many" if r["qty"] is not None and r["qty"] > 1 else "few")),
+        _v("nvl", ["nvl"], "NVL(lib.a, -100)", every(lambda r: -100 if r["a"] is None else r["a"])),
+        _v("nvl2", ["nvl2"], "NVL2(lib.a, 'y', 'n')", every(lambda r: "n" if r["a"] is None else "y")),
+        _v("startswith", ["startswith"], "STARTSWITH(lib.s, 'a/')",
+           every(lambda r: None if r["s"] is None else r["s"].startswith("a/"))),
+        _v("endswith", ["endswith"], "ENDSWITH(lib.s, 'c')",
+           every(lambda r: None if r["s"] is None else r["s"].endswith("c"))),
+        _v("charindex", ["charindex"], "CHARINDEX(lib.p, lib.s)", every(lambda r: pg_strpos(r["s"], r["p"]))),
+        _v("to_date", ["to_date"], "TO_DATE(json_value(lib.payload, '$.d'))", only({10: date(2024, 2, 29)})),
+        _v("to_timestamp", ["to_timestamp"], "TO_TIMESTAMP(json_value(lib.payload, '$.t'))",
+           only({10: datetime(2024, 2, 29, 10, 0)})),
+        _f("timestamp_ntz", ["TIMESTAMP_NTZ"], "lib.ts >= TIMESTAMP_NTZ '2025-03-01 00:00:00'", [1, 2, 3, 7, 9, 10]),
+        _v("dayofweek", ["dayofweek"], "EXTRACT(DAYOFWEEK FROM lib.ts)", _on_ts(lambda t: t.isoweekday())),
+        _v("millisecond", ["millisecond"], "date_part('millisecond', lib.ts)", _on_ts(lambda t: t.microsecond // 1000)),
     ]
 
 
 def library_cases() -> list[Case]:
     return [*_string_cases(), *_math_cases(), *_date_cases(), *_like_cases(), *_regex_cases(),
-            *_json_cases(), *_returning_cases(), *_coercion_cases(), *_numeric_semantics_cases()]
+            *_json_cases(), *_returning_cases(), *_coercion_cases(), *_numeric_semantics_cases(), *_ossie_cases()]
 
 
 def required_names() -> frozenset[str]:
-    return frozenset(SCALAR_SPECS) | NEW_FUNCTIONS | SPELLINGS | OPERATORS
+    return frozenset(SCALAR_SPECS) | NEW_FUNCTIONS | SPELLINGS | OPERATORS | OSSIE_FUNCTIONS | OSSIE_SPELLINGS
 
 
 # --------------------------------------------------------------------------- #
@@ -700,7 +807,8 @@ def patch_profile(monkeypatch: Any, *, version: Optional[tuple[int, ...]] = None
     calls: list[int] = []
 
     async def fake(_self: Any) -> ServerProfile:
-        calls.append(1)
+        if not harvesting_now():
+            calls.append(1)
         if fail:
             raise ConnectionError("probe failed")
         return ServerProfile(version=version)
@@ -805,7 +913,7 @@ async def check_native_json(engine: SlayerQueryEngine, *, dataset: str = "docs",
             assert_cell(got[rid], value, where=f"{expr} id={rid}")
 
 
-REGEX_NAMES = frozenset({"regexp_like", "regexp_extract", "regexp_replace", "~", "~*", "!~", "!~*"})
+REGEX_NAMES = frozenset({"regexp_like", "regexp_extract", "regexp_replace", "regexp_count", "~", "~*", "!~", "!~*"})
 
 
 async def check_library(engine: SlayerQueryEngine, *, gated: frozenset[str] = frozenset(),

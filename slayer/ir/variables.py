@@ -110,6 +110,7 @@ def _substituted_time_dimension(td: TimeDimension, variables: Dict[str, Any]) ->
         "label": td.label,
     })
     bound._template = td.template
+    bound._written = td._written
     return bound
 
 
@@ -285,8 +286,8 @@ def _substituted_expression(col: DatasetField, sub: Callable[[str, str], str], v
     if expression is None:
         return None
     sql = bind_variables(expression.sql, variables) if expression.sql and has_bindings(expression.sql) else expression.sql
-    entries = [e.model_copy(update={"expression": sub(e.expression, label)}) for e in expression.dialects or []]
-    return expression.model_copy(update={"sql": sql, "dialects": entries or expression.dialects})
+    entries = [e.model_copy(update={"expression": sub(e.expression, label)}) for e in expression.nonportable_dialects or []]
+    return expression.model_copy(update={"sql": sql, "nonportable_dialects": entries or expression.nonportable_dialects})
 
 
 def _substituted_fields(
@@ -301,7 +302,9 @@ def _substituted_fields(
             updates["filter"] = sub(col.filter, f"Field {col.name!r} filter")
         copy = col.model_copy(update=updates)
         native = col.definition_sql if col.resolved else None
-        out.append(copy.with_native(sub(native, f"Field {col.name!r} expression")) if native is not None else copy)
+        out.append(copy.with_native(sub(native, f"Field {col.name!r} expression"), windowed=col.windowed,
+                                    states_nulls=col.states_nulls)
+                   if native is not None else copy)
     return out
 
 

@@ -38,10 +38,12 @@ FINISHERS = render_law.FINISHERS
 #: Value-layer renders of user fragments; not recorded until they are AST too.
 VALUE_LAYER_EXEMPT = render_law.VALUE_LAYER_EXEMPT
 
-#: The OSI importer's renders of an author's expression (its persisted field SQL, its extension digest).
+#: The OSI importer's renders of an author's expression (its persisted field SQL, its extension digest), and a
+#: save's renders of an author's definitions into persisted Ossie SQL.
 AUTHORING_RENDERS: tuple[tuple[str, str], ...] = (
     ("slayer.sql.ossie_dialects", "render"),
     ("slayer.sql.ossie_dialects", "_normalized"),
+    ("slayer.storage.ossie_render", "admission"),
 )
 
 GUARD_MARK = "__emitted_reparse_law__"
@@ -83,6 +85,16 @@ def recorded_renders() -> Generator[list[tuple[str, str]]]:
         yield seen
     finally:
         _OBSERVERS.remove(seen)
+
+
+@contextlib.contextmanager
+def outside_execution() -> Generator[None]:
+    """The block is part of no execution: an observer of one, such as the round-trip harvest."""
+    token = _RENDERED.set(None)
+    try:
+        yield
+    finally:
+        _RENDERED.reset(token)
 
 
 def _record(text: Any, *, kind: str) -> None:
@@ -240,6 +252,7 @@ __all__ = [
     "FINISHERS",
     "GUARD_MARK",
     "StatementReparsed",
+    "outside_execution",
     "VALIDATORS",
     "VALUE_LAYER_EXEMPT",
     "as_database",

@@ -71,8 +71,8 @@ For a query omitting `population`, when exactly one dataset of the determination
 the dataset of every other determination item along paths of Ossie steps
 (`queries/ossie-l3-binding` › The strict binding reads the model as an Ossie model) and is a
 viable candidate, that dataset SHALL be the **dimension anchor** (**Ossie precedence**, the anchor
-Ossie qualifies). Otherwise the dimension anchor SHALL be the model with the
-fewest total routed join hops among viable candidates, where a candidate is viable
+Ossie qualifies). Otherwise the dimension anchor SHALL be the **closest** viable candidate, where a
+candidate is viable
 iff every determination item binds from it under the prevailing reference grammar
 along a routed chain whose every oriented hop is provably to-one (declared
 many-to-one/one-to-one, or unique-key covered) or of unknown cardinality, an unknown hop
@@ -82,8 +82,17 @@ applies after selection (`queries/references` › The anchor is reached by its o
 to-one path): an item anchored at the candidate has an empty path; otherwise the
 candidate's routes to the item's anchor are enumerated with no precedence for a
 relationship incident to the candidate; every hop of a selected route, and of the
-item's explicit route after its anchor, MUST satisfy the hop rule above, and hops are
-counted along the full path. An item spelled by its anchor and the same item spelled as
+item's explicit route after its anchor, MUST satisfy the hop rule above. A viable candidate
+**determines** another when it reaches it along exactly one join path whose every oriented hop
+satisfies the same hop rule. A viable candidate is closest when every viable candidate it
+determines determines it back; the dimension anchor SHALL be the closest candidate when it is the
+only one and every other viable candidate reads the items through it: that candidate's path to each
+item is its path to the closest candidate followed by the closest candidate's own path to the item.
+Several closest candidates — one-to-one twins, which determine each other, included — leave the
+dimension anchor undefined, and so does a viable candidate that reads an item around the only
+closest one; the refusal SHALL then name the closest candidate and the closest of the candidates
+reading around it. The number of hops SHALL NOT decide between candidates.
+An item spelled by its anchor and the same item spelled as
 its full path from a candidate SHALL yield the same dimension anchor, or fail closed
 identically.
 Determination items SHALL be the query's dimensions and time dimensions only (for
@@ -96,9 +105,10 @@ of the population as its spine factor (`queries/time-spine`), and this rule
 infers only the factor P from the remaining items.
 When no candidate is viable and the determination items fall into groups with no join path
 between any two of them, the dimension anchor SHALL be the product of each group's own
-dimension anchor. With no determination items the dimension anchor SHALL be the unit, one row
-with no columns. Tied minimal candidates, or connected items no candidate determines, leave the
-dimension anchor undefined.
+dimension anchor. A connected group no candidate determines SHALL take its linkage (› A connected
+group no dataset determines is linked). With no determination items the dimension anchor SHALL be
+the unit, one row with no columns. Several closest candidates, or members linked by more than one
+join path, leave the dimension anchor undefined.
 
 #### Scenario: Canonical default picks the coarse side
 
@@ -174,9 +184,20 @@ dimension anchor undefined.
 - **WHEN** `x`, `y` and `z` are joined many-to-one in a directed cycle `x → y → z → x`
   and a query without `population` has `dimensions=[x.v, y.v, z.v]`
 - **THEN** the dimension anchor is undefined and the dimension-only query fails closed,
-  because `x`, `y` and `z` each determine every item along their to-one paths with the same
-  number of hops; the same query with `population="x"` executes, reading `z.v` through
-  `x → y → z`
+  because `x`, `y` and `z` each determine every item and each other, so all three are closest;
+  the same query with `population="x"` executes, reading `z.v` through `x → y → z`
+
+#### Scenario: A candidate reading a dimension around the closest one is a tie
+
+- **WHEN** `orders → customers` and `orders → stores` are many-to-one, `accounts → customers` is
+  one-to-one, a second relationship `accounts → customers` (`referrer`) is many-to-one,
+  `accounts → stores` is many-to-one, and a query without `population` has
+  `dimensions=[customers.name, stores.name]`
+- **THEN** the dimension anchor is undefined and the query fails closed naming `customers` and
+  `orders`: `accounts` is no candidate, because its two relationships to `customers` make
+  `customers.name` ambiguous from it; `orders` determines `customers` but reads `stores.name` by
+  its own relationship, not through `customers`; `population="customers"` pairs each customer with
+  its account's store and `population="orders"` with the stores of its orders
 
 #### Scenario: Unconnected dimension groups take a product
 
@@ -184,6 +205,13 @@ dimension anchor undefined.
   no join path connects `tickets` to `customers`, and it has no metrics
 - **THEN** the dimension anchor is `customers × tickets` and the rows are every region paired
   with every priority
+
+#### Scenario: A connected group no dataset determines is linked
+
+- **WHEN** over the linkage seed a query without `population` has
+  `dimensions=[orders.id, supplies.id]` and no metrics
+- **THEN** the dimension anchor is the linkage of `orders` and `supplies` through `items` and
+  `products`, and the rows are its four cells
 
 #### Scenario: An unknown-cardinality hop counts by association
 
@@ -200,7 +228,7 @@ dimension anchor undefined.
   `dimensions=[a.id, b.name]` and no metrics
 - **THEN** the dimension anchor is `a`, the only dimension dataset that reaches the other along
   Ossie steps, and the rows are each `a` row with the `b.name` it reaches through `p` and `q`,
-  under every conformance; `b` is not chosen though its total hops are fewer
+  under every conformance; `b` is not chosen
 
 #### Scenario: Ossie settles a tie between candidates
 
@@ -214,16 +242,34 @@ dimension anchor undefined.
 
 - **WHEN** two or more datasets of the determination items each reach every other's dataset along
   Ossie steps
-- **THEN** Ossie precedence does not apply and the dimension anchor follows the fewest-hops rule
-  above
+- **THEN** Ossie precedence does not apply and the dimension anchor is the closest viable candidate
+  per the rule above
+
+#### Scenario: Two candidates neither of which determines the other leave the anchor undefined
+
+- **WHEN** `a → x`, `a → y`, `b → p → x` and `b → q → y` are many-to-one, `a` holds the pairs
+  (x1, y1) and (x2, y2) and `b` the pair (x1, y2), and a query without `population` has
+  `dimensions=[x.v, y.w]` and no metrics, then instead the computed dimension `x.v || '-' || y.w`
+- **THEN** both fail with the population-inference tie error naming `a` and `b`, though `a` reaches
+  the dimensions in fewer hops; with `population="a"` they answer x1–y1 and x2–y2, with
+  `population="b"` x1–y2
+
+#### Scenario: An unknown-cardinality hop orders candidates by association
+
+- **WHEN** `customers → regions` is many-to-one, `orders` joins `customers` by a relationship with no
+  declared cardinality and no covering unique key, and a query without `population` has
+  `dimensions=[customers.regions.name]` and no metrics
+- **THEN** the dimension anchor is `customers`: `orders` determines `customers` by association, so
+  it is not closest
 
 ### Requirement: Inference fails closed
 
 A query omitting `population` SHALL raise a typed population-inference error — with a stable
 message prefix and the reason, candidates, and datasources in its payload — when it needs an
-undefined dimension anchor: several viable candidates tie at the minimum (named), connected
-determination items no candidate determines (per-candidate reasons), or a determination item's
-join path is ambiguous from every otherwise-viable candidate. A query needs its dimension anchor
+undefined dimension anchor: several closest viable candidates (the tie reason, naming each), members
+linked by more than one join path (the ambiguous-linkage reason, listing the paths and advising to
+spell a member along the intended route), or a determination item's join path is
+ambiguous from every otherwise-viable candidate. A query needs its dimension anchor
 when it has no metrics, when a metric has no full-grain aggregate operand, or when it lists raw
 rows. A query whose every metric has a full-grain operand SHALL execute whatever its dimension
 anchor, reporting `population` as `null` when that anchor is undefined. Datasource scoping finding
@@ -231,13 +277,27 @@ zero or several candidate datasources SHALL fail closed (named). A query with me
 dimensions SHALL NOT raise an error for lack of determination items: its rows are the unit. A
 query whose only dimensions are on the spine SHALL NOT raise the nothing-to-infer error: its P is
 the one-row unit. A stage query omitting `population` whose dimensions, filters or metrics are anchored at sibling
-stage names SHALL fail closed with a diagnostic naming the sibling.
+stage names, or reach a sibling stage by a hop (`queries/references` › A query reference is anchored at its first
+segment), SHALL be inferred as any root-less query is, each such sibling standing in as the dataset its schema
+defines (`queries/multi-stage` › A stage is read as the dataset its schema defines): its output columns, its grain
+as a key, its inherited stage edges, and the relationships the query's `extensions` give it; a sibling read outside
+the dimensions SHALL NOT anchor the rows (› A sibling stage read outside the dimensions never anchors the rows). A
+stored query-backed model SHALL stand in the same way: its stored fields, its saved relationships, and the edges its
+final stage inherits. A sibling stage at which no item of the query anchors SHALL NOT be a candidate. A stored stage
+that omits `population` SHALL be inferred by the same rule whenever it runs, and SHALL fail closed the same way.
 
 #### Scenario: Tie names the candidates
 
-- **WHEN** two viable candidates tie at the minimal total routed hops and the query has no
-  metrics
+- **WHEN** two viable candidates are each closest — neither determines the other, or each
+  determines the other — and the query has no metrics
 - **THEN** the error names both and asks for an explicit `population`
+
+#### Scenario: An ambiguous linkage lists its paths
+
+- **WHEN** over the store variant of the linkage seed a query without `population` groups by
+  `orders.id` and `supplies.id`
+- **THEN** the error's reason is the ambiguous linkage, it lists both paths, and it advises spelling a
+  member along the intended route
 
 #### Scenario: Nothing to infer from
 
@@ -252,16 +312,43 @@ stage names SHALL fail closed with a diagnostic naming the sibling.
 
 #### Scenario: Sibling-anchored stage refs
 
-- **WHEN** a stage in a multi-stage query omits `population` and its dimensions, filters or metrics
-  are anchored at a sibling stage's name
-- **THEN** the error tells the author to name that sibling as the stage's
-  `population`
+- **WHEN** a query list holds stages `carriers` (distinct carrier codes), `names` (code and name) and `operated`
+  (flight id and carrier code), and a final query omitting `population` with dimension `names.v`, metric
+  `count(operated.r0)` and extension relationships `carriers → names` and `operated → carriers`, both declared to-one
+- **THEN** it returns the rows the same query over the datasets returns (`American 4`, `Delta 2`, no row for the
+  carrier with no flight), and reports the inferred population by the stage's name
+
+#### Scenario: A time dimension or a partition key on a sibling is a dimension
+
+- **WHEN** a stage omitting `population` has a time dimension on a sibling stage's column, or a computed
+  dimension `sum(orders.amount, partition_by=[isl.code])` whose partition key reads the sibling `isl`
+- **THEN** each is inferred with the sibling standing in as a dataset, returning the rows, population and warnings
+  the same query over a stored dataset holding the sibling's rows returns
+
+#### Scenario: A hop into a sibling stage without a population
+
+- **WHEN** a stage in a multi-stage query omits `population` and a dimension, time dimension or partition key reaches
+  the sibling stage `sx` by the hop `a.sx`
+- **THEN** it is inferred over `a`, with the outcome the same stage with `population: a` has
 
 #### Scenario: An undefined anchor a query does not need
 
-- **WHEN** a query without `population` has dimensions whose minimal candidates tie, and only
+- **WHEN** a query without `population` has dimensions with several closest candidates, and only
   metrics whose homes determine every dimension
 - **THEN** it executes, its rows are the metrics' cells, and it reports `population` `null`
+
+#### Scenario: A stored unpinned stage with a tie fails closed when run
+
+- **WHEN** a stored query-backed model whose stage omits `population` without
+  `population_inferred` groups by `x.v` and `y.w`, which `a` and `b` each determine while neither
+  determines the other, runs by name
+- **THEN** it fails with the population-inference tie error naming `a` and `b`; with the stage
+  naming `population: "a"` it runs
+
+#### Scenario: A sibling grouped by an edge's key ties with its target
+
+- **WHEN** a stage `s1` groups `orders` by `customer_id` only, and a query without `population` reads `s1.customer_id` and `customers.region`
+- **THEN** it is refused with the tie error naming `s1` and `customers`, since the edge `s1` inherits to `customers` is one-to-one; with `population: "s1"` it runs
 
 ### Requirement: Datasource scoping for root-less queries
 
@@ -271,8 +358,9 @@ dimensions, field-typed filters and metrics, a saved metric counted by the datas
 definition reads; an explicit execution-level datasource argument SHALL pin scoping to that
 datasource before anchor voting. A filter reference that resolves to a saved measure —
 including one reached through a named join — SHALL NOT contribute an anchor through the filter
-to datasource scoping or to sibling-stage detection. Exactly one candidate datasource SHALL
-remain, else inference fails closed naming them.
+to datasource scoping. A reference anchored at a sibling stage SHALL scope by the datasets that
+sibling reads, never by a stored dataset sharing the sibling's name. Exactly one candidate datasource
+SHALL remain, else inference fails closed naming them.
 
 #### Scenario: Anchor intersection resolves the datasource
 
@@ -300,6 +388,13 @@ remain, else inference fails closed naming them.
 - **THEN** the sibling-stage diagnostic is not raised; inference proceeds from the
   dimensions' anchors
 
+#### Scenario: A stage naming only siblings takes their datasource
+
+- **WHEN** several datasources exist, sibling stage `s` names `population: customers`, a dataset of
+  exactly one of them, and a stage omitting `population` has no dimensions and the one metric
+  `count(s.*)`, with no datasource argument
+- **THEN** it runs in that datasource and returns one row
+
 #### Scenario: A measures-only query scopes by its metrics
 
 - **WHEN** a query without `population` and without dimensions measures `orders.total_revenue`,
@@ -318,13 +413,16 @@ Every successful model-rooted query response SHALL report the effective populati
 whether it was inferred, uniformly across normal execution, dry-run, explain, cache hits,
 refresh, and the Python client's response model. An anchored query SHALL report its named
 population. An inferred query SHALL report its dimension anchor, written `a × b` for a product,
-and `null` when the anchor is the unit or undefined. A spine population SHALL be reported as
-`time_spine × <P>` when P is a model and as `time_spine` when P is the unit; the inferred flag
+a linkage written as the datasets of its path sorted and joined by ` join ` (parenthesized when it
+is a factor of a product), and `null` when the anchor is the unit or undefined. A spine population
+SHALL be reported as `time_spine × <P>` when P is a model or a linkage (a linkage parenthesized) and
+as `time_spine` when P is the unit; the inferred flag
 SHALL be true iff the query is inferred (a spine-only query counts as inferred unless it named
 `population: time_spine`). Every response SHALL also carry `row_sources`, a sorted, deduplicated
 list of canonical dataset names (a stage by its query-local name): for an inferred query, the
 home of every full-grain aggregate supplying rows plus each dimension-anchor dataset whose cells
-are supplied, and exactly `["unit"]` when the query has no dimensions; for an anchored query, its
+are supplied, a linkage contributing every dataset of its path, and exactly `["unit"]` when the
+query has no dimensions; for an anchored query, its
 population; for a spine query, P only. The MCP query tool SHALL print the population and the row
 sources only when the query is inferred.
 
@@ -360,10 +458,17 @@ sources only when the query is inferred.
 - **THEN** it reports `population` `customers × tickets` and `row_sources`
   `["customers", "tickets"]`
 
+#### Scenario: A linkage is reported by its path
+
+- **WHEN** over the linkage seed a query without `population` groups by `orders.id` and
+  `supplies.id` with no metrics
+- **THEN** it reports `population` `items join orders join products join supplies` and
+  `row_sources` `["items", "orders", "products", "supplies"]`
+
 #### Scenario: Every surface carries the row sources
 
 - **WHEN** an inferred query runs normally, as a dry run, with explain, from the cache, after a
-  refresh, over REST and through the Python client
+  refresh, over REST and through the Python client, its anchor once a dataset and once a linkage
 - **THEN** every response carries the same `population`, `population_inferred` and `row_sources`
 
 ### Requirement: Root-less queries reach every query surface
@@ -384,20 +489,24 @@ The REST query endpoint and the MCP query tool SHALL accept a query without
 ### Requirement: Root recommendation follows the population rule
 
 `recommend_population` SHALL classify each resolved item by entity type: columns
-are determination items (determined, counting routed hops); saved measures,
+are determination items (determined from a candidate); saved measures,
 aggregation-suffixed items and row counts `count(<dataset>.*)` are attachments
 requiring reachability only and reported as such, a row count being an attachment
 on its anchor. An unqualified `count(*)` SHALL be refused with the typed error of
 `queries/references` › A row count names its dataset, and a bare name with the
 unknown-metric error, each suggesting the qualified spellings. Selection SHALL use
-the same rule as the dimension anchor so the two
-surfaces cannot disagree whenever the anchor is defined: a column item is determined
+the same rule as the dimension anchor — Ossie precedence, then the closest valid root — so the two
+surfaces cannot disagree whenever the anchor is a single dataset: a column item is determined
 from a candidate exactly when the dimension-anchor probe finds it viable from that
-candidate. Only when no candidate is viable and an item's probe failed solely because
+candidate. Several closest valid roots SHALL recommend no root, keeping the coverage output. Only
+when no candidate is viable and an item's probe failed solely because
 a hop or its route is ambiguous — never fanning or unreachable — SHALL
 recommendation resolve that item along its tie-break-best fan-out-free route and emit
 that full canonical path, so the recommended root executes once named as
-`population`. When the items include at least one determination item, an attachment
+`population`. When the items' dimension anchor is a linkage, no root SHALL be recommended, and the
+response warnings SHALL say that no single dataset determines the items and that a query omitting
+`population` reads their linkage, written as it is reported; no dataset of the linkage SHALL be
+offered as a root. When the items include at least one determination item, an attachment
 on a dataset that no join path connects to a candidate SHALL NOT count against that
 candidate; once a root is chosen, each such attachment SHALL be reported with the
 spelling a query rooted there uses (its anchor, `queries/unrelated-datasets`)
@@ -424,8 +533,16 @@ warnings with the remedy to name its edges.
 #### Scenario: Recommendation matches inference
 
 - **WHEN** the same dimension items are given to `recommend_population` and queried
-  without `population`
+  without `population`, their dimension anchor a single dataset
 - **THEN** the recommended root equals the reported dimension anchor
+
+#### Scenario: Linked items recommend no root
+
+- **WHEN** over the linkage seed `recommend_population` is given `orders.id` and `supplies.id`, once
+  without and once with `root_hint: items`
+- **THEN** no root is recommended, the coverage output is kept, and a warning names the linkage
+  `items join orders join products join supplies`; with the hint the infeasible-hint warning is
+  added as well
 
 #### Scenario: Ambiguity is resolved by an explicit path
 
@@ -482,25 +599,48 @@ warnings with the remedy to name its edges.
 - **THEN** it fails with the typed error saying `count(*)` names no dataset and
   suggesting `count(<dataset>.*)`
 
+#### Scenario: Two non-comparable candidates recommend no root
+
+- **WHEN** over the schema of › Two candidates neither of which determines the other leave the anchor
+  undefined `recommend_population` is given `x.v` and `y.w`, once without and once with
+  `root_hint: b`
+- **THEN** without the hint no root is recommended and the coverage output is kept; with it the root
+  is `b`
+
+#### Scenario: Recommendation follows Ossie precedence
+
+- **WHEN** over the schema of › Ossie's anchor takes precedence over fewer hops
+  `recommend_population` is given `a.id` and `b.name`
+- **THEN** the root is `a`, the dimension anchor the same items infer
+
 ### Requirement: A saved query's inferred populations are pinned at save
 
 Saving a query-backed model — through `save_dataset`, `create_dataset_from_query`, or an edit of its
-`source_queries` on any surface — SHALL store every stage that omits `population` with its
-dimension anchor written as its `population` and `population_inferred: true`, so the stored stage
-keeps the rows of its unsaved twin; stages naming `population` SHALL be stored as written. A stage
-whose dimension anchor is the unit or undefined SHALL be stored without `population`. A stage whose
+`source_queries` on any surface — SHALL store every stage that omits `population` and whose dimension
+anchor is a single dataset with that dataset written as its `population` and
+`population_inferred: true`, so the stored stage keeps the rows of its unsaved twin; stages naming
+`population` SHALL be stored as written. A stage whose dimension anchor is not a single dataset —
+the unit, a product, a linkage, or undefined — SHALL be stored without `population` and SHALL be
+inferred again whenever it runs. A stage whose
 dimension anchor shares its name with a stage of the same saved query SHALL be refused at save with
 an error naming the stage and advising to rename it. A stored stage naming `population` without
 `population_inferred` (pinned before this rule) SHALL stay anchored. A stored query-backed model
-with an unpinned stage SHALL, when run by name with a refinement, first pin that stage's dimension
-anchor as inferred from the unrefined stage, refusing the same name collision; run without a
-refinement it SHALL execute as before.
+with an unpinned stage whose unrefined dimension anchor is a single dataset SHALL, when run by name
+with a refinement, first pin that stage's dimension anchor as inferred from the unrefined stage,
+refusing the same name collision; run without a refinement it SHALL execute as before.
 
 #### Scenario: Pinned on save
 
 - **WHEN** a query-backed model is saved whose stages omit `population`
 - **THEN** the stored stages carry their dimension anchors as `population` with
   `population_inferred: true`, and running it by name returns the same rows as before saving
+
+#### Scenario: A linked stage is stored unpinned
+
+- **WHEN** over the linkage seed a query-backed model is saved whose stage omits `population`, groups
+  by `orders.id` and `supplies.id` and measures `O * S`
+- **THEN** the stored stage carries no `population`, and running the model by name returns the four
+  linked rows
 
 #### Scenario: A refinement never moves the population
 
@@ -529,15 +669,17 @@ refinement it SHALL execute as before.
 
 ### Requirement: A population is named, and typed at construction
 
-A query's `population` SHALL accept exactly one form — a saved model or stage name (a
-string) — or be omitted, and SHALL be validated when the query is constructed, before any
-engine resolution. An object without `source_name` SHALL be rejected at construction with an
-error stating that inline models are not accepted and that `population` names a stored
-model or stage, with `extensions` for query-local measures and joins. An object carrying
-`source_name` is a legacy root extension: it SHALL be converted into `extensions` as the
-`queries/extensions` capability specifies. Any other value SHALL be rejected at construction. Validation errors SHALL name the
-offending keys of the form the object was classified as. The query's JSON schema SHALL describe `population` as a
-string or null.
+A query's `population` SHALL accept exactly two forms — a saved model or stage name (a string), or a joined relation
+(`queries/joined-relations` › A population may be a joined relation) — or be omitted, and SHALL be validated when the
+query is constructed, before any engine resolution. An object carrying `alias`, or a `joins` list whose every entry
+carries `type` (an empty list included), is a joined relation; an object whose `joins` entries are relationships is a
+legacy root extension, and a `joins` list mixing the two SHALL be rejected naming the entry. Any
+other object without `source_name` SHALL be rejected at construction with an error stating that inline models are not
+accepted and that `population` names a stored model or stage, or joins them, with `extensions` for query-local measures
+and joins. Any other object carrying `source_name` is a legacy root extension: it SHALL be converted into `extensions`
+as the `queries/extensions` capability specifies. Any other value SHALL be rejected at construction. Validation errors
+SHALL name the offending keys of the form the object was classified as. The query's JSON schema SHALL describe
+`population` as a string, a joined relation, or null.
 
 #### Scenario: Extension object validates as a typed extension
 
@@ -545,6 +687,13 @@ string or null.
   `{"dataset": "orders", "metrics": [{"name": "double_amount", "expression": "sum(amount * 2)"}]}`
 - **THEN** the query's `population` is `orders`, its `extensions` hold one typed extension
   of `orders` whose `metrics` are typed objects, and the query executes exactly as before
+
+#### Scenario: Joined relation validates as a typed joined relation
+
+- **WHEN** a query is constructed with `population` =
+  `{"dataset": "orders", "alias": "o", "joins": [{"type": "left", "dataset": "customers", "alias": "c", "on": "o.customer_id = c.id"}]}`
+- **THEN** the query's `population` is a typed joined relation of `orders` as `o` and `customers` as `c`, it carries no
+  extension, and no deprecation warning is emitted
 
 #### Scenario: Inline model object is rejected
 
@@ -573,6 +722,12 @@ string or null.
 - **THEN** construction fails with a validation error naming `name`, `sql_table`, and
   `data_source` as unexpected extension keys
 
+#### Scenario: Joined relation with an unknown key is rejected
+
+- **WHEN** a query is constructed with `population` =
+  `{"dataset": "orders", "joins": [], "metrics": [{"name": "m", "expression": "sum(amount)"}]}`
+- **THEN** construction fails with a validation error naming `metrics` as an unexpected joined-relation key
+
 #### Scenario: Non-spec value is rejected
 
 - **WHEN** a query is constructed with `population` = `42` or `[1, 2]`
@@ -588,25 +743,26 @@ string or null.
 
 #### Scenario: Typed spec round-trips through serialization
 
-- **WHEN** a query holding extensions is dumped (python or JSON mode) and validated again
+- **WHEN** a query holding extensions, or a joined-relation population, is dumped (python or JSON mode) and validated
+  again
 - **THEN** the result equals the original; dumping with none-valued fields excluded adds
-  no null-valued keys, and an extension carrying only non-defaulted values dumps back to
+  no null-valued keys, and an extension or joined relation carrying only non-defaulted values dumps back to
   exactly the object the author supplied
 
 #### Scenario: Schema advertises a name or null
 
 - **WHEN** the query's JSON schema is generated
-- **THEN** `population` is described as a string or null, with no `SlayerDataset`
+- **THEN** `population` is described as a string, a joined relation, or null, with no `SlayerDataset`
   reference, `extensions` as a list of `DatasetExtension` references — and the MCP query tool's
   input schema carries the same definitions
 
 #### Scenario: REST body rejects a malformed spec at validation
 
-- **WHEN** `POST /query` carries a `population` that is neither a name nor a legacy
+- **WHEN** `POST /query` carries a `population` that is neither a name, a joined relation nor a legacy
   extension, or an extension with an unknown key
 - **THEN** the request is rejected with HTTP 422 by body validation, before the query
   reaches the engine; an inline-model body is rejected the same way, and well-formed
-  extension bodies still execute
+  extension and joined-relation bodies still execute
 
 ### Requirement: Rows of an inferred query are the row supply
 
@@ -614,15 +770,34 @@ A query omitting `population` SHALL list its **row supply**, before measure-type
 `order` and `limit`. An aggregate grouped by the query's dimensions whose home determines or
 associates each of them over a join path is **full-grain**; it supplies its cells — the dimension
 tuples its filtered home rows reach along the home's own null-extending paths, so a home row with
-no related row lands in the NULL tuple. Any other aggregate (an explicit `partition_by=`, an
-aggregate homed on an unrelated dataset, whose cell is the one empty tuple, or one that falls back
+no related row lands in the NULL tuple. Any other aggregate (an explicit `partition_by=`, a ranked
+aggregation whose grain drops its ranking key, an aggregate homed on an unrelated dataset, whose
+cell is the one empty tuple, or one that falls back
 to broadcast) has cells on a coarser grain; they SHALL extend to the cells of the dimension anchor
 agreeing with them there. A metric SHALL supply the union of its full-grain aggregate operands'
 cells, through combinations and transforms, and with none, the union of its operands' extended
-cells. The rows SHALL be the NULL-safe union of every metric's supply; with no metrics, the
+cells. A second-order aggregation (`queries/semantics` › Second-order aggregation over attached
+values) SHALL supply its operand's rows, read on the query's dimensions. Its operand's rows are
+this same row supply taken at the operand's union grain: the union of the cells of every
+constituent typed at that grain, a transform or second-order constituent contributing its own
+operand's rows by this same rule, and, when no constituent is typed at it, the union, over its
+constituents, of the cells of that grain's dimension anchor agreeing with the constituent's cells
+— never one constituent's home alone, never only the cells agreeing with every constituent, and
+never depending on the order its source writes them in; a constituent coarser than that union
+grain SHALL supply none beside one typed at it. A second-order aggregation whose operand's union
+grain is the query's dimensions SHALL return exactly the rows of its operand written as a metric,
+and report the same `row_sources`. A reference to a saved metric SHALL supply the rows of its
+formula written out, wherever in a metric it is written. The rows
+SHALL be the NULL-safe union of every metric's
+supply; with no metrics, the
 dimension anchor's cells (the rows of the query anchored at that dataset); with no dimensions,
-exactly one row. Aggregates appearing only in filters, order entries or computed dimensions SHALL
-supply nothing. Each term SHALL attach to the rows on its own grain, a cell it lacks taking its
+exactly one row. The query's metrics SHALL define the row supply: an aggregate in a filter, an
+order entry or a computed dimension SHALL read the rows it defines — the dimension anchor's cells
+when there are no metrics — and SHALL add none. An unwindowed `first` / `last` SHALL supply the same
+cells as `sum` over the same home and dimensions. A windowed aggregate SHALL supply the same cells
+as the same aggregate without `window=` over the same home and dimensions; its value in every row
+SHALL depend only on that row's cell, never on the dataset hosting the query or on the sibling
+metrics. Each term SHALL attach to the rows on its own grain, a cell it lacks taking its
 empty value. Field filters SHALL restrict every supply before its tuples are taken and SHALL NEVER
 choose the dimension anchor or a supply. Rows a row-level security policy or a model filter
 removes SHALL NOT exist for any of this: a home row reaching only such a row lands in the NULL
@@ -638,6 +813,15 @@ them. The **orphan variant** adds order O5 C9 70 open. Saved metrics `customers.
 count(*)`, `orders.total_revenue = sum(amount)`, `returns.total_returns = sum(amount)`,
 `visits.visit_count = count(*)`, `tickets.ticket_count = count(*)`. No query below names
 `population`.
+
+The **association seed**, executed on SQLite and DuckDB: `customers(id, name, credit, signup_at)`
+Ann 50 2024-03-01, Bob 70 2024-02-01, Cy 60 2024-01-15, Eve NULL 2024-04-01, Fay 25 2024-05-01;
+`orders(id, customer_id, status, amount, ordered_at)` 1 Ann open 30 2024-03-01, 2 Bob paid 5
+2024-02-01, 3 Cy open 60 2024-04-01, 4 Cy paid 8 2024-01-10, joined many-to-one to `customers`;
+`order_items(id, order_id, product_id, qty)` items of orders 1 (P1), 2 (P2) and 4 (P2), joined
+many-to-one to `orders` and to `products(id, category)` P1 food, P2 toys, P5 books. Eve and Fay
+have no orders; order 3 has no items. A `window='60d'` frame of a month bucket holds the rows whose
+time lies in `[bucket_end − 60 days, bucket_end)`.
 
 #### Scenario: A dimension value no metric reaches is not a row
 
@@ -678,6 +862,22 @@ count(*)`, `orders.total_revenue = sum(amount)`, `returns.total_returns = sum(am
   with the filter `orders.amount > 100`
 - **THEN** the first returns EAST, WEST and NORTH; the second EAST and WEST, keyed
   `customers.region`, the customers restricted by association
+
+#### Scenario: Only metrics supply rows
+
+- **WHEN** a query groups by `customers.region` and measures `orders.total_revenue`, in turn with
+  the measure-typed filter `sum(returns.amount) >= 0 or orders.total_revenue > 0`, with an order
+  entry on `sum(returns.amount)`, and with the computed dimension `case when sum(returns.amount,
+  partition_by=[customers.region]) > 0 then 'y' else 'n' end`
+- **THEN** every result's regions are EAST and WEST: NORTH, which only `returns` reaches, is not a
+  row
+
+#### Scenario: A filter aggregate with no metrics reads the anchor's cells
+
+- **WHEN** a query groups by `customers.region` with no metrics and the filter
+  `sum(orders.amount) > 0`
+- **THEN** the rows are EAST and WEST: the filter reads the dimension anchor's cells EAST, WEST
+  and NORTH and removes NORTH, whose sum is NULL
 
 #### Scenario: A filter never brings rows back
 
@@ -757,3 +957,437 @@ count(*)`, `orders.total_revenue = sum(amount)`, `returns.total_returns = sum(am
 - **WHEN** a query whose rows union several homes groups by a nullable decimal, a timestamp and a
   text dimension, one home supplying only NULL tuples
 - **THEN** it executes on every dialect with each key column of one type
+
+#### Scenario: An associated ranked metric supplies the tuples its home rows reach
+
+- **WHEN** over the association seed a query groups by `orders.status` and measures
+  `last(customers.credit, customers.signup_at)`, and another measures `sum(customers.credit)`
+- **THEN** the first's rows are open 50, paid 70 and NULL 25 — the NULL row from the customers
+  with no orders, Fay signing up latest — the same row set as the second's, on SQLite and DuckDB
+
+#### Scenario: A ranked metric adds no row its home rows do not reach
+
+- **WHEN** over the association seed a query groups by `products.category` and measures
+  `last(orders.amount)`, and another measures `sum(orders.amount)`
+- **THEN** the first's rows are food 30, toys 5 and NULL 60, with no `books` row, the same row
+  set as the second's, on SQLite and DuckDB
+
+#### Scenario: A windowed metric supplies the cells of its unwindowed twin
+
+- **WHEN** over the association seed a query groups by `products.category` and the month of
+  `orders.ordered_at` and measures `sum(customers.credit, window='60d')`, another measures
+  `count(customers.*, window='60d')`, and another `sum(customers.credit)`
+- **THEN** the first returns (food, March) 50, (toys, January) 60, (toys, February) 130, (NULL,
+  April) 60 and (NULL, NULL) NULL; the second reads 0 in (NULL, NULL), whose frame is empty; and
+  the third returns the same five rows with 50, 60, 70, 60 and 25
+
+#### Scenario: A windowed value is the same whatever hosts the query
+
+- **WHEN** over the association seed a query groups by `orders.status` and the month of
+  `customers.signup_at` and measures `count(customers.*)` and `count(customers.*,
+  window='60d')`, alone and beside `sum(orders.amount)`, and again naming `population:
+  customers`
+- **THEN** in every case both metrics read 1 in the (NULL, April) and (NULL, May) cells (Eve and
+  Fay, who have no orders), and each windowed value equals, cell by cell, its value in the query
+  naming `population: customers`
+
+#### Scenario: A windowed spine metric supplies its home's tuples
+
+- **WHEN** over the association seed a query groups by `orders.status` and the month of
+  `time_spine.timestamp` over January to June 2024 and measures only `count(customers.*,
+  window='60d')`, and again naming `population: customers`
+- **THEN** both return open, paid and NULL × January–June; NULL reads 1 in April and May and 0
+  elsewhere, open 1 in January to March, paid 1, 2, 1 in January to March, and every other cell 0
+
+#### Scenario: A second-order metric supplies every constituent's cells
+
+- **WHEN** a query groups by `customers.region` and measures only
+  `sum(coalesce(sum(returns.amount), 0) + count(orders.order_id))`, another only
+  `sum(count(orders.order_id) + coalesce(sum(returns.amount), 0))`, and another only the operand
+  `coalesce(sum(returns.amount), 0) + count(orders.order_id)`
+- **THEN** all three return EAST 28, NORTH 10 and WEST 1 and report `row_sources`
+  `["orders", "returns"]`, on SQLite and DuckDB — NORTH, which only `returns` reaches, and WEST,
+  which only `orders` reaches, both rows whichever constituent is written first
+
+#### Scenario: A nested or partitioned second-order metric supplies its constituents' cells
+
+- **WHEN** a query groups by `customers.region` and measures only, in turn,
+  `sum(sum(sum(returns.amount) + 0 * count(orders.order_id)))` and
+  `sum(sum(returns.amount) + 0 * count(orders.order_id), partition_by=customers.region)`
+- **THEN** each returns EAST 25, NORTH 10 and WEST NULL, the rows of
+  `sum(returns.amount) + 0 * count(orders.order_id)` as a metric, on SQLite and DuckDB
+
+#### Scenario: A coarser constituent of a second-order metric supplies no rows
+
+- **WHEN** a query groups by `customers.region` and measures only
+  `avg(sum(returns.amount) / sum(orders.amount, partition_by=[]))`
+- **THEN** the rows are EAST 25/650 and NORTH 10/650 — WEST, which only the coarser constituent's
+  home reaches, is not a row — on SQLite and DuckDB
+
+#### Scenario: An operand with no full-grain constituent supplies the union of its extended cells
+
+- **WHEN** with `A` = `sum(returns.amount, partition_by=[customers.region])` and `B` =
+  `count(orders.order_id, partition_by=[customers.segment])`, a query groups by `customers.region`
+  and `customers.segment` and measures only, in turn, `coalesce(A, 0) + coalesce(B, 0)`,
+  `sum(coalesce(A, 0) + coalesce(B, 0))` and `sum(coalesce(B, 0) + coalesce(A, 0))`
+- **THEN** all three return (EAST, corporate) 26, (EAST, retail) 28, (NORTH, retail) 13 and
+  (WEST, retail) 3 and report `row_sources` `["customers"]`, on SQLite and DuckDB — (WEST, retail),
+  which no return reaches, a row through `B` alone, whichever constituent is written first
+
+#### Scenario: A finer operand's rows are read on the query's dimensions
+
+- **WHEN** with `F` = `coalesce(sum(returns.amount, partition_by=[customers.customer_id]), 0) +
+  coalesce(sum(returns.amount, partition_by=[customers.region]), 0)`, a query groups by
+  `customers.region` and measures only, in turn, `sum(F)` and
+  `sum(sum(F, partition_by=[customers.region]))`, and another groups by `customers.customer_id`
+  and `customers.region` and measures only `F`
+- **THEN** the first two return EAST 75 and NORTH 20, and the third (C1, EAST) 50, (C2, EAST) 25
+  and (C4, NORTH) 20, each reporting `row_sources` `["customers"]`, on SQLite and DuckDB — C2,
+  which only the region-grain constituent reaches, counts in EAST, and WEST, whose customer
+  neither constituent reaches, is not a row
+
+#### Scenario: A saved metric inside an aggregation supplies the rows of its formula
+
+- **WHEN** the model-scoped metric `revenue_per_customer` is `sum(orders.amount) /
+  count(distinct customers.customer_id)`, and a query groups by `customers.region` and measures
+  only `max(revenue_per_customer)`, and another only `max(sum(orders.amount) /
+  count(distinct customers.customer_id))`
+- **THEN** both return EAST 175, NORTH NULL and WEST 300 and report the same `row_sources`, on
+  SQLite and DuckDB — NORTH, whose customer has no orders, a row in both
+
+### Requirement: A metric homed in one group of a product anchor broadcasts across the other groups
+
+In a query omitting `population` whose dimension anchor is a product (Dimension-determined default) and whose
+`to_many_handling` is not `error`, an aggregate
+whose home reaches by a join path only the dimensions of one group, and the time spine through its own axis, SHALL
+have its cells on those dimensions, and they SHALL extend to every cell of the dimension anchor agreeing with them
+there (Rows of an inferred query are the row supply). A metric whose aggregates are all homed in one group SHALL
+return the rows of the same query without the other groups' dimensions, each paired with every cell of the other
+groups' anchors and carrying its value there. Under `error` the query SHALL fail as `queries/unrelated-datasets` ›
+Product-anchor metrics resolve the other groups' dimensions per mode requires.
+A re-aggregation with a `window=` of its own or a written `partition_by=` on it or on an aggregate in its operand,
+and one whose operand reads more than one group, SHALL instead fail with `UnrelatedDatasetError` in every order of
+the dimension groups (until DEV-2540).
+The rows and values SHALL NOT depend
+on the order in which the query
+lists its dimension groups. A field filter reading one group SHALL restrict the homes of another group only as
+`queries/unrelated-datasets` › Filters across a product hop are one-sided associations requires. A query naming
+`population` SHALL keep refusing a dimension of a dataset no join path reaches from it
+(`queries/unrelated-datasets` › Other row-level reads across a product hop fail closed).
+
+The scenarios run on SQLite and DuckDB over the seed of Rows of an inferred query are the row supply, where
+`tickets(ticket_id PK, priority)` holds T1 high, T2 low, T3 low. The **promos variant** adds
+`promos(promo_id PK, channel)` P1 web, P2 store, with no join path to any other dataset. No query below names
+`population` unless stated.
+
+#### Scenario: A count homed in the first group broadcasts across the second
+
+- **WHEN** a query groups by `customers.region` and `tickets.priority` and measures `customers.customer_count`
+- **THEN** the rows are EAST 2, NORTH 1 and WEST 1, each once for `high` and once for `low`; the population is
+  `customers × tickets` and the row sources are `customers` and `tickets`
+
+#### Scenario: A metric reaching the first group through a join supplies only its own regions
+
+- **WHEN** the query measures `sum(orders.amount)` instead
+- **THEN** the rows are EAST 350 and WEST 300, each for `high` and for `low`, and there is no NORTH row
+
+#### Scenario: The order of the dimension groups does not matter
+
+- **WHEN** each of the two queries above lists `tickets.priority` before `customers.region`
+- **THEN** it returns the same rows and values
+
+#### Scenario: A product anchor on the spine keeps each home's buckets
+
+- **WHEN** the queries above, and one measuring `customers.customer_count / orders.total_revenue`, add the time
+  dimension `time_spine.timestamp` at month with `date_range: ["2025-01-01", "2025-02-28"]`
+- **THEN** each returns the rows of the same query without `tickets.priority`, each paired with `high` and with
+  `low` and carrying its value there: for `customers.customer_count` (EAST, January) 2, (EAST, February) 1,
+  (WEST, January) 0 and (WEST, February) 1; for `sum(orders.amount)` (EAST, January) 150, (EAST, February) 200,
+  (WEST, January) NULL and (WEST, February) 300
+
+#### Scenario: Filters on either group
+
+- **WHEN** the `customers.customer_count` query filters `tickets.priority = 'high'`, and separately
+  `customers.segment = 'retail'`, and separately `tickets.priority = 'urgent'`
+- **THEN** the first returns EAST 2, NORTH 1 and WEST 1, each for `high` only; the second EAST 1, NORTH 1 and
+  WEST 1, each for `high` and for `low`; the third returns no rows
+
+#### Scenario: Metrics of both groups, alone and combined
+
+- **WHEN** the query measures `customers.customer_count` and `tickets.ticket_count`, and another measures
+  `customers.customer_count / tickets.ticket_count`
+- **THEN** the first returns each region's customer count beside each priority's ticket count (`high` 1, `low` 2)
+  in all six rows; the second returns EAST `high` 2 and `low` 1, NORTH `high` 1 and `low` 0.5, WEST `high` 1 and
+  `low` 0.5
+
+#### Scenario: Three unconnected groups
+
+- **WHEN** over the promos variant a query groups by `customers.region`, `tickets.priority` and `promos.channel` and
+  measures `customers.customer_count`
+- **THEN** the twelve rows pair every region with every priority and every channel, each carrying the region's count
+
+#### Scenario: A named population still refuses the other group's dimension
+
+- **WHEN** the first query names `population: customers`
+- **THEN** it fails with the typed error naming `tickets`, `tickets.priority`, `customers` and the aggregate remedy
+
+### Requirement: A connected group no dataset determines is linked
+
+When no candidate is viable for a group of determination items that a join path connects, and no
+candidate is blocked only by an ambiguous route, the group's dimension anchor SHALL be its
+**linkage**, outside raw-row mode. The linkage's cells SHALL be the distinct tuples of the members'
+values over the inner join along the join path linking the members' anchors: a member value no row
+on that path links SHALL NOT be a cell, a NULL join key SHALL link nothing, a NULL member value on a
+linked chain SHALL be a tuple value like any other, and the cells SHALL NOT depend on which dataset
+of the path they are read from. Every dataset on the path SHALL be read with its model filters and
+row-level security (`queries/semantics` › Filtered datasets). The linking path SHALL be the union of
+the routes by which each member's anchor reaches every other member's anchor (`queries/references` ›
+The anchor is reached by its only to-one path); every pair's routes MUST be each other's reverse and
+their union MUST be one tree of relationship occurrences, a dataset reached along two named
+relationships counting as two occurrences; otherwise the dimension anchor is undefined and inference
+fails closed with the ambiguous-linkage reason, listing the paths. A member spelled with an explicit
+route SHALL anchor at its spelled anchor and fix only its own path. A field-typed filter SHALL
+restrict the linkage's cells by association and a measure-typed filter SHALL only mask result cells
+(`queries/semantics` › Filters). A linkage SHALL be one factor of a product of unconnected groups,
+crossed with the other factors after its own cells are formed. A linkage SHALL define cells only: a
+row-level combination of fields SHALL still need one dataset that determines every field it reads,
+linked or not, and only aggregate constituents SHALL be read over the linkage's cells. A linkage has no axis: over the time
+spine each of its cells SHALL be paired with every bucket in range (`queries/time-spine`). The
+`to_many_handling` modes SHALL govern aggregates exactly as without a linkage; a linkage itself
+SHALL never raise the error mode's refusal. Raw-row mode SHALL NOT link: its dimensions must be
+provably determined. This rule SHALL apply wherever the dimension anchor is read: an inferred
+query's rows, and the operand rows of a second-order aggregation at its union grain whatever the
+query's population.
+
+Scenario seed data (the **linkage seed**), executed on SQLite and DuckDB: `orders(id PK, ordered_at)`
+O1 2025-01-10, O2 2025-02-10, O3 2025-02-20, O4 2025-03-05; `items(id PK, order_id, sku)` I1 O1 A,
+I2 O1 B, I3 O2 B, I4 O3 C, I5 NULL A; `products(sku PK, category)` A food, B food, C toys, D toys;
+`supplies(id PK, sku, cost, name)` S1 A 2 flour, S2 A 3 salt, S3 B 5 NULL, S4 D 7 wax; `items` joined
+many-to-one to `orders` and to `products`, `supplies` joined many-to-one to `products`; `orders.ordered_at`
+is the axis of `orders`. `O` is `count(items.*, partition_by=orders.id)` and `S` is
+`sum(supplies.cost, partition_by=supplies.id)`. The linked (order, supply) cells are (O1, S1),
+(O1, S2), (O1, S3) and (O2, S3): O3's product has no supplies, I5 has no order, S4's product has no
+items. The **store variant** adds `stores(id PK)` T1, T2, `orders.store_id` (O1, O2 T1; O3, O4 T2)
+and `supplies.store_id` (S1, S2 T1; S3, S4 T2), each joined many-to-one to `stores`. The **gift
+variant** adds `items.gift_sku` (each item's own `sku`) joined many-to-one to `products` as the
+relationship `gift`. The **ticket variant** adds `tickets(id PK, priority)` K1 high, K2 low, with
+no join path to the others. No query below names `population` unless it says so.
+
+#### Scenario: A re-aggregation over a linked grain executes under every population
+
+- **WHEN** a query measures `sum(O * S)` with no dimensions, once without `population`, once with
+  `population: items` and once with `population: orders`
+- **THEN** each returns one row 25
+
+#### Scenario: A combination over a linked grain supplies the linked cells
+
+- **WHEN** a query groups by `orders.id` and `supplies.id` and measures `O * S`
+- **THEN** the rows are (O1, S1) 4, (O1, S2) 6, (O1, S3) 10 and (O2, S3) 5, and the query reports
+  `population` `items join orders join products join supplies` and `row_sources`
+  `["items", "orders", "products", "supplies"]`
+
+#### Scenario: Linked dimensions with no metrics
+
+- **WHEN** a query groups by `orders.id` and `supplies.id` with no metrics, and another groups by
+  `orders.id` and `supplies.name`
+- **THEN** the first returns the four linked cells; the second returns (O1, flour), (O1, salt),
+  (O1, NULL) and (O2, NULL)
+
+#### Scenario: A linked grain in every position
+
+- **WHEN** queries over the linkage seed measure, in turn, `max(O * S)` and `count(O * S)` with no
+  dimensions; `sum(O * S, partition_by=[orders.id, supplies.id])` grouped by `orders.id` and
+  `supplies.id`; `O * S` grouped by `orders.id` and `supplies.id` with the filter `O * S > 5`; the
+  same ordered by `O * S` descending; and, as the only dimension, the computed dimension
+  `case when O * S >= 6 then 'big' else 'small' end` measuring `count(supplies.*)`
+- **THEN** they return 10 and 4; the four linked rows with the values of `O * S`; (O1, S2) 6 and
+  (O1, S3) 10; the linked rows in the order (O1, S3), (O1, S2), (O2, S3), (O1, S1); and the rows
+  `big` and `small`
+
+#### Scenario: A row-level combination on a linked grain stays refused
+
+- **WHEN** a query over the linkage seed measures `count(supplies.*)` by the computed dimension
+  `case when supplies.cost > 2 then orders.id end`, with no population and with `population: items`
+- **THEN** both fail with the no-home refusal naming `orders.id` and `supplies.cost`
+
+#### Scenario: Filters restrict a linkage
+
+- **WHEN** the dimension-only linked query adds the field filter `products.sku <> 'A'`; when instead
+  `products` carries the model filter `sku <> 'A'`; and when the `O * S` linked query adds the field
+  filter `orders.id = 'O1'`
+- **THEN** the first two return (O1, S3) and (O2, S3); the third returns (O1, S1) 4, (O1, S2) 6 and
+  (O1, S3) 10, exactly the O1 rows of the unfiltered query
+
+#### Scenario: Members linked by two join paths fail closed
+
+- **WHEN** over the store variant a query groups by `orders.id` and `supplies.id`, and another
+  measures `sum(O * S)` with no dimensions
+- **THEN** both fail with the population-inference error of the ambiguous-linkage reason, listing the
+  path through `items` and `products` and the path through `stores`
+
+#### Scenario: An explicit route fixes a member's path
+
+- **WHEN** over the store variant a query groups by `orders.id` and `orders.items.products.supplies.id`
+  with no metrics; and over the gift variant a query groups by `orders.id` and `supplies.id`, and
+  another by `orders.id` and `orders.items.gift.supplies.id`
+- **THEN** the first returns the four linked cells; the second fails with the ambiguous-linkage
+  reason, `supplies` being linked to `items` through `products` and through `gift`; the third returns
+  the four linked cells, `products` joined under the alias `gift`
+
+#### Scenario: A linkage is one factor of a product
+
+- **WHEN** over the ticket variant a query groups by `orders.id`, `supplies.id` and
+  `tickets.priority` with no metrics
+- **THEN** the rows are the four linked cells each paired with `high` and with `low`, and the query
+  reports `population` `(items join orders join products join supplies) × tickets`
+
+#### Scenario: A linkage over the time spine
+
+- **WHEN** a query groups by the spine month, `orders.id` and `supplies.id` with
+  `date_range: ["2025-01-01", "2025-02-28"]` and no metrics
+- **THEN** the rows are the four linked cells each in January and in February, and the query reports
+  `population` `time_spine × (items join orders join products join supplies)`
+
+#### Scenario: The modes govern aggregates, not the linkage
+
+- **WHEN** `sum(O * S)` runs under each of `to_many_handling` `associate`, `error` and `broadcast`; the
+  dimension-only linked query runs under `error`; and `count(items.*)` grouped by `orders.id` and
+  `supplies.id` runs under `error`
+- **THEN** each `sum(O * S)` returns 25, the dimension-only query returns the four linked cells, and
+  the `count(items.*)` query fails with the error mode's unattributable-dimension refusal naming
+  `supplies.id`
+
+#### Scenario: Raw rows never link
+
+- **WHEN** a `distinct_dimension_values=false` query groups by `orders.id` and `supplies.id`
+- **THEN** it fails closed with the population-inference error
+
+#### Scenario: Adding a measure to a linked query
+
+- **WHEN** the `O * S` linked query adds the measure `count(supplies.*)`, and separately the measure
+  `sum(O * S)` is queried alone and beside `count(items.*)`
+- **THEN** the first keeps the four linked rows with their `O * S` values and only adds rows; the
+  `sum(O * S)` value is 25 in both
+
+#### Scenario: A linked stage feeds a main query
+
+- **WHEN** a query list's stage `pairs` groups by `orders.id` and `supplies.id` and measures `O * S`
+  named `v`, and the main query over it measures `sum(v)` and `count(*)`
+- **THEN** the main query returns 25 and 4
+
+#### Scenario: The demo's linked orders and supplies match the oracle
+
+- **WHEN** over the Jaffle Shop demo (DuckDB) with `O` and `S` as above, `sum(O * S)` runs without
+  `population`, with `population: items` and with `population: orders`, and `O * S` grouped by
+  `orders.id` and `supplies.id` runs without `population`
+- **THEN** each sum, and the row count and sum of the grouped query, equal the SQL oracle that joins
+  `items` to `supplies` on `sku`, takes the distinct (order, supply) pairs, and sums the order's item
+  count times the supply's cost over them
+
+### Requirement: A sibling stage read outside the dimensions never anchors the rows
+
+A stage omitting `population` SHALL read a sibling stage in a filter, a metric, an aggregate inside a
+computed dimension, or an order entry without the sibling-stage refusal. Its rows SHALL be its row supply
+(› Rows of an inferred query are the row supply), the sibling supplying, restricting and warning exactly as
+a stored dataset with the same rows and relationships would: unrelated, its aggregate extends to the
+dimension anchor's cells with the `unrelated_dataset` warning; reaching the dimensions over its inherited
+edges, it supplies the cells its rows reach. With no dimensions the result SHALL be exactly one row
+whatever the metrics read, and the rows and values SHALL NOT depend on the order the metrics are written
+in. A first segment naming a sibling stage SHALL read the stage even when a stored dataset shares its
+name. This SHALL hold alike for the final stage and a non-final one, for a spine query, in raw-row mode,
+and for a saved query-backed dataset run by name, which SHALL return the rows of the same list run
+directly.
+
+Scenario stages, over the row-supply seed (› Rows of an inferred query are the row supply), executed on
+SQLite and DuckDB. `isl` has `population: tickets` and the one dimension `upper(tickets.ticket_id)` aliased
+`code`: its rows are T1, T2 and T3, and no relationship reaches it. `big` has `population: orders` and the
+dimensions `orders.customer_id` and `orders.amount` aliased `amount`: it inherits `orders`' edge to
+`customers`. The reading stage names no `population`.
+
+#### Scenario: A filter on an unrelated sibling
+
+- **WHEN** the reading stage groups by `customers.region` and measures `orders.total_revenue`, with the
+  filter `isl.code = 'T1'`, and again with `isl.code = 'none'`
+- **THEN** the first returns EAST 350 and WEST 300 with a `semi_join_pushed` warning and reports
+  `population` `customers`; the second returns no rows
+
+#### Scenario: A filter on a related sibling restricts by association
+
+- **WHEN** the reading stage groups by `customers.region` and measures `returns.total_returns`, with the
+  filter `big.amount > 100`
+- **THEN** the only row is EAST 25: the returns of customers with such a `big` row
+
+#### Scenario: A filter on a sibling with no metrics
+
+- **WHEN** the reading stage groups by `customers.region` with no metrics and the filter `isl.code = 'T1'`,
+  once grouped and once with `distinct_dimension_values: false`
+- **THEN** the first returns EAST, WEST and NORTH; the second one row per customer, EAST twice
+
+#### Scenario: A metric on an unrelated sibling supplies the anchor's cells
+
+- **WHEN** the reading stage groups by `customers.region` and measures `orders.total_revenue` and
+  `max(isl.code)`, and again `max(isl.code)` alone
+- **THEN** the first returns EAST (350, T3), WEST (300, T3) and NORTH (NULL, T3); the second EAST, WEST
+  and NORTH, each T3; both with an `unrelated_dataset` warning naming the sibling's metric
+
+#### Scenario: A metric on a related sibling supplies the cells its rows reach
+
+- **WHEN** the reading stage groups by `customers.region` and measures `returns.total_returns` and
+  `max(big.amount)`
+- **THEN** the rows are EAST (25, 200), WEST (NULL, 300) and NORTH (10, NULL), with `row_sources` `big`
+  and `returns` and no `unrelated_dataset` warning
+
+#### Scenario: No dimensions returns one row in any metric order
+
+- **WHEN** the reading stage has no dimensions and measures, in turn, `max(isl.code)` alone;
+  `max(isl.code)` then `orders.total_revenue`; `orders.total_revenue` then `max(isl.code)`; and
+  `orders.total_revenue` with the filter `isl.code = 'T1'`
+- **THEN** each returns exactly one row with `row_sources` `["unit"]` and `population` `null`: T3;
+  (T3, 650); (650, T3); 650
+
+#### Scenario: An aggregate over a sibling in a filter, an order entry or a computed dimension
+
+- **WHEN** the reading stage groups by `customers.region` and measures `orders.total_revenue`, in turn with
+  the filter `max(isl.code) > 'T0'`, with an order entry on `max(isl.code)`, and with the computed
+  dimension `case when max(isl.code, partition_by=[customers.region]) > 'T0' then 'y' else 'n' end`
+- **THEN** every result's regions are EAST and WEST: the sibling adds no row
+
+#### Scenario: A sibling named like a stored dataset is read as the stage
+
+- **WHEN** a sibling named `returns` has `population: tickets` and the dimension `upper(tickets.ticket_id)`
+  aliased `code`, and the reading stage groups by `customers.region` and measures `orders.total_revenue`
+  and `count(returns.*)`; and again measures `orders.total_revenue` with the filter `returns.amount > 1`
+- **THEN** the first returns EAST (350, 3), WEST (300, 3) and NORTH (NULL, 3); the second is refused as an
+  unknown reference of stage `returns`, never with a population-inference error
+
+#### Scenario: A non-final stage reads a sibling
+
+- **WHEN** a non-final stage `mid` names no `population`, groups by `customers.region` and measures
+  `orders.total_revenue` aliased `rev` and `max(isl.code)`, and the final stage over `mid` measures
+  `sum(mid.rev)` and `count(mid.*)`
+- **THEN** the result is one row (650, 3)
+
+#### Scenario: A spine stage reads a sibling
+
+- **WHEN** the reading stage buckets `time_spine.timestamp` over a `date_range` and measures
+  `orders.total_revenue`, once with the filter `isl.code = 'T1'` and once with the second metric
+  `max(isl.code)`
+- **THEN** neither is refused, each returns one row per bucket of the range, and each bucket's revenue
+  equals that of the same stage without the sibling
+
+#### Scenario: A saved list reads a sibling as the direct run does
+
+- **WHEN** the lists of "No dimensions returns one row in any metric order" and of "A metric on an
+  unrelated sibling supplies the anchor's cells" are each saved as a query-backed dataset and run by name
+- **THEN** each save succeeds and each run returns the rows of the same list run directly
+
+#### Scenario: The demo's island
+
+- **WHEN** over the demo, stage `island` has `population: supplies` and the dimensions
+  `upper(supplies.sku)` aliased `code` and `supplies.cost` aliased `cost`, and the final stage names no
+  `population`, groups by `stores.name` and measures `count(orders.*)`, in turn with nothing else, with the
+  filter `island.cost > 1`, with the second metric `max(island.cost)`, with that second metric and no
+  dimensions, and with an order entry on `max(island.cost)`
+- **THEN** none is refused; the first, second and fifth return the stores with orders, each with the count
+  of the same query naming `population: orders`; the third returns every store, `max(island.cost)`
+  repeated on each, with an `unrelated_dataset` warning; the fourth returns one row

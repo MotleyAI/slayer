@@ -29,9 +29,12 @@ from slayer.engine.elaborate_env import (
     position_typing_context,
     type_and_split_filters,
 )
-from slayer.engine.population.home import population_crossing, resolve_aggregate_homes, row_expression_home
-from slayer.engine.cardinality.relationship_safety import crossing_local_root_predicate
+from slayer.engine.population.home import (
+    population_crossing, reads_a_linkage, resolve_aggregate_homes, row_expression_home,
+)
+from slayer.engine.cardinality.relationship_safety import crossing_local_root_predicate, query_grain_witness
 from slayer.engine.dataset_reads import datasets_read_closure
+from slayer.engine.window_columns import database_windows
 from slayer.engine.cardinality.unrelated import ProductSides
 from slayer.ir.elaborated import ConjunctTyping, ElaboratedProducer, ElaboratedQuery, ElaboratedStage
 from slayer.ir.planned import MaskTyping
@@ -48,46 +51,68 @@ def elaborate_query(
     *,
     query: SlayerQuery,
     bundle: ResolvedSourceBundle,
-    scope: Optional[DatasetScope] = None,
     stage_schemas: Optional[Dict[str, StageSchema]] = None,
     prebound: Optional[PreboundQuery] = None,
 ) -> ElaboratedStage:
     """Elaborate one user-authored query stage; ``prebound=`` skips the parse/bind
     sub-phase. Splits host-rooted filter strings into per-conjunct masks."""
     stage_schemas = stage_schemas or {}
-    if scope is None:
-        scope = resolve_scope(bundle=bundle)
     if prebound is None:
-        prebound = bind_query_inputs(query=query, bundle=bundle, scope=scope)
+        prebound = bind_query_inputs(query=query, bundle=bundle, scope=resolve_scope(bundle=bundle))
+    prebound = database_windows(prebound, bundle=bundle)
+    scope = resolve_scope(bundle=bundle)
     if scope.population is not None:
         datasets = bundle.datasets_by_name
         with unobserved():
             for dataset in datasets_read_closure(query, host=scope.population, datasets=list(datasets.values())):
                 check_dataset_filters(dataset=dataset, reachable=datasets)
     sides = ProductSides(host=scope.population, bundle=bundle) if scope.population is not None else None
-    # Splitting conjuncts never rebuilds an aggregate, so the homes resolved here serve the split prebound too.
-    homes = resolve_homes(prebound, bundle=bundle, scope=scope)
-    crossing = crossing_local_root_predicate(scope=scope, bundle=bundle, homes=homes)
-    prebound, filter_typings = type_and_split_filters(
-        prebound,
-        crossing_root=crossing if sides is None or not sides.tokens else (
-            lambda k: crossing(k) or bool(sides.crossed(k))
-        ),
-        homes=homes,
-    )
+    prebound, filter_typings, homes = _typed_filters(prebound, bundle=bundle, scope=scope, sides=sides)
     if sides is not None:
         _check_product_hops(prebound, filter_typings=filter_typings, sides=sides,
                             product_anchor=bundle.row_supply is not None and bundle.row_supply.product)
     if scope.population is not None:
         _check_population_entries(prebound, query=query, scope=scope, population=scope.population, bundle=bundle)
     check_combined_partition_keys(
-        prebound, filter_typings=filter_typings,
+        prebound, filter_typings=filter_typings, witness=query_grain_witness(scope=scope, bundle=bundle),
         order_texts=[o.raw_expression or o.field for o in query.order or []],
     )
     return ElaboratedStage(query=query, **_environment_fields(
         prebound, filter_typings=filter_typings, bundle=bundle, scope=scope,
         stage_schemas=stage_schemas, homes=homes,
     ))
+
+
+def _typed_filters(
+    prebound: PreboundQuery, *, bundle: ResolvedSourceBundle, scope: DatasetScope, sides: Optional[ProductSides],
+) -> Tuple[PreboundQuery, List[ConjunctTyping], AggregateHomes]:
+    """``prebound`` with its filters typed and split, and the homes of the aggregates it then reads."""
+    homes = resolve_homes(prebound, bundle=bundle, scope=scope)
+    crossing = crossing_local_root_predicate(scope=scope, bundle=bundle, homes=homes)
+    typed, filter_typings = type_and_split_filters(
+        prebound,
+        witness=query_grain_witness(scope=scope, bundle=bundle),
+        crossing_root=crossing if sides is None or not sides.tokens else (
+            lambda k: crossing(k) or bool(sides.crossed(k))
+        ),
+        homes=homes,
+        unrelated_read=None if sides is None else (lambda cj: next(sides.row_level_reads(cj), None)),
+    )
+    # Grounding an ungrained attached constituent rebuilds it; splitting alone never does.
+    if any(ct.constituents for ct in filter_typings):
+        homes = resolve_homes(typed, bundle=bundle, scope=scope)
+    return typed, filter_typings, homes
+
+
+def typing_bind(
+    *, query: SlayerQuery, bundle: ResolvedSourceBundle,
+) -> Tuple[PreboundQuery, AggregateHomes]:
+    """``query``'s dimensions and metrics bound and their aggregates homed, its filters and order left out and nothing
+    checked: what an inferred stage's row plan reads."""
+    bare = query.model_copy(update={"filter": None, "order": None})
+    prebound = bind_query_inputs(query=bare, bundle=bundle, scope=resolve_scope(bundle=bundle), checks=False)
+    prebound = database_windows(prebound, bundle=bundle)
+    return prebound, resolve_homes(prebound, bundle=bundle, scope=resolve_scope(bundle=bundle))
 
 
 def _check_product_hops(
@@ -139,10 +164,12 @@ def _check_row_expression_homes(prebound: PreboundQuery, *, host: SlayerDataset,
         and not any(isinstance(k, (AggregateKey, TransformKey)) for k in walk_value_keys(sp.bound.value_key))
     ]
     for key, location in positions:
-        check_row_expression_home(location=location, home=row_expression_home(
-            key=key, host_dataset=host, bundle=bundle,
-            dim_keys=dim_keys, td_keys=td_keys, active_bucket=prebound.main_time_key,
-        ))
+        home = row_expression_home(key=key, host_dataset=host, bundle=bundle, dim_keys=dim_keys, td_keys=td_keys,
+                                   active_bucket=prebound.main_time_key)
+        if home.path is None and reads_a_linkage(key=key, host_dataset=host, bundle=bundle, dim_keys=dim_keys,
+                                                 td_keys=td_keys, active_bucket=prebound.main_time_key):
+            continue
+        check_row_expression_home(location=location, home=home)
 
 
 def _check_population_entries(
@@ -190,7 +217,8 @@ def elaborate_synthesized(
     source_dataset: Optional[str] = None,
 ) -> ElaboratedProducer:
     """Elaborate a compiler-synthesized producer, typing its filters unsplit."""
-    prebound, filter_typings = type_and_split_filters(prebound, split=False)
+    prebound, filter_typings = type_and_split_filters(
+        prebound, witness=query_grain_witness(scope=scope, bundle=bundle), split=False)
     return ElaboratedProducer(
         query=StrictQueryCarrier(population=source_dataset, prebound=prebound),
         **_environment_fields(

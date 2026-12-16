@@ -6,7 +6,7 @@ import logging
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
-from typing import Any
+from typing import Any, Literal, TypeVar
 
 import yaml
 from sqlalchemy.exc import SQLAlchemyError
@@ -18,146 +18,63 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import (
-    BaseModel, ConfigDict, Field, ModelWrapValidatorHandler, PrivateAttr, ValidationError, model_validator,
+    BaseModel, ConfigDict, Field, model_validator,
 )
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from slayer import usage_reporting
 from slayer import otel
-from slayer.mcp.server import create_mcp_server
+from slayer.mcp.server import check_opened_read_only, create_mcp_server
 from slayer.core.enums import Conformance
 from slayer.core.errors import (
     AmbiguousDatasetError,
     MemoryNotFoundError,
     OssieErrorCode,
+    SemanticModelNotFoundError,
     OssieQueryError,
+    ReadOnlyStorageError,
     SchemaDriftError,
     UnknownConformanceError,
-    UnknownKeyError,
 )
 from slayer.core.ossie_conformance import parse_conformance
 from slayer.core.format import NumberFormat, encode_json
 from slayer.core.models import DatasourceConfig, SlayerDataset
-from slayer.core.query import (
-    DatasetExtension,
-    QueryRefinement,
-    SlayerQuery,
-    SourceSpec,
-    check_unique_extensions,
-    broadcast_already_warned,
-    prepare_query_input,
-    warn_fresh_broadcast,
-    without_null_version,
-)
 from slayer.core.vocabulary import deprecated_spelling
-from slayer.core.warnings import DeprecatedInputWarning, SlayerWarning
+from slayer.core.warnings import SlayerWarning
 from slayer.async_utils import run_sync
 from slayer.live_schema import ingestion as engine_ingestion
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine
 from slayer.database.client import SqlClientError
+from slayer.database.errors import DATABASE_FAILURES, database_failure_kind
+from slayer.graphql import register_name_warnings
+from slayer.graphql.route import GRAPHQL_PATH, add_graphql_route
+from slayer.graphql.settings import GraphQLSettings
+from slayer.api.query_runner import (
+    RUN_BY_NAME_FIELDS,
+    QueryInputError,
+    QueryListRequest,
+    QueryRequest,
+    refuses_unknown_key,
+    run_query,
+)
 from slayer.live_schema.schema_scope import validate_scope_args
 from slayer.inspect.service import InspectService
-from slayer.memories.help_seed import seed_help_memories
+from slayer.memories.help_seed import seed_help_memories, with_bundled_help
 from slayer.memories.service import MemoryService
+from slayer.ontology.documents import content_text, document_name
 from slayer.search.service import SearchService
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
 
 logger = logging.getLogger(__name__)
 
+__all__ = ["QueryListRequest", "QueryRequest", "create_app"]
+
 _MCP_MOUNT = "/mcp"
-
-
-class QueryRequest(BaseModel):
-    # Allow extra keys (e.g. forward-compat fields a newer client might send)
-    # to pass through to SlayerQuery's pre-validate hook.
-    model_config = ConfigDict(extra="allow")
-
-    name: str | None = None  # Run-by-name: backing query for a query-backed dataset
-    population: SourceSpec | None = None
-    extensions: list[DatasetExtension] | None = None
-    # ``metrics`` and ``dimensions`` entries are strings or ``{"metric", "alias"}`` / ``{"field", "alias"}``,
-    # validated downstream by ``SlayerQuery``.
-    metrics: list[str | dict[str, Any]] | None = None
-    dimensions: list[str | dict[str, Any]] | None = None
-    # A string entry is the ``date_trunc('<unit>', expr)`` form, coerced downstream by
-    # ``SlayerQuery``.
-    time_dimensions: list[str | dict[str, Any]] | None = None
-    filter: str | list[str] | None = None
-    order: list[dict[str, Any]] | None = None
-    limit: int | None = None
-    offset: int | None = None
-    whole_periods_only: bool | None = None
-    # Opt out of the dim-only auto-dedup GROUP BY. Default
-    # (``None`` here) keeps the v3 SlayerQuery default (``True``). Set
-    # ``False`` to emit raw rows.
-    distinct_dimension_values: bool | None = None
-    # How aggregates resolve query dimensions unattributable from their root (associate|error).
-    to_many_handling: str | None = None
-    dry_run: bool | None = None
-    explain: bool | None = None
-    variables: dict[str, Any] | None = None
-    # Run-by-name only: clauses merged into the saved query's final stage.
-    refine: QueryRefinement | None = None
-
-    _deprecated_inputs: tuple[DeprecatedInputWarning, ...] = PrivateAttr(default=())
-
-    @model_validator(mode="wrap")
-    @classmethod
-    def _prepare_query_input(cls, data: Any, handler: ModelWrapValidatorHandler["QueryRequest"]) -> "QueryRequest":
-        payloads: list[DeprecatedInputWarning] = []
-        data = without_null_version(data)
-        fresh = isinstance(data, dict) and "version" not in data
-        if isinstance(data, dict):
-            data, payloads = prepare_query_input(data)
-        request = handler(data)
-        request._deprecated_inputs = tuple(payloads)
-        if fresh:
-            warn_fresh_broadcast(request.to_many_handling)
-        return request
-
-    @property
-    def deprecated_inputs(self) -> tuple[DeprecatedInputWarning, ...]:
-        """Deprecations of the input forms converted while building this request."""
-        return self._deprecated_inputs
-
-    @model_validator(mode="after")
-    def _one_extension_per_dataset(self) -> "QueryRequest":
-        check_unique_extensions(self.extensions)
-        return self
-
-
-_RUN_BY_NAME_FIELDS = frozenset({"name", "variables", "dry_run", "explain", "refine"})
-
-
-def _refuses_unknown_key(exc: ValueError) -> bool:
-    """Whether ``exc`` is, or is a validation error raised by, an unknown-key refusal."""
-    if isinstance(exc, UnknownKeyError):
-        return True
-    return isinstance(exc, ValidationError) and any(
-        isinstance((err.get("ctx") or {}).get("error"), UnknownKeyError) for err in exc.errors())
 
 
 def _dumped(warnings: list[SlayerWarning]) -> list[dict[str, Any]]:
     return [w.model_dump(mode="json") for w in warnings]
-
-
-class QueryListRequest(BaseModel):
-    """Body shape for multi-stage DAG queries at ``POST /query``.
-
-    ``queries`` is a non-empty list of query dicts forming a DAG —
-    same shape as ``engine.execute(query=[...])`` and the MCP ``query``
-    tool's list form. Order doesn't matter; the engine auto-sorts.
-    Top-level ``variables`` / ``dry_run`` / ``explain`` apply to the
-    whole execution.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    queries: list[dict[str, Any]]
-    variables: dict[str, Any] | None = None
-    dry_run: bool | None = None
-    explain: bool | None = None
 
 
 class FieldMetadataResponse(BaseModel):
@@ -181,6 +98,8 @@ class QueryResponse(BaseModel):
     population_inferred: bool = False
     # The datasets supplying the rows (``["unit"]`` with no dimensions).
     row_sources: list[str] = []
+    # The query's zone when one is set.
+    time_zone: str | None = None
     # Advisories about the query itself — slack-normalization
     # rewrites and filters that were dropped as unreachable. One list, each
     # entry tagged with a ``kind`` discriminator the consumer switches on.
@@ -216,6 +135,52 @@ class SemanticModelRequest(BaseModel):
     name: str | None = None
     content: str | dict[str, Any] | None = None
     datasets: list[str] | None = None
+    #: ``flat`` or ``split``; unset keeps the default layout.
+    layout: Literal["flat", "split"] | None = None
+
+
+class SemanticModelEditRequest(BaseModel):
+    """Body for ``PATCH /semantic-models/{data_source}/{name}``: an in-place edit; unset keys change nothing."""
+    model_config = ConfigDict(extra="forbid")
+
+    description: str | None = None
+    ai_context: str | dict[str, Any] | None = None
+    metrics: list[dict[str, Any]] | None = None
+    remove_metrics: list[str] | None = None
+    relationships: list[dict[str, Any]] | None = None
+    remove_relationships: list[str] | None = None
+    add_datasets: list[str] | None = None
+    layout: Literal["flat", "split"] | None = None
+
+
+_T = TypeVar("_T")
+_Endpoint = TypeVar("_Endpoint", bound=Callable[..., Any])
+
+
+class DocumentRequest(BaseModel):
+    """Body for ``POST /ontologies`` and every ``PUT`` of an ontology or mapping: the Ossie document."""
+    content: str | dict[str, Any]
+
+
+class MappingRequest(DocumentRequest):
+    """Body for ``POST /ontology-mappings``: the mapping and the datasource it belongs to."""
+    data_source: str
+
+
+async def _refused_as_400(call: Awaitable[_T]) -> _T:
+    """``call``; a refusal (every ``SlayerError`` is a ``ValueError``) answers 400 with every reason."""
+    try:
+        return await call
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+def _named(text: str) -> str:
+    """The document's own ``name``; 400 when it declares none."""
+    try:
+        return document_name(text)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 class ValidateDatasetsRequest(BaseModel):
@@ -311,7 +276,9 @@ class InspectRequest(BaseModel):
 
 
 class _UsageMiddleware:
-    """Counts each REST request by its matched route template; requests under ``mounted`` count themselves."""
+    """Counts each REST request by its matched route template; requests under ``mounted`` count themselves, and a
+    ``/graphql`` request other than ``POST`` is not counted. A failure the route marks counts in place of the status
+    class."""
 
     def __init__(self, app: ASGIApp, *, mounted: str) -> None:
         self.app = app
@@ -319,7 +286,8 @@ class _UsageMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
-        if scope["type"] != "http" or not usage_reporting.is_active() or path == self.mounted or path.startswith(f"{self.mounted}/"):
+        if (scope["type"] != "http" or not usage_reporting.is_active() or path == self.mounted
+                or path.startswith(f"{self.mounted}/") or (path == GRAPHQL_PATH and scope.get("method") != "POST")):
             await self.app(scope, receive, send)
             return
         status: list[int] = []
@@ -333,16 +301,18 @@ class _UsageMiddleware:
             try:
                 await self.app(scope, receive, capture)
             except BaseException as exc:
-                self._record(scope, error=exc, dry_run=action.dry_run)
+                self._record(scope, error=exc, action=action)
                 raise
-        error = usage_reporting.HttpError(status[0]) if status and status[0] >= 400 else None
-        self._record(scope, error=error, dry_run=action.dry_run)
+        error = action.failure or (usage_reporting.HttpError(status[0]) if status and status[0] >= 400 else None)
+        self._record(scope, error=error, action=action)
 
     @staticmethod
-    def _record(scope: Scope, *, error: BaseException | None, dry_run: bool) -> None:
+    def _record(scope: Scope, *, error: BaseException | None, action: usage_reporting.Action) -> None:
         route = scope.get("route")
         token = _REPLACEMENT_ROUTES.get(route.path, route.path) if isinstance(route, APIRoute) else "other"
-        usage_reporting.record(surface="rest", token=token, error=error, dry_run=dry_run)
+        if action.introspection:
+            token = f"{token}:introspection"
+        usage_reporting.record(surface="rest", token=token, error=error, dry_run=action.dry_run)
 
 
 #: Each pre-2.0 route template, by its replacement.
@@ -388,13 +358,18 @@ def _route_twin(endpoint: Callable[..., Awaitable[Any]], *, old: str, new: str) 
     return twin
 
 
-def _add_old_routes(app: FastAPI) -> None:
-    """Serve each route of ``_OLD_ROUTES`` at its pre-2.0 template too, marked deprecated."""
+#: Each registered route's ``(method, path)`` and whether it changes stored content.
+_Declared = dict[tuple[str, str], bool]
+
+
+def _add_old_routes(app: FastAPI, *, declared: _Declared) -> None:
+    """Serve each route of ``_OLD_ROUTES`` at its pre-2.0 template too, marked deprecated, with its declaration."""
     # Snapshot first: add_api_route appends to app.routes.
     renamed = [r for r in app.routes if isinstance(r, APIRoute) and r.path in _OLD_ROUTES]
     for route in renamed:
         old = _OLD_ROUTES[route.path]
         for method in sorted(route.methods):
+            declared[(method, old)] = declared[(method, route.path)]
             app.add_api_route(
                 old,
                 _route_twin(route.endpoint, old=f"{method} {old}", new=f"{method} {route.path}"),
@@ -404,6 +379,14 @@ def _add_old_routes(app: FastAPI) -> None:
                 deprecated=True,
                 name=f"{route.name}_pre_2_0",
             )
+
+
+def _check_declared(app: FastAPI, *, declared: _Declared) -> None:
+    """Fail the build on a route registered without a write declaration."""
+    undeclared = sorted(f"{method} {r.path}" for r in app.routes if isinstance(r, APIRoute)
+                        for method in r.methods if (method, r.path) not in declared)
+    if undeclared:
+        raise RuntimeError(f"REST routes registered without a write declaration: {', '.join(undeclared)}")
 
 
 def _slayer_version() -> str:
@@ -420,16 +403,27 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     always_load_query: bool = False,
     client_factory: ClientFactory | None = None,
     host: str = "127.0.0.1",
+    graphiql: bool = False,
+    read_only_storage: bool = False,
 ) -> FastAPI:
-    """The REST app with the MCP server mounted at ``/mcp``; a loopback ``host`` keeps its DNS-rebinding check."""
+    """The REST app with the MCP server mounted at ``/mcp``; a loopback ``host`` keeps its DNS-rebinding check.
+    ``read_only_storage`` serves no write route and reads the bundled help topics."""
+    if read_only_storage and ingest_on_startup:
+        raise ValueError("read_only_storage cannot be combined with ingest_on_startup, which writes to the store.")
+    if read_only_storage:
+        check_opened_read_only(storage)
+        storage = with_bundled_help(storage)
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)
+    graphql_settings = GraphQLSettings.from_env()
+    register_name_warnings(engine)
     # Every route reads datasets, and the live database, through the server's engine.
     storage = engine.storage
     # Seed conceptual-help memories once here; the embedded MCP
     # server below is created with _seed_help=False so the pass never fires
     # twice (mirrors the ingest_on_startup single-orchestration rule).
-    run_sync(seed_help_memories(storage=storage))
+    if not read_only_storage:
+        run_sync(seed_help_memories(storage=storage))
 
     if ingest_on_startup:
         engine.run_sync(
@@ -445,24 +439,50 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             for owned in (engine, getattr(mcp, "_slayer_engine")):
                 stack.callback(owned.close)
                 stack.push_async_callback(owned.aclose)
+            # The first GraphQL schema builds in the background; a failed build fails no startup.
+            live_schema.start()
+            stack.push_async_callback(live_schema.stop)
             yield
 
     app = FastAPI(title="SLayer", version=_slayer_version(), lifespan=lifespan)
     app.add_middleware(_UsageMiddleware, mounted=_MCP_MOUNT)
     app.add_middleware(_DeprecationHeaderMiddleware)
     app.add_middleware(otel.RequestMiddleware, mounted=_MCP_MOUNT)
+    declared: _Declared = {}
+
+    def route(method: str, path: str, *, writes: bool, **kwargs: Any) -> Callable[[_Endpoint], _Endpoint]:
+        """Register a route declaring whether it changes stored content; under read-only storage a writing route is
+        not served."""
+
+        def register(endpoint: _Endpoint) -> _Endpoint:
+            declared[(method, path)] = writes
+            if not (writes and read_only_storage):
+                app.add_api_route(path, endpoint, methods=[method], **kwargs)
+            return endpoint
+
+        return register
+
+    @app.exception_handler(ReadOnlyStorageError)
+    async def _read_only_refusal(_request: Request, exc: ReadOnlyStorageError) -> JSONResponse:
+        return JSONResponse(status_code=403, content={"detail": str(exc)})
 
     # Mount MCP server over SSE at /mcp. The embedded server intentionally
     # does NOT receive `ingest_on_startup` — orchestration happens once,
     # above, so calling `create_app(ingest_on_startup=True)` doesn't fire
     # the orchestrator twice.
     mcp = create_mcp_server(
-        storage=storage, always_load_query=always_load_query, client_factory=client_factory, _seed_help=False,
+        storage=storage, always_load_query=always_load_query, client_factory=client_factory,
+        save_warning_providers=list(engine.save_warning_providers), _seed_help=False,
+        read_only_storage=read_only_storage,
     )
     mcp_app = mcp.sse_app(host=host)
     app.mount(_MCP_MOUNT, mcp_app)
+    live_schema = add_graphql_route(app, engine=engine, settings=graphql_settings, graphiql=graphiql, run=run_query)
+    # GraphQL serves queries only.
+    declared.update({(method, r.path): False for r in app.routes
+                     if isinstance(r, APIRoute) and r.path == GRAPHQL_PATH for method in r.methods})
 
-    @app.get("/health")
+    @route("GET", "/health", writes=False)
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
@@ -471,8 +491,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         as ``request`` validated them."""
         wrapper: dict[str, Any] = {}
         if isinstance(body, dict):
-            wrapper = {k: v for k, v in body.items() if k in _RUN_BY_NAME_FIELDS}
-            body = {k: v for k, v in body.items() if k not in _RUN_BY_NAME_FIELDS}
+            wrapper = {k: v for k, v in body.items() if k in RUN_BY_NAME_FIELDS}
+            body = {k: v for k, v in body.items() if k not in RUN_BY_NAME_FIELDS}
         flags = {"dry_run": bool(request.dry_run), "explain": bool(request.explain)}
         name = wrapper.get("name")
         if name is not None and body:
@@ -509,6 +529,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             population=result.population,
             population_inferred=result.population_inferred,
             row_sources=list(result.row_sources),
+            time_zone=result.time_zone,
         )
         if dry_run or explain:
             response.sql = result.sql
@@ -531,8 +552,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                 return JSONResponse(status_code=400, content={"detail": jsonable_encoder(refusal.detail())})
         return await request_validation_exception_handler(request, exc)
 
-    @app.post(
-        "/query",
+    @route(
+        "POST", "/query", writes=False,
         response_model=QueryResponse,
         responses={
             400: {"description": "Invalid query payload (e.g. missing population/name, mutually exclusive fields, validation error)."},
@@ -546,6 +567,13 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                     "run validate_datasets for the same datasource to inspect."
                 ),
             },
+            502: {
+                "description": (
+                    "The database failed: ``{\"detail\": {\"error\": \"database_error\", \"kind\": str}}``, the "
+                    "kind one of unavailable, authentication, refused, not_found, timeout or query_failed; the "
+                    "failure's message is only in the server log."
+                ),
+            },
         },
     )
     async def query(
@@ -557,71 +585,9 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             if parse_conformance(conformance) is Conformance.OSSIE_L3:
                 result, flags = await _strict_query(await http_request.json(), request=request)
                 return _query_response(result, **flags)
-            # Multi-stage DAG: body is ``{"queries": [...], "variables": ...,
-            # "dry_run": ..., "explain": ...}``. Mirrors the MCP ``query``
-            # tool's list form and ``engine.execute(query=[...])``.
-            # Engine auto-sorts the list and validates DAG invariants.
-            run_kwargs: dict[str, Any] = {}
-            # Conversions made while parsing the request body; the query built from its dump carries none.
-            request_deprecations = request.deprecated_inputs if isinstance(request, QueryRequest) else ()
-            if isinstance(request, QueryListRequest):
-                if not request.queries:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="'queries' must be a non-empty list.",
-                    )
-                dry_run = bool(request.dry_run)
-                explain = bool(request.explain)
-                run_query: Any = list(request.queries)
-                variables = request.variables or {}
-            # Run-by-name: ``{"name": "<dataset>", "refine": {...}, "variables": {...}}``
-            # runs the dataset's stored backing query, ``refine`` merged into its
-            # final stage. Any other query field (even ``null``) is rejected.
-            elif request.name is not None:
-                if request.model_fields_set - _RUN_BY_NAME_FIELDS or request.model_extra or request.deprecated_inputs:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=(
-                            "When 'name' is supplied for run-by-name, put query clauses in "
-                            "'refine' (only 'variables', 'dry_run', 'explain' and 'refine' "
-                            "are allowed)."
-                        ),
-                    )
-                dry_run = bool(request.dry_run)
-                explain = bool(request.explain)
-                run_query = request.name
-                variables = request.variables or {}
-                run_kwargs["refine"] = request.refine
-            elif "refine" in request.model_fields_set:
-                raise HTTPException(
-                    status_code=400,
-                    detail="'refine' requires 'name' (a saved query-backed dataset).",
-                )
-            else:
-                # A rootless query (no name, no population) is valid —
-                # the engine infers the population. The query must still project
-                # something, which SlayerQuery validation enforces downstream.
-                # Exactly the keys sent, nulls included, so SlayerQuery sees every key it must refuse.
-                payload = request.model_dump(exclude_unset=True)
-                # ``variables`` is consumed at execute() level, not part of
-                # SlayerQuery's filter-substitution variables (those merge
-                # automatically via the kwarg path).
-                variables = payload.pop("variables", None)
-                # ``dry_run``/``explain`` are execution-mode flags only — pop
-                # them here and pass as engine kwargs so v3 SlayerQuery
-                # (extra="forbid") doesn't reject them.
-                dry_run = bool(payload.pop("dry_run", False))
-                explain = bool(payload.pop("explain", False))
-                with broadcast_already_warned():
-                    run_query = SlayerQuery.model_validate(payload)
-            if dry_run:
-                usage_reporting.mark_dry_run()
-            usage_reporting.observe_query(run_query)
-            result = await engine.execute(
-                query=run_query, variables=variables, dry_run=dry_run, explain=explain, **run_kwargs,
-            )
-            usage_reporting.observe_executed(result)
-            return _query_response(result, dry_run=dry_run, explain=explain, deprecations=request_deprecations)
+            run = await run_query(engine=engine, body=request)
+            return _query_response(run.result, dry_run=run.dry_run, explain=run.explain,
+                                   deprecations=run.deprecations)
         except OssieQueryError as refusal:
             raise HTTPException(status_code=400, detail=refusal.detail())
         except SchemaDriftError as drift:
@@ -636,11 +602,19 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                     "original": str(drift.__cause__) if drift.__cause__ else None,
                 },
             )
+        except DATABASE_FAILURES as failure:
+            logger.exception("Database failure while running a query: %s", failure)
+            usage_reporting.mark_failed(failure)
+            raise HTTPException(
+                status_code=502, detail={"error": "database_error", "kind": database_failure_kind(failure)},
+            ) from failure
+        except QueryInputError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         except ValueError as e:
             # SlayerError subclasses ValueError; an unknown key is a malformed body (422), the rest 400.
-            raise HTTPException(status_code=422 if _refuses_unknown_key(e) else 400, detail=str(e))
+            raise HTTPException(status_code=422 if refuses_unknown_key(e) else 400, detail=str(e))
 
-    @app.get("/datasets")
+    @route("GET", "/datasets", writes=False)
     async def list_datasets(
         data_source: str | None = None,
     ) -> list[dict[str, Any]]:
@@ -660,8 +634,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             )
         return result
 
-    @app.get(
-        "/datasets/{name}",
+    @route(
+        "GET", "/datasets/{name}", writes=False,
         responses={
             404: {"description": "Dataset not found."},
             409: {
@@ -690,12 +664,12 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         if dataset is None:
             raise HTTPException(status_code=404, detail=f"Dataset '{name}' not found")
         data = dataset.model_dump(exclude_none=True)
-        if "fields" in data:
-            data["fields"] = [c for c in data["fields"] if not c.get("hidden")]
+        data["fields"] = [f.model_dump(exclude_none=True) for f in dataset.listed_fields]
+        data["metrics"] = [m.model_dump(exclude_none=True) for m in dataset.listed_metrics]
         return data
 
-    @app.post(
-        "/datasets",
+    @route(
+        "POST", "/datasets", writes=True,
         responses={400: {"description": "Dataset failed validation (e.g. user-supplied cache fields on a query-backed dataset, save-time SQL generation failure)."}},
     )
     async def create_dataset(dataset: SlayerDataset) -> dict[str, Any]:
@@ -708,8 +682,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             raise HTTPException(status_code=400, detail=str(e))
         return {"status": "created", "name": dataset.name, "warnings": _dumped(notes)}
 
-    @app.put(
-        "/datasets/{name}",
+    @route(
+        "PUT", "/datasets/{name}", writes=True,
         responses={400: {"description": "Body name does not match path name, or dataset failed validation."}},
     )
     async def update_dataset(name: str, dataset: SlayerDataset) -> dict[str, Any]:
@@ -725,9 +699,10 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             raise HTTPException(status_code=400, detail=str(e))
         return {"status": "updated", "name": name, "warnings": _dumped(notes)}
 
-    @app.delete(
-        "/datasets/{name}",
+    @route(
+        "DELETE", "/datasets/{name}", writes=True,
         responses={
+            400: {"description": "The delete would break a stored dependent, or touches hidden content."},
             404: {"description": "Dataset not found."},
             409: {
                 "description": (
@@ -752,55 +727,154 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                     f"or PUT /datasources/priority to disambiguate."
                 ),
             )
+        except ValueError as exc:  # a refusal: the delete would break a stored dependent
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not deleted:
             raise HTTPException(status_code=404, detail=f"Dataset '{name}' not found")
         return {"status": "deleted", "name": name}
 
-    @app.get("/semantic-models")
+    @route("GET", "/semantic-models", writes=False)
     async def list_semantic_models(data_source: str | None = None) -> list[dict[str, str]]:
         return [{"data_source": ds, "name": n} for ds, n in await storage.list_semantic_models(data_source=data_source)]
 
-    @app.get("/semantic-models/{data_source}/{name}", responses={404: {"description": "Semantic model not found."}})
+    @route("GET", "/semantic-models/{data_source}/{name}", writes=False, responses={404: {"description": "Semantic model not found."}})
     async def get_semantic_model(data_source: str, name: str) -> dict[str, str]:
         text = await storage.get_semantic_model_text(name, data_source=data_source)
         if text is None:
             raise HTTPException(status_code=404, detail=f"Semantic model '{data_source}.{name}' not found")
         return {"data_source": data_source, "name": name, "text": text}
 
-    @app.post("/semantic-models", responses={400: {"description": "The document was refused."}})
+    @route("POST", "/semantic-models", writes=True, responses={400: {"description": "The document was refused."}})
     async def create_semantic_model(body: SemanticModelRequest) -> dict[str, Any]:
         if body.data_source is None:
             raise HTTPException(status_code=400, detail="data_source is required")
+        notes: list[SlayerWarning] = []
         try:
             await storage.create_semantic_model(data_source=body.data_source, name=body.name, content=body.content,
-                                                datasets=body.datasets)
+                                                datasets=body.datasets, layout=body.layout, warnings_out=notes)
         except ValueError as e:  # SlayerError is a ValueError subclass
             raise HTTPException(status_code=400, detail=str(e))
-        return {"status": "created"}
+        return {"status": "created", "warnings": _dumped(notes)}
 
-    @app.put("/semantic-models/{data_source}/{name}", responses={400: {"description": "The document was refused."}})
+    @route("PUT", "/semantic-models/{data_source}/{name}", writes=True, responses={400: {"description": "The document was refused."}})
     async def replace_semantic_model(data_source: str, name: str, body: SemanticModelRequest) -> dict[str, Any]:
         if body.content is None:
             raise HTTPException(status_code=400, detail="content is required")
         text = body.content if isinstance(body.content, str) else yaml.safe_dump(body.content, sort_keys=False)
+        notes: list[SlayerWarning] = []
         try:
-            await storage.save_semantic_model_text(data_source=data_source, name=name, text=text)
+            await storage.save_semantic_model_text(data_source=data_source, name=name, text=text, warnings_out=notes)
+            if body.layout is not None:
+                await storage.edit_semantic_model(name, data_source=data_source, layout=body.layout)
         except ValueError as e:  # SlayerError is a ValueError subclass
             raise HTTPException(status_code=400, detail=str(e))
-        return {"status": "replaced", "name": name}
+        return {"status": "replaced", "name": name, "warnings": _dumped(notes)}
 
-    @app.delete("/semantic-models/{data_source}/{name}", responses={404: {"description": "Semantic model not found."}})
+    @route("PATCH", "/semantic-models/{data_source}/{name}", writes=True, responses={
+        400: {"description": "The edit was refused."}, 404: {"description": "Semantic model not found."}})
+    async def edit_semantic_model(data_source: str, name: str, body: SemanticModelEditRequest) -> dict[str, Any]:
+        notes: list[SlayerWarning] = []
+        edits = body.model_dump(exclude_unset=True)
+        try:
+            await storage.edit_semantic_model(name, data_source=data_source, warnings_out=notes, **edits)
+        except SemanticModelNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except ValueError as e:  # SlayerError is a ValueError subclass
+            raise HTTPException(status_code=400, detail=str(e))
+        return {"status": "edited", "name": name, "warnings": _dumped(notes)}
+
+    @route("DELETE", "/semantic-models/{data_source}/{name}", writes=True, responses={
+        404: {"description": "Semantic model not found."},
+        400: {"description": "The delete would break a stored dependent."}})
     async def delete_semantic_model(data_source: str, name: str) -> dict[str, Any]:
-        if not await storage.delete_semantic_model(name, data_source=data_source):
+        if not await _refused_as_400(storage.delete_semantic_model(name, data_source=data_source)):
             raise HTTPException(status_code=404, detail=f"Semantic model '{data_source}.{name}' not found")
         return {"status": "deleted", "name": name}
 
-    @app.get("/datasources/priority")
+    # Pass the engine so the search service's post-fusion
+    # field-hit hook can auto-refresh stale categorical fields.
+    search_service = SearchService(storage=storage, engine=engine)
+
+    @route("GET", "/ontologies", writes=False)
+    async def list_ontologies() -> list[dict[str, str]]:
+        return [{"name": n} for n in await storage.list_ontologies()]
+
+    @route("GET", "/ontologies/{name}", writes=False, responses={404: {"description": "Ontology not found."},
+                                              400: {"description": "The name is not a valid ontology name."}})
+    async def get_ontology(name: str) -> dict[str, str]:
+        text = await _refused_as_400(storage.get_ontology_text(name))
+        if text is None:
+            raise HTTPException(status_code=404, detail=f"Ontology '{name}' not found")
+        return {"name": name, "text": text}
+
+    @route("POST", "/ontologies", writes=True, responses={400: {"description": "The document was refused."}})
+    async def create_ontology(body: DocumentRequest) -> dict[str, Any]:
+        text = content_text(body.content)
+        name = _named(text)
+        notes: list[SlayerWarning] = []
+        await _refused_as_400(storage.save_ontology_text(name=name, text=text, warnings_out=notes))
+        return {"status": "created", "name": name, "warnings": _dumped(notes),
+                "notes": await search_service.refresh_after_concept_change()}
+
+    @route("PUT", "/ontologies/{name}", writes=True, responses={400: {"description": "The document was refused."}})
+    async def replace_ontology(name: str, body: DocumentRequest) -> dict[str, Any]:
+        notes: list[SlayerWarning] = []
+        await _refused_as_400(storage.save_ontology_text(name=name, text=content_text(body.content),
+                                                         warnings_out=notes))
+        return {"status": "replaced", "name": name, "warnings": _dumped(notes),
+                "notes": await search_service.refresh_after_concept_change()}
+
+    @route("DELETE", "/ontologies/{name}", writes=True, responses={404: {"description": "Ontology not found."},
+                                                400: {"description": "A stored mapping resolves against it."}})
+    async def delete_ontology(name: str) -> dict[str, Any]:
+        if not await _refused_as_400(storage.delete_ontology(name)):
+            raise HTTPException(status_code=404, detail=f"Ontology '{name}' not found")
+        return {"status": "deleted", "name": name, "notes": await search_service.refresh_after_concept_change()}
+
+    @route("GET", "/ontology-mappings", writes=False)
+    async def list_ontology_mappings(data_source: str | None = None) -> list[dict[str, str]]:
+        return [{"data_source": ds, "name": n} for ds, n in await storage.list_ontology_mappings(data_source)]
+
+    @route("GET", "/ontology-mappings/{data_source}/{name}", writes=False, responses={
+        404: {"description": "Mapping not found."}, 400: {"description": "The name is not a valid mapping name."}})
+    async def get_ontology_mapping(data_source: str, name: str) -> dict[str, str]:
+        text = await _refused_as_400(storage.get_ontology_mapping_text(name, data_source))
+        if text is None:
+            raise HTTPException(status_code=404, detail=f"Mapping '{data_source}.{name}' not found")
+        return {"data_source": data_source, "name": name, "text": text}
+
+    @route("POST", "/ontology-mappings", writes=True, responses={400: {"description": "The document was refused."}})
+    async def create_ontology_mapping(body: MappingRequest) -> dict[str, Any]:
+        text = content_text(body.content)
+        name = _named(text)
+        warnings_out: list[SlayerWarning] = []
+        notes = await _refused_as_400(storage.save_ontology_mapping_text(data_source=body.data_source, name=name,
+                                                                         text=text, warnings_out=warnings_out))
+        notes += await search_service.refresh_after_concept_change(body.data_source)
+        return {"status": "created", "name": name, "notes": notes, "warnings": _dumped(warnings_out)}
+
+    @route("PUT", "/ontology-mappings/{data_source}/{name}", writes=True, responses={400: {"description": "The document was refused."}})
+    async def replace_ontology_mapping(data_source: str, name: str, body: DocumentRequest) -> dict[str, Any]:
+        warnings_out: list[SlayerWarning] = []
+        notes = await _refused_as_400(storage.save_ontology_mapping_text(data_source=data_source, name=name,
+                                                                         text=content_text(body.content),
+                                                                         warnings_out=warnings_out))
+        notes += await search_service.refresh_after_concept_change(data_source)
+        return {"status": "replaced", "name": name, "notes": notes, "warnings": _dumped(warnings_out)}
+
+    @route("DELETE", "/ontology-mappings/{data_source}/{name}", writes=True, responses={
+        404: {"description": "Mapping not found."}, 400: {"description": "The deletion was refused."}})
+    async def delete_ontology_mapping(data_source: str, name: str) -> dict[str, Any]:
+        if not await _refused_as_400(storage.delete_ontology_mapping(name, data_source)):
+            raise HTTPException(status_code=404, detail=f"Mapping '{data_source}.{name}' not found")
+        return {"status": "deleted", "name": name, "notes": await search_service.refresh_after_concept_change(data_source)}
+
+    @route("GET", "/datasources/priority", writes=False)
     async def get_datasource_priority() -> dict[str, list[str]]:
         return {"priority": await storage.get_datasource_priority()}
 
-    @app.put(
-        "/datasources/priority",
+    @route(
+        "PUT", "/datasources/priority", writes=True,
         responses={
             400: {
                 "description": (
@@ -818,7 +892,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             raise HTTPException(status_code=400, detail=str(exc))
         return {"status": "ok", "priority": priority}
 
-    @app.get("/datasources")
+    @route("GET", "/datasources", writes=False)
     async def list_datasources() -> list[dict[str, Any]]:
         result = []
         for name in await storage.list_datasources():
@@ -829,8 +903,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             result.append(entry)
         return result
 
-    @app.get(
-        "/datasources/{name}",
+    @route(
+        "GET", "/datasources/{name}", writes=False,
         responses={404: {"description": "Datasource not found."}},
     )
     async def get_datasource(name: str) -> dict[str, Any]:
@@ -846,8 +920,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                 data[secret_field] = "***"
         return data
 
-    @app.post(
-        "/datasources",
+    @route(
+        "POST", "/datasources", writes=True,
         responses={400: {"description": "Name conflicts with an existing datasource (differs only by case)."}},
     )
     async def create_datasource(datasource: DatasourceConfig) -> dict[str, str]:
@@ -857,8 +931,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             raise HTTPException(status_code=400, detail=str(e))
         return {"status": "created", "name": datasource.name}
 
-    @app.delete(
-        "/datasources/{name}",
+    @route(
+        "DELETE", "/datasources/{name}", writes=True,
         responses={404: {"description": "Datasource not found."}},
     )
     async def delete_datasource(name: str) -> dict[str, Any]:
@@ -869,8 +943,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             )
         return {"status": "deleted", "name": name}
 
-    @app.post(
-        "/validate-datasets",
+    @route(
+        "POST", "/validate-datasets", writes=False,
         responses={
             404: {"description": "Datasource not found."},
             422: {
@@ -906,8 +980,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             )
         return [e.model_dump(mode="json") for e in entries]
 
-    @app.post(
-        "/recommend-population",
+    @route(
+        "POST", "/recommend-population", writes=False,
         responses={400: {"description": "Unresolvable / wrong-kind / cross-datasource items."}},
     )
     async def recommend_population_endpoint(
@@ -925,8 +999,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             raise HTTPException(status_code=400, detail=str(exc))
         return rec.model_dump(mode="json")
 
-    @app.post(
-        "/ingest",
+    @route(
+        "POST", "/ingest", writes=True,
         responses={
             404: {"description": "Datasource not found."},
             422: {
@@ -1014,8 +1088,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
 
     memory_service = MemoryService(storage=storage)
 
-    @app.post(
-        "/memories",
+    @route(
+        "POST", "/memories", writes=True,
         responses={
             400: {
                 "description": (
@@ -1037,8 +1111,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             raise HTTPException(status_code=400, detail=str(exc))
         return response.model_dump(mode="json")
 
-    @app.delete(
-        "/memories/{memory_id}",
+    @route(
+        "DELETE", "/memories/{memory_id}", writes=True,
         responses={
             400: {"description": "Invalid memory id (charset violation)."},
             404: {"description": "Memory not found."},
@@ -1055,12 +1129,9 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
 
     # ---------- Semantic search -----------------------------
 
-    # Pass the engine so the search service's post-fusion
-    # field-hit hook can auto-refresh stale categorical fields.
-    search_service = SearchService(storage=storage, engine=engine)
 
-    @app.post(
-        "/search",
+    @route(
+        "POST", "/search", writes=False,
         responses={
             400: {
                 "description": (
@@ -1087,8 +1158,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
 
     inspect_service = InspectService(storage=storage, engine=engine)
 
-    @app.post(
-        "/inspect",
+    @route(
+        "POST", "/inspect", writes=False,
         responses={
             400: {
                 "description": (
@@ -1114,5 +1185,6 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             raise HTTPException(status_code=400, detail=str(exc))
         return {"result": result}
 
-    _add_old_routes(app)
+    _add_old_routes(app, declared=declared)
+    _check_declared(app, declared=declared)
     return app

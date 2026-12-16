@@ -191,7 +191,7 @@ class TestTargetSide:
             await storage.save_datasource(DatasourceConfig(name="test", type="sqlite"))
             await storage.save_dataset(_customers(
                 DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="code", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="UPPER(code_raw)")]))))
+                DatasetField(name="code", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="UPPER(code_raw)")]))))
             engine = SlayerQueryEngine(storage=storage)
             orders = _orders(DatasetField(name="customer_code"), pairs=[["customer_code", "code"]])
             await engine.save_dataset(orders)

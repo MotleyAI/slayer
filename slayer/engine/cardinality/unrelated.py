@@ -98,7 +98,7 @@ def _product_tokens(*, host: SlayerDataset, datasets_by_name: dict[str, SlayerDa
     """Each product hop's token from ``host`` → its target's spelling."""
     universe = {**datasets_by_name, host.name: host}
     return {product_token(source=host, target=universe[n], datasets_by_name=universe): universe[n].spelling
-            for n in host.unrelated_datasets if n in universe}
+            for n in host.unrelated_datasets if n in universe and not universe[n].singleton}
 
 
 class ProductSides:
@@ -139,7 +139,8 @@ class ProductSides:
                 yield from self._walk(child, inputs=inputs)
 
     def _walk_aggregate(self, node: AggregateKey) -> Iterator[Tuple[ValueKey, str]]:
-        for pk in node.partition_keys or ():
+        # A defaulted grain is the query's dimensions, read by their own anchor.
+        for pk in node.written_grain or ():
             yield from self._walk(pk, inputs=False)
         for child in (node.source, *node.args, *(v for _, v in node.kwargs)):
             if isinstance(child, ValueKey):

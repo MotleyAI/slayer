@@ -14,19 +14,22 @@ between the ScopeFrame and the generator's spec-builder call sites.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
-from slayer.core.enums import DataType, DatePart, TimeGranularity
+from slayer.core.enums import DataType, DatePart, TimeGranularity, TypeKind
+from slayer.core.errors import CastTypeError
 from slayer.core.time_points import date_bound, parse_temporal_value
 from slayer.core.keys import (
+    AttachedKey,
     CLOCK_FUNCTIONS,
     DATE_ADD_COUNT_ARG,
     DATE_OPERAND_ARGS,
+    DIGITS_SCALARS,
     NULL_SAFE_COMPARISON_OPS,
     LIST_ONLY_FUNCTIONS,
     ArithmeticKey,
@@ -41,6 +44,7 @@ from slayer.core.keys import (
     LiteralKey,
     ScalarCallKey,
     TimeTruncKey,
+    WindowKey,
     _FrozenKey,
     boolean_valued,
     check_scalar_arity,
@@ -59,6 +63,7 @@ from slayer.core.keys import (
 )
 from slayer.sql.dialects.base import (
     CONSTANT_INPUT,
+    LIBRARY_FUNCTIONS,
     SqlDialect,
     TemporalComparisonOp,
     bare_comparands,
@@ -69,13 +74,17 @@ from slayer.sql.dialects.base import (
     func,
     is_list_fn,
     lit,
+    literal_int,
     operand_copy,
     require_library,
+    slayer_type_of,
     temporal_type_of,
     text_length,
 )
+from slayer.ir.planned import ValueSlot
 from slayer.sql.render.library import json_operands, render_library_call
 from slayer.sql.render.parse import rewrite_log_aliases as rewrite_log_alias
+from slayer.sql.render.window import render_window
 
 _BINARY_OPS: Dict[str, Any] = {
     "+": exp.Add, "-": exp.Sub, "*": exp.Mul, "/": exp.Div,
@@ -89,6 +98,8 @@ def _literal(value: Any, *, dialect: Optional[SqlDialect] = None) -> Expression:
     """Render a scalar leaf; unsupported types RAISE rather than stringify to a wrong value."""
     if isinstance(value, date) and dialect is not None:
         return dialect.build_temporal_literal(value=value, dt=temporal_type_of(value))
+    if isinstance(value, time) and dialect is not None:
+        return dialect.build_time_literal(value)
     if value is None:
         return exp.Null()
     if isinstance(value, bool):
@@ -283,25 +294,101 @@ def render_null_safe(*, op: str, operands: List[Expression], dialect: SqlDialect
     return same if op == "is not distinct from" else exp.Not(this=exp.Paren(this=same))
 
 
+def wrap_cast_for_type(
+    expr: Expression, dt: Optional[DataType], *, dialect: SqlDialect,
+) -> Expression:
+    """Wrap ``expr`` in ``CAST(expr AS <dt>)`` to enforce a declared ``DataType``. Skipped for
+    ``None`` / ``TEXT`` / opaque types and a bare ``exp.Column`` (on SQLite the cast can truncate).
+    Idempotent: a cast that renders as the same ``dialect`` type (a re-parsed one included) is kept."""
+    if isinstance(expr, exp.Column):
+        return expr
+    return _cast_to_type(expr, dt, dialect=dialect)
+
+
+def casts_to(dt: Optional[DataType], *, dialect: SqlDialect) -> bool:
+    """Whether enforcing ``dt`` casts a value on ``dialect`` (``None``, text, a list, opaque types and a time of day
+    the database has no type for cast nothing)."""
+    if dt is None or dt in (DataType.STRING, DataType.ARRAY) or dt.is_opaque:
+        return False
+    if dt is DataType.TIME:
+        try:
+            dialect.time_of_day_type()
+        except CastTypeError:
+            return False
+    return True
+
+
+def slot_cast_type(slot: ValueSlot, *, dialect: SqlDialect) -> Optional[DataType]:
+    """The declared CAST target for ``slot`` — the single funnel for every slot cast site. Without native exact decimals (SQLite), preservation is a no-op; the dialect's declared-cast policy then suppresses temporal casts it cannot store (P2)."""
+    if slot.preserve_native_type and not dialect.exact_decimal_native:
+        dt = slot.model_copy(update={"preserve_native_type": False}).cast_type
+    else:
+        dt = slot.cast_type
+    return dialect.declared_cast_type(dt)
+
+
+def returned_type(slot: ValueSlot, *, dialect: SqlDialect) -> DataType:
+    """The type of the value projected ``slot`` returns: the type its projection cast reads as (a ``Decimal`` cast
+    is a ``DOUBLE``), else its planned type."""
+    cast = slot_cast_type(slot, dialect=dialect)
+    if cast is None or not casts_to(cast, dialect=dialect) or cast.kind in (TypeKind.TIMESTAMP, TypeKind.TIME):
+        return slot.type
+    return slayer_type_of(data_type_target(cast))[0]
+
+
+def _cast_to_type(expr: Expression, dt: Optional[DataType], *, dialect: SqlDialect) -> Expression:
+    """:func:`wrap_cast_for_type` without its bare-column skip."""
+    if dt is None or not casts_to(dt, dialect=dialect):
+        return expr
+    if dt in (DataType.DATETIME, DataType.DATETIME_TZ):
+        zoned = dialect.zoned_timestamp_cast(expr)
+        if zoned is not None:
+            return zoned
+    target = dialect.time_of_day_type() if dt is DataType.TIME else data_type_target(dt)
+    if isinstance(expr, exp.Cast):
+        existing = expr.args.get("to")
+        if isinstance(existing, exp.DataType) and (
+            existing.sql(dialect=dialect.sqlglot_name) == target.sql(dialect=dialect.sqlglot_name)
+        ):
+            return expr
+    if dt is DataType.TIME:
+        return dialect.build_time_cast(expr, target, source=None, try_=False)
+    return exp.Cast(this=expr, to=target)
+
+
 def render_cast(
     *, key: CastKey, part: Callable[[Any], Expression], dialect: SqlDialect, direct: bool = True,
 ) -> Expression:
     """The author's ``CAST`` / ``TRY_CAST`` through the dialect's author-cast lowering, and a ``TRY_CAST`` of
     ``json_value`` (``RETURNING``) as the dialect's typed read when ``direct`` (its inputs readable) and the type
     has no length or scale to apply."""
+    if key.declared:  # a coercion casts a materialised column too
+        return _cast_to_type(part(key.source), dialect.declared_cast_type(key.data_type), dialect=dialect)
     to = cast_target(key.type_text, dialect=dialect)
     if key.try_:
         require_library(dialect, "try_cast")
         to = dialect.try_cast_type(to, data_type=key.data_type)
     source = key.source
+    if key.data_type is DataType.TIME:
+        value = part(source)
+        if key.try_:
+            value.meta[CONSTANT_INPUT] = reads_no_rows(source)
+        return dialect.build_time_cast(value, to, source=key.temporal_source, try_=key.try_)
+    if key.temporal_source is DataType.TIME:
+        text, length = dialect.build_time_text(part(source)), text_length(to)
+        return text if length is None else dialect.build_varchar_cast(text, length)
     sized = text_length(to) is not None or decimal_parts(to) is not None
     if key.try_ and direct and not sized and isinstance(source, ScalarCallKey) and source.name == "json_value":
         value, path, native = json_operands(source, part=part, dialect=dialect)
-        return dialect.build_json_value_as(value, path, native, to, key.data_type)
-    value = part(source)
-    if key.try_:
-        value.meta[CONSTANT_INPUT] = reads_no_rows(source)
-    return dialect.build_author_cast(value, to, source=key.numeric_source, try_=key.try_)
+        cast = dialect.build_json_value_as(value, path, native, to, key.data_type)
+    else:
+        value = part(source)
+        if key.try_:
+            value.meta[CONSTANT_INPUT] = reads_no_rows(source)
+        cast = dialect.build_author_cast(value, to, source=key.numeric_source, try_=key.try_)
+    # Under a zone a zoned timestamp is its instant's wall clock there.
+    zoned = to.is_type(exp.DataType.Type.TIMESTAMPTZ, exp.DataType.Type.TIMESTAMPLTZ)
+    return dialect.zoned_cast(cast) if zoned else cast
 
 
 def render_temporal_comparison(
@@ -332,10 +419,12 @@ def render_scalar_call(
         return dialect.build_modulo(args[0], args[1], True)
     if name == "ln":
         return dialect.natural_log(args[0])
-    if name == "round" and len(args) == 2:
-        rounded = dialect.build_round(args[0], args[1])
-        if rounded is not None:
-            return rounded
+    if name in DIGITS_SCALARS and len(args) == 2:
+        raise RuntimeError(f"{name}(x, digits) renders only from its key (render_scalar_key).")
+    if name == "zeroifnull":
+        return exp.Coalesce(this=args[0], expressions=[exp.Literal.number(0)])
+    if name == "nullifzero":
+        return exp.Nullif(this=args[0], expression=exp.Literal.number(0))
     if name == "log" and len(args) == 1:
         # Postgres's one-argument log is base 10; elsewhere bare LOG is often ln.
         return passthrough_call(name="log10", args=args, dialect=dialect)
@@ -410,13 +499,44 @@ def _shared_element(
     return types.pop() if len(types) == 1 else None
 
 
+#: Digits past this change no number: PostgreSQL's NUMERIC, the widest, holds 131072 integer digits, so even its
+#: largest value rounds to 0 at -131073.
+_DIGITS_BOUND = 131_073
+
+
+def _bounded_digits(digits: Expression) -> Expression:
+    """``round`` / ``trunc`` digits within ±``_DIGITS_BOUND`` as an INT: engines taking INTEGER digits never
+    narrow a BIGINT, and a value past INT range would overflow the narrowing."""
+    known = literal_int(digits)
+    if known is not None:
+        return lit(max(-_DIGITS_BOUND, min(known, _DIGITS_BOUND))) if abs(known) > _DIGITS_BOUND else digits
+    bounded = case((exp.GT(this=digits.copy(), expression=lit(_DIGITS_BOUND)), lit(_DIGITS_BOUND)),
+                   (exp.LT(this=digits.copy(), expression=lit(-_DIGITS_BOUND)), lit(-_DIGITS_BOUND)),
+                   default=digits.copy())
+    return exp.Cast(this=bounded, to=exp.DataType.build("INT"))
+
+
+def _render_digits_call(
+    *, key: ScalarCallKey, args: List[Expression], dialect: SqlDialect, field_type: FieldTypeFn,
+) -> Expression:
+    """``round`` (``round(x)`` is ``round(x, 0)``) and two-argument ``trunc``, by their operand's type."""
+    value, digits = args[0], _bounded_digits(args[1] if len(args) == 2 else lit(0))
+    if key.name == "trunc":
+        return dialect.build_trunc(value, digits, integer=integer_valued(key.args[0], field_type=field_type))
+    floating = value_type(key.args[0], field_type=field_type) is DataType.FLOAT
+    rounded = dialect.build_round(value, digits, floating=floating)
+    return rounded if rounded is not None else passthrough_call(name="round", args=[value, digits], dialect=dialect)
+
+
 def render_scalar_key(
     *, key: ScalarCallKey, args: List[Expression], dialect: SqlDialect, field_type: FieldTypeFn,
     part: Callable[[Any], Expression], field_element: Optional[FieldElementFn] = None,
 ) -> Expression:
-    """A non-date scalar key: ``mod`` by its operand types, else ``render_scalar_call``."""
+    """A non-date scalar key: ``mod``, ``round`` and ``trunc`` by their operand types, else ``render_scalar_call``."""
     if key.name == "mod":
         return render_modulo(key=key, operands=args, dialect=dialect, field_type=field_type)
+    if key.name == "round" or (key.name == "trunc" and len(args) == 2):
+        return _render_digits_call(key=key, args=args, dialect=dialect, field_type=field_type)
     if is_list_fn(key.name) and is_list_call(key, field_type=field_type):
         numbers = numbers_read_list(key, field_type=field_type)
         if numbers is not None:
@@ -459,17 +579,15 @@ def passthrough_call(*, name: str, args: List[Expression], dialect: SqlDialect) 
     return rewrite_log_alias(node, dialect=dialect)
 
 
-DATE_FUNCTIONS = frozenset({*DATE_OPERAND_ARGS, *CLOCK_FUNCTIONS})
+DATE_FUNCTIONS = frozenset({*DATE_OPERAND_ARGS, *CLOCK_FUNCTIONS}) - LIBRARY_FUNCTIONS
 
 
 def render_date_call(
     *, key: ScalarCallKey, args: List[Expression], dialect: SqlDialect, field_type: FieldTypeFn,
 ) -> Expression:
     """Render a date-function call through the dialect's typed hooks; ``args`` are the rendered arguments."""
-    if key.name == "now":
-        return dialect.build_current_timestamp()
-    if key.name == "current_date":
-        return dialect.build_current_date()
+    if key.name in CLOCK_FUNCTIONS:
+        return _render_clock(name=key.name, dialect=dialect)
     types = {pos: _operand_type(key, pos, field_type=field_type) for pos in DATE_OPERAND_ARGS[key.name]}
     if key.name == "date_part":
         return dialect.build_date_part(part=DatePart(unit_word(key.args[0])), expr=args[1], operand=types[1])
@@ -495,8 +613,21 @@ def render_date_call(
     )
 
 
+def _render_clock(*, name: str, dialect: SqlDialect) -> Expression:
+    """``now()`` / ``current_date()``: under a zone the stage's one clock reading in its wall clock, else the
+    database's clock."""
+    now = dialect.zone_now if dialect.time_zone is not None else None
+    if now is not None:
+        if name == "now":
+            return dialect.build_temporal_literal(value=now, dt=DataType.DATETIME)
+        return dialect.build_temporal_literal(value=now.date(), dt=DataType.DATE)
+    return dialect.build_current_timestamp() if name == "now" else dialect.build_current_date()
+
+
 def _operand_type(key: ScalarCallKey, pos: int, *, field_type: FieldTypeFn) -> DataType:
     dt = temporal_type(key.args[pos], field_type=field_type)
+    if dt is None and key.name == "date_part" and value_type(key.args[pos], field_type=field_type) is DataType.TIME:
+        return DataType.TIME
     if dt is None:
         # The checker rejects these at bind; reaching render is a wiring bug.
         raise RuntimeError(f"{key.name}() operand {pos} has no DATE/TIMESTAMP type at render.")
@@ -689,7 +820,7 @@ def render_row_expression(
             )
         return _literal(a, dialect=dialect)
 
-    if isinstance(key, (FieldKey, FieldSqlKey)):
+    if isinstance(key, (FieldKey, FieldSqlKey, AttachedKey)):
         return resolve_field(key)
     if isinstance(key, LiteralKey):
         return _literal(key.value, dialect=dialect)
@@ -710,6 +841,8 @@ def render_row_expression(
     if isinstance(key, ListSetKey):
         return render_list_set(key=key, part=_part, dialect=dialect, field_type=field_type,
                                field_element=field_element)
+    if isinstance(key, WindowKey):
+        return render_window(key, part=_part, dialect=dialect, field_type=field_type)
     raise NotImplementedError(
         f"Row-level expression cannot contain {type(key).__name__}.",
     )
@@ -729,7 +862,8 @@ def _row_arithmetic(
         return render_null_safe(op=key.op, operands=operands, dialect=dialect)
     if key.op == "%":
         return render_modulo(key=key, operands=operands, dialect=dialect, field_type=field_type)
-    return render_arithmetic(op=key.op.lower(), operands=operands)
+    rendered = render_arithmetic(op=key.op.lower(), operands=operands)
+    return dialect.true_division(rendered) if key.op == "/" else rendered
 
 
 def render_modulo(

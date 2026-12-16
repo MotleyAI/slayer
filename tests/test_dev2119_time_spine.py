@@ -7,7 +7,8 @@ import pytest
 from slayer.core.enums import DataType
 from slayer.core.errors import TimeSpineError
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
-from slayer.core.refs import auto_name_from_expression
+from slayer.core.syntax import parse_expr
+from slayer.sql.naming import name_of_parsed
 from slayer.engine.query_engine import SlayerResponse
 from tests._dev1737_fixtures import TableSpec
 from tests._dev2015_fixtures import (
@@ -102,7 +103,7 @@ class TestSpineExpressionRejected:
         with pytest.raises(TimeSpineError) as info:
             await engine.execute(query, dry_run=True)
         msg = str(info.value)
-        assert expression in msg or auto_name_from_expression(expression) in msg, msg
+        assert expression in msg or name_of_parsed(parse_expr(expression)) in msg, msg
         assert "time_spine.timestamp" in (info.value.suggestion or ""), msg
 
 

@@ -13,8 +13,8 @@ test_integration_postgres.py focused on T-SQL specifics:
   via the ``exp.Anonymous`` overrides in ``TsqlDialect``).
 * ``CORR`` / ``COVAR_SAMP`` / ``COVAR_POP`` via the variance-decomposition
   formula (no native function in T-SQL).
-* ``MEDIAN`` / ``PERCENTILE_CONT`` as GROUP BY aggregates raise
-  ``NotImplementedError`` — ``PERCENTILE_CONT`` in T-SQL is window-only.
+* ``MEDIAN`` / ``PERCENTILE_CONT`` read a window per row (``PERCENTILE_CONT`` in
+  T-SQL is window-only), regrouped.
 * Native ``LOG10`` (``TsqlDialect.log10_native = True``).
 
 The pytest job's CI step (.github/workflows/integration-sqlserver.yml)
@@ -41,11 +41,12 @@ Skipped silently when:
 - The Docker daemon is unreachable (autouse session fixture)
 """
 
+import contextlib
 import math as _math
 import re as _re
 import statistics
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 import uuid
 from decimal import Decimal
 from typing import Any
@@ -55,6 +56,7 @@ from typing import Optional
 import pytest
 import sqlalchemy as sa
 import sqlalchemy.exc
+from tests.integration._live_env import skip_unavailable
 from tests._dev1737_fixtures import (
     DT,
     DateCase,
@@ -68,7 +70,9 @@ from tests._dev1737_fixtures import (
     server_seed_statements,
 )
 from tests._engine_helpers import disposable_engine
+from tests._dotted_schema import TABLE_COMMENT, DottedSchemaChecks, Seed
 from tests._reserved_alias_probe import keyword_universe, sa_statement_fails, unquoted_alias_failures
+from tests.integration import _dev2458_matrix as dev2458
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
 
 from slayer.async_utils import run_sync
@@ -82,11 +86,14 @@ from slayer.core.models import (
 )
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.live_schema import ingestion
+from slayer.live_schema.schema_drift import WholeDatasetDelete, validate_datasource
+from slayer.live_schema.schema_scope import resolve_ingest_scope
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.sql.dialects import TsqlDialect
 from slayer.storage.yaml_storage import YAMLStorage
+from sqlglot import exp
 from tests.integration._dev2015_server import (
     check_all,
     server_datasets,
@@ -126,6 +133,8 @@ from tests._dev2120_fixtures import (
     lib_dataset,
     server_table_statements as dev2120_table_statements,
 )
+from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
+from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests.integration._consecutive_periods_calendar import (
     CALENDAR_CASES,
     assert_calendar_streak,
@@ -152,7 +161,7 @@ def _docker_available_or_skip():
     try:
         docker.from_env().ping()
     except Exception as exc:  # pragma: no cover — exercised on local dev
-        pytest.skip(f"Docker not available: {exc}")
+        skip_unavailable(f"Docker not available: {exc}")
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -166,7 +175,7 @@ def _odbc_driver_available_or_skip():
     locally on dev machines without the driver.
     """
     if "ODBC Driver 18 for SQL Server" not in pyodbc.drivers():
-        pytest.skip(
+        skip_unavailable(
             "No 'ODBC Driver 18 for SQL Server' visible to pyodbc "
             f"(installed drivers: {pyodbc.drivers()!r}). "
             "Install `msodbcsql18` (e.g. via Microsoft's apt repo) to run."
@@ -366,7 +375,7 @@ class TestSQLServerQueries:
         orders = await sqlserver_env.storage.get_dataset("orders")
         assert orders is not None
         await sqlserver_env.storage.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
-            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
+            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TSQL", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
         ]}))
         query = SlayerQuery(
             population="orders_rx",
@@ -948,34 +957,97 @@ class TestRollupIngestionSQLServer:
 
 
 # ---------------------------------------------------------------------------
-# Median / percentile — T-SQL raises NotImplementedError
+# Exponent-form numeric text cast to DECIMAL
+# ---------------------------------------------------------------------------
+
+
+def _decimal_cast_sql(text: str, *, try_: bool) -> str:
+    cast = TsqlDialect().build_decimal_cast(exp.Literal.string(text), exp.DataType.build("DECIMAL(10, 2)"),
+                                            precision=10, scale=2, source=None, try_=try_)
+    return f"SELECT {cast.sql(dialect='tsql')}"
+
+
+@pytest.mark.integration
+class TestSQLServerExponentText:
+    """SQL Server reads ``''``, ``'+'`` and ``'-'`` as INT 0, so an exponent without digits must not reach that read."""
+
+    @pytest.mark.parametrize("text", ["1e", "1e-", "1e+", "1e 1", "e1", "+-1e1"])
+    def test_try_cast_of_malformed_exponent_text_is_null(self, sqlserver_container, text: str) -> None:
+        with disposable_engine(_admin_url(sqlserver_container)) as engine, engine.connect() as conn:
+            assert conn.exec_driver_sql(_decimal_cast_sql(text, try_=True)).scalar() is None
+
+    @pytest.mark.parametrize("text", ["1e", "1e-"])
+    def test_cast_of_malformed_exponent_text_fails(self, sqlserver_container, text: str) -> None:
+        sql = _decimal_cast_sql(text, try_=False)
+        with disposable_engine(_admin_url(sqlserver_container)) as engine, engine.connect() as conn:
+            with pytest.raises(sqlalchemy.exc.DBAPIError):
+                conn.exec_driver_sql(sql)
+
+    @pytest.mark.parametrize(("text", "value"), [("1.2345e1", "12.35"), ("-1.5E-1", "-0.15"), ("12e+0", "12.00")])
+    def test_exponent_text_casts_exactly(self, sqlserver_container, text: str, value: str) -> None:
+        with disposable_engine(_admin_url(sqlserver_container)) as engine, engine.connect() as conn:
+            assert conn.exec_driver_sql(_decimal_cast_sql(text, try_=False)).scalar() == Decimal(value)
+
+
+# ---------------------------------------------------------------------------
+# Median / percentile — a window per row
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.integration
-class TestSQLServerMedianPercentileRaises:
-    async def test_median_raises(self, sqlserver_env: SlayerQueryEngine) -> None:
+class TestSQLServerMedianPercentile:
+    async def test_median(self, sqlserver_env: SlayerQueryEngine) -> None:
+        # amounts = [100, 200, 50, 150, 75, 300] -> median 125
         query = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "median(orders.total)"}]})
-        with pytest.raises(NotImplementedError, match="(?i)median.*t-sql"):
-            await sqlserver_env.execute(query=query)
+        result = await sqlserver_env.execute(query=query)
+        assert float(result.data[0]["orders.total_median"]) == pytest.approx(125.0)
 
-    async def test_median_grouped_raises(self, sqlserver_env: SlayerQueryEngine) -> None:
-        """Grouped median goes through the same TsqlDialect.build_median hook."""
+    async def test_percentile_quartiles(self, sqlserver_env: SlayerQueryEngine) -> None:
+        query = SlayerQuery.model_validate({
+            "population": "orders",
+            "metrics": [{"metric": "percentile(orders.total, p=0.25)"}, {"metric": "percentile(orders.total, p=0.75)"}],
+        })
+        row = (await sqlserver_env.execute(query=query)).data[0]
+        assert float(row["orders.total_percentile_p_0_25"]) == pytest.approx(81.25)
+        assert float(row["orders.total_percentile_p_0_75"]) == pytest.approx(187.5)
+
+    async def test_median_grouped(self, sqlserver_env: SlayerQueryEngine) -> None:
+        # completed: [100, 150, 200] -> 150; pending: [50, 300] -> 175; cancelled: [75] -> 75
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "median(orders.total)"}],
             "dimensions": ["orders.status"],
         })
-        with pytest.raises(NotImplementedError, match="(?i)median.*t-sql"):
-            await sqlserver_env.execute(query=query)
+        result = await sqlserver_env.execute(query=query)
+        by_status = {r["orders.status"]: float(r["orders.total_median"]) for r in result.data}
+        assert by_status == pytest.approx({"completed": 150, "pending": 175, "cancelled": 75})
 
-    async def test_percentile_raises(self, sqlserver_env: SlayerQueryEngine) -> None:
-        query = SlayerQuery.model_validate({
-            "population": "orders",
-            "metrics": [{"metric": "percentile(orders.total, p=0.5)"}],
-        })
-        with pytest.raises(NotImplementedError, match="(?i)percentile.*t-sql"):
-            await sqlserver_env.execute(query=query)
+
+@pytest.fixture(scope="module")
+def _sqlserver_dev2458_storage(sqlserver_container, tmp_path_factory):
+    db_name = _create_module_db(sqlserver_container)
+    try:
+        with disposable_engine(_db_url(sqlserver_container, db_name)) as engine:
+            with engine.begin() as conn:
+                for stmt in dev2458.statements(dialect="tsql"):
+                    conn.execute(sa.text(stmt))
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("sqlserver_dev2458")))
+        ds = _ds_config(sqlserver_container, db_name)
+        run_sync(storage.save_datasource(ds))
+        for model in dev2458.datasets(data_source=ds.name):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.mark.integration
+class TestSQLServerDistinctAndPercentiles:
+    """Spec: aggregations/distinct-and-percentiles — native numeric PERCENTILE_DISC, the split for text and date."""
+
+    @pytest.mark.parametrize("check", [*dev2458.COMMON_CHECKS, dev2458.check_approx_types], ids=lambda c: c.__name__)
+    async def test_matrix(self, _sqlserver_dev2458_storage, check) -> None:
+        await dev2458.run_check(check, storage=_sqlserver_dev2458_storage)
 
 
 # ---------------------------------------------------------------------------
@@ -1168,7 +1240,7 @@ def sqlserver_log10_env(sqlserver_container):
         fields=[
             DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="log10(amount)")]), datatype=DataType.FLOAT),
+            DatasetField(name="log_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TSQL", expression="log10(amount)")]), datatype=DataType.FLOAT),
         ],
     )))
     yield SlayerQueryEngine(storage=storage)
@@ -1293,7 +1365,7 @@ def planets_sqlserver_env(sqlserver_container):
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="row_number() over (order by mass desc)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TSQL", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1304,15 +1376,16 @@ def planets_sqlserver_env(sqlserver_container):
 
 
 @pytest.mark.integration
-async def test_filter_on_windowed_column_sqlserver_raises(planets_sqlserver_env) -> None:
+async def test_filter_on_windowed_column_sqlserver(planets_sqlserver_env) -> None:
+    """A filter on a windowed field applies outside the materialised window."""
     engine = planets_sqlserver_env
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
         filter=["planets.rn <= 3"],
     )
-    with pytest.raises(ValueError, match="(?i)window function|rank"):
-        await engine.execute(query)
+    result = await engine.execute(query)
+    assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
 
 
 # ---------------------------------------------------------------------------
@@ -1352,7 +1425,7 @@ def sqlserver_derived_chain_env(sqlserver_container):
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
-                DatasetField(name="foo_normalized", expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
+                DatasetField(name="foo_normalized", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TSQL", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
             ],
         )
     ))
@@ -1368,7 +1441,7 @@ def sqlserver_derived_chain_env(sqlserver_container):
                 DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_derived",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="a_tbl.bar / b_tbl.foo_normalized")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TSQL", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1743,6 +1816,40 @@ class TestSQLServerPortableLibrary:
 
 
 # ---------------------------------------------------------------------------
+# Window functions (spec: queries/window-functions › Every database runs the required windows or refuses
+# with a typed error)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _sqlserver_windows_storage(sqlserver_container, tmp_path_factory):
+    db_name = _create_module_db(sqlserver_container)
+    try:
+        with disposable_engine(_db_url(sqlserver_container, db_name)) as engine:
+            with engine.begin() as conn:
+                for stmt in window_statements("tsql"):
+                    conn.execute(sa.text(stmt))
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("sqlserver_windows")))
+        run_sync(storage.save_datasource(_ds_config(sqlserver_container, db_name)))
+        for model in window_datasets(data_source="testmssql"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.fixture
+def sqlserver_windows(_sqlserver_windows_storage) -> SlayerQueryEngine:
+    return SlayerQueryEngine(storage=_sqlserver_windows_storage)
+
+
+@pytest.mark.integration
+class TestSQLServerWindows:
+    @pytest.mark.parametrize("case", WINDOW_CASES, ids=WINDOW_CASE_IDS)
+    async def test_the_matrix(self, sqlserver_windows: SlayerQueryEngine, case: WindowCase) -> None:
+        await check_case(sqlserver_windows, case)
+
+
+# ---------------------------------------------------------------------------
 # JSON scalars over 4,000 characters and long split_part fields (spec: queries/json › Long scalar on SQL Server)
 # ---------------------------------------------------------------------------
 
@@ -1892,7 +1999,7 @@ async def test_money_columns_are_exact(sqlserver_container, tmp_path) -> None:
         await storage.save_dataset(ledger.model_copy(update={"fields": [
             *ledger.fields,
             DatasetField(name="doubled", expression="amount * 2", datatype=DataType.FLOAT, db_type="money"),
-            DatasetField(name="small_doubled", expression=ExpressionObject(dialects=[DialectEntry(dialect="TSQL", expression="small * 2")]), datatype=DataType.FLOAT, db_type="smallmoney"),
+            DatasetField(name="small_doubled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TSQL", expression="small * 2")]), datatype=DataType.FLOAT, db_type="smallmoney"),
         ]}))
         engine = SlayerQueryEngine(storage=storage)
         sums = SlayerQuery.model_validate({"population": "ledger", "metrics": ["sum(ledger.amount)", "sum(ledger.small)"]})
@@ -2035,3 +2142,150 @@ def test_warm_statement_costs_one_request(
     finally:
         engine_factory.invalidate_engine(ds)
     assert_one_request_each(sent)
+
+
+# ---------------------------------------------------------------------------
+# A schema whose name holds a dot (spec: database/client-contract, models/table-names)
+# ---------------------------------------------------------------------------
+
+def _dotted_ddl(schema: str) -> list[str]:
+    q = "[" + schema.replace("]", "]]") + "]"
+    return [
+        f"CREATE SCHEMA {q}",
+        f"CREATE TABLE {q}.customers (id INT PRIMARY KEY, name VARCHAR(20))",
+        f"CREATE TABLE {q}.orders (id INT PRIMARY KEY, customer_id INT REFERENCES {q}.customers(id), "
+        "code VARCHAR(20) UNIQUE, amount INT)",
+        f"INSERT INTO {q}.customers VALUES (1, 'a'), (2, 'b')",
+        f"INSERT INTO {q}.orders VALUES (1, 1, 'x', 10), (2, 2, 'y', 20)",
+        f"EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'{TABLE_COMMENT}', "
+        f"@level0type = N'SCHEMA', @level0name = N'{schema}', @level1type = N'TABLE', @level1name = N'orders'",
+        f"CREATE VIEW {q}.orders_v AS SELECT * FROM {q}.orders",
+    ]
+
+
+@contextlib.contextmanager
+def _dotted_db(sqlserver_container, schema: str) -> Generator[DatasourceConfig]:
+    db_name = _create_module_db(sqlserver_container)
+    try:
+        with disposable_engine(_db_url(sqlserver_container, db_name), isolation_level="AUTOCOMMIT") as engine:
+            with engine.connect() as conn:
+                for statement in _dotted_ddl(schema):
+                    conn.execute(sa.text(statement))
+        yield _ds_config(sqlserver_container, db_name)
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.fixture(scope="module")
+def dotted_ds(sqlserver_container) -> Iterator[DatasourceConfig]:
+    with _dotted_db(sqlserver_container, Seed().schema_name) as ds:
+        yield ds
+
+
+@pytest.mark.integration
+class TestSQLServerDottedSchema(DottedSchemaChecks):
+    seed = Seed()
+
+
+@pytest.mark.integration
+class TestSQLServerBracketInDottedSchema(DottedSchemaChecks):
+    """A ``]`` beside the dot: SQLAlchemy splits ``[sales]].v1]`` at its dot, so it is passed as one quoted name."""
+
+    seed = Seed(schema_name="sales].v1")
+
+    @pytest.fixture(scope="class")
+    def dotted_ds(self, sqlserver_container) -> Iterator[DatasourceConfig]:
+        with _dotted_db(sqlserver_container, self.seed.schema_name) as ds:
+            yield ds
+
+
+# ---------------------------------------------------------------------------
+# Names compare by the server's and the database's collations (spec: models/table-names, models/schema-drift)
+# ---------------------------------------------------------------------------
+
+_CI_AS, _CS_AS, _CI_AI = "SQL_Latin1_General_CP1_CI_AS", "Latin1_General_CS_AS", "Latin1_General_CI_AI"
+
+
+@contextlib.contextmanager
+def _collated_db(sqlserver_container, *, collation: str, schema: str,
+                 contained: bool = False) -> Generator[DatasourceConfig]:
+    """A database of ``collation`` (on the server's ``SQL_Latin1_General_CP1_CI_AS``) holding ``schema``.Orders."""
+    db_name = f"test_{uuid.uuid4().hex[:12]}"
+    with disposable_engine(_admin_url(sqlserver_container), isolation_level="AUTOCOMMIT") as engine:
+        with engine.connect() as conn:
+            if contained:
+                conn.execute(sa.text("EXEC sp_configure 'contained database authentication', 1; RECONFIGURE"))
+            containment = " CONTAINMENT = PARTIAL" if contained else ""
+            conn.execute(sa.text(f"CREATE DATABASE [{db_name}]{containment} COLLATE {collation}"))
+    try:
+        with disposable_engine(_db_url(sqlserver_container, db_name), isolation_level="AUTOCOMMIT") as engine:
+            with engine.connect() as conn:
+                conn.execute(sa.text(f"CREATE SCHEMA [{schema}]"))
+                conn.execute(sa.text(f"CREATE TABLE [{schema}].[Orders] (id INT, amount INT)"))
+        yield _ds_config(sqlserver_container, db_name)
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+def _collated_orders(sql_table: str) -> SlayerDataset:
+    return SlayerDataset(name="orders", sql_table=sql_table, data_source="testmssql", fields=[
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+        DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
+    ])
+
+
+async def _collated_client_run(ds: DatasourceConfig, run: Any) -> Any:
+    client = SlayerSQLClient(datasource=ds)
+    try:
+        return await run(client)
+    finally:
+        await client.aclose()
+        client.close()
+
+
+@pytest.mark.integration
+class TestSQLServerCollatedNames:
+    @pytest.mark.parametrize(("collation", "schema", "sql_table", "deleted"), [
+        (_CI_AS, "Shop", "shop.orders", False),
+        (_CS_AS, "Shop", "shop.orders", True),
+        (_CI_AI, "Äpfel", "Apfel.orders", False),
+    ], ids=["ci_as", "cs_as", "ci_ai"])
+    async def test_drift_follows_the_databases_collation(
+        self, sqlserver_container, collation: str, schema: str, sql_table: str, deleted: bool,
+    ) -> None:
+        """Spec: models/schema-drift › SQL Server follows the database's collation; › SQL Server ignores accents
+        under an accent-insensitive collation."""
+        with _collated_db(sqlserver_container, collation=collation, schema=schema) as ds:
+            entries = await _collated_client_run(ds, lambda client: validate_datasource(
+                datasource=ds, datasets=[_collated_orders(sql_table)], client=client))
+        assert [e.dataset_name for e in entries if isinstance(e, WholeDatasetDelete)] == (["orders"] if deleted else [])
+        if not deleted:
+            assert entries == []
+
+    async def test_the_name_equality_is_reported_per_level(self, sqlserver_container) -> None:
+        """Spec: database/client-contract › A SQL Server collation is reported per level."""
+        with _collated_db(sqlserver_container, collation=_CS_AS, schema="Shop") as ds:
+            equality = await _collated_client_run(ds, lambda client: client.name_equality())
+        assert equality.catalog_key("CI_DB") == equality.catalog_key("ci_db")
+        assert equality.schema_key("Shop") != equality.schema_key("shop")
+        assert equality.table_key("Orders", schema="Shop") != equality.table_key("orders", schema="Shop")
+
+    async def test_an_accent_insensitive_database_reports_it(self, sqlserver_container) -> None:
+        with _collated_db(sqlserver_container, collation=_CI_AI, schema="Äpfel") as ds:
+            equality = await _collated_client_run(ds, lambda client: client.name_equality())
+        assert equality.schema_key("Apfel") == equality.schema_key("Äpfel")
+
+    async def test_a_contained_database_compares_by_its_catalog_collation(self, sqlserver_container) -> None:
+        """A contained ``Latin1_General_CI_AI`` database names its objects by an accent-sensitive collation."""
+        with _collated_db(sqlserver_container, collation=_CI_AI, schema="Sáles", contained=True) as ds:
+            equality = await _collated_client_run(ds, lambda client: client.name_equality())
+        assert equality.schema_key("Sales") != equality.schema_key("Sáles")
+
+    async def test_a_case_differing_current_catalog(self, sqlserver_container) -> None:
+        """Spec: models/table-names › A case-differing current catalog on SQL Server."""
+        with _collated_db(sqlserver_container, collation=_CI_AS, schema="Shop") as ds:
+            scope = await _collated_client_run(ds, lambda client: resolve_ingest_scope(
+                client=client, requested=[f"{str(ds.database).upper()}.dbo"], all_schemas=False,
+                datasource_schema=None))
+        assert [str(ref.location.name) for ref in scope.schemas if ref.location is not None] == ["dbo"]
+        assert scope.skipped == []

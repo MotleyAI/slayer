@@ -146,9 +146,8 @@ class TestNames:
         {"time_dimensions": [{"field": "created_at + 1", "granularity": "month"},
                              {"field": "created_at - 1", "granularity": "year"}]},
     ], ids=["computed-auto", "computed-named", "td-named-after", "td-named-before", "sanitised-alike"])
-    def test_auto_name_collision_fails_at_construction(self, entries: dict) -> None:
-        with pytest.raises(ValueError, match="used twice"):
-            _q(**entries)
+    def test_a_derived_name_clash_constructs(self, entries: dict) -> None:
+        _q(**entries)  # refused at binding: tests/test_dev2598_result_keys.py
 
     def test_one_explicit_name_at_two_granularities_collides(self) -> None:
         with pytest.raises(ValueError, match="used twice"):

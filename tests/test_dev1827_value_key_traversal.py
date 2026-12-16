@@ -16,7 +16,7 @@ import pytest
 
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.keys import Grain
-from slayer.core.keys import KIND_POLICY, VALUE_KEY_TYPES, AggregateKey, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, InKey, KindPolicy, ListSetKey, LiteralKey, Phase, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, ValueKey, _FrozenKey, reroot_value_key, substitute_value_keys, walk_value_keys
+from slayer.core.keys import KIND_POLICY, VALUE_KEY_TYPES, AggregateKey, ArithmeticKey, ArrayLiteralKey, AttachedKey, CastKey, FieldKey, FieldSqlKey, InKey, KindPolicy, ListSetKey, LiteralKey, Phase, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, ValueKey, WindowKey, _FrozenKey, reroot_value_key, substitute_value_keys, walk_value_keys
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.engine.reference_closure import UnhandledValueKindError, aggregate_input_closure
@@ -86,6 +86,8 @@ SAMPLES = {
     CastKey: CastKey(source=JOINED, type_text="INT", data_type=DataType.INTEGER),
     ArrayLiteralKey: ArrayLiteralKey(values=(LiteralKey(value="gold"),)),
     ListSetKey: ListSetKey(source=JOINED),
+    WindowKey: WindowKey(function="row_number", order=(CITY,), descending=(False,), nulls_first=(False,)),
+    AttachedKey: AttachedKey(attach="a0", on=(("city", CITY),)),
 }
 LEAF_KINDS = (FieldKey, FieldSqlKey, StarKey, LiteralKey)
 
@@ -289,7 +291,7 @@ class TestKindPolicyRegistry:
 
     def test_slottable_membership(self) -> None:
         assert {k for k, p in KIND_POLICY.items() if p.slottable} == {
-            FieldKey, FieldSqlKey, AggregateKey, TransformKey, TimeTruncKey,
+            FieldKey, FieldSqlKey, AggregateKey, TransformKey, TimeTruncKey, WindowKey, AttachedKey,
         }
 
     def test_slot_composite_membership(self) -> None:
@@ -299,7 +301,7 @@ class TestKindPolicyRegistry:
 
     def test_materialised_order_membership(self) -> None:
         assert {k for k, p in KIND_POLICY.items() if p.materialised_order} == {
-            AggregateKey, ArithmeticKey, ScalarCallKey, TransformKey, InKey, CastKey, ListSetKey,
+            AggregateKey, ArithmeticKey, ScalarCallKey, TransformKey, InKey, CastKey, ListSetKey, WindowKey,
         }
 
     def test_kind_policy_is_frozen(self) -> None:
@@ -712,8 +714,8 @@ class TestHavingValidationWiring:
         assert "HAVING" in sql
         assert "WHERE" in sql
 
-    async def test_unsplittable_or_with_ungrouped_column_rejected(self) -> None:
-        # The OR cannot split; neither typing holds → the position typing error.
+    async def test_unsplittable_or_types_as_field_over_attached(self) -> None:
+        # The OR cannot split and is no measure: the count broadcasts onto each row, so it masks rows in WHERE.
         query = SlayerQuery(
             population="orders",
             time_dimensions=[TimeDimension(
@@ -723,9 +725,9 @@ class TestHavingValidationWiring:
             metrics=[QueryMetric(metric="count(orders.*)")],
             filter=["orders._count > 1 or orders.status == 'completed'"],
         )
-        model = _status_orders_dataset()
-        with pytest.raises(ValueError, match="neither a field nor a metric"):
-            await _engine_generate(query=query, dataset=model)
+        sql = await _engine_generate(query=query, dataset=_status_orders_dataset())
+        assert "WHERE" in sql
+        assert "HAVING" not in sql
 
     async def test_grouped_column_in_having_still_accepted(self) -> None:
         query = SlayerQuery(

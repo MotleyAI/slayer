@@ -15,7 +15,7 @@ from sqlalchemy.exc import DatabaseError, OperationalError
 from slayer.core.enums import DataType, NUMERIC_DATATYPES
 from slayer.core.relationship_edges import edge_reference
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token, neighbors
-from slayer.core.models import DatasetField, RelationshipOrigin, SlayerDataset, field_type_text, is_identifier
+from slayer.core.models import DatasetField, RelationshipOrigin, SlayerDataset, field_type_text, is_identifier, listed
 from slayer.core.names import qualified_reference
 from slayer.core.query import (
     SlayerQuery,
@@ -23,6 +23,7 @@ from slayer.core.query import (
     extract_dataset_variables,
     extract_placeholder_names,
     filter_conditions,
+    query_stages,
 )
 from slayer.live_schema.ingestion import _friendly_db_error
 from slayer.engine.profiling import ensure_samples_fresh
@@ -212,7 +213,7 @@ def _choose_sample_dims(
     dims: list[str] = []
     dim_names: set = set()
     for c in dataset.fields:
-        if c.hidden or is_identifier(field=c, fields=dataset.fields):
+        if not listed(c) or is_identifier(field=c, fields=dataset.fields):
             continue
         # Also excludes opaque fields, which can't be GROUP BY'd.
         if c.datatype not in (DataType.STRING, DataType.BOOLEAN):
@@ -263,7 +264,7 @@ def _build_sample_query_args(
 
     metrics: list[dict[str, str]] = [{"metric": _count_star(dataset)}]
     for c in dataset.fields:
-        if c.hidden or is_identifier(field=c, fields=dataset.fields) or c.name in dim_names:
+        if not listed(c) or is_identifier(field=c, fields=dataset.fields) or c.name in dim_names:
             continue
         agg = _choose_sample_agg(c, metric_types=metric_types)
         if agg is None:
@@ -329,9 +330,9 @@ def _build_backing_query_info(dataset: SlayerDataset) -> dict | None:
     # Required = no default in dataset.query_variables nor in the stage's own variables.
     defaulted: set = set(dataset.query_variables.keys())
     for q in dataset.source_queries:
-        all_placeholders |= extract_placeholder_names(q) | extension_variable_refs(q)
-        if q.variables:
-            defaulted |= set(q.variables.keys())
+        if isinstance(q, SlayerQuery):
+            all_placeholders |= extract_placeholder_names(q) | extension_variable_refs(q)
+            defaulted |= set((q.variables or {}).keys())
         stage_dicts.append(q.model_dump(mode="json", exclude_none=True))
     required = sorted(all_placeholders - defaulted)
     return {
@@ -428,7 +429,7 @@ def saved_queries_index(
             continue
         # Stage names are query-local, so a source naming one is not a dataset.
         local = {s.name for s in m.source_queries if s.name} | {m.name}
-        for target in dict.fromkeys(s.population_name for s in m.source_queries):
+        for target in dict.fromkeys(s.population_name for s in query_stages(m.source_queries)):
             if target is not None and target not in local:
                 index.setdefault(target, []).append(
                     {"name": m.name, "description": _truncate_description(m.description, max_chars)},
@@ -455,8 +456,8 @@ def dataset_skeleton_fields(
         "name": dataset.name,
         "canonical_id": canonical_id,
         "description": _truncate_description(dataset.description, max_chars),
-        "field_names": [c.name for c in dataset.fields if not c.hidden],
-        "metric_names": [m.name for m in dataset.metrics if m.name is not None],
+        "field_names": [c.name for c in dataset.listed_fields],
+        "metric_names": [m.name for m in dataset.listed_metrics if m.name is not None],
         "aggregation_names": [a.name for a in dataset.aggregations],
         "relationships_to": sorted({edge_reference(dataset=dataset, relationship=j) for j in dataset.relationships}),
         "variables": {"required": mv.required, "optional": mv.optional},
@@ -464,6 +465,21 @@ def dataset_skeleton_fields(
     if saved_queries:
         fields["saved_queries"] = saved_queries
     return fields
+
+
+def _presentation(member: Any) -> dict[str, Any]:
+    """A field's or metric's set presentation metadata: its UI groups, the aggregation and time bucket to suggest,
+    and whether a higher value is better."""
+    shown = {"group_labels": getattr(member, "group_labels", None),
+             "suggested_aggregation": getattr(member, "default_aggregation", None),
+             "suggested_time_bucket": getattr(member, "default_time_granularity", None),
+             "desired_direction": getattr(member, "desired_direction", None)}
+    return {k: v for k, v in shown.items() if v is not None}
+
+
+def _presentation_text(member: Any) -> str | None:
+    shown = _presentation(member)
+    return "; ".join(f"{k}: {', '.join(v) if isinstance(v, list) else v}" for k, v in shown.items()) or None
 
 
 def _skeleton_csv(names: list[str]) -> str:
@@ -614,7 +630,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
         )
         sampled_by_name = {
             c.name: c for c in outcome.fields
-            if not c.hidden and not is_identifier(field=c, fields=dataset.fields)
+            if listed(c) and not is_identifier(field=c, fields=dataset.fields)
         }
 
     # Informs the sample query's avg vs count_distinct choice.
@@ -628,7 +644,8 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
         except ValueError:  # SlayerError included
             pass  # an unplannable dataset still renders; the profile reports its error
 
-    visible_fields = [c for c in dataset.fields if not c.hidden]
+    visible_fields = dataset.listed_fields
+    visible_metrics = dataset.listed_metrics
     if "fields" in included_set:
         col_rows: list[dict[str, Any]] = []
         for c in visible_fields:
@@ -642,14 +659,17 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                 "sql": c.definition_sql or c.name,
                 "allowed_aggregations": aggs,
                 "filter": c.filter,
+                "time_zone": c.time_zone,
                 "label": c.label,
+                "hints": _presentation_text(c),
                 "description": _truncate_description(c.description, descriptions_max_chars),
                 "meta": _format_meta(c.meta),
                 "sampled": sampled_col.sampled if sampled_col is not None else None,
             })
         col_columns = [
             "name", "datatype", "primary_key", "unique", "sql", "allowed_aggregations",
-            "filter", "label", "description", "meta", "sampled",
+            "filter", *(["time_zone"] if any(c.time_zone for c in visible_fields) else []),
+            "label", *(["hints"] if any(r["hints"] for r in col_rows) else []), "description", "meta", "sampled",
         ]
         if not show_sql:
             col_columns = [c for c in col_columns if c not in ("sql", "filter")]
@@ -665,11 +685,12 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
 
     if "metrics" in included_set:
         metric_rows: list[dict[str, Any]] = []
-        for mm in dataset.metrics:
+        for mm in visible_metrics:
             metric_rows.append({
                 "name": mm.name,
                 "expression": mm.text,
                 "label": mm.label,
+                "hints": _presentation_text(mm),
                 "description": _truncate_description(mm.description, descriptions_max_chars),
                 "meta": _format_meta(mm.meta),
             })
@@ -677,13 +698,14 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
             f"## Metrics ({len(metric_rows)})\n\n"
             + _markdown_table(
                 rows=metric_rows,
-                fields=["name", "expression", "label", "description", "meta"],
+                fields=["name", "expression", "label", *(["hints"] if any(r["hints"] for r in metric_rows) else []),
+                        "description", "meta"],
             )
         )
-    elif dataset.metrics:
-        csv = ", ".join(_md_code_span(mm.name) for mm in dataset.metrics)
+    elif visible_metrics:
+        csv = ", ".join(_md_code_span(mm.name) for mm in visible_metrics)
         out_sections.append(
-            f"## Metrics ({len(dataset.metrics)} — names only)\n\n{csv}"
+            f"## Metrics ({len(visible_metrics)} — names only)\n\n{csv}"
         )
 
     if "aggregations" in included_set:
@@ -894,10 +916,12 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                     "primary_key": c.primary_key,
                     "unique": c.unique,
                     **({"granularity": str(c.granularity)} if c.granularity is not None else {}),
+                    **({"time_zone": c.time_zone} if c.time_zone is not None else {}),
                     **({"sql": c.definition_sql} if show_sql else {}),
                     "allowed_aggregations": c.allowed_aggregations,
                     **({"filter": c.filter} if show_sql else {}),
                     "label": c.label,
+                    **_presentation(c),
                     "description": _truncate_description(
                         c.description, descriptions_max_chars,
                     ),
@@ -918,15 +942,16 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                     "name": mm.name,
                     "expression": mm.text,
                     "label": mm.label,
+                    **_presentation(mm),
                     "description": _truncate_description(
                         mm.description, descriptions_max_chars,
                     ),
                     "meta": mm.meta,
                 }
-                for mm in dataset.metrics
+                for mm in visible_metrics
             ]
-        elif dataset.metrics:
-            payload["metrics_names"] = [mm.name for mm in dataset.metrics]
+        elif visible_metrics:
+            payload["metrics_names"] = [mm.name for mm in visible_metrics]
 
         # Aggregations
         if "aggregations" in included_set:

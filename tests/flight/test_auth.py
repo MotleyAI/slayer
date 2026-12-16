@@ -120,15 +120,3 @@ def test_middleware_unauthenticated_passes_when_no_token_configured() -> None:
     factory = BearerTokenMiddlewareFactory(token=None)
     mw = _start_call(factory, {})
     assert mw is not None
-
-
-# --- environmentId handling --------------------------------------------------
-
-
-def test_middleware_logs_environment_id(caplog) -> None:
-    """`environmentId` header should be log-only (INFO) and not affect auth."""
-    factory = BearerTokenMiddlewareFactory(token="t")
-    with caplog.at_level("INFO", logger="slayer.flight.auth"):
-        mw = _start_call(factory, {"authorization": "Bearer t", "environmentid": "42"})
-    assert mw is not None
-    assert any("environmentId=42" in r.message for r in caplog.records)

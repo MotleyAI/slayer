@@ -15,7 +15,7 @@ from slayer.core.errors import (
     UnresolvableDimensionRelationshipError,
 )
 from slayer.core.models import DatasourceConfig, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.engine.query_engine import SlayerResponse
 from slayer.live_schema.schema_drift import WholeDatasetDelete, field_dependents
 from slayer.storage.base import StorageBackend
@@ -70,7 +70,7 @@ async def stored_stage(tmp_path: Path, *, datasets: list[SlayerDataset], stage: 
     model = await storage.get_dataset("sq", data_source=STORE_DS)
     assert model is not None
     assert model.source_queries
-    return model.source_queries[0]
+    return query_stages(model.source_queries)[0]
 
 
 def metric_texts(stage: SlayerQuery) -> list[str]:

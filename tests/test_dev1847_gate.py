@@ -7,10 +7,10 @@ import re
 
 import pytest
 
-from slayer.core.errors import SlayerError
-from slayer.core.keys import AggregateKey, TransformKey
+from slayer.core.errors import SlayerError, TimeAxisError
+from slayer.core.keys import AggregateKey, walk_value_keys
 from slayer.core.scope import DatasetScope
-from slayer.engine.binding import _source_is_reaggregation, bind_expr
+from slayer.engine.binding import bind_expr
 from slayer.core.syntax import AggCall, parse_expr
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
@@ -47,21 +47,20 @@ class TestFullyAttachedAccepted:
                   f"sum({INNER_CR} > 45 and {INNER_CR} < 100)"):
             parsed = parse_expr(f)
             assert isinstance(parsed, AggCall)
-            assert _source_is_reaggregation(parsed.source)
+            assert _source_carries_aggregate(f)
         row_level = parse_expr("sum(sales.amount > 45)")
         assert isinstance(row_level, AggCall)
-        assert not _source_is_reaggregation(row_level.source)
+        assert not _source_carries_aggregate("sum(sales.amount > 45)")
 
     def test_comparison_and_boolean_composites_route_as_reaggregation(self):
         """Cmp/BoolOp composition leaves route to the re-aggregation binder,
         mirroring the parse gate's traversal."""
-        cmp_call = parse_expr(f"sum(iif({INNER_CR} > 45, 1, 0))")
-        assert isinstance(cmp_call, AggCall)
-        assert _source_is_reaggregation(cmp_call.source)
-        bool_call = parse_expr(
-            f"sum(iif({INNER_CR} > 45 and {INNER_CR} < 100, 1, 0))")
-        assert isinstance(bool_call, AggCall)
-        assert _source_is_reaggregation(bool_call.source)
+        cmp_call = f"sum(iif({INNER_CR} > 45, 1, 0))"
+        assert isinstance(parse_expr(cmp_call), AggCall)
+        assert _source_carries_aggregate(cmp_call)
+        bool_call = f"sum(iif({INNER_CR} > 45 and {INNER_CR} < 100, 1, 0))"
+        assert isinstance(parse_expr(bool_call), AggCall)
+        assert _source_carries_aggregate(bool_call)
 
     async def test_reaggregation_compiles_to_sql(self):
         """Accepted end-to-end: emits SQL rather than raising the gate."""
@@ -113,23 +112,14 @@ class TestRejections:
         assert "partition_by" in msg
         assert not re.search(r"DEV-\d+", msg)
 
-    async def test_outer_window_fails_closed(self):
-        """Scenario: Outer window and outer filter fail closed — window= over an
-        attached operand is a typed error naming the combination, never a
-        NotImplementedError."""
+    async def test_outer_window_without_time_dimension_is_a_time_axis_error(self):
+        """An outer window= with no time dimension fails as a windowed aggregation over rows does."""
         query = sales_q(
             dimensions=["sales.region"],
             metrics=[QueryMetric(
                 metric=f"sum({INNER_CR}, window='90d')", alias="w")])
-        with pytest.raises((SlayerError, ValueError)) as ei:
+        with pytest.raises(TimeAxisError):
             await gen(query)
-        msg = str(ei.value)
-        assert not isinstance(ei.value, NotImplementedError)
-        # The pure-attached source is accepted; the rejection is the specific
-        # window-over-aggregate one, NOT the generic expression-nesting gate
-        # (whose message echoes 'window' from the expression — so match the phrase).
-        assert "nested inside the expression aggregated" not in msg
-        assert "window" in msg.lower()
 
 
 class TestCrossModelAndFilteredOperandNowAccepted:
@@ -161,13 +151,20 @@ def _bound(expression: str):
     ).value_key
 
 
+def _source_carries_aggregate(expression: str) -> bool:
+    """Whether the bound aggregation's source carries a nested aggregate (a re-aggregation)."""
+    key = _bound(expression)
+    assert isinstance(key, AggregateKey)
+    return any(isinstance(k, AggregateKey) for k in walk_value_keys(key.source))
+
+
 class TestFirstLastDispatchUnchanged:
     @pytest.mark.parametrize("fn", ["first", "last"])
-    def test_first_last_over_aggregate_binds_as_transform(self, fn):
-        """first/last over an aggregated first arg is the transform."""
+    def test_first_last_over_aggregate_binds_as_ranked_aggregation(self, fn):
+        """first/last over an aggregated first arg ranks the operand's cells."""
         key = _bound(f"{fn}({INNER_CR})")
-        assert isinstance(key, TransformKey)
-        assert key.op == fn
+        assert isinstance(key, AggregateKey)
+        assert key.agg == fn
 
     def test_last_over_plain_column_is_aggregation(self):
         """The non-aggregated first argument still routes to the aggregation."""

@@ -7,11 +7,15 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date, datetime
 from functools import partial
-from typing import Callable, Dict, FrozenSet, List, Optional, Tuple, cast
+from collections.abc import Mapping, Sequence
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple, cast
 
 from slayer.core.enums import BUILTIN_AGGREGATIONS, DataType, TimeGranularity, normalize_aggregation_name, TIME_TRANSFORMS
+from pydantic import BaseModel
+
 from slayer.core.errors import (
     AmbiguousRelationshipPathError,
+    MetricCycleError,
     QueryExtensionError,
     SlayerError,
     UnresolvableDimensionRelationshipError,
@@ -21,32 +25,46 @@ from slayer.core.errors import (
     UnknownReferenceError,
 )
 from slayer.core.format import NumberFormat
+from slayer.core.names import match_name, match_path
 from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, is_spine, is_spine_query
-from slayer.core.relationship_walker import follow, resolve_hop, resolved_terminal, walk_terminal
+from slayer.core.relationship_walker import follow, reaches_spine, resolve_hop, resolved_terminal, walk_terminal
 from slayer.core.keys import (
+    anchor_token,
+    token_anchor,
     AggregateKey,
     ArithmeticKey,
+    CastKey,
     FieldKey,
     FieldSqlKey,
-    StarKey,
     field_leaf,
     Grain,
     LiteralKey,
     Phase,
+    StarKey,
     TimePointCmpKey,
     TimeTruncKey,
     TransformKey,
     ValueKey,
-    lower_collapsing_constituents,
+    default_nested_grains,
     lower_sugar_transforms,
-    normalize_transform_constituents,
     attached_operand_keys,
+    explicit_ranking_key,
+    is_ranked_over_cells,
     is_reaggregation_key,
     rewrite_rank_partition_keys,
+    operand_constituents,
+    settle_ranked_grains,
+    unmark_written_grains,
+    written_grained_aggregates,
+    source_anchor_path,
+    substitute_value_keys,
+    transform_operand_grain,
+    value_grain,
     walk_value_keys,
     window_kwarg_of,
 )
-from slayer.core.models import DatasetMetric, SlayerDataset
+from slayer.core.models import WINDOW_PARAM, DatasetField, DatasetMetric, SlayerDataset
+from slayer.core.written import Written
 from slayer.core.granularity import Granularity, nests_into, resolve_granularity
 from slayer.core.query import (
     FieldRef,
@@ -55,28 +73,33 @@ from slayer.core.query import (
     SlayerQuery,
     TimeDimension,
     call_callee,
-    computed_dimension_name,
     functional_call_field,
     granularity_call_parts,
 )
-from slayer.core.refs import auto_name_from_expression, bucket_remedy, dotted_key_display, first_bucket_remedy
+from slayer.core.refs import bucket_remedy, dotted_key_display, first_bucket_remedy, key_display
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_points import floor_to
 from slayer.core.scope import (
     DatasetScope,
-    host_dataset_name,
     is_anchored,
     root_spelling,
     stale_spelling_position,
 )
+from slayer.engine.extensions import declared_names
 from slayer.engine.population import dimension_routing
-from slayer.engine.population.anchors import AnchoredSpelling, anchor_route, anchored_spelling, find_anchor
-from slayer.engine.binding import bind_expr, bind_filter, bind_time_dimension, spelled_aggregate_key
+from slayer.engine.population.anchors import (
+    AnchoredSpelling, anchor_route, derived_template_parts, find_anchor, reference_spellings,
+)
+from slayer.engine.binding import (
+    QueryNames, bind_expr, bind_filter, bind_time_dimension, dataset_key_spellings,
+)
+from slayer.engine.extensions import EntryNames, entry_naming_aliases, query_names
 from slayer.engine.elaborate_env import (
     check_computed_dim_name_collision,
     check_computed_dimension,
     check_conditional_branches,
     check_date_operands,
+    check_time_of_day_operands,
     canonical_list_dimension,
     canonical_list_reads,
     check_list_dimension,
@@ -88,6 +111,8 @@ from slayer.engine.elaborate_env import (
     check_dimension_call_known,
     check_whole_periods_axis,
     check_granularity_known,
+    check_coerced_expression_reference,
+    check_derived_name_collision,
     check_metric_dedupe_collision,
     check_spine_clash,
     check_spine_plain_use,
@@ -95,22 +120,28 @@ from slayer.engine.elaborate_env import (
     check_temporal_axis,
     check_opaque_grouping_dim,
     check_partition_key_resolves,
+    check_partition_rows_keyed,
     check_raw_rows_filter_metric_ref,
     check_raw_rows_order_metric_ref,
     check_time_dimension_field,
-    check_time_dimension_row_level,
     check_spine_time_dimension,
     time_dimension_type,
     check_transform_inputs,
     check_transform_partition_keys_in_operand_grain,
+    check_window_keys_in_operand_grain,
     check_time_transforms_resolved,
+    check_ranking_key_determined,
+    grain_display,
     coerce_text_numbers,
     coerce_zoned_comparisons,
     resolve_time_points,
     date_only_notices,
 )
-from slayer.engine.cardinality.relationship_safety import assert_partition_key_analysable
+from slayer.engine.cardinality.relationship_safety import (
+    assert_partition_key_analysable, grain_determines, grain_member_attributable, query_grain_witness,
+)
 from slayer.engine.population.home import as_home_field
+from slayer.engine.ranked_planner import temporal_row_dimension_key
 from slayer.engine.key_metadata import (
     SlotTyping,
     bundle_dialect,
@@ -120,28 +151,27 @@ from slayer.engine.key_metadata import (
     metric_key_preserves_native_type,
     scope_field_type,
     scope_zoned_timestamp,
+    value_field,
 )
 from slayer.core.syntax import (
     AggCall,
+    Filtered,
     Cmp,
     DottedRef,
     Literal,
+    NamedArg,
     ParsedExpr,
     Ref,
-    StarSource,
     TransformCall,
     call_keywords,
+    walk_references,
     dotted_quoting,
     drop_root_qualifier,
-    map_refs,
     parse_bound_expr,
     parse_expr,
     parse_template,
-    root_relative,
     text_paths,
-    legacy_result_name_seed,
     walk_parsed,
-    walk_references,
 )
 from slayer.ir.bound import (
     GranularityConflict,
@@ -151,9 +181,13 @@ from slayer.ir.bound import (
     DeclaredMetric,
     OrderSpec,
 )
-from slayer.ir.prebound import ModePolicy, PreboundQuery, partition_declared_metrics
+from slayer.ir.prebound import ModePolicy, PreboundQuery, partition_declared_metrics, walk_key_path
 from slayer.ir.source_bundle import InnerRestriction, ResolvedSourceBundle, resolve_scope
-from slayer.sql.naming import canonical_aggregate_alias, flat_name as _flatten_dotted, expression_text_alias
+from slayer.sql.dialects import SqlDialect
+from slayer.sql.naming import (
+    derived_key, flat_name as _flatten_dotted, fold_name,
+)
+from slayer.sql.render.row_expr import casts_to
 
 __all__ = [
     "bind_query_inputs",
@@ -167,7 +201,8 @@ _TIME_NEEDING_TRANSFORM_OPS = TIME_TRANSFORMS
 
 
 def _attach_time_keys(key: ValueKey, *, td_key: TimeTruncKey) -> ValueKey:
-    """Set ``time_key=td_key`` on every time-needing TransformKey with a null one (identity-preserving)."""
+    """Set ``time_key=td_key`` on every time-needing TransformKey with a null one, and rank an unkeyed ``first`` /
+    ``last`` over an aggregate by it (identity-preserving)."""
     rebuilt = cast(ValueKey, key.map_children(lambda c: _attach_time_keys(c, td_key=td_key)))
     if (
         isinstance(rebuilt, TransformKey)
@@ -175,6 +210,8 @@ def _attach_time_keys(key: ValueKey, *, td_key: TimeTruncKey) -> ValueKey:
         and rebuilt.time_key is None
     ):
         return rebuilt.model_copy(update={"time_key": td_key})
+    if is_ranked_over_cells(rebuilt) and not rebuilt.args and window_kwarg_of(rebuilt) is None:
+        return rebuilt.model_copy(update={"args": (td_key,)})
     return rebuilt
 
 
@@ -189,20 +226,30 @@ def _iter_expr_children(node):
             yield item[1] if isinstance(item, tuple) and len(item) == 2 else item
 
 
+def _binds_to_aggregate(parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> bool:
+    """Whether ``parsed`` binds to a value carrying an aggregate or transform; a bind error is the binder's to report."""
+    try:
+        bound = bind_expr(parsed=parsed, scope=scope, bundle=bundle)
+    except SlayerError:
+        return False
+    return any(isinstance(k, (AggregateKey, TransformKey)) for k in walk_value_keys(bound.value_key))
+
+
 def _expr_has_metric_ref(
     node, *, metric_names: FrozenSet[str], scope, bundle,
 ) -> bool:
+    """Whether ``node`` reads an aggregate: an aggregation, a transform, or a saved metric whose formula does."""
     if node is None:
         return False
-    if isinstance(node, (AggCall, TransformCall)):
+    if isinstance(node, (AggCall, TransformCall, Filtered)):
         return True
     if isinstance(node, Ref) and node.name in metric_names:
-        return True
+        return _binds_to_aggregate(node, scope=scope, bundle=bundle)
     # A dotted leaf resolving to a saved metric on the terminal dataset is a metric ref too.
     if isinstance(node, DottedRef) and _resolve_saved_metric_ref(
         scope=scope, bundle=bundle, expression=".".join(node.parts),
     ) is not None:
-        return True
+        return _binds_to_aggregate(node, scope=scope, bundle=bundle)
     return any(
         _expr_has_metric_ref(
             child, metric_names=metric_names, scope=scope, bundle=bundle,
@@ -211,25 +258,13 @@ def _expr_has_metric_ref(
     )
 
 
-def _names_member(*, scope: DatasetScope, bundle: ResolvedSourceBundle, ref: Optional[FieldRef]) -> bool:
-    """Whether the binder resolves a qualified ``ref``, no alias consulted, to a field or saved metric."""
-    if ref is None or ref.dataset is None or scope.population is None:
-        return False
-    try:
-        bind_expr(parsed=parse_expr(ref.spelling), scope=scope, bundle=bundle, allow_metrics=True)
-    except SlayerError:
-        return False
-    return True
-
-
 def _reject_metric_refs_for_raw_rows(
     *, query: SlayerQuery, scope: DatasetScope, bundle: ResolvedSourceBundle,
 ) -> None:
     """Raw-rows mode (``distinct_dimension_values=False``): reject any metric reference in filters/order."""
     src = scope.population
     # A name a dimension of the query declares (computed or aliased) is that dimension, not a saved metric.
-    declared = {d.name for d in (query.dimensions or []) if d.is_computed and d.name}
-    declared |= {d.alias for d in (query.dimensions or []) if d.alias}
+    declared = set(declared_names(query, datasets=bundle.datasets_by_name))
     metric_names: FrozenSet[str] = frozenset(
         m.name for m in (src.metrics if src is not None else []) if m.name and m.name not in declared
     )
@@ -297,8 +332,9 @@ def _reject_metric_ref_in_order_ref(
     *, ref: FieldRef, metric_names: FrozenSet[str], source_name: Optional[str], scope, bundle: ResolvedSourceBundle,
 ) -> None:
     name = ref.name
+    aggregating = partial(_binds_to_aggregate, scope=scope, bundle=bundle)
     check_raw_rows_order_metric_ref(
-        saved_name=name if name and name in metric_names else None,
+        saved_name=name if name and name in metric_names and aggregating(parse_expr(ref.spelling)) else None,
         source_name=source_name,
     )
     # A dotted ORDER BY field whose leaf is a saved metric on the terminal dataset is a metric ref too.
@@ -306,7 +342,7 @@ def _reject_metric_ref_in_order_ref(
     check_raw_rows_order_metric_ref(
         saved_dotted=full if full and "." in full and _resolve_saved_metric_ref(
             scope=scope, bundle=bundle, expression=full,
-        ) is not None else None,
+        ) is not None and aggregating(parse_expr(ref.spelling)) else None,
     )
 
 
@@ -388,8 +424,9 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     query: SlayerQuery,
     bundle: ResolvedSourceBundle,
     scope: Optional[DatasetScope] = None,
+    checks: bool = True,
 ) -> PreboundQuery:
-    """Parse and bind every text surface of a ``SlayerQuery`` (the only door into the parser); returns fully-normalized keys. Dataset filters excluded (scope-owned)."""
+    """Parse and bind every text surface of a ``SlayerQuery`` (the only door into the parser); returns fully-normalized keys. Dataset filters excluded (scope-owned). ``checks=False`` skips the operand-grain and ranking-key checks."""
     if scope is None:
         scope = resolve_scope(bundle=bundle)
     check_spine_clash(clash=bundle.spine_clash and is_spine_query(query))
@@ -402,51 +439,13 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     if query.distinct_dimension_values is False:
         _reject_metric_refs_for_raw_rows(query=query, scope=scope, bundle=bundle)
 
-    declared_metrics = _declared_metrics_from_query(
-        query=query, scope=scope, bundle=bundle,
-    )
-
-    # Alias lookup for ORDER BY, checked before bind_expr so aggregate aliases resolve via the registry.
-    declared_alias_to_bound: Dict[str, BoundExpr] = {}
-    # Public names (aliases) first: a bare name an alias holds is that column, though another entry's leaf matches it.
-    public_names = {dm.public_name for dm in declared_metrics if dm.public_name is not None}
-    for dm in declared_metrics:
-        if dm.public_name is not None:
-            declared_alias_to_bound.setdefault(dm.public_name, dm.bound)
-    for dm in declared_metrics:
-        for alias in (dm.declared_name, dm.canonical_alias):
-            if alias is not None:
-                declared_alias_to_bound.setdefault(alias, dm.bound)
-
-    # Declared-METRIC aliases a filter may reference by name, interning onto the same slot as the aggregate expression.
+    declared_metrics, names = _declared_metrics_from_query(query=query, scope=scope, bundle=bundle)
+    column_reads = _uncoerced_column_reads(declared_metrics)
     n_dims = len(query.dimensions or [])
     n_tds = len(query.time_dimensions or [])
-    filter_alias_map: Dict[str, ValueKey] = {}
-    _, _, _agg_dms = partition_declared_metrics(
+    _, _td_alias_dms, _agg_dms = partition_declared_metrics(
         declared_metrics=declared_metrics, n_dims=n_dims, n_time_dimensions=n_tds,
     )
-    for dm in _agg_dms:
-        for alias in (dm.public_name, dm.declared_name, dm.canonical_alias):
-            if alias is not None:
-                filter_alias_map.setdefault(alias, dm.bound.value_key)
-    # A computed dimension's name is a query-local alias resolvable in filters/order.
-    for dm in declared_metrics:
-        if dm.is_dimension and dm.public_name is not None:
-            filter_alias_map.setdefault(dm.public_name, _home_reading(dm.bound.value_key, scope=scope, bundle=bundle))
-    # ...and resolvable inside a filter/order ``partition_by=``.
-    _computed_names = frozenset(d.name for d in (query.dimensions or []) if d.is_computed)
-    dim_alias_map: Dict[str, ValueKey] = {
-        dm.declared_name: dm.bound.value_key
-        for dm in declared_metrics
-        if dm.is_dimension
-        and dm.declared_name in _computed_names
-    }
-    _, _td_alias_dms, _ = partition_declared_metrics(
-        declared_metrics=declared_metrics, n_dims=n_dims, n_time_dimensions=n_tds,
-    )
-    dim_alias_map.update(_time_dimension_aliases([
-        (td, dm.bound, "") for td, dm in zip(query.time_dimensions or [], _td_alias_dms)
-    ]))
 
     # Filter list in WHERE order: date_range, dataset filters (Mode-A SQL), then user query filters.
     bound_filters: List[BoundFilter] = []
@@ -460,7 +459,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                 continue
             # A stage date_range filters the stage's rows on its bare field, exactly
             # as a dataset-scope range filters a dataset's rows.
-            bf = _build_date_range_filter(td=td, scope=scope, bundle=bundle)
+            bf = _build_date_range_filter(td=td, scope=scope, bundle=bundle, names=names)
             bound_filters.append(bf)
             bound_filter_texts.append(None)
     n_date_range = len(bound_filters)
@@ -473,13 +472,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         with stale_spelling_position(f"filter[{i}]"):
             if not isinstance(f, str):
                 continue
-            bf = bind_filter(
-                parsed=parse_bound_expr(f, query.bound_variables),
-                scope=scope,
-                bundle=bundle,
-                alias_map=filter_alias_map,
-                dimension_alias_map=dim_alias_map,
-            )
+            bf = bind_filter(parsed=parse_bound_expr(f, query.bound_variables), scope=scope, bundle=bundle, names=names)
             if any(existing.value_key == bf.value_key for existing in bound_filters):
                 continue
             bound_filters.append(bf)
@@ -490,30 +483,37 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         bf = _bind_inner_restriction(restriction, scope=scope, bundle=bundle)
         if not any(existing.value_key == bf.value_key for existing in bound_filters):
             bound_filters.append(bf)
-            bound_filter_texts.append(None)
+            bound_filter_texts.append(".".join(restriction.parts) + " is not null")
 
     order_specs = []
-    _td_buckets = [(td, dm.bound.value_key) for td, dm in zip(query.time_dimensions or [], _td_alias_dms)]
-    # Host spelling for the qualifier check below.
-    _order_host_name = host_dataset_name(scope)
+    _td_buckets = [(td, dm.bound) for td, dm in zip(query.time_dimensions or [], _td_alias_dms)]
+    written_population = _written_population(query, scope=scope)
+    host = scope.population
+    members = [] if host is None else [*(f.name for f in host.fields), *(m.name for m in host.metrics or [] if m.name)]
     for i, o in enumerate(query.order or []):
         # An implied (default) order item was never written: it records no spelling.
         with stale_spelling_position(None if o.implied else f"order[{i}]"):
             order_ref = o.ref
-            col_name = order_ref.name if order_ref is not None else o.field
-            full_name = order_ref.full_name if order_ref is not None else o.field
             # A ``date_trunc('<unit>', expr)`` order key sorts by the projected time
             # dimension's bucket — resolved to its field binding.
-            gran_parts = granularity_call_parts(o.raw_expression) if o.raw_expression else None
+            raw_order = o.raw_expression
+            gran_parts = granularity_call_parts(raw_order) if raw_order else None
             _order_gran = (
                 resolve_granularity(gran_parts[1], defined=bundle.granularities)
                 if gran_parts is not None else None
             )
-            if gran_parts is not None and _order_gran is not None:
+            if raw_order and gran_parts is not None and _order_gran is not None:
                 _col, _gran = gran_parts
                 matching_td = _projected_bucket_td(
-                    expr=_col, granularity=_order_gran, buckets=_td_buckets, scope=scope, bundle=bundle,
+                    expr=_col, granularity=_order_gran, buckets=_td_buckets, scope=scope, bundle=bundle, names=names,
                 )
+                bucket = None if matching_td is not None else bind_expr(
+                    parsed=parse_bound_expr(raw_order, query.bound_variables), scope=scope, bundle=bundle, names=names,
+                )
+                if bucket is not None and bucket.value_key.phase is not Phase.ROW:
+                    # A bucket of an aggregate or transform is an ordinary expression order key.
+                    order_specs.append(OrderSpec(bound=bucket, direction=o.direction, nulls=o.nulls or "default"))
+                    continue
                 if matching_td is None:
                     check_spine_plain_use(
                         offender=o.raw_expression if _text_reads_spine(_col, scope=scope) else None,
@@ -523,89 +523,24 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                         f"Order key date_trunc('{_gran}', {_col}) has no matching projected time "
                         f"dimension. Project date_trunc('{_gran}', {_col}) in dimensions to order by its bucket."
                     )
-                order_specs.append(OrderSpec(
-                    bound=bind_time_dimension(
-                        td=matching_td, scope=scope, bundle=bundle,
-                        granularity=_td_granularity(matching_td, bundle=bundle),
-                    ).bound,
-                    direction=o.direction,
-                    nulls=o.nulls or "default",
-                ))
+                order_specs.append(OrderSpec(bound=matching_td, direction=o.direction, nulls=o.nulls or "default"))
                 continue
-            # An expression item binds its raw_expression, skipping alias lookups.
-            if order_ref is None and o.raw_expression:
-                order_specs.append(OrderSpec(
-                    bound=bind_expr(
-                        parsed=parse_bound_expr(o.raw_expression, query.bound_variables),
-                        scope=scope,
-                        bundle=bundle,
-                        alias_map=filter_alias_map,
-                        dimension_alias_map=dim_alias_map,
-                    ),
-                    direction=o.direction,
-                    nulls=o.nulls or "default",
-                ))
+            entry_read = _result_key_read(order_ref, declared_metrics=declared_metrics, column_reads=column_reads,
+                                          roots=(query.population_name, written_population), members=members)
+            if entry_read is not None:
+                order_specs.append(OrderSpec(bound=entry_read, direction=o.direction, nulls=o.nulls or "default"))
                 continue
-            # An ORDER BY over a partition_by / window= aggregate must bind raw_expression (the alias shortcut would drop the partition/window).
-            if o.raw_expression and _passes_grain_kwargs(o.raw_expression):
-                _part_bound = bind_expr(
-                    parsed=parse_bound_expr(o.raw_expression, query.bound_variables),
-                    scope=scope, bundle=bundle,
-                    alias_map=filter_alias_map,
-                    dimension_alias_map=dim_alias_map,
-                )
-                if any(
-                    isinstance(k, AggregateKey) and (
-                        k.partition_keys is not None or window_kwarg_of(k) is not None
-                    )
-                    for k in walk_value_keys(_part_bound.value_key)
-                ):
-                    order_specs.append(OrderSpec(
-                        bound=_part_bound, direction=o.direction, nulls=o.nulls or "default",
-                    ))
-                    continue
-            # A FOREIGN-qualified order ref must not resolve to a same-named local field via the bare-leaf shortcut.
-            _order_qualifier = order_ref.dataset if order_ref is not None else None
-            _order_host_local = (
-                _order_qualifier is None or _order_qualifier == _order_host_name
-            )
-            # Prefer alias resolution over dataset-scope binding: a bare name is an alias first, a qualified one its full
-            # identity first; try dotted then flattened forms, falling back to raw. A qualified key naming a field or
-            # metric is that member, never a user alias spelled like its flattened form or leaf.
-            _flat = _flatten_dotted(full_name)
-            _member = partial(_names_member, scope=scope, bundle=bundle, ref=order_ref)
-            if _order_qualifier is None and col_name in declared_alias_to_bound:
-                bo = declared_alias_to_bound[col_name]
-            elif full_name in declared_alias_to_bound:
-                bo = declared_alias_to_bound[full_name]
-            elif _flat in declared_alias_to_bound and not (_flat in public_names and _member()):
-                # A joined dim/td is declared flattened; a dotted ORDER BY entry interns onto that slot.
-                bo = declared_alias_to_bound[_flat]
-            elif (
-                _order_host_local and col_name in declared_alias_to_bound
-                and not (col_name in public_names and _member())
-            ):
-                bo = declared_alias_to_bound[col_name]
-            elif _order_host_local and f"_{col_name}" in declared_alias_to_bound and not _member():
-                # ``count(*)`` surfaces as ``_count``; users order by the bare ``count``.
-                bo = declared_alias_to_bound[f"_{col_name}"]
-            elif o.raw_expression:
-                bo = bind_expr(
-                    parsed=parse_bound_expr(o.raw_expression, query.bound_variables),
-                    scope=scope,
-                    bundle=bundle,
-                    alias_map=filter_alias_map,
-                    dimension_alias_map=dim_alias_map,
-                )
+            # A reference reads a name of the query, else binds in full (a dotted one never as the host's field).
+            if o.raw_expression:
+                order_parsed = parse_bound_expr(o.raw_expression, query.bound_variables)
             else:
-                # Bind the FULL reference — a dotted order reference would otherwise rebind as the wrong host field.
-                bo = bind_expr(
-                    parsed=parse_expr(order_ref.spelling if order_ref is not None else o.field),
-                    scope=scope,
-                    bundle=bundle,
-                )
+                order_parsed = parse_expr(order_ref.spelling if order_ref is not None else o.field)
+            bo = bind_expr(parsed=order_parsed, scope=scope, bundle=bundle, names=names)
             order_specs.append(OrderSpec(bound=bo, direction=o.direction, nulls=o.nulls or "default"))
 
+    bound_filters, order_specs = _read_coerced_columns(
+        declared_metrics=_agg_dms, bound_filters=bound_filters, order_specs=order_specs, column_reads=column_reads,
+    )
     field_type = scope_field_type(scope=scope, bundle=bundle)
     zoned = scope_zoned_timestamp(scope=scope, bundle=bundle)
     lists = _list_typing(scope=scope, bundle=bundle)
@@ -656,14 +591,13 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         bound_filters=bound_filters,
         order_specs=order_specs,
     )
-    check_conditional_branches(
-        roots=[
-            *(dm.bound.value_key for dm in declared_metrics),
-            *(bf.value_key for bf in bound_filters),
-            *(spec.bound.value_key for spec in order_specs),
-        ],
-        field_type=field_type,
-    )
+    typed_roots = [
+        *(dm.bound.value_key for dm in declared_metrics),
+        *(bf.value_key for bf in bound_filters),
+        *(spec.bound.value_key for spec in order_specs),
+    ]
+    check_conditional_branches(roots=typed_roots, field_type=field_type)
+    check_time_of_day_operands(roots=typed_roots, field_type=field_type)
     declared_metrics, bound_filters, order_specs = _map_bound_keys(
         lambda vk: canonical_list_reads(vk, typing=lists),
         declared_metrics=declared_metrics,
@@ -706,12 +640,13 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
 
     # Attach the active TD as time_key on every time-needing TransformKey the binder left at None.
     active_td_key: Optional[TimeTruncKey] = None
-    active_td = _resolve_main_time_dimension(query=query, dataset=scope.population, root=root_spelling(scope))
+    active_td = _resolve_main_time_dimension(
+        query=query, dataset=scope.population, root=root_spelling(scope),
+        names=_time_dimension_names(query, scope=scope, bundle=bundle),
+        named=lambda target: _named_time_dimension(target, names=names, buckets=_td_buckets),
+    )
     if active_td is not None:
-        atd_key = bind_time_dimension(
-            td=active_td, scope=scope, bundle=bundle,
-            granularity=_td_granularity(active_td, bundle=bundle),
-        ).bound.value_key
+        atd_key = next(b.value_key for td, b in _td_buckets if td is active_td)
         assert isinstance(atd_key, TimeTruncKey)
         active_td_key = atd_key
 
@@ -781,20 +716,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         _td_key_set.add(vk)
     _available_dims = [dm.declared_name for dm in (*_dim_dms, *_td_dms)]
 
-    # Normalise transform constituents (D4b, Axiom 11.1): an ungrained, non-windowed,
-    # local inner aggregate inside a transform constituent (metric/filter/order, not
-    # dimensions) is explicitly grained at the query grain — BEFORE partition-key
-    # validation, so the synthesized keys face the same attributability / resolution
-    # checks as a user-written partition_by=. Every dependent set below (dim-agg,
-    # combined-consumer, reagg-operand) is computed AFTER, over the normalised keys.
     _query_grain = Grain.of([*_dim_key_set, *_td_key_set])
-    declared_metrics, bound_filters, order_specs = _map_bound_keys(
-        lambda vk: normalize_transform_constituents(vk, query_grain=_query_grain),
-        declared_metrics=declared_metrics,
-        bound_filters=bound_filters,
-        order_specs=order_specs,
-        skip_dimensions=True,
-    )
 
     # An aggregate's "must be a query dimension" rule is positional — judged by the
     # checker after typing. A transform nested in an attached operand declares an
@@ -805,19 +727,33 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         *[sp.bound.value_key for sp in order_specs],
     ])
 
+    _witness = query_grain_witness(scope=scope, bundle=bundle)
+    # A dimension's transform is judged against its operand grain alone: the query grain holds the dimension itself.
+    _dimension_transforms = frozenset(
+        k for dm in declared_metrics[:n_dims + n_tds] for k in walk_value_keys(dm.bound.value_key)
+        if isinstance(k, TransformKey)
+    )
+
     def _validate_partition_keys(key: AggregateKey | TransformKey) -> Grain:
         label = (
             f"transform {key.op!r}" if isinstance(key, TransformKey)
             else f"aggregation {key.agg!r}"
         )
-        lenient = isinstance(key, AggregateKey) or key in _reagg_operand_keys
+        lenient = isinstance(key, AggregateKey) or key in _reagg_operand_keys or key in _dimension_transforms
         new_pks = []
         for pk in key.partition_keys or ():
+            if _witness(pk, Grain.EMPTY) is None:
+                continue  # constant on the population: it adds no partition (semantics Axiom 5)
+            check_partition_rows_keyed(label=label, pk=pk, dataset=_rows_dataset(pk, scope=scope, bundle=bundle))
             # An unattributable aggregate key resolves at the mode gate; a transform's keys
-            # name operand-grain members, a re-aggregation outer's are judged against its operand.
+            # are determined by its operand grain, a re-aggregation outer's are judged against its operand.
             if isinstance(key, AggregateKey) and not is_reaggregation_key(key):
                 assert_partition_key_analysable(pk=pk, label=label, scope=scope, bundle=bundle)
-            is_query_dim = pk in _dim_key_set or pk in _td_key_set
+            # An ungrained aggregate nested in the key takes the query grain (Axiom 9).
+            settled = default_nested_grains(pk, query_grain=_query_grain, active_bucket=active_td_key, pinned=True)
+            is_query_dim = pk in _dim_key_set or pk in _td_key_set or (
+                (isinstance(key, TransformKey) or isinstance(pk, TimeTruncKey))
+                and _witness(settled, _query_grain) is None)
             bucket = _td_by_source.get(pk)
             check_partition_key_resolves(
                 label=label, pk=pk, is_query_dim=is_query_dim,
@@ -838,30 +774,78 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         bound_filters=bound_filters,
         order_specs=order_specs,
     )
-    check_transform_partition_keys_in_operand_grain(
-        roots=[
-            *(dm.bound.value_key for dm in declared_metrics),
-            *(bf.value_key for bf in bound_filters),
-            *(spec.bound.value_key for spec in order_specs),
-        ],
-        query_grain=_query_grain, active_bucket=active_td_key,
-    )
+    # A ranked aggregation's grain drops its ranking key (semantics Axiom 5), before any grain is read: the
+    # dimensions settle first, and every other position reads them, and the grain, as settled.
+    def _settle(vk: ValueKey) -> ValueKey:
+        return settle_ranked_grains(vk, query_grain=_query_grain, active_bucket=active_td_key, row_default_key=_default_key)
 
-    check_temporal_axis(
-        declared_metrics, bound_filters=bound_filters, order_specs=order_specs,
-        query_grain=_query_grain, active_bucket=active_td_key,
+    _default_key = _row_default_key_resolver(
+        row_keys=[dm.bound.value_key for dm in declared_metrics[:n_dims + n_tds]], scope=scope, bundle=bundle,
     )
-
-    # Lower a collapsing transform constituent (first/last, D4c) to an exact
-    # per-partition pick AFTER the axis check (which sees the raw transform); the
-    # synthesized max's partition_by is a carrier grain key, validated inside the
-    # carrier sub-plan, so it runs after _rw. All positions.
+    n_grain = n_dims + n_tds
+    settled_dims = [_settle(dm.bound.value_key) for dm in declared_metrics[:n_grain]]
+    renamed = {dm.bound.value_key: s for dm, s in zip(declared_metrics, settled_dims) if s != dm.bound.value_key}
+    _query_grain = Grain.of(settled_dims)
+    if renamed:
+        declared_metrics, bound_filters, order_specs = _map_bound_keys(
+            lambda vk: substitute_value_keys(key=vk, mapping=renamed),
+            declared_metrics=declared_metrics,
+            bound_filters=bound_filters,
+            order_specs=order_specs,
+            skip_dimensions=True,
+        )
     declared_metrics, bound_filters, order_specs = _map_bound_keys(
-        lower_collapsing_constituents,
+        lambda vk: default_nested_grains(vk, query_grain=_query_grain, active_bucket=active_td_key),
         declared_metrics=declared_metrics,
         bound_filters=bound_filters,
         order_specs=order_specs,
+        skip_dimensions=True,
     )
+    # collected after the defaulting, so a written aggregate compares with its nested grains defaulted too
+    _written = written_grained_aggregates([
+        *settled_dims, *(dm.bound.value_key for dm in declared_metrics[n_grain:]),
+        *(bf.value_key for bf in bound_filters), *(sp.bound.value_key for sp in order_specs),
+    ])
+    declared_metrics, bound_filters, order_specs = _map_bound_keys(
+        lambda vk: _settle(unmark_written_grains(vk, written=_written)),
+        declared_metrics=declared_metrics,
+        bound_filters=bound_filters,
+        order_specs=order_specs,
+        skip_dimensions=True,
+    )
+    declared_metrics = [
+        dm.model_copy(update={"bound": dm.bound.model_copy(update={"value_key": s})})
+        for dm, s in zip(declared_metrics, settled_dims)
+    ] + declared_metrics[n_grain:]
+    if checks:
+        check_transform_partition_keys_in_operand_grain(
+            roots=[
+                *(dm.bound.value_key for dm in declared_metrics),
+                *(bf.value_key for bf in bound_filters),
+                *(spec.bound.value_key for spec in order_specs),
+            ],
+            query_grain=_query_grain, active_bucket=active_td_key, witness=_witness,
+        )
+        check_window_keys_in_operand_grain(
+            roots=[
+                *(dm.bound.value_key for dm in declared_metrics),
+                *(bf.value_key for bf in bound_filters),
+                *(spec.bound.value_key for spec in order_specs),
+            ],
+            query_grain=_query_grain, active_bucket=active_td_key, witness=_witness,
+            root=scope.population.name if scope.population is not None else None,
+        )
+
+        check_temporal_axis(
+            declared_metrics, bound_filters=bound_filters, order_specs=order_specs,
+            query_grain=_query_grain, active_bucket=active_td_key,
+        )
+        if scope.population is not None:
+            _check_ranking_keys_determined(
+                [*(dm.bound.value_key for dm in declared_metrics), *(bf.value_key for bf in bound_filters),
+                 *(sp.bound.value_key for sp in order_specs)],
+                query_grain=_query_grain, active_bucket=active_td_key, host=scope.population, bundle=bundle,
+            )
     declared_metrics, bound_filters, order_specs, main_time_key = _home_value_positions(
         declared_metrics, bound_filters=bound_filters, order_specs=order_specs, n_grain=n_dims + n_tds,
         n_date_range=n_date_range, active_td_key=active_td_key, scope=scope, bundle=bundle,
@@ -884,10 +868,99 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         granularity_conflicts=granularity_conflicts,
         whole_list_reads=list_reads,
         date_only_notices=notices,
+        written_population=written_population,
     )
 
 
 # Helpers
+
+
+def _check_ranking_keys_determined(
+    roots: List[ValueKey], *, query_grain: Grain, active_bucket: Optional[TimeTruncKey],
+    host: SlayerDataset, bundle: ResolvedSourceBundle,
+) -> None:
+    """A ranked aggregation's key is a field of its home dataset (semantics Axiom 2.4). Over an aggregate: a grain
+    member, a field the grain pins, or an attached value at a grain the operand determines; over rows, an attached
+    value at a grain the home's rows determine (row-level keys are judged by closure at plan time)."""
+    for k in (k for root in roots for k in walk_value_keys(root)):
+        if not isinstance(k, AggregateKey):
+            continue
+        rk = explicit_ranking_key(k)
+        if rk is None or rk == active_bucket:  # the time axis is check_temporal_axis's
+            continue
+        if is_ranked_over_cells(k):
+            _check_key_over_cells(k, rk=rk, query_grain=query_grain, active_bucket=active_bucket, host=host,
+                                  bundle=bundle)
+        else:
+            _check_key_over_rows(k, rk=rk, query_grain=query_grain, active_bucket=active_bucket, host=host,
+                                 bundle=bundle)
+
+
+def _row_default_key_resolver(
+    *, row_keys: List[ValueKey], scope: DatasetScope, bundle: ResolvedSourceBundle,
+) -> Callable[[AggregateKey], Optional[ValueKey]]:
+    """A ranked aggregation's default ranking key among the query's dimensions: the first temporal row-level one its
+    home determines, by the predicate its explicit key meets (functional-form › Default ranking key)."""
+    host = scope.population
+    if host is None:
+        return lambda _agg: None
+
+    def determined(key: ValueKey, *, path: Tuple[str, ...], home: SlayerDataset) -> bool:
+        try:
+            return grain_member_attributable(
+                key=key, target_path=path, root_dataset=home, datasets_by_name=bundle.datasets_by_name, bundle=bundle,
+                host_dataset=host, host_name=host.name,
+            )
+        except UnresolvableDimensionRelationshipError:
+            return False
+
+    def resolve(agg: AggregateKey) -> Optional[ValueKey]:
+        path = source_anchor_path(agg.source)
+        home = walk_key_path(dataset=host, path=path, bundle=bundle) if path else host
+        if home is None:
+            return None
+        candidates = row_keys if not path else [k for k in row_keys if determined(k, path=path, home=home)]
+        return temporal_row_dimension_key(row_keys=candidates, source_dataset=host, bundle=bundle)
+
+    return resolve
+
+
+def _check_key_over_cells(
+    k: AggregateKey, *, rk: ValueKey, query_grain: Grain, active_bucket: Optional[TimeTruncKey],
+    host: SlayerDataset, bundle: ResolvedSourceBundle,
+) -> None:
+    operand = transform_operand_grain(k.source, query_grain=query_grain, active_bucket=active_bucket)
+    check_ranking_key_determined(term=k, key=rk, home=f"the operand grain ({grain_display(operand)})", determined=all(
+        m in operand or grain_determines(
+            key=m, grain=operand, host_dataset=host, datasets_by_name=bundle.datasets_by_name, bundle=bundle,
+        )
+        for m in value_grain(rk, query_grain=query_grain, active_bucket=active_bucket)
+    ))
+
+
+def _check_key_over_rows(
+    k: AggregateKey, *, rk: ValueKey, query_grain: Grain, active_bucket: Optional[TimeTruncKey],
+    host: SlayerDataset, bundle: ResolvedSourceBundle,
+) -> None:
+    path = source_anchor_path(k.source)
+    home = walk_key_path(dataset=host, path=path, bundle=bundle)
+    if home is None:
+        return
+    check_ranking_key_determined(term=k, key=rk, home=f"the rows of {home.name}", determined=all(
+        grain_member_attributable(
+            key=m, target_path=path, root_dataset=home, datasets_by_name=bundle.datasets_by_name, bundle=bundle,
+            host_dataset=host, host_name=host.name,
+        )
+        for c in operand_constituents(rk) for m in value_grain(c, query_grain=query_grain, active_bucket=active_bucket)
+    ))
+
+
+def _rows_dataset(key: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> Optional[str]:
+    """The dataset whose rows a ``StarKey`` names."""
+    if not isinstance(key, StarKey) or scope.population is None:
+        return None
+    found = walk_key_path(dataset=scope.population, path=key.path, bundle=bundle)
+    return found.name if found is not None else None
 
 
 def _home_reading(key: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> ValueKey:
@@ -964,26 +1037,119 @@ def _follow_homed(key: ValueKey, *, homed: Dict[ValueKey, ValueKey]) -> ValueKey
     return rebuilt
 
 
-def _format_description_for_dimension(
-    *, scope: DatasetScope, full_name: str,
-) -> Tuple[Optional[NumberFormat], Optional[str]]:
-    if scope.population is None:
-        return None, None
-    if "." in full_name:
-        return None, None
+def _format_for_dimension(*, scope: DatasetScope, full_name: str) -> Optional[NumberFormat]:
+    if scope.population is None or "." in full_name:
+        return None
     col = scope.population.get_field(full_name)
-    if col is None:
-        return None, None
-    return col.format, col.description
+    return col.format if col is not None else None
 
 
-def _format_description_for_metric_expression(
+def _format_for_metric_expression(
     *, scope: DatasetScope, bound, bundle: ResolvedSourceBundle,
-) -> Tuple[Optional[NumberFormat], Optional[str]]:
+) -> Optional[NumberFormat]:
     if scope.population is None:
-        return None, None
-    return metric_key_format_description(
-        dataset=scope.population, key=bound.value_key, bundle=bundle,
+        return None
+    return metric_key_format_description(dataset=scope.population, key=bound.value_key, bundle=bundle)[0]
+
+
+def _value_field(key: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> Optional[DatasetField]:
+    """The field whose own values a column's ``key`` takes (queries/column-metadata)."""
+    if scope.population is None:
+        return None
+    return value_field(key, dataset=scope.population, datasets_by_name=bundle.datasets_by_name)
+
+
+def _field_label(key: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> Optional[str]:
+    field = _value_field(key, scope=scope, bundle=bundle)
+    return field.label if field is not None else None
+
+
+def _field_description(key: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> Optional[str]:
+    field = _value_field(key, scope=scope, bundle=bundle)
+    return field.description if field is not None else None
+
+
+def _coercion(
+    declared: Optional[DataType], *, inferred: Optional[DataType], native: bool, dialect: SqlDialect,
+) -> Optional[DataType]:
+    """The type a declared datatype casts a value to; ``None`` when the projection keeps the value as it is."""
+    if (
+        declared is None or declared == inferred or (declared is DataType.DECIMAL and native)
+        or not casts_to(dialect.declared_cast_type(declared), dialect=dialect)
+    ):
+        return None
+    return declared
+
+
+def _coerced(bound: BoundExpr, *, to: DataType, scope: DatasetScope, bundle: ResolvedSourceBundle) -> BoundExpr:
+    """``bound`` cast to the declared ``to``: a value of its own."""
+    element = key_element_type(bound.value_key, scope=scope, bundle=bundle) if to is DataType.ARRAY else None
+    key = CastKey(source=bound.value_key, type_text=to.name, data_type=to, element_type=element, declared=True)
+    return bound.model_copy(update={"value_key": key})
+
+
+def _uncoerced(bound: BoundExpr) -> BoundExpr:
+    """``bound`` before its declared coercion, if any: what the entry's formula text names."""
+    key = bound.value_key
+    return bound.model_copy(update={"value_key": key.source}) if isinstance(key, CastKey) and key.declared else bound
+
+
+def _uncoerced_column_reads(declared_metrics: List[DeclaredMetric]) -> Dict[ValueKey, ValueKey]:
+    """A stand-in per uncoerced entry whose value another entry coerces, mapped back to that value: a reference by
+    the entry's name reads it as its own column, not as the formula's text."""
+    coerced = {k.source for dm in declared_metrics if isinstance(k := dm.bound.value_key, CastKey) and k.declared}
+    return {
+        _column_stand_in(dm): dm.bound.value_key for dm in declared_metrics
+        if dm.bound.value_key in coerced and dm.datatype is not None
+    }
+
+
+def _column_stand_in(dm: DeclaredMetric) -> CastKey:
+    """Typed as the column, so binding reads the name as it reads the value."""
+    assert dm.datatype is not None
+    return CastKey(source=dm.bound.value_key, type_text="", data_type=dm.datatype, element_type=dm.element_type)
+
+
+def _column_read(dm: DeclaredMetric, column_reads: Dict[ValueKey, ValueKey]) -> BoundExpr:
+    """What a reference by ``dm``'s name binds to."""
+    if dm.datatype is None or dm.bound.value_key not in column_reads.values():
+        return dm.bound
+    stand_in = _column_stand_in(dm)
+    return dm.bound.model_copy(update={"value_key": stand_in}) if stand_in in column_reads else dm.bound
+
+
+def _read_coerced_columns(
+    *, declared_metrics: List[DeclaredMetric], bound_filters: List[BoundFilter], order_specs: List[OrderSpec],
+    column_reads: Dict[ValueKey, ValueKey],
+) -> Tuple[List[BoundFilter], List[OrderSpec]]:
+    """Filters and order keys with a formula's text read as the one column coercing it, a name as its own column
+    (queries/column-metadata)."""
+    columns: Dict[ValueKey, Dict[ValueKey, str]] = {}
+    for dm in declared_metrics:
+        key = dm.bound.value_key
+        columns.setdefault(_uncoerced(dm.bound).value_key, {}).setdefault(key, dm.public_name or dm.declared_name)
+    coerced = {
+        original: cols for original, cols in columns.items()
+        if any(isinstance(k, CastKey) and k.declared for k in cols)
+    }
+    if not (coerced or column_reads):
+        return bound_filters, order_specs
+
+    def read(key: ValueKey) -> ValueKey:
+        if key in column_reads:
+            return column_reads[key]
+        if isinstance(key, CastKey) and key.declared:
+            return key
+        cols = coerced.get(key)
+        if cols is not None:
+            check_coerced_expression_reference(expression=key_display(key), aliases=list(cols.values()))
+            return next(iter(cols))
+        return cast(ValueKey, key.map_children(read))
+
+    return (
+        [bf.model_copy(update={"value_key": read(bf.value_key)}) for bf in bound_filters],
+        [o.model_copy(update={"bound": o.bound.model_copy(update={"value_key": read(o.bound.value_key)})})
+         for o in order_specs],
     )
 
 
@@ -1063,12 +1229,47 @@ def _type_for_dimension(
     return col.datatype if col is not None else None
 
 
-def _walk_dotted(
-    *, source_dataset: SlayerDataset, hops: List[str], bundle: ResolvedSourceBundle,
-) -> Optional[Tuple[SlayerDataset, Tuple[str, ...]]]:
-    """``(terminal_dataset, canonical hops)`` of ``hops`` from ``source_dataset`` (None on a missing/circular/ambiguous hop)."""
+def _result_key_read(
+    ref: Optional[FieldRef], *,
+    declared_metrics: List[DeclaredMetric],
+    column_reads: Dict[ValueKey, ValueKey],
+    roots: Tuple[Optional[str], ...],
+    members: Sequence[str],
+) -> Optional[BoundExpr]:
+    """The column an order key spelling an entry's result key, or its flattened column name, sorts by; ``None`` when
+    it spells none, or several entries' (queries/references › A bare name is a metric). A column name qualified by
+    the population is a member of the population first."""
+    if ref is None:
+        return None
+    spellings: Dict[str, List[DeclaredMetric]] = {}
+    for dm in declared_metrics:
+        qualified = not _is_member(dm.declared_name, members=members)
+        flat = [dm.declared_name, *(f"{root}.{dm.declared_name}" for root in roots if root and qualified)]
+        for spelling in dict.fromkeys(s for s in (dm.public_name, *flat) if s):
+            spellings.setdefault(spelling, []).append(dm)
     try:
-        return walk_terminal(root=source_dataset, path=hops, datasets_by_name=bundle.datasets_by_name)
+        hit = match_path(parts=ref.parts, declared=spellings, quoted=ref.quoted or [False] * len(ref.parts))
+    except AmbiguousReferenceError:
+        return None
+    entries = spellings.get(hit, []) if hit is not None else []
+    reads = {_column_read(dm, column_reads).value_key: dm for dm in entries}
+    return _column_read(entries[0], column_reads) if len(reads) == 1 else None
+
+
+def _is_member(name: str, *, members: Sequence[str]) -> bool:
+    try:
+        return match_name(name=name, declared=members, quoted=False) is not None
+    except AmbiguousReferenceError:
+        return True
+
+
+def _walk_dotted(
+    *, source_dataset: SlayerDataset, hops: List[str], bundle: ResolvedSourceBundle, via: Tuple[str, ...] = (),
+) -> Optional[Tuple[SlayerDataset, Tuple[str, ...]]]:
+    """``(terminal_dataset, canonical hops)`` of ``hops`` from ``source_dataset`` after its canonical route ``via``
+    (None on a missing/circular/ambiguous hop)."""
+    try:
+        return walk_terminal(root=source_dataset, path=hops, via=via, datasets_by_name=bundle.datasets_by_name)
     except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
         return None
 
@@ -1115,7 +1316,7 @@ def _resolve_saved_metric_ref(
     """Return ``(terminal_dataset, metric, canonical_ref)`` if ``expression`` is a
     bare/dotted saved-metric reference (binder resolution order, short-form
     auto-routing included), else None. ``canonical_ref`` is the canonical dotted
-    path when routed or respelled, else the expression text unchanged."""
+    path when routed or respelled, else the expression text, its leaf the metric's declared name."""
     if scope.population is None:
         return None
     host = scope.population
@@ -1142,7 +1343,12 @@ def _resolve_saved_metric_ref(
         return None
     terminal, canonical_ref = located
     mm = terminal.get_metric(leaf)
-    return (terminal, mm, canonical_ref) if mm is not None else None
+    return (terminal, mm, _declared_leaf_ref(canonical_ref, leaf=leaf, metric=mm)) if mm is not None else None
+
+
+def _declared_leaf_ref(ref: str, *, leaf: str, metric: DatasetMetric) -> str:
+    """``ref`` (ending in the written ``leaf``) ending in ``metric``'s declared name."""
+    return f"{ref[:len(ref) - len(leaf)]}{metric.name}"
 
 
 def _resolve_anchored_saved_metric_ref(
@@ -1162,7 +1368,8 @@ def _resolve_anchored_saved_metric_ref(
     mm = found[0].get_metric(leaf) if found is not None else None
     if found is None or mm is None:
         return None
-    return found[0], mm, _reader_spelling(parts, anchor=anchor, host=host, bundle=bundle)
+    return found[0], mm, _declared_leaf_ref(_reader_spelling(parts, anchor=anchor, host=host, bundle=bundle),
+                                            leaf=leaf, metric=mm)
 
 
 def _reader_spelling(
@@ -1174,8 +1381,8 @@ def _reader_spelling(
         reached = anchor_route(reader=host, anchor=anchor, datasets_by_name=bundle.datasets_by_name, rest=parts[1:])
     except UnresolvableDimensionRelationshipError:
         return ".".join(parts)
-    hops = [*reached.route, *rest]
-    walked = _walk_dotted(source_dataset=host, hops=hops, bundle=bundle) if hops else (host, ())
+    via = tuple(reached.route)
+    walked = _walk_dotted(source_dataset=host, hops=rest, bundle=bundle, via=via) if via or rest else (host, ())
     return ".".join(parts) if walked is None else ".".join((*walked[1], leaf))
 
 
@@ -1199,26 +1406,8 @@ def _locate_dotted_saved_metric(
     )
 
 
-def _saved_dataset_metric_type(
-    *,
-    scope: DatasetScope,
-    bundle: ResolvedSourceBundle,
-    expression: str,
-) -> Optional[DataType]:
-    ref = _resolve_saved_metric_ref(scope=scope, bundle=bundle, expression=expression)
-    return ref[1].datatype if ref is not None else None
-
-
-def _saved_metric_public_name(
-    *,
-    scope: DatasetScope,
-    bundle: ResolvedSourceBundle,
-    expression: str,
-) -> Optional[str]:
-    """Implicit surfaced name for a bare/dotted saved-metric reference — the
-    full routed dotted text (short forms surface under their routed path)."""
-    ref = _resolve_saved_metric_ref(scope=scope, bundle=bundle, expression=expression)
-    return ref[2] if ref is not None else None
+def _names_saved_metric(expression: str, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> bool:
+    return _resolve_saved_metric_ref(scope=scope, bundle=bundle, expression=expression) is not None
 
 
 def _will_group_by(query: SlayerQuery) -> bool:
@@ -1235,15 +1424,14 @@ def _declared_computed_dimension(
     query: SlayerQuery,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-    dim_alias_map: Optional[Dict[str, ValueKey]] = None,
+    names: QueryNames,
+    alias_texts: Optional[Mapping[str, ParsedExpr]] = None,
 ) -> DeclaredMetric:
-    name = d.name
+    key = d.alias or _entry_key(d.template, scope=scope, bundle=bundle, aliases=alias_texts or {})
+    name = d.alias or _relative_name(key, scope=scope)
     _reject_computed_dim_name_collision(name=name, query=query)
     parsed = parse_bound_expr(d.field, query.bound_variables)
-    bound = bind_expr(
-        parsed=parsed, scope=scope, bundle=bundle, allow_metrics=True,
-        dimension_alias_map=dim_alias_map,
-    )
+    bound = bind_expr(parsed=parsed, scope=scope, bundle=bundle, names=names)
     # Grain rules live in the checker; invoked here to preserve the bind-time firing point / precedence.
     check_computed_dimension(
         name=name, bound=bound,
@@ -1252,351 +1440,611 @@ def _declared_computed_dimension(
     check_list_dimension(name=name, key=bound.value_key, typing=_list_typing(scope=scope, bundle=bundle),
                          will_group_by=_will_group_by(query))
     dim_type = _type_for_metric_expression(scope=scope, bound=bound, bundle=bundle)
-    key = d.alias or _template_key(
-        d.template, scope=scope, bundle=bundle,
-        named=lambda rel: auto_name_from_expression(legacy_result_name_seed(rel)),
-    )
     return DeclaredMetric(
         bound=bound,
         declared_name=name,
-        public_name=key or _legacy_key(scope, name),
-        label=d.label,
-        name_is_explicit=name != computed_dimension_name(d.template),
+        public_name=key,
+        label=d.label or _field_label(bound.value_key, scope=scope, bundle=bundle),
+        description=_field_description(bound.value_key, scope=scope, bundle=bundle),
+        name_is_explicit=d.alias is not None,
         datatype=dim_type,
         element_type=key_element_type(bound.value_key, scope=scope, bundle=bundle),
         is_dimension=True,
     )
 
 
-def _declared_metrics_from_query(  # NOSONAR(S3776) — three sequential projection passes (dimensions incl. computed, time dimensions, metrics) building one ordered declared list; each pass is one contract and the order (dims → tds → metrics) is the public projection order the function pins.
+class _BoundTimeDimension(BaseModel):
+    """A time dimension bound, before its key is named against its siblings."""
+
+    td: TimeDimension
+    bound: BoundExpr
+    canonical: str
+    datatype: DataType
+    key: Optional[str] = None
+    #: ``(name, entry, value, derived)`` the time dimension claims among the query's result names.
+    claim: Optional[Tuple[str, str, Any, bool]] = None
+
+
+class _BoundMetric(BaseModel):
+    """A metric bound; an unaliased one may merge into an identical earlier entry."""
+
+    declared: DeclaredMetric
+    explicit: bool
+    expression: str
+    #: The value before its declared coercion, and the metadata that must agree for two entries to merge.
+    value: ValueKey
+    meta: Tuple[Any, ...]
+    #: ``(name, entry, value, derived)`` the entry claims among the query's result names.
+    claim: Optional[Tuple[str, str, Any, bool]] = None
+
+
+def _declared_dimension(
+    i: int, d: QueryDimension, *, query: SlayerQuery, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    names: QueryNames, aliases: Mapping[str, ParsedExpr],
+) -> Tuple[DeclaredMetric, str, str, Optional[Tuple[str, str, Any, bool]]]:
+    """Dimension ``i`` bound, with its flattened name, what it flattens from and the result name it claims."""
+    with stale_spelling_position(f"dimensions[{i}]"):
+        ref = d.ref
+        # A reference naming a saved metric is the computed dimension of its formula, keyed as written.
+        # Under a joined population an explicit alias always names the column, as SQL names it.
+        aliased = d.alias is not None and scope.population is not None and bool(scope.population.joined_aliases)
+        if d.is_computed or aliased or ref is None or _names_saved_metric(ref.spelling, scope=scope, bundle=bundle):
+            dm = _declared_computed_dimension(d, query=query, scope=scope, bundle=bundle, names=names,
+                                              alias_texts=aliases)
+            if d.alias is None and d._written is not None:
+                dm = dm.model_copy(update=_written_names("dimension", written=d._written, declared=dm, scope=scope,
+                                                         bundle=bundle))
+            claim = (dm.declared_name, d.field, dm.bound.value_key, d.alias is None)
+            return dm, _flatten_dotted(dm.declared_name), dm.declared_name, claim
+        # Bind first: a short-form dotted dim auto-routes, and its full routed path (``bound.routed_dotted``) — not the
+        # short form typed — drives the result key, type, opaque guard, and description.
+        bound = bind_expr(parsed=parse_expr(ref.spelling), scope=scope, bundle=bundle, names=names)
+        canonical = bound.routed_dotted or ref.full_name
+        check_list_dimension(name=canonical, key=bound.value_key, typing=_list_typing(scope=scope, bundle=bundle),
+                             will_group_by=_will_group_by(query))
+        # Opaque-grouping rule lives in the checker; invoked here to preserve the per-dimension firing point.
+        dim_type = _type_for_dimension(scope=scope, full_name=canonical, bundle=bundle)
+        check_opaque_grouping_dim(full_name=canonical, dim_type=dim_type, will_group_by=_will_group_by(query))
+        flat_name = _flatten_dotted(canonical)
+        key = _reference_key(parse_expr(ref.spelling), value_key=bound.value_key, scope=scope, bundle=bundle)
+        dm = DeclaredMetric(
+            bound=bound,
+            declared_name=flat_name,
+            public_name=key or _legacy_key(scope, canonical),
+            label=d.label or _field_label(bound.value_key, scope=scope, bundle=bundle),
+            datatype=dim_type,
+            element_type=key_element_type(bound.value_key, scope=scope, bundle=bundle),
+            format=_format_for_dimension(scope=scope, full_name=canonical),
+            description=_field_description(bound.value_key, scope=scope, bundle=bundle),
+        )
+        if d.alias is None and d._written is not None:
+            dm = dm.model_copy(update=_written_names("dimension", written=d._written, declared=dm, scope=scope,
+                                                     bundle=bundle))
+        return dm, flat_name, canonical, None
+
+
+def _bound_time_dimension(
+    i: int, td: TimeDimension, *, query: SlayerQuery, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    names: QueryNames, aliases: Mapping[str, ParsedExpr],
+) -> _BoundTimeDimension:
+    with stale_spelling_position(f"time_dimensions[{i}]"):
+        granularity = _td_granularity(td, bundle=bundle)
+        btd = bind_time_dimension(td=td, scope=scope, bundle=bundle, granularity=granularity, names=names)
+        datatype = _check_time_dimension(
+            td=td, btd=btd, scope=scope, bundle=bundle, granularity=granularity,
+            distinct_dimension_values=query.distinct_dimension_values,
+        )
+        field = td.field_ref
+        # A saved metric's formula is no route of the reference.
+        routed = None if _names_saved_metric(td.field, scope=scope, bundle=bundle) else btd.bound.routed_dotted
+        key = td.alias or _time_dimension_key(td, bound=btd.bound, scope=scope, bundle=bundle, aliases=aliases)
+        derived = None if field is not None or key is None or td.alias else _relative_name(key, scope=scope)
+        name = td.alias or derived
+        return _BoundTimeDimension(
+            td=td, bound=btd.bound, canonical=name or routed or (field.full_name if field else td.field),
+            datatype=datatype, key=key, claim=_time_dimension_claim(
+                td, bound=btd.bound, name=name, key=key, derived=derived is not None, scope=scope, bundle=bundle),
+        )
+
+
+def _time_dimension_claim(
+    td: TimeDimension, *, bound: BoundExpr, name: Optional[str], key: Optional[str], derived: bool,
+    scope: DatasetScope, bundle: ResolvedSourceBundle,
+) -> Optional[Tuple[str, str, Any, bool]]:
+    """The result name a named time dimension claims: a concept-query item its written one; one expression's buckets
+    share their name, the shared-source suffix telling them apart."""
+    if name is None:
+        return None
+    claimed = name if not derived or td._written is None else _written_names(
+        "time", written=td._written, scope=scope, bundle=bundle,
+        declared=DeclaredMetric(bound=bound, declared_name=name, public_name=key or name),
+    )["declared_name"]
+    bucket = bound.value_key
+    return claimed, td.field, ("bucket", bucket.source if isinstance(bucket, TimeTruncKey) else bucket), derived
+
+
+def _declared_time_dimensions(
+    bound_tds: List[_BoundTimeDimension], *, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    guard: Callable[..., None],
+) -> List[DeclaredMetric]:
+    """Same-field time dimensions (distinct granularities) get granularity-suffixed names so their result keys
+    disambiguate; a lone one keeps the granularity-free key."""
+    _assert_equivalent_tds_agree([(b.td, b.bound, b.canonical) for b in bound_tds])
+    source_counts = Counter(_td_source(b.bound) for b in bound_tds)
+    out: List[DeclaredMetric] = []
+    for b in bound_tds:
+        td, bound = b.td, b.bound
+        assert isinstance(bound.value_key, TimeTruncKey)
+        suffixed = td.alias is None and source_counts[bound.value_key.source] > 1
+        base_flat = _flatten_dotted(b.canonical)
+        public = f"{base_flat}.{bound.value_key.granularity}" if suffixed else base_flat
+        key = b.key or _legacy_key(scope, b.canonical)
+        guard(flat_name=_flatten_dotted(public), origin=b.canonical)
+        dm = DeclaredMetric(
+            bound=bound,
+            declared_name=public,
+            public_name=f"{key}.{bound.value_key.granularity}" if suffixed else key,
+            label=td.label or _field_label(bound.value_key, scope=scope, bundle=bundle),
+            description=_field_description(bound.value_key, scope=scope, bundle=bundle),
+            datatype=b.datatype,
+            is_dimension=True,
+        )
+        if td.alias is None and td._written is not None:
+            dm = dm.model_copy(update=_written_names("time", written=td._written, declared=dm, scope=scope,
+                                                     bundle=bundle))
+        out.append(dm)
+    return out
+
+
+class _MetricNaming(BaseModel):
+    """How a metric entry is named: its declared and public names, the saved metric it references, if any, and whether
+    its derived name is folded."""
+
+    declared_name: str
+    public_name: str
+    saved: Optional[DatasetMetric] = None
+    folded: bool = False
+
+
+def _metric_naming(
+    m: QueryMetric, *, parsed: ParsedExpr, bound: BoundExpr, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    aliases: Mapping[str, ParsedExpr],
+) -> _MetricNaming:
+    expression, explicit_name = m.metric, m.alias
+    # A bare/dotted saved-metric reference surfaces under its routed dotted text (an alias still wins).
+    saved_ref = _resolve_saved_metric_ref(scope=scope, bundle=bundle, expression=expression)
+    key = _metric_key(m, parsed=parsed, bound=bound, scope=scope, bundle=bundle, aliases=aliases)
+    derived = None if key is None else _relative_name(key, scope=scope)
+    declared_name = explicit_name or (saved_ref[2] if saved_ref is not None else None) or derived or expression
+    public_name = explicit_name or key or _legacy_key(scope, declared_name)
+    if explicit_name is None and m._written is not None:
+        written = _written_names("metric", written=m._written, scope=scope, bundle=bundle,
+                                 declared=DeclaredMetric(bound=bound, declared_name=declared_name,
+                                                         public_name=public_name))
+        declared_name, public_name = written["declared_name"], written["public_name"]
+    # Composed names that differ never share an emitted one: a fold meeting another name fails.
+    folded = explicit_name is None and not isinstance(parsed, DottedRef) and _folded_entry(
+        m, scope=scope, bundle=bundle, aliases=aliases)
+    return _MetricNaming(declared_name=declared_name, public_name=public_name,
+                         saved=saved_ref[1] if saved_ref is not None else None, folded=folded)
+
+
+def _metric_metadata(
+    m: QueryMetric, *, saved: Optional[DatasetMetric], field: Optional[DatasetField],
+) -> Tuple[Optional[str], Optional[str], Optional[DataType]]:
+    """``(label, description, datatype)``, by precedence (queries/column-metadata): the entry's, then the saved
+    metric's, then the observed field's (a datatype: never the field's)."""
+    label = m.label or (saved.label if saved else None) or (field.label if field else None)
+    description = m.description or (saved.description if saved else None) or (field.description if field else None)
+    return label, description, m.datatype or (saved.datatype if saved else None)
+
+
+def _bound_metric(
+    i: int, m: QueryMetric, *, query: SlayerQuery, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    names: QueryNames, aliases: Mapping[str, ParsedExpr],
+) -> _BoundMetric:
+    with stale_spelling_position(f"metrics[{i}]"):
+        parsed = parse_bound_expr(m.metric, query.bound_variables)
+        bound = bind_expr(parsed=parsed, scope=scope, bundle=bundle, names=names)
+        # Named as it binds: a dataset partition key by its star form.
+        naming = _metric_naming(m, parsed=dataset_key_spellings(parsed, scope=scope, bundle=bundle, names=names),
+                                bound=bound, scope=scope, bundle=bundle, aliases=aliases)
+        label, description, explicit_type = _metric_metadata(
+            m, saved=naming.saved, field=_value_field(bound.value_key, scope=scope, bundle=bundle))
+        native = scope.population is not None and metric_key_preserves_native_type(
+            dataset=scope.population, key=bound.value_key,
+        )
+        coerced = _coercion(
+            explicit_type, inferred=_type_for_metric_expression(scope=scope, bound=bound, bundle=bundle),
+            native=native, dialect=bundle_dialect(bundle),
+        )
+        value = bound.value_key
+        fmt = _format_for_metric_expression(scope=scope, bound=bound, bundle=bundle)
+        if coerced is not None:
+            bound = _coerced(bound, to=coerced, scope=scope, bundle=bundle)
+        return _BoundMetric(
+            declared=DeclaredMetric(
+                bound=bound,
+                declared_name=naming.declared_name,
+                public_name=naming.public_name,
+                label=label,
+                name_is_explicit=m.alias is not None,
+                # Priority: the entry's datatype, the saved metric's, then aggregation-aware inference.
+                datatype=explicit_type or _type_for_metric_expression(scope=scope, bound=bound, bundle=bundle),
+                element_type=key_element_type(bound.value_key, scope=scope, bundle=bundle),
+                # A coerced value is its cast's type; a non-coercing declared type keeps the value's projection cast.
+                type_is_explicit=explicit_type is not None and coerced is None,
+                # A declared Decimal is exact: it keeps the source's native decimal values.
+                preserve_native_type=coerced is None and explicit_type in (None, DataType.DECIMAL) and native,
+                format=fmt,
+                description=description,
+            ),
+            explicit=m.alias is not None, expression=m.metric, value=value, meta=(label, description, coerced),
+            claim=None if naming.saved is not None else (naming.declared_name, m.metric, value, naming.folded),
+        )
+
+
+def _merged_metrics(bound: List[_BoundMetric]) -> List[DeclaredMetric]:
+    """Unaliased entries sharing a derived key merge when they are one value with one metadata; two different values
+    colliding there fail loudly. Aliased collisions raise downstream as declared-more-than-once."""
+    seen: Dict[str, _BoundMetric] = {}
+    out: List[DeclaredMetric] = []
+    for b in bound:
+        if not b.explicit:
+            prior = seen.get(b.declared.public_name or "")
+            if prior is not None:
+                check_metric_dedupe_collision(
+                    prior_expression=prior.expression, expression=b.expression,
+                    public_name=b.declared.public_name or "", same_key=prior.value == b.value,
+                    same_meta=prior.meta == b.meta,
+                )
+                continue
+            seen[b.declared.public_name or ""] = b
+        out.append(b.declared)
+    return out
+
+
+def _entry_reads(entries: List[EntryNames]) -> List[List[int]]:
+    """Per entry, the other entries whose names its text reads (a dotted name possibly a field: read too)."""
+    spellings = [_reference_spellings(e.text) for e in entries]
+    return [
+        [j for j, other in enumerate(entries) if j != i and other.names and any(
+            _reads_name(parts, quoted=quoted, names=other.names) for parts, quoted in spellings[i])]
+        for i in range(len(entries))
+    ]
+
+
+_MARKER_PARAMS = frozenset({WINDOW_PARAM, "partition_by"})
+
+
+def _reference_spellings(text: str) -> List[Tuple[Tuple[str, ...], Tuple[bool, ...]]]:
+    """The references ``text`` reads, those of its quoted aggregation arguments (read as Mode B) included."""
+    try:
+        parsed = parse_template(text)
+    except ValueError:
+        return []
+    quoted_args = [arg for node in walk_parsed(parsed) if isinstance(node, AggCall)
+                   for name, arg in [*node.kwargs, *((a.name, a.value) if isinstance(a, NamedArg) else (None, a)
+                                                     for a in node.args)]
+                   if name not in _MARKER_PARAMS and isinstance(arg, Literal) and isinstance(arg.value, str)]
+    spellings = [((n.name,), (n.quoted,)) if isinstance(n, Ref) else (n.parts, dotted_quoting(n))
+                 for n, _ in walk_references(parsed) if isinstance(n, (Ref, DottedRef))]
+    return [*spellings, *(s for arg in quoted_args for s in _reference_spellings(cast(str, arg.value)))]
+
+
+def _reads_name(parts: Tuple[str, ...], *, quoted: Tuple[bool, ...], names: Tuple[str, ...]) -> bool:
+    try:
+        return match_path(parts=parts, declared=names, quoted=quoted) is not None
+    except AmbiguousReferenceError:
+        return True
+
+
+def _entry_name(entry: EntryNames) -> str:
+    return entry.explicit or (entry.keys[0] if entry.keys else entry.text)
+
+
+def _binding_order(entries: List[EntryNames], reads: List[List[int]]) -> List[int]:
+    """The entries in an order binding each after the entries it reads; names read in a cycle are refused."""
+    done: set[int] = set()
+    visiting: List[int] = []
+    order: List[int] = []
+
+    def visit(i: int) -> None:
+        if i in done:
+            return
+        if i in visiting:
+            cycle = [*visiting[visiting.index(i):], i]
+            raise MetricCycleError([_entry_name(entries[k]) for k in cycle])
+        visiting.append(i)
+        for j in reads[i]:
+            visit(j)
+        visiting.pop()
+        done.add(i)
+        order.append(i)
+
+    for i in range(len(entries)):
+        visit(i)
+    return order
+
+
+def _entry_label(entry: EntryNames, *, query: SlayerQuery) -> str:
+    tds = query.time_dimensions
+    if entry.kind == "time_dimension" and tds:
+        td = tds[entry.index]
+        return f"the time dimension {td.field!r} at {td.granularity}"
+    return f"the {entry.kind} {entry.text!r}"
+
+
+def _declared_metrics_from_query(
     *,
     query: SlayerQuery,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
-) -> List[DeclaredMetric]:
-    declared: List[DeclaredMetric] = []
+) -> Tuple[List[DeclaredMetric], QueryNames]:
+    """Every entry bound, each after the entries whose names it reads, in the public projection order (dimensions,
+    time dimensions, metrics); with the names a filter or order key reads."""
+    root = root_spelling(scope)
+    entries = query_names(query, root=root, datasets=bundle.datasets_by_name)
+    naming = entry_naming_aliases(query, root=root, datasets=bundle.datasets_by_name)
+    frame = scope.population.name if scope.population is not None else None
+    names = QueryNames(frame=frame)
+    dims: Dict[int, Tuple[DeclaredMetric, str, str, Optional[Tuple[str, str, Any, bool]]]] = {}
+    tds: Dict[int, _BoundTimeDimension] = {}
+    metrics: Dict[int, _BoundMetric] = {}
+    declarations: Dict[int, Tuple[EntryNames, str, Any]] = {}
+    for k in _binding_order(entries, _entry_reads(entries)):
+        e = entries[k]
+        aliases = cast(Mapping[str, ParsedExpr], naming.get((e.kind, e.index), {}))
+        if e.kind == "dimension":
+            dims[e.index] = _declared_dimension(e.index, (query.dimensions or [])[e.index], query=query, scope=scope,
+                                                bundle=bundle, names=names, aliases=aliases)
+            value = dims[e.index][0].bound.value_key
+        elif e.kind == "time_dimension":
+            tds[e.index] = _bound_time_dimension(e.index, (query.time_dimensions or [])[e.index], query=query,
+                                                 scope=scope, bundle=bundle, names=names, aliases=aliases)
+            value = tds[e.index].bound.value_key
+        else:
+            metrics[e.index] = _bound_metric(e.index, (query.metrics or [])[e.index], query=query, scope=scope,
+                                             bundle=bundle, names=names, aliases=aliases)
+            value = metrics[e.index].declared.bound.value_key
+        label = _entry_label(e, query=query)
+        names = names.with_entry(e.names, entry=label, value=value)
+        declarations[k] = (e, label, value)
     # Two distinct projected names can flatten to one downstream name; detect it before interning.
     seen_flat: Dict[str, str] = {}
 
-    def _guard_flatten(*, flat_name: str, origin: str) -> None:
+    def guard(*, flat_name: str, origin: str) -> None:
         prior = seen_flat.get(flat_name)
-        check_stage_flatten_collision(
-            flat_name=flat_name,
-            collides=prior is not None and prior != origin,
-        )
+        check_stage_flatten_collision(flat_name=flat_name, collides=prior is not None and prior != origin)
         seen_flat[flat_name] = origin
 
-    # Computed-dimension names resolve inside later ``partition_by=`` values;
-    # built in declaration order.
-    dim_alias_map: Dict[str, ValueKey] = {}
-    for i, d in enumerate(query.dimensions or []):
-        with stale_spelling_position(f"dimensions[{i}]"):
-            ref = d.ref
-            if d.is_computed or ref is None:
-                dm = _declared_computed_dimension(
-                    d, query=query, scope=scope, bundle=bundle,
-                    dim_alias_map=dim_alias_map,
-                )
-                _guard_flatten(
-                    flat_name=_flatten_dotted(dm.declared_name),
-                    origin=dm.declared_name,
-                )
-                declared.append(dm)
-                dim_alias_map[dm.declared_name] = dm.bound.value_key
-                continue
-            full = ref.full_name
-            # Bind first: a short-form dotted dim auto-routes, and its full routed
-            # path (``bound.routed_dotted``) — not the short form typed — drives the
-            # result key, type, opaque guard, and description.
-            bound = bind_expr(
-                parsed=parse_expr(ref.spelling),
-                scope=scope,
-                bundle=bundle,
-            )
-            canonical = bound.routed_dotted or full
-            check_list_dimension(name=canonical, key=bound.value_key, typing=_list_typing(scope=scope, bundle=bundle),
-                                 will_group_by=_will_group_by(query))
-            # Opaque-grouping rule lives in the checker; invoked here to preserve the per-dimension firing point.
-            check_opaque_grouping_dim(
-                full_name=canonical,
-                dim_type=_type_for_dimension(scope=scope, full_name=canonical, bundle=bundle),
-                will_group_by=_will_group_by(query),
-            )
-            flat_name = _flatten_dotted(canonical)
-            _guard_flatten(flat_name=flat_name, origin=canonical)
-            fmt, desc = _format_description_for_dimension(
-                scope=scope, full_name=canonical,
-            )
-            dim_type = _type_for_dimension(
-                scope=scope, full_name=canonical, bundle=bundle,
-            )
-            key = _reference_key(parse_expr(ref.spelling), value_key=bound.value_key, scope=scope, bundle=bundle)
-            declared.append(DeclaredMetric(
-                bound=bound,
-                declared_name=flat_name,
-                public_name=key or _legacy_key(scope, canonical),
-                label=d.label,
-                datatype=dim_type,
-                element_type=key_element_type(bound.value_key, scope=scope, bundle=bundle),
-                format=fmt,
-                description=desc,
-            ))
-    # Time dimensions follow dimensions in the public projection. Same-field
-    # time dimensions (distinct granularities) get granularity-suffixed public
-    # names so their result keys disambiguate; a lone one keeps the
-    # granularity-free key.
-    bound_tds: List[Tuple[TimeDimension, BoundExpr, str]] = []
-    td_types: List[DataType] = []
-    td_keys: List[Optional[str]] = []
-    for i, td in enumerate(query.time_dimensions or []):
-        with stale_spelling_position(f"time_dimensions[{i}]"):
-            granularity = _td_granularity(td, bundle=bundle)
-            btd = bind_time_dimension(td=td, scope=scope, bundle=bundle, granularity=granularity)
-            td_types.append(_check_time_dimension(td=td, btd=btd, scope=scope, bundle=bundle, granularity=granularity))
-            field = td.field_ref
-            canonical = td.effective_name or btd.bound.routed_dotted or (field.full_name if field else td.field)
-            bound_tds.append((td, btd.bound, canonical))
-            td_keys.append(td.alias or _time_dimension_key(td, bound=btd.bound, scope=scope, bundle=bundle))
-    _assert_equivalent_tds_agree(bound_tds)
-    dim_alias_map.update(_time_dimension_aliases(bound_tds))
-    _td_source_counts = Counter(_td_source(bound) for _, bound, _ in bound_tds)
-    for (td, bound, canonical), td_type, td_key in zip(bound_tds, td_types, td_keys):
-        base_flat = _flatten_dotted(canonical)
-        assert isinstance(bound.value_key, TimeTruncKey)
-        suffixed = td.alias is None and _td_source_counts[bound.value_key.source] > 1
-        public = f"{base_flat}.{bound.value_key.granularity}" if suffixed else base_flat
-        key = td_key or _legacy_key(scope, canonical)
-        _guard_flatten(flat_name=_flatten_dotted(public), origin=canonical)
-        declared.append(DeclaredMetric(
-            bound=bound,
-            declared_name=public,
-            public_name=f"{key}.{bound.value_key.granularity}" if suffixed else key,
-            label=td.label,
-            datatype=td_type,
-        ))
-    seen_metric_keys: Dict[str, Tuple[str, ValueKey, QueryMetric]] = {}
-    for i, m in enumerate(query.metrics or []):
-        with stale_spelling_position(f"metrics[{i}]"):
-            expression = m.metric
-            explicit_name = m.alias
-            parsed = parse_bound_expr(expression, query.bound_variables)
-            bound = bind_expr(
-                parsed=parsed, scope=scope, bundle=bundle, allow_metrics=True,
-                dimension_alias_map=dim_alias_map,
-            )
-            # The parsed tree drives text-shape alias derivation, so both spellings
-            # of one expression share an alias.
-            canonical = _canonical_alias_for_expression(
-                expression, bound=bound, parsed=parsed, bundle=bundle, root=root_spelling(scope),
-            )
-            # A bare/dotted saved-DatasetMetric reference surfaces under the expression text (explicit query name still wins).
-            saved_name = _saved_metric_public_name(
-                scope=scope, bundle=bundle, expression=expression,
-            )
-            alias_name = explicit_name or saved_name
-            # A substituted expression is named from its template (text path: an aggregate
-            # key's alias would embed the value), staying unnamed for dedupe.
-            template_name = None if m.template == expression else _canonical_alias_for_expression(
-                m.template, parsed=parse_expr(m.template), root=root_spelling(scope),
-            )
-            declared_name = alias_name or template_name or canonical
-            public_name = explicit_name or _metric_key(
-                m, parsed=parsed, bound=bound, scope=scope, bundle=bundle,
-            ) or _legacy_key(scope, declared_name)
-            # Two DIFFERENT values whose DERIVED keys collide would silently share
-            # a field (e.g. ``sum(amount - cost)`` vs ``sum(amount + cost)`` both
-            # sanitize to ``amount_cost_sum``) — fail loudly; the SAME
-            # value merges into one field. Scoped to unnamed entries:
-            # explicit-name collisions keep their dedicated declared-more-than-once
-            # errors downstream.
-            if alias_name is None:
-                prior = seen_metric_keys.get(public_name)
-                if prior is not None:
-                    check_metric_dedupe_collision(
-                        prior_expression=prior[0], expression=expression,
-                        public_name=public_name,
-                        same_key=prior[1] == bound.value_key,
-                        same_meta=(m.label, m.datatype) == (prior[2].label, prior[2].datatype),
-                    )
-                    continue
-                seen_metric_keys[public_name] = (expression, bound.value_key, m)
-            fmt, desc = _format_description_for_metric_expression(
-                scope=scope, bound=bound, bundle=bundle,
-            )
-            # Type-priority (highest wins): query m.type, saved DatasetMetric.datatype,
-            # then aggregation-aware inference.
-            explicit_type = m.datatype or _saved_dataset_metric_type(
-                scope=scope, bundle=bundle, expression=expression,
-            )
-            m_type = explicit_type or _type_for_metric_expression(scope=scope, bound=bound, bundle=bundle)
-            declared.append(DeclaredMetric(
-                bound=bound,
-                declared_name=declared_name,
-                public_name=public_name,
-                label=m.label,
-                # Keep the canonical alias when the surfaced name differs, so a filter / ORDER BY naming the aggregate resolves.
-                canonical_alias=canonical if alias_name or canonical != declared_name else None,
-                name_is_explicit=explicit_name is not None,
-                datatype=m_type,
-                element_type=key_element_type(bound.value_key, scope=scope, bundle=bundle),
-                type_is_explicit=explicit_type is not None,
-                # A declared Decimal is exact: it keeps the source's native decimal values.
-                preserve_native_type=(
-                    explicit_type in (None, DataType.DECIMAL)
-                    and scope.population is not None
-                    and metric_key_preserves_native_type(
-                        dataset=scope.population, key=bound.value_key,
-                    )
-                ),
-                format=fmt,
-                description=desc,
-            ))
-    return declared
+    for i in sorted(dims):
+        guard(flat_name=dims[i][1], origin=dims[i][2])
+    _claim_result_names([
+        *(dims[i][3] for i in sorted(dims)), *(tds[i].claim for i in sorted(tds)),
+        *(metrics[i].claim for i in sorted(metrics)),
+    ])
+    declared = [
+        *(dims[i][0] for i in sorted(dims)),
+        *_declared_time_dimensions([tds[i] for i in sorted(tds)], scope=scope, bundle=bundle, guard=guard),
+        *_merged_metrics([metrics[i] for i in sorted(metrics)]),
+    ]
+    column_reads = _uncoerced_column_reads(declared)
+    positions = QueryNames(frame=frame)
+    for k in sorted(declarations):
+        e, label, value = declarations[k]
+        read = (_column_read(metrics[e.index].declared, column_reads).value_key if e.kind == "metric"
+                else _home_reading(value, scope=scope, bundle=bundle))
+        positions = positions.with_entry(e.names, entry=label, value=read)
+    return declared, positions
 
 
 # Result keys (queries/references): an unaliased entry keys by its anchor, canonical route and leaf.
 
 
-def _reference_spelling(
-    node: DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
-) -> Optional[AnchoredSpelling]:
-    parts, quoted = node.parts, dotted_quoting(node)
-    if scope.population is None:
-        return None
-    return anchored_spelling(parts, quoted=quoted, reader=scope.population, datasets_by_name=bundle.datasets_by_name)
+# An item rewritten from a concept query is named from its text as written (ontologies/concept-queries).
+def _written_root(written: Written, *, scope: DatasetScope) -> Optional[str]:
+    """The population as written of the query ``written`` belongs to."""
+    root = root_spelling(scope)
+    return written.spellings.relations.get(root) if root is not None else None
+
+
+def _written_population(query: SlayerQuery, *, scope: DatasetScope) -> Optional[str]:
+    """The population as written of ``query``, when it was rewritten from a concept query."""
+    return next((_written_root(item._written, scope=scope) for item in [
+        *(query.dimensions or []), *(query.time_dimensions or []), *(query.metrics or [])]
+        if item._written is not None), None)
+
+
+def _relation_spelling(name: str, *, bundle: ResolvedSourceBundle) -> str:
+    dataset = bundle.datasets_by_name.get(name)
+    return dataset.spelling if dataset is not None else name
+
+
+class _Respeller:
+    """Bound keys of a rewritten item respelled through its query's spellings; a read they do not hold is kept."""
+
+    def __init__(self, written: Written, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> None:
+        self.spellings = written.spellings
+        self.bundle = bundle
+        self.root = root_spelling(scope) or ""
+        self.expressions: Dict[ValueKey, ValueKey] = {}
+        for executed, parts in self.spellings.expressions.items():
+            bound = bind_expr(parsed=parse_expr(executed), scope=scope, bundle=bundle).value_key
+            anchor = None if parts[0] == self.spellings.relations.get(self.root) else (parts[0],)
+            self.expressions[bound] = FieldKey(path=tuple(parts[1:-1]), leaf=parts[-1], anchor=anchor)
+
+    def route(self, tokens: Tuple[str, ...]) -> Optional[Tuple[str, ...]]:
+        """An engine-routed run of hops, as the relationships it walks."""
+        out: List[str] = []
+        i = 0
+        while i < len(tokens):
+            n = next((n for n in (2, 1) if tuple(tokens[i:i + n]) in self.spellings.hops), None)
+            if n is None:
+                return None
+            out.append(self.spellings.hops[tuple(tokens[i:i + n])])
+            i += n
+        return tuple(out)
+
+    def located(self, path: Tuple[str, ...], leaf: str, anchor: Optional[Tuple[str, ...]],
+                ) -> Optional[Tuple[Tuple[str, ...], str, Optional[Tuple[str, ...]]]]:
+        """A read's route, leaf and anchor as written."""
+        columns = self.spellings.columns
+        head = token_anchor(path[0]) if path else None
+        if head is not None:
+            found = columns.get((_relation_spelling(head, bundle=self.bundle), path[1:], leaf))
+            return None if found is None else ((anchor_token(found[0]), *found[1]), found[2], None)
+        if not anchor:
+            found = columns.get((self.root, tuple(path), leaf))
+            return None if found is None else (found[1], found[2], None)
+        own = tuple(anchor[1:])
+        relation = _relation_spelling(anchor[0], bundle=self.bundle)
+        found = columns.get((relation, own, leaf))
+        lead = path[:len(path) - len(own)]
+        # A relation no relationship reaches is walked to by its own name.
+        routed = (found[0],) if found is not None and lead == (relation,) else self.route(lead)
+        if found is None or routed is None:
+            return None
+        return (*routed, *found[1]), found[2], (found[0], *found[1])
+
+    def respell(self, read: ValueKey) -> ValueKey:
+        if read in self.expressions:
+            return self.expressions[read]
+        if isinstance(read, FieldKey):
+            found = self.located(read.path, read.leaf, read.anchor)
+            return read if found is None else FieldKey(path=found[0], leaf=found[1], anchor=found[2])
+        if isinstance(read, StarKey):
+            found = self.located(read.path, "*", None)
+            return read if found is None else StarKey(path=found[0])
+        return cast(ValueKey, read.map_children(self.respell))
+
+
+def _written_names(kind: str, *, written: Written, declared: DeclaredMetric, scope: DatasetScope,
+                   bundle: ResolvedSourceBundle) -> Dict[str, str]:
+    """The declared and public names of an unaliased ``kind`` item (``dimension``, ``time`` or ``metric``) written as
+    ``written``: a reference by its respelled key, a formula by the one namer over its text as written."""
+    text = written.text
+    parsed = parse_template(text)
+    root = _written_root(written, scope=scope)
+    key = declared.bound.value_key
+    if not isinstance(parsed, DottedRef):
+        prefix, name = derived_template_parts(text, reader=None, datasets_by_name={})
+        public = derived_key(prefix=prefix, name=name)
+        flat = _root_relative(public, root=root)
+    else:
+        key = _Respeller(written, scope=scope, bundle=bundle).respell(key)
+        public = _reference_key(parsed, value_key=key, scope=scope, bundle=bundle, written_root=root) or text
+        if kind == "metric":
+            flat = _root_relative(public, root=root)
+        else:
+            flat = _written_flat(key.source if isinstance(key, TimeTruncKey) else key, text=text, root=root)
+    if kind == "time" and isinstance(key, TimeTruncKey) and declared.declared_name.endswith(f".{key.granularity}"):
+        return {"declared_name": f"{flat}.{key.granularity}", "public_name": f"{public}.{key.granularity}"}
+    return {"declared_name": flat, "public_name": public}
+
+
+def _written_flat(key: ValueKey, *, text: str, root: Optional[str]) -> str:
+    """A written reference's stage column name: its route and leaf, without the population."""
+    if isinstance(key, FieldKey) and key.anchor is None:
+        return "__".join((*key.path, key.leaf))
+    return _flatten_dotted(text, strip_relation=root)
 
 
 def _spellings(
-    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, written_root: Optional[str] = None,
 ) -> Optional[List[Tuple[DottedRef, AnchoredSpelling]]]:
     """Each reference of ``parsed`` with its anchored identity (aliases skipped); ``None`` outside an anchored scope or
-    when one does not resolve."""
-    if not is_anchored(scope):
+    when one does not resolve. Under ``written_root`` (the population of a concept query, as written) ``parsed`` is
+    written text, each reference its own identity, never resolved in the scope."""
+    if written_root is not None:
+        return [(n, AnchoredSpelling(parts=n.parts[:-1], reach=(
+            *(() if n.parts[0] == written_root else (anchor_token(n.parts[0]),)), *n.parts[1:-1])))
+                for n, _ in walk_references(parsed) if isinstance(n, DottedRef)]
+    if not is_anchored(scope) or scope.population is None:
         return None
-    out: List[Tuple[DottedRef, AnchoredSpelling]] = []
-    for node, _agg in walk_references(parsed):
-        if isinstance(node, Ref):
-            continue
-        if not isinstance(node, DottedRef):
-            return None
-        spelling = _reference_spelling(node, scope=scope, bundle=bundle)
-        if spelling is None:
-            return None
-        out.append((node, spelling))
-    return out
-
-
-def _common_prefix(spellings: List[Tuple[DottedRef, AnchoredSpelling]]) -> Tuple[str, ...]:
-    prefix: Tuple[str, ...] = spellings[0][1].parts if spellings else ()
-    for _node, spelling in spellings[1:]:
-        n = 0
-        while n < min(len(prefix), len(spelling.parts)) and prefix[n] == spelling.parts[n]:
-            n += 1
-        prefix = prefix[:n]
-    return prefix
-
-
-def _relative_to(parsed: ParsedExpr, *, spellings: List[Tuple[DottedRef, AnchoredSpelling]],
-                 prefix: Tuple[str, ...]) -> ParsedExpr:
-    """``parsed`` with each reference spelled from ``prefix`` (its canonical route after it, then its leaf)."""
-    by_id = {id(node): spelling for node, spelling in spellings}
-
-    def rebased(ref: Ref | DottedRef) -> ParsedExpr:
-        spelling = by_id.get(id(ref))
-        if spelling is None or not isinstance(ref, DottedRef):
-            return ref
-        rest = (*spelling.parts[len(prefix):], ref.parts[-1])
-        if rest == ("*",):
-            return StarSource()
-        return Ref(name=rest[0], evaluated=ref.evaluated) if len(rest) == 1 else DottedRef(
-            parts=rest, evaluated=ref.evaluated)
-
-    return map_refs(parsed, rebased)
-
-
-def _rebased_key(key: ValueKey, reach: Tuple[str, ...]) -> ValueKey:
-    """``key``'s row-level paths read from ``reach`` on (attached constituents untouched)."""
-    if isinstance(key, (FieldKey, FieldSqlKey, StarKey)):
-        return key.model_copy(update={"path": key.path[len(reach):]}) if key.path[:len(reach)] == reach else key
-    if isinstance(key, (AggregateKey, TransformKey)):
-        return key
-    return cast(ValueKey, key.map_children(lambda child: _rebased_key(child, reach)))
+    return reference_spellings(parsed, reader=scope.population, datasets_by_name=bundle.datasets_by_name)
 
 
 def _reference_key(parsed: ParsedExpr, *, value_key: ValueKey, scope: DatasetScope,
-                   bundle: ResolvedSourceBundle) -> Optional[str]:
-    """A plain reference's key: its anchor, canonical route and leaf."""
+                   bundle: ResolvedSourceBundle, written_root: Optional[str] = None) -> Optional[str]:
+    """A plain reference's key: its anchor, canonical route and leaf (a saved metric's by its declared name; under
+    ``written_root``, as written)."""
     if not isinstance(parsed, DottedRef):
         return None
-    found = _spellings(parsed, scope=scope, bundle=bundle)
+    found = _spellings(parsed, scope=scope, bundle=bundle, written_root=written_root)
     if not found:
         return None
     key = value_key.source if isinstance(value_key, TimeTruncKey) else value_key
-    leaf = field_leaf(key) if isinstance(key, (FieldKey, FieldSqlKey)) else parsed.parts[-1]
+    saved = None if written_root is not None else _resolve_saved_metric_ref(
+        scope=scope, bundle=bundle, expression=".".join(parsed.parts))
+    if isinstance(key, (FieldKey, FieldSqlKey)) and saved is None:
+        leaf = _operand_leaf(key, scope=scope) or field_leaf(key)
+    else:
+        leaf = saved[1].name if saved is not None else parsed.parts[-1]
     return ".".join((*found[0][1].parts, leaf))
 
 
-def _expression_key(
-    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
-    named: Callable[[ParsedExpr], str], value_key: Optional[ValueKey] = None,
-) -> Optional[str]:
-    """An unaliased expression's key: its references' common anchored prefix, then its name read from that prefix;
-    with no common anchor, its name alone."""
-    found = _spellings(parsed, scope=scope, bundle=bundle)
-    if found is None:
+def _operand_leaf(key: FieldKey | FieldSqlKey, *, scope: DatasetScope) -> Optional[str]:
+    """A joined population's own column, named as its alias's field (semantics Axiom 16)."""
+    host = scope.population
+    if host is None or key.path or not host.joined_aliases:
         return None
-    prefix = _common_prefix(found)
-    filtered = any(isinstance(n, AggCall) and n.filter is not None for n in walk_parsed(parsed))
-    if prefix and isinstance(value_key, AggregateKey) and not filtered:
-        part = found[0][1]
-        reach = part.reach[:len(part.reach) - (len(part.parts) - len(prefix))]
-        spelled = spelled_aggregate_key(parsed=parsed, key=value_key, bundle=bundle)
-        alias = canonical_aggregate_alias(
-            spelled.model_copy(update={"source": _rebased_key(spelled.source, reach)}), profile="stage_expression",
-        )
-        if alias is not None:
-            return ".".join((*prefix, alias))
-    name = named(_relative_to(parsed, spellings=found, prefix=prefix))
-    return ".".join((*prefix, name)) if prefix else name
+    owner = host.joined_column_owner(field_leaf(key))
+    return None if owner is None else owner[1]
 
 
-def _template_key(
-    template: str, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
-    named: Callable[[ParsedExpr], str],
-) -> Optional[str]:
-    """``_expression_key`` of a ``{variable}`` template; one unparseable before binding is named from its text."""
-    try:
-        return _expression_key(parse_expr(template), scope=scope, bundle=bundle, named=named)
-    except ValueError:
-        pass
-    found = _spellings(parse_template(template), scope=scope, bundle=bundle)
-    if found is None:
-        return None
-    prefix = _common_prefix(found)
-    head = ".".join(prefix) + "." if prefix else ""
-    name = auto_name_from_expression(template.replace(head, "") if head else template)
-    return head + name
+def _entry_parts(
+    text: str, *, scope: DatasetScope, bundle: ResolvedSourceBundle, aliases: Mapping[str, ParsedExpr],
+) -> Tuple[Tuple[str, ...], str]:
+    """An unnamed entry's key prefix and composed name, by the one namer over its formula as written (``{variable}``
+    templates included)."""
+    return derived_template_parts(
+        text, reader=scope.population if is_anchored(scope) else None,
+        datasets_by_name=bundle.datasets_by_name, aliases=aliases,
+    )
+
+
+def _entry_key(
+    text: str, *, scope: DatasetScope, bundle: ResolvedSourceBundle, aliases: Mapping[str, ParsedExpr],
+) -> str:
+    prefix, name = _entry_parts(text, scope=scope, bundle=bundle, aliases=aliases)
+    return derived_key(prefix=prefix, name=name)
+
+
+def _folded_entry(m: QueryMetric, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
+                  aliases: Mapping[str, ParsedExpr]) -> bool:
+    """Whether an unnamed formula's name is folded (queries/measure-naming › Derived names fold once, at the end)."""
+    name = _entry_parts(m.template, scope=scope, bundle=bundle, aliases=aliases)[1]
+    return fold_name(name) != name
+
+
+def _relative_name(key: str, *, scope: DatasetScope) -> str:
+    """``key`` read from the query's root: its root qualifier dropped."""
+    return _root_relative(key, root=root_spelling(scope))
+
+
+def _root_relative(key: str, *, root: Optional[str]) -> str:
+    """``key`` with its ``root`` qualifier dropped."""
+    return key[len(root) + 1:] if root and key.startswith(f"{root}.") else key
 
 
 def _time_dimension_key(
     td: TimeDimension, *, bound: BoundExpr, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    aliases: Mapping[str, ParsedExpr],
 ) -> Optional[str]:
     if td.field_ref is not None:
         return _reference_key(parse_expr(td.field), value_key=bound.value_key, scope=scope, bundle=bundle)
-    return _template_key(td.template, scope=scope, bundle=bundle,
-                         named=lambda rel: auto_name_from_expression(legacy_result_name_seed(rel)))
+    return _entry_key(td.template, scope=scope, bundle=bundle, aliases=aliases)
 
 
 def _metric_key(
     m: QueryMetric, *, parsed: ParsedExpr, bound: BoundExpr, scope: DatasetScope,
-    bundle: ResolvedSourceBundle,
+    bundle: ResolvedSourceBundle, aliases: Mapping[str, ParsedExpr],
 ) -> Optional[str]:
-    """An unaliased metric's key: a saved metric's reference as written canonically, else its expression's."""
+    """An unaliased metric's key: a saved metric's reference as written canonically, else its formula's."""
     if isinstance(parsed, DottedRef):
         return _reference_key(parsed, value_key=bound.value_key, scope=scope, bundle=bundle)
-    if m.template != m.metric:
-        return _template_key(m.template, scope=scope, bundle=bundle, named=expression_text_alias)
-    return _expression_key(parsed, scope=scope, bundle=bundle, named=expression_text_alias, value_key=bound.value_key)
+    return _entry_key(m.template, scope=scope, bundle=bundle, aliases=aliases)
 
 
 def _legacy_key(scope: DatasetScope, name: str) -> str:
@@ -1605,30 +2053,12 @@ def _legacy_key(scope: DatasetScope, name: str) -> str:
     return f"{root}.{name}" if root else name
 
 
-def _canonical_alias_for_expression(
-    expression: str,
-    *,
-    bound: Optional[BoundExpr] = None,
-    parsed: Optional[ParsedExpr] = None,
-    bundle: Optional[ResolvedSourceBundle] = None,
-    root: Optional[str] = None,
-) -> str:
-    """Canonical public alias for a metric expression: ``canonical_aggregate_alias`` for an unfiltered
-    AggregateKey root, else :func:`expression_text_alias` of ``parsed`` with its ``root`` qualifier dropped (so every
-    spelling of one expression derives one alias)."""
-    filtered = parsed is not None and any(
-        isinstance(n, AggCall) and n.filter is not None for n in walk_parsed(parsed))
-    if bound is not None and isinstance(bound.value_key, AggregateKey) and not filtered:
-        spelled = bound.value_key if parsed is None or bundle is None else spelled_aggregate_key(
-            parsed=parsed, key=bound.value_key, bundle=bundle)
-        # stage_formula profile prefixes the relationship path relative to the stage (``count(customers.*)`` → ``customers._count``).
-        alias = canonical_aggregate_alias(spelled, profile="stage_expression")
-        if alias is not None:
-            return alias
-        # None means the source exposes no leaf/field name; use the text-shape path.
-    if parsed is None:
-        return auto_name_from_expression(expression.strip())
-    return expression_text_alias(root_relative(parsed, root))
+def _time_dimension_names(
+    query: SlayerQuery, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
+) -> List[Optional[str]]:
+    """Each time dimension's name: its alias, an expression's derived name, else ``None``, as its entry is named."""
+    return [e.explicit for e in query_names(query, root=root_spelling(scope), datasets=bundle.datasets_by_name)
+            if e.kind == "time_dimension"]
 
 
 def _resolve_shift_units(key: ValueKey, *, bundle: ResolvedSourceBundle) -> ValueKey:
@@ -1684,11 +2114,16 @@ def _dedupe_equivalent_time_dimensions(
         return query
     seen: set = set()
     kept: List[TimeDimension] = []
-    for i, td in enumerate(tds):
+    names = _time_dimension_names(query, scope=scope, bundle=bundle)
+    for i, (td, name) in enumerate(zip(tds, names)):
         with stale_spelling_position(f"time_dimensions[{i}]"):
             granularity = _td_granularity(td, bundle=bundle)
-            bucket = bind_time_dimension(td=td, scope=scope, bundle=bundle, granularity=granularity).bound.value_key
-        identity = (bucket, td.effective_name, tuple(td.date_range or ()), td.label)
+            try:
+                bucket = bind_time_dimension(td=td, scope=scope, bundle=bundle, granularity=granularity).bound.value_key
+            except SlayerError:  # reads a name of the query, or fails where the entries bind
+                kept.append(td)
+                continue
+        identity = (bucket, name, tuple(td.date_range or ()), td.label)
         if identity not in seen:
             seen.add(identity)
             kept.append(td)
@@ -1710,7 +2145,11 @@ def _dedupe_spelling_twin_dimensions(
         if not d.is_computed and ref is not None:
             with stale_spelling_position(f"dimensions[{i}]"):
                 parsed = parse_expr(ref.spelling)
-                bound = bind_expr(parsed=parsed, scope=scope, bundle=bundle)
+                try:
+                    bound = bind_expr(parsed=parsed, scope=scope, bundle=bundle)
+                except SlayerError:  # reads a name of the query, or fails where the entries bind
+                    kept.append(d)
+                    continue
             identity = (bound.value_key, _reference_key(parsed, value_key=bound.value_key, scope=scope, bundle=bundle),
                         d.label)
         if identity is None or identity not in seen:
@@ -1735,10 +2174,11 @@ def _build_date_range_filter(
     td: TimeDimension,
     scope: DatasetScope,
     bundle: ResolvedSourceBundle,
+    names: QueryNames,
 ) -> BoundFilter:
     """A TimeDimension's ``date_range`` as one row-phase filter on its untruncated value: a single
     point is ``v = P``; a pair is ``v >= lower`` and/or ``v <= upper`` (a null bound is open)."""
-    col_key = bind_time_dimension(td=td, scope=scope, bundle=bundle).bound.value_key
+    col_key = bind_time_dimension(td=td, scope=scope, bundle=bundle, names=names).bound.value_key
     assert isinstance(col_key, TimeTruncKey)
     col_key = col_key.source
     date_range = td.date_range
@@ -1900,19 +2340,21 @@ def _assert_equivalent_tds_agree(
 
 
 def _projected_bucket_td(
-    *, expr: str, granularity: Granularity, buckets: List[Tuple[TimeDimension, ValueKey]],
-    scope: DatasetScope, bundle: ResolvedSourceBundle,
-) -> Optional[TimeDimension]:
-    """The projected time dimension bucketing ``expr`` at ``granularity``: its text, else its bound identity."""
-    by_text = next((td for td, key in buckets if td.field == expr and _bucket_granularity(key) == granularity), None)
+    *, expr: str, granularity: Granularity, buckets: List[Tuple[TimeDimension, BoundExpr]],
+    scope: DatasetScope, bundle: ResolvedSourceBundle, names: QueryNames,
+) -> Optional[BoundExpr]:
+    """The bucket of the projected time dimension bucketing ``expr`` at ``granularity``: its text, else its bound
+    identity."""
+    by_text = next((b for td, b in buckets if td.field == expr and _bucket_granularity(b.value_key) == granularity),
+                   None)
     if by_text is not None:
         return by_text
     try:
-        source = bind_expr(parsed=parse_expr(expr), scope=scope, bundle=bundle).value_key
+        source = bind_expr(parsed=parse_expr(expr), scope=scope, bundle=bundle, names=names).value_key
     except SlayerError:
         return None
     wanted = TimeTruncKey(source=source, granularity=granularity)
-    return next((td for td, key in buckets if key == wanted), None)
+    return next((b for _, b in buckets if b.value_key == wanted), None)
 
 
 def _bucket_granularity(key: ValueKey) -> Optional[Granularity]:
@@ -1924,12 +2366,27 @@ def _td_source(bound: BoundExpr) -> ValueKey:
     return bound.value_key.source
 
 
-def _time_dimension_aliases(bound_tds: List[Tuple[TimeDimension, BoundExpr, str]]) -> Dict[str, ValueKey]:
-    """Each time dimension's name (explicit, else an expression's sanitised text) → its bucket,
-    for ``partition_by=``; a name two buckets share resolves to neither."""
-    named = [(td.effective_name, bound.value_key) for td, bound, _ in bound_tds if td.effective_name]
-    counts = Counter(name for name, _ in named)
-    return {name: key for name, key in named if counts[name] == 1}
+def _claim_result_names(claims: List[Optional[Tuple[str, str, Any, bool]]]) -> None:
+    """Each entry's result name claimed in declaration order; a derived name may not be another entry's."""
+    taken = _EntryNames()
+    for claim in claims:
+        if claim is not None:
+            name, entry, key, derived = claim
+            taken.claim(name, entry=entry, key=key, derived=derived)
+
+
+class _EntryNames:
+    """The names a query's entries take; a derived name may not be another entry's (queries/measure-naming)."""
+
+    def __init__(self) -> None:
+        self._taken: Dict[str, Tuple[str, object, bool]] = {}
+
+    def claim(self, name: str, *, entry: str, key: object, derived: bool) -> None:
+        # Result names match in any case (queries/identifier-case).
+        prior = self._taken.setdefault(name.casefold(), (entry, key, derived))
+        check_derived_name_collision(
+            name=name, first=prior[0], second=entry, collides=prior[1] != key and (derived or prior[2]),
+        )
 
 
 def _host_is_spine(scope: DatasetScope) -> bool:
@@ -1944,28 +2401,34 @@ def _text_reads_spine(text: str, *, scope: DatasetScope) -> bool:
     )
 
 
-def _reads_spine(source: ValueKey, *, scope: DatasetScope) -> bool:
+def _reads_spine(source: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> bool:
     """Whether ``source`` reads ``time_spine.timestamp``."""
-    host_is_spine = _host_is_spine(scope)
-    return any(
-        isinstance(k, FieldKey) and k.leaf == TIME_SPINE_FIELD
-        and (k.path[-1:] == (TIME_SPINE_DATASET,) or (not k.path and host_is_spine))
-        for k in walk_value_keys(source)
-    )
+    host = scope.population
+
+    def spine_path(path: Tuple[str, ...]) -> bool:
+        if host is None:
+            return path[-1:] == (TIME_SPINE_DATASET,)
+        return reaches_spine(root=host, path=path, datasets_by_name=bundle.datasets_by_name) if path else is_spine(host)
+
+    return any(isinstance(k, FieldKey) and k.leaf == TIME_SPINE_FIELD and spine_path(k.path)
+               for k in walk_value_keys(source))
 
 
 def _check_time_dimension(
     *, td: TimeDimension, btd: BoundTimeDimension, scope: DatasetScope,
-    bundle: ResolvedSourceBundle, granularity: Granularity,
+    bundle: ResolvedSourceBundle, granularity: Granularity, distinct_dimension_values: bool,
 ) -> DataType:
-    """The checker's time-dimension rules (P9): row-level and homed (an expression), temporal, re-bucketing; its checked type."""
+    """The checker's time-dimension rules (P9): an expression typed as a computed dimension, temporal,
+    re-bucketing; its checked type."""
     field_type = btd.field_type
     if btd.is_expression:
         source = _td_source(btd.bound)
         check_spine_time_dimension(
-            offender=td.field if _reads_spine(source, scope=scope) else None, remedy=bucket_remedy(source),
+            offender=td.field if _reads_spine(source, scope=scope, bundle=bundle) else None, remedy=bucket_remedy(source),
         )
-        check_time_dimension_row_level(name=td.field, source=source)
+        name = td.alias or td.field
+        check_computed_dimension(name=name, bound=btd.bound, distinct_dimension_values=distinct_dimension_values,
+                                 location=f"time dimension {name!r}")
         field_type = time_dimension_type(source, field_type=scope_field_type(scope=scope, bundle=bundle))
     check_time_dimension_field(
         name=td.field,
@@ -1973,6 +2436,8 @@ def _check_time_dimension(
         requested_granularity=granularity,
         bucketed_leaves=btd.bucketed_leaves,
         is_expression=btd.is_expression,
+        zone=bundle.time_zone,
+        bucketed_zones=btd.bucketed_zones,
     )
     assert field_type is not None  # the checker refuses a non-temporal one
     return field_type
@@ -2006,13 +2471,13 @@ def _reference_parts(text: str, *, root: Optional[str]) -> Tuple[str, ...]:
 
 
 def _named_td_matches(
-    *, tds: List[TimeDimension], target: str, root: Optional[str],
+    *, tds: List[TimeDimension], target: str, root: Optional[str], names: Sequence[Optional[str]],
 ) -> Tuple[List[TimeDimension], List[TimeDimension]]:
     """(name or full-name matches, leaf matches) for ``target`` among ``tds``: a time
     dimension's name, else a field's full or leaf name. Two same-field buckets share
     a full name, so full matches is a list, not a single TD."""
     parts = _reference_parts(target, root=root)
-    named = [td for td in tds if len(parts) == 1 and td.effective_name == parts[0]]
+    named = [td for td, name in zip(tds, names) if len(parts) == 1 and name == parts[0]]
     if named:
         return named, []
     full = [td for td in tds if _td_field_parts(td, root=root) == parts]
@@ -2032,13 +2497,32 @@ def _host_local_default_td(
     return matches[0] if len(matches) == 1 else None
 
 
+def _named_time_dimension(
+    target: str, *, names: QueryNames, buckets: List[Tuple[TimeDimension, BoundExpr]],
+) -> Optional[TimeDimension]:
+    """The time dimension whose bucket the name ``target`` reads, else ``None``."""
+    try:
+        parsed = parse_expr(target)
+    except ValueError:
+        return None
+    if not isinstance(parsed, (Ref, DottedRef)):
+        return None
+    parts, quoted = ((parsed.name,), (parsed.quoted,)) if isinstance(parsed, Ref) else (
+        parsed.parts, dotted_quoting(parsed))
+    value = names.read(parts, quoted=quoted)
+    hits = [td for td, bound in buckets if value is not None and bound.value_key == value]
+    return hits[0] if len(hits) == 1 else None
+
+
 def _resolve_main_time_dimension(
     *,
     query: SlayerQuery,
     dataset: Optional[SlayerDataset],
     root: Optional[str] = None,
+    names: Sequence[Optional[str]] = (),
+    named: Callable[[str], Optional[TimeDimension]] = lambda _target: None,
 ) -> Optional[TimeDimension]:
-    """Resolve the active time dimension for transform/windowing: 0 TDs → None; 1 → that TD; 2+ → main_time_dimension (full_name then leaf) else the dataset's default_time_dimension else None."""
+    """Resolve the active time dimension for transform/windowing: 0 TDs → None; 1 → that TD; 2+ → main_time_dimension (full_name then leaf, else the time dimension a name of the query reads) else the dataset's default_time_dimension else None."""
     tds = list(query.time_dimensions or [])
     if not tds:
         return None
@@ -2046,40 +2530,41 @@ def _resolve_main_time_dimension(
         return tds[0]
 
     if query.main_time_dimension:
-        target = query.main_time_dimension
-        # Prefer full-name (more specific) over leaf match.
-        full_matches, leaf_matches = _named_td_matches(tds=tds, target=target, root=root)
-        if len(full_matches) == 1:
-            return full_matches[0]
-        if len(full_matches) > 1:
-            # Same field, several granularities: a bare field can't pick a bucket.
-            # Per-granularity selection (e.g. date_trunc('year', created_at)) lands in DEV-1925.
-            raise AmbiguousReferenceError(
-                name=target,
-                candidates=[
-                    f"date_trunc('{td.granularity}', {td.field})"
-                    for td in full_matches
-                ],
-            )
-        if len(leaf_matches) == 1:
-            return leaf_matches[0]
-        if len(leaf_matches) > 1:
-            # Multiple TDs share the leaf; force disambiguation via full_name.
-            raise AmbiguousReferenceError(
-                name=target,
-                candidates=[td.field for td in leaf_matches],
-            )
-        raise UnknownReferenceError(
-            name=target,
-            scope_kind="TimeDimension",
-            scope_summary=(
-                f"time_dimensions: "
-                f"{[td.field for td in tds]}"
-            ),
-            suggestion=None,
-        )
+        return _main_time_dimension(tds, target=query.main_time_dimension, root=root, names=names, named=named)
 
     default = dataset.effective_default_time_dimension if dataset is not None else None
     if default:
         return _host_local_default_td(tds=tds, default=default, root=root)
     return None
+
+
+def _main_time_dimension(
+    tds: List[TimeDimension], *, target: str, root: Optional[str], names: Sequence[Optional[str]],
+    named: Callable[[str], Optional[TimeDimension]],
+) -> TimeDimension:
+    """The time dimension ``main_time_dimension`` names: by its name or full name, then leaf, then a name of the
+    query."""
+    # Prefer full-name (more specific) over leaf match.
+    full_matches, leaf_matches = _named_td_matches(tds=tds, target=target, root=root,
+                                                   names=names or [td.alias for td in tds])
+    if len(full_matches) == 1:
+        return full_matches[0]
+    if len(full_matches) > 1:
+        # Same field, several granularities: a bare field can't pick a bucket.
+        # Per-granularity selection (e.g. date_trunc('year', created_at)) lands in DEV-1925.
+        raise AmbiguousReferenceError(
+            name=target,
+            candidates=[f"date_trunc('{td.granularity}', {td.field})" for td in full_matches],
+        )
+    if len(leaf_matches) == 1:
+        return leaf_matches[0]
+    if len(leaf_matches) > 1:
+        # Multiple TDs share the leaf; force disambiguation via full_name.
+        raise AmbiguousReferenceError(name=target, candidates=[td.field for td in leaf_matches])
+    named_td = named(target)
+    if named_td is not None:
+        return named_td
+    raise UnknownReferenceError(
+        name=target, scope_kind="TimeDimension", scope_summary=f"time_dimensions: {[td.field for td in tds]}",
+        suggestion=None,
+    )

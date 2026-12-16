@@ -19,6 +19,9 @@ from slayer.otel import adapter
 from tests._otel_helpers import OtelCapture
 from tests._saved_query_refinement_fixtures import refine_engine
 
+# Telemetry, not query shapes: the round-trip harvest's own runs would add spans and points.
+pytestmark = pytest.mark.no_slayer_sql_harvest
+
 _REVENUE = {"population": "orders", "metrics": ["sum(orders.amount)"], "dimensions": ["orders.region"]}
 _MISSING = {"population": "no_such_dataset", "metrics": ["count(no_such_dataset.*)"]}
 

@@ -89,6 +89,7 @@ class TestExplicitRejections:
             ],
         ), bundle=bundle)
         generator = SQLGenerator(dialect="postgres")
+        generator._gen_attached_types = planned.attached_types
         sql = generator._build_from_planned(
             planned, bundle=bundle, as_cte_body=True,
         ).sql(dialect="postgres")

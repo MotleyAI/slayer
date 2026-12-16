@@ -84,7 +84,7 @@ A time dimension's `date_range` bounds SHALL substitute `{var}` and SHALL then b
 
 ### Requirement: Result names come from the template
 
-An unnamed measure or computed dimension whose text contains placeholders SHALL take its result name from the pre-substitution template under the existing derivation convention (the canonical formula text for measures, the expression text for computed dimensions), so its result key never depends on variable values. Such an entry SHALL keep every other unnamed-entry behaviour: equal unnamed entries merge into one column, and a derived-key collision between different values fails loudly. Filters and order items SHALL resolve the entry by its template-derived name and by its substituted formula text.
+An unnamed measure or computed dimension whose text contains placeholders SHALL take its result name from the pre-substitution template under the one naming rule (`queries/measure-naming` › One namer derives every name, at every depth), each placeholder named by its variable, so its result key never depends on variable values. Such an entry SHALL keep every other unnamed-entry behaviour: equal unnamed entries merge into one column, and a derived-key collision between different values fails loudly. Filters and order items SHALL resolve the entry by its template-derived name and by its substituted formula text.
 
 #### Scenario: Template-derived measure key
 
@@ -93,7 +93,7 @@ An unnamed measure or computed dimension whose text contains placeholders SHALL 
 
 #### Scenario: Spelling-insensitive template key
 
-- **WHEN** the unnamed measure is written `sum(amount) * {k} / 100`
+- **WHEN** the unnamed measure is written `sum(amount)*{k}/100`
 - **THEN** its result key is the same `orders.amount_sum_k_100`
 
 #### Scenario: Equal unnamed template measures merge

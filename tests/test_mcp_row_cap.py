@@ -300,6 +300,23 @@ class TestMultiStageCap:
         })
         _assert_truncated(_json_payload(result))
 
+    @pytest.mark.parametrize(("limit", "rows"), [(None, CAP), (25, 25)])
+    async def test_a_set_query_root(self, tmp_path: Path, limit: int | None, rows: int) -> None:
+        server = await _make_server(tmp_path)
+        result = await _call(server, name="query", arguments={
+            "query": [
+                {"name": "low", "population": "nums", "dimensions": ["nums.id"], "filter": ["nums.id <= 15"]},
+                {"name": "high", "population": "nums", "dimensions": ["nums.id"], "filter": ["nums.id > 15"]},
+                {"operation": "union", "inputs": ["low", "high"], **({"limit": limit} if limit else {})},
+            ],
+            "format": "json",
+        })
+        payload = _json_payload(result)
+        if limit is None:
+            _assert_truncated(payload, rows=rows)
+        else:
+            _assert_untruncated(payload, rows=rows)
+
     async def test_root_limit_trusted(self, tmp_path: Path) -> None:
         server = await _make_server(tmp_path)
         result = await _call(server, name="query", arguments={

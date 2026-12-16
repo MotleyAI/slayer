@@ -21,6 +21,7 @@ from slayer.client.slayer_client import SlayerClient
 from slayer.core.errors import SpellingConflictError, StoredDocumentLoadError, UnknownKeyError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import (
+    query_stages,
     DatasetExtension, OrderItem, QueryDimension, QueryMetric, QueryRefinement, SlayerQuery, TimeDimension,
 )
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -28,11 +29,13 @@ from slayer.storage.migrations import CURRENT_VERSIONS
 from tests._dataset_access_fixtures import mcp_text
 from tests._deprecated_input_helpers import deprecated_in, deprecations, payload_of, recorded
 from tests._engine_helpers import owned_query_engine
-from tests._ossie_vocabulary_fixtures import fresh, shop_store, stored_document
+from tests._ossie_vocabulary_fixtures import fresh, shop_store
 from tests._query_input_fixtures import (
     BASE, RANGE, SAVED, STRAY, TD, assert_lists_keys, conflict, refusal, shop_with_saved,
 )
-from tests._stored_upgrade_fixtures import BACKENDS, DS, customers_v10, orders_v10, query_backed_v10, rev_query, run
+from tests._stored_upgrade_fixtures import (
+    BACKENDS, DS, customers_v10, orders_v10, ossie_dataset, query_backed_v10, rev_query, run, source_queries,
+)
 
 #: Where a stray key goes in a query: (payload, Pydantic location, model refusing it).
 QUERY_LOCATIONS: dict[str, tuple[dict[str, Any], tuple, type[BaseModel]]] = {
@@ -354,7 +357,7 @@ class TestDatasetSidePartsKeepTheDatasetRules:
             {**BASE, "version": CURRENT_VERSIONS["SlayerQuery"], "extensions": [extension_with_stray(part)]}]}
         with recorded() as caught:
             dataset = SlayerDataset.model_validate(doc)
-        [stage] = dataset.source_queries or []
+        [stage] = query_stages(dataset.source_queries)
         assert STRAY not in json.dumps(stage.model_dump(mode="json"))
         kinds = [getattr(getattr(w.message, "payload", None), "kind", None) for w in caught]
         assert kinds.count("unknown_stored_key") == 1
@@ -371,15 +374,16 @@ class TestInternalKeys:
         query = {**BASE, "dimensions": ["orders.status"], "order": [{"field": "sum(orders.amount)", "direction": "desc"}]}
         async with owned_query_engine(storage=storage) as engine:
             await engine.create_dataset_from_query(query=fresh(query), name="by_amount")
-        stored = stored_document(backend="yaml", base=str(tmp_path), name="by_amount")
-        [stage] = stored["source_queries"]
+        stored = source_queries(ossie_dataset(backend="yaml", base=str(tmp_path), name="by_amount"))
+        [stage] = stored
         assert stage["order"] == [{"field": "sum(orders.amount)", "direction": "desc",
                                    "raw_expression": "sum(orders.amount)"}]
         loaded = await storage.get_dataset("by_amount", data_source=DS)
         assert loaded is not None
-        [loaded_stage] = loaded.source_queries or []
+        [loaded_stage] = query_stages(loaded.source_queries)
         assert loaded_stage.model_dump(mode="json")["order"] == stage["order"]
-        assert SlayerDataset.model_validate(stored).model_dump(mode="json")["source_queries"] == stored["source_queries"]
+        assert [q.model_dump(mode="json", exclude_unset=True, exclude_none=True)
+                for q in loaded.source_queries or []] == stored
 
 
 #: Stored saved queries: name -> (stage at the current version, stage at 0.10.2, expected outcome).
@@ -441,7 +445,7 @@ class TestStoredQueries:
         name = f"ranged_{version}"
         dataset = await storage.get_dataset(name, data_source=DS)
         assert dataset is not None
-        [stage] = dataset.source_queries or []
+        [stage] = query_stages(dataset.source_queries)
         [td] = stage.time_dimensions or []
         assert td.date_range == RANGE
         dumped = stage.model_dump(mode="json")

@@ -1,107 +1,56 @@
-"""Facade-translated time filters executed on DuckDB.
+"""One-sided and two-sided time filters over the Postgres wire, run on DuckDB.
 
-A one-sided filter used to lift into a half-open ``date_range`` and render as
-``BETWEEN x AND NULL``, silently returning zero rows.
+Spec: facade/time-filter-translation › One-sided time filters return correct results end-to-end.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from pathlib import Path
+
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
-from slayer.core.query import SlayerQuery
-from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.facade.catalog import build_catalog
-from slayer.facade.translator import QueryResult, translate
-from slayer.storage.yaml_storage import YAMLStorage
+from slayer.core.models import DatasetField, SlayerDataset
+from tests._dev2172_fixtures import FacadeStore, Servers, serve
+from tests.facade._wire import build_store, pg_rows
 
-duckdb = pytest.importorskip("duckdb")
+SELECT = "SELECT date_trunc('month', ordered_at) AS m, SUM(revenue) AS s FROM orders "
 
 
-def _orders() -> SlayerDataset:
-    return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="revenue", datatype=DataType.FLOAT),
-            DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-        ],
-    )
+def _store(base: Path) -> FacadeStore:
+    orders = SlayerDataset(name="orders", data_source="jaffle", sql_table="orders", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="revenue", datatype=DataType.FLOAT),
+        DatasetField(name="ordered_at", datatype=DataType.DATETIME),
+    ])
+    return build_store(base, datasets=[orders], statements=[
+        "CREATE TABLE orders(id INT, revenue DOUBLE, ordered_at TIMESTAMP)",
+        "INSERT INTO orders VALUES (1, 5.0, '2023-12-15 00:00:00'), (2, 10.0, '2024-01-10 00:00:00'), "
+        "(3, 20.0, '2024-02-20 00:00:00')"])
 
 
-def _seed(db_path: str) -> None:
-    con = duckdb.connect(db_path)
-    con.execute("CREATE TABLE orders(id INT, revenue DOUBLE, ordered_at TIMESTAMP)")
-    con.executemany(
-        "INSERT INTO orders VALUES (?,?,?)",
-        [
-            (1, 5.0, "2023-12-15 00:00:00"),
-            (2, 10.0, "2024-01-10 00:00:00"),
-            (3, 20.0, "2024-02-20 00:00:00"),
-        ],
-    )
-    con.close()
+@pytest.fixture(scope="module")
+def servers(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Servers]:
+    with serve(_store(tmp_path_factory.mktemp("time_filter"))) as running:
+        yield running
 
 
-def _translated_query(sql: str) -> SlayerQuery:
-    catalog = build_catalog(datasets_by_datasource={"test": [_orders()]})
-    result = translate(sql=sql, catalog=catalog, dialect="postgres")
-    assert isinstance(result, QueryResult), result
-    return result.query
+def _by_month(servers: Servers, where: str) -> dict[str, float]:
+    return {str(month)[:7]: total for month, total in pg_rows(servers, f"{SELECT}{where} GROUP BY 1")}
 
 
-async def _execute_facade_sql(tmp_path, sql: str):
-    db_path = str(tmp_path / "orders.duckdb")
-    _seed(db_path)
-    storage = YAMLStorage(base_dir=str(tmp_path / "store"))
-    await storage.save_datasource(
-        DatasourceConfig(name="test", type="duckdb", database=db_path)
-    )
-    await storage.save_dataset(_orders())
-    engine = SlayerQueryEngine(storage=storage)
-    return await engine.execute(_translated_query(sql))
+@pytest.mark.parametrize("where", ["WHERE ordered_at >= '2024-01-01'", "WHERE '2024-01-01' <= ordered_at"],
+                         ids=["gte", "reversed-operand"])
+def test_one_sided_filter_returns_matching_rows(servers: Servers, where: str) -> None:
+    assert _by_month(servers, where) == {"2024-01": 10.0, "2024-02": 20.0}
 
 
-def _by_month(resp) -> dict[str, float]:
-    return {
-        str(row["orders.ordered_at"])[:7]: row["revenue_sum"]
-        for row in resp.data
-    }
+def test_between_filters_inclusively(servers: Servers) -> None:
+    where = "WHERE ordered_at BETWEEN '2023-12-15 00:00:00' AND '2024-01-10 00:00:00'"
+    assert _by_month(servers, where) == {"2023-12": 5.0, "2024-01": 10.0}
 
 
-ONE_SIDED = [
-    pytest.param("WHERE ordered_at >= '2024-01-01'", id="gte"),
-    pytest.param("WHERE '2024-01-01' <= ordered_at", id="reversed-operand"),
-]
-
-
-@pytest.mark.parametrize("where", ONE_SIDED)
-async def test_one_sided_filter_returns_matching_rows(tmp_path, where) -> None:
-    resp = await _execute_facade_sql(
-        tmp_path,
-        f"SELECT date_trunc('month', ordered_at), revenue_sum FROM orders {where}",
-    )
-    assert _by_month(resp) == {"2024-01": 10.0, "2024-02": 20.0}
-
-
-async def test_between_filters_inclusively(tmp_path) -> None:
-    # Guard: the BETWEEN → date_range lift keeps its inclusive-bound
-    # semantics — rows exactly AT each bound are included.
-    resp = await _execute_facade_sql(
-        tmp_path,
-        "SELECT date_trunc('month', ordered_at), revenue_sum FROM orders "
-        "WHERE ordered_at BETWEEN '2023-12-15 00:00:00' AND '2024-01-10 00:00:00'",
-    )
-    assert _by_month(resp) == {"2023-12": 5.0, "2024-01": 10.0}
-
-
-async def test_strict_upper_bound_excludes_the_boundary_row(tmp_path) -> None:
-    # `>= a AND < b` used to lift to an INCLUSIVE BETWEEN a AND b, wrongly
-    # returning the row exactly at b.
-    resp = await _execute_facade_sql(
-        tmp_path,
-        "SELECT date_trunc('month', ordered_at), revenue_sum FROM orders "
-        "WHERE ordered_at >= '2024-01-01' AND ordered_at < '2024-02-20 00:00:00'",
-    )
-    assert _by_month(resp) == {"2024-01": 10.0}
+def test_strict_upper_bound_excludes_the_boundary_row(servers: Servers) -> None:
+    where = "WHERE ordered_at >= '2024-01-01' AND ordered_at < '2024-02-20 00:00:00'"
+    assert _by_month(servers, where) == {"2024-01": 10.0}

@@ -1,4 +1,8 @@
-"""dbt / facade producers set and carry relationship cardinality."""
+"""dbt producers set relationship cardinality, and the wire catalog carries it."""
+
+from collections.abc import Iterator
+
+import pytest
 
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.relationship_walker import edges_between
@@ -6,8 +10,7 @@ from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.dbt.converter import DbtToSlayerConverter
 from slayer.dbt.entities import EntityRegistry
 from slayer.dbt.models import DbtEntity, DbtProject, DbtSemanticModel
-from slayer.facade.catalog import FacadeRelationship, build_catalog, _facade_relationship_from
-from slayer.facade.translator import QueryResult, translate
+from tests.facade._served_catalog import ServedCatalog, served
 
 
 def _foreign_primary_project() -> DbtProject:
@@ -124,161 +127,40 @@ class TestDbtConverterMirror:
 
 
 # ---------------------------------------------------------------------------
-# Facade
+# Wire catalog
 # ---------------------------------------------------------------------------
 
 
-class TestFacade:
-    def test_facade_join_model_accepts_cardinality(self) -> None:
-        fj = FacadeRelationship(
-            to="customers",
-            column_pairs=[("customer_id", "id")],
-            cardinality=RelationshipCardinality.ONE_TO_ONE,
-        )
-        assert fj.cardinality is RelationshipCardinality.ONE_TO_ONE
-
-    def test_facade_join_from_carries_cardinality(self) -> None:
-        j = DatasetRelationship(
-            to="customers",
-            from_columns=["customer_id"], to_columns=["id"],
-            cardinality=RelationshipCardinality.MANY_TO_ONE,
-        )
-        fj = _facade_relationship_from(relationship=j)
-        assert fj.cardinality is RelationshipCardinality.MANY_TO_ONE
+def _target(name: str) -> SlayerDataset:
+    return SlayerDataset(name=name, data_source="jaffle", sql_table=name,
+                         fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
 
 
-def _dyn_catalog():
-    """orders (no configured relationship) + stores — forces the dynamic-join path."""
-    orders = SlayerDataset(
-        name="orders",
-        data_source="jaffle",
-        sql_table="orders",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="store_id", datatype=DataType.INTEGER),
-            DatasetField(name="revenue", datatype=DataType.FLOAT),
-        ],
-        relationships=[],
-    )
-    stores = SlayerDataset(
-        name="stores",
-        data_source="jaffle",
-        sql_table="stores",
-        fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="name", datatype=DataType.STRING),
-            DatasetField(name="tax_rate", datatype=DataType.FLOAT),
-        ],
-    )
-    return build_catalog(datasets_by_datasource={"jaffle": [orders, stores]})
+def _orders() -> SlayerDataset:
+    """One relationship per stored cardinality, and one storing none."""
+    def to(target: str, cardinality: RelationshipCardinality | None) -> DatasetRelationship:
+        return DatasetRelationship(to=target, name=f"to_{target}", from_columns=[f"{target}_id"], to_columns=["id"],
+                                   cardinality=cardinality)
 
-
-def _metabase_join_sql(on_clause: str) -> str:
-    return (
-        'SELECT "Stores"."name" AS "Stores__name" '
-        'FROM "public"."orders" '
-        'LEFT JOIN (SELECT "public"."stores"."id" AS "id", '
-        '"public"."stores"."name" AS "name", '
-        '"public"."stores"."tax_rate" AS "tax_rate" '
-        'FROM "public"."stores") AS "Stores" '
-        f"ON {on_clause}"
+    return SlayerDataset(
+        name="orders", data_source="jaffle", sql_table="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                *(DatasetField(name=f"{t}_id", datatype=DataType.INTEGER) for t in ("customers", "invoices", "stores"))],
+        relationships=[to("customers", RelationshipCardinality.MANY_TO_ONE),
+                       to("invoices", RelationshipCardinality.ONE_TO_ONE), to("stores", None)],
     )
 
 
-class TestFacadeDynamicJoin:
-    def test_dynamic_join_many_to_one_when_target_unique(self) -> None:
-        # ON joins to stores.id (the PK) -> target is unique -> many_to_one.
-        sql = _metabase_join_sql('"public"."orders"."store_id" = "Stores"."id"')
-        result = translate(sql=sql, catalog=_dyn_catalog(), dialect="postgres")
-        assert isinstance(result, QueryResult)
-        assert result.query.extensions is not None
-        ext = result.query.extensions[0]
-        assert ext.relationships is not None
-        assert ext.relationships[0].cardinality is RelationshipCardinality.MANY_TO_ONE
+@pytest.fixture(scope="module")
+def catalog(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ServedCatalog]:
+    datasets = [_orders(), _target("customers"), _target("invoices"), _target("stores")]
+    with served(tmp_path_factory.mktemp("cardinality"), {"jaffle": datasets}) as running:
+        yield running
 
-    def test_dynamic_join_none_when_target_not_unique(self) -> None:
-        # ON joins to stores.tax_rate (not PK/unique) -> undetermined -> None.
-        sql = _metabase_join_sql('"public"."orders"."store_id" = "Stores"."tax_rate"')
-        result = translate(sql=sql, catalog=_dyn_catalog(), dialect="postgres")
-        assert isinstance(result, QueryResult)
-        assert result.query.extensions is not None
-        ext = result.query.extensions[0]
-        assert ext.relationships is not None
-        assert ext.relationships[0].cardinality is None
 
-    def test_dynamic_join_none_for_composite_pk_member(self) -> None:
-        """Joining ONE member of a composite PK does not make the target unique."""
-        orders = SlayerDataset(
-            name="orders",
-            data_source="jaffle",
-            sql_table="orders",
-            fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="store_id", datatype=DataType.INTEGER),
-            ],
-            relationships=[],
-        )
-        # Composite PK (id, region) — neither field is unique on its own.
-        stores = SlayerDataset(
-            name="stores",
-            data_source="jaffle",
-            sql_table="stores",
-            fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="region", datatype=DataType.STRING, primary_key=True),
-                DatasetField(name="name", datatype=DataType.STRING),
-            ],
-        )
-        catalog = build_catalog(datasets_by_datasource={"jaffle": [orders, stores]})
-        sql = (
-            'SELECT "Stores"."name" AS "Stores__name" '
-            'FROM "public"."orders" '
-            'LEFT JOIN (SELECT "public"."stores"."id" AS "id", '
-            '"public"."stores"."name" AS "name" '
-            'FROM "public"."stores") AS "Stores" '
-            'ON "public"."orders"."store_id" = "Stores"."id"'
-        )
-        result = translate(sql=sql, catalog=catalog, dialect="postgres")
-        assert isinstance(result, QueryResult)
-        assert result.query.extensions is not None
-        ext = result.query.extensions[0]
-        assert ext.relationships is not None
-        assert ext.relationships[0].cardinality is None
-
-    def test_dynamic_join_many_to_one_for_non_pk_unique_target(self) -> None:
-        """A non-PK field flagged ``unique`` is a solo uniqueness claim."""
-        orders = SlayerDataset(
-            name="orders",
-            data_source="jaffle",
-            sql_table="orders",
-            fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="store_code", datatype=DataType.STRING),
-            ],
-            relationships=[],
-        )
-        stores = SlayerDataset(
-            name="stores",
-            data_source="jaffle",
-            sql_table="stores",
-            fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="code", datatype=DataType.STRING, unique=True),
-                DatasetField(name="name", datatype=DataType.STRING),
-            ],
-        )
-        catalog = build_catalog(datasets_by_datasource={"jaffle": [orders, stores]})
-        sql = (
-            'SELECT "Stores"."name" AS "Stores__name" '
-            'FROM "public"."orders" '
-            'LEFT JOIN (SELECT "public"."stores"."code" AS "code", '
-            '"public"."stores"."name" AS "name" '
-            'FROM "public"."stores") AS "Stores" '
-            'ON "public"."orders"."store_code" = "Stores"."code"'
-        )
-        result = translate(sql=sql, catalog=catalog, dialect="postgres")
-        assert isinstance(result, QueryResult)
-        assert result.query.extensions is not None
-        ext = result.query.extensions[0]
-        assert ext.relationships is not None
-        assert ext.relationships[0].cardinality is RelationshipCardinality.MANY_TO_ONE
+class TestWireCatalog:
+    def test_a_relationship_constraint_carries_its_cardinality(self, catalog: ServedCatalog) -> None:
+        rows = catalog.pg("SELECT constraint_name, relationship_cardinality FROM information_schema.table_constraints "
+                          "WHERE constraint_type = 'RELATIONSHIP' AND table_name = 'orders'")
+        assert {r["constraint_name"]: r["relationship_cardinality"] for r in rows} == {
+            "to_customers": "MANY_TO_ONE", "to_invoices": "ONE_TO_ONE", "to_stores": "MANY_TO_ONE"}

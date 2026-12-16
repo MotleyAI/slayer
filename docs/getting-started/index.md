@@ -9,7 +9,9 @@ SLayer is a semantic layer that sits between your database and whatever consumes
 | Connect an AI agent (Claude, Cursor) to my database | **MCP Server** | [MCP Setup](mcp.md) |
 | Query from the terminal or scripts | **CLI** | [CLI Setup](cli.md) |
 | Build an app that queries data (any language) | **REST API** | [REST API Setup](rest-api.md) |
+| Build an app with a typed, introspectable API | **GraphQL** | [GraphQL API](../reference/graphql.md) |
 | Use SLayer as a Python library | **Python SDK** | [Python Setup](python.md) |
+| Connect a BI tool or any SQL client | **SQL API / Flight SQL** | [SQL Interfaces](sql-interfaces.md) |
 | Find prior context (memories) and discover datasets / fields | **All four** | [Search](../concepts/search.md) · [Memories](../concepts/memories.md) |
 
 All four interfaces use the same query language and the same datasets — pick the one that fits your workflow. You can use multiple interfaces simultaneously (e.g., MCP for your agent + REST API for your dashboard).
@@ -36,7 +38,7 @@ require it, so `pip install motley-slayer` alone gives you a working driver.
 
 After setting up your interface, explore:
 
-- [Terminology](../concepts/terminology.md) — key terms and concepts
+- [Glossary](../concepts/terminology.md) — key terms and concepts
 - [Datasets](../concepts/datasets.md) — define custom dimensions and metrics
 - [Queries](../concepts/queries.md) — query structure and parameters
 - [Expressions](../concepts/expressions.md) — transforms, arithmetic, filters

@@ -18,6 +18,7 @@ from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import DriverFacts
+from tests._tier2_connect import FIELDS
 
 _HOST = "default-driver.invalid"
 
@@ -31,7 +32,13 @@ _DEFAULT_DRIVER = {
     "sqlserver": ("pyodbc", "mssql"),
     "mssql": ("pyodbc", "mssql"),
     "tsql": ("pyodbc", "mssql"),
+    "oracle": ("oracledb", "oracle"),
+    "athena": ("rest", "awsathena"),
+    "motherduck": ("psycopg", "postgresql"),
 }
+
+# ds type → the URL options its bare URL needs to be accepted
+_BARE_URL_OPTIONS = {"motherduck": "?sslmode=verify-full"}
 
 
 @pytest.fixture(autouse=True)
@@ -180,8 +187,10 @@ def test_default_driver_types_match_registry() -> None:
 @pytest.mark.parametrize("ds_type", sorted(_DEFAULT_DRIVER))
 def test_sqlalchemy_resolves_declared_default_driver(ds_type) -> None:
     driver, backend = _DEFAULT_DRIVER[ds_type]
-    structured = DatasourceConfig(name="d", type=ds_type, host="h", database="db", username="u", password="p")
-    for url in (structured.get_connection_string(), _url(ds_type, f"{backend}://u@h/d")):
+    fields = FIELDS.get(ds_type) or {"type": ds_type, "host": "h", "database": "db", "username": "u", "password": "p"}
+    structured = DatasourceConfig(name="d", **fields)
+    bare = f"{backend}://u:p@h/d{_BARE_URL_OPTIONS.get(ds_type, '')}"
+    for url in (structured.get_connection_string(), _url(ds_type, bare)):
         parsed = make_url(url)
         assert parsed.get_dialect().driver == driver
         assert parsed.drivername.partition("+")[2] == driver

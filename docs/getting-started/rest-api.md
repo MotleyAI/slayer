@@ -44,6 +44,8 @@ Or ingest manually (re-runnable without restarting the server):
 slayer ingest --datasource my_pg
 ```
 
+For clients that should only query, restart the server once ingested with `slayer serve --read-only-storage`, which serves no write route (see [Read-only storage](../reference/cli.md#read-only-storage)).
+
 Or do everything via the API:
 
 ```bash
@@ -163,7 +165,7 @@ Each hit in the response carries a `kind` discriminator (`"memory"` for prior no
 
 ## Using from other languages
 
-SLayer is just HTTP + JSON — use any HTTP client:
+SLayer is just HTTP + JSON — use any HTTP client. The same server also answers typed GraphQL queries at `/graphql`; see [GraphQL API](../reference/graphql.md).
 
 **JavaScript:**
 ```javascript

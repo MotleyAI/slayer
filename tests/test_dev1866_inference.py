@@ -228,6 +228,13 @@ class TestDeterminationItems:
         }))
         assert items == {"customers.region"}
 
+    def test_a_filter_condition_never_participates_however_the_aggregate_is_written(self) -> None:
+        cohort = "sum(orders.amount, partition_by=customers.id)"
+        items = [self._items(SlayerQuery.model_validate({"dimensions": [{"field": f, "alias": "d"}]}))
+                 for f in (f"{cohort} FILTER (WHERE orders.status = 'ok')",
+                           f"({cohort}) FILTER (WHERE orders.status = 'ok')")]
+        assert items[0] == items[1] == {"customers.id"}
+
     def test_measures_never_participate(self) -> None:
         items = self._items(SlayerQuery.model_validate({
             "dimensions": ["customers.region"],

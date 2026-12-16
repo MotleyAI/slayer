@@ -258,7 +258,7 @@ class SemiJoinPushedWarningPayload(SlayerWarning):
 
 
 class ResponseTruncationWarning(SlayerWarning):
-    """A response sliced to a row cap; ``hint`` tells the caller how to get more rows. Emitted by the MCP layer only, never by the engine."""
+    """A response sliced to a row cap, with a ``hint`` on getting more rows; MCP and GraphQL emit it, the engine never does."""
 
     kind: Literal["truncated"] = "truncated"
     returned_rows: int
@@ -365,18 +365,34 @@ class UnloadableDocumentWarning(SlayerWarning):
         return _single_line(f"skipped stored {kind} {document!r}, which cannot be loaded: {self.cause}")
 
 
+class IgnoredStoredEntityWarning(SlayerWarning):
+    """A stored entity loads inert: ``entity_kind`` ``name`` of ``data_source`` is kept as written but not read."""
+
+    kind: Literal["ignored_stored_entity"] = "ignored_stored_entity"
+    entity_kind: Literal["dataset_document", "dataset", "field", "metric", "relationship"]
+    data_source: str
+    name: str
+    reason: str
+
+    def human_message(self) -> str:
+        what = "dataset document" if self.entity_kind == "dataset_document" else self.entity_kind
+        return _single_line(f"stored {what} {self.name!r} of datasource {self.data_source!r} is ignored: "
+                            f"{self.reason}")
+
+
 class StoredUpgradeNeededWarning(SlayerWarning):
     """A stored document loaded in a form ``slayer storage upgrade`` would change; ``data_source`` is ``None`` for a
     memory or a datasource."""
 
     kind: Literal["stored_upgrade_needed"] = "stored_upgrade_needed"
-    document_kind: Literal["dataset", "memory", "datasource"]
+    document_kind: Literal["dataset", "semantic_model", "memory", "datasource"]
     data_source: Optional[str] = None
     name: str
 
     def human_message(self) -> str:
         document = f"{self.data_source}.{self.name}" if self.data_source is not None else self.name
-        return (f"stored {self.document_kind} {document!r} is in an older format, upgraded in memory on every load; "
+        return (f"stored {self.document_kind.replace('_', ' ')} {document!r} is in an older format, upgraded in memory "
+                f"on every load; "
                 f"run `slayer storage upgrade` to store it in the current format")
 
 
@@ -536,6 +552,41 @@ class NameCollisionWarning(SlayerWarning):
         self.dataset = value
 
 
+class GraphQLNameWarning(SlayerWarning):
+    """Dataset ``data_source``.``dataset``, or its ``member_kind`` ``member``, is left out of the GraphQL API for
+    ``reason``; ``detail`` says what differs per case."""
+
+    kind: Literal["graphql_name"] = "graphql_name"
+    data_source: str
+    dataset: str
+    member: Optional[str] = None
+    member_kind: Literal["dataset", "field", "metric", "relationship", "aggregation"]
+    reason: str
+    detail: Optional[str] = None
+
+    def human_message(self) -> str:
+        what = f"dataset {self.dataset!r}" if self.member is None else \
+            f"dataset {self.dataset!r}: the {self.member_kind} {self.member!r}"
+        because = self.reason if self.detail is None else f"{self.reason}: {self.detail}"
+        return (f"{what} is left out of the GraphQL API ({because}); only the GraphQL API leaves it out, and every "
+                f"other surface reads it as usual")
+
+
+class BuiltinAggregationCaseWarning(SlayerWarning):
+    """Dataset ``dataset``'s aggregation ``aggregation`` differs from the built-in ``builtin`` only in case, so every
+    surface runs the built-in under that name."""
+
+    kind: Literal["builtin_aggregation_case"] = "builtin_aggregation_case"
+    dataset: str
+    aggregation: str
+    builtin: str
+
+    def human_message(self) -> str:
+        return (f"dataset {self.dataset!r}: the aggregation {self.aggregation!r} differs from the built-in "
+                f"{self.builtin!r} only in case, so every surface runs the built-in {self.builtin!r} under that name, "
+                f"never this definition; rename it to use it")
+
+
 class SpineRelationshipDroppedWarning(SlayerWarning):
     """A stored relationship of ``dataset`` into the built-in spine (``relationship``, its name or target) was dropped on load."""
 
@@ -638,6 +689,77 @@ class ChangedReferenceWarning(SlayerWarning):
         return self.message
 
 
+class ReadPathChangedWarning(SlayerWarning):
+    """An aggregation's home reads ``reference`` along ``path`` through its source's dataset, where it once read it
+    along ``former_path``."""
+
+    kind: Literal["read_path_changed"] = "read_path_changed"
+    reference: str
+    path: str
+    former_path: str
+    message: str
+    removal: str = "3.0"
+
+    def human_message(self) -> str:
+        return self.message
+
+
+class TimeZoneUndeclaredWarning(SlayerWarning):
+    """Under a query zone, ``dataset.field`` (reached by ``path``) has no source zone, so it is read as stored."""
+
+    kind: Literal["time_zone_undeclared"] = "time_zone_undeclared"
+    dataset: str
+    field: str
+    path: List[str] = Field(default_factory=list)
+    time_zone: str
+
+    def human_message(self) -> str:
+        via = f" (via {'.'.join(self.path)})" if self.path else ""
+        return (
+            f"{self.dataset}.{self.field}{via} has no source time zone, so it is read as stored, not converted to "
+            f"{self.time_zone}. Declare the field's time_zone (an IANA name, or 'civil' for zone-free time), or the "
+            f"datasource's time_zone."
+        )
+
+
+class OntologyMismatchWarning(SlayerWarning):
+    """Mapping ``mapping`` of ontology ``ontology`` disagrees with the semantic model of ``data_source``: an
+    ``identifier`` against a dataset's keys, or a ``multiplicity`` against a relationship's cardinality."""
+
+    kind: Literal["ontology_mismatch"] = "ontology_mismatch"
+    check: Literal["identifier", "multiplicity"]
+    data_source: str
+    mapping: str
+    ontology: str
+    concept: Optional[str] = None
+    dataset: Optional[str] = None
+    fields: List[str] = Field(default_factory=list)
+    relationship: Optional[str] = None
+    suggestion: Optional[str] = None
+    message: str
+
+    def human_message(self) -> str:
+        return _single_line(self.message)
+
+
+class RuleNotEvaluatedWarning(SlayerWarning):
+    """A ``derived_by`` ``entry`` of ``member`` (``Concept`` or ``Concept.relationship``) that SLayer does not evaluate,
+    or a member a ``mapping`` leaves unreadable, with its ``reason``."""
+
+    kind: Literal["not_evaluated"] = "not_evaluated"
+    ontology: str
+    member: str
+    reason: str
+    entry: Optional[str] = None
+    detail: Optional[str] = None
+    data_source: Optional[str] = None
+    mapping: Optional[str] = None
+    message: str
+
+    def human_message(self) -> str:
+        return _single_line(self.message)
+
+
 # Discriminated union, not the bare base: a ``List[SlayerWarning]`` would validate
 # down to the base type and drop subclass fields. Keyed on ``kind``, each round-trips.
 AnySlayerWarning = Annotated[
@@ -660,11 +782,18 @@ AnySlayerWarning = Annotated[
         DeprecatedInputWarning,
         DeprecatedSpellingWarning,
         NameCollisionWarning,
+        GraphQLNameWarning,
+        BuiltinAggregationCaseWarning,
         SpineRelationshipDroppedWarning,
         UnknownStoredKeyWarning,
         DateOnlyMidnightWarning,
         ChangedReferenceWarning,
+        ReadPathChangedWarning,
         StoredUpgradeNeededWarning,
+        IgnoredStoredEntityWarning,
+        TimeZoneUndeclaredWarning,
+        OntologyMismatchWarning,
+        RuleNotEvaluatedWarning,
     ],
     Field(discriminator="kind"),
 ]
@@ -718,6 +847,17 @@ class SlayerStoredUpgradeNeededWarning(UserWarning):
     """Carrier ``UserWarning`` for a ``StoredUpgradeNeededWarning`` payload — one wording on both channels."""
 
     def __init__(self, payload: StoredUpgradeNeededWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerIgnoredStoredEntityWarning(UserWarning):
+    """Carrier ``UserWarning`` for an ``IgnoredStoredEntityWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: IgnoredStoredEntityWarning) -> None:
         super().__init__(payload)
         self.payload = payload
 
@@ -833,6 +973,55 @@ class SlayerDateOnlyMidnightWarning(UserWarning):
 
     def __str__(self) -> str:
         return self.payload.human_message()
+
+
+class SlayerTimeZoneUndeclaredWarning(UserWarning):
+    """Carrier ``UserWarning`` for a ``TimeZoneUndeclaredWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: TimeZoneUndeclaredWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerOntologyMismatchWarning(UserWarning):
+    """Carrier ``UserWarning`` for an ``OntologyMismatchWarning`` or ``RuleNotEvaluatedWarning`` payload — one wording
+    on both channels."""
+
+    def __init__(self, payload: OntologyMismatchWarning | RuleNotEvaluatedWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerGraphQLNameWarning(UserWarning):
+    """Carrier ``UserWarning`` for a ``GraphQLNameWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: GraphQLNameWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerBuiltinAggregationCaseWarning(UserWarning):
+    """Carrier ``UserWarning`` for a ``BuiltinAggregationCaseWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: BuiltinAggregationCaseWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerUnreadConnectionFieldWarning(UserWarning):
+    """A saved datasource sets a connection field its type does not read."""
 
 
 _RENAMED_CLASSES = {

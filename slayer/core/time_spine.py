@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from slayer.core.enums import RelationshipCardinality, JoinType
+from slayer.core.enums import TEMPORAL_DATATYPES, RelationshipCardinality, JoinType
+from slayer.core.errors import DefaultTimeDimensionTypeError
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.core.names import normalized_name
 from slayer.core.query import DatasetExtension, OrderItem, QueryDimension, QueryMetric, SlayerQuery, map_filter
 from slayer.core.spine_names import TIME_SPINE_FIELD, TIME_SPINE_FIELD_TYPE, TIME_SPINE_DATASET
 from slayer.core.syntax import respell_path_heads, text_paths
 from slayer.core.warnings import NameCollisionWarning
+
+
+def spine_field() -> DatasetField:
+    """The spine's one field: a column of SLayer's own bucket series, so exactly spelled."""
+    return DatasetField(name=TIME_SPINE_FIELD, datatype=TIME_SPINE_FIELD_TYPE, primary_key=True).exactly_spelled()
 
 
 def spine_dataset(*, data_source: str, wired: Optional[Sequence[SlayerDataset]] = None) -> SlayerDataset:
@@ -36,7 +44,7 @@ def spine_dataset(*, data_source: str, wired: Optional[Sequence[SlayerDataset]] 
     return SlayerDataset(
         name=TIME_SPINE_DATASET, data_source=data_source, sql_table=TIME_SPINE_DATASET,
         description=status + details,
-        fields=[DatasetField(name=TIME_SPINE_FIELD, datatype=TIME_SPINE_FIELD_TYPE, primary_key=True)],
+        fields=[spine_field()],
     )
 
 
@@ -71,8 +79,15 @@ class _SpineRespeller:
         self.found.add(spelling)
         return TIME_SPINE_DATASET
 
+    def quoted_name(self, spelling: str) -> Optional[str]:
+        """A quoted head in the spine's Ossie normalized form."""
+        if spelling != normalized_name(TIME_SPINE_DATASET) or self.keep(spelling):
+            return None
+        self.found.add(spelling)
+        return TIME_SPINE_DATASET
+
     def text(self, text: str) -> str:
-        return respell_path_heads(text, respell=self.name)
+        return respell_path_heads(text, respell=self.name, respell_quoted=self.quoted_name)
 
     def relationships(self, relationships: List[DatasetRelationship]) -> List[DatasetRelationship]:
         return [j.model_copy(update={"to": self.name(j.to) or j.to}) for j in relationships]
@@ -99,8 +114,10 @@ def respell_spine(query: SlayerQuery, *, keep: Callable[[str], bool]) -> Tuple[S
     ``time_spine``; and the spellings respelled."""
     r = _SpineRespeller(keep)
     update: Dict[str, Any] = {}
-    if query.population is not None:
+    if isinstance(query.population, str):
         update["population"] = r.name(query.population) or query.population
+    elif query.population is not None:
+        update["population"] = query.population.respelled(lambda name: r.name(name) or name)
     if query.extensions is not None:
         update["extensions"] = [r.extension(e) for e in query.extensions]
     if query.dimensions is not None:
@@ -125,11 +142,29 @@ def axis_field(dataset: SlayerDataset) -> Optional[str]:
     return axis if axis is not None and dataset.get_field(axis) is not None else None
 
 
+def default_time_field(dataset: SlayerDataset) -> Optional[DatasetField]:
+    """The field ``dataset``'s ``default_time_dimension`` names, if any."""
+    return dataset.get_field(dataset.default_time_dimension) if dataset.default_time_dimension else None
+
+
+def check_default_time_dimension(dataset: SlayerDataset) -> None:
+    """A declared ``default_time_dimension`` must name a date or timestamp field: it is the dataset's time axis."""
+    field = default_time_field(dataset)
+    if field is not None and field.datatype is not None and field.datatype not in TEMPORAL_DATATYPES:
+        raise DefaultTimeDimensionTypeError(dataset=dataset.name, field=field.name, field_type=field.datatype)
+
+
 def axis_relationship(dataset: SlayerDataset) -> Optional[DatasetRelationship]:
     """``dataset``'s virtual many-to-one edge from its axis to the spine, when it has an axis."""
     axis = None if dataset.population_spine else axis_field(dataset)
     if axis is None:
         return None
+    return _axis_template(axis).model_copy(update={"from_columns": [axis], "to_columns": [TIME_SPINE_FIELD]})
+
+
+@lru_cache(maxsize=1024)
+def _axis_template(axis: str) -> DatasetRelationship:
+    """The axis edge of ``axis``, validated once; callers take a copy with their own key lists."""
     return DatasetRelationship(
         to=TIME_SPINE_DATASET, from_columns=[axis], to_columns=[TIME_SPINE_FIELD],
         cardinality=RelationshipCardinality.MANY_TO_ONE,

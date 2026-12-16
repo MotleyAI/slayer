@@ -254,16 +254,16 @@ def root_producer_list() -> List[SlayerQuery]:
 
 def shared_producer_list() -> List[SlayerQuery]:
     """``s1`` and ``s2`` carry one structurally-equal producer; ``s2`` reuses ``s1``'s CTE."""
-    def stage(name: str) -> SlayerQuery:
+    def stage(name: str, *extra: dict) -> SlayerQuery:
         return _query(
             name=name, population="orders", dimensions=["orders.status", "orders.customer_id"],
-            metrics=[{"metric": "sum(orders.amount, partition_by=[orders.status])", "alias": "st"}],
+            metrics=[{"metric": "sum(orders.amount, partition_by=[orders.status])", "alias": "st"}, *extra],
         )
     root = _query(
         population="s2", dimensions=["s2.status"],
         metrics=[{"metric": "max(s2.st)", "alias": "total"}],
     )
-    return [stage("s1"), stage("s2"), root]
+    return [stage("s1"), stage("s2", {"metric": "count(orders.*)", "alias": "n"}), root]
 
 
 def pop_check_list() -> List[SlayerQuery]:

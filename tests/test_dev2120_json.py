@@ -114,7 +114,7 @@ class TestReturningIsTryCast:
         model = lib_dataset()
         bundle = ResolvedSourceBundle(dialect="postgres", population=model, referenced_datasets=[])
         key = bind_expr(parse_expr("json_value(lib.payload, '$.qty' RETURNING INT)"), scope=DatasetScope(population=model),
-                        bundle=bundle, allow_metrics=True).value_key
+                        bundle=bundle).value_key
         assert isinstance(key, CastKey), key
         assert key.try_ is True
         assert key.data_type is DataType.INTEGER

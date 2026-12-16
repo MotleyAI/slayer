@@ -87,11 +87,11 @@ async def chain_engine():
 
 
 class TestSchema:
-    def test_source_model_is_a_name_or_null(self) -> None:
+    def test_source_model_is_a_name_a_joined_relation_or_null(self) -> None:
         schema = SlayerQuery.model_json_schema()
         prop = schema["properties"]["population"]
-        assert "$ref" not in str(prop)
-        assert {a.get("type") for a in prop["anyOf"]} == {"string", "null"}
+        assert {a.get("type") for a in prop["anyOf"] if "$ref" not in a} == {"string", "null"}
+        assert [a["$ref"] for a in prop["anyOf"] if "$ref" in a] == ["#/$defs/JoinedRelation"]
         assert "DatasetExtension" in schema["$defs"]
         assert "SlayerDataset" not in schema["$defs"]
         assert "filters" not in prop["description"]
@@ -107,7 +107,8 @@ class TestSchema:
         spec = core_query.SourceSpec
         assert source_bundle.SourceSpec is spec
         assert "SourceSpec" not in source_bundle.__all__
-        assert _leaf_types(spec) == {str}
+        assert str in _leaf_types(spec)
+        assert _leaf_types(spec) <= {str, getattr(core_query, "JoinedRelation", str)}
 
     async def test_mcp_query_tool_carries_the_definitions(self, mcp_server) -> None:
         tools = {t.name: t for t in await mcp_server.list_tools()}

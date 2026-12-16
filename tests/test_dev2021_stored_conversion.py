@@ -16,7 +16,7 @@ import yaml
 from slayer.core.enums import DataType
 from slayer.core.errors import StoredDocumentLoadError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
-from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery
+from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, query_stages
 from slayer.database import engine_factory
 from slayer.storage.base import StorageBackend
 from slayer.storage.migrations import CURRENT_VERSIONS
@@ -29,7 +29,9 @@ from tests._stored_upgrade_fixtures import (
     memory_v2,
     orders_v10,
     query_backed_v10,
-    raw_doc,
+    raw_ossie,
+    assert_current,
+    source_queries,
     raw_store,
     region_join,
     regions_v10,
@@ -86,7 +88,7 @@ def _conversion_warnings(caught: list[warnings.WarningMessage], *, document: str
 
 
 def _stage_of(dataset: SlayerDataset) -> SlayerQuery:
-    (stage,) = dataset.source_queries or []
+    (stage,) = query_stages(dataset.source_queries)
     return stage
 
 
@@ -128,9 +130,9 @@ class TestDimension:
         assert again == model
         assert _conversion_warnings(caught, document="rev_by_tier", column="tier_label") != []
         await storage.save_dataset(model)
-        doc = await raw_doc(storage, "rev_by_tier")
-        assert doc["version"] == CURRENT_VERSIONS["SlayerModel"]
-        [stage] = doc["source_queries"]
+        doc = await raw_ossie(storage, "rev_by_tier")
+        assert_current(doc)
+        [stage] = source_queries(doc["dataset"])
         assert stage["version"] == CURRENT_VERSIONS["SlayerQuery"]
         assert all("columns" not in e for e in stage.get("extensions") or [])
         async with owned_query_engine(storage=storage) as engine:
@@ -242,15 +244,32 @@ class TestQualification:
         assert [d.field for d in _stage_of(model).dimensions or []] == ["upper(customers.Regions.label)"]
 
     async def test_a_quoted_hop_in_another_case_does_not_resolve(self, tmp_path, shop_ds) -> None:
-        storage = await _quoted_hop_store(tmp_path, shop_ds, written='customers."REGIONS".lbl')
+        storage = await _quoted_hop_store(tmp_path, shop_ds, written='customers."regions".lbl')
         with pytest.raises(StoredDocumentLoadError, match="does not resolve"):
             await storage.get_dataset("quoted_hop", data_source=DS)
-    # A quoted hop inside an extension field's own sql: DEV-2438.
+
+    async def test_an_extension_column_reading_a_quoted_hop_in_its_exact_spelling_is_inlined(
+            self, tmp_path, shop_ds) -> None:
+        storage = await _quoted_hop_store(tmp_path, shop_ds, written="customers.cl",
+                                          columns=({"name": "cl", "sql": 'lower("Regions".lbl)'},))
+        model, _ = await _load(storage, "quoted_hop")
+        [field] = [d.field for d in _stage_of(model).dimensions or []]
+        assert field.replace('"', "") == "lower(upper(customers.Regions.label))"
+
+    async def test_an_extension_column_reading_a_quoted_hop_in_another_case_does_not_resolve(
+            self, tmp_path, shop_ds) -> None:
+        storage = await _quoted_hop_store(tmp_path, shop_ds, written="customers.cl",
+                                          columns=({"name": "cl", "sql": 'lower("regions".lbl)'},))
+        with pytest.raises(StoredDocumentLoadError, match="does not resolve"):
+            await storage.get_dataset("quoted_hop", data_source=DS)
 
 
-async def _quoted_hop_store(tmp_path, ds: DatasourceConfig, *, written: str) -> StorageBackend:
-    stage = _stage(extensions=[_ext("Regions", {"name": "lbl", "sql": "upper(label)"})],
-                   dimensions=[written], measures=[_REV])
+async def _quoted_hop_store(tmp_path, ds: DatasourceConfig, *, written: str,
+                            columns: tuple[dict, ...] = ()) -> StorageBackend:
+    extensions = [_ext("Regions", {"name": "lbl", "sql": "upper(label)"})]
+    if columns:
+        extensions.append(_ext("customers", *columns))
+    stage = _stage(extensions=extensions, dimensions=[written], measures=[_REV])
     return await raw_store(backend="yaml", base=str(tmp_path / "store"), datasource=ds, models=[
         orders_v10(), customers_v10(joins=[region_join("Regions")]), regions_v10(name="Regions"),
         _qb("quoted_hop", stage)])

@@ -24,13 +24,18 @@ from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import IngestableObject
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.live_schema.schema_drift import EditDatasetDelete, LiveTable, ToDeleteEntry, WholeDatasetDelete
-from slayer.live_schema.schema_scope import SchemaRef
+from slayer.live_schema.schema_scope import SchemaContext, SchemaRef
+from slayer.sql.dialects.reflection import SchemaLocation
 from slayer.database import sqlite_introspect
 from slayer.database.client import DatabaseUnavailable, SlayerSQLClient
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
 
 _TTL_S = 60.0
+_AB = schema_drift._DriftScope(
+    refs=(SchemaRef(location=SchemaLocation(name="a")), SchemaRef(location=SchemaLocation(name="b"))),
+    ctx=SchemaContext(ds_type="sqlite", default_schema="main"),
+)
 
 _SCHEMA = """
 CREATE TABLE customers (id INTEGER PRIMARY KEY, region TEXT);
@@ -69,7 +74,7 @@ def _base_datasets(ds: str) -> list[SlayerDataset]:
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="product_id", datatype=DataType.INTEGER),
                 # Derived, so never drift; executing it fails for a non-drift reason.
-                DatasetField(name="bad", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
+                DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
             ],
             relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
@@ -85,7 +90,7 @@ def _sql_dataset(*, name: str, sql: str, ds: str = "ds") -> SlayerDataset:
         fields=[
             # A 0-row SQLite trial reports every column as TEXT.
             DatasetField(name="id", datatype=DataType.STRING, primary_key=True),
-            DatasetField(name="bad", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
+            DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
         ],
     )
 
@@ -361,7 +366,7 @@ class TestScopedInspection:
                 fields=[
                     DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
                     DatasetField(name="v", datatype=DataType.FLOAT),
-                    DatasetField(name="bad", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(v)")]), datatype=DataType.FLOAT),
+                    DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(v)")]), datatype=DataType.FLOAT),
                 ],
             )
             for i in range(10)
@@ -412,7 +417,7 @@ class TestScopedInspection:
             fields=[
                 DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-                DatasetField(name="bad", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
+                DatasetField(name="bad", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="no_such_fn(id)")]), datatype=DataType.FLOAT),
             ],
         ))
         await _fails_unwrapped(
@@ -565,7 +570,7 @@ class TestSnapshotReuse:
         listed_objects: dict[str | None, list[str]] = {"a": ["orders"], "b": []}
 
         def _listing(*, client: Any, ref: SchemaRef, include_views: bool) -> list[Any]:
-            return [IngestableObject(name=n, kind="table") for n in listed_objects[ref.name]]
+            return [IngestableObject(name=n, kind="table") for n in listed_objects[ref.location.name if ref.location else None]]
 
         def _orders(schema: str) -> SlayerDataset:
             return SlayerDataset(
@@ -576,7 +581,7 @@ class TestSnapshotReuse:
         snapshot = schema_drift.DriftSnapshot(created_at=0.0)
         async with _client(ds) as client:
             with patch.object(
-                schema_drift, "_live_schema_refs", return_value=[SchemaRef(name="a"), SchemaRef(name="b")],
+                schema_drift, "_live_schema_refs", return_value=_AB,
             ), patch.object(
                 ingestion, "list_ingestable_objects", side_effect=_listing,
             ) as listing, patch.object(
@@ -607,7 +612,7 @@ class TestSnapshotReuse:
         )
         async with _client(ds) as client:
             with patch.object(
-                schema_drift, "_live_schema_refs", return_value=[SchemaRef(name="a"), SchemaRef(name="b")],
+                schema_drift, "_live_schema_refs", return_value=_AB,
             ), patch.object(
                 ingestion, "list_ingestable_objects",
                 side_effect=lambda **_: [IngestableObject(name="orders", kind="table")],
@@ -619,7 +624,7 @@ class TestSnapshotReuse:
                     snapshot=schema_drift.DriftSnapshot(created_at=0.0),
                 )
         assert entries == []
-        assert [c.kwargs["ref"].name for c in introspect.call_args_list] == ["a"]
+        assert [c.kwargs["ref"].location.name for c in introspect.call_args_list] == ["a"]
 
     async def test_explicit_validation_reads_live(self, env: _Env, spies: _Spies) -> None:
         await _fails_unwrapped(env.engine, _UNRELATED_FAILURE)

@@ -35,8 +35,7 @@ def _bind(text: str, *, custom: tuple[str, ...] = ()) -> ValueKey:
         aggregations=[Aggregation(name=n, expression="COUNT(DISTINCT {value})") for n in custom],
     )
     bundle = ResolvedSourceBundle(dialect="postgres", population=model, referenced_datasets=[])
-    return bind_expr(parse_expr(text), scope=DatasetScope(population=model), bundle=bundle,
-                     allow_metrics=True).value_key
+    return bind_expr(parse_expr(text), scope=DatasetScope(population=model), bundle=bundle).value_key
 
 
 def _nodes(node):

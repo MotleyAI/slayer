@@ -4,20 +4,23 @@ from __future__ import annotations
 import functools
 import json
 import re
-from collections.abc import Callable, Container, Generator, Iterable
+from collections.abc import Callable, Container, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, TypeVar, Union
 
 from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
+    Discriminator,
     Field,
     ModelWrapValidatorHandler,
     PrivateAttr,
     SerializerFunctionWrapHandler,
+    Tag,
     ValidationInfo,
+    WrapValidator,
     field_validator,
     model_serializer,
     model_validator,
@@ -34,6 +37,7 @@ from slayer.core.errors import (
     DistinctDimensionValuesError,
     FieldTextError,
     GranularityCallError,
+    JoinedRelationError,
     RefinementConflictError,
     UnknownKeyError,
 )
@@ -41,16 +45,16 @@ from slayer.core.granularity import GranularitySpec, granularity_key
 from slayer.core.models import (
     DatasetMetric,
     DatasetRelationship,
+    RESERVED_NAME_PREFIX,
     MetricBase,
     SlayerDataset,
     _validate_dataset_name,
     check_metric_name,
-    check_metric_text,
 )
-from slayer.core.names import NAME_PATTERN, match_name, quoted_name
-from slayer.core.refs import auto_name_from_expression
+from slayer.core.names import NAME_PATTERN, match_name, name_taken, quoted_name
 from slayer.core.strict_flag import strict_flag, without_strict
 from slayer.core.time_points import TIME_POINT_FORMS, is_time_point_shape
+from slayer.core.time_zones import check_zone
 from slayer.core.vocabulary import (
     FIELD_REF_KEYS,
     ORDER_ITEM_KEYS,
@@ -66,8 +70,10 @@ from slayer.core.vocabulary import (
     same_ignoring_deprecations,
 )
 from slayer.core.warnings import DeprecatedInputWarning
+from slayer.core.written import Written
 from slayer.core.syntax import (
     AggCall,
+    Filtered,
     DateTrunc,
     DottedRef,
     Placeholder,
@@ -78,15 +84,14 @@ from slayer.core.syntax import (
     dotted_quoting,
     drop_root_qualifier,
     has_bindings,
-    legacy_result_name_seed,
     metric_text_at_path,
     parse_expr,
     parse_template,
+    quote_blind_metric_text,
     root_relative,
     variable_names,
     walk_parsed,
 )
-from slayer.sql.window_detect import WINDOW_IN_FILTER_ERROR, has_window_function
 from slayer.storage.migrations import (
     CURRENT_VERSIONS,
     hoist_root_extension,
@@ -176,9 +181,10 @@ def _offered_modes(schema: dict[str, Any]) -> None:
 ManyHandling = Annotated[Literal["broadcast", "associate", "error"] | None, BeforeValidator(_check_mode)]
 
 
-def broadcast_deprecations(stages: Iterable[SlayerQuery]) -> list[DeprecatedInputWarning]:
+def broadcast_deprecations(stages: Iterable["SlayerQuery | SetQuery"]) -> list[DeprecatedInputWarning]:
     """One deprecation per stage whose mode is ``"broadcast"``, as a run or save reports it."""
-    return [_broadcast_deprecation(emit=False) for stage in stages if stage.to_many_handling == BROADCAST]
+    return [_broadcast_deprecation(emit=False) for stage in stages
+            if isinstance(stage, SlayerQuery) and stage.to_many_handling == BROADCAST]
 
 
 _VAR_PATTERN = re.compile(r"\{\{|\}\}|\{([a-zA-Z_]\w*)\}|\{([^}]*)\}", re.ASCII)
@@ -338,12 +344,6 @@ def _rewrite_functional_granularity(data: dict) -> dict:
         coerced.extend(rewritten)
         data = {**data, "time_dimensions": coerced}
     return data
-
-
-def _validate_query_filter_string(expression: str) -> None:
-    """Reject raw ``OVER (...)`` window syntax in a ``SlayerQuery.filter`` entry."""
-    if has_window_function(expression):
-        raise ValueError(f"Filter '{expression}' {WINDOW_IN_FILTER_ERROR}")
 
 
 _BLOCK_OPEN = "{?"
@@ -574,6 +574,13 @@ def extract_dataset_variables(dataset: SlayerDataset) -> DatasetVariables:
     )
 
 
+def reserved_query_variable(dataset: SlayerDataset) -> str | None:
+    """The first of ``dataset``'s query variables, declared or referenced, that starts with ``__slayer_``."""
+    referenced = extract_dataset_variables(dataset)
+    names = sorted({*dataset.query_variables, *referenced.required, *referenced.optional})
+    return next((name for name in names if name.startswith(RESERVED_NAME_PREFIX)), None)
+
+
 def declared_variable_specs(dataset: SlayerDataset) -> dict[str, dict]:
     """The dataset's declared Mode-A variable bag (``name -> spec``) from ``meta.cube_variables``,
     or ``{}`` (shape-checked; ``meta`` is user-extensible). An entry counts only with a non-empty
@@ -775,7 +782,9 @@ class QueryDimension(QueryInput):
     alias: str | None = Field(default=None, description="The result key; defaults to the field's.")
     label: str | None = None
     # Pre-substitution text; an unaliased expression is named from it.
-    _template: str | None = PrivateAttr(default=None)
+    _template: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
+    # Written in a concept query: named from that text (``slayer.core.written``).
+    _written: Written | None = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -806,57 +815,31 @@ class QueryDimension(QueryInput):
     @property
     def is_computed(self) -> bool:
         """Whether the entry projects as a computed dimension: an expression, or a reference under another name."""
-        return self.ref is None or (self.alias is not None and self.alias != computed_dimension_name(self.template))
+        ref = self.ref
+        return ref is None or (self.alias is not None and self.alias != "_".join(ref.parts))
 
     @property
-    def name(self) -> str:
-        """The alias, else the reference's leaf, else the expression's automatic name."""
+    def name(self) -> str | None:
+        """The alias, else the reference's leaf, else ``None`` (an unnamed expression's name is derived at binding); an
+        entry written as a reference in a concept query is named as that reference."""
         if self.alias is not None:
             return self.alias
         ref = self.ref
-        return ref.name if ref is not None else computed_dimension_name(self.template)
-
-
-def computed_dimension_name(expression: str) -> str:
-    """An unnamed computed dimension's name: its expression's legacy naming seed read from its references' common
-    leading segments, sanitised, so every spelling of one expression names it alike."""
-    try:
-        parsed = parse_expr(expression)
-        for head in () if isinstance(parsed, (Ref, DottedRef)) else _common_head(parsed):
-            parsed = root_relative(parsed, head)
-        seed = legacy_result_name_seed(parsed)
-    except Exception:  # noqa: BLE001 — an unparseable expression is reported at binding
-        seed = expression
-    return auto_name_from_expression(seed)
-
-
-def _common_head(parsed: Any) -> tuple[str, ...]:
-    """The leading segments every reference in ``parsed`` shares before its leaf; empty with any bare reference."""
-    paths = [n.parts[:-1] if isinstance(n, DottedRef) else () for n in walk_parsed(parsed) if isinstance(n, (Ref, DottedRef))]
-    if not paths:
-        return ()
-    head = paths[0]
-    for path in paths[1:]:
-        k = 0
-        while k < min(len(head), len(path)) and head[k] == path[k]:
-            k += 1
-        head = head[:k]
-    return tuple(head)
+        if ref is None and self._written is not None and (written := field_ref_of(self._written.text)) is not None:
+            return written.name
+        return ref.name if ref is not None else None
 
 
 def _time_dimension_name_identity(td: "TimeDimension") -> tuple[str, tuple] | None:
-    """A named or expression time dimension's name and what it may repeat for; ``None`` for an unnamed field."""
-    if td.alias is None and td.field_ref is not None:
+    """A named time dimension's name and what it may repeat for; ``None`` for an unnamed one."""
+    if td.alias is None:
         return None
-    text = _canonical_expression_text(td.template)
-    if td.alias is not None:
-        return td.alias, ("named", text, str(td.granularity))
-    return computed_dimension_name(td.template), ("auto", text)
+    return td.alias, (_canonical_expression_text(td.template), str(td.granularity))
 
 
 def _canonical_expression_text(expression: str) -> str:
     try:
-        return canonical_metric_text(parse_expr(expression))
+        return quote_blind_metric_text(parse_expr(expression))
     except Exception:  # noqa: BLE001 — an unparseable expression is reported at binding
         return expression
 
@@ -968,7 +951,8 @@ class TimeDimension(QueryInput):
     )
     label: str | None = None
     # Pre-substitution dimension; an unaliased expression is named from it.
-    _template: str | None = PrivateAttr(default=None)
+    _template: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
+    _written: Written | None = PrivateAttr(default=None)
 
     @property
     def template(self) -> str:
@@ -994,10 +978,8 @@ class TimeDimension(QueryInput):
 
     @property
     def effective_name(self) -> str | None:
-        """``alias``, else an expression's sanitised template; ``None`` for an unaliased field."""
-        if self.alias is not None or self.field_ref is not None:
-            return self.alias
-        return computed_dimension_name(self.template)
+        """``alias``; an unnamed time dimension's name is derived at binding."""
+        return self.alias
 
     @model_validator(mode="after")
     def _check_date_range(self) -> "TimeDimension":
@@ -1144,6 +1126,7 @@ class QueryMetric(MetricBase, QueryInput):
 
     _TEXT: ClassVar[str] = "metric"
     _WHAT: ClassVar[str] = "a query metric entry"
+    _written: Written | None = PrivateAttr(default=None)
 
     metric: str = Field(description="A saved metric's reference or an aggregate expression.")
     alias: str | None = Field(
@@ -1163,11 +1146,6 @@ class QueryMetric(MetricBase, QueryInput):
     @classmethod
     def _check_alias(cls, v: str | None) -> str | None:
         return v if v is None else check_metric_name(v, what="Query metric alias")
-
-    @field_validator("metric")
-    @classmethod
-    def _check_metric(cls, v: str) -> str:
-        return check_metric_text(v, what="Query metric")
 
     @model_serializer(mode="wrap")
     def _bare_text(self, handler: SerializerFunctionWrapHandler) -> Any:
@@ -1336,7 +1314,7 @@ def _row_expression(text: Any, *, what: str) -> Any:
         parsed = parse_expr(text)
     except ValueError as exc:
         raise ValueError(f"{what} {text!r}, which is not valid Mode B ({exc})") from exc
-    if any(isinstance(node, (AggCall, TransformCall)) for node in walk_parsed(parsed)):
+    if any(isinstance(node, (AggCall, TransformCall, Filtered)) for node in walk_parsed(parsed)):
         raise ValueError(f"{what} {text!r}, which is not a Mode-B row expression")
     return parsed
 
@@ -1438,6 +1416,8 @@ class DatasetExtension(QueryInput):
 def convert_legacy_root_extension(data: dict) -> tuple[dict, DeprecatedInputWarning | None]:
     """Fresh input's legacy root extension, moved into ``extensions``, with its deprecation (none in a stored document)."""
     source = data.get("population")
+    if is_joined_relation(source):
+        return data, None
     if isinstance(source, DatasetExtension):
         data = with_root_extension(data, extension=source, base=source.dataset, key="population")
     elif "version" not in data and is_legacy_root_extension(source):
@@ -1487,6 +1467,230 @@ def _refuse_inline_dataset(value: Any) -> Any:
 # ``SlayerQuery.population``: a stored dataset or stage name.
 SourceSpec = Annotated[str, BeforeValidator(_refuse_inline_dataset)]
 
+RelationJoinType = Literal["inner", "left", "right", "full", "cross"]
+RELATION_JOIN_TYPES: tuple[str, ...] = ("inner", "left", "right", "full", "cross")
+
+
+def is_joined_relation(source: Any) -> bool:
+    """Whether a raw population is a joined relation: it has ``alias``, or ``joins`` whose entries all carry ``type``.
+
+    A ``joins`` list mixing joins with relationships (the pre-2.0 spelling) is refused, naming the relationship."""
+    if isinstance(source, JoinedRelation):
+        return True
+    if not isinstance(source, dict):
+        return False
+    if "alias" in source:
+        return True
+    joins = source.get("joins")
+    if not isinstance(joins, list):
+        return False
+    typed = [isinstance(j, dict) and "type" in j for j in joins]
+    if all(typed):
+        return True
+    if any(typed):
+        stray = next(j for j, t in zip(joins, typed) if not t)
+        name = next((stray.get(k) for k in ("to", "target_model", "dataset") if isinstance(stray, dict) and stray.get(k)),
+                    repr(stray))
+        raise JoinedRelationError(name=str(name), detail="a `joins` entry is a relationship, not a join; a joined "
+                                                          "population's joins each carry `type`")
+    return False
+
+
+def merged_key(left: str, right: str, *, kind: str) -> str:
+    """A ``USING`` / ``NATURAL`` key of join ``kind`` over its ``left`` and ``right`` inputs, as SQL reads it after the
+    join (Mode B text)."""
+    if kind == "right":
+        return right
+    if kind == "full":
+        return f"coalesce({left}, {right})"
+    return left
+
+
+class RelationJoin(QueryInput):
+    """One join of a joined population: an operand (``dataset``, ``alias``) or a nested ``relation``, and its
+    condition (``on``, ``using`` or ``natural``; none for ``cross``)."""
+
+    _WHAT: ClassVar[str] = "a join"
+
+    type: RelationJoinType = Field(description="inner, left, right, full or cross.")
+    dataset: str | None = Field(default=None, description="A stored dataset or sibling stage.")
+    alias: str | None = Field(default=None, description="Defaults to the dataset's name.")
+    relation: JoinedRelation | None = Field(default=None, description="A parenthesised join, instead of `dataset`.")
+    on: str | None = Field(default=None, description="A boolean expression over fields, each `alias.field`.")
+    using: list[str] | None = Field(default=None, description="Fields both sides have, joined on equality.")
+    natural: bool | None = Field(default=None, description="Join on every field name both sides share.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _check_type(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("type") not in RELATION_JOIN_TYPES:
+            raise JoinedRelationError(name=_join_name(data), detail=(
+                f"unknown join type {data.get('type')!r}; one of {', '.join(RELATION_JOIN_TYPES)}"))
+        return data
+
+    @model_validator(mode="after")
+    def _check_shape(self) -> RelationJoin:
+        name = self.name
+        if (self.dataset is None) == (self.relation is None):
+            raise JoinedRelationError(name=name, detail="a join takes exactly one of `dataset` and `relation`")
+        if self.relation is not None and self.alias is not None:
+            raise JoinedRelationError(name=name, detail="a parenthesised join takes no `alias`")
+        conditions = [k for k in ("on", "using", "natural") if getattr(self, k) not in (None, False)]
+        if self.type == "cross":
+            if conditions:
+                raise JoinedRelationError(name=name, detail=f"a cross join takes no `{conditions[0]}`")
+        elif len(conditions) != 1:
+            raise JoinedRelationError(name=name, detail=(
+                f"a {self.type} join takes exactly one of `on`, `using` and `natural`"))
+        if self.using is not None and not self.using:
+            raise JoinedRelationError(name=name, detail="`using` names at least one field")
+        return self
+
+    @property
+    def name(self) -> str:
+        """How messages name the join: its alias, else its operand, else its nested relation's first alias."""
+        if self.relation is not None:
+            return self.relation.name
+        return self.alias or self.dataset or "?"
+
+    def aliases(self) -> list[str]:
+        """The aliases this join introduces."""
+        return self.relation.aliases() if self.relation is not None else [self.name]
+
+
+def _join_name(data: dict[str, Any]) -> str:
+    relation = data.get("relation")
+    nested = relation.get("alias") or relation.get("dataset") if isinstance(relation, dict) else None
+    return str(data.get("alias") or data.get("dataset") or nested or "?")
+
+
+class JoinedRelation(QueryInput):
+    """A joined population: ``dataset`` (``alias``) joined left to right by ``joins``; its rows are SQL's rows."""
+
+    _WHAT: ClassVar[str] = "a joined population"
+
+    dataset: str = Field(description="A stored dataset or sibling stage.")
+    alias: str | None = Field(default=None, description="Defaults to the dataset's name.")
+    joins: list[RelationJoin] = Field(default_factory=list, description="Applied left to right.")
+
+    @model_validator(mode="after")
+    def _check_aliases(self) -> JoinedRelation:
+        seen: list[str] = [self.name]
+        for step in self.joins:
+            own = step.aliases()
+            dup = next((a for i, a in enumerate(own) if name_taken(a, [*seen, *own[:i]])), None)
+            if dup is not None:
+                raise JoinedRelationError(name=dup, detail=(
+                    "the alias is used twice; aliases are unique in a population, ignoring case"))
+            if step.on is not None:
+                _check_on(step.on, visible=[*seen, *own], name=step.name)
+            seen.extend(own)
+        return self
+
+    @property
+    def name(self) -> str:
+        return self.alias or self.dataset
+
+    def aliases(self) -> list[str]:
+        """Every alias of the relation, nested joins included, left to right."""
+        return [self.name, *(a for step in self.joins for a in step.aliases())]
+
+    def operands(self) -> list[str]:
+        """Every operand's dataset or stage name, nested joins included, left to right."""
+        out = [self.dataset]
+        for step in self.joins:
+            out.extend(step.relation.operands() if step.relation is not None else [step.dataset or ""])
+        return out
+
+    def respelled(self, rename: Callable[[str], str]) -> JoinedRelation:
+        """This relation with each operand renamed by ``rename``; aliases keep their spelling."""
+        alias = self.alias if self.alias is not None or rename(self.dataset) == self.dataset else self.dataset
+        joins = [step.model_copy(update={
+            "relation": step.relation.respelled(rename) if step.relation is not None else None,
+            "dataset": rename(step.dataset) if step.dataset is not None else None,
+            "alias": step.alias if step.alias is not None or step.dataset is None
+            or rename(step.dataset) == step.dataset else step.dataset,
+        }) for step in self.joins]
+        return self.model_copy(update={"dataset": rename(self.dataset), "alias": alias, "joins": joins})
+
+
+def check_joined_population(
+    relation: JoinedRelation, *, datasets: Mapping[str, SlayerDataset], stages: Container[str],
+) -> None:
+    """A stored joined population reads stored datasets or sibling stages, and joins on fields, never metrics."""
+    operands: dict[str, SlayerDataset | None] = {}
+    for alias, name in zip(relation.aliases(), relation.operands()):
+        if name in stages:
+            operands[alias] = None
+            continue
+        found = match_name(name=name, declared=datasets, quoted=False)
+        if found is None:
+            raise JoinedRelationError(name=name, detail=f"operand {name!r} of alias {alias!r} names no stored "
+                                                        f"dataset or sibling stage")
+        operands[alias] = datasets[found]
+    for name in (n for step in _steps(relation) for n in step.using or ()):
+        _refuse_metric_key(name, operands=operands)
+
+
+def _refuse_metric_key(name: str, *, operands: Mapping[str, SlayerDataset | None]) -> None:
+    """A ``using`` key that is a metric of an operand, and no field of it, is refused."""
+    for alias, dataset in operands.items():
+        if dataset is not None and dataset.get_metric(name) is not None and dataset.get_field(name) is None:
+            raise JoinedRelationError(name=name, detail=(
+                f"`using` names {name!r}, a metric of alias {alias!r}; a join key is a field"))
+
+
+def _steps(relation: JoinedRelation) -> list[RelationJoin]:
+    out: list[RelationJoin] = []
+    for step in relation.joins:
+        out.append(step)
+        if step.relation is not None:
+            out.extend(_steps(step.relation))
+    return out
+
+
+def population_operands(population: str | JoinedRelation | None) -> list[str]:
+    """The datasets and stages a population reads: its name, or a joined relation's operands."""
+    if population is None:
+        return []
+    return [population] if isinstance(population, str) else population.operands()
+
+
+def _check_on(text: str, *, visible: list[str], name: str) -> None:
+    """``on`` reads only fields of visible aliases, and no aggregate."""
+    try:
+        parsed = parse_template(text)
+    except ValueError as exc:
+        raise JoinedRelationError(name=name, detail=f"`on` is not an expression: {exc}") from None
+    for node in walk_parsed(parsed):
+        if isinstance(node, (AggCall, TransformCall, Filtered)):
+            raise JoinedRelationError(name=name, detail="`on` reads an aggregate; a join condition reads fields")
+        if isinstance(node, DottedRef) and not match_name(name=node.parts[0], declared=visible,
+                                                        quoted=node.quoted_at(0)):
+            raise JoinedRelationError(name=node.parts[0], detail=(
+                f"`on` of join {name!r} reads alias {node.parts[0]!r}, which is neither its own nor to its left"))
+
+
+def _population_kind(value: Any) -> str:
+    return "joined" if is_joined_relation(value) else "name"
+
+
+def _flatten_population_schema(schema: dict[str, Any]) -> None:
+    """Advertise ``anyOf: [string, JoinedRelation, null]`` rather than a nested discriminated union."""
+    flat: list[Any] = []
+    for branch in schema.get("anyOf", []):
+        flat.extend(branch.get("oneOf", [branch]))
+    if flat:
+        schema["anyOf"] = flat
+
+
+RelationJoin.model_rebuild()
+
+#: A population: a stored dataset or stage name, or a joined relation.
+PopulationSpec = Annotated[
+    Annotated[SourceSpec, Tag("name")] | Annotated[JoinedRelation, Tag("joined")], Discriminator(_population_kind),
+]
+
 
 def extension_dataset_names(query: "SlayerQuery") -> list[str]:
     """The datasets ``query``'s extensions name: each extended dataset, then its relationships' targets."""
@@ -1517,9 +1721,9 @@ def _root_relative_ref(ref: FieldRef, root: str | None) -> FieldRef:
 
 
 def _parsed_identity(text: str, root: str | None) -> str:
-    """``text``'s root-relative parsed meaning, as canonical text; the text itself when unparseable."""
+    """``text``'s root-relative parsed meaning, as quote-blind canonical text; the text itself when unparseable."""
     node = _parsed_or_none(text)
-    return text if node is None else canonical_metric_text(root_relative(node, root))
+    return text if node is None else quote_blind_metric_text(root_relative(node, root))
 
 
 @vocabulary.input_object("query")
@@ -1552,8 +1756,9 @@ class SlayerQuery(QueryInput):
             'inspect(reference=["memory:help.queries"], entity_type="memory").'
         ),
     )
-    population: SourceSpec | None = Field(
+    population: PopulationSpec | None = Field(
         default=None,
+        json_schema_extra=_flatten_population_schema,
         description=(
             "The population: the rows the result lists. When the question asks for every X (each "
             "region, zero included), root at X so rows without facts appear: rooted at regions, "
@@ -1564,7 +1769,11 @@ class SlayerQuery(QueryInput):
             "Otherwise root where the facts are (rows without facts then drop out), or omit to infer "
             "the rows: every dimension combination some metric's rows reach (the dimension values "
             "alone with no metrics, one row with no dimensions), reported in the response. "
-            "A saved dataset or stage name. "
+            "A saved dataset or stage name, or a joined relation: {\"dataset\": \"emp\", \"alias\": \"e\", "
+            "\"joins\": [{\"type\": \"left\", \"dataset\": \"emp\", \"alias\": \"m\", \"on\": \"e.mgr = m.empno\"}]} "
+            "(types inner, left, right, full, cross; `on`, `using` or `natural`). Its rows are SQL's rows: a plain "
+            "aggregate such as sum(m.sal) counts them, a metric through an alias such as m.sum_sal counts each of "
+            "that alias's rows once. "
             "Write a per-query field as an expression in the position that uses it (a "
             "dimension, a filter, an aggregation's argument)."
         ),
@@ -1572,6 +1781,13 @@ class SlayerQuery(QueryInput):
     population_inferred: bool = Field(
         default=False,
         description="Set by saving; keeps the rows inferred while `population` pins the anchor.",
+    )
+    ontology: str | None = Field(
+        default=None,
+        description=(
+            "A stored ontology's name: references then read its concepts and relationships "
+            "(Concept.relationship...), through the datasource's mappings, instead of datasets."
+        ),
     )
     extensions: list[DatasetExtension] | None = Field(
         default=None,
@@ -1592,17 +1808,21 @@ class SlayerQuery(QueryInput):
         description=(
             'Values to return: expression strings or {"metric": ..., "alias": ...} (alias sets the '
             "result key). Every field, metric and row count names its dataset first: orders.amount, "
-            "orders.revenue (a saved metric), count(orders.*); a bare name is an alias of this query, else a "
-            "model-scoped metric of a semantic model. AGG(orders.revenue) evaluates the dataset metric. "
+            "orders.revenue (a saved metric), count(orders.*); a bare name is another entry's alias or name in "
+            "this query, in any order and inside transforms too (qty / n), else a model-scoped metric of a semantic model. "
+            "AGG(orders.revenue) evaluates the dataset metric. "
             "The engine joins the datasets. Expressions combine aggregations with arithmetic, also "
             "across datasets: rooted at customers, sum(orders.amount) / count(customers.*) divides "
             "the orders' total by the number of customers.\n"
             "- Aggregations: count(orders.*), sum(orders.amount), count_distinct(orders.customer_id), "
-            "avg(orders.amount - orders.cost), percentile(orders.amount, p=0.9).\n"
+            "avg(orders.amount - orders.cost), percentile(orders.amount, p=0.9), sum_distinct(orders.amount), "
+            "percentile_disc(orders.status, p=0.5) (an observed value, any ordered type).\n"
             "- agg(x) FILTER (WHERE c) aggregates only the rows where c holds: "
-            "count(orders.*) FILTER (WHERE orders.status = 'paid').\n"
+            "count(orders.*) FILTER (WHERE orders.status = 'paid'). A metric or any expression over "
+            "aggregates takes it too, on every aggregation inside: orders.revenue FILTER (WHERE c).\n"
             "- partition_by= computes an aggregate at a coarser grain, repeated on every row; "
-            "spell its keys exactly like the query's dimensions. Share of group: "
+            "spell its keys exactly like the query's dimensions; a dataset's rows (customers.*) are its primary "
+            "key. Share of group: "
             "sum(orders.amount) / sum(orders.amount, partition_by=customers.regions.name); share of "
             "the grand total: sum(orders.amount) / sum(orders.amount, partition_by=[]).\n"
             "- window= turns any aggregation into a trailing time window ending at each time "
@@ -1664,7 +1884,8 @@ class SlayerQuery(QueryInput):
             data = _migrate_schema(entity="SlayerQuery", data=data)
             if isinstance(data, dict):
                 data = spellings.rename(data, QUERY_KEYS)
-                if is_legacy_root_extension(data.get("population")):
+                if not is_joined_relation(data.get("population")) and is_legacy_root_extension(
+                        data.get("population")):
                     raise ValueError(
                         "`population` names a dataset; put a query-scoped extension in `extensions`."
                     )
@@ -1752,7 +1973,8 @@ class SlayerQuery(QueryInput):
             "CAST(x AS DATE), regex x ~ '^A[0-9]{3}', "
             "JSON payload ->> 'key'; strings are single-quoted ('paid'); build them from the "
             "field's sampled values.\n"
-            "- Aggregates and transforms filter too, by expression or by a metric's name: "
+            "- Aggregates and transforms filter too, by expression or by an entry's alias or name (a time "
+            "dimension's reads its bucket): "
             "sum(orders.amount) > 100; top N per group: "
             "rank(sum(orders.amount), partition_by=customers.regions.name, direction='desc') <= 1.\n"
             "- Anti-join: rooted at customers, orders.id is null keeps the customers without "
@@ -1845,14 +2067,23 @@ class SlayerQuery(QueryInput):
             "partition_by= with the dimensions it is attributable to."
         ),
     )
+    time_zone: str | None = Field(
+        default=None,
+        description=(
+            "IANA zone (e.g. 'America/New_York') to bucket, filter and return timestamps in; 'today' and now() "
+            "follow it. A stage without one takes the final stage's."
+        ),
+    )
+
+    @field_validator("time_zone")
+    @classmethod
+    def _validate_time_zone(cls, v: str | None) -> str | None:
+        return check_zone(v, owner="a query")
 
     @model_validator(mode="after")
     def _validate_dsl_user_input(self) -> "SlayerQuery":
-        """Enforce DSL-mode rules on user-input strings at construction — raw ``OVER (...)``
-        in a filter is caught here; bare-name/raw-SQL-function rejection happen at binding.
-        ``__`` is not rejected: virtual-dataset fields flatten relationship paths (``kpis__total_amount_sum``)."""
-        for f in self.filter_conditions:
-            _validate_query_filter_string(f)
+        """Enforce DSL-mode rules on user-input strings at construction; bare-name/raw-SQL-function rejection happen
+        at binding. ``__`` is not rejected: virtual-dataset fields flatten relationship paths (``kpis__total_amount_sum``)."""
         if self.main_time_dimension is not None:
             _parsed_or_none(self.main_time_dimension)
         self._validate_distinct_dimension_values()
@@ -1901,7 +2132,9 @@ class SlayerQuery(QueryInput):
         taken: set[str] = set()
         for dim in self.dimensions or ():
             ref = dim.ref
-            taken.add(dim.name if dim.is_computed or ref is None else ref.full_name)
+            name = dim.name if dim.is_computed or ref is None else ref.full_name
+            if name is not None:
+                taken.add(name)
         identities: dict[str, tuple] = {}
         for td in self.time_dimensions or ():
             if (named := _time_dimension_name_identity(td)) is None:
@@ -1938,8 +2171,8 @@ class SlayerQuery(QueryInput):
 
     @property
     def population_name(self) -> str | None:
-        """The population's dataset name before resolution."""
-        return self.population
+        """The population's dataset name before resolution; ``None`` for a joined relation."""
+        return self.population if isinstance(self.population, str) else None
 
     @property
     def filter_conditions(self) -> list[str]:
@@ -1948,13 +2181,13 @@ class SlayerQuery(QueryInput):
 
     @property
     @deprecated("source_model is deprecated; use population", category=None)
-    def source_model(self) -> SourceSpec | None:
+    def source_model(self) -> PopulationSpec | None:
         attribute_used(self, old="source_model", new="population")
         return self.population
 
     @source_model.setter
     @deprecated("source_model is deprecated; use population", category=None)
-    def source_model(self, value: SourceSpec | None) -> None:
+    def source_model(self, value: PopulationSpec | None) -> None:
         attribute_used(self, old="source_model", new="population")
         self.population = value
 
@@ -1998,6 +2231,62 @@ def _refinement_field(name: str) -> Any:
     )
 
 
+SetOperationName = Literal["union", "intersect", "except"]
+
+
+class SetQuery(QueryInput):
+    """A query-list entry combining other entries' rows with a set operator, left to right."""
+
+    _WHAT: ClassVar[str] = "a set query"
+
+    name: str | None = Field(default=None, description="Stage name; later entries read the result as their population.")
+    operation: SetOperationName = Field(description="`union`, `intersect` or `except`.")
+    all: bool = Field(default=False, description="Keep duplicate rows (SQL's ALL).")
+    inputs: list[str] = Field(description="Names of two or more other entries of the list, combined left to right.")
+    order: list[OrderItem] | None = Field(default=None, description="Sort keys naming the result's columns.")
+    limit: int | None = Field(default=None, ge=0)
+    offset: int | None = Field(default=None, ge=0)
+
+    @field_validator("inputs")
+    @classmethod
+    def _two_inputs(cls, value: list[str]) -> list[str]:
+        if len(value) < 2:
+            raise ValueError(f"a set query combines two or more inputs; got {len(value)} input(s)")
+        return value
+
+    @property
+    def deprecated_inputs(self) -> tuple[DeprecatedInputWarning, ...]:
+        """A set query has no deprecated forms."""
+        return ()
+
+    @property
+    def operator(self) -> str:
+        """The operator as SQL writes it."""
+        return f"{self.operation.upper()}{' ALL' if self.all else ''}"
+
+
+def query_list_entry(value: Any) -> "SlayerQuery | SetQuery":
+    """``value``, a query-list entry, validated: a set query when it carries ``operation``."""
+    if isinstance(value, (SlayerQuery, SetQuery)):
+        return value
+    if isinstance(value, dict) and "operation" in value:
+        return SetQuery.model_validate(value)
+    return SlayerQuery.model_validate(value)
+
+
+def _list_entry(value: Any, _handler: Any) -> "SlayerQuery | SetQuery":
+    return query_list_entry(value)
+
+
+#: A query-list entry as a typed surface validates it (``query_list_entry``), its errors located as its kind's own.
+QueryListEntry = Annotated[Union[SlayerQuery, SetQuery], WrapValidator(_list_entry)]
+
+
+def query_stages(entries: Iterable["SlayerQuery | SetQuery"] | None) -> list[SlayerQuery]:
+    """The query objects of ``entries``, set queries left out."""
+    return [e for e in entries or () if isinstance(e, SlayerQuery)]
+
+
 _NON_NULLABLE_SETTINGS = ("whole_periods_only", "distinct_dimension_values")
 
 
@@ -2018,6 +2307,7 @@ class QueryRefinement(QueryInput):
     whole_periods_only: bool | None = _refinement_field("whole_periods_only")
     distinct_dimension_values: bool | None = _refinement_field("distinct_dimension_values")
     to_many_handling: ManyHandling = _refinement_field("to_many_handling")
+    time_zone: str | None = _refinement_field("time_zone")
 
     _deprecated_inputs: tuple[DeprecatedInputWarning, ...] = PrivateAttr(default=())
 
@@ -2056,10 +2346,13 @@ class QueryRefinement(QueryInput):
         """The filter's conditions, all of which must hold."""
         return filter_conditions(self.filter)
 
+    @field_validator("time_zone")
+    @classmethod
+    def _validate_time_zone(cls, v: str | None) -> str | None:
+        return check_zone(v, owner="a refinement")
+
     @model_validator(mode="after")
     def _validate_inputs(self) -> "QueryRefinement":
-        for f in filter_conditions(self.filter):
-            _validate_query_filter_string(f)
         for name in _NON_NULLABLE_SETTINGS:
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f"refine.{name} cannot be null; omit it to keep the saved value")
@@ -2091,13 +2384,11 @@ class QueryRefinement(QueryInput):
 
 
 def declared_aliases(*sources: "SlayerQuery | QueryRefinement") -> list[str]:
-    """The names the entries of ``sources`` declare: aliases and unaliased computed dimensions' names."""
+    """The names the entries of ``sources`` declare: their aliases (derived names are the namer's)."""
     names: list[str] = []
     for source in sources:
         names.extend(m.alias for m in source.metrics or [] if m.alias)
-        for d in source.dimensions or []:
-            if d.alias or d.ref is None:
-                names.append(d.name)
+        names.extend(d.alias for d in source.dimensions or [] if d.alias)
         names.extend(td.alias for td in source.time_dimensions or [] if td.alias)
     return names
 
@@ -2122,7 +2413,7 @@ def pre_qualified_reading(
 
 
 def deprecated_inputs_of(
-    sources: Iterable[SlayerDataset | SlayerQuery | QueryRefinement | None],
+    sources: Iterable["SlayerDataset | SlayerQuery | SetQuery | QueryRefinement | None"],
 ) -> list[DeprecatedInputWarning]:
     """The deprecations of the input forms ``sources`` were converted from, each payload once."""
     seen: set[int] = set()
@@ -2273,7 +2564,9 @@ def refine_query(*, saved: SlayerQuery, refinement: QueryRefinement) -> SlayerQu
 
     def dimension_identity(dim: QueryDimension) -> tuple[str, str]:
         ref = reference(dim)
-        return ("computed", dim.name) if ref is None else ("column", ref.full_name)
+        if ref is not None:
+            return ("column", ref.full_name)
+        return ("computed", dim.name or _parsed_identity(dim.template, root))
 
     def canonical_metric(m: QueryMetric) -> QueryMetric:
         return m.model_copy(update={"metric": _parsed_identity(m.metric, root)})
@@ -2292,7 +2585,7 @@ def refine_query(*, saved: SlayerQuery, refinement: QueryRefinement) -> SlayerQu
         "filter": _merged_filter(saved.filter, refinement.filter),
     }
     data.update((name, value) for name, value in merged_lists.items() if value is not getattr(saved, name))
-    for name in ("limit", "offset", "main_time_dimension", *_NON_NULLABLE_SETTINGS):
+    for name in ("limit", "offset", "main_time_dimension", "time_zone", *_NON_NULLABLE_SETTINGS):
         if name in supplied:
             data[name] = getattr(refinement, name)
     if refinement.to_many_handling is not None:

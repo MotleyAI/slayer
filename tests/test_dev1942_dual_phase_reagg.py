@@ -209,8 +209,9 @@ class TestDualPhaseEmission:
         sql = await gen(_dual_phase_query(), dialect=dialect)
         ctes = _cm_ctes(sql)
         assert len(ctes) == 2, ctes
-        [carrier] = [c for c in ctes if "min" not in c]
-        [reagg] = [c for c in ctes if "min" in c]
+        # The re-aggregation's producer carries its stage prefix (its name folds, so its aggregation's word may not).
+        [carrier] = [c for c in ctes if not c.startswith("_cm_monthly__")]
+        [reagg] = [c for c in ctes if c.startswith("_cm_monthly__")]
         assert ctes.index(carrier) < ctes.index(reagg)  # nested producer first
         assert_scope_closed(sql, dialect=dialect)
 
@@ -257,7 +258,8 @@ class TestPopulationRestriction:
             metrics=[QueryMetric(metric=POP_AVG, alias="a"),
                       QueryMetric(metric=POP_MIXED, alias="m")],
             filter=[_OK]), dialect="duckdb")
-        assert len([c for c in _cm_ctes(sql) if "avg" in c]) == 1  # avg producer, once
+        # The avg's producer carries its stage prefix (its name folds, so its aggregation's word may not).
+        assert len([c for c in _cm_ctes(sql) if c.startswith("_cm_customers__")]) == 1  # avg producer, once
 
     async def test_standalone_reaggregation_pushes_out_of_scope_conjunct(self, exec_backend) -> None:
         # An OR-mix out-of-scope conjunct restricts the re-aggregation's producers by

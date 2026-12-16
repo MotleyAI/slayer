@@ -121,8 +121,9 @@ class TestDualPhaseEmissionOrder:
         sql = await gen(self._dual_q(), dialect=dialect)
         ctes = _cm_ctes_in_order(sql)
         assert len(ctes) == 2, ctes
-        carrier, reagg = next(c for c in ctes if "min" not in c), next(
-            c for c in ctes if "min" in c)
+        # The re-aggregation's producer carries its stage prefix (its name folds, so its aggregation's word may not).
+        carrier, reagg = next(c for c in ctes if not c.startswith("_cm_monthly__")), next(
+            c for c in ctes if c.startswith("_cm_monthly__"))
         assert ctes.index(carrier) < ctes.index(reagg)  # nested producer first
         assert_dependency_ordered_ctes(sql, dialect=dialect)
         assert_scope_closed(sql, dialect=dialect)
@@ -144,8 +145,8 @@ class TestDualPhaseEmissionOrder:
         def pos(prefix: str) -> int:
             return next(i for i, c in enumerate(ctes) if c.startswith(prefix))
 
-        assert pos("_cm_amount_sum") < pos("_cm_monthly___min")  # min carrier first
-        assert pos("_cm_amount_max") < pos("_cm_monthly___max")  # max carrier first
+        assert pos("_cm_amount_sum") < pos("_cm_monthly__amount_sum")  # min carrier first
+        assert pos("_cm_amount_max") < pos("_cm_monthly__amount_max")  # max carrier first
         assert_dependency_ordered_ctes(sql, dialect="duckdb")
         assert_scope_closed(sql, dialect="duckdb")
 

@@ -52,7 +52,7 @@ class TestRankedProducerShape:
             metrics=[QueryMetric(metric=LAST_TIER, alias="l")]),
             bundle=_bundle36())
         [attach] = planned.regroup_attach_plans
-        assert attach.producer_root_dataset == "customers"
+        assert attach.producer_root == "customers"
         assert attach.attach_phase == "combined"
         assert attach.kernel.kind == "ranked"
         assert len(attach.join_pairs) == 1  # the complete [tier] grain
@@ -66,7 +66,7 @@ class TestSharedInnerProducerShape:
             metrics=[QueryMetric(metric=f"rank({CM_PART_TIER}, direction='desc')", alias="c")]),
             bundle=_bundle36())
         attaches = [a for a in planned.regroup_attach_plans
-                    if a.producer_root_dataset == "customers"]
+                    if a.producer_root == "customers"]
         assert len(attaches) == 1
         [attach] = attaches
         assert attach.attach_phase == "combined"
@@ -88,7 +88,7 @@ class TestSharedInnerProducerShape:
         # The rank evaluates in its own producer, which attaches the same inner producer (rendered once).
         [domain] = [a for a in planned.regroup_attach_plans
                     if isinstance(a.substitutions[0].original_key, TransformKey)]
-        [inner] = [a for a in domain.producer_plan.regroup_attach_plans if a.producer_root_dataset == "customers"]
+        [inner] = [a for a in domain.producer_plan.regroup_attach_plans if a.producer_root == "customers"]
         assert regroup_producer_identity(inner) == regroup_producer_identity(attach)
 
     async def test_emitted_sql_has_one_producer_relation(self) -> None:
@@ -119,7 +119,7 @@ class TestCompositesBecomeCombinedSlots:
             bundle=_bundle36())
         attaches = planned.regroup_attach_plans
         assert len(attaches) == n_producers
-        assert all(a.producer_root_dataset == "customers" for a in attaches)
+        assert all(a.producer_root == "customers" for a in attaches)
         composite_slots = [s for s in planned.aggregate_slots
                            if isinstance(s.key, (ArithmeticKey, ScalarCallKey))]
         assert len(composite_slots) == 1

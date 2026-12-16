@@ -1,25 +1,10 @@
-"""Shared test helpers for engine-driven SQL-shape assertions.
-
-Used by tests migrated off the legacy ``slayer.engine.enrichment`` pipeline.
-Naming intentionally underscored so pytest skips it
-during test discovery while still allowing ``from tests._engine_helpers
-import ...`` from individual test modules.
-
-Helpers:
-
-* :func:`_assert_valid_sql` — verifies generated SQL parses with sqlglot
-  and contains no nested ``WITH`` clause. Lifted from the legacy
-  ``test_sql_generator.py`` ``_validating_generate`` wrapper.
-* :func:`_engine_generate` — builds a fresh ephemeral ``YAMLStorage`` +
-  ``SlayerQueryEngine`` for a single ``SlayerDataset``, runs the supplied
-  ``SlayerQuery`` with ``dry_run=True``, and returns the emitted SQL.
-  Mirrors the legacy ``_generate(query, model)`` semantics on the
-  typed pipeline.
-"""
+"""Shared engine test helpers: seeded executing engines, dry-run SQL generation and SQL-shape assertions
+(underscored so pytest skips the module)."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
 import tempfile
@@ -28,6 +13,7 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
 from typing import Any, Optional
 
+import duckdb
 import pytest
 import sqlalchemy as sa
 import sqlglot
@@ -44,7 +30,10 @@ from slayer.database import client as sql_client
 from slayer.database import engine_factory
 from slayer.sql.dialects import SQLGLOT_NAMES, dialect_for_ds_type
 from slayer.storage.base import StorageBackend
+from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._seed_templates import fields_key, private_copy, seed_key, template
+from tests._tier2_connect import minimal_fields
 
 # Dialect → file extension for a seeded on-disk database (cosmetic; the
 # datasource ``type`` is what selects the SQL dialect).
@@ -133,6 +122,29 @@ async def build_exec_engine(
     return SlayerQueryEngine(storage=storage, clock=clock)
 
 
+async def _seed_store(
+    root: str, *, dialect: str, seed: Callable[[str], None], datasets: list[SlayerDataset], datasource: str,
+    validate: bool, datasource_fields: Optional[Mapping[str, Any]], release: bool,
+) -> None:
+    """Seed ``root``'s database and save ``datasets`` into ``root/store``; ``release`` drops the datasource's factory
+    engine afterwards (a template, copied once closed)."""
+    db_path = _seed_db_path(root, dialect=dialect)
+    seed(db_path)
+    storage = YAMLStorage(base_dir=os.path.join(root, "store"))
+    ds = _seeded_datasource(db_path, dialect=dialect, datasource=datasource, datasource_fields=datasource_fields)
+    await storage.save_datasource(ds)
+    try:
+        for model in datasets:
+            await storage.save_dataset(model, _validate=validate)
+    finally:
+        if release:
+            engine_factory.invalidate_engine(ds)
+
+
+def _seed_db_path(root: str, *, dialect: str) -> str:
+    return os.path.join(root, f"seed{_DIALECT_DB_EXT.get(dialect, '.db')}")
+
+
 @asynccontextmanager
 async def seeded_exec_engine(
     *,
@@ -143,29 +155,45 @@ async def seeded_exec_engine(
     validate: bool = False,
     clock: Optional[Callable[[], datetime]] = None,
     datasource_fields: Optional[Mapping[str, Any]] = None,
+    cache: bool = True,
 ) -> AsyncGenerator[tuple[SlayerQueryEngine, str]]:
-    """The one seeded executing-engine context: seeds a temp db (``seed(db_path)``), registers ``datasets``
-    against a ``dialect``-typed datasource, and yields ``(engine, db_path)``, owned by ``owned_query_engine``
-    so no engine outlives its file."""
-    with tempfile.TemporaryDirectory() as tmp:
-        db_path = os.path.join(tmp, f"seed{_DIALECT_DB_EXT.get(dialect, '.db')}")
-        seed(db_path)
+    """The one seeded executing-engine context: a private copy of the seeded db (``seed(db_path)``) with
+    ``datasets`` registered against a ``dialect``-typed datasource; yields ``(engine, db_path)``, owned by
+    ``owned_query_engine`` so no engine outlives its file. A module-level ``seed`` builds once per process per
+    content key; ``cache=False`` (or any other seed) builds per use."""
+    build = functools.partial(
+        _seed_store, dialect=dialect, seed=seed, datasets=datasets, datasource=datasource, validate=validate,
+        datasource_fields=datasource_fields,
+    )
+    identity = seed_key(seed) if cache else None
+    if identity is None:
+        source = None
+    else:
+        key = ("seeded", dialect, identity, tuple(m.model_dump_json() for m in datasets), datasource, validate,
+               fields_key(datasource_fields))
+        source = await template(key, functools.partial(build, release=True))
+    with private_copy(source) if source else tempfile.TemporaryDirectory() as tmp:
+        if source is None:
+            await build(tmp, release=False)
+        db_path = _seed_db_path(tmp, dialect=dialect)
         storage = YAMLStorage(base_dir=os.path.join(tmp, "store"))
         ds = _seeded_datasource(db_path, dialect=dialect, datasource=datasource, datasource_fields=datasource_fields)
         async with owned_query_engine(storage=storage, datasources=[ds], clock=clock) as engine:
-            for model in datasets:
-                await storage.save_dataset(model, _validate=validate)
             yield engine, db_path
+
+
+def seed_tables(db_path: str, tables: dict[str, tuple[str, list[tuple[Any, ...]]]]) -> None:
+    """Create and fill ``{name: (column DDL, rows)}`` in the SQLite or DuckDB file at ``db_path``."""
+    with duckdb.connect(db_path) if db_path.endswith(".duckdb") else transaction(db_path) as con:
+        for name, (columns, rows) in tables.items():
+            con.execute(f"CREATE TABLE {name} ({columns})")
+            con.executemany(f"INSERT INTO {name} VALUES ({', '.join('?' * len(rows[0]))})", rows)
 
 
 async def make_seeded_sqlite_engine(
     *, base_dir: str, db_path: str, datasets: list[SlayerDataset], datasource: str = "test"
 ) -> SlayerQueryEngine:
-    """Storage + engine bound to a seeded SQLite file.
-
-    Consolidates the byte-identical ``make_sqlite_engine`` helpers previously
-    duplicated across the per-DEV fixture modules; they now delegate here.
-    """
+    """Storage + engine bound to a seeded SQLite file."""
     for model in datasets:
         if model.data_source != datasource:
             raise ValueError(
@@ -219,37 +247,55 @@ async def _engine_generate(
     validate: bool = True,
     clock: Optional[Callable[[], datetime]] = None,
     datasource_fields: Optional[Mapping[str, Any]] = None,
+    cache: bool = True,
 ) -> str:
-    """Build a fresh ``YAMLStorage`` + ``SlayerQueryEngine`` for ``dataset``,
-    run ``query`` with ``dry_run=True``, and return the emitted SQL.
+    """The SQL a dry run of ``query`` emits over ``dataset`` (plus ``extra_datasets``), on a fresh engine over a
+    store built once per process per content (``cache=False``: a fresh temporary store); ``validate=False`` skips
+    save-time cycle detection, ``datasource_fields`` adds datasource fields."""
+    datasets = [dataset, *(extra_datasets or [])]
+    ds = DatasourceConfig.model_validate(
+        {"name": dataset.data_source, "type": dialect, **minimal_fields(dialect), **(datasource_fields or {})},
+    )
+    build = functools.partial(_save_dry_run_store, datasource=ds, datasets=datasets, validate=validate)
+    if cache:
+        key = ("dry-run", ds.model_dump_json(), tuple(m.model_dump_json() for m in datasets), validate)
+        sql = await _dry_run_sql(store=await template(key, build), query=query, clock=clock)
+    else:
+        with tempfile.TemporaryDirectory() as d:
+            await build(d)
+            sql = await _dry_run_sql(store=d, query=query, clock=clock)
+    # A datasource type that is not a sqlglot name (``mariadb``) parses as its dialect's.
+    parse_dialect = dialect if dialect in SQLGLOT_NAMES else dialect_for_ds_type(dialect).sqlglot_name
+    _assert_valid_sql(sql, dialect=parse_dialect)
+    return sql
 
-    Each call creates and tears down its own temporary directory so callers
-    can freely compare two dataset variants (with vs without a saved metric,
-    etc.) without storage cross-talk. ``extra_datasets`` is an optional list
-    of additional ``SlayerDataset`` instances to register in the same store
-    (e.g. relationship targets sharing ``dataset.data_source``).
 
-    ``validate=False`` skips save-time derived-field cycle
-    detection for the few migrated tests that feed intentionally-shaped
-    datasets the cycle validator would otherwise reject. ``datasource_fields``
-    adds extra ``DatasourceConfig`` fields.
-    """
-    with tempfile.TemporaryDirectory() as d:
-        storage = YAMLStorage(base_dir=d)
-        await storage.save_datasource(DatasourceConfig.model_validate(
-            {"name": dataset.data_source, "type": dialect, **(datasource_fields or {})},
-        ))
-        await storage.save_dataset(dataset, _validate=validate)
-        for extra in extra_datasets or []:
-            await storage.save_dataset(extra, _validate=validate)
-        async with owned_query_engine(storage=storage, clock=clock) as engine:
-            response = await engine.execute(query, dry_run=True)
-        sql = response.sql
-        assert sql is not None, "engine.execute(dry_run=True) returned no SQL"
-        # A datasource type that is not a sqlglot name (``mariadb``) parses as its dialect's.
-        parse_dialect = dialect if dialect in SQLGLOT_NAMES else dialect_for_ds_type(dialect).sqlglot_name
-        _assert_valid_sql(sql, dialect=parse_dialect)
-        return sql
+_dry_run_builds = 0
+
+
+def dry_run_store_builds() -> int:
+    """How many dry-run stores this process has built."""
+    return _dry_run_builds
+
+
+async def _save_dry_run_store(
+    root: str, *, datasource: DatasourceConfig, datasets: list[SlayerDataset], validate: bool,
+) -> None:
+    global _dry_run_builds
+    _dry_run_builds += 1
+    storage = YAMLStorage(base_dir=root)
+    await storage.save_datasource(datasource)
+    for model in datasets:
+        await storage.save_dataset(model, _validate=validate)
+
+
+async def _dry_run_sql(
+    *, store: str, query: SlayerQuery | list[SlayerQuery | dict], clock: Optional[Callable[[], datetime]],
+) -> str:
+    async with owned_query_engine(storage=YAMLStorage(base_dir=store), clock=clock) as engine:
+        response = await engine.execute(query, dry_run=True)
+    assert response.sql is not None, "engine.execute(dry_run=True) returned no SQL"
+    return response.sql
 
 
 def _outer_select(sql: str, *, dialect: str = "postgres") -> exp.Select:
@@ -290,17 +336,8 @@ def _norm(s: str) -> str:
 
 
 def _join_aliases(sql: str, *, dialect: str = "postgres") -> set[str]:
-    """The set of joined-table aliases in ``sql``.
-
-    Walks every ``JOIN`` node and collects the joined table's alias (or
-    bare name when unaliased) — e.g. ``LEFT JOIN customers AS customers``
-    yields ``customers``; ``LEFT JOIN regions AS customers__regions``
-    yields ``customers__regions``.
-
-    Shared out of ``tests/test_sql_generator.py`` so the
-    frame-bound tests assert against real JOIN nodes rather than alias
-    substrings in predicate text.
-    """
+    """The alias (or bare name) of every joined table in ``sql``, e.g. ``customers__regions`` for
+    ``LEFT JOIN regions AS customers__regions``."""
     tree = sqlglot.parse_one(sql, dialect=dialect)
     aliases: set[str] = set()
     for join in tree.find_all(exp.Join):
@@ -311,20 +348,8 @@ def _join_aliases(sql: str, *, dialect: str = "postgres") -> set[str]:
 
 
 def _extract_src_body(sql: str) -> str:
-    """Pull out the ``_src`` subquery body from a generated window-metric SQL.
-
-    Resilient when the outer query also contains other LEFT JOIN (...) blocks
-    (e.g. cross-dataset metric subqueries): anchors on the ``\\n) AS _src`` suffix
-    and reverse-searches for the matching ``LEFT JOIN (\\n`` before it. Multiple
-    windowed metrics emit SIBLING ``) AS _src`` closes (never nested); anchor on
-    the LAST so the reverse search pairs it with the last metric's opening.
-
-    The missing-anchor assertion is not reachable with today's generator output
-    (CodeRabbit): without it the helper silently returns a slice from an
-    arbitrary offset, so a future change to the join keyword or its formatting
-    would surface as a confusing assertion against the wrong text rather than a
-    clear failure here.
-    """
+    """The last ``_src`` subquery body of a window-metric SQL: anchors on the last ``\\n) AS _src`` (sibling
+    closes, never nested) and reverse-searches for its ``LEFT JOIN (\\n``; a missing anchor fails loudly."""
     closes = list(re.finditer(r"\n[ \t]*\) AS _src", sql))
     assert closes, f"No `) AS _src` closing the _src subquery in:\n{sql}"
     end = closes[-1].start()

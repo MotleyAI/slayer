@@ -16,7 +16,7 @@ from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import UnknownReferenceError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_stages
 from slayer.core.scope import StageField
 from slayer.engine.plan import plan_stages
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -43,7 +43,7 @@ def _with_query_backed(datasets: List[SlayerDataset]) -> List[SlayerDataset]:
         to="region_amounts", from_columns=["id"], to_columns=["customers__region_id"],
         cardinality=RelationshipCardinality.ONE_TO_ONE))
     regions.fields.append(DatasetField(name="qb_label", expression=ExpressionObject(
-        dialects=[DialectEntry(dialect=d, expression=f"region_amounts.{STALE}") for d in ("SQLITE", "DUCKDB")])))
+        nonportable_dialects=[DialectEntry(dialect=d, expression=f"region_amounts.{STALE}") for d in ("SQLITE", "DUCKDB")])))
     return [*datasets, SlayerDataset(
         name="region_amounts", data_source="test",
         source_queries=[orders_q(
@@ -333,7 +333,7 @@ class TestQueryBackedConsumer:
         model = await engine.storage.get_dataset("region_amounts", data_source="test")
         assert model is not None
         assert model.source_queries
-        dimensions = model.source_queries[0].dimensions
+        dimensions = query_stages(model.source_queries)[0].dimensions
         assert dimensions is not None
         assert all(d.ref is not None for d in dimensions)
         dims = [d.ref.full_name for d in dimensions if d.ref is not None]

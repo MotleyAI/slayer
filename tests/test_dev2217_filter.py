@@ -15,8 +15,10 @@ from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.keys import SCALAR_SPECS
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.core.syntax import call_spans
+from slayer.database.client import SlayerSQLClient
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2217_fixtures import DS, fixture_engine, rows, sql_engine, strict, strict_error
+from tests._dev2243_fixtures import CORPUS
 
 SQL = """
 CREATE TABLE customers (customer_id VARCHAR PRIMARY KEY, region VARCHAR);
@@ -75,6 +77,7 @@ ADMITTED = {
 
 #: Every scalar of the library → (a filter calling it, the total revenue native keeps).
 SCALARS: dict[str, tuple[str, int]] = {
+    "current_time": ("current_time() >= TIME '00:00:00'", 650),
     "nullif": ("nullif(orders.status, 'cancelled') IS NULL", 500),
     "coalesce": ("coalesce(orders.status, 'none') = 'none'", 300),
     "ifnull": ("ifnull(orders.status, 'none') = 'none'", 300),
@@ -135,6 +138,11 @@ SCALARS: dict[str, tuple[str, int]] = {
     "regexp_like": ("regexp_like(orders.status, '^can')", 200),
     "regexp_extract": ("regexp_extract(orders.status, '^c[a-z]') = 'co'", 150),
     "regexp_replace": ("regexp_replace(orders.status, 'e$', '') = 'complet'", 150),
+    "regexp_count": ("regexp_count(orders.status, 'l') = 2", 200),
+    "zeroifnull": ("zeroifnull(orders.amount) > 150", 500),
+    "nullifzero": ("nullifzero(orders.amount) > 150", 500),
+    "radians": ("radians(orders.amount) > 3", 500),
+    "degrees": ("degrees(orders.amount / 100.0) > 150", 300),
     "json_value": ("json_value(orders.payload, '$.k') = 'a'", 150),
     "like": ("like(orders.status, 'comp%')", 150),
     "ilike": ("ilike(orders.status, 'COMP%')", 150),
@@ -255,3 +263,36 @@ async def test_an_aggregate_is_judged_by_its_written_spelling(engine: SlayerQuer
                                                                code: str) -> None:
     """An Ossie aggregate in a filter is row 6; a SLayer spelling of one is no Ossie expression (row 1)."""
     await strict_error(engine, _query(filter_text), code)
+
+
+#: ``invalid.txt``'s "no token or rule" line → the construct in a filter over ``orders``.
+GRAMMAR_REFUSALS = {
+    "x::int": "orders.amount::int > 100",
+    "?": "orders.amount = ?",
+    ":start_date": "orders.order_date > :start_date",
+    "@start_date": "orders.order_date > @start_date",
+    "ARRAY[1, 2]": "orders.amount IN (ARRAY[1, 2])",
+    "x[1]": "orders.tags[1] = 'x'",
+    "{'a': 1}": "orders.payload = {'a': 1}",
+    "x LIKE 'a!%' ESCAPE '!'": "orders.status LIKE 'c!%' ESCAPE '!'",
+    "*": "* = 1",
+    "t.*": "orders.* = 1",
+    "SELECT a FROM t": "SELECT a FROM t",
+}
+
+
+def test_every_grammar_refusal_has_a_filter() -> None:
+    text = (CORPUS / "compliance" / "expressions" / "invalid.txt").read_text(encoding="utf-8")
+    section = text.split("# Constructs the grammar has no token or rule for\n", 1)[1].split("\n#", 1)[0]
+    assert [line for line in section.splitlines() if line.strip()] == list(GRAMMAR_REFUSALS)[:-1]
+
+
+@pytest.mark.parametrize("filter_text", list(GRAMMAR_REFUSALS.values()), ids=list(GRAMMAR_REFUSALS))
+async def test_each_grammar_refusal_holds_before_sql_runs(engine: SlayerQueryEngine, monkeypatch: pytest.MonkeyPatch,
+                                                          filter_text: str) -> None:
+    """Spec scenario: Each refusal holds in an ossie-l3 filter."""
+    executed: list[str] = []
+    real = SlayerSQLClient.execute
+    monkeypatch.setattr(SlayerSQLClient, "execute", lambda self, sql, *a, **kw: executed.append(sql) or real(self, sql, *a, **kw))
+    await strict_error(engine, _query(filter_text), "E_INVALID_QUERY")
+    assert executed == []

@@ -85,4 +85,4 @@ def test_planner_entry_point_builds_the_producer() -> None:
         bundle=bundle(),
     )
     assert len(planned.regroup_attach_plans) == 1
-    assert planned.regroup_attach_plans[0].producer_root_dataset == "customers"
+    assert planned.regroup_attach_plans[0].producer_root == "customers"

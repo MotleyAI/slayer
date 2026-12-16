@@ -108,6 +108,21 @@ class TestComposition:
         resp = await engine.execute(q(dimensions=["orders.region"], metrics=[measure]))
         assert _by_region(resp) == pytest.approx({"EU": 7.5, "US": 12.5, None: None})
 
+    async def test_a_term_filter_reaches_an_aggregate_parameter(self, engine: SlayerQueryEngine) -> None:
+        # A FILTER on the term restricts every aggregate it reads, the weight's average included (US: 5 × 2).
+        term = m(f"(wsum(price, weight=avg(quantity, partition_by=region))) FILTER (WHERE {PAID})")
+        written = m(f"wsum(price, weight=avg(quantity, partition_by=region) FILTER (WHERE {PAID})) "
+                    f"FILTER (WHERE {PAID})")
+        by_term = _by_region(await engine.execute(q(dimensions=["orders.region"], metrics=[term])))
+        assert by_term == _by_region(await engine.execute(q(dimensions=["orders.region"], metrics=[written])))
+        assert by_term == pytest.approx({"EU": 7.5, "US": 10.0, None: None})
+
+    async def test_a_ranked_pick_keeps_its_written_iif(self, engine: SlayerQueryEngine) -> None:
+        # The earliest row (amount 10) picks NULL; an authored iif is a value, never a recovered FILTER mask.
+        pick = "first(iif(orders.amount > 15, orders.amount, NULL), orders.created_at)"
+        filtered = await engine.execute(q(metrics=[m(f"{pick} FILTER (WHERE orders.amount > 0)")]))
+        assert (num(single(filtered)), num(single(await engine.execute(q(metrics=[m(pick)]))))) == (None, None)
+
     async def test_unfiltered_siblings_unchanged(self, engine: SlayerQueryEngine) -> None:
         siblings = [m("rows(orders.amount)", "r"), m("count(orders.*)", "c")]
         alone = await engine.execute(q(dimensions=["orders.region"], metrics=siblings))

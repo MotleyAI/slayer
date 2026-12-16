@@ -9,15 +9,17 @@ yet supported (cross-model expressions, filtered columns, nesting).
 
 ### Requirement: Expression result keys are deterministic
 The result-column key for an expression aggregation SHALL be derived by the
-same auto-naming rule used for computed dimensions (non-word characters
-collapsed to underscores, digit-leading names prefixed, long names capped with
-a stable hash), followed by the aggregation name and any existing parametric or
-partition suffixes — insensitive to whitespace and formatting variants, a dotted
+one naming rule (`queries/measure-naming` › One namer derives every name, at every
+depth) that also names computed dimensions (non-word characters collapsed to
+underscores, digit-leading names prefixed), followed by the aggregation name and any
+parametric, filter or partition suffixes, the whole name folded once at the end
+(`queries/measure-naming` › Derived names fold once, at the end) — insensitive to whitespace and formatting variants, a dotted
 leaf spelling with its dots collapsed like any other non-word character. The
 derived segment SHALL be the formula text of the expression as written, for every
 operand kind — columns, literals, scalar calls, arithmetic, comparisons (date-literal
 comparisons included, whatever their operator, point or operand bucketing), boolean
-connectives, `IN` predicates, nested aggregates and nested transforms — and SHALL
+connectives, `IN` predicates — with a nested aggregate or transform named as its own
+column, and a time bucket by its source and granularity — and SHALL
 never contain an internal representation; it is identical across runs and
 independent of the evaluation clock. A decimal literal SHALL be spelled as a plain
 decimal and a null literal as `null`. A row-level column operand SHALL be spelled
@@ -49,8 +51,9 @@ referenceable in filters, in order and from a downstream stage.
 - **THEN** both produce the identical result key
 
 #### Scenario: Long expression capped
-- **WHEN** the sanitized expression segment exceeds the length cap
-- **THEN** the key uses a truncated prefix plus a short stable hash, deterministic across runs
+- **WHEN** the composed name of an expression aggregation exceeds 48 characters
+- **THEN** the key's name folds once to a truncated prefix, a short stable hash of the full name and a tail,
+  deterministic across runs, with no hash inside it
 
 #### Scenario: Rename override
 - **WHEN** a measure is declared `{"metric": "sum(amount - cost)", "alias": "profit"}`
@@ -70,7 +73,7 @@ referenceable in filters, in order and from a downstream stage.
   `amount > 5 and ordered_at >= '2024-02-01'` — each summed
 - **THEN** the keys are `orders.iif_ordered_at_last_month_1_0_sum`,
   `orders.iif_ordered_at_2024_02_1_0_sum` (for both `=` and `!=`),
-  `orders.iif_date_trunc_month_ordered_at_2024_02_1_0_sum` and
+  `orders.iif_ordered_at_month_2024_02_1_0_sum` and
   `orders.amount_5_and_ordered_at_2024_02_01_sum` — the relative point named by its
   text, never by the date it resolves to
 
@@ -81,14 +84,14 @@ referenceable in filters, in order and from a downstream stage.
 
 #### Scenario: Nested aggregate operand
 - **WHEN** a measure on `orders` is written `sum(amount * avg(amount, partition_by=status))`
-- **THEN** its result key is `orders.amount_avg_amount_partition_by_status_sum`
+- **THEN** its result key is `orders.amount_amount_avg_partition_by_status_sum`, the nested aggregate named as
+  its own column
 
 #### Scenario: Nested transform operand
 - **WHEN** a query over a month time dimension selects
   `sum(cumsum(sum(amount, partition_by=[status, ordered_at])) - 1)`
-- **THEN** its key is derived from that formula text by the shared sanitizer (here
-  capped with a stable hash), contains no internal representation, and is identical
-  across runs
+- **THEN** its key is composed by the one naming rule, the nested transform named as its own column, folded once at the end, contains no internal
+  representation, and is identical across runs
 
 #### Scenario: Literal spellings
 - **WHEN** measures on `orders` are written `sum(amount * 0.0000001)` and
@@ -253,7 +256,7 @@ Non-shift transforms reject grain-refining row-level leaves. An aggregation sour
 consisting entirely of attached values is a re-aggregation and SHALL be accepted; a
 source mixing row-level references with attached values is a row-grain aggregation
 and SHALL be accepted (per `queries/semantics` › Row-grain aggregation sources),
-a collapsing (`first`/`last`) transform constituent included (per
+a `first`/`last` over an aggregate included as an attached constituent (per
 `queries/partitioned-aggregates` › Mixed sources carry the full expression-source
 surface); an
 attached (aggregate-valued) parameter on a row-level source SHALL be accepted when the
@@ -297,12 +300,12 @@ operand dataset for an attached one.
 - **THEN** the query fails with the input-safety error naming the leaf and the hop,
   never a multiplied value
 
-#### Scenario: Collapsing constituent mixed with a row leaf fails closed
+#### Scenario: Ranked second-order constituent mixed with a row leaf broadcasts per region
 - **WHEN** a query over a month time dimension selects
   `sum(amount * last(sum(amount, partition_by=[region, ordered_at])))`
-- **THEN** it executes with the collapsed value broadcast onto each row of its
-  partition (Jan 375 / Feb 825 / Mar 900 on the reference dataset), never a
-  multiplied value
+- **THEN** it executes with the `last` value — its month key dropped, one value per
+  region — broadcast onto each row of its region (Jan 375 / Feb 825 / Mar 900 on the
+  reference dataset), never a multiplied value
 
 #### Scenario: Unanalysable derived leaf fails closed
 - **WHEN** an expression leaf names a derived column whose definition no dialect can

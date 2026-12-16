@@ -1,5 +1,6 @@
 """Tests for the SQL generator."""
 
+from typing import Any
 import re as _re
 import tempfile
 from contextlib import asynccontextmanager
@@ -12,44 +13,57 @@ from pydantic import BaseModel
 from sqlglot import exp
 
 from slayer.core.enums import DataType, JoinType, TimeGranularity
-from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
-from slayer.core.models import Aggregation, AggregationParam, DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
+from slayer.core.models import (
+    Aggregation,
+    AggregationParam,
+    DatasetField,
+    DatasetRelationship,
+    DatasourceConfig,
+    SlayerDataset,
+)
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.database.client import ResultColumnType
+from slayer.database.engine_factory import client_cache_key
+from slayer.engine.plan import plan_query
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
-from slayer.engine.plan import plan_query
-from slayer.database.client import ResultColumnType
 from slayer.sql.dialects import get_dialect
-from slayer.database.engine_factory import client_cache_key
 from slayer.sql.generator import (
     SQLGenerator,
     _wrap_cast_for_type,
 )
 from slayer.sql.scope_check import assert_scope_closed
+from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
-
 from tests._dev1965_fixtures import post_filter_where, split_chain
 from tests._engine_helpers import (
     _assert_valid_sql,
     _engine_generate,
-    orders_agg_sql,
     _extract_cte_body,
     _extract_src_body,
     _join_aliases,
     _norm,
+    orders_agg_sql,
+)
+from tests._field_builders import (
+    col,
+    literal_time_orders,
+    log_completed_orders,
+    log_orders,
+    pk,
+    public_orders,
+    to_customers,
 )
 from tests._rank_direction_fixtures import rank_windows
-from slayer.storage.base import StorageBackend
-from tests._field_builders import col, literal_time_orders, log_completed_orders, log_orders, pk, public_orders, to_customers
 from tests._trusted import trusting, trusting_all
 
 
 class _TrustingStorage(YAMLStorage):
     """Stores every relationship trusted: these tests pin the inline-join lowering."""
 
-    async def _save_dataset_impl(self, dataset: SlayerDataset) -> None:
-        await super()._save_dataset_impl(trusting(dataset))
+    async def save_dataset(self, dataset: SlayerDataset, **kwargs: Any) -> None:
+        await super().save_dataset(trusting(dataset), **kwargs)
 
 
 def _outer_order_terms(sql: str, dialect: str = "postgres") -> list[tuple[str, str]]:
@@ -1392,7 +1406,10 @@ class TestFields:
             metrics=[QueryMetric(metric="sum(orders.revenue)"), QueryMetric(metric="last(sum(orders.revenue))", alias="latest_rev")],
         )
         sql = await _generate(generator, query, orders_dataset)
-        assert "FIRST_VALUE(" in sql
+        # The latest month's cell picked by the ranked kernel, never a FIRST_VALUE window.
+        assert "ROW_NUMBER()" in sql
+        assert "_ranked_rn" in sql
+        assert "FIRST_VALUE(" not in sql
         assert "DESC" in sql
 
     async def test_last_measure_type(self, generator: SQLGenerator, orders_dataset: SlayerDataset) -> None:
@@ -1793,7 +1810,7 @@ class TestFields:
         assert len(ctes) == len(set(ctes)), f"duplicate CTE names: {ctes}"
 
     async def test_nested_self_join_generates(self, generator: SQLGenerator, orders_dataset: SlayerDataset) -> None:
-        """change(time_shift(x)) nests: the outer shift reads the inner's series."""
+        """change(time_shift(x)) nests: the outer shift's producer evaluates the inner shift in its moved frame."""
         orders_dataset.default_time_dimension = "created_at"
         query = SlayerQuery(
             population="orders",
@@ -1801,7 +1818,7 @@ class TestFields:
             metrics=[QueryMetric(metric="sum(orders.revenue)"), QueryMetric(metric="change(time_shift(sum(orders.revenue), -1, 'year'))", alias="x")],
         )
         sql = await _generate(generator, query, orders_dataset)
-        assert len(set(_re.findall(r"shifted_\w+", sql))) == 2, sql
+        assert len(set(_re.findall(r"shifted_\w+", sql))) == 3, sql
 
     async def test_post_filter_on_computed_column(self, generator: SQLGenerator, orders_dataset: SlayerDataset) -> None:
         """Filters on computed columns should be applied as post-filter wrapper."""
@@ -1827,9 +1844,10 @@ class TestFields:
             filter=["last(change(sum(orders.revenue))) < 0"],
         )
         sql = await _generate(generator, query, orders_dataset)
-        assert "FIRST_VALUE" in sql  # last()
+        assert "ROW_NUMBER()" in sql  # last()
         assert "shifted_" in sql  # change() via self-join
-        assert "< 0" in post_filter_where(sql)
+        # last() is an aggregation attached to the query's rows, so its filter is the final select's WHERE.
+        assert "< 0" in sql.rsplit("WHERE", 1)[1]
 
     async def test_mixed_base_and_post_filters(self, generator: SQLGenerator, orders_dataset: SlayerDataset) -> None:
         """Base filters and post-filters should coexist correctly."""
@@ -2257,7 +2275,7 @@ class TestNestedFields:
         assert "delta" in sql.lower()
 
     async def test_change_of_cumsum_generates(self, generator: SQLGenerator, orders_dataset: SlayerDataset) -> None:
-        """change(cumsum(x)) shifts the cumsum series; the window renders once."""
+        """change(cumsum(x)): the window renders in the host and in the shifted producer."""
         orders_dataset.default_time_dimension = "created_at"
         query = SlayerQuery(
             population="orders",
@@ -2269,7 +2287,7 @@ class TestNestedFields:
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "shifted_" in sql
-        assert len(_re.findall(r"OVER\s*\(", sql)) == 1, sql
+        assert len(_re.findall(r"OVER\s*\(", sql)) == 2, sql
 
     async def test_mixed_arithmetic_with_transform(self, generator: SQLGenerator, orders_dataset: SlayerDataset) -> None:
         """cumsum(revenue) / count should work."""
@@ -3234,7 +3252,7 @@ class TestMeasureSourceSqlJoinInference:
         model = self._orders_dataset(extra_fields=[
             DatasetField(
                 name="region_prop_x",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(customers.regions.props, '$.x')")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(customers.regions.props, '$.x')")]),
                 datatype=DataType.FLOAT,
             ),
         ])
@@ -5640,7 +5658,7 @@ class TestDev1501HiddenFirstLastRender:
     async def test_composite_first_last_with_joined_time_arg_adds_join(
         self, generator: SQLGenerator
     ) -> None:
-        """A composite metric containing a first/last operand with a JOINED explicit time arg (``last(revenue, customers.signed_up_at) + 1``) must pull the ``customers`` join into the FROM so the ranked subquery's ORDER BY can reference ``customers.signed_up_at``. Without composite-aware path discovery in ``_collect_joined_paths_for_base``, the join is missing and the SQL references an unjoined alias. Codex review of PR #159 round 5."""
+        """A composite metric containing a first/last operand with a JOINED explicit time arg (``last(revenue, customers.signed_up_at) + 1``) must pull the ``customers`` join into the FROM so the ranked subquery's ORDER BY can reference ``customers.signed_up_at``. Without composite-aware join discovery, the join is missing and the SQL references an unjoined alias."""
         customers = SlayerDataset(
             name="customers", sql_table="customers", data_source="test",
             fields=[
@@ -5860,7 +5878,7 @@ class TestDev1501HiddenFirstLastRender:
     async def test_derived_time_arg_pulls_in_referenced_join(
         self, generator: SQLGenerator,
     ) -> None:
-        """A DERIVED first/last time arg whose ``DatasetField.sql`` references a joined field must pull that join into the base FROM. Join discovery (``_resolve_agg_inputs_via_scope`` via ``_explicit_time_arg_of``) registers it, and the ranked plan expands ``net_signed_at.sql = "customers.signed_up_at"`` so the ranked subquery's ``ORDER BY`` emits ``customers.signed_up_at``; without a corresponding ``LEFT JOIN customers`` the SQL is broken. Previously ``_collect_joined_paths_for_base`` only walked ``ColumnKey`` args; ``ColumnSqlKey`` derived time args were invisible to join discovery."""
+        """A DERIVED first/last time arg whose ``DatasetField.sql`` references a joined field must pull that join into the base FROM. Join discovery (``_resolve_agg_inputs_via_scope`` via ``_explicit_time_arg_of``) registers it, and the ranked plan expands ``net_signed_at.sql = "customers.signed_up_at"`` so the ranked subquery's ``ORDER BY`` emits ``customers.signed_up_at``; without a corresponding ``LEFT JOIN customers`` the SQL is broken."""
         customers = SlayerDataset(
             name="customers", sql_table="customers", data_source="test",
             fields=[
@@ -5903,7 +5921,7 @@ class TestDev1501HiddenFirstLastRender:
             assert "customers.signed_up_at" in sql, (
                 f"Expected expanded customers.signed_up_at ranking expression in SQL:\n{sql}"
             )
-            # The customers join must be present in the base FROM. Without the fix, ``_collect_joined_paths_for_base`` skipped the ColumnSqlKey arg and the join was missing → broken SQL.
+            # The customers join must be present in the base FROM.
             assert _re.search(
                 r"LEFT JOIN\s+customers\b", sql, _re.IGNORECASE,
             ) is not None, (
@@ -6407,7 +6425,7 @@ DatasetField(name="total_policy_amount", expression="policy_amount", datatype=Da
             yield SlayerQueryEngine(storage=storage)
 
     async def test_rerooted_cte_includes_reachable_and_sibling_filters(self, generator: SQLGenerator, _datasets: tuple[SlayerDataset, SlayerDataset, SlayerDataset, SlayerDataset]):
-        """The re-rooted producer includes filters REACHABLE from the target root — the target-path filter (``policy_amount.premium.has_premium``) AND the sibling filter spelled through the aggregation's own path (``policy.policy_amount.agreement_party_role``): the root's own provably to-one relationship reaches the sibling, so it inherits instead of dropping (the Q9 shape). Unspelled, the sibling has two to-one paths from the home and is refused. Nothing warns."""
+        """The re-rooted producer includes filters REACHABLE from the target root — the target-path filter (``policy_amount.premium.has_premium``) AND the sibling filter spelled through the aggregation's own path (``policy.policy_amount.agreement_party_role``): the root's own provably to-one relationship reaches the sibling, so it inherits instead of dropping (the Q9 shape). Unspelled, the source anchor ``policy`` reaches the sibling and it inherits alike. Nothing warns."""
         policy, policy_amount, premium, agreement_party_role = _datasets
 
         def query(sibling: str) -> SlayerQuery:
@@ -6419,25 +6437,22 @@ DatasetField(name="total_policy_amount", expression="policy_amount", datatype=Da
             )
 
         async with self._setup_engine(policy, policy_amount, premium, agreement_party_role) as engine:
-            unspelled = query("agreement_party_role")
-            with pytest.raises(UnresolvableDimensionRelationshipError) as err:
-                await engine.execute(unspelled, dry_run=True)
-            assert "policy_amount.agreement_party_role" in str(err.value)
-            assert "policy_amount.policy.agreement_party_role" in str(err.value)
-            resp = await engine.execute(query("policy.policy_amount.agreement_party_role"), dry_run=True)
-            sql = resp.sql
-            _assert_valid_sql(sql, dialect=generator.dialect)
-            _assert_valid_sql(sql)
+            for sibling in ("agreement_party_role", "policy.policy_amount.agreement_party_role"):
+                resp = await engine.execute(query(sibling), dry_run=True)
+                sql = resp.sql
+                assert sql is not None
+                _assert_valid_sql(sql, dialect=generator.dialect)
+                _assert_valid_sql(sql)
 
-            # Only the producer CTE body — the outer SELECT would satisfy these assertions even with filter inheritance missing from the CTE.
-            cte_body = _extract_cte_body(sql=sql, cte_name_pattern=r"_cm_\w+")
-            assert "FROM policy_amount" in cte_body or "FROM\n  policy_amount" in cte_body
-            # The reachable target-path filter rides into the producer with its join.
-            assert "premium" in cte_body
-            assert "1 = '1'" in cte_body or "1 = 1" in cte_body
-            # The host-sibling filter inherits through the root's own relationship.
-            assert "agreement_party_role" in cte_body
-            assert "party_role_code" in cte_body
+                # Only the producer CTE body — the outer SELECT would satisfy these assertions even with filter inheritance missing from the CTE.
+                cte_body = _extract_cte_body(sql=sql, cte_name_pattern=r"_cm_\w+")
+                assert "FROM policy_amount" in cte_body or "FROM\n  policy_amount" in cte_body
+                # The reachable target-path filter rides into the producer with its join.
+                assert "premium" in cte_body
+                assert "1 = '1'" in cte_body or "1 = 1" in cte_body
+                # The host-sibling filter inherits through the root's own relationship.
+                assert "agreement_party_role" in cte_body
+                assert "party_role_code" in cte_body
 
     async def test_rerooted_cte_without_filters(self, generator: SQLGenerator, _datasets: tuple[SlayerDataset, SlayerDataset, SlayerDataset, SlayerDataset]):
         """Cross-dataset metric with no filters still uses re-rooted CTE."""
@@ -8535,7 +8550,7 @@ def planets_dataset() -> SlayerDataset:
             DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
             DatasetField(
                 name="rn",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
                 datatype=DataType.FLOAT,
             ),
         ],
@@ -8543,29 +8558,30 @@ def planets_dataset() -> SlayerDataset:
 
 
 class TestWindowFunctionInFilter:
-    """A query filter that references a ``DatasetField`` whose ``sql`` contains a window function (``OVER (...)``) no longer auto-promotes to a post-aggregation outer WHERE. The rank-family transforms (``rank`` / ``percent_rank`` / ``dense_rank`` / ``ntile``) cover top-N filtering in pure DSL, so the escape hatch is redundant. The engine raises a clear error directing the user to those transforms or to a multi-stage source_queries dataset."""
+    """A windowed field is a column of its dataset's materialised relation, so a query filter on it is a plain WHERE."""
 
-    async def test_filter_on_windowed_column_raises(
+    async def test_filter_on_windowed_column_applies_outside_the_window(
         self, generator: SQLGenerator, planets_dataset: SlayerDataset,
     ) -> None:
-        """Filtering on a field whose sql contains a window function raises with an actionable message at enrichment time."""
+        """The filter reads the materialised column; no WHERE holds a window."""
         query = SlayerQuery(
             population="planets",
             dimensions=["planets.name"],
             filter=["planets.rn <= 3"],
         )
-        with pytest.raises(ValueError) as excinfo:
-            await _generate(generator=generator, query=query, dataset=planets_dataset)
-        msg = str(excinfo.value).lower()
-        assert "window function" in msg or "rank" in msg, (
-            f"Expected the message to mention 'window function' and/or "
-            f"'rank' suggestion. Got: {excinfo.value}"
-        )
+        sql = await _generate(generator=generator, query=query, dataset=planets_dataset)
+        tree = sqlglot.parse_one(sql, dialect="postgres")
+        assert tree.find(exp.Window) is not None, sql
+        assert all(where.find(exp.Window) is None for where in tree.find_all(exp.Where)), sql
+        filters = [lte for lte in tree.find_all(exp.LTE) if lte.find_ancestor(exp.Where) is not None]
+        assert len(filters) == 1, sql
+        assert isinstance(filters[0].this, exp.Column), sql
+        assert filters[0].expression.sql() == "3", sql
 
     async def test_select_only_on_windowed_column_unchanged(
         self, generator: SQLGenerator, planets_dataset: SlayerDataset,
     ) -> None:
-        """A windowed DatasetField.sql is still legal as a *projection* — only as a filter target does it now error."""
+        """A windowed DatasetField.sql projects without a post-filter wrap."""
         query = SlayerQuery(
             population="planets",
             dimensions=["planets.name", "planets.rn"],
@@ -8594,7 +8610,7 @@ class TestCastEmissionColumn:
                     DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                     DatasetField(
                         name="x",
-                        expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="json_extract(blob, '$.x')") for d in ("POSTGRES", "SQLITE")]),
+                        expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="json_extract(blob, '$.x')") for d in ("POSTGRES", "SQLITE")]),
                         datatype=blob_type,
                     ),
                 ],
@@ -8701,7 +8717,7 @@ class TestCastEmissionColumn:
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(
                     name="x",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="CAST(json_extract(blob, '$.x') AS DOUBLE)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="CAST(json_extract(blob, '$.x') AS DOUBLE)")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -8934,7 +8950,7 @@ class TestCastEmissionNonBasePaths:
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(
                     name="score",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -8961,7 +8977,7 @@ class TestCastEmissionNonBasePaths:
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(
                     name="score",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
                     datatype=DataType.FLOAT,
                 ),
                 DatasetField(name="weight", expression="weight_col", datatype=DataType.FLOAT),
@@ -9628,7 +9644,7 @@ class TestFilterOuterParenWrapDev1539:
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                DatasetField(name="midrange", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="amount BETWEEN 100 AND 500")]), datatype=DataType.BOOLEAN),
+                DatasetField(name="midrange", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="amount BETWEEN 100 AND 500")]), datatype=DataType.BOOLEAN),
             ],
         )
         query = SlayerQuery(
@@ -9948,7 +9964,7 @@ class TestCrossModelAggregateSourceSqlJoinInference:
     async def test_mode_a_function_wrapping_source_sql(self, storage) -> None:
         engine = await self._engine_with(storage, self._customers_v2(extra_fields=[
             DatasetField(name="region_prop_x",
-                   expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(regions.props, '$.x')")]), datatype=DataType.FLOAT),
+                   expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(regions.props, '$.x')")]), datatype=DataType.FLOAT),
         ]))
         query = SlayerQuery(
             population="orders_x",
@@ -10439,3 +10455,40 @@ class TestWindowedMeasureGuards:
         sql = await _engine_generate(query=query, dataset=orders_dataset)
         assert_scope_closed(sql, dialect="postgres")
         assert "__regroup__" not in sql
+
+
+class TestFilterJoinAliasMatchesFrom:
+    """A filter reads the same join alias FROM assigns, even when a hop path's alias collides with a dataset name."""
+
+    @staticmethod
+    def _datasets(*, trusted: bool) -> list[SlayerDataset]:
+        def rel(to: str, key: str) -> DatasetRelationship:
+            return DatasetRelationship(to=to, from_columns=[key], to_columns=["id"], trusted=trusted)
+
+        orders = SlayerDataset(name="orders", sql_table="orders", data_source="test", fields=[
+            pk(datatype=DataType.INT), col("store_id", DataType.INT), col("tag_id", DataType.INT),
+        ], relationships=[rel("stores", "store_id"), rel("stores__regions", "tag_id")])
+        stores = SlayerDataset(name="stores", sql_table="stores", data_source="test", fields=[
+            pk(datatype=DataType.INT), col("region_id", DataType.INT),
+        ], relationships=[rel("regions", "region_id")])
+        regions = SlayerDataset(name="regions", sql_table="regions", data_source="test", fields=[
+            pk(datatype=DataType.INT), col("population", DataType.INT),
+        ])
+        tags = SlayerDataset(name="stores__regions", sql_table="tags", data_source="test", fields=[
+            pk(datatype=DataType.INT), col("label", DataType.TEXT),
+        ])
+        return [orders, stores, regions, tags]
+
+    @pytest.mark.parametrize("trusted", [False, True], ids=["untrusted", "trusted"])
+    @pytest.mark.parametrize("dimensions", [["stores__regions.label"], ["stores__regions.label", "stores.regions.population"]])
+    async def test_two_hop_filter_reads_from_alias(self, dimensions: list[str], trusted: bool) -> None:
+        host, *extra = self._datasets(trusted=trusted)
+        query = SlayerQuery.model_validate(
+            {"population": "orders", "dimensions": dimensions, "filters": ["stores.regions.population = 1"]},
+        )
+        sql = await _engine_generate(query=query, dataset=host, extra_datasets=extra)
+        tree = sqlglot.parse_one(sql, read="postgres")
+        [regions_alias] = {t.alias_or_name for t in tree.find_all(exp.Table) if t.name == "regions"}
+        reads = [c for c in tree.find_all(exp.Column) if c.name == "population"]
+        assert reads, sql
+        assert {c.table for c in reads} == {regions_alias}, sql

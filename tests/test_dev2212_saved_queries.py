@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from slayer.core.models import SlayerDataset
-from slayer.core.query import QueryRefinement, SlayerQuery
+from slayer.core.query import QueryRefinement, SlayerQuery, query_stages
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.migrations import CURRENT_VERSIONS
 
@@ -33,7 +33,7 @@ async def engine(request: pytest.FixtureRequest):
 async def stored_stages(engine: SlayerQueryEngine, name: str) -> list[SlayerQuery]:
     model = await engine.storage.get_dataset(name)
     assert model is not None
-    return list(model.source_queries or [])
+    return list(query_stages(model.source_queries or []))
 
 
 async def store_raw(engine: SlayerQueryEngine, name: str, stage: dict[str, Any]) -> None:
@@ -67,11 +67,11 @@ class TestTheMarker:
 
 class TestStoredVersion:
     def test_slayer_query_version_bumped(self) -> None:
-        assert CURRENT_VERSIONS["SlayerQuery"] == 19
+        assert CURRENT_VERSIONS["SlayerQuery"] == 22
 
     def test_a_v17_stored_query_loads_unmarked(self) -> None:
         loaded = SlayerQuery.model_validate({"version": 17, "population": "customers", **BY_REGION})
-        assert (loaded.population, loaded.population_inferred, loaded.version) == ("customers", False, 19)
+        assert (loaded.population, loaded.population_inferred, loaded.version) == ("customers", False, CURRENT_VERSIONS["SlayerQuery"])
 
 
 class TestPinnedOnSave:

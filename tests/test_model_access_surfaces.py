@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import tempfile
 from collections.abc import AsyncGenerator
-from typing import cast
 
 import pytest
 from pydantic import BaseModel, ConfigDict
@@ -20,7 +18,6 @@ from slayer.embeddings import client as embedding_client
 from slayer.engine.population.inference import infer_population
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.inspect.service import InspectService
-from slayer.pg_facade.connection import PgConnection
 from slayer.search import graph as search_graph
 from slayer.search.service import SearchService
 from slayer.storage.access_filtered import AccessFilteredStorage
@@ -39,6 +36,8 @@ from tests._dataset_access_fixtures import (
     outcome,
     reference_store,
 )
+from tests._dev2172_fixtures import FacadeStore, serve
+from tests._wire_fixtures import flight_tables, pg_run
 
 
 class Pair(BaseModel):
@@ -261,17 +260,18 @@ class TestRootInference:
         assert await outcome(recommend(pair.fin)) == await outcome(recommend(pair.reference.storage))
 
 
-class TestFacadeCatalog:
-    async def test_catalog_lists_only_visible_models(self, pair: Pair) -> None:
-        engine = SlayerQueryEngine(storage=pair.fin)
-        try:
-            conn = PgConnection(asyncio.StreamReader(), cast(asyncio.StreamWriter, None), engine=engine, storage=pair.fin)
-            catalog = await conn._build_catalog()
-        finally:
-            engine.close()
-        tables = {t.name for s in catalog.schemas for t in s.tables}
+class TestWireCatalog:
+    def test_catalog_lists_only_visible_models(self, pair: Pair) -> None:
+        datasource = DatasourceConfig(name=DS, type=pair.full.dialect, database=pair.full.db_path)
+        with serve(FacadeStore.model_construct(storage=pair.fin, datasource=datasource)) as wire:
+            answers = [pg_run(wire.pg_port, f"SELECT * FROM {relation}", dbname=DS).rows for relation in (
+                "information_schema.schemata", "information_schema.tables", "information_schema.columns",
+                "information_schema.table_constraints", "pg_catalog.pg_class", "pg_catalog.pg_attribute",
+                "pg_catalog.pg_description")]
+            tables = {table for _, table in flight_tables(wire.flight_port)}
+            fields = [schema.names for schema in flight_tables(wire.flight_port).values()]
         assert "fin" in tables
-        assert leaks(catalog.model_dump_json()) == []
+        assert leaks(json.dumps([answers, sorted(tables), fields], default=str)) == []
 
 
 class TestValidateModels:

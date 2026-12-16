@@ -4,15 +4,10 @@
 import logging
 from typing import Any
 
-from slayer.core.field_expression import OSSIE_SQL, token
 from slayer.core.syntax import unwrap_agg_calls
 from slayer.storage.migrations import register_migration
 
 _logger = logging.getLogger(__name__)
-
-
-def _portable_entry(entry: Any) -> bool:
-    return isinstance(entry, dict) and isinstance(entry.get("dialect"), str) and token(entry["dialect"]) == OSSIE_SQL
 
 
 def _unwrapped_text(text: Any, *, field: dict, dataset: Any) -> Any:
@@ -24,19 +19,13 @@ def _unwrapped_text(text: Any, *, field: dict, dataset: Any) -> Any:
 
 
 def _unwrapped_expression(expression: Any, *, field: dict, dataset: Any) -> Any:
-    """``expression`` with ``AGG`` unwrapped in its Mode-B text: the shorthand, an object's ``sql``, else its
-    ``OSSIE_SQL_2026`` entries."""
+    """``expression`` with ``AGG`` unwrapped in its Mode-B text: the shorthand or an object's ``sql``; dialect entries
+    are kept as written."""
     if not isinstance(expression, dict):
         return _unwrapped_text(expression, field=field, dataset=dataset)
     if expression.get("sql") is not None:
         return {**expression, "sql": _unwrapped_text(expression["sql"], field=field, dataset=dataset)}
-    entries = expression.get("dialects")
-    if not isinstance(entries, list):
-        return expression
-    return {**expression, "dialects": [
-        {**e, "expression": _unwrapped_text(e.get("expression"), field=field, dataset=dataset)}
-        if _portable_entry(e) else e for e in entries
-    ]}
+    return expression
 
 
 def _unwrapped(field: Any, *, dataset: Any) -> Any:

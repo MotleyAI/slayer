@@ -57,6 +57,8 @@ class BoundTimeDimension(BaseModel):
     bound: BoundExpr
     field_type: Optional[DataType] = None
     bucketed_leaves: Tuple[Tuple[str, Granularity], ...] = ()
+    #: ``(leaf, zone)`` per bucketed leaf whose buckets are in a time zone.
+    bucketed_zones: Tuple[Tuple[str, str], ...] = ()
     is_expression: bool = False
 
 
@@ -81,7 +83,6 @@ class DeclaredMetric(BaseModel):
     declared_name: str
     public_name: Optional[str] = None
     label: Optional[str] = None
-    canonical_alias: Optional[str] = None
     name_is_explicit: bool = False
     datatype: Optional[DataType] = None
     element_type: Optional[DataType] = None

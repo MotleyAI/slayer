@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Dict, Literal, NamedTuple, Optional, Tuple, Union
 
-from pydantic import BaseModel, ConfigDict, Field as PydanticField
+from pydantic import BaseModel, ConfigDict, Field as PydanticField, InstanceOf
 
 from slayer.core.keys import Grain, ValueKey
 from slayer.core.query import SlayerQuery
@@ -24,11 +24,20 @@ from slayer.ir.terms import Aggregate, AggregateHomes, Broadcast, DatasetT, Tran
 PositionVerdict = Literal["field", "metric"]
 
 
+class AttachedConstituent(NamedTuple):
+    """An aggregate or transform a field-typed filter broadcasts onto its home's rows, with its grain."""
+
+    key: ValueKey
+    grain: Grain
+
+
 class ConjunctTyping(NamedTuple):
-    """One position expression's typing: field/metric + stratum (0 = base-row population)."""
+    """One position expression's typing: field/metric + stratum (0 = base-row population), and a field filter's
+    attached constituents."""
 
     typing: MaskTyping
     stratum: int
+    constituents: Tuple[AttachedConstituent, ...] = ()
 
 Term = Union[Aggregate, Transform]
 
@@ -89,7 +98,7 @@ class _CompileInputs(ElaboratedQuery):
 class ElaboratedStage(_CompileInputs):
     """One user-authored query stage's environment."""
 
-    query: SlayerQuery = PydanticField(repr=False)
+    query: InstanceOf[SlayerQuery] = PydanticField(repr=False)
 
 
 class ElaboratedProducer(_CompileInputs):

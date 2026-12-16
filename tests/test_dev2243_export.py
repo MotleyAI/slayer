@@ -274,10 +274,10 @@ async def test_two_documents_and_a_standalone_dataset_merge(tmp_path: Path) -> N
     storage = make_storage("yaml", tmp_path / "dst")
     await storage.save_datasource(config)
     await import_text(storage, text, base=tmp_path / "dst")
-    assert sorted(await storage.list_semantic_models(DS)) == [(DS, "sales"), (DS, "support")]
+    assert sorted(await storage.list_semantic_models(DS)) == sorted([(DS, DS), (DS, "sales"), (DS, "support")])
     assert await storage.semantic_model_owner("orders", DS) == "sales"
     assert await storage.semantic_model_owner("returns", DS) == "support"
-    assert await storage.semantic_model_owner("stores", DS) is None
+    assert await storage.semantic_model_owner("stores", DS) == DS
     restored_stores = await storage.get_dataset("stores", data_source=DS)
     assert restored_stores is not None
     assert [r.to for r in restored_stores.relationships] == ["orders"]
@@ -385,6 +385,15 @@ async def test_model_scoped_reference_to_a_dataset_metric_uses_agg(tmp_path: Pat
     doc = await export_standalone(tmp_path, customers(), orders(metrics=measures))
     assert same_sql(sql_of(metric_of(doc, "revenue_per_customer")),
                     "AGG(orders.revenue) / COUNT(DISTINCT customers.id)")
+
+
+async def test_a_dataset_metric_reference_under_between_is_written_agg_once(tmp_path: Path) -> None:
+    measures = [slayer_metric("revenue", "sum(amount)"), slayer_metric(
+        "banded", "CASE WHEN revenue BETWEEN 1 AND 2 THEN count_distinct(customers.id) ELSE 0 END")]
+    doc = await export_standalone(tmp_path, customers(), orders(metrics=measures))
+    sql = sql_of(metric_of(doc, "banded"))
+    assert "AGG(orders.revenue)" in sql
+    assert "SUM(" not in sql.upper()
 
 
 async def test_percentile_on_sqlite(tmp_path: Path) -> None:

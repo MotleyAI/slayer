@@ -1,16 +1,20 @@
-"""Compare the vendored Ossie corpus with upstream main, and harvest upstream's validator test documents.
+"""Compare the vendored Ossie corpus with upstream, and harvest upstream's validator test documents.
 
-Run weekly by `.github/workflows/ossie-schema-drift.yml`; the file list comes from the corpus provenance file.
-Exit 0 = all identical, 1 = any file drifted (diffs printed), 2 = any upstream fetch failed.
+Run weekly by `.github/workflows/ossie-schema-drift.yml`: compares the provenance with the managed files of upstream's
+git tree at `--ref` (default `main`), reporting each added, removed, changed or locally missing file. `GITHUB_TOKEN`,
+when set, authenticates the API requests. Exit 0 = no drift, 1 = drift (each file named, diffs printed), 2 = an
+upstream request failed or listed an incomplete tree.
 
 `--harvest <checkout> [--out DIR]` runs upstream `validation/test_validate.py` and `validation/tests/` through
 `uv run` with `ossie_harvest_plugin.py`, writing every semantic-model document they pass to `validate_document` and
-upstream accepts to DIR (default: the corpus `harvested/`). Exit 0 = harvested, 3 = the harvest failed.
+upstream accepts to DIR (default: the corpus `harvested/`), and every ontology and mapping case they validate to
+DIR/ontology/. Exit 0 = harvested, 3 = the harvest failed.
 
 `--vendor <checkout> [--out DIR]` re-vendors the corpus (default DIR: the corpus) from an apache/ossie checkout: copies
-every managed file byte for byte, harvests, then swaps the snapshot in and writes the provenance last. Exit 0 =
-vendored, 3 = the harvest failed, 4 = refused (a path escaping the checkout or the corpus, a missing or uncommitted
-managed file) or a write failed (rolled back).
+every managed file byte for byte, harvests, then swaps the snapshot in and writes the provenance last; a vendor into the
+default corpus also writes the schema copies the package ships. Exit 0 = vendored, 3 = the harvest failed, 4 = refused
+(a path escaping the checkout, the corpus or the package schemas, a missing or uncommitted managed file) or a write
+failed (rolled back).
 """
 
 import argparse
@@ -37,9 +41,14 @@ ROOT = Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "tests" / "fixtures" / "ossie_corpus"
 PROVENANCE = CORPUS / "provenance.yaml"
 HARVESTED = CORPUS / "harvested"
+PACKAGED_SCHEMAS = ROOT / "slayer" / "ontology" / "schemas"
+# Packaged schema file → the managed upstream file it copies.
+PACKAGED_COPIES = {"ossie-schema.json": SCHEMA_PATH, "ontology.json": "ontology/ontology.json",
+                   "mapping.json": "ontology/mapping.json"}
+HARVESTED_ONTOLOGY = "ontology"
 HARVEST_PLUGIN = "ossie_harvest_plugin"
 HARVEST_TESTS = ("validation/test_validate.py", "validation/tests")
-COMMITS_URL = f"https://api.github.com/repos/{REPO}/commits?per_page=1"
+API = f"https://api.github.com/repos/{REPO}"
 TIMEOUT = 60.0
 HARVEST_TIMEOUT = 1800
 _YAML_FILES = "*.yaml"
@@ -49,11 +58,13 @@ EXIT_SAME, EXIT_DRIFT, EXIT_FETCH, EXIT_HARVEST, EXIT_VENDOR = 0, 1, 2, 3, 4
 # The managed file set: these files, plus every tracked file under these directories.
 MANAGED_FILES = (
     "LICENSE", "NOTICE", SCHEMA_PATH, "core-spec/spec.md", "core-spec/spec.yaml", "core-spec/expression_language.md",
-    "core-spec/relational_semantics.md", "core-spec/wide_table_semantics.md", "core-spec/spec_layers.md",
-    "compliance/expressions/valid.txt", "compliance/expressions/invalid.txt", "validation/validate.py",
-    "python/src/ossie/_loading.py",
+    "core-spec/extended_metadata.md", "core-spec/relational_semantics.md", "core-spec/wide_table_semantics.md",
+    "core-spec/spec_layers.md", "extensions/function_mappings.md", "compliance/expressions/valid.txt",
+    "compliance/expressions/invalid.txt", "validation/validate.py", "python/src/ossie/_loading.py",
+    "ontology/ontology.json", "ontology/mapping.json", "ontology/ontology.md",
 )
-MANAGED_DIRS = ("examples/", "compliance/portability/", "compliance/wide_table/", "compliance/query/scott/")
+MANAGED_DIRS = ("examples/", "core-spec/grammar/", "compliance/portability/", "compliance/wide_table/",
+                "compliance/query/")
 PROVENANCE_HEADER = (
     "# Provenance of the vendored apache/ossie corpus (byte-identical copies at upstream paths, relative to this"
     " directory).\n# Each file maps to its upstream git blob sha; harvested/ holds documents harvested from upstream"
@@ -61,15 +72,23 @@ PROVENANCE_HEADER = (
 )
 
 
-def raw_url(path: str) -> str:
-    """The raw URL of ``path`` on upstream main."""
-    return f"https://raw.githubusercontent.com/{REPO}/main/{path}"
+def raw_url(path: str, ref: str = "main") -> str:
+    """The raw URL of ``path`` at upstream ``ref``."""
+    return f"https://raw.githubusercontent.com/{REPO}/{ref}/{path}"
+
+
+def tree_url(ref: str) -> str:
+    """The recursive git tree listing of upstream ``ref``."""
+    return f"{API}/git/trees/{ref}?recursive=1"
 
 
 def vendored_files() -> list[tuple[str, Path]]:
     """(upstream path, vendored path) for every file the provenance lists; the corpus keeps upstream's layout."""
-    provenance = yaml.safe_load(PROVENANCE.read_text(encoding="utf-8"))
-    return [(upstream, CORPUS / upstream) for upstream in provenance["files"]]
+    return [(upstream, CORPUS / upstream) for upstream in _listed()]
+
+
+def _listed() -> dict[str, str]:
+    return yaml.safe_load(PROVENANCE.read_text(encoding="utf-8"))["files"]
 
 
 def canonical(schema: Any) -> list[str]:
@@ -87,21 +106,36 @@ def _diff(vendored: list[str], upstream: list[str]) -> list[str]:
 
 
 def _get_text(url: str) -> str:
-    with urllib.request.urlopen(url, timeout=TIMEOUT) as response:  # noqa: S310 — fixed https URLs
+    request = urllib.request.Request(url)
+    token = os.environ.get("GITHUB_TOKEN")
+    if token and url.startswith("https://api.github.com/"):
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # noqa: S310 — fixed https URLs
         return response.read().decode("utf-8")
 
 
-# OSError: URL, timeout and connection errors; ValueError: bad JSON or UTF-8; HTTPException: a truncated body.
+# OSError: URL, timeout and connection errors; ValueError: bad JSON or UTF-8, an incomplete listing; HTTPException: a
+# truncated body.
 _FETCH_ERRORS = (OSError, ValueError, http.client.HTTPException)
 
 
-def _upstream_sha() -> str:
-    """The last upstream commit, or ``unknown``; informational only."""
+def _upstream_sha(ref: str) -> str:
+    """The commit ``ref`` names, or ``unknown``; informational only."""
     try:
-        commits = json.loads(_get_text(COMMITS_URL))
+        commits = json.loads(_get_text(f"{API}/commits?per_page=1&sha={ref}"))
     except _FETCH_ERRORS:
         return "unknown"
-    return commits[0]["sha"] if commits else "unknown"
+    return commits[0]["sha"] if isinstance(commits, list) and commits else "unknown"
+
+
+def upstream_blobs(ref: str) -> dict[str, str]:
+    """Each managed upstream file at ``ref`` and its blob sha; ValueError when the listing is incomplete."""
+    listing = json.loads(_get_text(tree_url(ref)))
+    if not isinstance(listing, dict) or listing.get("truncated") is not False or not isinstance(listing.get("tree"),
+                                                                                                    list):
+        raise ValueError(f"incomplete tree listing of {ref}")
+    return {entry["path"]: entry["sha"] for entry in listing["tree"]
+            if entry.get("type") == "blob" and _is_managed(entry["path"])}
 
 
 def _file_drift(upstream_path: str, local: Path, upstream_text: str) -> list[str]:
@@ -113,25 +147,36 @@ def _file_drift(upstream_path: str, local: Path, upstream_text: str) -> list[str
     return _diff(vendored_text.splitlines(), upstream_text.splitlines()) or ["Line endings differ."]
 
 
-def main() -> int:
-    print(f"Upstream {REPO}@{_upstream_sha()}")
-    failed, drifted = False, False
-    for upstream_path, local in vendored_files():
+def main(*, ref: str = "main") -> int:
+    print(f"Upstream {REPO}@{_upstream_sha(ref)} ({ref})")
+    try:
+        upstream = upstream_blobs(ref)
+    except _FETCH_ERRORS as exc:
+        print(f"Could not list upstream {ref}: {exc}", file=sys.stderr)
+        return EXIT_FETCH
+    listed = _listed()
+    findings = [*(f"Upstream added {p}" for p in sorted(set(upstream) - set(listed))),
+                *(f"Upstream removed {p}" for p in sorted(set(listed) - set(upstream))),
+                *(f"Vendored {p} is missing from the corpus" for p in sorted(listed) if not (CORPUS / p).is_file())]
+    for finding in findings:
+        print(finding)
+    failed = False
+    for path in sorted(p for p in set(listed) & set(upstream) if upstream[p] != listed[p] and (CORPUS / p).is_file()):
         try:
-            diff = _file_drift(upstream_path, local, _get_text(raw_url(upstream_path)))
+            diff = _file_drift(path, CORPUS / path, _get_text(raw_url(path, ref)))
         except _FETCH_ERRORS as exc:
-            print(f"Could not fetch upstream {upstream_path}: {exc}", file=sys.stderr)
+            print(f"Could not fetch upstream {path}: {exc}", file=sys.stderr)
             failed = True
             continue
         if diff:
-            drifted = True
-            print(f"Upstream {upstream_path} drifted from {local.relative_to(ROOT)}:")
+            findings.append(path)
+            print(f"Upstream {path} drifted from {(CORPUS / path).relative_to(ROOT)}:")
             print("\n".join(diff))
     if failed:
         return EXIT_FETCH
-    if drifted:
+    if findings:
         return EXIT_DRIFT
-    print("Every vendored file matches upstream.")
+    print("The corpus matches upstream's managed files.")
     return EXIT_SAME
 
 
@@ -175,15 +220,19 @@ def harvest(*, checkout: Path, out: Path) -> int:
                   file=sys.stderr)
             return EXIT_HARVEST
         texts = {path.name: path.read_text(encoding="utf-8") for path in sorted(staged.glob(_YAML_FILES))}
+        cases = {path.name: path.read_text(encoding="utf-8")
+                 for path in sorted((staged / HARVESTED_ONTOLOGY).glob(_YAML_FILES))}
     if not texts:
         print("The harvest captured no accepted document.", file=sys.stderr)
         return EXIT_HARVEST
-    out.mkdir(parents=True, exist_ok=True)
-    for stale in out.glob(_YAML_FILES):
-        stale.unlink()
-    for name, text in texts.items():
-        (out / name).write_text(text, encoding="utf-8")
-    print(f"Harvested {len(texts)} document(s) into {out}.")
+    for directory, documents in ((out, texts), (out / HARVESTED_ONTOLOGY, cases)):
+        if documents:
+            directory.mkdir(parents=True, exist_ok=True)
+        for stale in directory.glob(_YAML_FILES):
+            stale.unlink()
+        for name, text in documents.items():
+            (directory / name).write_text(text, encoding="utf-8")
+    print(f"Harvested {len(texts)} document(s) and {len(cases)} ontology case(s) into {out}.")
     return EXIT_SAME
 
 
@@ -268,28 +317,36 @@ def _previous_listing(out: Path) -> list[str]:
     return listed
 
 
-def _provenance_text(*, commit: str, committed: str, files: dict[str, bytes]) -> str:
-    body = {"repository": REPO, "commit": commit, "committed": committed, "harvested": f"{HARVESTED.name}/",
-            "files": {path: blob_sha(data) for path, data in sorted(files.items(), key=lambda kv: kv[0].lower())}}
+def _provenance_text(*, commit: str, committed: str, shas: dict[str, str]) -> str:
+    body: dict[str, Any] = {"repository": REPO, "commit": commit, "committed": committed,
+                            "harvested": f"{HARVESTED.name}/",
+                            "files": dict(sorted(shas.items(), key=lambda kv: kv[0].lower()))}
     return PROVENANCE_HEADER + yaml.safe_dump(body, sort_keys=False, width=1000)
 
 
-def _swap_in(*, out: Path, writes: dict[str, bytes], deletes: list[str]) -> None:
-    """Delete ``deletes`` and write ``writes`` (in order) under ``out``; any failure restores every touched path. The
-    touched files are first saved to a temp directory, kept only when the restore fails."""
+def _package_writes(*, out: Path, files: dict[str, bytes]) -> dict[str, bytes]:
+    """The packaged schema copies ``files`` refreshes; none unless ``out`` is the default corpus."""
+    if out != CORPUS.resolve():
+        return {}
+    return {name: files[upstream] for name, upstream in PACKAGED_COPIES.items() if upstream in files}
+
+
+def _swap_in(*, writes: dict[tuple[Path, str], bytes], deletes: list[tuple[Path, str]]) -> None:
+    """Delete ``deletes`` and write ``writes`` (in order), each a (root, relative path) pair; any failure restores every
+    touched path. The touched files are first saved to a temp directory, kept only when the restore fails."""
     touched = [*deletes, *writes]
-    backup = {path: (out / path).read_bytes() for path in touched if (out / path).is_file()}
+    backup = {key: (key[0] / key[1]).read_bytes() for key in touched if (key[0] / key[1]).is_file()}
     saved = _save_backups(backup)
     try:
-        for path in deletes:
-            target = out / path
+        for root, path in deletes:
+            target = root / path
             target.unlink(missing_ok=True)
-            _prune_empty_parents(target, root=out)
-        for path, data in writes.items():
-            (out / path).parent.mkdir(parents=True, exist_ok=True)
-            (out / path).write_bytes(data)
+            _prune_empty_parents(target, root=root)
+        for (root, path), data in writes.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_bytes(data)
     except OSError as exc:
-        unrestored = _restore(out=out, touched=touched, backup=backup)
+        unrestored = _restore(touched=touched, backup=backup)
         if unrestored:
             raise RollbackFailed(f"{exc}; not restored: {', '.join(unrestored)}; their previous bytes are saved "
                                  f"under {saved}") from exc
@@ -298,31 +355,35 @@ def _swap_in(*, out: Path, writes: dict[str, bytes], deletes: list[str]) -> None
     _discard(saved)
 
 
-def _restore(*, out: Path, touched: list[str], backup: dict[str, bytes]) -> list[str]:
+def _restore(*, touched: list[tuple[Path, str]], backup: dict[tuple[Path, str], bytes]) -> list[str]:
     """Put every touched path back as ``backup`` holds it; the paths that could not be."""
     failed = []
-    for path in touched:
+    for key in touched:
+        root, path = key
         try:
-            if path in backup:
-                (out / path).parent.mkdir(parents=True, exist_ok=True)
-                (out / path).write_bytes(backup[path])
+            if key in backup:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_bytes(backup[key])
             else:
-                (out / path).unlink(missing_ok=True)
-                _prune_empty_parents(out / path, root=out)
+                (root / path).unlink(missing_ok=True)
+                _prune_empty_parents(root / path, root=root)
         except OSError:
-            failed.append(path)
+            failed.append(str(root / path))
     return failed
 
 
-def _save_backups(backup: dict[str, bytes]) -> Path:
+def _save_backups(backup: dict[tuple[Path, str], bytes]) -> Path:
     """``backup`` written to a fresh temp directory; refused when that fails, the partial directory removed (or named,
     when it cannot be)."""
     saved: Path | None = None
     try:
         saved = Path(tempfile.mkdtemp(prefix="ossie-vendor-backup-"))
-        for path, data in backup.items():
-            (saved / path).parent.mkdir(parents=True, exist_ok=True)
-            (saved / path).write_bytes(data)
+        roots = list(dict.fromkeys(key[0] for key in backup))
+        for (root, path), data in backup.items():
+            # The corpus keeps its layout; any other root goes under a subdirectory named for it.
+            target = saved / path if root == roots[0] else saved / root.name / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
     except OSError as exc:
         if saved is not None:
             _discard(saved)
@@ -344,6 +405,11 @@ def _prune_empty_parents(target: Path, *, root: Path) -> None:
         parent.rmdir()
 
 
+def _harvested_files(directory: Path) -> list[Path]:
+    """The harvested documents and ontology cases under ``directory``."""
+    return [*directory.glob(_YAML_FILES), *(directory / HARVESTED_ONTOLOGY).glob(_YAML_FILES)]
+
+
 def vendor(*, checkout: Path, out: Path) -> int:
     """Re-vendor the managed files of ``checkout`` into ``out``; ``out`` is untouched unless every step succeeds."""
     try:
@@ -361,15 +427,31 @@ def vendor(*, checkout: Path, out: Path) -> int:
         code = harvest(checkout=checkout, out=staged_harvest)
         if code != EXIT_SAME:
             return code
-        documents = {f"{HARVESTED.name}/{d.name}": d.read_bytes() for d in sorted(staged_harvest.glob(_YAML_FILES))}
-    stale = [f"{HARVESTED.name}/{d.name}" for d in (out / HARVESTED.name).glob(_YAML_FILES)]
-    writes = {**files, **documents,
-              PROVENANCE.name: _provenance_text(commit=commit, committed=committed, files=files).encode("utf-8")}
-    deletes = [p for p in [*removed, *stale] if p not in writes]
+        documents = {f"{HARVESTED.name}/{d.relative_to(staged_harvest).as_posix()}": d.read_bytes()
+                     for d in sorted(_harvested_files(staged_harvest))}
+    stale = [f"{HARVESTED.name}/{d.relative_to(out / HARVESTED.name).as_posix()}"
+             for d in _harvested_files(out / HARVESTED.name)]
+    shas = {path: blob_sha(data) for path, data in files.items()}
+    corpus_writes = {**files, **documents,
+                     PROVENANCE.name: _provenance_text(commit=commit, committed=committed, shas=shas).encode("utf-8")}
+    deletes = [p for p in [*removed, *stale] if p not in corpus_writes]
+    code = _write(out=out, corpus_writes=corpus_writes, package_writes=_package_writes(out=out, files=files),
+                  deletes=deletes)
+    if code == EXIT_SAME:
+        print(f"Vendored {len(files)} file(s) from {REPO}@{commit} into {out}.")
+    return code
+
+
+def _write(*, out: Path, corpus_writes: dict[str, bytes], package_writes: dict[str, bytes],
+           deletes: list[str]) -> int:
+    packaged = PACKAGED_SCHEMAS.resolve()
+    corpus_deletes = [(out, p) for p in deletes]
     try:
-        for path in [*writes, *deletes]:
-            _inside(out, path)
-        _swap_in(out=out, writes=writes, deletes=deletes)
+        for root, path in [*((out, p) for p in corpus_writes), *corpus_deletes,
+                           *((packaged, p) for p in package_writes)]:
+            _inside(root, path)
+        _swap_in(writes={**{(out, p): d for p, d in corpus_writes.items()},
+                         **{(packaged, p): d for p, d in package_writes.items()}}, deletes=corpus_deletes)
     except VendorRefused as exc:
         print(f"Re-vendor refused: {exc}", file=sys.stderr)
         return EXIT_VENDOR
@@ -379,7 +461,6 @@ def vendor(*, checkout: Path, out: Path) -> int:
     except OSError as exc:
         print(f"Re-vendor failed and was rolled back: {exc}", file=sys.stderr)
         return EXIT_VENDOR
-    print(f"Vendored {len(files)} file(s) from {REPO}@{commit} into {out}.")
     return EXIT_SAME
 
 
@@ -390,12 +471,15 @@ def cli(argv: list[str]) -> int:
     mode.add_argument("--vendor", type=Path, metavar="CHECKOUT", help="an apache/ossie checkout to re-vendor from")
     parser.add_argument("--out", type=Path, help="where harvested documents (default: the corpus harvested/) or the "
                                                   "vendored corpus (default: the corpus) go")
+    parser.add_argument("--ref", help="the drift check's upstream revision (default: main)")
     args = parser.parse_args(argv)
+    if args.ref is not None and (args.harvest is not None or args.vendor is not None):
+        parser.error("--ref names the drift check's revision")
     if args.harvest is not None:
         return harvest(checkout=args.harvest.resolve(), out=(args.out or HARVESTED).resolve())
     if args.vendor is not None:
         return vendor(checkout=args.vendor.resolve(), out=(args.out or CORPUS).resolve())
-    return main()
+    return main(ref=args.ref or "main")
 
 
 if __name__ == "__main__":

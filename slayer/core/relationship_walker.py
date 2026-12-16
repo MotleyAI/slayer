@@ -23,19 +23,23 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Dict, Generator, Iterable, Literal, Optional, Sequence
+from functools import cached_property
+from typing import Any, Callable, Dict, Generator, Iterable, Literal, Mapping, Optional, Self, Sequence, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import DataType, RelationshipCardinality, JoinType, invert_cardinality
 from slayer.core.errors import AmbiguousHopError, AmbiguousRelationshipPathError, CircularRelationshipPathError, SelfRelationshipTraversalError
 from slayer.core.keys import (
-    FieldElementFn, FieldKey, FieldSqlKey, FieldTypeFn, ValueKey, anchor_token, source_anchor_path, token_anchor,
+    SPINE_TOKEN, FieldElementFn, FieldKey, FieldSqlKey, FieldTypeFn, ValueKey, anchor_token, source_anchor_path,
+    token_anchor,
 )
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset, is_key_set_unique, relationship_key_error
 from slayer.core.names import match_name
-from slayer.core.ossie_steps import ossie_from
-from slayer.core.time_spine import PRODUCT_JOIN_TYPE, TIME_SPINE_DATASET, axis_field, is_spine, spine_relationships
+from slayer.core.ossie_steps import ossie_step_directions
+from slayer.core.time_spine import (
+    PRODUCT_JOIN_TYPE, TIME_SPINE_DATASET, axis_field, axis_relationship, is_spine, spine_relationships,
+)
 
 __all__ = [
     "OrientedRelationship",
@@ -47,7 +51,9 @@ __all__ = [
     "canonical_token",
     "edges_between",
     "follow",
+    "graph_memoised",
     "incident_dataset_names",
+    "relationship_graph_memo",
     "is_anchor_edge",
     "is_product_edge",
     "is_lateral_edge",
@@ -62,10 +68,14 @@ __all__ = [
     "matching_edges",
     "neighbors",
     "orient_relationship",
+    "observe_enumerated",
     "observe_traversals",
     "provably_to_one",
     "resolve_hop",
     "resolved_terminal",
+    "reaches_spine",
+    "SPINE_TOKEN",
+    "spine_token",
     "reverse_token",
     "terminal_dataset",
     "trusted_to_one",
@@ -79,10 +89,12 @@ __all__ = [
 ]
 
 
+T = TypeVar("T")
+
 #: A product hop's kind: the population to its spine, the spine to a dataset with no axis route,
 #: the population to a dataset no relationship path reaches (minted only by strict resolution), or an
 #: anchor hop to an aggregation's frame (never joined).
-ProductKind = Literal["spine", "detached", "unrelated", "anchor"]
+ProductKind = Literal["spine", "detached", "unrelated", "anchor", "singleton"]
 
 
 class OrientedRelationship(BaseModel):
@@ -112,10 +124,22 @@ class OrientedRelationship(BaseModel):
     lateral: str | None = None
     # A query object's local aliases of the edge.
     aliases: tuple[str, ...] = ()
-    # The ``from`` dataset of the semantic-model document relationship it stands for.
-    document_from: str | None = None
     # The relationship is marked trusted (its declared cardinality may be assumed).
     trusted: bool = False
+    # A virtual spine hop's reserved spelling while a declared name shadows its own; ``None`` otherwise.
+    spelling: str | None = None
+    # A query stage's edge inherited from its population, under the name its population's own edge has.
+    inherited: bool = False
+
+    @cached_property
+    def spelling_tiers(self) -> tuple[tuple[str, ...], ...]:
+        """``_spellings`` of this edge."""
+        return _spellings(self)
+
+    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
+        copied = super().model_copy(update=update, deep=deep)
+        vars(copied).pop("spelling_tiers", None)  # derived from the fields an update may change
+        return copied
 
 
 _traversals: ContextVar[Optional[Dict[str, bool]]] = ContextVar(
@@ -158,37 +182,88 @@ def observe_read(name: str) -> None:
     _observe([name], strict=True)
 
 
+def observe_enumerated(names: Iterable[str]) -> None:
+    """Record ``names`` as enumerated (a memoised enumeration replaying its record)."""
+    _observe(names, strict=False)
+
+
+#: Join-graph structure memoised by (kind, dataset identity, universe identity); each entry holds its key objects.
+_graph_memo: ContextVar[Optional[dict[tuple[Any, ...], tuple[Any, tuple[Any, ...]]]]] = ContextVar(
+    "slayer_relationship_graph_memo", default=None,
+)
+
+
+@contextmanager
+def relationship_graph_memo() -> Generator[None, None, None]:
+    """Memoise join-graph structure inside the block (a nested block shares the open memo). Output-only: a hit
+    replays its traversal record."""
+    if _graph_memo.get() is not None:
+        yield
+        return
+    token = _graph_memo.set({})
+    try:
+        yield
+    finally:
+        _graph_memo.reset(token)
+
+
+def graph_memoised(
+    kind: str, *, dataset: SlayerDataset | None, datasets_by_name: Mapping[str, SlayerDataset], build: Callable[[], T],
+) -> T:
+    """``build()``, memoised inside a ``relationship_graph_memo`` block by ``kind``, ``dataset`` and the ordered universe."""
+    memo = _graph_memo.get()
+    if memo is None:
+        return build()
+    key = (kind, id(dataset), tuple((n, id(m)) for n, m in datasets_by_name.items()))
+    hit = memo.get(key)
+    if hit is None:
+        hit = memo[key] = (build(), (dataset, *datasets_by_name.values()))
+    return hit[0]
+
+
 def canonical_token(edge: OrientedRelationship) -> str:
-    """A hop's canonical spelling: the edge name, else the target's spelling."""
-    return edge.name or edge.target_spelling or edge.to
+    """A hop's canonical spelling: its reserved spelling, else the edge name, else the target's spelling; a hop into
+    a stage over an edge it inherits, the stage's spelling (its name is its population's edge's too)."""
+    if edge.inherited and edge.declaring_dataset == edge.to and edge.target_spelling:
+        return edge.target_spelling
+    return edge.spelling or edge.name or edge.target_spelling or edge.to
 
 
 def reverse_token(edge: OrientedRelationship) -> str:
-    """The spelling of ``edge`` walked backwards: the edge name, else the source's spelling."""
+    """The spelling of ``edge`` walked backwards: the edge name, else the source's spelling; for an edge a stage
+    inherits, the stage's spelling."""
     if edge.product == "anchor":
         return anchor_token(edge.source_dataset)
+    if edge.inherited and edge.declaring_dataset == edge.source_dataset and edge.source_spelling:
+        return edge.source_spelling
     return edge.name or edge.source_spelling or edge.source_dataset
 
 
 def _spellings(edge: OrientedRelationship) -> tuple[tuple[str, ...], ...]:
     """An edge's names by precedence: edge name, a query stage's spelling (it shadows a same-named dataset), dataset name
-    (never a stage's minted identity), then its query-local aliases."""
+    (never a stage's minted identity), its query-local aliases, then the spelling of a stage entered over an edge the
+    stage inherits."""
     dataset = edge.to if edge.target_spelling is None else None
+    stage = () if edge.target_spelling is None else (edge.target_spelling,)
+    own = edge.inherited and edge.declaring_dataset == edge.to
     return (
-        tuple(n for n in (edge.name,) if n is not None), tuple(n for n in (edge.target_spelling,) if n is not None),
+        tuple(n for n in (edge.spelling or edge.name,) if n is not None),
+        () if own else stage,
         tuple(n for n in (dataset,) if n is not None), tuple(edge.aliases),
+        stage if own else (),
     )
 
 
 def matching_edges(edges: list[OrientedRelationship], token: str, *, quoted: bool = False) -> list[OrientedRelationship]:
-    """The edges ``token`` names, by precedence (``_spellings``): an exact spelling at any precedence, else (unquoted)
-    a case-insensitive one."""
-    for exact in (True,) if quoted else (True, False):
-        for tier in range(4):
-            names = [n for e in edges for n in _spellings(e)[tier]]
-            found = match_name(name=token, declared=names, quoted=exact)
+    """The edges ``token`` names, by precedence (``_spellings``): an exact spelling at any precedence, else one
+    ``match_name`` reaches."""
+    tiers = [e.spelling_tiers for e in edges]
+    for exact in (True, False):
+        for tier in range(5):
+            names = [n for t in tiers for n in t[tier]]
+            found = match_name(name=token, declared=names, quoted=quoted, exact=exact)
             if found is not None:
-                return [e for e in edges if found in _spellings(e)[tier]]
+                return [e for e, t in zip(edges, tiers) if found in t[tier]]
     return []
 
 
@@ -221,8 +296,8 @@ def _orient(
         source_spelling=spellings.get(from_dataset),
         target_spelling=spellings.get(to_dataset),
         aliases=relationship.aliases,
-        document_from=relationship.document_from,
         trusted=relationship.trusted,
+        inherited=relationship.inherited_from is not None,
     )
 
 
@@ -284,8 +359,8 @@ def trusted_to_one(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool
 
 
 def ossie_step(*, edge: OrientedRelationship, datasets_by_name: dict[str, SlayerDataset]) -> bool:
-    """Is ``edge`` an Ossie step: across a declared relationship from its many side to its one side, between two
-    distinct datasets (``slayer.core.ossie_steps``)?"""
+    """Is ``edge`` an Ossie step: across a declared relationship in a direction its cardinality keeps to-one, between
+    two distinct datasets (``slayer.core.ossie_steps``)?"""
     source, target = datasets_by_name.get(edge.source_dataset), datasets_by_name.get(edge.to)
     if (edge.product is not None or edge.lateral is not None or source is None or target is None
             or source.name == target.name or is_spine(source) or is_spine(target)):
@@ -295,17 +370,22 @@ def ossie_step(*, edge: OrientedRelationship, datasets_by_name: dict[str, Slayer
     pairs = edge.column_pairs if forward else [(b, a) for a, b in edge.column_pairs]
     cardinality = edge.cardinality if forward else invert_cardinality(edge.cardinality)
     datasets = {declaring.name: declaring, other.name: other}
-    many = ossie_from(
+    directions = ossie_step_directions(
         declaring=declaring.name, to=other.name, cardinality=cardinality, declaring_keys=[p[0] for p in pairs],
-        to_keys=[p[1] for p in pairs], document_from=edge.document_from,
+        to_keys=[p[1] for p in pairs],
         keyed=lambda name, keys: is_key_set_unique(key_fields=list(keys), unique_key_sets=unique_key_sets(datasets[name])),
     )
-    return many == source.name
+    return (source.name, target.name) in directions
 
 
 def _detached_names(datasets_by_name: dict[str, SlayerDataset]) -> frozenset[str]:
     """Datasets with no provably to-one chain to an axis: the spine meets them only as a product."""
-    datasets = {n: m for n, m in datasets_by_name.items() if not is_spine(m)}
+    return graph_memoised("detached", dataset=None, datasets_by_name=datasets_by_name,
+                          build=lambda: _find_detached(datasets_by_name))
+
+
+def _find_detached(datasets_by_name: dict[str, SlayerDataset]) -> frozenset[str]:
+    datasets ={n: m for n, m in datasets_by_name.items() if not is_spine(m)}
     reached = {n for n, m in datasets.items() if axis_field(m) is not None}
     to_one_into: dict[str, set[str]] = {}
     for m in datasets.values():
@@ -350,7 +430,14 @@ def product_token(*, source: SlayerDataset, target: SlayerDataset, datasets_by_n
 
 def _unrelated_edge(*, source: SlayerDataset, target: SlayerDataset, token: str | None = None) -> OrientedRelationship:
     """The population and a dataset no relationship path reaches, meeting only as a product (``token`` when it is not
-    the target's spelling)."""
+    the target's spelling); a singleton target is read to-one, NULL when it has no row (semantics Axiom 3.1)."""
+    if target.singleton:
+        return OrientedRelationship(
+            source_dataset=source.name, to=target.name, column_pairs=[], join_type=JoinType.LEFT,
+            cardinality=RelationshipCardinality.MANY_TO_ONE, name=token, declaring_dataset=source.name,
+            source_spelling=source.explicit_spelling, target_spelling=target.explicit_spelling, product="singleton",
+            trusted=True,
+        )
     return OrientedRelationship(
         source_dataset=source.name, to=target.name, column_pairs=[],
         join_type=PRODUCT_JOIN_TYPE, cardinality=RelationshipCardinality.MANY_TO_MANY,
@@ -536,14 +623,28 @@ def neighbors(
     Outgoing declarations first, then edges declared on other datasets that reach
     ``dataset`` (inverted). Never raises.
     """
-    spellings = {n: m.explicit_spelling for n, m in datasets_by_name.items()}
+    edges = graph_memoised("neighbors", dataset=dataset, datasets_by_name=datasets_by_name,
+                           build=lambda: tuple(_build_neighbors(dataset=dataset, datasets_by_name=datasets_by_name)))
+    observe_enumerated(e.to for e in edges)
+    return list(edges)
+
+
+def _build_neighbors(
+    *, dataset: SlayerDataset, datasets_by_name: dict[str, SlayerDataset]
+) -> list[OrientedRelationship]:
+    spellings ={n: m.explicit_spelling for n, m in datasets_by_name.items()}
     spellings[dataset.name] = dataset.explicit_spelling
-    out = _virtual_spine_edges(dataset=dataset, datasets_by_name=datasets_by_name)
-    out.extend(_list_edges(dataset=dataset, datasets_by_name=datasets_by_name))
-    for j in spine_relationships(dataset, datasets_by_name=datasets_by_name):
+    virtual = _virtual_spine_edges(dataset=dataset, datasets_by_name=datasets_by_name)
+    out = [*virtual, *_list_edges(dataset=dataset, datasets_by_name=datasets_by_name)]
+    for j in dataset.relationships:
         if j.to != dataset.name:
             out.append(_orient(relationship=j, declaring=dataset.name, from_dataset=dataset.name,
                                spellings=spellings))
+    axis = axis_relationship(dataset) if TIME_SPINE_DATASET in datasets_by_name else None
+    if axis is not None:
+        virtual.append(_orient(relationship=axis, declaring=dataset.name, from_dataset=dataset.name,
+                               spellings=spellings))
+        out.append(virtual[-1])
     for other in datasets_by_name.values():
         if other.name == dataset.name:
             continue
@@ -551,8 +652,24 @@ def neighbors(
             if j.to == dataset.name:
                 out.append(_orient(relationship=j, declaring=other.name, from_dataset=dataset.name,
                                    spellings=spellings))
-    _observe((e.to for e in out), strict=False)
-    return out
+    return _spell_spine_hops(out, virtual=virtual)
+
+
+def _spell_spine_hops(edges: list[OrientedRelationship], *, virtual: list[OrientedRelationship]) -> list[OrientedRelationship]:
+    """``edges`` with each virtual hop into the spine its own token no longer names alone spelled ``SPINE_TOKEN``."""
+    shadowed = [v for v in virtual if v.to == TIME_SPINE_DATASET and matching_edges(edges, canonical_token(v)) != [v]]
+    if not shadowed:
+        return edges
+    return [e.model_copy(update={"spelling": SPINE_TOKEN}) if any(e is v for v in shadowed) else e for e in edges]
+
+
+def spine_token(*, dataset: SlayerDataset, datasets_by_name: dict[str, SlayerDataset]) -> str:
+    """The token spelling the spine from ``dataset``: its hop's into it, else ``time_spine`` unless an edge takes it."""
+    incident = neighbors(dataset=dataset, datasets_by_name={**datasets_by_name, dataset.name: dataset})
+    hop = next((e for e in incident if e.to == TIME_SPINE_DATASET and e.lateral is None), None)
+    if hop is not None:
+        return canonical_token(hop)
+    return SPINE_TOKEN if matching_edges(incident, TIME_SPINE_DATASET) else TIME_SPINE_DATASET
 
 
 def incident_dataset_names(*, dataset: SlayerDataset, datasets_by_name: dict[str, SlayerDataset]) -> list[str]:
@@ -566,8 +683,9 @@ def resolve_hop(
     token: str,
     datasets_by_name: dict[str, SlayerDataset],
     quoted: bool = False,
+    resolved: bool = False,
 ) -> OrientedRelationship | None:
-    """Resolve one path ``token`` from ``current``.
+    """Resolve one path ``token`` from ``current`` (``resolved``: a canonical token, by precedence alone).
 
     A token matches an incident edge's ``name`` first, then a query stage's
     spelling, else the opposite-endpoint dataset name. Returns ``None`` when nothing matches (the caller raises its own
@@ -592,7 +710,8 @@ def resolve_hop(
             candidates=candidates,
             token=token,
         )
-    _refuse_edge_target_clash(current=current, edge=candidates[0], incident=incident, token=token, quoted=quoted)
+    if not resolved:
+        _refuse_edge_target_clash(current=current, edge=candidates[0], incident=incident, token=token, quoted=quoted)
     _observe([candidates[0].to], strict=True)
     return candidates[0]
 
@@ -602,14 +721,15 @@ def _refuse_edge_target_clash(
     quoted: bool,
 ) -> None:
     """Raise when ``token`` names ``edge`` by its edge name and is also the target dataset of an incident edge into
-    another dataset."""
+    another dataset; a quoted token naming the edge exactly clashes only with an exact target."""
     if edge.name is None or match_name(name=token, declared=[edge.name], quoted=quoted) is None:
         return
+    exact = quoted and edge.name == token
     other = next((e for e in incident if e.to != edge.to and e.lateral is None and not is_product_edge(e)
-                  and match_name(name=token, declared=[e.target_spelling or e.to], quoted=quoted) is not None), None)
+                  and match_name(name=token, declared=[e.target_spelling or e.to], quoted=quoted,
+                                 exact=exact) is not None), None)
     if other is not None:
-        raise AmbiguousHopError(dataset=current.spelling, segment=token, edge=edge.name,
-                                other_edge=canonical_token(other))
+        raise AmbiguousHopError(dataset=current.spelling, segment=token, edge=edge.name, other_edge=other.name)
 
 
 def _refuse_self_hop(*, current: SlayerDataset, token: str, quoted: bool) -> None:
@@ -665,15 +785,18 @@ def _walk(
     datasets_by_name: dict[str, SlayerDataset],
     revisits: bool,
     quoted: Sequence[bool] = (),
+    via: Sequence[str] = (),
 ) -> tuple[list[OrientedRelationship] | None, WalkMiss | None]:
     current = root
     visited = {root.name}
     chain: list[OrientedRelationship] = []
-    for i, token in enumerate(path):
+    flags = (*(False for _ in via), *quoted)
+    for i, token in enumerate((*via, *path)):
         if chain and is_spine(current):
             return None, WalkMiss(index=i, token=token, kind="spine")  # a path may end at the spine, never cross it
         edge = resolve_hop(
-            current=current, token=token, datasets_by_name=datasets_by_name, quoted=i < len(quoted) and quoted[i],
+            current=current, token=token, datasets_by_name=datasets_by_name, quoted=i < len(flags) and flags[i],
+            resolved=revisits or i < len(via),
         )
         if edge is None:
             return None, WalkMiss(index=i, token=token, kind="no_edge")
@@ -681,7 +804,7 @@ def _walk(
             visited = set()  # a new frame: revisits are frame-local
         if not revisits and edge.to in visited:
             raise CircularRelationshipPathError(
-                reference=".".join(path),
+                reference=".".join((*via, *path)),
                 root_dataset=root.spelling,
                 revisited=edge.to,
                 hop=token,
@@ -702,15 +825,17 @@ def walk(
     path: Sequence[str],
     datasets_by_name: dict[str, SlayerDataset],
     quoted: Sequence[bool] = (),
+    via: Sequence[str] = (),
 ) -> list[OrientedRelationship] | None:
-    """Resolve a full ``path`` of tokens spelled in one frame from ``root`` into an oriented chain.
+    """Resolve a full ``path`` of tokens spelled in one frame from ``root`` into an oriented chain, after following the
+    canonical route ``via`` (never re-read as a spelling; ``quoted`` flags ``path`` alone).
 
     Returns the chain, ``None`` only on an unknown/unloaded hop, propagates
     :class:`AmbiguousRelationshipPathError` from any ambiguous hop, and raises
     :class:`CircularRelationshipPathError` when a hop revisits a dataset already on the path
     (a definite malformation, not a miss).
     """
-    return _walk(root=root, path=path, datasets_by_name=datasets_by_name, revisits=False, quoted=quoted)[0]
+    return _walk(root=root, path=path, datasets_by_name=datasets_by_name, revisits=False, quoted=quoted, via=via)[0]
 
 
 def walk_miss(
@@ -719,9 +844,11 @@ def walk_miss(
     path: Sequence[str],
     datasets_by_name: dict[str, SlayerDataset],
     quoted: Sequence[bool] = (),
+    via: Sequence[str] = (),
 ) -> WalkMiss | None:
-    """Why :func:`walk` returns ``None`` for ``path`` (``None`` when it does not); raises as :func:`walk` does."""
-    return _walk(root=root, path=path, datasets_by_name=datasets_by_name, revisits=False, quoted=quoted)[1]
+    """Why :func:`walk` returns ``None`` for ``path`` (``None`` when it does not; its ``index`` counts ``via``); raises as
+    :func:`walk` does."""
+    return _walk(root=root, path=path, datasets_by_name=datasets_by_name, revisits=False, quoted=quoted, via=via)[1]
 
 
 def walk_terminal(
@@ -730,10 +857,11 @@ def walk_terminal(
     path: Sequence[str],
     datasets_by_name: dict[str, SlayerDataset],
     quoted: Sequence[bool] = (),
+    via: Sequence[str] = (),
 ) -> tuple[SlayerDataset, tuple[str, ...]] | None:
     """``(terminal dataset, canonical path)`` of :func:`walk`, ``None`` where it misses; raises as it does."""
     datasets = with_list_children({**datasets_by_name, root.name: datasets_by_name.get(root.name, root)})
-    chain = walk(root=root, path=path, datasets_by_name=datasets, quoted=quoted)
+    chain = walk(root=root, path=path, datasets_by_name=datasets, quoted=quoted, via=via)
     if chain is None:
         return None
     return (datasets[chain[-1].to] if chain else root), canonical_path(chain)
@@ -893,6 +1021,12 @@ def resolved_terminal(
 ) -> SlayerDataset | None:
     """:func:`terminal_dataset` of an already-resolved, possibly composed key path (revisits allowed)."""
     return _terminal(root=root, path=path, datasets_by_name=datasets_by_name, revisits=True)
+
+
+def reaches_spine(*, root: SlayerDataset, path: Sequence[str], datasets_by_name: dict[str, SlayerDataset]) -> bool:
+    """A resolved ``path`` from ``root`` ends at the spine; one that does not resolve, when it spells it."""
+    terminal = resolved_terminal(root=root, path=path, datasets_by_name=datasets_by_name) if path else None
+    return is_spine(terminal) if terminal is not None else bool({TIME_SPINE_DATASET, SPINE_TOKEN} & set(path))
 
 
 def dataset_field(

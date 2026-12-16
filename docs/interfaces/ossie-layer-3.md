@@ -8,7 +8,8 @@ query asks for the extension explicitly, so SLayer offers a separate **strict bi
 Ossie's exact behaviour.
 
 Select it with `conformance="ossie-l3"` beside the query, never inside it. The default is `"slayer"`. For SLayer's
-compliance across Ossie's layers, see [Ossie compliance](ossie-compliance.md).
+compliance across Ossie's layers, see [Ossie compliance](ossie-compliance.md). The strict binding does not follow the vendored
+revision in the cases that page lists as planned.
 
 ## Selecting the binding
 
@@ -55,13 +56,13 @@ population are ignored, and any other stored part (an explicit population includ
 
 The filter is an `OSSIE_SQL_2026` expression over the fields of one dataset. Admitted: comparisons, `BETWEEN`,
 `IN (…)`, `LIKE` / `ILIKE`, `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM`, `CASE WHEN`, arithmetic, `CAST`, ISO-8601
-date and timestamp literals, and the Ossie scalar functions SLayer implements with Ossie's meaning, each at an
+date, time and timestamp literals, and the Ossie scalar functions SLayer implements with Ossie's meaning, each at an
 argument count Ossie defines (`LOG(base, x)` is admitted; `LOG(x)`, `ROUND(x)`, `TRUNC(x)`, `SUBSTRING(s, start)` and
 a regex function's flags argument are malformed). SLayer-only syntax
 is malformed: `~`, `->>`, `::`, `**`, list functions and list fields, `IN '…'`, `INTERVAL` literals, transforms,
 deprecated spellings, unbound `{variables}` and period or relative time strings such as `'2025-Q1'` or
 `'last month'`. An Ossie function SLayer does not implement yet is malformed too, as a property the engine does not
-support (§3.5): `PERCENTILE_DISC`, `APPROX_PERCENTILE` and `CURRENT_TIME`, an aggregate with an argument besides its
+support (§3.5): `PERCENTILE_DISC` and `APPROX_PERCENTILE`, an aggregate with an argument besides its
 value (`SUM(x, 1)`), and a call with an argument count SLayer does not take (`ABS(x, 1)`). A filter with no field references (`FALSE`) applies in every branch.
 
 ## Errors
@@ -88,14 +89,17 @@ A refusal is an `OssieQueryError` (a `SlayerError`) whose `code` is the first of
 | 16 | `E_UNSUPPORTED_FILTER_PATH` | a metric, or the anchor, does not reach the filter's dataset |
 | 17 | `E_AMBIGUOUS_PATH` | two paths lead where the lowering joins, or several datasets qualify as the anchor |
 
-Paths follow Ossie steps: from a relationship's many side to its one side. A semantic-model document's relationship
-steps from its `from` to its `to`; a SLayer relationship steps by its cardinality, else by the keys it joins.
-Many-to-many relationships and a dataset's relationships to itself give no step.
+Of these codes, a window function is refused in the filter (7) and in a model-scoped metric (11); a windowed field and a dataset-scoped windowed metric evaluate unless a key is off the operand grain or the database cannot window the function, which raise `WindowFunctionError` ([database support](../database-support.md#window-functions)).
+
+Paths follow Ossie steps, each to-one in its direction of travel. A relationship steps from its declaring dataset (a
+document relationship's `from`) to its target when it is many-to-one or one-to-one, and back when it is one-to-many or
+one-to-one; an unset cardinality steps towards each side whose relationship keys are a key of it. Many-to-many
+relationships and a dataset's relationships to itself give no step.
 
 The error names what fails to reach what, also as its `dimension`, `filter`, `metric` and `anchor` attributes:
 
 ```text
-OssieQueryError: E_PARTIAL_DIMENSION_REACHABILITY: not every metric reaches 'customers', the dataset of the dimension 'customers.region': 'tickets.ticket_count' has no path of many-to-one relationships to it
+OssieQueryError: E_PARTIAL_DIMENSION_REACHABILITY: not every metric reaches 'customers', the dataset of the dimension 'customers.region': 'tickets.ticket_count' has no path of to-one relationship steps to it
 ```
 
 REST answers a refusal with status 400 and `{"detail": {"code", "message", "dimension", "filter", "metric",

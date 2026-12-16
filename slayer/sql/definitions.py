@@ -5,17 +5,23 @@ from __future__ import annotations
 
 from slayer.core.errors import FieldExpressionError
 from slayer.core.field_expression import (
+    OSSIE_SQL,
     DialectEntry,
     ExpressionObject,
     dialect_entries,
+    dialect_tokens,
     running_form,
     unquoted_identifier,
 )
+from slayer.core.field_expression import token as token_of
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.sql.dialects import dialect_for_ds_type, ossie_token
 from slayer.sql.root_scope import qualified_siblings
 
-__all__ = ["check_forms", "check_metric_forms", "qualified_siblings", "sibling_names", "with_converted_sql"]
+__all__ = [
+    "check_forms", "check_metric_forms", "qualified_siblings", "sibling_names",
+    "with_converted_sql",
+]
 
 
 def check_metric_forms(dataset: SlayerDataset, *, ds_type: str | None) -> None:
@@ -31,13 +37,20 @@ def check_metric_forms(dataset: SlayerDataset, *, ds_type: str | None) -> None:
                 suggestion="Write it as the metric's sql.")
 
 
-def check_forms(dataset: SlayerDataset, *, ds_type: str | None) -> None:
+def check_forms(dataset: SlayerDataset, *, ds_type: str | None, opaque_kept: bool = False) -> None:
     """Refuse a field with two entries for the datasource's dialect or no form that runs there, and a metric's
-    own-dialect entry."""
+    own-dialect entry; ``opaque_kept`` (a storage save) keeps a field whose only forms include an ``OSSIE_SQL_2026``
+    entry, which a load translates."""
     token = ossie_token(ds_type)
     for field in with_converted_sql(dataset, ds_type=ds_type).fields:
-        if field.expression is not None:
+        if field.expression is None:
+            continue
+        try:
             running_form(owner=f"Field {field.name!r}", expression=field.expression, dialect=token)
+        except FieldExpressionError:
+            if not (opaque_kept and any(token_of(t) == OSSIE_SQL for t in dialect_tokens(field.expression))
+                    and not dialect_entries(field.expression, token)):
+                raise
     check_metric_forms(dataset, ds_type=ds_type)
 
 
@@ -53,7 +66,7 @@ def _converted(field: DatasetField, *, dataset: SlayerDataset, dialect: str, tok
                               dialect=dialect)
     ident = unquoted_identifier(text)
     expression = text.strip() if ident is not None else ExpressionObject(
-        dialects=[DialectEntry(dialect=token, expression=text)])
+        nonportable_dialects=[DialectEntry(dialect=token, expression=text)])
     return field.model_copy(update={"sql": None, "expression": expression})
 
 

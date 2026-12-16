@@ -22,10 +22,10 @@ from slayer.core.vocabulary import extension_dataset, is_extension_object
 
 # Per-entity current version. Bump independently when an entity's schema changes.
 CURRENT_VERSIONS: dict[str, int] = {
-    "SlayerModel": 30,
-    "SlayerQuery": 19,
-    "DatasourceConfig": 3,
-    "Memory": 14,
+    "SlayerModel": 34,
+    "SlayerQuery": 22,
+    "DatasourceConfig": 5,
+    "Memory": 17,
     "Embedding": 2,
 }
 
@@ -130,6 +130,19 @@ def _dataset_v24_to_v25(data: dict) -> dict:
 def _datasource_v2_to_v3(data: dict) -> dict:
     """v3: per-doc no-op; the library-name granularity rename rewrites dependants, so it runs in the
     storage load path on every load."""
+    return data
+
+
+@register_migration(entity="DatasourceConfig", source_version=3)
+def _datasource_v3_to_v4(data: dict) -> dict:
+    """v4: per-doc no-op; a renamed granularity records ``renamed_from``, set in the storage load path."""
+    return data
+
+
+@register_migration(entity="DatasourceConfig", source_version=4)
+def _datasource_v4_to_v5(data: dict) -> dict:
+    """v5: per-doc no-op; the documents' field labels are copied into ``display_name`` in the storage load path,
+    gated on the stored version (``slayer.storage.label_copy``)."""
     return data
 
 
@@ -308,3 +321,7 @@ from slayer.storage import field_expression_migration  # noqa: E402, F401  # ALL
 from slayer.storage import qualified_references_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
 from slayer.storage import trusted_relationships_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
 from slayer.storage import agg_field_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import instant_field_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import ossie_functions_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import ossie_catch_up_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here
+from slayer.storage import derived_names_migration  # noqa: E402, F401  # ALLOW(import-not-top): circular — migration modules import register_migration from here

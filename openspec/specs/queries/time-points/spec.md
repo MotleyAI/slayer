@@ -56,7 +56,7 @@ A string literal compared with a temporal operand, or used as a `date_range` ele
 
 ### Requirement: Relative tokens resolve against one clock reading
 
-A relative token SHALL be matched case-insensitively with whitespace collapsed, and SHALL denote a period computed from "now", read once per query execution from the engine's clock (the SLayer host's local wall-clock time unless pinned by `SLAYER_NOW` — see "SLAYER_NOW pins the default clock"; arithmetic is naive wall-clock). The grammar is closed: `today`, `yesterday`, `tomorrow`; `this <unit>`, `last <unit>`, `next <unit>` (the current, previous and next unit); `last N <units>` and `next N <units>` (the N whole units immediately before or after the current unit, excluding the current unit); `N <units> ago` and `N <units> from now` (the single unit N steps before or after the current one); `week to date`, `month to date`, `quarter to date`, `year to date` (`[start of the current unit, start of tomorrow)`). `<unit>` is any time granularity (`second`, `minute`, `hour`, `day`, `week`, `week_sunday`, `month`, `quarter`, `year`) or a custom granularity defined on the query's datasource (`queries/custom-granularities`), with an optional plural `s`; `week` is Monday-anchored and `week_sunday` Sunday-anchored. A custom unit's current unit is the custom bucket containing now, its steps are the adjacent custom buckets, and it is a sub-day unit when its base is `hour`, `minute` or `second`; a custom unit resolves against the datasource the query runs against, and a name that datasource does not define is not a unit. N is a positive integer. The clock SHALL be the engine's own; SQL-side `now()` / `current_date()` (`queries/date-functions`) read the database clock.
+A relative token SHALL be matched case-insensitively with whitespace collapsed, and SHALL denote a period computed from "now", read once per query execution from the engine's clock (the SLayer host's local wall-clock time unless pinned by `SLAYER_NOW` — see "SLAYER_NOW pins the default clock"; arithmetic is naive wall-clock). Under a stage's effective time zone (`queries/time-zones`), "now" SHALL be that one reading taken in the zone's wall clock. The grammar is closed: `today`, `yesterday`, `tomorrow`; `this <unit>`, `last <unit>`, `next <unit>` (the current, previous and next unit); `last N <units>` and `next N <units>` (the N whole units immediately before or after the current unit, excluding the current unit); `N <units> ago` and `N <units> from now` (the single unit N steps before or after the current one); `week to date`, `month to date`, `quarter to date`, `year to date` (`[start of the current unit, start of tomorrow)`). `<unit>` is any time granularity (`second`, `minute`, `hour`, `day`, `week`, `week_sunday`, `month`, `quarter`, `year`) or a custom granularity defined on the query's datasource (`queries/custom-granularities`), with an optional plural `s`; `week` is Monday-anchored and `week_sunday` Sunday-anchored. A custom unit's current unit is the custom bucket containing now, its steps are the adjacent custom buckets, and it is a sub-day unit when its base is `hour`, `minute` or `second`; a custom unit resolves against the datasource the query runs against, and a name that datasource does not define is not a unit. N is a positive integer. The clock SHALL be the engine's own; without a time zone, SQL-side `now()` / `current_date()` (`queries/date-functions`) read the database clock, and under one they read the same reading in the zone.
 
 #### Scenario: Calendar tokens
 
@@ -112,6 +112,11 @@ A relative token SHALL be matched case-insensitively with whitespace collapsed, 
 
 - **WHEN** a filter compares a DATE column with `'last 2 quarter_hours'`
 - **THEN** the query fails with the typed error stating that the column has day resolution
+
+#### Scenario: Tokens read the clock in the query zone
+
+- **WHEN** the clock reads the instant `2025-01-01 03:30:00Z` and a query with `time_zone: America/New_York` filters `ordered_at = 'today'`
+- **THEN** `today` resolves to `[2024-12-31, 2025-01-01)` in New York wall clock
 
 ### Requirement: Temporal operands and time-literal typing
 
@@ -219,9 +224,9 @@ On SQLite, comparisons between a temporal operand and a time point SHALL return 
 - **WHEN** a SQLite TIMESTAMP column stores `2025-03-01` and `2025-03-01 00:00:00`, and the filters are `ts = '2025-03-01'` and `ts >= '2025-03-01 00:00:00'`
 - **THEN** both rows match each filter
 
-### Requirement: A granularity call is a row-level expression in every position
+### Requirement: A granularity call is an expression in every position
 
-A bucket `date_trunc(unit, expr)` — `unit` a granularity per `queries/date-functions` › date_trunc is the granularity call, and `expr` a row-level expression typed DATE or TIMESTAMP (a bare or dotted column reference being the one-leaf case) — SHALL denote `expr` truncated to that granularity, with the same per-dialect bucketing as a time dimension, wherever a row-level expression is legal: filters, aggregation sources and parameters, computed-dimension sub-expressions and arithmetic. A whole `dimensions` or `time_dimensions` entry of that shape SHALL keep its time-dimension rewrite, and an order key of that shape SHALL keep its projected-time-dimension rule. A comparison between `date_trunc(unit, expr)` and a time point SHALL return exactly the rows of the equivalent bound on `expr`. A `date_trunc` call of any other shape (no or extra arguments, a non-literal unit, `*`, keyword arguments) SHALL fail with the typed error naming the required `date_trunc(unit, expr)` shape and the valid granularities; an argument that does not type DATE or TIMESTAMP SHALL fail with the date-operand type error naming the operand.
+A bucket `date_trunc(unit, expr)` — `unit` a granularity per `queries/date-functions` › date_trunc is the granularity call, and `expr` any expression typed DATE or TIMESTAMP (a bare or dotted column reference being the one-leaf case) — SHALL denote `expr` truncated to that granularity, with the same per-dialect bucketing as a time dimension. The bucket SHALL take its operand's phase, like every other scalar function: a row value over a row-level `expr`, an attached value over one reading explicitly grained aggregates, a measure value over an aggregate. It SHALL be legal wherever its operand is legal and wherever a date-part extraction of that operand (`year(expr)`) is: filters, aggregation sources and parameters, measures, order keys, computed-dimension sub-expressions and arithmetic. A whole `dimensions` or `time_dimensions` entry of that shape SHALL keep its time-dimension rewrite, and an order key of that shape SHALL keep its projected-time-dimension rule (`queries/time-dimensions` › Functional granularity order key). A comparison between `date_trunc(unit, expr)` and a time point SHALL return exactly the rows (or, for a measure-valued `expr`, the cells) of the equivalent bound on `expr`. A `date_trunc` call of any other shape (no or extra arguments, a non-literal unit, `*`, keyword arguments) SHALL fail with the typed error naming the required `date_trunc(unit, expr)` shape and the valid granularities; an argument that does not type DATE or TIMESTAMP SHALL fail with the date-operand type error naming the operand. What `expr` reads SHALL never make a well-shaped call a shape error.
 
 #### Scenario: Granularity call in a filter
 
@@ -257,6 +262,16 @@ A bucket `date_trunc(unit, expr)` — `unit` a granularity per `queries/date-fun
 
 - **WHEN** filters are `date_trunc('month', created_at) = '2025-03-15 10:00:00'` and `date_trunc('month', created_at) = '2025-03-01 00:00:00'`
 - **THEN** the first matches no rows and the second matches the March rows
+
+#### Scenario: Bucket of an aggregate as a measure, a measure filter and an order key
+
+- **WHEN** a query on `orders` has `dimensions=["orders.region"]` and, in separate queries, the measure `date_trunc('month', max(orders.ordered_at))`, the measure `sum(orders.amount)` with the filter `date_trunc('month', max(orders.ordered_at)) >= '2024-03-01'`, and the order key `date_trunc('month', max(orders.ordered_at))` descending
+- **THEN** the measure is each region's latest order month (North February, South and the NULL region March), the filter keeps exactly the South and NULL-region cells, and the order key sorts those before North, by executed values on SQLite and DuckDB
+
+#### Scenario: Bucket of a grained aggregate inside an aggregation source
+
+- **WHEN** a query on `orders` has the measure `count_distinct(date_trunc('month', min(orders.ordered_at, partition_by=orders.customer_id)))`
+- **THEN** it counts the distinct cohort months, by hand-computed executed values
 
 ### Requirement: Time bounds from any spelling are frame bounds
 

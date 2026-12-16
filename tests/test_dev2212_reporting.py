@@ -18,6 +18,7 @@ from slayer.memories.resolver import extract_entities_from_query
 from slayer.storage.sqlite_conn import transaction
 
 from tests._dev2212_fixtures import BACKENDS, q, run, seed_engine, seeded
+from tests._linkage_seed import LINKAGE, LINKAGE_SOURCES, linkage_seeded
 
 R, REV, RET = "customers.region", "orders.total_revenue", "returns.total_returns"
 TWO = {"dimensions": [R], "metrics": [REV, RET]}
@@ -183,6 +184,31 @@ async def test_memory_entities_of_a_rootless_query(query: dict, root: str) -> No
     async with seed_engine("sqlite") as eng:
         resolved = await extract_entities_from_query(SlayerQuery.model_validate(query), storage=eng.storage)
     assert resolved.canonical_forms[0] == root
+
+
+async def test_every_surface_reports_a_linkage() -> None:
+    linked = {"dimensions": ["orders.id", "supplies.id"]}
+    expected = (LINKAGE, True, LINKAGE_SOURCES)
+    async with linkage_seeded("sqlite") as (eng, db_path):
+        eng.cache_config = CacheConfig(refresh_keys=(("items", "MAX(id)"),))
+        assert _reported(await eng.execute(q(**linked))) == expected
+        assert _reported(await eng.execute(q(**linked), dry_run=True)) == expected
+        assert _reported(await eng.execute(q(**linked), explain=True)) == expected
+        await eng.execute(q(**linked), cache=True)
+        assert _reported(await eng.execute(q(**linked), cache=True)) == expected
+        with transaction(db_path) as con:
+            con.execute("INSERT INTO items VALUES ('I9', 'O4', 'D', 'D')")
+        assert (await eng.refresh()).refreshed
+        assert _reported(await eng.execute(q(**linked), cache=True)) == expected
+        with TestClient(create_app(storage=eng.storage)) as client:
+            rest = client.post("/query", json=linked)
+        mcp, _ = json.JSONDecoder().raw_decode(await _mcp(eng.storage, linked, "json"))
+    assert (mcp["population"], mcp["row_sources"]) == (LINKAGE, LINKAGE_SOURCES)
+    assert rest.status_code == 200, rest.text
+    body = rest.json()
+    assert (body["population"], body["population_inferred"], body["row_sources"]) == (
+        LINKAGE, True, LINKAGE_SOURCES)
+    assert _reported(SlayerClient._parse_response(body)) == expected
 
 
 async def test_mcp_markdown_row_sources_of_a_unit_query_end_the_table() -> None:

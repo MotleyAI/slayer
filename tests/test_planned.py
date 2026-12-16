@@ -53,7 +53,6 @@ class TestValueSlot:
         assert s.public_name is None
         assert s.public_aliases == []
         assert s.hidden is False
-        assert s.label is None
         assert s.type is DataType.INTEGER
 
     def test_with_metadata(self):
@@ -65,12 +64,10 @@ class TestValueSlot:
             public_name="revenue_sum",
             public_aliases=["revenue_sum"],
             phase=Phase.AGGREGATE,
-            label="Total revenue",
             type=DataType.FLOAT,
         )
         assert s.public_name == "revenue_sum"
         assert s.public_aliases == ["revenue_sum"]
-        assert s.label == "Total revenue"
         assert s.type is DataType.FLOAT
 
     def test_hidden_no_public_alias(self):

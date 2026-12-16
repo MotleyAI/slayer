@@ -19,6 +19,7 @@ REPO = Path(__file__).resolve().parent.parent
 MOVED_MODULES: dict[str, str] = {
     "slayer.sql.client": "slayer.database.client",
     "slayer.sql.engine_factory": "slayer.database.engine_factory",
+    "slayer.sql.errors": "slayer.database.errors",
     "slayer.sql.sqlite_introspect": "slayer.database.sqlite_introspect",
     "slayer.sql.conformance": "slayer.database.conformance",
     "slayer.engine.ingestion": "slayer.live_schema.ingestion",
@@ -30,7 +31,7 @@ MOVED_MODULES: dict[str, str] = {
     "slayer.storage.type_refinement": "slayer.live_schema.type_refinement",
     "slayer.engine.home": "slayer.engine.population.home",
     "slayer.engine.dimension_routing": "slayer.engine.population.dimension_routing",
-    "slayer.engine.filter_reachability": "slayer.engine.population.filter_reachability",
+    "slayer.engine.filter_reachability": "slayer.engine.reference_closure",
     "slayer.engine.join_safety": "slayer.engine.cardinality.relationship_safety",
     "slayer.engine.unrelated": "slayer.engine.cardinality.unrelated",
     "slayer.osi.expression": "slayer.importers.aggregates",
@@ -43,7 +44,7 @@ KEPT_MODULES: tuple[str, ...] = ("slayer.engine.schema_drift", "slayer.engine.sy
 MOVED_NAMES: dict[str, tuple[str, frozenset[str]]] = {
     "slayer.engine.population": ("slayer.engine.population.inference", frozenset({
         "PopulationChoice", "determination_items", "probe_item", "determined_path", "ambiguity_resolved_path",
-        "item_blockers", "CandidateVerdict", "evaluate_candidates", "select_from_verdicts", "spine_factor_out",
+        "item_blockers", "CandidateVerdict", "evaluate_candidates", "spine_factor_out",
         "infer_spine_population", "spine_datasource", "infer_population",
     })),
     "slayer.engine.cardinality": ("slayer.engine.cardinality.inference", frozenset({

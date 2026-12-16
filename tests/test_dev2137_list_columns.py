@@ -33,12 +33,12 @@ from slayer.search.render import render_field_text
 from slayer.database import engine_factory
 from slayer.sql.dialects import get_dialect
 from slayer.database.client import ExecutionResult
-from slayer.sql.dialects.reflection import column_from_sa_type, column_from_type_string
+from slayer.sql.dialects.reflection import SchemaLocation, column_from_sa_type, column_from_type_string
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2120_fixtures import contractors_engine, contractors_dataset, emit_contractors
 from tests._dev2137_fixtures import list_engine, metric, num, query
-from tests._stored_upgrade_fixtures import DS, raw_doc, raw_store
+from tests._stored_upgrade_fixtures import DS, raw_ossie, raw_store, slayer_payload
 
 
 def _array(element: str) -> dict[str, Any]:
@@ -408,7 +408,7 @@ class TestReingest:
         assert (merged.element_type if merged is not None else None) == refilled
 
     async def test_a_derived_text_column_named_like_a_live_list_untouched(self) -> None:
-        derived = DatasetField(name="skills", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="CAST(id AS VARCHAR)")]), datatype=DataType.STRING)
+        derived = DatasetField(name="skills", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="CAST(id AS VARCHAR)")]), datatype=DataType.STRING)
         with _duckdb_file(*LIVE) as (ds, tmp):
             loaded = await _reingest(ds, tmp, _stored(derived))
         skills = loaded.get_field("skills")
@@ -512,7 +512,7 @@ class TestCatalogFallbackLists:
 
         column = IntrospectedColumn(name="ints", type=DataType.ARRAY, element_type=DataType.OPAQUE)
         typed = run_sync(_inferred_elements(column, client=_Client(), table_name="kinds",  # pyright: ignore[reportArgumentType]  # a minimal client double
-                                            ref=SchemaRef(catalog="OTHER_DB", name="RAW")))
+                                            ref=SchemaRef(location=SchemaLocation(name="RAW", catalog="OTHER_DB"))))
         assert typed.element_type is DataType.INTEGER
         assert "OTHER_DB.RAW.kinds" in statements[0], statements
 
@@ -562,8 +562,8 @@ class TestSqlModeElementType:
         assert _skills(loaded).element_type is DataType.OPAQUE
         assert loaded is not None
         await storage.save_dataset(loaded)
-        (saved,) = [c for c in (await raw_doc(storage, "dev_skills"))["fields"] if c["name"] == "skills"]
-        assert saved.get("element_type") == "Opaque", saved
+        (saved,) = [c for c in (await raw_ossie(storage, "dev_skills"))["dataset"]["fields"] if c["name"] == "skills"]
+        assert (slayer_payload(saved).get("field") or {}).get("element_type") == "Opaque", saved
 
     async def test_a_declared_element_type_survives_re_ingest(self) -> None:
         with _duckdb_file(*LIVE) as (ds, tmp):

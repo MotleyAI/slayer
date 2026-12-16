@@ -485,14 +485,14 @@ class TestVirtualModelColumns:
             data_source="ds",
             source_queries=[SlayerQuery.model_validate({
                 "population": "orders",
-                "metrics": [{"metric": "sum(orders.amount)"}],
+                "metrics": [{"metric": "max(orders.amount)"}],
                 "dimensions": ["orders.status"],
             })],
         )
         engine, tmp = await _engine()
         try:
             saved = await engine.save_dataset(m)
-            col = next(c for c in saved.fields if c.name == "amount_sum")
+            col = next(c for c in saved.fields if c.name == "amount_max")
             assert col.description == "Total order amount in USD"
         finally:
             tmp.cleanup()

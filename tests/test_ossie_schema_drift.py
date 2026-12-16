@@ -1,19 +1,22 @@
-"""The weekly Ossie drift check over the vendored corpus (identical, reformatted, drifted, unreachable upstream), the
-corpus file list and its byte identity, the harvest of upstream's validator test documents, and re-vendoring."""
+"""The weekly Ossie drift check (the managed set at an upstream revision against the provenance), the corpus file list
+and its byte identity, the harvest of upstream's validator test documents, and re-vendoring."""
 
 from __future__ import annotations
 
 import datetime
 import hashlib
 import http.client
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import types
 import urllib.error
-from collections.abc import Callable
+import urllib.request
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
 
@@ -28,29 +31,83 @@ EXAMPLE = "examples/renamed_fields.yaml"
 CORPUS = Path(__file__).parent / "fixtures" / "ossie_corpus"
 PROVENANCE_PATH = CORPUS / "provenance.yaml"
 PROVENANCE = yaml.safe_load(PROVENANCE_PATH.read_text(encoding="utf-8"))
-VENDORED = {upstream: (CORPUS / upstream).read_bytes().decode("utf-8") for upstream in PROVENANCE["files"]}
 HARVESTED = sorted((CORPUS / "harvested").glob("*.yaml"))
+HARVESTED_CASES = sorted((CORPUS / "harvested" / "ontology").glob("*.yaml"))
 
 ORDERS = {"version": "0.3.0.dev0", "name": "sales", "datasets": [{"name": "orders", "source": "db.orders"}]}
 
 
-def _upstream(monkeypatch: pytest.MonkeyPatch, files: dict[str, str | Exception]) -> None:
-    """Serve ``files`` (upstream path → text, or the error its fetch raises); any other file is a 404."""
-    def fake_get_text(url: str) -> str:
-        if url == drift_check.COMMITS_URL:
-            return json.dumps([{"sha": "abc123"}])
-        for path, body in files.items():
-            if url == drift_check.raw_url(path):
-                if isinstance(body, Exception):
-                    raise body
-                return body
-        raise urllib.error.HTTPError(url, 404, "Not Found", hdrs=http.client.HTTPMessage(), fp=None)
-
-    monkeypatch.setattr(drift_check, "_get_text", fake_get_text)
-
-
 def _git_blob_sha(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
+# --------------------------------------------------------------------------- #
+# The drift check, over a fake GitHub
+# --------------------------------------------------------------------------- #
+API = "https://api.github.com/repos/apache/ossie"
+RAW = "https://raw.githubusercontent.com/apache/ossie"
+SHOP = "examples/shop.yaml"
+LOCAL_SCHEMA = json.dumps({"type": "object", "properties": {"name": {"type": "string"}}}, indent=2).encode() + b"\n"
+LOCAL: dict[str, bytes] = {SCHEMA: LOCAL_SCHEMA, SHOP: b"version: 0.3.0.dev0\nname: shop\n",
+                           "compliance/query/a01_case.ost": b"executeExpand(SELECT 1);\n", "LICENSE": b"Apache\n"}
+#: Upstream files the drift check never compares.
+UNMANAGED = {"README.md": b"# Ossie\n", "website/index.md": b"# Site\n"}
+SHA = "c1ea0dd4da25db1ee4602ac55c2ed85bfc361be6"
+
+
+def _github(monkeypatch: pytest.MonkeyPatch, upstream: Mapping[str, bytes], *, ref: str = "main",
+            truncated: bool = False, tree: bytes | None = None,
+            failing: Mapping[str, BaseException] | None = None) -> list[tuple[str, str | None]]:
+    """Serve ``upstream`` (path → bytes) as the tree and raw files at ``ref``, plus unmanaged files and directory
+    entries; ``failing`` maps a URL to the error its request raises, ``tree`` replaces the tree body, and any other URL
+    is a 404. Returns each request's (URL, Authorization header)."""
+    files = {**upstream, **UNMANAGED}
+    dirs = sorted({str(Path(p).parent) for p in files if "/" in p})
+    entries = [{"path": d, "mode": "040000", "type": "tree", "sha": "0" * 40} for d in dirs]
+    entries += [{"path": p, "mode": "100644", "type": "blob", "sha": _git_blob_sha(d), "size": len(d)}
+                for p, d in files.items()]
+    bodies = {f"{API}/git/trees/{ref}?recursive=1":
+              tree if tree is not None else json.dumps({"sha": "f" * 40, "tree": entries,
+                                                        "truncated": truncated}).encode(),
+              **{f"{RAW}/{ref}/{p}": d for p, d in files.items()}}
+    seen: list[tuple[str, str | None]] = []
+
+    def urlopen(request: str | urllib.request.Request, *args: Any, **kwargs: Any) -> io.BytesIO:
+        url = request.full_url if isinstance(request, urllib.request.Request) else request
+        auth = request.get_header("Authorization") if isinstance(request, urllib.request.Request) else None
+        seen.append((url, auth))
+        if failing and url in failing:
+            raise failing[url]
+        if url in bodies:
+            return io.BytesIO(bodies[url])
+        raise urllib.error.HTTPError(url, 404, "Not Found", hdrs=http.client.HTTPMessage(), fp=None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return seen
+
+
+def _local(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, files: Mapping[str, bytes] = LOCAL, *,
+           listed: Mapping[str, bytes] | None = None) -> Path:
+    """A corpus holding ``files`` whose provenance lists ``listed`` (default: ``files``), as the script's corpus."""
+    corpus = tmp_path / "corpus"
+    for path, data in files.items():
+        (corpus / path).parent.mkdir(parents=True, exist_ok=True)
+        (corpus / path).write_bytes(data)
+    provenance = {"repository": "apache/ossie", "commit": SHA, "committed": "2026-12-14", "harvested": "harvested/",
+                  "files": {p: _git_blob_sha(d) for p, d in (files if listed is None else listed).items()}}
+    (corpus / "provenance.yaml").write_text(yaml.safe_dump(provenance, sort_keys=False), encoding="utf-8")
+    monkeypatch.setattr(drift_check, "ROOT", tmp_path)
+    monkeypatch.setattr(drift_check, "CORPUS", corpus)
+    monkeypatch.setattr(drift_check, "PROVENANCE", corpus / "provenance.yaml")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    return corpus
+
+
+def _check(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str]:
+    """The drift check's exit code and its stdout and stderr."""
+    code = drift_check.cli(list(args))
+    captured = capsys.readouterr()
+    return code, captured.out + captured.err
 
 
 def test_files_come_from_the_provenance() -> None:
@@ -59,14 +116,8 @@ def test_files_come_from_the_provenance() -> None:
     files = dict(drift_check.vendored_files())
     assert files == {up: CORPUS / up for up in PROVENANCE["files"]}
     assert SCHEMA in files
-    assert len([p for p in files if p.startswith("examples/")]) == 10
+    assert len([p for p in files if p.startswith("examples/")]) == 17
     assert all(path.is_file() for path in files.values())
-
-
-def test_urls_name_apache_ossie() -> None:
-    assert drift_check.REPO == "apache/ossie"
-    assert drift_check.raw_url(EXAMPLE) == f"https://raw.githubusercontent.com/apache/ossie/main/{EXAMPLE}"
-    assert "/repos/apache/ossie/" in drift_check.COMMITS_URL
 
 
 def test_workflow_installs_pyyaml_from_a_wheel() -> None:
@@ -76,79 +127,186 @@ def test_workflow_installs_pyyaml_from_a_wheel() -> None:
     assert "python scripts/ossie_schema_drift.py" in commands
 
 
+def test_workflow_passes_the_github_token_to_the_check() -> None:
+    workflow = yaml.safe_load((drift_check.ROOT / ".github" / "workflows" / "ossie-schema-drift.yml").read_text(encoding="utf-8"))
+    (step,) = [s for s in workflow["jobs"]["drift"]["steps"] if s.get("run") == "python scripts/ossie_schema_drift.py"]
+    assert step["env"]["GITHUB_TOKEN"] == "${{ github.token }}"
+
+
 def test_reformatted_schema_is_not_drift() -> None:
-    schema = json.loads(VENDORED[SCHEMA])
+    schema = json.loads((CORPUS / SCHEMA).read_bytes())
     assert drift_check.drift(vendored=schema, upstream=json.loads(json.dumps(schema, sort_keys=True))) == []
 
 
-def test_identical_upstream_exits_clean(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    _upstream(monkeypatch, dict(VENDORED))
-    assert drift_check.main() == drift_check.EXIT_SAME
-    assert "abc123" in capsys.readouterr().out
+def test_identical_upstream_exits_clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                        capsys: pytest.CaptureFixture[str]) -> None:
+    _local(monkeypatch, tmp_path)
+    seen = _github(monkeypatch, LOCAL)
+    assert _check(capsys)[0] == drift_check.EXIT_SAME
+    assert not [url for url, _ in seen if url.startswith(RAW)], "an unchanged blob is never fetched"
 
 
-def test_reformatted_upstream_schema_exits_clean(monkeypatch: pytest.MonkeyPatch) -> None:
-    _upstream(monkeypatch, {**VENDORED, SCHEMA: json.dumps(json.loads(VENDORED[SCHEMA]), sort_keys=True)})
-    assert drift_check.main() == drift_check.EXIT_SAME
+def test_the_vendored_corpus_matches_a_tree_of_its_own_blobs(monkeypatch: pytest.MonkeyPatch,
+                                                             capsys: pytest.CaptureFixture[str]) -> None:
+    upstream = {p: (CORPUS / p).read_bytes() for p in PROVENANCE["files"]}
+    _github(monkeypatch, upstream, ref=PROVENANCE["commit"])
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    code, out = _check(capsys, "--ref", PROVENANCE["commit"])
+    assert code == drift_check.EXIT_SAME, out
 
 
-def test_changed_schema_reports_the_diff(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    changed = json.loads(VENDORED[SCHEMA])
-    changed["$defs"]["Dataset"]["properties"]["new_prop"] = {"type": "string"}
-    _upstream(monkeypatch, {**VENDORED, SCHEMA: json.dumps(changed)})
-    assert drift_check.main() == drift_check.EXIT_DRIFT
-    out = capsys.readouterr().out
-    assert any(line.startswith("+") and "new_prop" in line for line in out.splitlines())
+def test_the_check_reads_main_unless_a_revision_is_named(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                         capsys: pytest.CaptureFixture[str]) -> None:
+    """A named revision."""
+    _local(monkeypatch, tmp_path)
+    changed = {**LOCAL, SHOP: LOCAL[SHOP] + b"description: d\n"}
+    seen = _github(monkeypatch, changed)
+    assert _check(capsys)[0] == drift_check.EXIT_DRIFT
+    assert [url for url, _ in seen if not url.startswith(f"{API}/commits")] == [
+        f"{API}/git/trees/main?recursive=1", f"{RAW}/main/{SHOP}"]
+    seen = _github(monkeypatch, changed, ref=SHA)
+    assert _check(capsys, "--ref", SHA)[0] == drift_check.EXIT_DRIFT
+    assert [url for url, _ in seen if not url.startswith(f"{API}/commits")] == [
+        f"{API}/git/trees/{SHA}?recursive=1", f"{RAW}/{SHA}/{SHOP}"]
 
 
-def test_drifted_example_reports_its_diff(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    _upstream(monkeypatch, {**VENDORED, EXAMPLE: VENDORED[EXAMPLE] + "  - name: brand_new_metric\n"})
-    assert drift_check.main() == drift_check.EXIT_DRIFT
-    out = capsys.readouterr().out
-    assert EXAMPLE in out
+def test_a_file_upstream_removed_is_drift(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                          capsys: pytest.CaptureFixture[str]) -> None:
+    _local(monkeypatch, tmp_path)
+    _github(monkeypatch, {p: d for p, d in LOCAL.items() if p != SHOP})
+    code, out = _check(capsys)
+    assert code == drift_check.EXIT_DRIFT
+    assert f"Upstream removed {SHOP}" in out
+
+
+@pytest.mark.parametrize("added", ["examples/people.yaml", "compliance/query/a02_case.ost",
+                                   "core-spec/extended_metadata.md", "core-spec/grammar/OssieExpression.g4",
+                                   "extensions/function_mappings.md"])
+def test_a_file_upstream_added_under_a_managed_path_is_drift(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                             capsys: pytest.CaptureFixture[str], added: str) -> None:
+    _local(monkeypatch, tmp_path)
+    _github(monkeypatch, {**LOCAL, added: b"new\n"})
+    code, out = _check(capsys)
+    assert code == drift_check.EXIT_DRIFT
+    assert f"Upstream added {added}" in out
+
+
+def test_upstream_files_outside_the_managed_set_are_not_drift(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                              capsys: pytest.CaptureFixture[str]) -> None:
+    _local(monkeypatch, tmp_path)
+    _github(monkeypatch, {**LOCAL, "extensions/vendors.md": b"# Vendors\n", "core-spec/notes.md": b"# Notes\n"})
+    assert _check(capsys)[0] == drift_check.EXIT_SAME
+
+
+def test_a_changed_file_reports_its_diff(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    _local(monkeypatch, tmp_path)
+    _github(monkeypatch, {**LOCAL, SHOP: LOCAL[SHOP] + b"  - name: brand_new_metric\n"})
+    code, out = _check(capsys)
+    assert code == drift_check.EXIT_DRIFT
+    assert f"Upstream {SHOP} drifted from" in out
     assert any(line.startswith("+") and "brand_new_metric" in line for line in out.splitlines())
 
 
+def test_a_changed_schema_reports_the_diff(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                           capsys: pytest.CaptureFixture[str]) -> None:
+    _local(monkeypatch, tmp_path)
+    changed = json.loads(LOCAL_SCHEMA)
+    changed["properties"]["new_prop"] = {"type": "string"}
+    _github(monkeypatch, {**LOCAL, SCHEMA: json.dumps(changed).encode()})
+    code, out = _check(capsys)
+    assert code == drift_check.EXIT_DRIFT
+    assert any(line.startswith("+") and "new_prop" in line for line in out.splitlines())
+
+
+def test_a_reformatted_schema_is_not_drift(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                           capsys: pytest.CaptureFixture[str]) -> None:
+    _local(monkeypatch, tmp_path)
+    _github(monkeypatch, {**LOCAL, SCHEMA: json.dumps(json.loads(LOCAL_SCHEMA), sort_keys=True).encode()})
+    assert _check(capsys)[0] == drift_check.EXIT_SAME
+
+
 @pytest.mark.parametrize("upstream", [
-    pytest.param(lambda text: text.rstrip("\n"), id="final-newline-removed"),
-    pytest.param(lambda text: text + "\n", id="final-newline-added"),
-    pytest.param(lambda text: text.replace("\n", "\r\n"), id="crlf"),
+    pytest.param(lambda data: data.rstrip(b"\n"), id="final-newline-removed"),
+    pytest.param(lambda data: data + b"\n", id="final-newline-added"),
+    pytest.param(lambda data: data.replace(b"\n", b"\r\n"), id="crlf"),
 ])
-def test_line_ending_change_is_drift(monkeypatch: pytest.MonkeyPatch,
-                                    upstream: Callable[[str], str]) -> None:
-    _upstream(monkeypatch, {**VENDORED, EXAMPLE: upstream(VENDORED[EXAMPLE])})
-    assert drift_check.main() == drift_check.EXIT_DRIFT
+def test_line_ending_change_is_drift(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                    capsys: pytest.CaptureFixture[str], upstream: Callable[[bytes], bytes]) -> None:
+    _local(monkeypatch, tmp_path)
+    _github(monkeypatch, {**LOCAL, SHOP: upstream(LOCAL[SHOP])})
+    assert _check(capsys)[0] == drift_check.EXIT_DRIFT
 
 
-def test_missing_upstream_example_is_a_fetch_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    _upstream(monkeypatch, {path: text for path, text in VENDORED.items() if path != EXAMPLE})
-    assert drift_check.main() == drift_check.EXIT_FETCH
+def test_a_vendored_file_missing_locally_is_drift(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    _local(monkeypatch, tmp_path, {p: d for p, d in LOCAL.items() if p != SHOP}, listed=LOCAL)
+    _github(monkeypatch, LOCAL)
+    code, out = _check(capsys)
+    assert code == drift_check.EXIT_DRIFT
+    assert f"Vendored {SHOP} is missing from the corpus" in out
 
 
-def test_failed_example_fetch_is_a_fetch_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    _upstream(monkeypatch, {**VENDORED, EXAMPLE: urllib.error.URLError("no route to host")})
-    assert drift_check.main() == drift_check.EXIT_FETCH
+@pytest.mark.parametrize("failure", [
+    pytest.param({"truncated": True}, id="truncated-tree"),
+    pytest.param({"tree": b"{not json"}, id="malformed-tree"),
+    pytest.param({"failing": {f"{API}/git/trees/main?recursive=1": urllib.error.HTTPError(
+        f"{API}/git/trees/main", 403, "rate limit exceeded", hdrs=http.client.HTTPMessage(), fp=None)}},
+        id="tree-http-error"),
+    pytest.param({"failing": {f"{API}/git/trees/main?recursive=1": urllib.error.URLError("no route to host")}},
+                 id="tree-url-error"),
+])
+def test_a_failed_tree_request_is_a_fetch_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                  capsys: pytest.CaptureFixture[str], failure: dict[str, Any]) -> None:
+    """An upstream request fails."""
+    _local(monkeypatch, tmp_path)
+    _github(monkeypatch, LOCAL, **failure)
+    assert _check(capsys)[0] == drift_check.EXIT_FETCH
 
 
-def test_failed_commit_lookup_still_compares(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    def no_commits(url: str) -> str:
-        if url == drift_check.COMMITS_URL:
-            raise urllib.error.URLError("rate limited")
-        return next(text for path, text in VENDORED.items() if url == drift_check.raw_url(path))
-
-    monkeypatch.setattr(drift_check, "_get_text", no_commits)
-    assert drift_check.main() == drift_check.EXIT_SAME
-    assert "unknown" in capsys.readouterr().out
+def test_an_unknown_revision_is_a_fetch_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                capsys: pytest.CaptureFixture[str]) -> None:
+    _local(monkeypatch, tmp_path)
+    _github(monkeypatch, LOCAL)
+    assert _check(capsys, "--ref", "no-such-branch")[0] == drift_check.EXIT_FETCH
 
 
 @pytest.mark.parametrize("error", [
     urllib.error.URLError("no route to host"),
     http.client.IncompleteRead(b"{"),
-    UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
-])
-def test_unreachable_upstream_schema_is_a_fetch_failure(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
-    _upstream(monkeypatch, {**VENDORED, SCHEMA: error})
-    assert drift_check.main() == drift_check.EXIT_FETCH
+], ids=["url-error", "incomplete-read"])
+def test_a_failed_fetch_of_a_changed_file_is_a_fetch_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                             capsys: pytest.CaptureFixture[str],
+                                                             error: Exception) -> None:
+    _local(monkeypatch, tmp_path)
+    _github(monkeypatch, {**LOCAL, SCHEMA: b'{"type": "array"}\n'}, failing={f"{RAW}/main/{SCHEMA}": error})
+    assert _check(capsys)[0] == drift_check.EXIT_FETCH
+
+
+def test_an_undecodable_changed_file_is_a_fetch_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    _local(monkeypatch, tmp_path)
+    _github(monkeypatch, {**LOCAL, SHOP: b"\xff\xfe"})
+    assert _check(capsys)[0] == drift_check.EXIT_FETCH
+
+
+def test_the_token_authenticates_api_requests_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    _local(monkeypatch, tmp_path)
+    monkeypatch.setenv("GITHUB_TOKEN", "t0ken")
+    seen = _github(monkeypatch, {**LOCAL, SHOP: LOCAL[SHOP] + b"description: d\n"})
+    assert _check(capsys)[0] == drift_check.EXIT_DRIFT
+    assert {auth for url, auth in seen if url.startswith("https://api.github.com/")} == {"Bearer t0ken"}
+    assert {auth for url, auth in seen if url.startswith(RAW)} == {None}
+
+
+def test_no_token_sends_no_authorization(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    _local(monkeypatch, tmp_path)
+    seen = _github(monkeypatch, {**LOCAL, SHOP: LOCAL[SHOP] + b"description: d\n"})
+    assert _check(capsys)[0] == drift_check.EXIT_DRIFT
+    assert seen
+    assert {auth for _, auth in seen} == {None}
 
 
 # --------------------------------------------------------------------------- #
@@ -159,11 +317,24 @@ def test_every_vendored_file_is_byte_identical_to_its_upstream_blob() -> None:
     assert mismatched == []
 
 
-def test_the_provenance_pins_a_commit_and_notes_the_harvest() -> None:
-    assert len(PROVENANCE["commit"]) == 40
-    assert int(PROVENANCE["commit"], 16) >= 0
+def test_the_provenance_pins_one_commit_and_notes_the_harvest() -> None:
+    """One commit."""
+    assert re.fullmatch(r"[0-9a-f]{40}", PROVENANCE["commit"])
+    assert set(PROVENANCE) == {"repository", "commit", "committed", "harvested", "files"}
     assert PROVENANCE["harvested"] == "harvested/"
     assert not any(path.startswith("harvested/") for path in PROVENANCE["files"])
+
+
+def test_the_managed_set_holds_the_new_spec_files() -> None:
+    assert {"core-spec/extended_metadata.md", "extensions/function_mappings.md"} <= set(drift_check.MANAGED_FILES)
+    assert "core-spec/grammar/" in drift_check.MANAGED_DIRS
+
+
+def test_the_corpus_vendors_the_new_spec_files() -> None:
+    """The new spec files are vendored."""
+    files = set(PROVENANCE["files"])
+    assert {"core-spec/extended_metadata.md", "extensions/function_mappings.md"} <= files
+    assert {"core-spec/grammar/OssieExpression.g4", "core-spec/grammar/README.md"} <= files
 
 
 def test_the_corpus_lists_every_semantic_model_source_and_the_oracles() -> None:
@@ -178,11 +349,19 @@ def test_the_corpus_lists_every_semantic_model_source_and_the_oracles() -> None:
             "compliance/wide_table/stores/stores_ambiguous_model.ossie.yaml", "compliance/wide_table/stores/stores.sql",
             "compliance/query/scott/scott_model.ossie.yaml", "validation/validate.py",
             "python/src/ossie/_loading.py", SCHEMA} <= files
-    cases = {p.split("/")[3] for p in files if p.startswith("compliance/wide_table/cases/") and p.count("/") == 4}
+    cases = {p.split("/")[2] for p in files if p.startswith("compliance/wide_table/") and p.endswith(".ost")
+             and p.count("/") == 2}
     assert {c for c in cases if c.startswith("a")}
     assert {c for c in cases if c.startswith("e")}
-    assert all(f"compliance/wide_table/cases/{c}/query.json" in files for c in cases)
-    assert all(f"compliance/wide_table/cases/{c}/expected.txt" in files for c in cases)
+    assert not any(p.startswith("compliance/wide_table/cases/") for p in files)
+
+
+def test_every_vendored_file_is_in_the_provenance() -> None:
+    """No stale file survives a re-vendor."""
+    on_disk = {p.relative_to(CORPUS).as_posix() for p in CORPUS.rglob("*")
+               if p.is_file() and "__pycache__" not in p.parts}
+    unlisted = {p for p in on_disk if p != PROVENANCE_PATH.name and not p.startswith("harvested/")}
+    assert unlisted - set(PROVENANCE["files"]) == set()
 
 
 def test_harvested_documents_are_named_by_their_canonical_hash() -> None:
@@ -200,7 +379,7 @@ def test_harvested_documents_are_named_by_their_canonical_hash() -> None:
 # --------------------------------------------------------------------------- #
 def test_script_dependencies_read_the_validator_header() -> None:
     deps = drift_check.script_dependencies(CORPUS / "validation" / "validate.py")
-    assert {"jsonschema>=4.26.0", "pyyaml>=6.0.3", "sqlglot>=30.19.0"} <= set(deps)
+    assert {"jsonschema>=4.26.0", "pyyaml>=6.0.3", "sqlglot>=30.29.0"} <= set(deps)
 
 
 def test_script_dependencies_refuse_a_script_without_a_header(tmp_path: Path) -> None:
@@ -215,7 +394,7 @@ def test_the_harvest_runs_upstream_validator_tests_under_uv_with_the_plugin() ->
     assert command[:3] == ["/bin/uv", "run", "--no-project"]
     withs = [command[i + 1] for i, arg in enumerate(command) if arg == "--with"]
     assert "pytest" in withs
-    assert "sqlglot>=30.19.0" in withs
+    assert "sqlglot>=30.29.0" in withs
     assert command[command.index("-p"):command.index("-p") + 2] == ["-p", drift_check.HARVEST_PLUGIN]
     assert str(CORPUS / "validation" / "test_validate.py") in command
     assert str(CORPUS / "validation" / "tests") in command
@@ -249,6 +428,24 @@ def test_the_harvest_replaces_the_output_with_the_staged_documents(monkeypatch: 
     assert envs[0]["PYTHONDONTWRITEBYTECODE"] == "1"
 
 
+def test_the_harvest_writes_the_ontology_cases_beside_the_documents(monkeypatch: pytest.MonkeyPatch,
+                                                                     tmp_path: Path) -> None:
+    out = tmp_path / "harvested"
+    (out / "ontology").mkdir(parents=True)
+    (out / "ontology" / "stale.yaml").write_text("old\n", encoding="utf-8")
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        staged = Path(kwargs["env"][plugin.ENV_OUT])
+        plugin.write_harvest({"aaa.yaml": "a\n"}, staged)
+        plugin.write_harvest({"ccc.yaml": "c\n"}, staged / "ontology")
+        return subprocess.CompletedProcess(command, 0, stdout="ran", stderr="")
+
+    monkeypatch.setattr(drift_check.shutil, "which", lambda name: "/bin/uv")
+    monkeypatch.setattr(drift_check.subprocess, "run", fake_run)
+    assert drift_check.harvest(checkout=CORPUS, out=out) == drift_check.EXIT_SAME
+    assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*.yaml")) == ["aaa.yaml", "ontology/ccc.yaml"]
+
+
 @pytest.mark.parametrize(("returncode", "written"), [
     pytest.param(1, {"aaa.yaml": "a\n"}, id="an-upstream-test-failed"),
     pytest.param(2, {"aaa.yaml": "a\n"}, id="pytest-could-not-run"),
@@ -274,7 +471,7 @@ def test_the_harvest_without_uv_fails_loudly(monkeypatch: pytest.MonkeyPatch, tm
 def test_the_cli_dispatches_the_harvest(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     calls: list[tuple[Path, Path]] = []
     monkeypatch.setattr(drift_check, "harvest", lambda *, checkout, out: calls.append((checkout, out)) or 0)
-    monkeypatch.setattr(drift_check, "main", lambda: 7)
+    monkeypatch.setattr(drift_check, "main", lambda *args, **kwargs: 7)
     assert drift_check.cli(["--harvest", str(tmp_path)]) == 0
     assert calls == [(tmp_path.resolve(), drift_check.HARVESTED.resolve())]
     assert drift_check.cli([]) == 7
@@ -306,6 +503,62 @@ def test_wrap_captures_copies_of_semantic_model_documents_only(tmp_path: Path) -
     module.validate_document(["datasets"], {})
     document["name"] = "mutated"
     assert sink == [ORDERS]
+
+
+MAPPING = {"version": "0.3.0.dev0", "name": "m", "ontology_ref": {"name": "o", "iri": "./o.yaml"},
+           "semantic_model_ref": {"name": "s", "iri": "https://example.org/s.yaml"},
+           "concept_mappings": [{"concept": "A", "object_mappings": [{"expression": "t.a"}]}]}
+
+
+def test_wrap_captures_ontology_and_mapping_cases_with_their_referenced_files(tmp_path: Path) -> None:
+    (tmp_path / "o.yaml").write_text("name: o\n", encoding="utf-8")
+    module = _fake_validate(findings=lambda data: [], schema=tmp_path / "s.json")
+    sink: list[dict[str, Any]] = []
+    cases: list[dict[str, Any]] = []
+    assert plugin.wrap(module, sink, cases) is True
+    module.validate_document({"version": "0.3.0.dev0", "name": "o", "ontology": []}, {})
+    module.validate_document(MAPPING, {}, tmp_path)
+    module.validate_document({**MAPPING, "ontology_ref": {"name": "o", "iri": str(tmp_path / "o.yaml")}}, {})
+    module.validate_document(ORDERS, {})
+    assert sink == [ORDERS]
+    assert cases == [{"document": {"version": "0.3.0.dev0", "name": "o", "ontology": []}, "files": {}},
+                     {"document": MAPPING, "files": {"./o.yaml": "name: o\n"}}]
+
+
+def test_schema_validation_outside_validate_document_captures_ontology_cases(tmp_path: Path) -> None:
+    class FakeValidator:
+        def __init__(self, schema: dict[str, Any]) -> None:
+            self.schema = schema
+
+        def iter_errors(self, instance: Any) -> list[str]:
+            return []
+
+    cases: list[dict[str, Any]] = []
+    assert plugin.wrap_schema_validator(FakeValidator, cases) is True
+    assert plugin.wrap_schema_validator(FakeValidator, cases) is False
+    ontology_root = FakeValidator({"$id": "https://github.com/apache/ossie/ontology/ontology.json"})
+    ontology_root.iter_errors({"name": "o", "ontology": []})
+    FakeValidator({"$ref": "https://github.com/apache/ossie/ontology/ontology.json#/$defs/X"}).iter_errors(
+        {"name": "sub", "ontology": []})
+    module = _fake_validate(findings=lambda data: ontology_root.iter_errors(data), schema=tmp_path / "s.json")
+    plugin.wrap(module, [], [])
+    module.validate_document({"name": "inside", "ontology": []}, {})
+    assert cases == [{"document": {"name": "o", "ontology": []}, "files": {}}]
+
+
+def test_harvested_ontology_cases_are_named_by_their_canonical_hash() -> None:
+    assert len(HARVESTED_CASES) > 100
+    for path in HARVESTED_CASES:
+        case = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert set(case) == {"document", "files"}, path.name
+        assert plugin.is_ontology_case(case["document"]), path.name
+        key = plugin.canonical_json(case)
+        assert key is not None
+        assert path.stem == hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+
+
+def test_the_corpus_vendors_the_ontology_schemas() -> None:
+    assert {"ontology/ontology.json", "ontology/mapping.json", "ontology/ontology.md"} <= set(PROVENANCE["files"])
 
 
 def test_the_full_check_accepts_warnings_only(tmp_path: Path) -> None:
@@ -382,7 +635,8 @@ def test_the_session_hooks_wrap_test_modules_and_write_accepted_documents(monkey
 # Re-vendoring from an apache/ossie checkout
 # --------------------------------------------------------------------------- #
 SPEC_TEXT = ("core-spec/spec.md", "core-spec/spec.yaml", "core-spec/expression_language.md",
-             "core-spec/relational_semantics.md", "core-spec/wide_table_semantics.md", "core-spec/spec_layers.md")
+             "core-spec/extended_metadata.md", "core-spec/relational_semantics.md", "core-spec/wide_table_semantics.md",
+             "core-spec/spec_layers.md", "extensions/function_mappings.md")
 EXPRESSION_FIXTURES = ("compliance/expressions/valid.txt", "compliance/expressions/invalid.txt")
 CHECKOUT_FILES: dict[str, bytes] = {
     "LICENSE": b"Apache License\n",
@@ -391,6 +645,10 @@ CHECKOUT_FILES: dict[str, bytes] = {
     "core-spec/spec.md": b"# Spec\r\nCRLF kept\r\n",
     "core-spec/spec.yaml": b"spec: 1\n",
     "core-spec/expression_language.md": b"# Expressions",
+    "core-spec/extended_metadata.md": b"# Extended metadata\n",
+    "core-spec/grammar/OssieExpression.g4": b"grammar OssieExpression;\n",
+    "core-spec/grammar/tests/test_expression_grammar.py": b"def test_x(): pass\n",
+    "extensions/function_mappings.md": b"# Function mappings\n",
     "core-spec/relational_semantics.md": b"# Relational\n",
     "core-spec/wide_table_semantics.md": b"# Wide table\n",
     "core-spec/spec_layers.md": b"# Layers\n",
@@ -399,8 +657,10 @@ CHECKOUT_FILES: dict[str, bytes] = {
     "examples/shop.yaml": b"version: 0.3.0.dev0\nname: shop\n",
     "validation/validate.py": b"# validator\n",
     "python/src/ossie/_loading.py": b"# loader\n",
+    "ontology/ontology.json": b'{"type": "object"}\n',
+    "ontology/mapping.json": b'{"type": "object"}\n',
+    "ontology/ontology.md": b"# Ontology\n",
 }
-UNMANAGED = {"README.md": b"# Ossie\n", "website/index.md": b"# Site\n"}
 COMMIT_DATE = "2026-11-21T10:00:00+00:00"
 
 
@@ -462,6 +722,23 @@ def _vendor(checkout: Path, corpus: Path) -> int:
     return drift_check.cli(["--vendor", str(checkout), "--out", str(corpus)])
 
 
+def test_vendor_carries_the_ontology_cases(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    checkout = _checkout(tmp_path / "ossie", CHECKOUT_FILES)
+    corpus = _corpus(tmp_path / "corpus", listed={})
+    (corpus / "harvested" / "ontology").mkdir()
+    (corpus / "harvested" / "ontology" / "stale.yaml").write_text("old\n", encoding="utf-8")
+
+    def fake(*, checkout: Path, out: Path) -> int:
+        plugin.write_harvest({"abc123def456.yaml": "version: 0.3.0.dev0\n"}, out)
+        plugin.write_harvest({"fedcba654321.yaml": "document: {}\n"}, out / "ontology")
+        return drift_check.EXIT_SAME
+
+    monkeypatch.setattr(drift_check, "harvest", fake)
+    assert _vendor(checkout, corpus) == drift_check.EXIT_SAME
+    assert sorted(p for p in _tree(corpus) if p.startswith("harvested/")) == [
+        "harvested/abc123def456.yaml", "harvested/ontology/fedcba654321.yaml"]
+
+
 def test_vendor_copies_the_managed_files_byte_for_byte(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     checkout = _checkout(tmp_path / "ossie", {**CHECKOUT_FILES, **UNMANAGED})
     corpus = _corpus(tmp_path / "corpus", listed={"examples/shop.yaml": b"old\n"})
@@ -486,6 +763,30 @@ def test_vendor_writes_provenance_with_computed_blob_shas(monkeypatch: pytest.Mo
     assert provenance["harvested"] == "harvested/"
     assert provenance["files"] == {p: _git(checkout, "hash-object", p) for p in CHECKOUT_FILES}
     assert {*SPEC_TEXT, *EXPRESSION_FIXTURES} <= set(provenance["files"])
+
+
+def test_vendor_drops_a_previous_scoped_record(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    checkout = _checkout(tmp_path / "ossie", CHECKOUT_FILES)
+    corpus = _corpus(tmp_path / "corpus", listed={})
+    provenance = yaml.safe_load((corpus / "provenance.yaml").read_text(encoding="utf-8"))
+    provenance["scoped"] = [{"commit": "1" * 40, "committed": "2026-12-01", "paths": ["compliance/query/"]}]
+    (corpus / "provenance.yaml").write_text(yaml.safe_dump(provenance, sort_keys=False), encoding="utf-8")
+    _fake_harvest(monkeypatch)
+    assert _vendor(checkout, corpus) == drift_check.EXIT_SAME
+    written = yaml.safe_load((corpus / "provenance.yaml").read_text(encoding="utf-8"))
+    assert set(written) == {"repository", "commit", "committed", "harvested", "files"}
+
+
+def test_a_partial_vendor_is_refused_by_the_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    checkout = _checkout(tmp_path / "ossie", CHECKOUT_FILES)
+    corpus = _corpus(tmp_path / "corpus", listed={SHOP: b"old\n"})
+    before = _tree(corpus)
+    _fake_harvest(monkeypatch)
+    argv = ["--vendor", str(checkout), "--out", str(corpus), "--only", "compliance/query/"]
+    with pytest.raises(SystemExit) as exited:
+        drift_check.cli(argv)
+    assert exited.value.code == 2
+    assert _tree(corpus) == before
 
 
 def test_vendor_removes_only_files_the_previous_provenance_listed(monkeypatch: pytest.MonkeyPatch,
@@ -741,3 +1042,111 @@ def test_ci_runs_the_agg_shape_tests_on_the_newest_sqlglot() -> None:
     commands = [step.get("run", "") for step in steps]
     assert any("pip install --upgrade" in c and "sqlglot[c]" in c for c in commands)
     assert any("pytest" in c and "tests/test_dev2394_agg_shapes.py" in c for c in commands)
+
+
+# --------------------------------------------------------------------------- #
+# Re-vendoring also writes the schema copies the package ships
+# --------------------------------------------------------------------------- #
+#: Packaged schema file name → the managed upstream file it copies.
+PACKAGED = {"ossie-schema.json": SCHEMA, "ontology.json": "ontology/ontology.json", "mapping.json": "ontology/mapping.json"}
+SCHEMA_CHECKOUT: dict[str, bytes] = {
+    **CHECKOUT_FILES,
+    SCHEMA: b'{"title": "core"}\n',
+    "ontology/ontology.json": b'{"title": "ontology"}\n',
+    "ontology/mapping.json": b'{"title": "mapping"}\n',
+}
+PACKAGE_BEFORE: dict[str, bytes] = {**{name: b'{"old": true}\n' for name in PACKAGED}, "notes.local": b"mine\n"}
+PACKAGE_AFTER: dict[str, bytes] = {**{name: SCHEMA_CHECKOUT[up] for name, up in PACKAGED.items()}, "notes.local": b"mine\n"}
+
+
+def _roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, default: Path | None = None) -> tuple[Path, Path]:
+    """A previous corpus and a packaged schema directory under ``tmp_path``, with the script's default roots pointed at
+    ``default`` (the corpus unless given) and at the directory, so no run reaches the repository's own."""
+    corpus = _corpus(tmp_path / "corpus", listed={"examples/gone.yaml": b"gone\n", "examples/shop.yaml": b"old\n"})
+    package = tmp_path / "package" / "schemas"
+    package.mkdir(parents=True)
+    for name, data in PACKAGE_BEFORE.items():
+        (package / name).write_bytes(data)
+    default = default or corpus
+    monkeypatch.setattr(drift_check, "CORPUS", default)
+    monkeypatch.setattr(drift_check, "PROVENANCE", default / "provenance.yaml")
+    monkeypatch.setattr(drift_check, "HARVESTED", default / "harvested")
+    monkeypatch.setattr(drift_check, "PACKAGED_SCHEMAS", package)
+    return corpus, package
+
+
+def test_a_default_vendor_writes_the_packaged_schema_copies(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    checkout = _checkout(tmp_path / "ossie", SCHEMA_CHECKOUT)
+    corpus, package = _roots(monkeypatch, tmp_path)
+    _fake_harvest(monkeypatch)
+    assert drift_check.cli(["--vendor", str(checkout)]) == drift_check.EXIT_SAME
+    assert _tree(package) == PACKAGE_AFTER
+    tree = _tree(corpus)
+    assert {p: tree.get(p) for p in SCHEMA_CHECKOUT} == SCHEMA_CHECKOUT
+
+
+def test_a_vendor_into_another_directory_leaves_the_packaged_schemas(monkeypatch: pytest.MonkeyPatch,
+                                                                    tmp_path: Path) -> None:
+    checkout = _checkout(tmp_path / "ossie", SCHEMA_CHECKOUT)
+    corpus, package = _roots(monkeypatch, tmp_path, default=tmp_path / "default_corpus")
+    _fake_harvest(monkeypatch)
+    assert _vendor(checkout, corpus) == drift_check.EXIT_SAME
+    assert _tree(corpus)[SCHEMA] == SCHEMA_CHECKOUT[SCHEMA]
+    assert _tree(package) == PACKAGE_BEFORE
+    assert not (tmp_path / "default_corpus").exists()
+
+
+def test_vendor_refuses_a_packaged_schema_link_escaping_the_package(monkeypatch: pytest.MonkeyPatch,
+                                                                   tmp_path: Path) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(b"precious\n")
+    checkout = _checkout(tmp_path / "ossie", SCHEMA_CHECKOUT)
+    corpus, package = _roots(monkeypatch, tmp_path)
+    (package / "mapping.json").unlink()
+    (package / "mapping.json").symlink_to(outside)
+    before = _tree(corpus)
+    _fake_harvest(monkeypatch)
+    assert drift_check.cli(["--vendor", str(checkout)]) == drift_check.EXIT_VENDOR
+    assert outside.read_bytes() == b"precious\n"
+    assert _tree(corpus) == before
+    assert {name: (package / name).read_bytes() for name in ("ossie-schema.json", "ontology.json")} == {
+        name: PACKAGE_BEFORE[name] for name in ("ossie-schema.json", "ontology.json")}
+
+
+@pytest.mark.parametrize("failing_path", [
+    "package/schemas/ossie-schema.json", "package/schemas/ontology.json", "package/schemas/mapping.json",
+    "corpus/validation/validate.py", "corpus/provenance.yaml",
+])
+def test_a_failed_write_in_either_root_rolls_both_back(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                       failing_path: str) -> None:
+    """The provenance is the corpus's last write and each packaged copy fails in turn, so whichever root is written
+    first, one case fails after it was touched."""
+    checkout = _checkout(tmp_path / "ossie", SCHEMA_CHECKOUT)
+    corpus, package = _roots(monkeypatch, tmp_path)
+    before = _tree(corpus)
+    _fake_harvest(monkeypatch)
+    target = tmp_path / failing_path
+    previous = target.read_bytes() if target.is_file() else None
+    real = Path.write_bytes
+    attempts: list[Path] = []
+
+    def failing(self: Path, data: bytes) -> int:
+        if self == target and data != previous:
+            attempts.append(self)
+            raise OSError("disk full")
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", failing)
+    assert drift_check.cli(["--vendor", str(checkout)]) == drift_check.EXIT_VENDOR
+    assert attempts == [target]
+    assert _tree(corpus) == before
+    assert _tree(package) == PACKAGE_BEFORE
+
+
+# --------------------------------------------------------------------------- #
+# The vendored query cases
+# --------------------------------------------------------------------------- #
+def test_the_query_cases_and_layer2_spec_are_vendored_at_the_one_commit() -> None:
+    assert {"compliance/query/e01_semantic_model_not_a_relation.ost", "compliance/query/join_without_measures.ost",
+            "compliance/query/dayofweek_iso.ost", "compliance/query/greatest_least_null.ost",
+            "compliance/query/numeric_semantics.ost", "core-spec/relational_semantics.md"} <= set(PROVENANCE["files"])

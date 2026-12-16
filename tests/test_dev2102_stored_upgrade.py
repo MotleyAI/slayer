@@ -8,7 +8,7 @@ from collections.abc import Iterator
 import pytest
 
 from slayer.core.models import DatasourceConfig, SlayerDataset
-from slayer.core.query import DatasetExtension, SlayerQuery
+from slayer.core.query import DatasetExtension, SlayerQuery, query_stages
 from slayer.database import engine_factory
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.memories.models import Memory
@@ -23,7 +23,8 @@ from tests._stored_upgrade_fixtures import (
     memory_v2,
     orders_v10,
     query_backed_v10,
-    raw_doc,
+    raw_ossie,
+    source_queries,
     raw_store,
     rev_query,
     run,
@@ -106,7 +107,7 @@ class TestStoredModels:
         storage = await _qb_store(tmp_path, shop_ds, backend)
         model = await storage.get_dataset("rev2_q", data_source=DS)
         assert model is not None
-        _assert_upgraded((model.source_queries or [None])[0])
+        _assert_upgraded((query_stages(model.source_queries) or [None])[0])
         resp = await run(storage, {"population": "rev2_q", "dimensions": ["rev2_q.customers__region"],
                                    "metrics": [{"metric": "sum(rev2_q.rev2)", "alias": "t"}]})
         assert by_dimension(resp, dim_suffix="customers__region") == RECORDED
@@ -128,15 +129,15 @@ class TestStoredModels:
         model = await storage.get_dataset("rev2_q", data_source=DS)
         assert model is not None
         await storage.save_dataset(model)
-        [stage] = (await raw_doc(storage, "rev2_q"))["source_queries"]
+        [stage] = source_queries((await raw_ossie(storage, "rev2_q"))["dataset"])
         assert stage["version"] == CURRENT_VERSIONS["SlayerQuery"]
         assert stage["population"] == "orders"
         assert [e["dataset"] for e in stage["extensions"]] == ["orders"]
-        assert await storage.get_dataset("rev2_q", data_source=DS) == model
+        assert await storage.get_dataset("rev2_q", data_source=DS) == model.model_copy(update={"semantic_model": DS})
 
     def test_a_current_version_model_holding_a_stored_stage(self) -> None:
         doc = query_backed_v10(name="rev2_q", stages=[_stage()], version=CURRENT_VERSIONS["SlayerModel"])
-        _assert_upgraded((SlayerDataset.model_validate(doc).source_queries or [None])[0])
+        _assert_upgraded((query_stages(SlayerDataset.model_validate(doc).source_queries) or [None])[0])
 
 
 class TestMemories:
@@ -184,7 +185,7 @@ def _extensions_stage(stored_filter: str) -> dict:
 async def _loaded_stage(storage: StorageBackend) -> SlayerQuery:
     model = await storage.get_dataset("rev_x", data_source=DS)
     assert model is not None
-    (stage,) = model.source_queries or []
+    (stage,) = query_stages(model.source_queries)
     return stage
 
 

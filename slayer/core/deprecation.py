@@ -69,7 +69,7 @@ class DeprecatedSpellingFutureWarning(DeprecationFutureWarning):
 def _deprecation_payloads() -> tuple[type[payloads.SlayerWarning], ...]:
     """Read at use, not import: this module loads while ``payloads`` is still initialising."""
     return (payloads.DeprecatedInputWarning, payloads.DeprecatedSpellingWarning, payloads.DateOnlyMidnightWarning,
-            payloads.ChangedReferenceWarning)
+            payloads.ChangedReferenceWarning, payloads.ReadPathChangedWarning)
 
 # The texts the innermost ``deprecations_on_one_line`` block has shown or let through.
 _shown: ContextVar[set[str] | None] = ContextVar("slayer_shown_deprecations", default=None)

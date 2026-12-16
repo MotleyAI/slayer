@@ -1,5 +1,5 @@
-"""A plain facade projection returns one row per record; DISTINCT, GROUP BY, HAVING, aggregates and metric
-references group (spec: facade/projection)."""
+"""A plain projection over a wire protocol returns one row per record; DISTINCT, GROUP BY, HAVING, aggregates and
+measure references group (spec: facade/projection)."""
 
 from __future__ import annotations
 
@@ -12,13 +12,12 @@ from typing import Any
 
 import pytest
 
-from slayer.facade.catalog import FacadeCatalog, build_catalog
-from slayer.facade.translator import QueryResult, translate
 from tests._dev2120_fixtures import CONTRACTORS
 from tests._dev2172_fixtures import (
     DS,
     ORDERS,
     STATUSES,
+    THINGS,
     FacadeStore,
     Servers,
     build_store,
@@ -41,15 +40,6 @@ def servers(store: FacadeStore) -> Iterator[Servers]:
         yield running
 
 
-@pytest.fixture(scope="module")
-def catalog(store: FacadeStore) -> FacadeCatalog:
-    async def load() -> FacadeCatalog:
-        names = await store.storage.list_datasets(data_source=DS)
-        models = [m for n in names if (m := await store.storage.get_dataset(n, data_source=DS)) is not None]
-        return build_catalog(datasets_by_datasource={DS: models})
-    return asyncio.run(load())
-
-
 def _month(value: Any) -> tuple[int, int]:
     assert isinstance(value, (dt.date, dt.datetime)), value
     return value.year, value.month
@@ -68,51 +58,64 @@ WIRES = {"pg": _pg, "flight": _flight}
 
 
 # --------------------------------------------------------------------------- #
-# Raw or grouped: the translator's classification
+# Raw or grouped, by the rows returned
 # --------------------------------------------------------------------------- #
 TRUNC = "DATE_TRUNC('month', ordered_at)"
-#: ``month(col)`` is an integer extraction, raw or grouped by the same rule as a time grain.
-BOTH: tuple[str | None, ...] = (None, "postgres")
-RAW: list[tuple[str, tuple[str | None, ...]]] = [
-    ("SELECT status FROM orders", BOTH),
-    ("SELECT status, ordered_at FROM orders WHERE status = 'paid'", BOTH),
-    ("SELECT status FROM orders ORDER BY status LIMIT 3 OFFSET 2", BOTH),
-    (f"SELECT {TRUNC} FROM orders", BOTH),
-    (f"SELECT {TRUNC} AS m FROM orders ORDER BY m", BOTH),
-    ("SELECT month(ordered_at) FROM orders", BOTH),
-    ("SELECT month(ordered_at) AS m FROM orders ORDER BY m", BOTH),
-    ("SELECT name, skills FROM contractors", BOTH),
+PAID = sum(1 for _, s, _, _ in ORDERS if s == "paid")
+#: Statement → rows of a plain projection: one per record.
+RAW: list[tuple[str, int]] = [
+    ("SELECT status FROM orders", len(ORDERS)),
+    ("SELECT status, ordered_at FROM orders WHERE status = 'paid'", PAID),
+    ("SELECT status FROM orders ORDER BY status LIMIT 3 OFFSET 2", 3),
+    (f"SELECT {TRUNC} FROM orders", len(ORDERS)),
+    (f"SELECT {TRUNC} AS m FROM orders ORDER BY m", len(ORDERS)),
+    ("SELECT month(ordered_at) FROM orders", len(ORDERS)),
+    ("SELECT month(ordered_at) AS m FROM orders ORDER BY m", len(ORDERS)),
+    ("SELECT name, skills FROM contractors", len(CONTRACTORS)),
+    (f"SELECT status FROM {DS}.orders", len(ORDERS)),
+    ("SELECT status FROM public.orders", len(ORDERS)),
 ]
-GROUPED: list[tuple[str, tuple[str | None, ...]]] = [
-    ("SELECT DISTINCT status FROM orders", BOTH),
-    ("SELECT status FROM orders GROUP BY status", BOTH),
-    ("SELECT status FROM orders GROUP BY status HAVING COUNT(*) > 2", BOTH),
-    ("SELECT status, COUNT(*) FROM orders", BOTH),
-    ("SELECT status, revenue_sum FROM orders", BOTH),
-    ("SELECT status, revenue_total FROM orders", BOTH),
-    ("SELECT status FROM orders WHERE revenue_sum > 150", BOTH),
-    (f"SELECT DISTINCT {TRUNC} FROM orders", BOTH),
-    (f"SELECT {TRUNC} FROM orders GROUP BY {TRUNC}", BOTH),
-    ("SELECT DISTINCT month(ordered_at) FROM orders", BOTH),
+#: Statement → rows of a grouped one: one per distinct combination.
+GROUPED: list[tuple[str, int]] = [
+    ("SELECT DISTINCT status FROM orders", len(STATUSES)),
+    ("SELECT status FROM orders GROUP BY status", len(STATUSES)),
+    ("SELECT status FROM orders GROUP BY status HAVING COUNT(*) > 2", 2),
+    ("SELECT status, COUNT(*) FROM orders", len(STATUSES)),
+    ("SELECT status, SUM(revenue) FROM orders", len(STATUSES)),
+    ("SELECT status, revenue_total FROM orders", len(STATUSES)),
+    ("SELECT status FROM orders WHERE revenue_total > 150", 2),
+    (f"SELECT DISTINCT {TRUNC} FROM orders", len(MONTHS)),
+    (f"SELECT {TRUNC} FROM orders GROUP BY {TRUNC}", len(MONTHS)),
+    ("SELECT DISTINCT month(ordered_at) FROM orders", len(MONTHS)),
 ]
 
 
-def _cases(entries: list[tuple[str, tuple[str | None, ...]]]) -> list[tuple[str, str | None]]:
-    return [(sql, d) for sql, dialects in entries for d in dialects]
+@pytest.mark.parametrize("wire", WIRES)
+@pytest.mark.parametrize(("sql", "count"), RAW)
+def test_plain_projection_is_one_row_per_record(servers: Servers, wire: str, sql: str, count: int) -> None:
+    assert len(WIRES[wire](servers, sql)) == count
 
 
-@pytest.mark.parametrize(("sql", "dialect"), _cases(RAW))
-def test_plain_projection_is_raw_rows(catalog: FacadeCatalog, sql: str, dialect: str | None) -> None:
-    result = translate(sql, catalog, dialect=dialect)
-    assert isinstance(result, QueryResult), result
-    assert result.query.distinct_dimension_values is False
+@pytest.mark.parametrize("wire", WIRES)
+@pytest.mark.parametrize(("sql", "count"), GROUPED)
+def test_grouping_forms_return_one_row_per_group(servers: Servers, wire: str, sql: str, count: int) -> None:
+    assert len(WIRES[wire](servers, sql)) == count
 
 
-@pytest.mark.parametrize(("sql", "dialect"), _cases(GROUPED))
-def test_grouping_forms_stay_grouped(catalog: FacadeCatalog, sql: str, dialect: str | None) -> None:
-    result = translate(sql, catalog, dialect=dialect)
-    assert isinstance(result, QueryResult), result
-    assert result.query.distinct_dimension_values is True
+#: Statement → its result names, as SLayer SQL names an unaliased item.
+NAMES = [
+    ("SELECT status, COUNT(*) FROM orders GROUP BY status", ["status", "COUNT(*)"]),
+    ("SELECT status, SUM(revenue) FROM orders GROUP BY status", ["status", "SUM(revenue)"]),
+    (f"SELECT {TRUNC} FROM orders", [TRUNC]),
+    ("SELECT status, revenue_total FROM orders", ["status", "revenue_total"]),
+    ("SELECT teams.label FROM things", ["label"]),
+]
+
+
+@pytest.mark.parametrize(("sql", "names"), NAMES)
+def test_unaliased_result_names(servers: Servers, sql: str, names: list[str]) -> None:
+    assert pg_query(servers.pg_port, sql).columns == names
+    assert flight_query(servers.flight_port, sql).column_names == names
 
 
 # --------------------------------------------------------------------------- #
@@ -159,7 +162,7 @@ class TestRowCounts:
         assert {r[0]: r[1] for r in rows} == dict(Counter(s for _, s, _, _ in ORDERS))
 
     def test_measure_in_where_groups_and_filters_the_aggregate(self, servers: Servers, wire: str) -> None:
-        rows = WIRES[wire](servers, "SELECT status FROM orders WHERE revenue_sum > 150")
+        rows = WIRES[wire](servers, "SELECT status FROM orders WHERE revenue_total > 150")
         sums = Counter[str]()
         for _, s, r, _ in ORDERS:
             sums[s] += int(r)
@@ -185,3 +188,7 @@ class TestRowCounts:
         got = {r[0]: (r[1], None if r[2] is None else json.loads(r[2])) for r in rows}
         assert got == {c["id"]: (c["name"], c["skills"]) for c in CONTRACTORS}
         assert len(rows) == len(CONTRACTORS)
+
+    def test_a_path_across_a_to_one_hop_is_one_row_per_record(self, servers: Servers, wire: str) -> None:
+        rows = WIRES[wire](servers, "SELECT teams.label FROM things")
+        assert Counter(r[0] for r in rows) == Counter({1: "red", 2: "blue"}[t["team_id"]] for t in THINGS)

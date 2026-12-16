@@ -71,7 +71,7 @@ def _attaches(*filters: str):
     plan = plan_query(query=_query(*filters), bundle=dev1747_bundle())
     attaches = [
         a for a in plan.regroup_attach_plans
-        if a.producer_root_dataset == "customers"
+        if a.producer_root == "customers"
     ]
     assert attaches, "no target-rooted cross-dataset producer was planned"
     return attaches
@@ -320,7 +320,7 @@ class TestUnreachableDimensionsStillDrop:
         plan = plan_query(query=query, bundle=dev1747_bundle())
         attach = next(
             a for a in plan.regroup_attach_plans
-            if a.producer_root_dataset == "customers"
+            if a.producer_root == "customers"
         )
         assert attach.broadcast_dimensions, (
             "the unreachable dimension should broadcast off the producer grain"
@@ -355,7 +355,7 @@ class TestFilteredLocalDispatchAccounting:
             a for a in plan.regroup_attach_plans
             if a.attach_phase == "combined"
         ]
-        assert attach.producer_root_dataset is None
+        assert attach.producer_root == "orders"
         (sub,) = attach.substitutions
         assert isinstance(sub.original_key, AggregateKey)
         assert sub.original_key.locus == "host"
@@ -376,7 +376,7 @@ class TestFilteredLocalDispatchAccounting:
             ),
             bundle=dev1747_bundle(),
         )
-        roots = {a.producer_root_dataset for a in plan.regroup_attach_plans}
+        roots = {a.producer_root for a in plan.regroup_attach_plans}
         assert len(plan.regroup_attach_plans) == 1, plan.regroup_attach_plans
         assert roots == {"customers"}, (
             f"the target-grain aggregate must plan ONE target-rooted producer; "
@@ -389,7 +389,7 @@ class TestFilteredLocalDispatchAccounting:
         )
         attaches = [
             a for a in plan.regroup_attach_plans
-            if a.attach_phase == "combined" and a.producer_root_dataset is None
+            if a.attach_phase == "combined" and a.producer_root == "orders"
         ]
         assert attaches, "no host-rooted producer was planned for the wrap"
 
@@ -533,7 +533,7 @@ class TestRerootedAggregateRefFilter:
     def test_the_aggregate_ref_filter_stays_routed(self) -> None:
         plan = plan_query(query=_query(FILTER_AGGREGATE_REF), bundle=dev1747_bundle())
         assert any(
-            a.producer_root_dataset == "customers"
+            a.producer_root == "customers"
             for a in plan.regroup_attach_plans
         ), "the aggregate-ref shape stopped rooting its producer at the target"
         assert _lower_positions(plan).outer_where_ids, "the predicate is applied nowhere"
@@ -579,7 +579,7 @@ class TestRowPhaseFiltersAlwaysApplyAtTheHost:
         attaches = plan_query(
             query=self._MIXED_ROUTES, bundle=dev1747_bundle(),
         ).regroup_attach_plans
-        roots = {a.producer_root_dataset for a in attaches}
+        roots = {a.producer_root for a in attaches}
         assert {"customers", "regions"} <= roots, (
             f"expected producers rooted at both customers and regions, got {roots}"
         )

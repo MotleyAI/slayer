@@ -1,8 +1,8 @@
 """Axiom 11.2: a rank-family transform's own ``partition_by=`` keys must be
-members of its operand grain, in every position; repeated keyword arguments die
+determined by its operand grain, in every position; repeated keyword arguments die
 in the parser (spec: queries/transforms › Rank-family partition keys are
-operand-grain members; aggregations/functional-form › Repeated keyword arguments
-are rejected)."""
+determined by the operand grain; aggregations/functional-form › Repeated keyword
+arguments are rejected)."""
 
 from __future__ import annotations
 
@@ -129,16 +129,6 @@ class TestNonMemberRejected:
             await engine.execute(query)
         _assert_membership_error(msg=str(ei.value), key="'region'", grain="city, product")
 
-    async def test_dimension_position_computed_dimension(self, engine):
-        dim = {"field": "rank(sum(sales.amount, partition_by=[sales.city, sales.region]), "
-                             "partition_by=ureg, direction='desc')", "alias": "r"}
-        query = sales_q(dimensions=[UREG, dim], metrics=[AMOUNT])
-        with pytest.raises(ValueError) as ei:
-            await engine.execute(query)
-        msg = str(ei.value)
-        _assert_membership_error(msg=msg, key="upper" if "upper" in msg else "ureg",
-                                 grain="city, region")
-
     async def test_aggregation_parameter(self, engine):
         query = sales_q(dimensions=CRP, metrics=[
             QueryMetric(metric=f"weighted_avg(sales.amount, weight={NONMEMBER})", alias="w")])
@@ -196,6 +186,21 @@ class TestMemberAccepted:
         got = {k: v["r"]
                for k, v in rows_by(resp, "sales.region", "spend_band").items()}
         assert got == REGION_BAND_RANKS
+
+    async def test_dimension_position_computed_dimension_key(self, engine):
+        """The operand grain (city, region) determines ``ureg``: ranks equal ``partition_by=region``'s."""
+        def rank_dim(key: str) -> dict:
+            return {"field": "rank(sum(sales.amount, partition_by=[sales.city, sales.region]), "
+                             f"partition_by={key}, direction='desc')", "alias": "r"}
+
+        def totals(resp) -> dict:
+            return {k: v["a"] for k, v in rows_by(resp, "ureg", "r").items()}
+
+        got = await engine.execute(sales_q(dimensions=[UREG, rank_dim("ureg")], metrics=[AMOUNT]))
+        member = await engine.execute(sales_q(dimensions=[UREG, rank_dim("sales.region")], metrics=[AMOUNT]))
+        oracle = cell_totals(lambda r: (r[1].upper(), MEMBER_RANKS[(r[1], r[2])]))
+        assert totals(got) == oracle
+        assert totals(member) == oracle
 
 
 class TestAggregateFreeInput:

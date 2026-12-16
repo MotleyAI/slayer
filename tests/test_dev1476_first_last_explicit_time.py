@@ -466,7 +466,7 @@ async def test_local_last_over_derived_complex_time_col_qualifies_under_join() -
                     DatasetField(name="customer_id", datatype=DataType.INTEGER),
                     DatasetField(
                         name="created_day",
-                        expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="date(created_at)")]),
+                        expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="date(created_at)")]),
                         datatype=DataType.DATETIME,
                     ),
                 ],
@@ -694,7 +694,7 @@ class TestTimeArgJoinDiscovery:
         planned = plan_query(query=query, bundle=bundle)
         attach = next(
             a for a in planned.regroup_attach_plans
-            if a.producer_root_dataset == "customers"
+            if a.producer_root == "customers"
         )
         prod_agg = next(
             s for s in attach.producer_plan.aggregate_slots

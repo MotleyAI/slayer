@@ -16,13 +16,12 @@ import yaml
 
 from slayer.core.models import DatasourceConfig
 from slayer.storage.base import StorageBackend
-from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
 from tests import _granularity_rename_fixtures as gran
 from tests import _stored_upgrade_fixtures as su
-from tests._upgrade_corpus import Corpus, online
+from tests._upgrade_corpus import Corpus, online, release_param
 
 CORPORA = {
     "v0_10_2": Corpus.load(release="v0_10_2", datasources=("shop", "cube", "lite"),
@@ -103,7 +102,7 @@ async def _assert_loads_never_write(storage: StorageBackend, monkeypatch: pytest
 
 
 @pytest.mark.parametrize("backend", ["yaml", "sqlite"])
-@pytest.mark.parametrize("release", sorted(CORPORA))
+@pytest.mark.parametrize("release", [release_param(r) for r in sorted(CORPORA)])
 async def test_loading_an_old_store_leaves_it_unchanged(
     release: str, backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -164,9 +163,9 @@ async def test_a_save_persists_the_upgraded_form(backend: str, tmp_path: Path) -
     assert orders is not None
     assert (await su.raw_doc(storage, "orders"))["version"] == 10
     await storage.save_dataset(orders)
-    stored = await su.raw_doc(storage, "orders")
-    assert stored["version"] == CURRENT_VERSIONS["SlayerModel"]
-    assert [f["name"] for f in stored["fields"]] == [f.name for f in orders.fields]
+    stored = await su.raw_ossie(storage, "orders")
+    su.assert_current(stored)
+    assert [f["name"] for f in stored["dataset"]["fields"]] == [f.name for f in orders.fields]
 
 
 async def test_opening_a_pre_v4_flat_layout_store_moves_its_files_only(tmp_path: Path) -> None:
@@ -180,3 +179,16 @@ async def test_opening_a_pre_v4_flat_layout_store_moves_its_files_only(tmp_path:
     YAMLStorage(base_dir=str(base))
     assert not (base / "models" / "orders.yaml").exists()
     assert yaml.safe_load((base / "models" / "demo" / "orders.yaml").read_text()) == flat
+
+
+async def test_opening_a_pre_v4_flat_layout_store_fills_an_empty_data_source(tmp_path: Path) -> None:
+    base = tmp_path / "store"
+    (base / "datasources").mkdir(parents=True)
+    (base / "datasources" / "demo.yaml").write_text(yaml.safe_dump({"name": "demo", "type": "sqlite", "version": 1}))
+    flat = {"version": 15, "name": "orders", "data_source": "", "sql_table": "orders",
+            "columns": [{"name": "status", "type": "TEXT"}]}
+    (base / "models").mkdir()
+    (base / "models" / "orders.yaml").write_text(yaml.safe_dump(flat, sort_keys=False))
+    YAMLStorage(base_dir=str(base))
+    assert not (base / "models" / "orders.yaml").exists()
+    assert yaml.safe_load((base / "models" / "demo" / "orders.yaml").read_text()) == {**flat, "data_source": "demo"}

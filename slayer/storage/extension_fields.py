@@ -14,6 +14,7 @@ from slayer.core.errors import AmbiguousReferenceError, UnconvertibleStoredQuery
 from slayer.core.models import SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.query import (
+    is_joined_relation,
     DatasetExtension,
     DatasetMetric,
     FieldRef,
@@ -22,7 +23,6 @@ from slayer.core.query import (
     QueryMetric,
     SlayerQuery,
     TimeDimension,
-    computed_dimension_name,
     extension_field_text,
     map_filter,
 )
@@ -37,7 +37,7 @@ from slayer.core.syntax import (
 )
 from slayer.core.warnings import ExtensionFieldInlinedWarning, SlayerExtensionFieldInlinedWarning
 from slayer.engine.extensions import QueryScope, query_scopes
-from slayer.sql.naming import expression_text_alias
+from slayer.engine.legacy_references import old_computed_dimension_name, old_metric_alias
 from slayer.storage.migrations import migrating_document
 from slayer.storage.document_keys import relationship_pairs
 
@@ -71,7 +71,7 @@ def inline_extension_fields(
 ) -> List[SlayerQuery]:
     """The raw stored ``stages`` (migrated, one query list) with every extension field inlined where it is used."""
     for stage in stages:
-        if isinstance(stage.get("population"), dict):
+        if isinstance(stage.get("population"), dict) and not is_joined_relation(stage["population"]):
             raise UnconvertibleStoredQueryError("an inline population")
     raw_columns = [_extension_fields(stage) for stage in stages]
     with migrating_document(document, stored=True):
@@ -170,8 +170,8 @@ class _Stage:
         dataset = self.scope.datasets[owner]
         stored = owner not in self.scope.siblings
         if raw.get("sql") is None:
-            if stored and not _visible(dataset, name):
-                raise UnconvertibleStoredQueryError(f"{what}, which names no visible field of {owner!r}")
+            if stored and not _declared(dataset, name):
+                raise UnconvertibleStoredQueryError(f"{what}, which names no field of {owner!r}")
             return _ExtensionField(owner=owner, name=name, tree=Ref(name=name), derived=False, label=raw.get("label"))
         if stored and dataset.get_field(name) is not None:
             raise UnconvertibleStoredQueryError(f"{what}, named like a field of {owner!r}")
@@ -292,7 +292,8 @@ class _Stage:
         ref = dim.ref
         if dim.is_computed or ref is None:
             text = self._text(dim.field, root=root)
-            return dim if text is None else QueryDimension(field=text, alias=dim.name, label=dim.label)
+            alias = dim.alias or old_computed_dimension_name(dim.template)
+            return dim if text is None else QueryDimension(field=text, alias=alias, label=dim.label)
         hit = self._hit(ref, root=root)
         if hit is None:
             return dim
@@ -308,7 +309,7 @@ class _Stage:
             text = self._text(td.field, root=root)
             if text is None:
                 return td
-            name, label = td.alias or computed_dimension_name(td.field), td.label
+            name, label = td.alias or old_computed_dimension_name(td.field), td.label
         return TimeDimension.model_validate({
             "field": text, "alias": name, "granularity": td.granularity, "date_range": td.date_range, "label": label,
         })
@@ -317,7 +318,7 @@ class _Stage:
         text = self._text(metric.metric, root=root) if metric.metric else None
         if text is None:
             return metric
-        alias = metric.alias or expression_text_alias(parse_expr(metric.metric)).replace(".", "__")
+        alias = metric.alias or old_metric_alias(metric.metric, root=None).replace(".", "__")
         return metric.model_copy(update={"metric": text, "alias": alias})
 
     def _extension_metric(self, metric: DatasetMetric, *, root: Optional[SlayerDataset]) -> DatasetMetric:
@@ -377,9 +378,9 @@ def extension_field_type(
     return stored_datatype(declared[found].get("type") or declared[found].get("datatype")) or DataType.STRING
 
 
-def _visible(dataset: SlayerDataset, name: str) -> bool:
-    field = dataset.get_field(name)
-    return field is not None and not field.hidden
+def _declared(dataset: SlayerDataset, name: str) -> bool:
+    """Whether ``dataset`` declares field ``name``; a hidden one counts, since hidden is only a listing."""
+    return dataset.get_field(name) is not None
 
 
 def _parts(ref: Any) -> Tuple[str, ...]:

@@ -1,7 +1,4 @@
-"""Result keys do not change with the canonical spelling (spec: aggregations/functional-form › Result keys are unchanged).
-
-Every key below was recorded on ``main`` before the colon spelling was removed.
-"""
+"""Result keys do not depend on the spelling (spec: aggregations/functional-form › Result keys are unchanged)."""
 
 from __future__ import annotations
 
@@ -9,8 +6,9 @@ from typing import Any
 
 import pytest
 
-from slayer.core.query import QueryDimension, SlayerQuery
+from slayer.core.query import SlayerQuery
 from tests._dev1920_fixtures import FISCAL_QUARTER, StoreFactory, make_store, run  # noqa: F401 — fixture
+from tests._dev2598_fixtures import folded
 
 MONTH = {"field": "orders.created_at", "granularity": "month"}
 
@@ -19,7 +17,7 @@ METRIC_KEYS = [
     ("sum(orders.amount)", "orders.amount_sum"),
     ("count(orders.*)", "orders._count"),
     ("sum(orders.amount) / count(orders.*)", "orders.amount_sum_count"),
-    ("sum(orders.amount) FILTER (WHERE orders.status = 'paid')", "orders.amount_sum_filter_where_status_paid"),
+    ("sum(orders.amount) FILTER (WHERE orders.status = 'paid')", "orders.amount_sum_filter_status_paid"),
     ('sum(orders."amount")', "orders.amount_sum"),
     ("sum(customers.regions.population)", "customers.regions.population_sum"),
     ("count(customers.*)", "customers._count"),
@@ -37,11 +35,11 @@ METRIC_KEYS = [
     # 48 characters: the longest name kept whole.
     ("sum(orders.amount) + sum(orders.price) + sum(orders.balance) + count(orders.*) + max(orders.price)",
      "orders.amount_sum_price_sum_balance_sum_count_price_max"),
-    # Over 48 characters: shortened with a hash of the canonical text.
+    # Over 48 characters: folded once, with a hash of the composed name.
     ("sum(orders.amount) + sum(orders.price) + sum(orders.balance) + count(orders.*) + max(orders.price) + min(orders.price)",
-     "orders.amount_sum_price_sum_balance_4ffaf4a2_rice_min"),
+     "orders." + folded("amount_sum_price_sum_balance_sum_count_price_max_price_min")),
     ("sum(orders.amount) FILTER (WHERE orders.status = 'paid' AND orders.region = 'North')",
-     "orders.amount_sum_filter_where_stat_5595a4a5_on_north"),
+     "orders.amount_sum_filter_status_paid_and_region_north"),
 ]
 
 #: (query fields, the result keys in order).
@@ -58,7 +56,7 @@ QUERY_KEYS = [
                  ["orders.concat_concat_status_region", "orders.amount_sum"], id="concat-dimension"),
     pytest.param({"metrics": ["sum(orders.amount)"],
                   "dimensions": ["case when sum(orders.amount, partition_by=orders.customer_id) > 50 then 'high' else 'other' end"]},
-                 ["orders.iif_amount_sum_partition_by_002eb04b_gh_other", "orders.amount_sum"],
+                 ["orders." + folded("iif_amount_sum_partition_by_customer_id_50_high_other"), "orders.amount_sum"],
                  id="hashed-dimension"),
     pytest.param({"metrics": ["sum(orders.amount)"], "dimensions": ["date_trunc('month', orders.created_at)"]},
                  ["orders.created_at", "orders.amount_sum"], id="date-trunc-dimension"),
@@ -71,11 +69,12 @@ QUERY_KEYS = [
 #: (unnamed computed-dimension expression, its auto-name).
 DIMENSION_NAMES = [
     ("sum(orders.amount, partition_by=orders.region)", "amount_sum_partition_by_region"),
-    ("count(*, partition_by=region)", "count_partition_by_region"),
+    ("count(*, partition_by=region)", "_count_partition_by_region"),
     ("case when sum(orders.amount, partition_by=orders.customer_id) > 50 then 'high' else 'other' end",
-     "iif_amount_sum_partition_by_002eb04b_gh_other"),
+     folded("iif_amount_sum_partition_by_customer_id_50_high_other")),
     ("case when sum(amount, partition_by=customer_id) > 50 and count(*, partition_by=customer_id) > 1 "
-     "then 'high' else 'other' end", "iif_amount_sum_partition_by_48b198e2_gh_other"),
+     "then 'high' else 'other' end",
+     folded("iif_amount_sum_partition_by_customer_id_50_and_count_partition_by_customer_id_1_high_other")),
 ]
 
 
@@ -96,8 +95,9 @@ async def test_query_keys(make_store: StoreFactory, fields: dict, keys: list[str
 
 
 @pytest.mark.parametrize(("expression", "name"), DIMENSION_NAMES)
-def test_computed_dimension_auto_name(expression: str, name: str) -> None:
-    assert QueryDimension(field=expression).name == name
+async def test_computed_dimension_auto_name(make_store: StoreFactory, expression: str,  # noqa: F811
+                                            name: str) -> None:
     [dim] = SlayerQuery.model_validate({"population": "orders", "dimensions": [expression]}).dimensions or []
     assert dim.ref is None
-    assert dim.name == name
+    keys = await _keys(make_store, {"dimensions": [expression], "metrics": ["count(orders.*)"]})
+    assert keys == [f"orders.{name}", "orders._count"]

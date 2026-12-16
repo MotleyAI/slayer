@@ -37,16 +37,27 @@ from slayer.core.models import (
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import ingest_datasource_idempotent
-from slayer.live_schema.schema_drift import IdempotentIngestResult
+from slayer.live_schema.schema_drift import IdempotentIngestResult, validate_datasource
+from slayer.live_schema.schema_scope import SchemaContext, resolve_ingest_scope
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.importers.column_types import LiveDatasource, LiveSource
 from slayer.database import client, engine_factory
 from slayer.database.client import ResultColumnType
 from slayer.sql.dialects import SnowflakeDialect
-from slayer.sql.dialects.reflection import TableLocation
+from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
 from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cast_fixtures import check_author_casts, check_try_cast_targets
+from tests._dotted_schema import (
+    ORDER_ROWS,
+    TABLE_COMMENT,
+    DottedSchemaChecks,
+    Seed,
+    check_answers_without_drift,
+    dotted_orders,
+    sql_client,
+)
+from tests._engine_helpers import owned_query_engine
 from tests._dev2120_fixtures import (
     DOCS_ROWS,
     LIB,
@@ -67,7 +78,11 @@ from tests._dev2018_fixtures import (
 )
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
+from tests.integration._json_cells import check_json_cells
 from tests.integration._one_request import MARKERS, PATHS, assert_one_request_each, run_three
+from tests.integration import _dev2458_matrix as dev2458
+from tests import _dev2530_fixtures as dev2530
+from tests._dev2457_matrix import WindowCase, check_case as check_window_case
 from tests._reserved_alias_probe import (
     SNOWFLAKE_KEYWORDS,
     keyword_universe,
@@ -413,7 +428,7 @@ def test_dev1933_regex_literal_model_column(sf_storage_with_datasets: StorageBac
     assert orders is not None
     run_sync(sf_storage_with_datasets.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
         *orders.fields,
-        DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(dialect="SNOWFLAKE", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]),
+        DatasetField(name="rx", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SNOWFLAKE", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]),
                datatype=DataType.FLOAT),
     ]})))
     result = run_sync(engine.execute(SlayerQuery(
@@ -1320,7 +1335,7 @@ def test_quoted_lowercase_table_ingests_types_and_queries(sf_datasource, sf_engi
                            include_tables=["lower_items"])
         model = run_sync(storage.get_dataset("lower_items"))
         assert model is not None
-        assert model.sql_table == f'{sf_transient_schema}."lower_items"'
+        assert model.sql_table == f'{sf_transient_schema.lower()}."lower_items"'
         tags = model.get_field("tags")
         assert tags is not None
         assert tags.element_type is DataType.INTEGER
@@ -1337,6 +1352,25 @@ def test_quoted_lowercase_table_ingests_types_and_queries(sf_datasource, sf_engi
             conn.commit()
 
 
+def test_a_foreign_key_to_a_quoted_lowercase_table_binds(sf_datasource, sf_engine, sf_transient_schema) -> None:
+    '''A foreign key to quoted ``"lower_parent"`` binds to it, not to an unquoted ``LOWER_PARENT``.'''
+    with sf_engine.connect() as conn:
+        conn.execute(sa.text('CREATE TABLE "lower_parent" (id NUMBER(38,0) PRIMARY KEY)'))
+        conn.execute(sa.text('CREATE TABLE lower_child (id NUMBER(38,0) PRIMARY KEY, '
+                             'parent_id NUMBER(38,0) REFERENCES "lower_parent"(id))'))
+        conn.commit()
+    try:
+        datasets = run_sync(_ingest(sf_datasource, schema=sf_transient_schema,
+                                    include_tables=["lower_parent", "lower_child"]))
+        child = next(d for d in datasets if d.name == "lower_child")
+        assert [r.to for r in child.relationships] == ["lower_parent"]
+    finally:
+        with sf_engine.connect() as conn:
+            conn.execute(sa.text('DROP TABLE IF EXISTS lower_child'))
+            conn.execute(sa.text('DROP TABLE IF EXISTS "lower_parent"'))
+            conn.commit()
+
+
 def test_join_cardinality_profiles_snowflake_keys(sf_storage_with_datasets) -> None:
     '''Profiling reads ``orders``/``customer_id`` as Snowflake folds them (``ORDERS``/``CUSTOMER_ID``).'''
     engine = SlayerQueryEngine(storage=sf_storage_with_datasets)
@@ -1346,3 +1380,244 @@ def test_join_cardinality_profiles_snowflake_keys(sf_storage_with_datasets) -> N
         engine.close()
     (finding,) = [f for f in report.findings if f.to == "customers"]
     assert finding.detected is RelationshipCardinality.MANY_TO_ONE
+
+
+# --------------------------------------------------------------------------- #
+# Spec: aggregations/distinct-and-percentiles — native PERCENTILE_DISC and APPROX_PERCENTILE.
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def _sf_dev2458_tables(sf_transient_schema: str):
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        cur.execute(f"USE SCHEMA {sf_transient_schema}")
+        for stmt in dev2458.statements(dialect="snowflake"):
+            cur.execute(stmt)
+        conn.commit()
+        yield
+    finally:
+        try:
+            for table in ("pq", "pq_items"):
+                cur.execute(f"DROP TABLE IF EXISTS {table}")
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+
+
+@pytest.mark.parametrize("check", [*dev2458.COMMON_CHECKS, dev2458.check_approx_types], ids=lambda c: c.__name__)
+def test_distinct_and_percentiles(_sf_dev2458_tables, sf_datasource: DatasourceConfig, tmp_path, check) -> None:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    run_sync(storage.save_datasource(sf_datasource))
+    for model in dev2458.datasets(data_source="sf_test", explicit_sql=True):
+        run_sync(storage.save_dataset(model))
+    run_sync(dev2458.run_check(check, storage=storage))
+
+
+# --------------------------------------------------------------------------- #
+# Spec: queries/window-functions — Snowflake runs or refuses every window shape it rejects.
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def _sf_window_tables(sf_transient_schema: str):
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        cur.execute(f"USE SCHEMA {sf_transient_schema}")
+        for stmt in dev2530.server_statements("snowflake"):
+            cur.execute(stmt)
+        conn.commit()
+        yield
+    finally:
+        try:
+            for table in ("w_orders", "w_scores", "w_ties"):
+                cur.execute(f"DROP TABLE IF EXISTS {table}")
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+
+
+@pytest.fixture
+def sf_windows(_sf_window_tables, sf_datasource: DatasourceConfig, tmp_path) -> SlayerQueryEngine:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    run_sync(storage.save_datasource(sf_datasource))
+    for model in dev2530.server_datasets(data_source=sf_datasource.name):
+        run_sync(storage.save_dataset(model.model_copy(update={
+            "fields": [c if c.expression else c.model_copy(update={"expression": c.name}) for c in model.fields]})))
+    return SlayerQueryEngine(storage=storage)
+
+
+@pytest.mark.parametrize("case", dev2530.OFFSET_CASES, ids=lambda c: c.case_id)
+def test_window_offset_functions(sf_windows: SlayerQueryEngine, case: WindowCase) -> None:
+    run_sync(check_window_case(sf_windows, case))
+
+
+@pytest.mark.parametrize("check", [dev2530.check_snowflake_value_functions, dev2530.check_peer_groups_share_a_value,
+                                   dev2530.check_orderless_peers, dev2530.check_snowflake_nth_value_refusal,
+                                   dev2530.check_measure_nth_value_over_ties],
+                         ids=lambda c: c.__name__)
+def test_window_frames(sf_windows: SlayerQueryEngine, check) -> None:
+    run_sync(check(sf_windows))
+
+
+# ---------------------------------------------------------------------------
+# A schema whose name holds a dot (spec: database/client-contract, models/table-names)
+# ---------------------------------------------------------------------------
+
+_SUFFIX = uuid.uuid4().hex[:8]
+#: Unique on the shared account; prefixed tables never collide with another schema's under ``--all-schemas``.
+_DOTTED_SEED = Seed(schema_name=f"sales.v1_{_SUFFIX}", prefix=f"d{_SUFFIX}_")
+
+
+def _dotted_ddl(seed: Seed) -> list[str]:
+    q, p = seed.quoted, seed.prefix
+    return [
+        f"CREATE TRANSIENT SCHEMA {q}",
+        f"CREATE TABLE {q}.{p}customers (id NUMBER(38,0) PRIMARY KEY, name TEXT)",
+        f"CREATE TABLE {q}.{p}orders (id NUMBER(38,0) PRIMARY KEY, "
+        f"customer_id NUMBER(38,0) REFERENCES {q}.{p}customers(id), code TEXT UNIQUE, amount NUMBER(38,0))",
+        f"INSERT INTO {q}.{p}customers VALUES (1, 'a'), (2, 'b')",
+        f"INSERT INTO {q}.{p}orders VALUES (1, 1, 'x', 10), (2, 2, 'y', 20)",
+        f"COMMENT ON TABLE {q}.{p}orders IS '{TABLE_COMMENT}'",
+        f"CREATE VIEW {q}.{p}orders_v AS SELECT * FROM {q}.{p}orders",
+    ]
+
+
+@pytest.fixture(scope="module")
+def dotted_ds(sf_transient_schema: str):
+    profile = _profile_or_skip()
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        if profile.get("database"):
+            cur.execute(f"USE DATABASE {profile['database']}")
+        for statement in _dotted_ddl(_DOTTED_SEED):
+            cur.execute(statement)
+        yield DatasourceConfig(name="sf_test", type="snowflake", connection_name=_CONNECTION_NAME,
+                               schema_name=sf_transient_schema)
+    finally:
+        try:
+            cur.execute(f"DROP SCHEMA IF EXISTS {_DOTTED_SEED.quoted} CASCADE")
+        finally:
+            cur.close()
+            conn.close()
+
+
+class TestSnowflakeDottedSchema(DottedSchemaChecks):
+    seed = _DOTTED_SEED
+
+    async def test_all_schemas_ingests_it(self, dotted_ds: DatasourceConfig, tmp_path) -> None:
+        """Spec: models/table-names › Every Tier-1 database that allows a dotted schema. Through the ingestion API,
+        not the CLI's exit code: other schemas on the shared account collide by name, which the scenario ignores."""
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        await storage.save_datasource(dotted_ds)
+        async with sql_client(dotted_ds) as client:
+            await ingest_datasource_idempotent(datasource=dotted_ds, storage=storage, client=client, all_schemas=True)
+        dataset = await dotted_orders(storage, ds=dotted_ds, seed=_DOTTED_SEED)
+        await check_answers_without_drift(storage, ds=dotted_ds, dataset=dataset)
+
+    async def test_a_dotted_default_schema(self, dotted_ds: DatasourceConfig, tmp_path) -> None:
+        """Spec: models/table-names › A dotted default schema on Snowflake."""
+        ds = DatasourceConfig.model_validate({**dotted_ds.model_dump(), "schema_name": _DOTTED_SEED.quoted})
+        async with sql_client(ds) as sql:
+            assert str(await sql.default_schema()) == _DOTTED_SEED.schema_name
+        orders = _DOTTED_SEED.orders
+        bare = SlayerDataset(name="orders", sql_table=orders, data_source=ds.name,
+                             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)])
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        async with owned_query_engine(storage=storage, datasources=[ds]) as engine:
+            await storage.save_dataset(bare)
+            response = await engine.execute(SlayerQuery.model_validate(
+                {"population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}]}))
+        assert [next(iter(row.values())) for row in response.data] == [ORDER_ROWS], response.data
+
+
+async def test_all_schemas_leaves_out_information_schema(sf_datasource: DatasourceConfig,
+                                                         sf_transient_schema: str) -> None:
+    """Spec: models/ingest-scope › Snowflake's INFORMATION_SCHEMA is never in an ``all_schemas`` scope."""
+    sql_client = client.SlayerSQLClient(datasource=sf_datasource)
+    try:
+        scope = await resolve_ingest_scope(client=sql_client, requested=None, all_schemas=True,
+                                           datasource_schema=None)
+    finally:
+        await sql_client.aclose()
+        sql_client.close()
+    ctx = SchemaContext(ds_type="snowflake")
+    in_scope = {ctx.identity(ref.location)[1] for ref in scope.schemas}
+    assert ctx.identity(SchemaLocation(name=sf_transient_schema))[1] in in_scope
+    assert "INFORMATION_SCHEMA" not in in_scope
+
+
+# ---------------------------------------------------------------------------
+# QUOTED_IDENTIFIERS_IGNORE_CASE (spec: models/table-names, models/schema-drift)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def sf_ignoring_case(sf_datasource: DatasourceConfig):
+    """``sf_datasource`` whose every connection the user set ``QUOTED_IDENTIFIERS_IGNORE_CASE`` on (never SLayer)."""
+    ds = sf_datasource.model_copy(update={"name": "sf_ignore_case"})
+    engine_factory.invalidate_engine(ds)
+    engine = engine_factory.get_engine(ds)
+
+    @event.listens_for(engine, "connect")
+    def _ignore_case(dbapi_conn: Any, _rec: Any) -> None:
+        cur = dbapi_conn.cursor()
+        try:
+            cur.execute("ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE = TRUE")
+        finally:
+            cur.close()
+
+    try:
+        yield ds
+    finally:
+        engine_factory.invalidate_engine(ds)
+
+
+def _mixed_orders(schema: str, ds: DatasourceConfig) -> SlayerDataset:
+    """``orders`` of ``schema`` (stored upper-case), spelled ``"Mixed".orders``."""
+    return SlayerDataset(name="orders", sql_table=f'"{schema.capitalize()}".orders', data_source=ds.name, fields=[
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
+        DatasetField(name="quantity", expression="quantity", datatype=DataType.INTEGER),
+    ])
+
+
+async def _sf_validate(ds: DatasourceConfig, datasets: list[SlayerDataset]) -> list:
+    sql_client = client.SlayerSQLClient(datasource=ds)
+    try:
+        return await validate_datasource(datasource=ds, datasets=datasets, client=sql_client)
+    finally:
+        await sql_client.aclose()
+        sql_client.close()
+
+
+async def test_quoted_identifiers_ignoring_case_compare_folded(sf_ignoring_case: DatasourceConfig,
+                                                              sf_transient_schema: str) -> None:
+    """Spec: models/schema-drift › Snowflake with quoted identifiers ignoring case."""
+    assert await _sf_validate(sf_ignoring_case, [_mixed_orders(sf_transient_schema, sf_ignoring_case)]) == []
+
+
+async def _sf_name_equality(ds: DatasourceConfig) -> Any:
+    sql_client = client.SlayerSQLClient(datasource=ds)
+    try:
+        return await sql_client.name_equality()
+    finally:
+        await sql_client.aclose()
+        sql_client.close()
+
+
+async def test_the_name_equality_follows_the_session_parameter(sf_ignoring_case: DatasourceConfig) -> None:
+    equality = await _sf_name_equality(sf_ignoring_case)
+    assert equality.schema_key("Mixed") == equality.schema_key("MIXED")
+
+
+async def test_the_name_equality_is_exact_by_default(sf_datasource: DatasourceConfig) -> None:
+    equality = await _sf_name_equality(sf_datasource)
+    assert equality.schema_key("Mixed") != equality.schema_key("MIXED")
+
+
+def test_json_column_cells_are_the_servers_json_text(sf_datasource: DatasourceConfig) -> None:
+    check_json_cells(
+        sf_datasource,
+        "SELECT PARSE_JSON('{\"a\":1}') AS o, PARSE_JSON('null') AS jn, NULL::VARIANT AS sn",
+    )

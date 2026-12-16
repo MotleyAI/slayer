@@ -56,7 +56,7 @@ Pass `client_factory=` to run every database access through your own client — 
 
 - A **dict** — a single query.
 - A **`SlayerQuery`** instance.
-- A **list of dicts or `SlayerQuery`** — a multi-stage DAG. Earlier stages are named sub-queries; the last entry is the root. Order doesn't matter (the engine auto-sorts). See [Query Lists](../concepts/queries.md#query-lists).
+- A **list of dicts or `SlayerQuery`** — a multi-stage DAG. Earlier stages are named sub-queries; the last entry is the root. Order doesn't matter (the engine auto-sorts). See [Query Lists](../concepts/saved-and-multistage-queries.md#query-lists).
 - A **string** — runs the backing query of a query-backed dataset by name.
 
 Each also takes `variables=` — runtime values for `{placeholders}`, overriding saved defaults.
@@ -114,11 +114,31 @@ text = await client.get_semantic_model("sales", data_source="mydb")  # the store
 
 # From an Ossie document (YAML/JSON text or a dict; name defaults to its own), or by moving standalone datasets in
 await client.create_semantic_model(data_source="mydb", content=open("sales.yaml").read())
-await client.create_semantic_model(data_source="mydb", name="sales", datasets=["orders", "customers"])
+await client.create_semantic_model(data_source="mydb", name="sales", datasets=["orders", "customers"], layout="flat")
+await client.edit_semantic_model("sales", data_source="mydb", layout="split",
+                                 metrics=[{"name": "aov", "expression": "SUM(orders.amount) / COUNT(orders.id)",
+                                           "label": "Average order value", "desired_direction": "higher_is_better"}])
 
 await client.replace_semantic_model("sales", data_source="mydb", content=new_text)
 await client.delete_semantic_model("sales", data_source="mydb")  # deletes its datasets too; False when absent
 ```
+
+### Ontologies and mappings
+
+Async methods, each with a `_sync` twin. See [Ontologies and mappings](../concepts/ontologies.md).
+
+```python
+name = await client.create_ontology(content=open("flights.ontology.yaml").read())   # stored under its own name
+notes = await client.create_ontology_mapping(data_source="flights", content=open("flights.mapping.yaml").read())
+await client.list_ontologies()                                  # [{"name": "Flights"}]
+await client.list_ontology_mappings(data_source="flights")      # [{"data_source": "flights", "name": "flights_mapping"}]
+text = await client.get_ontology("Flights")                     # the stored text; None when absent
+await client.replace_ontology_mapping("flights_mapping", data_source="flights", content=new_text)
+await client.delete_ontology_mapping("flights_mapping", data_source="flights")
+await client.delete_ontology("Flights")                         # refused while a mapping resolves against it
+```
+
+A refused document raises a `ValueError` listing every problem. `create_ontology`, `replace_ontology`, `create_ontology_mapping`, `replace_ontology_mapping`, `create_semantic_model` and `replace_semantic_model` take `warnings_out`, a list receiving the identifier and multiplicity mismatches the save touches, and, for ontology and mapping saves, the `not_evaluated` rule readings (without it they are Python warnings). `client.query` takes a concept query, a query object with `ontology` set ([Queries by concept](../concepts/ontologies.md#queries-by-concept)).
 
 ### Inspect
 
@@ -224,7 +244,9 @@ storage = YAMLStorage(base_dir="./slayer_data")
 engine = SlayerQueryEngine(storage=storage)
 
 result = engine.execute(query=query)
-# result.data      — list of row dicts
+# result.data      — list of row dicts; a JSON column's cell is a str holding the database's JSON text
+#                    (JSON null is the text "null"; parse it with json.loads); on an engine you pass as
+#                    sa_engine, cells are what its driver returns
 # result.columns   — list of column names
 # result.attributes — ResponseAttributes with .dimensions and .metrics dicts (column → FieldMetadata)
 #
