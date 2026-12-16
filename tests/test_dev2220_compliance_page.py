@@ -1,7 +1,7 @@
 """Spec: compatibility/ossie-compliance › The compliance page states what the gate proves.
 
 Its lists, per-engine Layer 1 and Layer 2 counts and claims equal the gate's declarations, and it names the vendored
-release tag and commit. It pins the vendored revision, so it does not run against a fetched corpus.
+release tag and commit. It pins the vendored revision, so it does not run against another corpus root.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from tests._ossie_gate import CORPUS_ENV, DISPLAY, TIER1, Declared, corpus_root,
 from tests._ossie_gate_suite import case_state, cases, query_cases
 
 pytestmark = pytest.mark.skipif(bool(os.environ.get(CORPUS_ENV)),
-                                reason="the page pins the vendored revision; a fetched corpus is not it")
+                                reason="the page pins the vendored revision; another corpus root is not it")
 
 PAGE = Path(__file__).resolve().parent.parent / "docs" / "interfaces" / "ossie-compliance.md"
 CAVEAT = "Expressions inside a query are subject to the listed Layer 1 gaps."

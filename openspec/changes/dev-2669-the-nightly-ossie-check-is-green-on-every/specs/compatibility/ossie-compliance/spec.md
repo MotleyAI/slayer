@@ -51,15 +51,11 @@ The Tier-1 databases SHALL be SQLite, DuckDB, Postgres, MySQL, ClickHouse, SQL S
 - **THEN** each metric yields SQL, or the typed error the corpus requirement names for it, identically in every dialect
 
 ### Requirement: One corpus root
-Every test that reads a file of the corpus SHALL read it from `$SLAYER_OSSIE_CORPUS` when it is set and from the vendored snapshot otherwise, including the spec text the Layer 1 completeness check reads, the expression fixtures, upstream's validator and every collection of documents, cases and rungs; only re-vendoring and the drift check's own tests read the vendored snapshot directly. Every test module that reads the corpus SHALL be selected by the scheduled runs' corpus selection without being listed by hand, and a check SHALL fail when a module reads a corpus file other than through the corpus root.
+Every test that reads a file of the corpus SHALL read it from `$SLAYER_OSSIE_CORPUS` when it is set and from the vendored snapshot otherwise, including the spec text the Layer 1 completeness check reads, the expression fixtures, upstream's validator and every collection of documents, cases and rungs; only re-vendoring and the drift check's own tests read the vendored snapshot directly. A check SHALL fail when a module reads a corpus file other than through the corpus root.
 
 #### Scenario: An alternate corpus is read by every suite
 - **WHEN** `$SLAYER_OSSIE_CORPUS` names a copy of the corpus holding an added construct, wide-table case, document and `invalid.txt` line
 - **THEN** the completeness check, the wide-table suite, the corpus suites and the expression-fixture check each collect the added item
-
-#### Scenario: A new corpus-reading test is selected
-- **WHEN** a test module is added that reads the corpus through the corpus root, directly or through a shared helper
-- **THEN** the scheduled runs' corpus selection collects it with no change to any workflow or list
 
 #### Scenario: A vendored path bypassing the root fails
 - **WHEN** a test module reads a file under the vendored snapshot by its path rather than through the corpus root
@@ -96,33 +92,6 @@ The compliance page SHALL claim Ossie Layer 3 under `conformance="ossie-l3"` on 
 - **WHEN** the provenance names an RC1 tag of 0.3.0 and its commit
 - **THEN** the page check fails unless the page names that tag and that commit, and fails again when the provenance moves to the 0.3.0 release tag until the page names the release tag and its commit
 
-### Requirement: The gate runs on pull requests, on a nightly schedule and on a weekly schedule
-Pull requests SHALL run the gate's in-process suites on the vendored snapshot: the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A and the mixed-case column on SQLite and DuckDB, the corpus and wide-table cases compiled in every Tier-1 dialect, the completeness check and the compliance-page check. A nightly workflow SHALL run, on the vendored snapshot, every corpus-reading suite on SQLite and DuckDB and in every Tier-1 dialect's compile check, and the gate's database suites (the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A and the mixed-case column) on every server Tier-1 database. A weekly workflow SHALL fetch the newest upstream release tag of apache/ossie and run every suite on every Tier-1 database with the fetched copy as corpus root; a run started by hand SHALL be able to fetch the vendored snapshot, the newest release tag or apache/ossie `main` instead. The newest release tag SHALL be the tag of the highest version among the tags whose name is a version `X.Y.Z`, with any prefix and an optional `-incubating` and `-rcN` suffix, a release ranking above its release candidates; the fetched copy SHALL be the commit that tag names. Each scheduled workflow SHALL fail unless every database's run passes, SQLite and DuckDB included; a run that skips a database, including for missing credentials, SHALL fail the workflow. The compliance-page check, which pins the vendored revision, SHALL NOT run against the fetched copy.
-
-#### Scenario: A skipped database fails the weekly run
-- **WHEN** the weekly run's Snowflake job skips for lack of credentials
-- **THEN** the workflow fails
-
-#### Scenario: A pull request runs no server database
-- **WHEN** a pull request's CI runs the gate
-- **THEN** it runs on SQLite and DuckDB and compiles in every Tier-1 dialect, and starts no database server
-
-#### Scenario: A DuckDB failure fails the nightly run
-- **WHEN** a Layer 1, query or wide-table cell fails on DuckDB in the nightly run while every server database passes
-- **THEN** the nightly workflow fails
-
-#### Scenario: The weekly run reads upstream's query cases
-- **WHEN** upstream holds the tags `osi-0.1.1-rc1`, a 0.3.0 RC1 tag and a 0.3.0 release tag
-- **THEN** the weekly run fetches the commit of the 0.3.0 release tag, and the query cases, their declaration check, the generated queries and Appendix A run on every Tier-1 database with it as corpus root
-
-#### Scenario: A run by hand reads upstream main
-- **WHEN** the workflow is started by hand naming upstream `main`
-- **THEN** every suite runs on every Tier-1 database with upstream `main` as corpus root
-
-#### Scenario: No release tag fails the fetch
-- **WHEN** upstream holds no tag whose name is a version
-- **THEN** the weekly run fails as a fetch failure
-
 ### Requirement: The corpus is vendored at one upstream commit
 The corpus provenance SHALL name exactly one apache/ossie commit, and, when that commit is the one an upstream release tag names, that tag; every vendored file SHALL be that commit's blob at its path. Re-vendoring SHALL refresh every managed path at once; no re-vendor of a part of the corpus SHALL exist. The schema copies the package ships SHALL equal the corpus's copies, except a copy held at an earlier revision while the issue that aligns SLayer with it is open; that copy's identity check SHALL be a strict expected failure naming the issue.
 
@@ -139,7 +108,7 @@ The corpus provenance SHALL name exactly one apache/ossie commit, and, when that
 - **THEN** its identity check with the corpus copy is a strict expected failure naming that issue, which fails the run once the two copies agree
 
 ### Requirement: The corpus drift check compares the managed set
-The drift check SHALL compare the corpus provenance with the managed set at an upstream revision, the newest upstream release tag unless one is named: every upstream file under a managed path that the corpus lacks, every vendored file upstream no longer has, every vendored file whose upstream content differs and every listed file missing from the corpus SHALL each be reported by path, and any of them SHALL fail the check as drift. A newest release tag other than the tag the provenance names SHALL be reported and SHALL fail the check as drift. A difference in the schema's formatting alone SHALL NOT be drift. The check SHALL fail as a fetch failure, distinct from drift, only when an upstream request fails, returns an incomplete listing, or finds no release tag.
+The drift check SHALL compare the corpus provenance with the managed set at an upstream revision, the newest upstream release tag unless one is named. The newest release tag SHALL be the tag of the highest version among the tags whose name is a version `X.Y.Z`, with any prefix and an optional `-incubating` and `-rcN` suffix, a release ranking above its release candidates; the compared revision SHALL be the commit that tag names. Every upstream file under a managed path that the corpus lacks, every vendored file upstream no longer has, every vendored file whose upstream content differs and every listed file missing from the corpus SHALL each be reported by path, and any of them SHALL fail the check as drift. A newest release tag other than the tag the provenance names SHALL be reported and SHALL fail the check as drift. A difference in the schema's formatting alone SHALL NOT be drift. The check SHALL fail as a fetch failure, distinct from drift, only when an upstream request fails, returns an incomplete listing, or finds no release tag.
 
 #### Scenario: A file upstream removed
 - **WHEN** a vendored file is absent from upstream's tree at the compared revision
@@ -177,7 +146,36 @@ The drift check SHALL compare the corpus provenance with the managed set at an u
 - **WHEN** the tree request fails, or returns a truncated listing
 - **THEN** the check fails as a fetch failure
 
+#### Scenario: No release tag fails the fetch
+- **WHEN** upstream holds no tag whose name is a version
+- **THEN** the check fails as a fetch failure
+
+## REMOVED Requirements
+
+### Requirement: The gate runs on pull requests, on a nightly schedule and on a weekly schedule
+**Reason**: SLayer tracks a frozen Ossie release and re-vendors at the next one; no scheduled run reads upstream between releases.
+**Migration**: replaced by "The gate runs on pull requests and on a nightly schedule"; a new upstream release is found by the drift check.
+
 ## ADDED Requirements
+
+### Requirement: The gate runs on pull requests and on a nightly schedule
+Pull requests SHALL run the gate's in-process suites on the vendored snapshot: the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A and the mixed-case column on SQLite and DuckDB, the corpus and wide-table cases compiled in every Tier-1 dialect, the completeness check and the compliance-page check. A nightly workflow SHALL run, on the vendored snapshot, the gate's in-process suites on SQLite and DuckDB and in every Tier-1 dialect's compile check, and the gate's database suites (the Layer 1 construct table, the wide-table cases, the query cases, the generated Layer 2 queries, Appendix A and the mixed-case column) on every server Tier-1 database. No run SHALL fetch apache/ossie: the gate reads the vendored snapshot, which changes only by re-vendoring. The nightly workflow SHALL fail unless every database's run passes, SQLite and DuckDB included; a run that skips a database, including for missing credentials, SHALL fail the workflow.
+
+#### Scenario: A skipped database fails the nightly run
+- **WHEN** the nightly run's Snowflake job skips for lack of credentials
+- **THEN** the workflow fails
+
+#### Scenario: A pull request runs no server database
+- **WHEN** a pull request's CI runs the gate
+- **THEN** it runs on SQLite and DuckDB and compiles in every Tier-1 dialect, and starts no database server
+
+#### Scenario: A DuckDB failure fails the nightly run
+- **WHEN** a Layer 1, query or wide-table cell fails on DuckDB in the nightly run while every server database passes
+- **THEN** the nightly workflow fails
+
+#### Scenario: No run reads upstream
+- **WHEN** the compliance workflow runs, on its schedule or by hand
+- **THEN** every job reads the vendored snapshot and none fetches apache/ossie
 
 ### Requirement: The pinned release has no wide-table or query-case gap
 At the release the provenance names, every wide-table case and every query case of the corpus SHALL be declared pass on every Tier-1 database under every conformance it runs under, except a wide-table row case's run under the default conformance that the gate's rules declare refused; no wide-table or query-case cell SHALL be declared gap.

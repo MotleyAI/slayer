@@ -31,7 +31,6 @@ from tests._checked_setup import checked_setup
 from tests._dev1824_fixtures import make_exec_engine
 from tests._run_wide import run_wide_dir
 from tests._jaffle_generator import JaffleGeneratorSpy
-from tests._ossie_corpus_readers import corpus_reading_modules
 from tests._usage_reporting_capture import CaptureServer
 
 if TYPE_CHECKING:
@@ -207,7 +206,6 @@ def _dispose_engines_at_session_end() -> Iterator[None]:
 # on the unit suite. CI runs the two suites separately (`-m "not integration"` vs
 # `-m integration`), so this per-item downgrade never reaches the unit gate.
 _INTEGRATION_DIR = os.path.join(os.path.dirname(__file__), "integration")
-_TESTS_DIR = Path(__file__).resolve().parent
 _SQLITE_GATE_RELAXATIONS = (
     "default:unclosed database:ResourceWarning",
     "default:Exception ignored while finalizing database connection"
@@ -215,17 +213,11 @@ _SQLITE_GATE_RELAXATIONS = (
 )
 
 
-def pytest_collection_modifyitems(config, items) -> None:
-    # The marker only selects: derive it (parsing every test module) only for a run selecting by it.
-    selects = "ossie_corpus" in (config.getoption("markexpr", default="") or "")
-    corpus_readers = corpus_reading_modules(_TESTS_DIR) if selects else set()
+def pytest_collection_modifyitems(items) -> None:
     for item in items:
         if str(item.path).startswith(_INTEGRATION_DIR + os.sep):
             for spec in _SQLITE_GATE_RELAXATIONS:
                 item.add_marker(pytest.mark.filterwarnings(spec))
-        module = getattr(item, "module", None)
-        if module is not None and module.__name__ in corpus_readers:
-            item.add_marker(pytest.mark.ossie_corpus)
 
 
 @pytest.fixture(autouse=True)

@@ -1,5 +1,5 @@
-"""Spec: compatibility/ossie-compliance › The gate runs on pull requests, on a nightly schedule and on a weekly
-schedule: the scheduled workflow's shape."""
+"""Spec: compatibility/ossie-compliance › The gate runs on pull requests and on a nightly schedule: the scheduled
+workflow's shape."""
 
 from __future__ import annotations
 
@@ -16,8 +16,13 @@ from tests._ossie_gate import CORPUS_ENV, corpus_root
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ossie-compliance.yml"
-UPSTREAM_ACTION = ROOT / ".github" / "actions" / "ossie-upstream" / "action.yml"
-SELECTION = '-m "ossie_corpus and not integration"'
+#: The gate's in-process suites, which the nightly in-process job names.
+GATE_SUITES = frozenset({
+    "tests/test_ossie_gate.py", "tests/test_ossie_gate_compile.py", "tests/test_dev2394_validity.py",
+    "tests/test_dev2243_corpus.py", "tests/test_dev2243_wide_table_oracle.py", "tests/test_ossie_query_cases.py",
+    "tests/test_ossie_l2_differential.py", "tests/test_ossie_l2_appendix.py",
+    "tests/test_dev2446_required_constructs.py", "tests/test_dev2217_filter.py",
+})
 
 
 def _workflow() -> dict[Any, Any]:
@@ -29,25 +34,32 @@ def _run(job: str) -> str:
     return " ".join(step["run"] for step in steps if "pytest" in step.get("run", ""))
 
 
-def test_the_in_process_job_runs_on_every_schedule() -> None:
-    """A DuckDB failure fails the nightly run: the in-process job runs nightly as well as weekly."""
+def test_the_workflow_runs_nightly_only() -> None:
+    triggers = _workflow()[True]
+    assert [entry["cron"] for entry in triggers["schedule"]] == ["17 18 * * *"]
+    assert not (triggers["workflow_dispatch"] or {}).get("inputs")
+
+
+def test_no_run_reads_upstream() -> None:
+    """No run reads upstream: every job reads the vendored snapshot."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "ossie-upstream" not in text
+    assert CORPUS_ENV not in text
+    assert not (ROOT / ".github" / "actions" / "ossie-upstream").exists()
+
+
+def test_the_in_process_job_runs_on_every_run() -> None:
+    """A DuckDB failure fails the nightly run."""
     job = _workflow()["jobs"]["in-process"]
     assert "if" not in job
-    assert all("if" not in step for step in job["steps"] if "pytest" in step.get("run", ""))
+    assert all("if" not in step for step in job["steps"])
 
 
-def test_a_fetched_corpus_is_fetched_by_ref() -> None:
-    """The weekly run reads upstream's newest release tag; a run by hand may name main."""
-    for name in ("in-process", "server"):
-        (step,) = [s for s in _workflow()["jobs"][name]["steps"] if s.get("uses") == "./.github/actions/ossie-upstream"]
-        assert "ref" in step.get("with", {}), name
-        assert "if" in step, name
-
-
-def test_the_in_process_job_selects_the_corpus_suites_by_marker() -> None:
+def test_the_in_process_job_runs_the_gate_suites() -> None:
     command = _run("in-process")
-    assert SELECTION in command
-    assert not re.findall(r"tests/\S+\.py", command), "the selection names no file"
+    assert set(re.findall(r"tests/\S+\.py", command)) == GATE_SUITES
+    assert all((ROOT / suite).is_file() for suite in GATE_SUITES)
+    assert '-m "not integration"' in command
     assert re.search(r"-n logical\b", command)
     assert "--dist loadscope" in command
     assert "--timeout=600" in command
@@ -65,25 +77,11 @@ def test_every_run_requires_the_in_process_job() -> None:
     assert '[[ "$SERVER" == "success" ]]' in script
 
 
-def test_a_run_by_hand_names_the_corpus() -> None:
-    """A run by hand reads upstream main."""
-    inputs = _workflow()[True]["workflow_dispatch"]["inputs"]
-    assert inputs["corpus"]["options"] == ["vendored", "release", "main"]
-    assert inputs["corpus"]["default"] == "vendored"
-
-
-def test_the_upstream_action_fetches_the_newest_release_tag_or_main() -> None:
-    action = yaml.safe_load(UPSTREAM_ACTION.read_text(encoding="utf-8"))
-    assert "ref" in action["inputs"]
-    commands = " ".join(step.get("run", "") for step in action["runs"]["steps"])
-    assert "scripts/ossie_schema_drift.py --newest-release" in commands
-
-
 def test_the_server_job_runs_the_gate_module() -> None:
     assert re.findall(r"tests/\S+\.py", _run("server")) == ["tests/integration/test_integration_ossie_gate.py"]
 
 
-def test_the_page_check_does_not_run_against_a_fetched_corpus() -> None:
+def test_the_page_check_does_not_run_against_another_corpus() -> None:
     run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rs",
                           "tests/test_dev2220_compliance_page.py"],
                          cwd=ROOT, env={**os.environ, CORPUS_ENV: str(corpus_root())}, capture_output=True, text=True,

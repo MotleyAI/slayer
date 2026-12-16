@@ -1,14 +1,11 @@
-"""Which test modules read the Ossie corpus: those whose imports inside ``tests`` reach the corpus-root module; and
-which bypass that root by naming the vendored snapshot's path."""
+"""Which test modules bypass the Ossie corpus root by naming the vendored snapshot's path."""
 
 from __future__ import annotations
 
 import ast
-import functools
 from pathlib import Path
 
 ROOT_MODULE = "tests._ossie_gate"
-ROOT_NAMES = frozenset({"corpus_root"})
 #: Modules that read the vendored snapshot by design: the corpus root itself and the drift check's own tests.
 VENDORED_READERS = frozenset({ROOT_MODULE, "tests.test_ossie_schema_drift"})
 #: Modules naming the snapshot's path without reading it: this check and its tests, and pytest's ignored directories
@@ -28,42 +25,6 @@ def _modules(tests: Path) -> dict[str, Path]:
         parts = relative.parts[:-1] if relative.name == "__init__" else relative.parts
         out[".".join(parts)] = path
     return out
-
-
-def _imports(tree: ast.AST, *, known: set[str]) -> set[str]:
-    """The modules of ``known`` an AST imports: ``import a.b``, ``from a import b`` (``a.b`` when a module). From the
-    root module only ``corpus_root`` counts: its other names (engines, cell states) read no corpus."""
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                parts = alias.name.split(".")
-                found |= {".".join(parts[:n]) for n in range(1, len(parts) + 1)}
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            names = {alias.name for alias in node.names}
-            if node.module != ROOT_MODULE or ROOT_NAMES & names:
-                found.add(node.module)
-            found |= {f"{node.module}.{name}" for name in names}
-    return found & known
-
-
-@functools.cache
-def _graph(tests: Path) -> dict[str, frozenset[str]]:
-    modules = _modules(tests)
-    known = set(modules)
-    return {name: frozenset(_imports(ast.parse(path.read_text(encoding="utf-8")), known=known))
-            for name, path in modules.items()}
-
-
-def corpus_reading_modules(tests: Path) -> set[str]:
-    """Every module under ``tests`` that is, or imports directly or through other test modules, the corpus root."""
-    graph = _graph(tests)
-    reading = {ROOT_MODULE} & set(graph)
-    while True:
-        grown = reading | {name for name, imported in graph.items() if imported & reading}
-        if grown == reading:
-            return reading
-        reading = grown
 
 
 def _bypasses(tree: ast.AST) -> list[int]:

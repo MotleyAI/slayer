@@ -6,8 +6,6 @@ and a newest release tag other than the one the provenance names. `GITHUB_TOKEN`
 requests. Exit 0 = no drift, 1 = drift (each file named, diffs printed), 2 = an upstream request failed, listed an
 incomplete tree, or upstream has no release tag.
 
-`--newest-release` prints upstream's newest release tag and the commit it names. Exit 0, or 2 as above.
-
 `--harvest <checkout> [--out DIR]` runs upstream `validation/test_validate.py` and `validation/tests/` through
 `uv run` with `ossie_harvest_plugin.py`, writing every semantic-model document they pass to `validate_document` and
 upstream accepts to DIR (default: the corpus `harvested/`), and every ontology and mapping case they validate to
@@ -563,17 +561,10 @@ def cli(argv: list[str]) -> int:
     mode.add_argument("--vendor", type=Path, metavar="CHECKOUT", help="an apache/ossie checkout to re-vendor from")
     parser.add_argument("--out", type=Path, help="where harvested documents (default: the corpus harvested/) or the "
                                                   "vendored corpus (default: the corpus) go")
-    mode.add_argument("--newest-release", action="store_true", help="print upstream's newest release tag and commit")
     parser.add_argument("--ref", help="the drift check's upstream revision (default: the newest release tag)")
     args = parser.parse_args(argv)
-    if args.ref is not None and (args.harvest is not None or args.vendor is not None or args.newest_release):
+    if args.ref is not None and (args.harvest is not None or args.vendor is not None):
         parser.error("--ref names the drift check's revision")
-    if args.newest_release:
-        newest = _resolve_newest()
-        if newest is None:
-            return EXIT_FETCH
-        print(*newest)
-        return EXIT_SAME
     if args.harvest is not None:
         return harvest(checkout=args.harvest.resolve(), out=(args.out or HARVESTED).resolve())
     if args.vendor is not None:

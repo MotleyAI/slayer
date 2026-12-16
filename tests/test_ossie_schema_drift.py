@@ -273,20 +273,6 @@ def test_no_qualifying_tag_has_no_newest_release() -> None:
     assert drift_check.newest_release(drift_check.release_tags(_ls_remote({"nightly": SHA}))) is None
 
 
-def test_the_cli_names_the_newest_release_tag_and_its_commit(monkeypatch: pytest.MonkeyPatch,
-                                                             capsys: pytest.CaptureFixture[str]) -> None:
-    _upstream_tags(monkeypatch, _ls_remote({TAG: "1" * 40, RELEASE: RELEASE_SHA}))
-    code, out = _check(capsys, "--newest-release")
-    assert code == drift_check.EXIT_SAME
-    assert out.split() == [RELEASE, RELEASE_SHA]
-
-
-def test_the_cli_fails_the_fetch_without_a_release_tag(monkeypatch: pytest.MonkeyPatch,
-                                                       capsys: pytest.CaptureFixture[str]) -> None:
-    _upstream_tags(monkeypatch, "")
-    assert _check(capsys, "--newest-release")[0] == drift_check.EXIT_FETCH
-
-
 def test_a_file_upstream_removed_is_drift(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
                                           capsys: pytest.CaptureFixture[str]) -> None:
     _local(monkeypatch, tmp_path)

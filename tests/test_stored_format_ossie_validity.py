@@ -118,7 +118,7 @@ def test_the_split_model_schema_takes_references_in_datasets_only() -> None:
 
 
 @pytest.mark.skipif(bool(os.environ.get(CORPUS_ENV)),
-                    reason="pins the vendored revision; a fetched corpus has no provenance")
+                    reason="pins the vendored revision; another corpus root may have no provenance")
 def test_the_vendored_multi_file_schemas_match_their_provenance() -> None:
     provenance = yaml.safe_load((PR827 / "provenance.yaml").read_text(encoding="utf-8"))
     assert provenance["repository"] == "apache/ossie"

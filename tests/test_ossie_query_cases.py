@@ -54,7 +54,7 @@ def _case(tmp_path: Path, query: str, header: list[str], *rows: list[str]) -> su
 # The vendored scripts
 # --------------------------------------------------------------------------- #
 @pytest.mark.skipif(bool(os.environ.get(CORPUS_ENV)),
-                    reason="pins the vendored revision; a fetched corpus has no provenance")
+                    reason="pins the vendored revision; another corpus root may have no provenance")
 def test_the_corpus_holds_the_query_scripts_and_their_provenance() -> None:
     """The scripts are present and recorded."""
     names = [p.stem for p in (corpus_root() / "compliance" / "query").glob("*.ost")]

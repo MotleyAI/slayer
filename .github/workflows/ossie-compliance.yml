@@ -1,25 +1,15 @@
 name: Ossie compliance (scheduled)
 
-# The Ossie compliance gate on every Tier-1 database. PRs run only its in-process suites (SQLite, DuckDB, every
-# dialect's compile) in full-tier.yml's unit job.
-# - Nightly: every corpus-reading suite in-process (the ossie_corpus marker, derived from each module's imports) and
-#   the gate on every server engine, on the vendored corpus; red means SLayer regressed.
-# - Weekly: the same against apache/ossie's newest release tag; red alone means upstream released: re-vendor
-#   tests/fixtures/ossie_corpus at the tag and adjust the gate's declarations. The compliance-page check pins the
-#   vendored revision and skips itself.
-# - By hand: the vendored corpus, the newest release tag, or apache/ossie main.
-# Each run fails unless every job passed; a skipped engine (e.g. missing secrets) fails it.
+# The Ossie compliance gate on every Tier-1 database, on the vendored corpus (tests/fixtures/ossie_corpus); red means
+# SLayer regressed. PRs run only its in-process suites (SQLite, DuckDB, every dialect's compile) in full-tier.yml's
+# unit job.
+# - Nightly, or by hand: the gate's in-process suites, named below, and the gate on every server engine.
+# No run fetches apache/ossie: the corpus changes only by re-vendoring at a release, which ossie-schema-drift.yml
+# signals. Each run fails unless every job passed; a skipped engine (e.g. missing secrets) fails it.
 on:
   schedule:
     - cron: "17 18 * * *"
-    - cron: "41 5 * * 1"
   workflow_dispatch:
-    inputs:
-      corpus:
-        description: vendored (as nightly), release (the newest upstream release tag, as weekly) or main
-        type: choice
-        options: [vendored, release, main]
-        default: vendored
 
 permissions:
   contents: read
@@ -37,14 +27,13 @@ jobs:
         with:
           python-version: "3.11"
 
-      - if: github.event.schedule == '41 5 * * 1' || (inputs.corpus != '' && inputs.corpus != 'vendored')
-        uses: ./.github/actions/ossie-upstream
-        with:
-          ref: ${{ github.event.schedule == '41 5 * * 1' && 'release' || inputs.corpus }}
-
-      - name: Run every corpus-reading suite in-process
+      - name: Run the gate's in-process suites
         run: >-
-          poetry run pytest tests -m "ossie_corpus and not integration" -n logical --dist loadscope --timeout=600
+          poetry run pytest -m "not integration" -n logical --dist loadscope --timeout=600
+          tests/test_ossie_gate.py tests/test_ossie_gate_compile.py tests/test_dev2394_validity.py
+          tests/test_dev2243_corpus.py tests/test_dev2243_wide_table_oracle.py tests/test_ossie_query_cases.py
+          tests/test_ossie_l2_differential.py tests/test_ossie_l2_appendix.py tests/test_dev2446_required_constructs.py
+          tests/test_dev2217_filter.py
 
   server:
     runs-on: ubuntu-latest
@@ -69,11 +58,6 @@ jobs:
           snowflake-private-key: ${{ secrets.SNOWFLAKE_PRIVATE_KEY }}
           gcp-project-id: ${{ secrets.GCP_PROJECT_ID }}
           gcp-sa-key-b64: ${{ secrets.GCP_SA_KEY_B64 }}
-
-      - if: github.event.schedule == '41 5 * * 1' || (inputs.corpus != '' && inputs.corpus != 'vendored')
-        uses: ./.github/actions/ossie-upstream
-        with:
-          ref: ${{ github.event.schedule == '41 5 * * 1' && 'release' || inputs.corpus }}
 
       - name: Run the compliance gate on ${{ matrix.engine }}
         timeout-minutes: 30
