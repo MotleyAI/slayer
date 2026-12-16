@@ -592,26 +592,31 @@ def _warn_unnamed_parallel_edges(
             )
 
 
-def _write_sample_fields(
-    col: dict[str, Any],
+def _write_dataset_sample(
+    data: dict[str, Any],
     *,
+    data_source: str,
+    dataset_name: str,
+    field_name: str,
     sampled: str | None,
     sampled_values: list[str] | None,
     distinct_count: int | None,
 ) -> None:
-    """Write ``sampled``/``sampled_values``/``distinct_count`` into a field dict in place (``None`` pops the key, non-None writes it); shared by every backend's ``update_field_sampled``."""
-    if sampled is None:
-        col.pop("sampled", None)
-    else:
-        col["sampled"] = sampled
-    if sampled_values is None:
-        col.pop("sampled_values", None)
-    else:
-        col["sampled_values"] = sampled_values
-    if distinct_count is None:
-        col.pop("distinct_count", None)
-    else:
-        col["distinct_count"] = distinct_count
+    """Write a field's sample keys into stored dataset dict ``data`` in place (``None`` pops a key); shared by every
+    backend's ``update_field_sampled``."""
+    version = data.get("version")
+    fields_key = keys_for(entity="SlayerModel", version=version if isinstance(version, int) else 1).fields
+    col = next((c for c in data.get(fields_key) or [] if isinstance(c, dict) and c.get("name") == field_name), None)
+    if col is None:
+        raise ValueError(
+            f"update_field_sampled: field {field_name!r} not found "
+            f"on dataset {dataset_name!r} in datasource {data_source!r}."
+        )
+    for key, value in (("sampled", sampled), ("sampled_values", sampled_values), ("distinct_count", distinct_count)):
+        if value is None:
+            col.pop(key, None)
+        else:
+            col[key] = value
 
 
 #: The versions below which a stored document's custom-granularity calls are bucket calls.

@@ -480,13 +480,13 @@ def _renamed_in(node: Any, *, path: tuple[Any, ...], rename: Rename) -> None:
 
 
 def _key_spans(node: Any, *, path: tuple[Any, ...], rename: Rename, out: list[tuple[int, int, str, str]]) -> None:
-    """``(line, column, key, new key)`` of every key of round-trip tree ``node`` that ``rename`` respells."""
+    """``(line, offset, key, new key)`` of every key of round-trip tree ``node`` that ``rename`` respells."""
     if isinstance(node, CommentedMap):
         for key in node:
             new = rename(path, key)
             if new is not None and new != key and new not in node:
-                line, column = node.lc.key(key)
-                out.append((line, column, key, new))
+                line, offset = node.lc.key(key)
+                out.append((line, offset, key, new))
             _key_spans(node[key], path=(*path, key), rename=rename, out=out)
     elif isinstance(node, CommentedSeq):
         for i, value in enumerate(node):
@@ -497,13 +497,13 @@ def _respelled(text: str, spans: list[tuple[int, int, str, str]]) -> str | None:
     """``text`` with each span's key written as its new key, plain or in its own quotes; ``None`` when one is not
     found where it is."""
     lines = text.splitlines(keepends=True)
-    for line, column, key, new in sorted(spans, reverse=True):
-        rest = lines[line][column:]
+    for line, offset, key, new in sorted(spans, reverse=True):
+        rest = lines[line][offset:]
         quote = rest[:1] if rest[:1] in ("'", '"') else ""
         written = f"{quote}{key}{quote}"
         if not rest.startswith(written):
             return None
-        lines[line] = lines[line][:column] + f"{quote}{new}{quote}" + rest[len(written):]
+        lines[line] = lines[line][:offset] + f"{quote}{new}{quote}" + rest[len(written):]
     return "".join(lines)
 
 

@@ -11,12 +11,14 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
+from slayer.storage import yaml_storage
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
@@ -146,6 +148,32 @@ async def test_a_concurrent_edit_of_an_old_shape_ontology_is_not_overwritten(
     assert result.code == 1, result
     assert any(FLIGHTS in line and "conflict" in line.lower() for line in (result.out + result.err).splitlines())
     assert await storage._get_ontology_text_impl(name=FLIGHTS) == edited
+
+
+def test_a_yaml_ontology_edit_racing_the_upgrade_write_waits_for_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = asyncio.run(stored("yaml", tmp_path))
+    edited = OLD_FLIGHTS.replace("description: Ontology of flights", "description: Edited meanwhile. Ontology of flights")
+    other = YAMLStorage(base_dir=store_path(storage))
+    write = yaml_storage._atomic_write_text
+    racers: list[threading.Thread] = []
+
+    def write_racing_an_edit(*, path: str, text: str, **kwargs: Any) -> None:
+        if text == CURRENT_FLIGHTS and not racers:
+            racer = threading.Thread(target=lambda: asyncio.run(other._save_ontology_text_impl(name=FLIGHTS, text=edited)))
+            racers.append(racer)
+            racer.start()
+            racer.join(timeout=0.5)
+            assert racer.is_alive(), "the edit landed inside the upgrade's compare-and-swap"
+        write(path=path, text=text, **kwargs)
+
+    monkeypatch.setattr(yaml_storage, "_atomic_write_text", write_racing_an_edit)
+    result = upgrade(store_path(storage))
+    [racer] = racers
+    racer.join()
+    monkeypatch.undo()
+    assert result.code == 0, result
+    assert asyncio.run(storage._get_ontology_text_impl(name=FLIGHTS)) == edited
 
 
 @pytest.mark.parametrize("kind", STORAGES)

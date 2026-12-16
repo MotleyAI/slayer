@@ -26,7 +26,7 @@ from slayer.storage.base import (
     DATASOURCE_NAME,
     StorageBackend,
     _validate_path_component,
-    _write_sample_fields,
+    _write_dataset_sample,
     without_none,
 )
 from slayer.storage.content_fingerprint import stat_key
@@ -40,7 +40,6 @@ from slayer.storage.sidecar_embedding_store import (
 from slayer.storage.sqlite_conn import open_connection, transaction
 from slayer.storage.migrations import stamp_stored
 from slayer.storage.v4_migration import migrate_sqlite_schema, sqlite_schema_pending
-from slayer.storage.document_keys import keys_for
 
 
 _PRIORITY_KEY = "datasource_priority"
@@ -758,23 +757,8 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                     f"{data_source!r} not found."
                 )
             data = json.loads(row[0])
-            version = data.get("version")
-            fields_key = keys_for(entity="SlayerModel", version=version if isinstance(version, int) else 1).fields
-            cols = data.get(fields_key) or []
-            for col in cols:
-                if isinstance(col, dict) and col.get("name") == field_name:
-                    _write_sample_fields(
-                        col,
-                        sampled=sampled,
-                        sampled_values=sampled_values,
-                        distinct_count=distinct_count,
-                    )
-                    break
-            else:
-                raise ValueError(
-                    f"update_field_sampled: field {field_name!r} not found "
-                    f"on dataset {dataset_name!r} in datasource {data_source!r}."
-                )
+            _write_dataset_sample(data, data_source=data_source, dataset_name=dataset_name, field_name=field_name,
+                                  sampled=sampled, sampled_values=sampled_values, distinct_count=distinct_count)
             conn.execute(
                 _UPDATE_DATASET,
                 (json.dumps(data), data_source, dataset_name),
