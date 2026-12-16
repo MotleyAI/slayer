@@ -66,4 +66,4 @@
 ## 7. Gates
 
 - [x] 7.1 `openspec validate dev-2499-array-agg-keeps-sqls-meaning-a-null-element-is --strict`, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline), `poetry run la-arch-check`, and the local test scope pass.
-- [ ] 7.2 Before merge: if DEV-2452 merged first, reconcile `models/stored-upgrade` › "Stored documents in an earlier form SLayer wrote upgrade" with its text.
+- [x] 7.2 Before merge: if DEV-2452 merged first, reconcile `models/stored-upgrade` › "Stored documents in an earlier form SLayer wrote upgrade" with its text.
