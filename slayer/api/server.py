@@ -367,13 +367,16 @@ class _DeprecationHeaderMiddleware:
 
 
 def _transport_security(host: str) -> TransportSecuritySettings | None:
-    """The DNS-rebinding check the MCP SDK builds for a loopback ``host``; none for any other bind."""
+    """The SDK's DNS-rebinding check for a loopback ``host``, portless loopback hosts admitted; none for any other bind."""
     if host not in ("127.0.0.1", "localhost", "::1"):
         return None
     return TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
-        allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
-        allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
+        allowed_hosts=["127.0.0.1", "127.0.0.1:*", "localhost", "localhost:*", "[::1]", "[::1]:*"],
+        allowed_origins=[
+            "http://127.0.0.1", "http://127.0.0.1:*", "http://localhost", "http://localhost:*",
+            "http://[::1]", "http://[::1]:*",
+        ],
     )
 
 

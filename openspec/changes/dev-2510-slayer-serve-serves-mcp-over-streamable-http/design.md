@@ -50,8 +50,9 @@ mcp SDK 2.3.0 facts (verified in `.venv`):
    calls `warn_deprecated(…, removal="3.0")` once per `GET /mcp/sse` connection. (codex)
 8. **Stderr line once per process** — `deprecations_on_one_line` (wrapping every CLI command) shows each distinct
    text once, so `slayer serve` prints one line however many SSE connections arrive. (default)
-9. **Bind-host check on every route** — the fresh manager gets the same `TransportSecuritySettings` the SDK builds
-   for a loopback `host`; 421 scenarios cover exact `/mcp`, `/mcp/` and the SSE paths. (codex)
+9. **Bind-host check on every route** — the fresh manager gets the `TransportSecuritySettings` the SDK builds for a
+   loopback `host`, plus the portless loopback hosts and origins its wildcard-port patterns miss; 421 scenarios cover
+   exact `/mcp`, `/mcp/` and the SSE paths. (codex)
 10. **Alignment with DEV-2695..2698** — end-to-end tests assert `query` is among the listed tools, never the exact
     list (DEV-2698 may add an `ai_context` edit tool; DEV-2695 changes dataset tool arguments); docs edits stay in the
     Transports section of `docs/reference/mcp.md`; the SSE deprecation follows the same 2.0-deprecation /

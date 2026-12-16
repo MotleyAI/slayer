@@ -196,10 +196,16 @@ class TestSseHost:
         app = create_app(storage=YAMLStorage(base_dir=str(tmp_path)), host="127.0.0.1")
         assert _post_message(app, host="127.0.0.1:5143") != 421
 
+    @pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+    def test_loopback_bind_admits_a_portless_loopback_host(self, tmp_path: Path, host: str) -> None:
+        app = create_app(storage=YAMLStorage(base_dir=str(tmp_path)), host="127.0.0.1")
+        assert _post_message(app, host=host) != 421
 
-def _post_initialize(app: Any, *, path: str, host: str) -> int:
+
+def _post_initialize(app: Any, *, path: str, host: str, origin: str | None = None) -> int:
+    headers = {**POST_HEADERS, "Host": host, **({"Origin": origin} if origin else {})}
     with TestClient(app, follow_redirects=False) as client:
-        response = client.post(path, json=INITIALIZE, headers={**POST_HEADERS, "Host": host})
+        response = client.post(path, json=INITIALIZE, headers=headers)
     return response.status_code
 
 
@@ -218,3 +224,12 @@ class TestStreamableHttpHost:
     def test_loopback_bind_admits_a_loopback_host(self, tmp_path: Path) -> None:
         app = create_app(storage=YAMLStorage(base_dir=str(tmp_path)), host="127.0.0.1")
         assert _post_initialize(app, path="/mcp", host="127.0.0.1:5143") == 200
+
+    @pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+    def test_loopback_bind_admits_a_portless_loopback_host_and_origin(self, tmp_path: Path, host: str) -> None:
+        app = create_app(storage=YAMLStorage(base_dir=str(tmp_path)), host="127.0.0.1")
+        assert _post_initialize(app, path="/mcp", host=host, origin=f"http://{host}") == 200
+
+    def test_loopback_bind_refuses_a_foreign_origin(self, tmp_path: Path) -> None:
+        app = create_app(storage=YAMLStorage(base_dir=str(tmp_path)), host="127.0.0.1")
+        assert _post_initialize(app, path="/mcp", host="localhost", origin="http://evil.example") == 403
