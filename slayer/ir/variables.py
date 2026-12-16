@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import Any, Dict, List, Optional, Tuple
 
 from slayer.core.date_only import date_comparisons
+from slayer.core.errors import VariableError
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.syntax import bind_variables, has_bindings, variable_names
@@ -239,9 +240,14 @@ def dataset_needs_substitution_pass(dataset: SlayerDataset) -> bool:
     )
 
 
-def dataset_placeholder_names(dataset: SlayerDataset) -> set:
-    """Every ``{var}`` a dataset's Mode-A surfaces and saved metric expressions read."""
-    out: set = {name for m in dataset.metrics for name in variable_names(m.text)}
+def metric_placeholder_names(metric: DatasetMetric) -> set:
+    """Every ``{var}`` a saved metric's expression reads, bound or not."""
+    return set(variable_names(metric.template))
+
+
+def dataset_placeholder_names(dataset: SlayerDataset, *, metrics: bool = True) -> set:
+    """Every ``{var}`` a dataset's Mode-A surfaces read, and with ``metrics`` its saved metric expressions."""
+    out: set = {name for m in dataset.metrics for name in metric_placeholder_names(m)} if metrics else set()
     for text in _mode_a_surfaces(dataset):
         if text:
             bare, blocked = extract_variable_refs(text)
@@ -308,11 +314,26 @@ def _substituted_fields(
     return out
 
 
+def _substituted_metric_entry(metric: DatasetMetric, variables: Dict[str, Any]) -> DatasetMetric:
+    """``metric`` bound on its own; on a missing value its template, carrying the error for a read to raise."""
+    if not _metric_needs_pass(metric):
+        return metric
+    try:
+        return metric.substituted(bind_variables(metric.text, variables), variables=variables)
+    except VariableError as exc:
+        return metric.unbound(exc)
+
+
 def _substituted_metrics(metrics: List[DatasetMetric], variables: Dict[str, Any]) -> List[DatasetMetric]:
-    return [
-        m.substituted(bind_variables(m.text, variables), variables=variables) if _metric_needs_pass(m) else m
-        for m in metrics
-    ]
+    return [_substituted_metric_entry(m, variables) for m in metrics]
+
+
+def bind_dataset_metrics(dataset: SlayerDataset, *, variables: Dict[str, Any]) -> SlayerDataset:
+    """Copy of ``dataset`` with only its saved metric expressions bound, each on its own."""
+    if not any(_metric_needs_pass(m) for m in dataset.metrics):
+        return dataset
+    variables = coerce_declared_list_variables(variables, list_valued=list_valued_variable_names(dataset))
+    return dataset.model_copy(update={"metrics": _substituted_metrics(dataset.metrics, variables)})
 
 
 def bind_extension_metrics(*, query: SlayerQuery, variables: Dict[str, Any]) -> SlayerQuery:
@@ -330,6 +351,8 @@ __all__ = [
     "apply_variables_to_query",
     "dataset_needs_substitution_pass",
     "dataset_placeholder_names",
+    "metric_placeholder_names",
+    "bind_dataset_metrics",
     "bind_extension_metrics",
     "substitute_dataset_sql_surfaces",
     "extract_placeholder_names",

@@ -14,6 +14,7 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.errors import UnresolvedPlaceholderError, VariableError
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -84,7 +85,8 @@ class TestReadThroughARelationship:
         assert [r["customers.id"] for r in resp.data] == expected
 
     async def test_a_fields_missing_variable_never_blocks_a_metric(self, exec_engine) -> None:
-        scaled = DatasetField(name="scaled", datatype=DataType.FLOAT, sql="amount * {k}")
+        scaled = DatasetField(name="scaled", datatype=DataType.FLOAT, expression=ExpressionObject(nonportable_dialects=[
+            DialectEntry(dialect=d, expression="amount * {k}") for d in ("DUCKDB", "SQLITE")]))
         await exec_engine.save_dataset(_orders(fields=[scaled]))
         for floor, expected in ((100, 0), (40, 2)):
             resp = await run(exec_engine, population="customers", metrics=["customers.orders.big_orders"],
@@ -209,7 +211,7 @@ class TestTheDeferredFailureSurvivesEveryCopy:
     async def test_a_stage_that_rebinds_the_dataset(self, engine) -> None:
         await refused(engine, self._stage(metric="customers.orders.tagged", variables={"floor": 40}))
         resp = await engine.execute(self._stage(metric="customers.orders.big_orders", variables={"floor": 30}))
-        assert {r["s.id"]: r["s.v"] for r in resp.data} == {1: 1, 2: 2, 3: None}
+        assert {r["s.id"]: r["s.v"] for r in resp.data} == {1: 1, 2: 2, 3: 0}
 
     async def test_a_spliced_stage(self, engine) -> None:
         await _saved_while_st_defaulted(engine, [SlayerDataset.model_validate({
@@ -221,7 +223,7 @@ class TestTheDeferredFailureSurvivesEveryCopy:
         given = await run(engine, population="qt", dimensions=["qt.id", "qt.v"], variables={"st": "ok"})
         assert {r["qt.id"]: r["qt.v"] for r in given.data} == {1: 3, 2: 2, 3: 1}
         resp = await run(engine, population="qbig", dimensions=["qbig.id", "qbig.v"])
-        assert {r["qbig.id"]: r["qbig.v"] for r in resp.data} == {1: 1, 2: 2, 3: None}
+        assert {r["qbig.id"]: r["qbig.v"] for r in resp.data} == {1: 1, 2: 2, 3: 0}
 
     @pytest.mark.parametrize(("population", "home"), [("orders", "orders"), ("customers", "customers.orders")])
     async def test_a_query_extensions_metric(self, engine, population: str, home: str) -> None:
@@ -260,4 +262,5 @@ def test_the_unresolved_placeholder_suggestion() -> None:
     msg = str(UnresolvedPlaceholderError(name="k", expression="amount > {k}"))
     assert "relationship" not in msg, msg
     assert "variables" in msg, msg
-    assert "{{" in msg and "}}" in msg, msg
+    assert "{{" in msg, msg
+    assert "}}" in msg, msg
