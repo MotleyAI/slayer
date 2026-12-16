@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence, Set as AbstractSet
 from typing import Any, Protocol, TypeVar
 
 import sqlglot
@@ -128,16 +128,19 @@ def field_translation(entries: Sequence[_Dialected], *, target: str) -> Translat
     return _translate([e for e in entries if _token(e.dialect) != _token(target)], target=target, check=check)
 
 
-def _unknown_aggregations(parsed: Any) -> list[str]:
+def _unknown_aggregations(parsed: Any, *, declared: AbstractSet[str]) -> list[str]:
     return list(dict.fromkeys(
         n.agg for n in walk_parsed(parsed) if isinstance(n, AggCall) and n.library_error is None
-        and normalize_aggregation_name(n.agg) not in BUILTIN_AGGREGATIONS and n.agg.lower() not in GRANULARITY_NAMES))
+        and normalize_aggregation_name(n.agg) not in BUILTIN_AGGREGATIONS and n.agg.lower() not in GRANULARITY_NAMES
+        and n.agg.casefold() not in declared))
 
 
-def metric_translation(entries: Sequence[_Dialected], *, target: str | None = None) -> Translation:
+def metric_translation(entries: Sequence[_Dialected], *, target: str | None = None,
+                       aggregations: Iterable[str] = ()) -> Translation:
     """The portable text a load gives a metric with no ``sql``: ``ANSI_SQL`` or the ``target`` entry as written, else
-    another entry rendered as Ossie SQL; a text SLayer cannot read, or calling a function it does not know, is
-    skipped."""
+    another entry rendered as Ossie SQL; a text SLayer cannot read, or calling a function it does not know (neither
+    built in nor among ``aggregations``, the datasets' declared ones), is skipped."""
+    declared = {a.casefold() for a in aggregations}
 
     def check(candidate: Candidate, tree: exp.Expr) -> tuple[str | None, str | None]:
         verbatim = candidate.dialect == ANSI_SQL or (target is not None and candidate.dialect == _token(target))
@@ -148,7 +151,7 @@ def metric_translation(entries: Sequence[_Dialected], *, target: str | None = No
             return None, f"calls {exc.name}, which SLayer does not know"
         except ValueError as exc:
             return None, f"is not an expression SLayer reads: {exc}"
-        unknown = _unknown_aggregations(parsed)
+        unknown = _unknown_aggregations(parsed, declared=declared)
         if unknown:
             return None, f"calls {', '.join(unknown)}, which SLayer does not know"
         return text, None

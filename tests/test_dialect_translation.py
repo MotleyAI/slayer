@@ -13,9 +13,11 @@ from typing import Any
 import pytest
 import yaml
 
+from slayer.core import slayer_extension as ext
 from slayer.core.errors import UnevaluableEntityError
-from slayer.core.models import DatasourceConfig
+from slayer.core.models import Aggregation, DatasourceConfig
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.sql.ossie_dialects import source_digest
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev2175_fixtures import by_id, datasource, entry, seed
 from tests._dev2243_fixtures import DS, dataset, document_text, field, importer_module, make_storage, store_document
@@ -160,6 +162,29 @@ async def test_a_metrics_own_dialect_entry_is_tried_before_other_entries(dialect
     text = orders_text(metrics={"p": only(("SNOWFLAKE", "SUM(amount) * 2"), ("DUCKDB", "SUM(amount) * 3"))})
     async with doc_engine(dialect=dialect, text=text) as engine:
         assert await metric_total(engine, "p") == pytest.approx(total)
+
+
+def declaring(dialect: str, aggregation: Aggregation) -> dict[str, Any]:
+    """A ``SLAYER`` entry on ``orders`` declaring ``aggregation``."""
+    payload = ext.DatasetPayload(entity="orders", source=ext.SourceStructure(sql_table="orders"),
+                                 aggregations=[aggregation])
+    return ext.encode(payload, ossie=source_digest("orders", reader=dialect))
+
+
+@pytest.mark.parametrize("dialect", BACKENDS)
+async def test_a_metrics_translation_may_call_a_declared_aggregation(dialect: str) -> None:
+    doubled = Aggregation(name="doubled_total", expression="SUM({value}) * 2")
+    text = document_text(datasets=[dataset(
+        "orders", primary_key=["id"], nonportable_extensions=[declaring(dialect, doubled)],
+        metrics=[{"name": "dt", "expression": only(("ANSI_SQL", "doubled_total(amount)"))}],
+        fields=[field("id", datatype="Integer"), field("amount", datatype="Integer")])],
+        metrics=[{"name": "mdt", "expression": only(("ANSI_SQL", "DOUBLED_TOTAL(orders.amount)"))}])
+    async with doc_engine(dialect=dialect, text=text) as engine:
+        assert await warning_on(engine, "dt") is None
+        assert await metric_total(engine, "dt") == pytest.approx(70)
+        [mdt] = await engine.storage.list_model_scoped_metrics(DS)
+        # The translation keeps it; the model-metric check still refuses a declared aggregation (DEV-2702).
+        assert "does not know" not in (mdt.load_warning or "")
 
 
 @pytest.mark.parametrize("dialect", BACKENDS)

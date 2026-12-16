@@ -83,7 +83,17 @@ def _held_field(field: dict[str, Any], *, target: str) -> dict[str, Any]:
     return out
 
 
-def _held_metric(metric: dict[str, Any], *, home: str, target: str) -> dict[str, Any]:
+def _aggregations(dataset: Any) -> list[str]:
+    """The aggregations ``dataset``'s ``SLAYER`` entry declares."""
+    data = slayer_data(dataset) if isinstance(dataset, dict) else None
+    try:
+        payload = ext.decode(data) if data is not None else None
+    except ValueError:
+        return []
+    return [a.name for a in payload.aggregations] if isinstance(payload, ext.DatasetPayload) else []
+
+
+def _held_metric(metric: dict[str, Any], *, home: str, target: str, aggregations: list[str]) -> dict[str, Any]:
     payload, matched = _payload(metric)
     if payload is not None and not (matched and isinstance(payload, ext.MetricPayload)):
         return metric
@@ -95,7 +105,7 @@ def _held_metric(metric: dict[str, Any], *, home: str, target: str) -> dict[str,
     else:
         try:
             loaded, problem = runnable_metric(OssieExpression.model_validate(metric.get("expression") or {}),
-                                              target=target)
+                                              target=target, aggregations=aggregations)
         except ValueError:
             return metric
         text = portable_text(loaded)
@@ -156,8 +166,10 @@ def _held_dataset(dataset: Any, *, reader: str, target: str) -> Any:
     if not isinstance(dataset, dict):
         return dataset
     home = str(dataset.get("name"))
+    aggregations = _aggregations(dataset)
     out = _held_members(dataset, "fields", lambda f: _held_field(f, target=target))
-    out = _held_members(out, "metrics", lambda m: _held_metric(m, home=home, target=target))
+    out = _held_members(out, "metrics", lambda m: _held_metric(m, home=home, target=target,
+                                                               aggregations=aggregations))
     return _held_dataset_payload(out, reader=reader)
 
 
@@ -197,7 +209,9 @@ def held_collects(document: Any, *, ds_type: str | None, reader: str) -> Any:
     target = ossie_token(ds_type)
     out = _held_members(document, "datasets", lambda d: _held_dataset(d, reader=reader, target=target))
     names = [d["name"] for d in out.get("datasets") or [] if isinstance(d, dict) and isinstance(d.get("name"), str)]
-    out = _held_members(out, "metrics", lambda m: _held_metric(m, home=_model_home(m, datasets=names), target=target))
+    declared = [a for d in out.get("datasets") or [] for a in _aggregations(d)]
+    out = _held_members(out, "metrics", lambda m: _held_metric(m, home=_model_home(m, datasets=names), target=target,
+                                                               aggregations=declared))
     return _held_document_payload(out)
 
 
