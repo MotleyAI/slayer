@@ -245,7 +245,7 @@ class TestUndeclaredWarning:
             resp, texts = await _run(engine, q(
                 dimensions=[d("orders.ordered_at", "a1"), d("orders.ordered_at", "a2"), d("hour(orders.ordered_at)", "h")],
                 metrics=[m("max(orders.ordered_at)", "latest")],
-                filter=["orders.ordered_at >= '2025-01-01 00:00:00'"], time_zone=NY))
+                filters=["orders.ordered_at >= '2025-01-01 00:00:00'"], time_zone=NY))
         assert _identities(resp) == [("orders", "ordered_at")]
         assert len(texts) == 1
 

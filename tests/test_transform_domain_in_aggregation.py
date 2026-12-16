@@ -122,7 +122,7 @@ async def test_a_windowed_parameter_reads_the_transforms_cells(backend: str) -> 
 # Filter and order positions
 # --------------------------------------------------------------------------- #
 async def test_a_filter_reads_the_metric_position_value(backend: str) -> None:
-    resp = await _city_on(backend, RC, _mt(f"sum({A})"), filter=[f"max({RANK}) = 2"])
+    resp = await _city_on(backend, RC, _mt(f"sum({A})"), filters=[f"max({RANK}) = 2"])
     _assert_cells(_by(resp, RC), {("North", "A"): 35, ("North", "B"): 70})
 
 

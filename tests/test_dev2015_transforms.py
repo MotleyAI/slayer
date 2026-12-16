@@ -73,7 +73,7 @@ class TestCustomSteps:
     @MODULE_LOOP
     async def test_streaks_count_custom_buckets(self, cg) -> None:
         resp = await cg.execute(SlayerQuery.model_validate({
-            "population": "events", "filter": ["events.series = 'streak'"],
+            "population": "events", "filters": ["events.series = 'streak'"],
             "time_dimensions": [{"field": "events.ts", "granularity": "sprint"}],
             "metrics": [m("consecutive_periods(count(events.*) > 0)", "cp")],
         }))

@@ -232,7 +232,7 @@ def test_a_metric_with_a_variable_in_where_and_order_by(client: TestClient) -> N
     rows = _rows(client, "orders(variables: {floor: 100, %s}, where: {big_orders: {gt: 0}}, "
                          "orderBy: [{big_orders: DESC}, {status: ASC}]) { status big_orders }" % _GIVEN)
     want = _rest(client, dimensions=["orders.status"], metrics=["orders.big_orders"],
-                 filter=["orders.big_orders > 0"],
+                 filters=["orders.big_orders > 0"],
                  order=[{"field": "orders.big_orders", "direction": "desc"},
                         {"field": "orders.status", "direction": "asc"}],
                  variables={"floor": 100, "max_amount": 1000, "wanted": "paid"})

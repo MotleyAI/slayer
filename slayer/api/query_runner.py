@@ -43,7 +43,7 @@ class QueryRequest(BaseModel):
     # A string entry is the ``date_trunc('<unit>', expr)`` form, coerced downstream by
     # ``SlayerQuery``.
     time_dimensions: list[str | dict[str, Any]] | None = None
-    filter: str | list[str] | None = None
+    filters: str | list[str] | None = None
     order: list[dict[str, Any]] | None = None
     limit: int | None = None
     offset: int | None = None
@@ -150,9 +150,10 @@ def cap_leaf(query: SlayerQuery | SetQuery | dict[str, Any], *, rows: int) -> tu
 
 def cap_rows(result: SlayerResponse, *, rows: int, hint: str) -> None:
     """Keep the first ``rows`` rows of a capped query's result, announcing a cut with a truncation warning."""
-    if len(result.data) <= rows:
+    if result.row_count <= rows:
         return
     result.data = result.data[:rows]
+    result.rows = result.rows[:rows]
     result.warnings = [*result.warnings, ResponseTruncationWarning(returned_rows=rows, hint=hint)]
 
 

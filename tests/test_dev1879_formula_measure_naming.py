@@ -209,7 +209,7 @@ class TestRawFormulaReferences:
             _q(
                 metrics=["sum(mart.logo_churn) / sum(mart.logo_bop)"],
                 dimensions=["mart.region"],
-                filter=["sum(mart.logo_churn) / sum(mart.logo_bop) > 0.1"],
+                filters=["sum(mart.logo_churn) / sum(mart.logo_bop) > 0.1"],
             )
         )
         assert "mart.logo_churn_sum_logo_bop_sum" in resp.columns

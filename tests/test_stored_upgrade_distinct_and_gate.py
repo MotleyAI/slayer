@@ -49,7 +49,7 @@ def _query(*, version: int, **fields: Any) -> SlayerQuery:
 class TestVersions:
     def test_versions_bumped(self) -> None:
         assert CURRENT_VERSIONS["SlayerModel"] == 34
-        assert CURRENT_VERSIONS["SlayerQuery"] == 22
+        assert CURRENT_VERSIONS["SlayerQuery"] == 23
         assert CURRENT_VERSIONS["DatasourceConfig"] == 5
         assert CURRENT_VERSIONS["Memory"] == 17
 
@@ -75,7 +75,7 @@ class TestDistinctRewrite:
     def test_query_fields(self, stored: str, loaded: str) -> None:
         query = _query(version=8, measures=[stored], filters=[f"{stored} > 1"])
         assert [m.metric for m in query.metrics or []] == [loaded]
-        assert query.filter == [f"{loaded} > 1"]
+        assert query.filters == [f"{loaded} > 1"]
 
     def test_saved_query_stage(self) -> None:
         doc = {"version": 17, "name": "rev_q", "data_source": DS,
@@ -221,7 +221,7 @@ class TestOldGrammarGate:
         with _messages(caplog) as messages:
             query = _query(version=6, name="gate_q", filters=[BETWEEN, 'status == "paid"'],
                            dimensions=[{"expression": "status | region", "name": "tag"}])
-        assert query.filter == [BETWEEN, "status = 'paid'"]
+        assert query.filters == [BETWEEN, "status = 'paid'"]
         assert [d.field for d in query.dimensions or []] == ["status || region"]
         assert _warned(messages, document="gate_q", field=(BETWEEN, "filters")), messages
 
@@ -231,7 +231,7 @@ class TestOldGrammarGate:
         with _messages(caplog) as messages:
             mem = Memory.model_validate(memory_v2(memory_id="m_gate", version=4, query=query))
         assert mem.query is not None
-        assert mem.query.filter == [BETWEEN]
+        assert mem.query.filters == [BETWEEN]
         assert [m.metric for m in mem.query.metrics or []] == ["sum(a || b)"]
         assert _warned(messages, document="m_gate", field=(BETWEEN, "filters")), messages
         assert _warned(messages, document="m_gate", field=("sum(a || b)", "ab")), messages

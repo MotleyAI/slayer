@@ -91,7 +91,7 @@ def main():
     result = engine.execute_sync(query=SlayerQuery(
         population="orders",
         metrics=[COUNT_METRIC, QUANTITY_SUM_METRIC],
-        filter=["orders.status = 'completed'"],
+        filters=["orders.status = 'completed'"],
     ))
     row = result.data[0]
     print(f"  Completed: {row['orders._count']} orders, {row['orders.quantity_sum']} units")

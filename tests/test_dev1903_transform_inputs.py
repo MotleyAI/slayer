@@ -133,7 +133,7 @@ class TestTraversal:
     def test_filter_position(self):
         measures = [QueryMetric(metric="sum(sales.revenue)", alias="r")]
         with pytest.raises(ValueError) as ei:
-            _plan(metrics=measures, filter=["cumsum(sales.weight) > 0"])
+            _plan(metrics=measures, filters=["cumsum(sales.weight) > 0"])
         assert _row_leaf_op(str(ei.value)) == "cumsum"
 
     def test_projected_leaf_exempt(self):

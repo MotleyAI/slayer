@@ -85,7 +85,7 @@ evaluate them as the two requirements above give, then remove duplicate rows.
 
 ### Requirement: The default conformance reads WHERE and HAVING as one filter
 Under `slayer`, a `WHERE` or `HAVING` predicate that reads a measure, an `AGG` call or an aggregate SHALL be
-accepted in either clause and SHALL filter as a native query's `filter` holding that predicate does
+accepted in either clause and SHALL filter as a native query's `filters` holding that predicate does
 (`queries/semantics`): a predicate over row values restricts rows before aggregation, one over aggregated
 values restricts groups after it, and one typed as neither fails with the native typing error.
 

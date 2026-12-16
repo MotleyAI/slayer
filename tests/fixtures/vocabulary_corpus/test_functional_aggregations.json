@@ -124,7 +124,7 @@
     "dimensions": [
      "status"
     ],
-    "filter": [
+    "filters": [
      "sum(revenue) > 0"
     ]
    }

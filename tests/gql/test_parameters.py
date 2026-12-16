@@ -342,9 +342,9 @@ def test_a_filter_with_a_parameter(client: TestClient, runs: list[dict[str, Any]
     rows = _orders(client, "orders(where: {aggregate: {share_above: {threshold: 40, amount: {gt: 0.3}}}}, "
                            "orderBy: [{status: ASC}]) { status }")
     run = _ran(runs)
-    assert run["body"].filter == ["share_above(orders.amount, threshold={__slayer_w0}) > {__slayer_w1}"]
+    assert run["body"].filters == ["share_above(orders.amount, threshold={__slayer_w0}) > {__slayer_w1}"]
     assert run["variables"] == {"__slayer_w0": 40.0, "__slayer_w1": 0.3}
-    want = _rest(client, dimensions=["orders.status"], filter=["share_above(orders.amount, threshold=40) > 0.3"],
+    want = _rest(client, dimensions=["orders.status"], filters=["share_above(orders.amount, threshold=40) > 0.3"],
                  order=[{"field": "orders.status", "direction": "asc"}])
     assert [[r["status"]] for r in rows] == want
 
@@ -359,9 +359,9 @@ def test_an_order_with_a_parameter(client: TestClient, runs: list[dict[str, Any]
 
 def test_defaults_without_a_parameter_key(client: TestClient, runs: list[dict[str, Any]]) -> None:
     rows = _orders(client, "orders(where: {aggregate: {trimmed_mean: {amount: {gt: 70}}}}) { status }")
-    assert _ran(runs)["body"].filter == ["trimmed_mean(orders.amount) > {__slayer_w0}"]
+    assert _ran(runs)["body"].filters == ["trimmed_mean(orders.amount) > {__slayer_w0}"]
     assert [[r["status"]] for r in rows] == _rest(
-        client, dimensions=["orders.status"], filter=["trimmed_mean(orders.amount) > 70"]) == [["open"]]
+        client, dimensions=["orders.status"], filters=["trimmed_mean(orders.amount) > 70"]) == [["open"]]
 
 
 def test_a_required_parameter_key(client: TestClient, runs: list[dict[str, Any]]) -> None:
@@ -374,7 +374,7 @@ def test_the_same_call_in_the_selection_and_the_filter(client: TestClient, runs:
                     "{ status aggregate { share_above(threshold: 40) { amount } } }")
     run = _ran(runs)
     assert _metrics(run) == ["share_above(orders.amount, threshold={__slayer_w0})"]
-    assert run["body"].filter == ["share_above(orders.amount, threshold={__slayer_w0}) > {__slayer_w1}"]
+    assert run["body"].filters == ["share_above(orders.amount, threshold={__slayer_w0}) > {__slayer_w1}"]
 
 
 def test_parameter_keys_and_no_leaf_in_order_by(client: TestClient, runs: list[dict[str, Any]]) -> None:
@@ -386,14 +386,14 @@ def test_parameter_keys_and_no_leaf_in_order_by(client: TestClient, runs: list[d
 def test_parameter_keys_and_no_field_in_where(client: TestClient, runs: list[dict[str, Any]]) -> None:
     rows = _orders(client, "orders(where: {aggregate: {trimmed_mean: {high: 100}}}) { status }")
     assert len(rows) == 2
-    assert not _ran(runs)["body"].filter
+    assert not _ran(runs)["body"].filters
 
 
 def test_two_field_keys_share_the_parameter(client: TestClient, runs: list[dict[str, Any]]) -> None:
     _orders(client, "orders(where: {aggregate: {trimmed_mean: {high: 100, amount: {gt: 20}, quantity: {lt: 3}}}}) "
                     "{ status }")
     run = _ran(runs)
-    assert run["body"].filter == ["trimmed_mean(orders.amount, high={__slayer_w0}) > {__slayer_w1} and "
+    assert run["body"].filters == ["trimmed_mean(orders.amount, high={__slayer_w0}) > {__slayer_w1} and "
                                   "trimmed_mean(orders.quantity, high={__slayer_w0}) < {__slayer_w2}"]
     assert run["variables"] == {"__slayer_w0": 100.0, "__slayer_w1": 20.0, "__slayer_w2": 3.0}
 

@@ -113,7 +113,7 @@ class TestInFilterOverComposite:
         # WHERE with no placeholder leak.
         q = _q(
             dimensions=["orders.region", "orders.city"],
-            filter=["sum(orders.amount) / sum(orders.amount, partition_by=orders.region) > 0.5"],
+            filters=["sum(orders.amount) / sum(orders.amount, partition_by=orders.region) > 0.5"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="cell")],
         )
         assert "__regroup__" not in await gen(q)

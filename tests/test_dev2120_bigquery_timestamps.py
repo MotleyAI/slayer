@@ -29,7 +29,7 @@ def _zoned_lib() -> SlayerDataset:
 
 
 async def _sql(expr: str, *, dialect: str = "bigquery", filtered: bool = False, zoned: bool = False) -> str:
-    query = lib_query(filter=[expr]) if filtered else lib_query(expr)
+    query = lib_query(filters=[expr]) if filtered else lib_query(expr)
     sql = await emit_lib(query, dialect=dialect, datasets=[_zoned_lib()] if zoned else None)
     return " ".join(sql.upper().split())
 
@@ -83,7 +83,7 @@ class TestZonedColumn:
 
     async def test_a_stage_reads_the_zoned_column_naive(self) -> None:
         s1 = SlayerQuery.model_validate({"name": "s1", "population": "lib", "dimensions": ["lib.id", "lib.ts"]})
-        root = SlayerQuery.model_validate({"population": "s1", "dimensions": ["s1.id"], "filter": ["s1.ts < now()"]})
+        root = SlayerQuery.model_validate({"population": "s1", "dimensions": ["s1.id"], "filters": ["s1.ts < now()"]})
         sql = " ".join((await _engine_generate(query=[s1, root], dataset=_zoned_lib(), dialect="bigquery")).upper().split())
         assert "CAST(LIB.TS AS DATETIME) AS `LIB___TS`" in sql, sql
         assert "WHERE S1.`TS` < CURRENT_DATETIME()" in sql, sql

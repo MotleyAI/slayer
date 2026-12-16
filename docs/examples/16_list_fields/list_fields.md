@@ -20,7 +20,7 @@ These functions test what an array-valued field contains: `contains(list, x)` (a
 {
   "population": "products",
   "dimensions": ["products.name", {"field": "length(products.ingredients)", "alias": "ingredient_count"}],
-  "filter": ["contains_all(products.ingredients, ['bread', 'cheese'])"]
+  "filters": ["contains_all(products.ingredients, ['bread', 'cheese'])"]
 }
 ```
 
@@ -51,7 +51,7 @@ A whole list can also be grouped by, compared with another list and counted dist
 [
   {"name": "baskets", "population": "orders", "dimensions": ["orders.customer_id"],
    "metrics": [{"metric": "collect(orders.item_skus.value)", "alias": "skus"}]},
-  {"population": "baskets", "metrics": ["count(baskets.*)"], "filter": ["contains(baskets.skus, 'JAF-005')"]}
+  {"population": "baskets", "metrics": ["count(baskets.*)"], "filters": ["contains(baskets.skus, 'JAF-005')"]}
 ]
 ```
 

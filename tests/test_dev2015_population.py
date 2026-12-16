@@ -43,7 +43,7 @@ class TestSpineFactorsOut:
 
     @MODULE_LOOP
     async def test_a_field_filter_never_moves_p(self, engine) -> None:
-        resp = await engine.execute(_per_group(filter=["orders.amount > 60"]))
+        resp = await engine.execute(_per_group(filters=["orders.amount > 60"]))
         assert resp.population == "time_spine × customers"
 
 

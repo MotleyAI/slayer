@@ -164,7 +164,7 @@ class TestDuckDBQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed'"],
+            "filters": ["orders.status == 'completed'"],
         })
         result = await duckdb_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -173,7 +173,7 @@ class TestDuckDBQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.amount > 100"],
+            "filters": ["orders.amount > 100"],
         })
         result = await duckdb_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3  # 200, 150, 300
@@ -238,7 +238,7 @@ class TestDuckDBQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         })
         result = await duckdb_env.execute(query=query)
         assert result.data[0]["orders._count"] == 5  # 3 completed + 2 pending
@@ -740,7 +740,7 @@ async def test_filter_on_windowed_column_duckdb(planets_duckdb_env):
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
-        filter=["planets.rn <= 3"],
+        filters=["planets.rn <= 3"],
     )
     result = await engine.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
@@ -946,7 +946,7 @@ class TestDev1531CrossJoinFirstLast:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="last(orders.region_payment, orders.created_at)")],
-            filter=["last(orders.region_payment, orders.created_at) > 15"],
+            filters=["last(orders.region_payment, orders.created_at) > 15"],
         )
         result = await dev1531_env.execute(query=query)
         assert result.row_count == 1
@@ -957,7 +957,7 @@ class TestDev1531CrossJoinFirstLast:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="last(orders.region_payment, orders.created_at)")],
-            filter=["last(orders.region_payment, orders.created_at) > 25"],
+            filters=["last(orders.region_payment, orders.created_at) > 25"],
         )
         result = await dev1531_env.execute(query=query)
         assert result.row_count == 0
@@ -1114,7 +1114,7 @@ class TestDev1709SiblingProtection:
                 QueryMetric(metric="sum(orders.amount)"),
                 QueryMetric(metric="sum(line_items.qty)", alias="li_qty_sum"),
             ],
-            filter=["orders.status = 'paid'"],
+            filters=["orders.status = 'paid'"],
         )
         result = await dev1709_env.execute(query=query)
         row = result.data[0]
@@ -1189,7 +1189,7 @@ class TestF1F4SemanticValues:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(customers.balance)")],
-            filter=["orders.status = 'paid'"],
+            filters=["orders.status = 'paid'"],
         )
         result = await f1f4_env.execute(query=query)
         assert float(result.data[0]["customers.balance_sum"]) == pytest.approx(100.0)
@@ -1199,7 +1199,7 @@ class TestF1F4SemanticValues:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(customers.balance)")],
-            filter=["orders.status = 'unpaid'"],
+            filters=["orders.status = 'unpaid'"],
         )
         result = await f1f4_env.execute(query=query)
         assert float(result.data[0]["customers.balance_sum"]) == pytest.approx(200.0)
@@ -1210,7 +1210,7 @@ class TestF1F4SemanticValues:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(customers.balance)")],
-            filter=["orders.status = 'nonexistent'"],
+            filters=["orders.status = 'nonexistent'"],
         )
         result = await f1f4_env.execute(query=query)
         assert result.row_count == 1, result.data
@@ -1467,7 +1467,7 @@ class TestGreatestLeastNullSemantics:
         result = await nullable_disc_env.execute(query=SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)", alias="n")],
-            filter=["trunc(orders.amount) == 10"],
+            filters=["trunc(orders.amount) == 10"],
         ))
         assert result.data[0]["n"] == 1
         assert "TRUNC(" in (result.sql or ""), result.sql

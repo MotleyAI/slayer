@@ -62,7 +62,7 @@ class TestSharedInnerProducerShape:
     def test_one_producer_serves_transform_and_filter(self) -> None:
         planned = plan_query(query=q(
             dimensions=["customers.tier"], time_dimensions=month_td(),
-            filter=[f"{CM_PART_TIER} > 100"],
+            filters=[f"{CM_PART_TIER} > 100"],
             metrics=[QueryMetric(metric=f"rank({CM_PART_TIER}, direction='desc')", alias="c")]),
             bundle=_bundle36())
         attaches = [a for a in planned.regroup_attach_plans
@@ -94,7 +94,7 @@ class TestSharedInnerProducerShape:
     async def test_emitted_sql_has_one_producer_relation(self) -> None:
         sql = await gen(q(
             dimensions=["customers.tier"], time_dimensions=month_td(),
-            filter=[f"{CM_PART_TIER} > 100"],
+            filters=[f"{CM_PART_TIER} > 100"],
             metrics=[QueryMetric(metric=f"rank({CM_PART_TIER}, direction='desc')", alias="c")]))
         names = set(re.findall(r"_cm_\w+", sql))
         assert len({n for n in names if "spend_sum" in n}) == 1, sql

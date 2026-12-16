@@ -118,7 +118,7 @@ class TestVariablePrecedence:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "count(orders.*)"}],
-                "filter": ["orders.region = '{r}'"],
+                "filters": ["orders.region = '{r}'"],
                 "variables": {"r": "US"},
             })
             resp = await engine.execute(q, variables={"r": "EU"}, dry_run=True)
@@ -136,7 +136,7 @@ class TestVariablePrecedence:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "count(orders.*)"}],
-                "filter": ["orders.region = '{r}'"],
+                "filters": ["orders.region = '{r}'"],
             })
             resp = await engine.execute(q, variables={"r": "EU"}, dry_run=True)
             assert resp.sql is not None
@@ -151,7 +151,7 @@ class TestVariablePrecedence:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "count(orders.*)"}],
-                "filter": ["orders.region = '{r}'"],
+                "filters": ["orders.region = '{r}'"],
                 "variables": {"r": "US"},
             })
             resp = await engine.execute(q, variables={"unrelated": 99}, dry_run=True)
@@ -170,7 +170,7 @@ class TestVariablePrecedence:
             source_queries=[SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region = '{r}'"],
+                "filters": ["orders.region = '{r}'"],
             })],
         )
         engine, tmp = await _engine_with_orders(saved)
@@ -189,7 +189,7 @@ class TestVariablePrecedence:
             source_queries=[SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region = '{r}'"],
+                "filters": ["orders.region = '{r}'"],
             })],
             query_variables={"r": "DEFAULT_R"},
         )
@@ -208,7 +208,7 @@ class TestVariablePrecedence:
             source_queries=[SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region = '{r}'"],
+                "filters": ["orders.region = '{r}'"],
             })],
             query_variables={"r": "DEFAULT_R"},
         )
@@ -256,7 +256,7 @@ class TestCreateModelFromQuery:
                 query=SlayerQuery.model_validate({
                     "population": "orders",
                     "metrics": [{"metric": "sum(orders.amount)"}],
-                    "filter": ["orders.region = '{r}'"],
+                    "filters": ["orders.region = '{r}'"],
                 }),
                 name="rev_filtered",
                 variables={"r": "US"},
@@ -291,7 +291,7 @@ class TestCreateModelFromQuery:
             query = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.amount > {threshold}"],
+                "filters": ["orders.amount > {threshold}"],
             })
             with pytest.raises(ValueError, match="Undefined variable 'threshold'"):
                 await engine.create_dataset_from_query(query=query, name="filtered_no_default")
@@ -587,7 +587,7 @@ class TestQueryBackedColumnTypes:
                 source_queries=[SlayerQuery.model_validate({
                     "population": "t",
                     "metrics": [{"metric": "sum(t.amount)"}],
-                    "filter": ["t.amount > {threshold}"],
+                    "filters": ["t.amount > {threshold}"],
                 })],
             ))
             stored = await storage.get_dataset("qb_unbound")
@@ -615,7 +615,7 @@ class TestRequestVariableHygiene:
                 source_queries=[SlayerQuery.model_validate({
                     "population": "orders",
                     "metrics": [{"metric": "sum(orders.amount)"}],
-                    "filter": ["orders.region = '{r}'"],
+                    "filters": ["orders.region = '{r}'"],
                 })],
                 query_variables={"r": "DEFAULT_R"},
             ))
@@ -646,7 +646,7 @@ class TestRequestVariableHygiene:
                     "population": "orders",
                     "metrics": [{"metric": "sum(orders.amount)"}],
                     "dimensions": ["orders.region"],
-                    "filter": ["orders.region = '{r}'"],
+                    "filters": ["orders.region = '{r}'"],
                 })],
                 query_variables={"r": "DEFAULT_R"},
             ))
@@ -781,7 +781,7 @@ class TestJoinTargetIsQueryBacked:
                     "population": "orders",
                     "metrics": [{"metric": "sum(orders.amount)"}],
                     "dimensions": ["orders.region"],
-                    "filter": ["orders.amount > {threshold}"],
+                    "filters": ["orders.amount > {threshold}"],
                 })],
                 query_variables={"threshold": 0},  # save-time default
             ))

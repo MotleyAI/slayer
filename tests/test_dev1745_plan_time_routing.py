@@ -73,7 +73,7 @@ def _outer_where_query() -> SlayerQuery:
         "population": "orders",
         "dimensions": [{"field": "orders.status", "alias": "status"}],
         "metrics": [{"metric": "sum(orders.eu_amount)", "alias": "eu"}],
-        "filter": ["sum(orders.eu_amount) > 100"],
+        "filters": ["sum(orders.eu_amount) > 100"],
     })
 
 
@@ -101,7 +101,7 @@ class TestPlanCarriesOuterWhereRouting:
             "population": "orders",
             "dimensions": [{"field": "orders.status", "alias": "status"}],
             "metrics": [{"metric": "sum(orders.amount)", "alias": "a"}],
-            "filter": ["sum(orders.amount) > 100"],
+            "filters": ["sum(orders.amount) > 100"],
         })
         planned = plan_query(query=plain, bundle=_bundle())
         assert _lower_positions(planned).outer_where_ids == []

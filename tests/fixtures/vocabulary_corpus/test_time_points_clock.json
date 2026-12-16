@@ -41,7 +41,7 @@
       "alias": "rev"
      }
     ],
-    "filter": [
+    "filters": [
      "ts >= 'last 3 months'"
     ]
    }
@@ -90,7 +90,7 @@
       "alias": "r"
      }
     ],
-    "filter": [
+    "filters": [
      "ts < 'this month'"
     ]
    }
@@ -117,7 +117,7 @@
       "alias": "total"
      }
     ],
-    "filter": [
+    "filters": [
      "ts >= 'last 3 months'"
     ]
    }
@@ -144,7 +144,7 @@
       "alias": "n"
      }
     ],
-    "filter": [
+    "filters": [
      "ts >= 'last 7 days'"
     ]
    }
@@ -165,7 +165,7 @@
     "dimensions": [
      "id"
     ],
-    "filter": [
+    "filters": [
      "ts = 'today'"
     ]
    }
@@ -192,7 +192,7 @@
       "alias": "n"
      }
     ],
-    "filter": [
+    "filters": [
      "ts >= 'last 7 days'"
     ]
    }
@@ -219,7 +219,7 @@
       "alias": "n"
      }
     ],
-    "filter": [
+    "filters": [
      "ts = 'today'"
     ]
    }

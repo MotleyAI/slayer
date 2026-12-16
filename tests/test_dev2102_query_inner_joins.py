@@ -154,7 +154,7 @@ class TestPaths:
 
     async def test_inner_to_a_sibling_stage(self, dialect) -> None:
         stage = q(name="big_spenders", population="orders", dimensions=["orders.customer_id"],
-                  metrics=[{"metric": "sum(orders.amount)", "alias": "spent"}], filter=["spent > 25"])
+                  metrics=[{"metric": "sum(orders.amount)", "alias": "spent"}], filters=["spent > 25"])
         root = q(population="customers", extensions=[ext("customers", relationships=[
             relationship_to("big_spenders", [["id", "customer_id"]], join_type="inner")])], dimensions=["customers.name"])
         async with shop(dialect) as engine:
@@ -164,7 +164,7 @@ class TestPaths:
     async def test_inner_to_a_query_backed_model_on_a_flattened_key(self, dialect) -> None:
         qb = SlayerDataset(name="big_spenders_qb", data_source=DS, source_queries=[SlayerQuery.model_validate({
             "population": "orders", "dimensions": ["customers.id"],
-            "metrics": [{"metric": "sum(orders.amount)", "alias": "spent"}], "filter": ["spent > 25"]})])
+            "metrics": [{"metric": "sum(orders.amount)", "alias": "spent"}], "filters": ["spent > 25"]})])
         root = q(population="customers", extensions=[ext("customers", relationships=[
             relationship_to("big_spenders_qb", [["id", "customers__id"]], join_type="inner")])], dimensions=["customers.name"])
         async with shop(dialect, with_datasets(qb)) as engine:
@@ -192,7 +192,7 @@ class TestReferenceBinding:
                                  pairs: list[list[str]], key: str, dims: list[str]) -> Any:
         declared = q(population=root, dimensions=dims,
                      extensions=[ext(m, relationships=[relationship_to(target, pairs, join_type="inner")])])
-        written = q(population=root, dimensions=dims, filter=[f"{m}.{target}.{key} IS NOT NULL"],
+        written = q(population=root, dimensions=dims, filters=[f"{m}.{target}.{key} IS NOT NULL"],
                     extensions=[ext(m, relationships=[relationship_to(target, pairs, join_type="left")])])
         got, expected = await _outcome(engine, declared), await _outcome(engine, written)
         assert got == expected

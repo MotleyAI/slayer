@@ -82,7 +82,7 @@ async def test_json_returning(backend: tuple[str, SlayerQueryEngine], expr: str,
 ])
 async def test_temporal_comparison(backend: tuple[str, SlayerQueryEngine], pred: str, kept: set[int]) -> None:
     _, engine = backend
-    assert ids(await engine.execute(q(dimensions=["orders.id"], filter=[pred]))) == kept
+    assert ids(await engine.execute(q(dimensions=["orders.id"], filters=[pred]))) == kept
 
 
 async def test_list_element_coercion() -> None:

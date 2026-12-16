@@ -300,7 +300,7 @@ class TestEveryPosition:
     async def test_filter_target(self, engine, mode):
         resp = await engine.execute(q(mode, "regions", dimensions=["regions.bad_pop"],
                                       metrics=[m("sum(regions.pop)")],
-                                      filter=["sum(regions.pop, partition_by=regions.bad_pop) > 150"]))
+                                      filters=["sum(regions.pop, partition_by=regions.bad_pop) > 150"]))
         assert_cells(cells(resp, "regions.bad_pop"), {230.0: 200.0})
 
     @pytest.mark.parametrize("mode", ASSOCIATING)
@@ -342,7 +342,7 @@ class TestEveryPosition:
         key = "sum(regions.pop, partition_by=regions.bad_pop)"
         query = {
             "filter": q(mode, "regions", dimensions=["regions.bad_pop"], metrics=[m("sum(regions.pop)")],
-                        filter=[f"{key} > 150"]),
+                        filters=[f"{key} > 150"]),
             "order": q(mode, "regions", dimensions=["regions.bad_pop"], metrics=[m("sum(regions.pop)")],
                        order=[{"field": key, "direction": "desc"}]),
             "computed": q(mode, "regions", metrics=[m("sum(regions.pop)")],

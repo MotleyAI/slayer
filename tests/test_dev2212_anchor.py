@@ -25,14 +25,14 @@ def backend(request: pytest.FixtureRequest) -> str:
 
 async def test_a_field_filter_is_not_a_determination_item(backend: str) -> None:
     async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R], filter=["orders.status = 'completed'"])
+        resp = await run(eng, dimensions=[R], filters=["orders.status = 'completed'"])
     assert resp.population == "customers"
     assert table(resp, R) == rows(("EAST",))
 
 
 async def test_a_measure_typed_filter_does_not_move_the_anchor(backend: str) -> None:
     async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R], metrics=[REV], filter=["orders.total_revenue > 100"])
+        resp = await run(eng, dimensions=[R], metrics=[REV], filters=["orders.total_revenue > 100"])
     assert resp.population == "customers"
     assert table(resp, R, REV) == rows(("EAST", 350), ("WEST", 300))
 
@@ -81,7 +81,7 @@ async def test_a_metric_with_no_full_grain_operand_needs_the_anchor(backend: str
 
 async def test_a_measures_only_query_raises_no_empty_determination(backend: str) -> None:
     async with seed_engine(backend) as eng:
-        resp = await run(eng, metrics=[REV], filter=["sum(orders.amount) > 0"])
+        resp = await run(eng, metrics=[REV], filters=["sum(orders.amount) > 0"])
     assert table(resp, REV) == rows((650,))
 
 

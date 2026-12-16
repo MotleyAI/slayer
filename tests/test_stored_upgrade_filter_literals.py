@@ -75,7 +75,7 @@ async def _store(*, tmp_path, ds: DatasourceConfig, backend: str, filters: list[
 async def _loaded_filters(storage: StorageBackend, name: str = "rev_f", *, index: int = 0) -> list[str]:
     model = await storage.get_dataset(name, data_source=DS)
     assert model is not None
-    return list((query_stages(model.source_queries or []))[index].filter or [])
+    return list((query_stages(model.source_queries or []))[index].filters or [])
 
 
 async def _total(storage: StorageBackend, name: str = "rev_f") -> float:
@@ -124,7 +124,7 @@ async def test_memory_query_filter_literal_is_repaired(tmp_path, shop_ds, backen
                               memories=[memory_v2(memory_id="m_filter", query=query)])
     mem = await storage.get_memory("m_filter")
     assert mem.query is not None
-    [loaded] = mem.query.filter or []
+    [loaded] = mem.query.filters or []
     assert "+02:00" not in loaded
     assert metric_total(await run(storage, mem.query), metric="rev") == 150.0
 
@@ -369,7 +369,7 @@ async def test_memory_short_form_routed_literal_is_repaired(tmp_path, regions_ds
                               models=_routed_models(), memories=[_routed_memory()])
     mem = await storage.get_memory("m_routed")
     assert mem.query is not None
-    assert mem.query.filter == [f"{ROUTE}.opened_on >= '2024-01-01'"]
+    assert mem.query.filters == [f"{ROUTE}.opened_on >= '2024-01-01'"]
     assert metric_total(await run(storage, mem.query), metric="rev") == AMOUNT_OPENED_SINCE_2024
 
 
@@ -397,7 +397,7 @@ async def test_memory_repair_follows_the_datasource_priority(tmp_path, two_regio
     await storage.set_datasource_priority(priority)
     mem = await storage.get_memory("m_routed")
     assert mem.query is not None
-    assert mem.query.filter == [loaded]
+    assert mem.query.filters == [loaded]
     if priority[0] == DS:
         assert metric_total(await run(storage, mem.query), metric="rev") == AMOUNT_OPENED_SINCE_2024
 
@@ -488,7 +488,7 @@ async def test_current_memory_query_holding_extension_columns_is_inlined(tmp_pat
                               models=_routed_models(), memories=[memory])
     mem = await storage.get_memory("m_columns")
     assert mem.query is not None
-    assert mem.query.filter == [INLINED_FOUNDED_AT]
+    assert mem.query.filters == [INLINED_FOUNDED_AT]
 
 
 # --------------------------------------------------------------------------- #

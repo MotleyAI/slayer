@@ -91,7 +91,7 @@ async def test_comparison_source(pg_engine: SlayerQueryEngine) -> None:
 @pytest.mark.integration
 @pytest.mark.parametrize("having", ["max(orders.flag) = true", "sum(orders.flag) > 1", "sum(orders.amount > 15) > 1", "max(orders.amount > 15) = true"])
 async def test_post_aggregation_filters(pg_engine: SlayerQueryEngine, having: str) -> None:
-    resp = await pg_engine.execute(orders_q(dimensions=["orders.region"], metrics=[m("sum(orders.flag)")], filter=[having]))
+    resp = await pg_engine.execute(orders_q(dimensions=["orders.region"], metrics=[m("sum(orders.flag)")], filters=[having]))
     assert by_dim(resp, "region") == {"east": FLAG_BY_REGION["sum"]["east"]}
 
 
@@ -156,7 +156,7 @@ async def test_numeric_positions(pg_engine: SlayerQueryEngine) -> None:
     assert _num(row["r"]) == 1
     assert row["c"] == 2
     assert row["i"] == 7
-    filtered = await pg_engine.execute(orders_q(metrics=[m("count(orders.*)")], filter=["orders.flag = 1"]))
+    filtered = await pg_engine.execute(orders_q(metrics=[m("count(orders.*)")], filters=["orders.flag = 1"]))
     assert filtered.data[0]["v"] == 2
     measures = await pg_engine.execute(orders_q(
         dimensions=["orders.region"], metrics=[m("(sum(orders.amount) > 50) + (count(orders.*) > 1)")],
@@ -167,10 +167,10 @@ async def test_numeric_positions(pg_engine: SlayerQueryEngine) -> None:
 @pytest.mark.integration
 async def test_compared_with_numeric_expressions(pg_engine: SlayerQueryEngine) -> None:
     """Postgres has no boolean = integer: a boolean beside a numeric scalar or aggregate reads as its integer."""
-    rows = await pg_engine.execute(orders_q(metrics=[m("count(orders.*)")], filter=["orders.flag = sign(orders.amount)"]))
+    rows = await pg_engine.execute(orders_q(metrics=[m("count(orders.*)")], filters=["orders.flag = sign(orders.amount)"]))
     assert rows.data[0]["v"] == 2
     groups = await pg_engine.execute(orders_q(
-        dimensions=["orders.region"], metrics=[m("count(orders.*)")], filter=["max(orders.flag) = count_distinct(orders.region)"],
+        dimensions=["orders.region"], metrics=[m("count(orders.*)")], filters=["max(orders.flag) = count_distinct(orders.region)"],
     ))
     assert by_dim(groups, "region") == {"east": 3}
 

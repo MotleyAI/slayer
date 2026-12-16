@@ -47,7 +47,7 @@
     "dimensions": [
      "wide"
     ],
-    "filter": [
+    "filters": [
      "wide > 0"
     ]
    }

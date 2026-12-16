@@ -253,7 +253,7 @@ class TestPositions:
         approx_cells(plain, SUM_MAX_Q_BY_ACCOUNT)
 
     async def test_filter_alongside_the_projected_measure(self, engine):
-        resp = await engine.execute(_by_account(m(f"sum({MAX_Q})"), filter=[f"sum({MAX_Q}) > 100"]))
+        resp = await engine.execute(_by_account(m(f"sum({MAX_Q})"), filters=[f"sum({MAX_Q}) > 100"]))
         approx_cells(cells(resp, keys=BY_NAME_ACCOUNT), {("Ann", 10): 160.0, ("Bob", 20): 700.0})
 
     async def test_count_takes_the_empty_value(self, engine):

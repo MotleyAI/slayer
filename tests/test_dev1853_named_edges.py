@@ -127,7 +127,7 @@ class TestNamedEdgeInFilters:
     async def test_filter_through_the_billing_edge(self, named_engine) -> None:
         resp = await named_engine.execute(SlayerQuery(
             population="orders", dimensions=["orders.status"],
-            filter=["orders.billing_customer.tier = 'gold'"]))
+            filters=["orders.billing_customer.tier = 'gold'"]))
         # Orders billed to Alice (gold): o1 ok, o2 new.
         assert rows_set(resp, "orders.status") == {("ok",), ("new",)}
 

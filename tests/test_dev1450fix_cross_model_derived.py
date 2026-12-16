@@ -157,7 +157,7 @@ async def test_c2_routed_query_filter_on_joined_derived_column(engine):
         "population": "orders",
         "dimensions": ["customers.region"],
         "metrics": [{"metric": "sum(customers.revenue)"}],
-        "filter": ["customers.big_spender == 1"],
+        "filters": ["customers.big_spender == 1"],
     })
     dry = await engine.execute(q, dry_run=True)
     assert "big_spender" not in dry.sql, dry.sql

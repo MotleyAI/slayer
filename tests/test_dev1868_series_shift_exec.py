@@ -177,7 +177,7 @@ class TestDateRangeEdge:
 class TestFiltersApplyOnce:
     async def test_row_filter_shapes_the_series_once(self, exec_engine) -> None:
         resp = await exec_engine.execute(_q(
-            time_dimensions=month_td(), filter=["sales.status = 'a'"],
+            time_dimensions=month_td(), filters=["sales.status = 'a'"],
             metrics=[QueryMetric(metric="time_shift(cumsum(sum(sales.revenue)), -1)",
                                    alias="t")],
         ))

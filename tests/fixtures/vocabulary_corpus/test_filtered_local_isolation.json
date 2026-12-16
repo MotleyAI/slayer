@@ -479,7 +479,7 @@
       "metric": "sum(region_pay)"
      }
     ],
-    "filter": [
+    "filters": [
      "amount > 50"
     ]
    }
@@ -504,7 +504,7 @@
       "metric": "sum(region_pay)"
      }
     ],
-    "filter": [
+    "filters": [
      "customers.weight > 1"
     ]
    }

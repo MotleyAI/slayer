@@ -137,7 +137,7 @@
     "dimensions": [
      "status"
     ],
-    "filter": [
+    "filters": [
      "billing_customer.tier = 'gold'"
     ]
    }

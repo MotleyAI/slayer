@@ -21,7 +21,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "is_active = true"
     ]
    }
@@ -46,7 +46,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "status = 'food' or false"
     ]
    }
@@ -71,7 +71,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "is_active = True"
     ]
    }

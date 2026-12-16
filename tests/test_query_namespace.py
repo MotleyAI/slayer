@@ -77,7 +77,7 @@ async def execute(engine: SlayerQueryEngine, query: dict[str, Any]) -> Any:
 class TestDeclaredNames:
     async def test_an_alias_is_referenced_bare(self, seed: SlayerQueryEngine) -> None:
         o = await outcome(seed, orders(dimensions=["orders.status"], metrics=[m("orders.total_revenue", "revenue")],
-                                       filter=["revenue > 100"], order=[{"field": "revenue"}]))
+                                       filters=["revenue > 100"], order=[{"field": "revenue"}]))
         assert by_key(o, "orders.status") == {("ok",): (170.0,)}
 
     async def test_an_unknown_bare_name_suggests_qualified_names(self, seed: SlayerQueryEngine) -> None:
@@ -124,7 +124,7 @@ class TestDeclaredNames:
         assert [w.old for w in deprecated_in(resp.warnings)] == ["total_revenue"]
 
     async def test_a_filter_and_an_order_key_read_a_time_dimension_name(self, seed: SlayerQueryEngine) -> None:
-        rest = {"metrics": ["count(orders.*)"], "filter": ["order_year >= DATE '2024-01-01'"],
+        rest = {"metrics": ["count(orders.*)"], "filters": ["order_year >= DATE '2024-01-01'"],
                 "order": [{"field": "order_year", "direction": "desc"}]}
         named = await outcome(seed, orders(
             time_dimensions=[{"field": "orders.ordered_at", "granularity": "year", "alias": "order_year"}], **rest))
@@ -135,7 +135,7 @@ class TestDeclaredNames:
 
     async def test_an_unaliased_time_dimension_key_reads_its_field(self, seed: SlayerQueryEngine) -> None:
         o = await outcome(seed, orders(time_dimensions=[TD_MONTH], metrics=["count(orders.*)"],
-                                       filter=["orders.ordered_at >= DATE '2024-01-15'"]))
+                                       filters=["orders.ordered_at >= DATE '2024-01-15'"]))
         assert by_key(o, "orders.ordered_at") == {
             ("2024-01-01 00:00:00",): (1,), ("2024-02-01 00:00:00",): (1,), ("2024-03-01 00:00:00",): (1,),
             ("2025-01-01 00:00:00",): (1,), ("2025-02-01 00:00:00",): (1,)}
@@ -176,7 +176,7 @@ class TestDeclaredNames:
     async def test_a_field_reads_before_a_derived_key_of_the_same_spelling(
             self, with_amount_sum_field: SlayerQueryEngine) -> None:
         o = await outcome(with_amount_sum_field, orders(dimensions=["orders.status"], metrics=["sum(orders.amount)"],
-                                                        filter=["orders.amount_sum > 0"]))
+                                                        filters=["orders.amount_sum > 0"]))
         assert o.columns == ["orders.status", "orders.amount_sum"]
         assert by_key(o, "orders.status") == {("ok",): (65.0,)}
 
@@ -186,7 +186,7 @@ class TestDeclaredNames:
                        metrics=["count(orders.*)"])
         assert (await outcome(seed, query)).error is None
         with pytest.raises(NameCollisionError) as err:
-            await execute(seed, {**query, "filter": ["orders.coalesce_shipped_at_ordered_at >= DATE '2024-01-01'"]})
+            await execute(seed, {**query, "filters": ["orders.coalesce_shipped_at_ordered_at >= DATE '2024-01-01'"]})
         message = str(err.value)
         assert "month" in message
         assert "year" in message
@@ -221,8 +221,8 @@ class TestCollisions:
 @MODULE_LOOP
 async def test_a_result_key_short_form_converts(seed: SlayerQueryEngine) -> None:
     frame = {"dimensions": ["orders.status"], "metrics": ["sum(orders.amount)", "count(orders.*)"]}
-    resp = await execute(seed, orders(**frame, filter=["amount_sum > 10"], order=[{"field": "count"}]))
-    twin = await execute(seed, orders(**frame, filter=["orders.amount_sum > 10"], order=[{"field": "orders._count"}]))
+    resp = await execute(seed, orders(**frame, filters=["amount_sum > 10"], order=[{"field": "count"}]))
+    twin = await execute(seed, orders(**frame, filters=["orders.amount_sum > 10"], order=[{"field": "orders._count"}]))
     assert resp.columns == twin.columns
     assert resp.data == twin.data
     assert sorted((w.old, w.new) for w in deprecated_in(resp.warnings)) == [("count", "orders._count")]
@@ -295,7 +295,7 @@ def test_a_short_form_converts_to_a_quoted_key() -> None:
     ("count(orders.*)", "count", "orders._count"), ("count(orders.*)", "orders.count", "orders._count")])
 async def test_a_short_form_spelling_a_population_metric_is_refused(
         with_short_form_metrics: SlayerQueryEngine, metric: str, short: str, key: str) -> None:
-    query = orders(dimensions=["orders.status"], metrics=[metric], filter=[f"{short} > 100"])
+    query = orders(dimensions=["orders.status"], metrics=[metric], filters=[f"{short} > 100"])
     with pytest.raises(NameCollisionError) as raised:
         await execute(with_short_form_metrics, query)
     assert f"'{metric}'" in str(raised.value)
@@ -306,7 +306,7 @@ async def test_a_short_form_spelling_a_population_metric_is_refused(
 async def test_a_filter_reads_a_derived_name_before_a_population_metric(
         with_short_form_metrics: SlayerQueryEngine) -> None:
     named = await outcome(with_short_form_metrics, orders(dimensions=["orders.status"], metrics=["sum(orders.amount)"],
-                                                          filter=["amount_sum > 100"]))
+                                                          filters=["amount_sum > 100"]))
     assert by_key(named, "orders.status") == {("ok",): (170.0,)}
 
 
@@ -340,7 +340,7 @@ class TestOrderKeysReadResultColumns:
 
     async def test_a_filter_on_the_same_key_still_reads_the_field(self, seed: SlayerQueryEngine) -> None:
         resp = await execute(seed, orders(time_dimensions=[TD_MONTH], metrics=["count(orders.*)"],
-                                          filter=["orders.ordered_at >= DATE '2024-01-15'"],
+                                          filters=["orders.ordered_at >= DATE '2024-01-15'"],
                                           order=[{"field": "orders.ordered_at"}]))
         assert "date_trunc" not in resp.sql.lower().split("where", 1)[1].split("group by", 1)[0]
 
@@ -393,7 +393,7 @@ class TestReportedRepros:
 
     async def test_filter_reads_time_dimension_alias(self, seed: SlayerQueryEngine) -> None:
         rest = {"population": "lineitem", "metrics": [m("lineitem.revenue", "rev")],
-                "filter": ["order_year >= DATE '2024-01-01'"], "order": [{"field": "order_year"}]}
+                "filters": ["order_year >= DATE '2024-01-01'"], "order": [{"field": "order_year"}]}
         named = await outcome(seed, {**rest, "time_dimensions": [
             {"field": "orders.ordered_at", "granularity": "year", "alias": "order_year"}]})
         longhand = await outcome(seed, {**rest, "dimensions": [

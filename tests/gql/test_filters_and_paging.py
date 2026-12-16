@@ -64,7 +64,7 @@ def test_a_value_operand_keeps_its_json_type(operand: Any, slot: str) -> None:
                          failed=[], resolve=_unused)
     translated = translate(built.entries["shop"]["orders"], selection=Selected(leaves=[("id",)], objects=[]),
                            where={"note": {"eq": operand}}, order_by=None, limit=None, offset=None)
-    assert translated.query.filter == [f"orders.note = {slot}"]
+    assert translated.query.filters == [f"orders.note = {slot}"]
     assert translated.variables == {"__slayer_w0": operand}
 
 

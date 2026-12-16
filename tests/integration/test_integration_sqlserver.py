@@ -133,6 +133,9 @@ from tests._dev2120_fixtures import (
     lib_dataset,
     server_table_statements as dev2120_table_statements,
 )
+from tests._dev2217_fixtures import DS as WIDE_TABLE_DS
+from tests._dev2677_fixtures import SCENARIOS, Shape, ordered_rows, retail_engine, run_shape
+from tests._ossie_gate_fixtures import Placement, seed_statements as gate_seed_statements, wide_table_fixture
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests.integration._consecutive_periods_calendar import (
@@ -413,7 +416,7 @@ class TestSQLServerQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed'"],
+            "filters": ["orders.status == 'completed'"],
         })
         result = await sqlserver_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -422,7 +425,7 @@ class TestSQLServerQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.total > 100"],
+            "filters": ["orders.total > 100"],
         })
         result = await sqlserver_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -486,7 +489,7 @@ class TestSQLServerQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         })
         result = await sqlserver_env.execute(query=query)
         assert result.data[0]["orders._count"] == 5
@@ -1382,7 +1385,7 @@ async def test_filter_on_windowed_column_sqlserver(planets_sqlserver_env) -> Non
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
-        filter=["planets.rn <= 3"],
+        filters=["planets.rn <= 3"],
     )
     result = await engine.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
@@ -1538,7 +1541,7 @@ class TestSQLServerDateFunctions:
 async def test_two_arg_substring_executes(sqlserver_env: SlayerQueryEngine, fn: str) -> None:
     result = await sqlserver_env.execute(query=SlayerQuery.model_validate({
         "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}],
-        "filter": [f"{fn}(orders.status, 2) == 'ending'"],
+        "filters": [f"{fn}(orders.status, 2) == 'ending'"],
     }))
     assert result.data[0]["n"] == 2
 
@@ -1549,7 +1552,7 @@ async def test_two_arg_substring_keeps_trailing_spaces(sqlserver_env: SlayerQuer
     # T-SQL '=' pads trailing spaces, so a trailing 'x' makes them count.
     async def count(filters: list[str]) -> int:
         result = await sqlserver_env.execute(query=SlayerQuery.model_validate({
-            "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filter": filters,
+            "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filters": filters,
         }))
         return result.data[0]["n"]
 
@@ -1561,7 +1564,7 @@ async def test_two_arg_substring_keeps_trailing_spaces(sqlserver_env: SlayerQuer
 async def test_length_counts_trailing_spaces(sqlserver_env: SlayerQueryEngine) -> None:
     result = await sqlserver_env.execute(query=SlayerQuery.model_validate({
         "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}],
-        "filter": ["length(concat(orders.status, '  ')) != length(orders.status) + 2"],
+        "filters": ["length(concat(orders.status, '  ')) != length(orders.status) + 2"],
     }))
     assert result.data[0]["n"] == 0
 
@@ -1570,7 +1573,7 @@ async def test_length_counts_trailing_spaces(sqlserver_env: SlayerQueryEngine) -
 async def test_length_of_a_number(sqlserver_env: SlayerQueryEngine) -> None:
     async def count(filters: list[str]) -> int:
         result = await sqlserver_env.execute(query=SlayerQuery.model_validate({
-            "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filter": filters,
+            "population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filters": filters,
         }))
         return result.data[0]["n"]
 
@@ -1703,7 +1706,7 @@ class TestSQLServerBooleanAggregation:
     async def test_post_aggregation_filters(self, _sqlserver_boolean_storage, having: str) -> None:
         engine = SlayerQueryEngine(storage=_sqlserver_boolean_storage)
         resp = await engine.execute(orders_q(
-            dimensions=["orders.region"], metrics=[bool_metric("sum(orders.flag)")], filter=["orders.amount > 5 or orders.amount is None", having],
+            dimensions=["orders.region"], metrics=[bool_metric("sum(orders.flag)")], filters=["orders.amount > 5 or orders.amount is None", having],
         ))
         assert by_dim(resp, "region") == {"east": 2}
 
@@ -1898,8 +1901,8 @@ def _jdocs(request, tmp_path_factory):
 
 def _jq(*dims: Any, ids: Optional[list[int]] = None, **body: Any) -> SlayerQuery:
     filters = [f"jdocs.id IN ({', '.join(map(str, ids))})"] if ids else []
-    filters += body.pop("filter", [])
-    return SlayerQuery.model_validate({"population": "jdocs", "dimensions": list(dims), "filter": filters, **body})
+    filters += body.pop("filters", [])
+    return SlayerQuery.model_validate({"population": "jdocs", "dimensions": list(dims), "filters": filters, **body})
 
 
 def _per_id(resp, name: str = "v") -> dict[int, Any]:
@@ -1931,7 +1934,7 @@ class TestSQLServerLongJsonScalars:
 
     async def test_grouped_having_ordered(self, _jdocs) -> None:
         query = _jq(_v("json_value(jdocs.payload, '$.a')"), ids=_SHORT_IDS, metrics=[{"metric": "count(jdocs.*)", "alias": "n"}],
-                    filter=["n >= 1"], order=[{"field": "v"}])
+                    filters=["n >= 1"], order=[{"field": "v"}])
         resp = await SlayerQueryEngine(storage=_jdocs).execute(query)
         assert {r["v"]: int(r["n"]) for r in resp.data} == {"short": 1, None: len(_SHORT_IDS) - 1}, resp.sql
 
@@ -2289,3 +2292,26 @@ class TestSQLServerCollatedNames:
                 datasource_schema=None))
         assert [str(ref.location.name) for ref in scope.schemas if ref.location is not None] == ["dbo"]
         assert scope.skipped == []
+
+
+@pytest.fixture(scope="module")
+def retail_ds(sqlserver_container) -> Iterator[DatasourceConfig]:
+    """Upstream's ``retail`` wide-table data in a module database."""
+    db_name = _create_module_db(sqlserver_container)
+    try:
+        with disposable_engine(_db_url(sqlserver_container, db_name), isolation_level="AUTOCOMMIT") as engine:
+            with engine.connect() as conn:
+                for statement in gate_seed_statements(Placement(engine="tsql"), wide_table_fixture("retail")):
+                    conn.execute(sa.text(statement))
+        yield _ds_config(sqlserver_container, db_name).model_copy(update={"name": WIDE_TABLE_DS})
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("shape", SCENARIOS, ids=lambda s: s.name)
+async def test_a_value_named_twice_in_an_order_answers(retail_ds, tmp_path, shape: Shape) -> None:
+    """Spec: queries/result-order › A value named more than once in an order sorts by its first entry."""
+    async with retail_engine(tmp_path, retail_ds) as engine:
+        response = await run_shape(engine, shape)
+    assert ordered_rows(response, shape.keys) == shape.rows

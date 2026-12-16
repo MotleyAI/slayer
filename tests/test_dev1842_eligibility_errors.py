@@ -45,7 +45,7 @@ class TestFormerlyIneligiblePositions:
     async def test_unselected_filter_equals_its_formula(self) -> None:
         def query(cond: str):
             return q(dimensions=["customers.tier"], metrics=[{"metric": "sum(orders.amount)", "alias": "a"}],
-                     filter=[cond])
+                     filters=[cond])
         assert await gen(query("customers.aov > 100")) == await gen(query(f"{AOV} > 100"))
 
     async def test_order_by_formula_equals_its_formula(self) -> None:
@@ -71,7 +71,7 @@ class TestRawRowQueries:
         and names the specific metric (the filter branch quotes the predicate)."""
         query = q(distinct_dimension_values=False,
                   dimensions=["customers.tier"],
-                  filter=["customers.aov > 0"])
+                  filters=["customers.aov > 0"])
         with pytest.raises(DistinctDimensionValuesError) as ei:
             await gen(query)
         message = str(ei.value)
@@ -132,7 +132,7 @@ class TestSelectedMeasureAddressable:
         resp = await engine.execute(q(
             dimensions=["customers.tier"],
             metrics=[{"metric": "customers.aov"}],
-            filter=["customers.aov > 100"]))
+            filters=["customers.aov > 100"]))
         rows = [r for r in resp.data if r.get("customers.aov") is not None]
         assert rows, "filter removed everything — it did not bind to the aov slot"
         for r in rows:
@@ -154,7 +154,7 @@ class TestSelectedMeasureAddressable:
         resp = await engine.execute(q(
             dimensions=["customers.tier"],
             metrics=[{"metric": "customers.aov", "alias": "myaov"}],
-            filter=["myaov > 100"]))
+            filters=["myaov > 100"]))
         rows = [r for r in resp.data if r.get("myaov") is not None]
         assert rows
         for r in rows:

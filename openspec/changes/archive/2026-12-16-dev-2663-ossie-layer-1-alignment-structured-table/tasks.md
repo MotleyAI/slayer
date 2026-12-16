@@ -53,4 +53,4 @@ Base for `la-affected-tests`: `origin/egor/dev-2662-ossie-corpus-re-vendored-at-
 
 ## 3. Landing (pr-review)
 
-- [ ] 3.1 PR with a green full tier, based on `egor/dev-2662-ossie-corpus-re-vendored-at-the-030-spec` while PR 769 is open, else `main`.
+- [x] 3.1 PR with a green full tier, based on `egor/dev-2662-ossie-corpus-re-vendored-at-the-030-spec` while PR 769 is open, else `main`.

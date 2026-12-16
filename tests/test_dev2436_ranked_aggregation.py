@@ -98,7 +98,7 @@ class TestEveryPosition:
         _approx(by_customer_month(resp), _broadcast(CLOSE))
 
     async def test_filter(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(_monthly(m(BAL), filter=[f"{LAST_BAL} > 100"]))
+        resp = await engine.execute(_monthly(m(BAL), filters=[f"{LAST_BAL} > 100"]))
         _approx(by_customer_month(resp), {(100, JAN): 370.0, (100, FEB): 160.0})
 
     async def test_order_key(self, engine: SlayerQueryEngine) -> None:
@@ -307,7 +307,7 @@ class TestStoredMetrics:
         ("close_rank", "s = 1", {(100, JAN), (100, FEB)}),
     ])
     async def test_filter(self, stored: SlayerQueryEngine, name: str, predicate: str, kept: set) -> None:
-        resp = await stored.execute(_monthly(m(BAL), m(f"account_snapshots.{name}", "s"), filter=[predicate]))
+        resp = await stored.execute(_monthly(m(BAL), m(f"account_snapshots.{name}", "s"), filters=[predicate]))
         assert set(by_customer_month(resp)) == kept
 
     @pytest.mark.parametrize("name", ["close", "close_raw"])

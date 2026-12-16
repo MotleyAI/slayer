@@ -419,7 +419,7 @@ class TestFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.status == 'active'"],
+            filters=["orders.status == 'active'"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "WHERE" in sql
@@ -429,7 +429,7 @@ class TestFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.status in ('active', 'pending')"],
+            filters=["orders.status in ('active', 'pending')"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "IN" in sql
@@ -440,7 +440,7 @@ class TestFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.customer_id > 100"],
+            filters=["orders.customer_id > 100"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert ">" in sql
@@ -451,7 +451,7 @@ class TestFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["like(orders.status, '%act%')"],
+            filters=["like(orders.status, '%act%')"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "LIKE" in sql
@@ -462,7 +462,7 @@ class TestFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["like(orders.status)"],
+            filters=["like(orders.status)"],
         )
         with pytest.raises(ValueError, match="'like' takes exactly 2"):
             await _generate(generator, query, orders_dataset)
@@ -471,7 +471,7 @@ class TestFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.status IS NULL"],
+            filters=["orders.status IS NULL"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "IS NULL" in sql
@@ -480,7 +480,7 @@ class TestFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.status IS NOT NULL"],
+            filters=["orders.status IS NOT NULL"],
         )
         sql = await _generate(generator, query, orders_dataset)
         # Python AST may produce "NOT x IS NULL" instead of "x IS NOT NULL" — both valid
@@ -491,7 +491,7 @@ class TestFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.status is None"],
+            filters=["orders.status is None"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "IS NULL" in sql
@@ -501,7 +501,7 @@ class TestFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.status = 'active'"],
+            filters=["orders.status = 'active'"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "= 'active'" in sql
@@ -511,7 +511,7 @@ class TestFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.status <> 'cancelled'"],
+            filters=["orders.status <> 'cancelled'"],
         )
         sql = await _generate(generator, query, orders_dataset)
         # sqlglot may output either != or <> depending on dialect — both valid
@@ -524,7 +524,7 @@ class TestFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.status = 'x=y'"],
+            filters=["orders.status = 'x=y'"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "'x=y'" in sql
@@ -536,7 +536,7 @@ class TestFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.status = 'foo<>bar'"],
+            filters=["orders.status = 'foo<>bar'"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "'foo<>bar'" in sql
@@ -545,7 +545,7 @@ class TestFilters:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.status == 'active' or orders.customer_id > 10"],
+            filters=["orders.status == 'active' or orders.customer_id > 10"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "OR" in sql
@@ -555,7 +555,7 @@ class TestFilters:
             population="orders",
             metrics=[QueryMetric(metric="sum(orders.revenue)")],
             dimensions=[QueryDimension(field="orders.status")],
-            filter=["orders.revenue_sum > 1000"],
+            filters=["orders.revenue_sum > 1000"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "HAVING" in sql
@@ -573,7 +573,7 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.order_status == 'active'"],
+            filters=["orders.order_status == 'active'"],
         )
         sql = await _generate(generator, query, model)
         assert "status_col" in sql
@@ -583,7 +583,7 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.created_at >= '2024-01-01' and orders.created_at <= '2024-06-30'"],
+            filters=["orders.created_at >= '2024-01-01' and orders.created_at <= '2024-06-30'"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert ">=" in sql
@@ -926,7 +926,7 @@ class TestFields:
             "dimensions": [QueryDimension(field="orders.status")],
             "time_dimensions": [TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             "metrics": [{"metric": "sum(orders.revenue, window='90d')", "alias": "revenue_90d"}],
-            "filter": ["customers.region_id = 5"],
+            "filters": ["customers.region_id = 5"],
         })
         sql = (await engine.execute(query, dry_run=True)).sql
         src_body = _extract_src_body(sql)
@@ -976,7 +976,7 @@ class TestFields:
             "dimensions": [QueryDimension(field="orders.status")],
             "time_dimensions": [TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             "metrics": [{"metric": "sum(orders.revenue, window='90d')", "alias": "revenue_90d"}],
-            "filter": ["customers.regions.name = 'US'"],
+            "filters": ["customers.regions.name = 'US'"],
         })
         sql = (await engine.execute(query, dry_run=True)).sql
         src_body = _extract_src_body(sql)
@@ -996,7 +996,7 @@ class TestFields:
             "population": "orders",
             "time_dimensions": [TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             "metrics": [{"metric": "sum(orders.revenue, window='90d')", "alias": "revenue_90d"}],
-            "filter": ["sum(orders.revenue, window='90d') > 100"],
+            "filters": ["sum(orders.revenue, window='90d') > 100"],
         })
         sql = await _generate(generator=generator, query=query, dataset=orders_dataset)
         norm = _norm(sql)
@@ -1209,7 +1209,7 @@ class TestFields:
             "population": "orders",
             "time_dimensions": [TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             "metrics": [{"metric": "sum(orders.revenue, window='90d')", "alias": "rev_90d"}],
-            "filter": ["orders.status = 'completed'"],
+            "filters": ["orders.status = 'completed'"],
         })
         sql = await _generate(generator=generator, query=query, dataset=orders_dataset)
         assert "_cm_" in sql, sql
@@ -1247,7 +1247,7 @@ class TestFields:
             "population": "orders",
             "time_dimensions": [TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             "metrics": [{"metric": "sum(orders.revenue, window='90d')", "alias": "rev_90d"}],
-            "filter": ["orders.created_at >= '2024-06-01'"],
+            "filters": ["orders.created_at >= '2024-06-01'"],
         })
         sql = await _generate(generator=generator, query=query, dataset=orders_dataset)
         assert "_cm_" in sql, sql
@@ -1827,7 +1827,7 @@ class TestFields:
             population="orders",
             time_dimensions=[TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             metrics=[QueryMetric(metric="sum(orders.revenue)"), QueryMetric(metric="change(sum(orders.revenue))", alias="rev_change")],
-            filter=["rev_change < 0"],
+            filters=["rev_change < 0"],
         )
         sql = await _generate(generator, query, orders_dataset)
         # The post-phase filter is the final select's WHERE; it reads the selected change metric by its alias.
@@ -1841,7 +1841,7 @@ class TestFields:
             population="orders",
             time_dimensions=[TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             metrics=[QueryMetric(metric="sum(orders.revenue)")],
-            filter=["last(change(sum(orders.revenue))) < 0"],
+            filters=["last(change(sum(orders.revenue))) < 0"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "ROW_NUMBER()" in sql  # last()
@@ -1856,7 +1856,7 @@ class TestFields:
             population="orders",
             time_dimensions=[TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             metrics=[QueryMetric(metric="sum(orders.revenue)"), QueryMetric(metric="change(sum(orders.revenue))", alias="rev_change")],
-            filter=["orders.status == 'completed'", "rev_change > 0"],
+            filters=["orders.status == 'completed'", "rev_change > 0"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "'completed'" in sql
@@ -2060,7 +2060,7 @@ class TestRankFamilyTransforms:
             population="orders",
             dimensions=[QueryDimension(field="orders.customer_id")],
             metrics=[QueryMetric(metric="sum(orders.revenue)")],
-            filter=["dense_rank(sum(orders.revenue), direction='desc') <= 5"],
+            filters=["dense_rank(sum(orders.revenue), direction='desc') <= 5"],
         )
         sql = await _generate(generator, query, orders_dataset)
         assert "<= 5" in post_filter_where(sql)
@@ -2084,7 +2084,7 @@ class TestRankFamilyTransforms:
             population="orders",
             dimensions=[QueryDimension(field="orders.customer_id")],
             metrics=[QueryMetric(metric="sum(orders.revenue)")],
-            filter=["ntile(sum(orders.revenue), n=4) <= 1"],
+            filters=["ntile(sum(orders.revenue), n=4) <= 1"],
         )
         sql = await _generate(generator, query, orders_dataset)
         post_filter_where(sql)
@@ -2107,7 +2107,7 @@ class TestRankFamilyTransforms:
             population="orders",
             dimensions=[QueryDimension(field="orders.status"), QueryDimension(field="orders.customer_id")],
             metrics=[QueryMetric(metric="sum(orders.revenue)")],
-            filter=["rank(sum(orders.revenue), partition_by=orders.status, direction='desc') <= 1"],
+            filters=["rank(sum(orders.revenue), partition_by=orders.status, direction='desc') <= 1"],
         )
         sql = await _generate(generator, query, orders_dataset)
         post_filter_where(sql)
@@ -3092,7 +3092,7 @@ class TestMeasureSourceSqlJoinInference:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="last(orders.region_payment, orders.created_at)")],
-            filter=["last(orders.region_payment, orders.created_at) > 100"],
+            filters=["last(orders.region_payment, orders.created_at) > 100"],
         )
         sql = (await engine.execute(query, dry_run=True)).sql
         norm = _norm(sql)
@@ -3721,7 +3721,7 @@ class TestDev1709WidenedIsolationShapes:
                 QueryMetric(metric="sum(orders.region_pop_sum)"),
                 QueryMetric(metric="sum(orders.amount)"),
             ],
-            filter=["customers.region_id > 0"],
+            filters=["customers.region_id > 0"],
         )
         sql = await self._sql(query, orders)
         assert "_cm_" in sql, f"expected host-rooted isolation CTE:\n{sql}"
@@ -3763,7 +3763,7 @@ class TestDev1709WidenedIsolationShapes:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(orders.amount)")],
-            filter=["sum(orders.region_pop_sum) + sum(orders.amount) > 100"],
+            filters=["sum(orders.region_pop_sum) + sum(orders.amount) > 100"],
         )
         sql = await self._sql(query, orders)
         assert "_cm_" in sql, f"expected host-rooted isolation CTE:\n{sql}"
@@ -4675,7 +4675,7 @@ DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
         query = SlayerQuery(
             population="premium",
             metrics=[QueryMetric(metric="sum(premium.amount)")],
-            filter=["premium.has_premium = '1'"],
+            filters=["premium.has_premium = '1'"],
         )
         sql = await _generate(generator, query, model)
         assert "premium.1" not in sql, f"Constant SQL '1' was table-qualified: {sql}"
@@ -4714,7 +4714,7 @@ DatasetField(name="total", expression="amount", datatype=DataType.FLOAT)],
         query = SlayerQuery(
             population="policy_amount",
             metrics=[QueryMetric(metric="sum(policy_amount.total)")],
-            filter=["premium.has_premium = '1'"],
+            filters=["premium.has_premium = '1'"],
         )
         sql = await _generate(generator, query, policy_amount, extra_datasets=[premium_model])
         assert "premium.1" not in sql, f"Constant SQL '1' was table-qualified: {sql}"
@@ -4741,7 +4741,7 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(orders.revenue)")],
-            filter=["orders.safe_amount > 0"],
+            filters=["orders.safe_amount > 0"],
         )
         sql = await _generate(generator, query, model)
         assert "orders.COALESCE" not in sql, f"Expression SQL was table-qualified: {sql}"
@@ -4773,7 +4773,7 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="sum(orders.revenue)")],
-            filter=["customers.status = 'active'"],
+            filters=["customers.status = 'active'"],
         )
         sql = await _generate(generator, query, orders, extra_datasets=[customers])
         assert "customers.status" in sql
@@ -5449,7 +5449,7 @@ class TestDev1501HiddenFirstLastRender:
                 "population": "orders",
                 "metrics": ["count(orders.*)"],
                 "dimensions": [QueryDimension(field="orders.status")],
-                "filter": ["last(orders.revenue, orders.created_at) > 100"],
+                "filters": ["last(orders.revenue, orders.created_at) > 100"],
             })
             res = await engine.execute(query, dry_run=True)
             sql = res.sql
@@ -5477,7 +5477,7 @@ class TestDev1501HiddenFirstLastRender:
                 "population": "orders",
                 "metrics": ["count(orders.*)"],
                 "dimensions": [QueryDimension(field="orders.status")],
-                "filter": [
+                "filters": [
                     "last(orders.revenue, orders.created_at) > 100 and last(orders.revenue, orders.updated_at) < 50"
                 ],
             })
@@ -5503,7 +5503,7 @@ class TestDev1501HiddenFirstLastRender:
                 "population": "orders",
                 "metrics": ["count(orders.*)"],
                 "dimensions": [QueryDimension(field="orders.status")],
-                "filter": ["last(orders.revenue, orders.created_at) > 100"],
+                "filters": ["last(orders.revenue, orders.created_at) > 100"],
                 "order": [OrderItem.model_validate({"field": "last(orders.revenue, orders.updated_at)", "direction": "desc"})],
             })
             sql = (await engine.execute(query, dry_run=True)).sql
@@ -5564,7 +5564,7 @@ class TestDev1501HiddenFirstLastRender:
                 "population": "orders",
                 "metrics": ["count(orders.*)"],
                 "dimensions": [QueryDimension(field="orders.status")],
-                "filter": ["last(orders.paid_amount, orders.created_at) > 100"],
+                "filters": ["last(orders.paid_amount, orders.created_at) > 100"],
             })
             sql = (await engine.execute(query, dry_run=True)).sql
             _assert_valid_sql(sql, dialect=generator.dialect)
@@ -5591,7 +5591,7 @@ class TestDev1501HiddenFirstLastRender:
                 "population": "orders",
                 "metrics": ["count(orders.*)"],
                 "dimensions": [QueryDimension(field="orders.status")],
-                "filter": ["coalesce(last(orders.paid_amount, orders.created_at), 0) > 0"],
+                "filters": ["coalesce(last(orders.paid_amount, orders.created_at), 0) > 0"],
             })
             sql = (await engine.execute(query, dry_run=True)).sql
             _assert_valid_sql(sql, dialect=generator.dialect)
@@ -5801,7 +5801,7 @@ class TestDev1501HiddenFirstLastRender:
                 # Cross-dataset metric + LOCAL first/last HAVING filter.
                 metrics=[QueryMetric(metric="sum(customers.score)", alias="cs")],
                 dimensions=[QueryDimension(field="orders.status")],
-                filter=["last(orders.revenue, orders.created_at) > 100"],
+                filters=["last(orders.revenue, orders.created_at) > 100"],
             )
             sql = (await engine.execute(query, dry_run=True)).sql
             _assert_valid_sql(sql, dialect=generator.dialect)
@@ -5855,7 +5855,7 @@ class TestDev1501HiddenFirstLastRender:
                 "population": "orders",
                 "metrics": ["count(orders.*)"],
                 "dimensions": [QueryDimension(field="orders.status")],
-                "filter": ["last(customers.active_score, customers.signed_up_at) > 50"],
+                "filters": ["last(customers.active_score, customers.signed_up_at) > 50"],
                 "to_many_handling": "broadcast",
             })
             sql = (await engine.execute(query, dry_run=True)).sql
@@ -6069,7 +6069,7 @@ class TestDev1501BroadTriggerAndGuards:
                 "population": "orders",
                 "metrics": ["count(orders.*)"],
                 "dimensions": [QueryDimension(field="orders.status")],
-                "filter": ["sum(orders.revenue) > 100"],
+                "filters": ["sum(orders.revenue) > 100"],
             })
             res = await engine.execute(query, dry_run=True)
             sql = res.sql
@@ -6180,7 +6180,7 @@ class TestDev1501BroadTriggerAndGuards:
                 "population": "orders",
                 "metrics": ["count(orders.*)"],
                 "dimensions": [QueryDimension(field="orders.status")],
-                "filter": ["sum(orders.revenue) - sum(orders.cost) > 0"],
+                "filters": ["sum(orders.revenue) - sum(orders.cost) > 0"],
             })
             res = await engine.execute(query, dry_run=True)
             sql = res.sql
@@ -6433,7 +6433,7 @@ DatasetField(name="total_policy_amount", expression="policy_amount", datatype=Da
                 population="policy",
                 metrics=[QueryMetric(metric="sum(policy.policy_amount.total_policy_amount)")],
                 dimensions=[QueryDimension(field="policy.policy_number")],
-                filter=[f"{sibling}.party_role_code = 'PH'", "policy.policy_amount.premium.has_premium = '1'"],
+                filters=[f"{sibling}.party_role_code = 'PH'", "policy.policy_amount.premium.has_premium = '1'"],
             )
 
         async with self._setup_engine(policy, policy_amount, premium, agreement_party_role) as engine:
@@ -6508,7 +6508,7 @@ DatasetField(name="score", expression="score", datatype=DataType.FLOAT)],
                 population="orders",
                 metrics=[QueryMetric(metric="avg(customers.score)")],
                 dimensions=[QueryDimension(field="orders.status")],
-                filter=["warehouse.region = 'US'"],
+                filters=["warehouse.region = 'US'"],
                 to_many_handling="broadcast",
             )
             sql = (await engine.execute(query, dry_run=True)).sql
@@ -6583,7 +6583,7 @@ DatasetField(name="score", expression="score", datatype=DataType.FLOAT)],
                 population="policy",
                 metrics=[QueryMetric(metric="sum(policy.policy_amount.total_policy_amount)")],
                 dimensions=[QueryDimension(field="policy.policy_number")],
-                filter=["policy.status_code = 'ACTIVE'"],
+                filters=["policy.status_code = 'ACTIVE'"],
             )
             sql = (await engine.execute(query, dry_run=True)).sql
             _assert_valid_sql(sql, dialect=generator.dialect)
@@ -6619,7 +6619,7 @@ DatasetField(name="lifetime_value", expression="lifetime_value", datatype=DataTy
                 population="orders",
                 metrics=[QueryMetric(metric="sum(customers.lifetime_value)")],
                 dimensions=[QueryDimension(field="orders.status")],
-                filter=["custom_sum(orders.amount) > 0"],
+                filters=["custom_sum(orders.amount) > 0"],
             )
             sql = (await engine.execute(query, dry_run=True)).sql
             _assert_valid_sql(sql, dialect=generator.dialect)
@@ -7235,7 +7235,7 @@ class TestIsolatedFilteredMeasureCTEs:
             population="claim_amount",
             metrics=[QueryMetric(metric="sum(claim_amount.loss_payment_amt)")],
             # No dimensions on claim — only the filter references the claim join.
-            filter=["claim.claim_number = '12345'"],
+            filters=["claim.claim_number = '12345'"],
         )
         sql = await self._sql(claim_amount_dataset, related_datasets, query)
         assert "claim_number" in sql
@@ -7302,7 +7302,7 @@ class TestIsolatedFilteredMeasureCTEs:
             population="orders",
             dimensions=[QueryDimension(field="orders.order_id")],
             metrics=[QueryMetric(metric="sum(customers.score)")],
-            filter=["warehouse.status = 'ACTIVE'"],
+            filters=["warehouse.status = 'ACTIVE'"],
             to_many_handling="broadcast",
         )
         sql = await _generate(generator, query, orders, extra_datasets=[customers, warehouse])
@@ -7354,7 +7354,7 @@ class TestIsolatedFilteredMeasureCTEs:
             population="claim_amount",
             metrics=[QueryMetric(metric="sum(claim_amount.loss_payment_amt)")],
             dimensions=[QueryDimension(field="claim.claim_number")],
-            filter=["sum(claim_amount.loss_payment_amt) > 1000"],
+            filters=["sum(claim_amount.loss_payment_amt) > 1000"],
         )
         sql = await self._sql(claim_amount_dataset, related_datasets, query)
         assert "1000" in sql, f"filter literal '1000' dropped:\n{sql}"
@@ -7691,7 +7691,7 @@ class TestIsolatedFilteredMeasureCTEs:
         query = SlayerQuery(
             population="claim_amount",
             metrics=[QueryMetric(metric="sum(claim_amount.loss_payment_amt)")],
-            filter=["sum(claim_amount.loss_payment_amt) > 1000"],
+            filters=["sum(claim_amount.loss_payment_amt) > 1000"],
         )
         sql = await self._sql(claim_amount_dataset, related_datasets, query)
         # CROSS JOIN must appear (no-dim case).
@@ -7717,7 +7717,7 @@ class TestIsolatedFilteredMeasureCTEs:
             population="claim_amount",
             metrics=[QueryMetric(metric="sum(claim_amount.loss_payment_amt)")],
             dimensions=[QueryDimension(field="claim.claim_number")],
-            filter=["sum(claim_amount.loss_payment_amt) > 1000 and sum(claim_amount.total_amount) > 10"],
+            filters=["sum(claim_amount.loss_payment_amt) > 1000 and sum(claim_amount.total_amount) > 10"],
         )
         sql = await self._sql(claim_amount_dataset, related_datasets, query)
         assert "1000" in sql
@@ -7766,7 +7766,7 @@ class TestIsolatedFilteredMeasureCTEs:
             time_dimensions=[
                 TimeDimension(field="claim_amount.created_at", granularity=TimeGranularity.MONTH),
             ],
-            filter=["cumsum(sum(claim_amount.loss_payment_amt)) > 0"],
+            filters=["cumsum(sum(claim_amount.loss_payment_amt)) > 0"],
         )
         sql = await self._sql(claim_amount_dataset, related_datasets, query)
         assert "> 0" in sql, f"POST filter '> 0' missing:\n{sql}"
@@ -7805,7 +7805,7 @@ class TestIsolatedFilteredMeasureCTEs:
             time_dimensions=[
                 TimeDimension(field="claim_amount.created_at", granularity=TimeGranularity.MONTH),
             ],
-            filter=[
+            filters=[
                 "sum(claim_amount.loss_payment_amt) > 1000",
                 "cumsum(sum(claim_amount.loss_payment_amt)) > 0",
             ],
@@ -7839,7 +7839,7 @@ class TestIsolatedFilteredMeasureCTEs:
                 QueryMetric(metric="sum(claim_amount.loss_reserve_amt)"),
             ],
             dimensions=[QueryDimension(field="claim.claim_number")],
-            filter=["sum(claim_amount.loss_payment_amt) + sum(claim_amount.loss_reserve_amt) > 100"],
+            filters=["sum(claim_amount.loss_payment_amt) + sum(claim_amount.loss_reserve_amt) > 100"],
         )
         sql = await self._sql(claim_amount_dataset, related_datasets, query)
         cm_cte_names = _re.findall(r"(_cm_\w+)\s+AS\s*\(", sql)
@@ -7912,7 +7912,7 @@ class TestIsolatedFilteredMeasureCTEs:
             time_dimensions=[
                 TimeDimension(field="claim_amount.created_at", granularity=TimeGranularity.MONTH),
             ],
-            filter=["latest_pmt > 500"],
+            filters=["latest_pmt > 500"],
         )
         sql = await self._sql(claim_amount_dataset_with_time, related_datasets, query)
 
@@ -7942,7 +7942,7 @@ class TestIsolatedFilteredMeasureCTEs:
                 QueryMetric(metric="sum(loss_payment.has_flag)"),
             ],
             dimensions=[QueryDimension(field="claim.claim_number")],
-            filter=[
+            filters=[
                 "sum(claim_amount.loss_payment_amt) + sum(loss_payment.has_flag) > 100",
             ],
         )
@@ -7984,7 +7984,7 @@ class TestIsolatedFilteredMeasureCTEs:
                     date_range=("2020-01-01", "2021-01-01"),
                 ),
             ],
-            filter=["sum(claim_amount.loss_payment_amt) > 1000"],
+            filters=["sum(claim_amount.loss_payment_amt) > 1000"],
         )
         sql = await self._sql(claim_amount_dataset_with_time, related_datasets, query)
         # The date_range literal is a ROW-phase filter — must apply where the row-set forms (inside the _cm_ CTE for the isolated agg).
@@ -8097,7 +8097,7 @@ class TestIsolatedFilteredMeasureCTEs:
                     granularity=TimeGranularity.MONTH,
                 ),
             ],
-            filter=["sum(loss_payment.has_flag) > 0"],
+            filters=["sum(loss_payment.has_flag) > 0"],
         )
         sql = await self._sql(
             claim_amount_dataset_with_time, related_datasets, query,
@@ -8128,7 +8128,7 @@ class TestIsolatedFilteredMeasureCTEs:
         query = SlayerQuery(
             population="claim_amount",
             metrics=[QueryMetric(metric="sum(claim_amount.loss_payment_amt)")],
-            filter=["claim_amount.status = 'active'"],
+            filters=["claim_amount.status = 'active'"],
             # No dimensions — triggers the empty_base placeholder path.
         )
         sql = await self._sql(claim_amount_dataset, related_datasets, query)
@@ -8149,7 +8149,7 @@ class TestIsolatedFilteredMeasureCTEs:
         query = SlayerQuery(
             population="claim_amount",
             metrics=[QueryMetric(metric="sum(claim_amount.loss_payment_amt)")],
-            filter=["claim.claim_number = '12345'"],
+            filters=["claim.claim_number = '12345'"],
         )
         sql = await self._sql(claim_amount_dataset, related_datasets, query)
         producer = _extract_cte_body(sql, r"_cm_\w*")
@@ -8181,7 +8181,7 @@ class TestIsolatedFilteredMeasureCTEs:
                     granularity=TimeGranularity.MONTH,
                 ),
             ],
-            filter=["claim_amount.status = 'active'"],
+            filters=["claim_amount.status = 'active'"],
         )
         sql = await self._sql(
             claim_amount_dataset_with_time, related_datasets, query,
@@ -8567,7 +8567,7 @@ class TestWindowFunctionInFilter:
         query = SlayerQuery(
             population="planets",
             dimensions=["planets.name"],
-            filter=["planets.rn <= 3"],
+            filters=["planets.rn <= 3"],
         )
         sql = await _generate(generator=generator, query=query, dataset=planets_dataset)
         tree = sqlglot.parse_one(sql, dialect="postgres")
@@ -9016,7 +9016,7 @@ class TestStringHygieneDialectTranslation:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["lower(orders.status) = 'active'"],
+            filters=["lower(orders.status) = 'active'"],
         )
         sql = await _generate(
             generator=SQLGenerator(dialect=dialect),
@@ -9042,7 +9042,7 @@ class TestStringHygieneDialectTranslation:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["instr(orders.status, ',') > 0"],
+            filters=["instr(orders.status, ',') > 0"],
         )
         sql = await _generate(
             generator=SQLGenerator(dialect=dialect),
@@ -9067,7 +9067,7 @@ class TestStringHygieneDialectTranslation:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["substr(orders.status, 1, 5) = 'abcde'"],
+            filters=["substr(orders.status, 1, 5) = 'abcde'"],
         )
         sql = await _generate(
             generator=SQLGenerator(dialect=dialect),
@@ -9093,7 +9093,7 @@ class TestStringHygieneDialectTranslation:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.status || orders.status = 'foo'"],
+            filters=["orders.status || orders.status = 'foo'"],
         )
         sql = await _generate(
             generator=SQLGenerator(dialect=dialect),
@@ -9113,7 +9113,7 @@ class TestReplaceFunctionInPredicate:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["replace(orders.status, ',', '') = 'foo'"],
+            filters=["replace(orders.status, ',', '') = 'foo'"],
         )
         sql = await _generate(
             generator=SQLGenerator(dialect=dialect),
@@ -9232,7 +9232,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="m",
             metrics=[QueryMetric(metric="count(m.*)")],
-            filter=["m.score > 7"],
+            filters=["m.score > 7"],
         )
         sql = await _generate(generator, query, model)
         norm = _norm(sql)
@@ -9262,7 +9262,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.customer_id > 100"],
+            filters=["orders.customer_id > 100"],
         )
         sql = await _generate(generator, query, orders_dataset)
         norm = _norm(sql)
@@ -9282,7 +9282,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["customers.score > 7"],
+            filters=["customers.score > 7"],
         )
         sql = (await engine.execute(query=query, dry_run=True)).sql or ""
         norm = _norm(sql)
@@ -9313,7 +9313,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.customer_id + orders.id > 7"],
+            filters=["orders.customer_id + orders.id > 7"],
         )
         sql = await _generate(generator, query, orders_dataset)
         norm = _norm(sql)
@@ -9332,7 +9332,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.customer_id > orders.id + 100"],
+            filters=["orders.customer_id > orders.id + 100"],
         )
         sql = await _generate(generator, query, orders_dataset)
         norm = _norm(sql)
@@ -9351,7 +9351,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.customer_id > 7"],
+            filters=["orders.customer_id > 7"],
         )
         sql = await _generate(generator, query, orders_dataset)
         norm = _norm(sql)
@@ -9365,7 +9365,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["lower(orders.status) == 'active'"],
+            filters=["lower(orders.status) == 'active'"],
         )
         sql = await _generate(generator, query, orders_dataset)
         norm = _norm(sql)
@@ -9385,7 +9385,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["(orders.customer_id and orders.id) > 0"],
+            filters=["(orders.customer_id and orders.id) > 0"],
         )
         sql = await _generate(generator, query, orders_dataset)
         norm = _norm(sql)
@@ -9406,7 +9406,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
-            filter=["orders.customer_id == (orders.id or 0)"],
+            filters=["orders.customer_id == (orders.id or 0)"],
         )
         sql = await _generate(generator, query, orders_dataset)
         norm = _norm(sql)
@@ -9435,7 +9435,7 @@ class TestFilterOuterParenWrapDev1539:
             population="orders",
             metrics=[QueryMetric(metric="count(orders.*)")],
             # The joined field is named ``score`` in the helper; that's the alias under which the backslash-bearing sql lives.
-            filter=["customers.score > 0"],
+            filters=["customers.score > 0"],
         )
         sql = (await engine.execute(query=query, dry_run=True)).sql or ""
         assert f"'{double_bs}'" in sql, (
@@ -9451,7 +9451,7 @@ class TestFilterOuterParenWrapDev1539:
             population="m",
             dimensions=[QueryDimension(field="m.id")],
             metrics=[QueryMetric(metric="sum(m.risk)")],
-            filter=["m.risk_sum > 0"],
+            filters=["m.risk_sum > 0"],
         )
         sql = await _generate(generator, query, model)
         assert "HAVING" in sql
@@ -9484,7 +9484,7 @@ class TestFilterOuterParenWrapDev1539:
                     alias="wavg",
                 ),
             ],
-            filter=["wavg > 0"],
+            filters=["wavg > 0"],
         )
         sql = await _generate(generator, query, model)
         norm = _norm(sql)
@@ -9523,7 +9523,7 @@ class TestFilterOuterParenWrapDev1539:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="sum(orders.revenue)")],
-            filter=["orders.revenue_sum > 0"],
+            filters=["orders.revenue_sum > 0"],
         )
         sql = await _generate(generator, query, orders_dataset)
         norm = _norm(sql)
@@ -9546,7 +9546,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="m",
             metrics=[QueryMetric(metric="count(m.*)")],
-            filter=["m.risk > 0"],
+            filters=["m.risk > 0"],
         )
         # Must not raise (e.g., ``re.error: bad escape \\b``) and must preserve the doubled backslash in the emitted SQL.
         sql = await _generate(generator, query, model)
@@ -9582,7 +9582,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="m",
             metrics=[QueryMetric(metric="count(m.*)")],
-            filter=["m.active IS NULL"],
+            filters=["m.active IS NULL"],
         )
         sql = await _generate(generator, query, model)
         norm = _norm(sql)
@@ -9621,7 +9621,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="m",
             metrics=[QueryMetric(metric="count(m.*)")],
-            filter=["m.active IS NULL"],
+            filters=["m.active IS NULL"],
         )
         sql = await _generate(generator, query, model)
         norm = _norm(sql)
@@ -9650,7 +9650,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="m",
             metrics=[QueryMetric(metric="count(m.*)")],
-            filter=["m.midrange IS NULL"],
+            filters=["m.midrange IS NULL"],
         )
         sql = await _generate(generator, query, model)
         norm = _norm(sql)
@@ -9680,7 +9680,7 @@ class TestFilterOuterParenWrapDev1539:
         query = SlayerQuery(
             population="m",
             metrics=[QueryMetric(metric="count(m.*)")],
-            filter=["m.active IS NULL"],
+            filters=["m.active IS NULL"],
         )
         sql = await _generate(generator, query, model)
         norm = _norm(sql)
@@ -9823,7 +9823,7 @@ class TestBigQueryAliasMangling:
             metrics=[QueryMetric(metric="count(orders.*)")],
             dimensions=[QueryDimension(field="orders.status")],
             # Filter using a windowed transform creates a hidden hoisted column, so the public projection is a real narrowing.
-            filter=["dense_rank(sum(orders.revenue), direction='desc') <= 5"],
+            filters=["dense_rank(sum(orders.revenue), direction='desc') <= 5"],
         )
         async with _persist_and_engine(orders_dataset, ds_type="bigquery") as engine:
             resp = await engine.execute(query=query, dry_run=True)
@@ -10218,7 +10218,7 @@ class TestWindowedMeasureGuards:
             "population": "orders",
             "time_dimensions": [TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             "metrics": [{"metric": "sum(orders.revenue)", "alias": "rev"}],
-            "filter": ["sum(orders.revenue, window='90d') > 100"],
+            "filters": ["sum(orders.revenue, window='90d') > 100"],
         })
         # A filter-only (hidden) windowed aggregate now renders instead of raising; scope-closed and fully lowered.
         sql = await _engine_generate(query=query, dataset=orders_dataset)
@@ -10230,7 +10230,7 @@ class TestWindowedMeasureGuards:
             "population": "orders",
             "time_dimensions": [TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             "metrics": [{"metric": "sum(orders.revenue, window='90d')", "alias": "rev_w"}],
-            "filter": ["sum(orders.revenue, window='90d') > 100 and sum(orders.revenue) > 50"],
+            "filters": ["sum(orders.revenue, window='90d') > 100 and sum(orders.revenue) > 50"],
         })
         # A filter mixing a windowed and a plain aggregate now renders instead of raising; scope-closed and fully lowered.
         sql = await _engine_generate(query=query, dataset=orders_dataset)
@@ -10396,7 +10396,7 @@ class TestWindowedMeasureGuards:
                 "population": "orders",
                 "time_dimensions": td,
                 "metrics": [{"metric": "sum(orders.revenue)", "alias": "rev"}],
-                "filter": ["sum(orders.revenue, window='90d') > 100"],
+                "filters": ["sum(orders.revenue, window='90d') > 100"],
             })
             # G6 dissolved — this now plans instead of raising.
             bundle, exc, match = _bundle(_plain()), None, None
@@ -10405,7 +10405,7 @@ class TestWindowedMeasureGuards:
                 "population": "orders",
                 "time_dimensions": td,
                 "metrics": [{"metric": "sum(orders.revenue, window='90d')", "alias": "rev_w"}],
-                "filter": ["sum(orders.revenue, window='90d') > 100 and sum(orders.revenue) > 50"],
+                "filters": ["sum(orders.revenue, window='90d') > 100 and sum(orders.revenue) > 50"],
             })
             # G7 dissolved — this now plans instead of raising.
             bundle, exc, match = _bundle(_plain()), None, None
@@ -10449,7 +10449,7 @@ class TestWindowedMeasureGuards:
             "population": "orders",
             "time_dimensions": [TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             "metrics": [{"metric": "sum(orders.revenue, window='90d')", "alias": "rev_w"}],
-            "filter": ["sum(orders.revenue, window='90d') > 100 and orders.status = 'active'"],
+            "filters": ["sum(orders.revenue, window='90d') > 100 and orders.status = 'active'"],
         })
         # A filter mixing a windowed aggregate with a row predicate now renders instead of raising; scope-closed and fully lowered.
         sql = await _engine_generate(query=query, dataset=orders_dataset)

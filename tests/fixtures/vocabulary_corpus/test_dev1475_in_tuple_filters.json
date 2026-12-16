@@ -21,7 +21,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "status in 'a'"
     ]
    }
@@ -67,7 +67,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "status in ('completed', 'pending')"
     ]
    }
@@ -92,7 +92,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "status not in ('cancelled', 'expired')"
     ]
    }
@@ -117,7 +117,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "status in ('completed', 'pending') and amount > 100"
     ]
    }
@@ -148,7 +148,7 @@
     "dimensions": [
      "stores.name"
     ],
-    "filter": [
+    "filters": [
      "stores.name in ('Brooklyn', 'Philadelphia')"
     ]
    }

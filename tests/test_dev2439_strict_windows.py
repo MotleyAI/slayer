@@ -111,7 +111,7 @@ async def engine(tmp_path: Path) -> AsyncGenerator[SlayerQueryEngine]:
 
 
 def _query(filter_text: str) -> dict[str, Any]:
-    return {"dimensions": ["orders.order_id"], "filter": filter_text}
+    return {"dimensions": ["orders.order_id"], "filters": [filter_text]}
 
 
 @pytest.mark.parametrize("filter_text", MALFORMED)

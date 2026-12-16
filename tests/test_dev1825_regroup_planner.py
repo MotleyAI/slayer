@@ -80,7 +80,7 @@ class TestFilterClassifier:
     async def test_not_over_computed_dim_stays_final(self) -> None:
         sql = await gen(_q(
             dimensions=["orders.region", {"field": BAND, "alias": "band"}],
-            filter=["not (band == 1)"],
+            filters=["not (band == 1)"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         assert "5000" not in cm_cte_bodies(sql)
@@ -93,10 +93,10 @@ class TestFilterClassifier:
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )
         anded = await gen(_q(
-            filter=["band == 1 and orders.status == 'ok'"], **base_kwargs,
+            filters=["band == 1 and orders.status == 'ok'"], **base_kwargs,
         ))
         separate = await gen(_q(
-            filter=["band == 1", "orders.status == 'ok'"], **base_kwargs,
+            filters=["band == 1", "orders.status == 'ok'"], **base_kwargs,
         ))
         assert anded == separate
 
@@ -105,7 +105,7 @@ class TestFilterClassifier:
         # both resolve at row scope, so the OR row-masks before re-aggregation.
         query = _q(
             dimensions=["orders.region", {"field": BAND, "alias": "band"}],
-            filter=["band == 1 or orders.status == 'ok'"],
+            filters=["band == 1 or orders.status == 'ok'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         )
         sql = await gen(query)
@@ -114,7 +114,7 @@ class TestFilterClassifier:
     async def test_scalar_call_row_filter_copies_into_producer(self) -> None:
         sql = await gen(_q(
             dimensions=["orders.region", {"field": BAND, "alias": "band"}],
-            filter=["coalesce(orders.city, 'x') != 'Lyon'"],
+            filters=["coalesce(orders.city, 'x') != 'Lyon'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         assert "Lyon" in cm_cte_bodies(sql)
@@ -125,7 +125,7 @@ class TestFilterClassifier:
         # (so the final GROUP BY counts only ok rows).
         sql = await gen(_q(
             dimensions=["orders.region", {"field": BAND, "alias": "band"}],
-            filter=["orders.status == 'ok'"],
+            filters=["orders.status == 'ok'"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         assert "status" in cm_cte_bodies(sql)
@@ -136,7 +136,7 @@ class TestFilterClassifier:
         # a HAVING on the final stage, never inside the producer.
         sql = await gen(_q(
             dimensions=["orders.region", {"field": BAND, "alias": "band"}],
-            filter=["sum(orders.amount) > 0"],
+            filters=["sum(orders.amount) > 0"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
         ))
         assert "> 0" not in cm_cte_bodies(sql)

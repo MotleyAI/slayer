@@ -61,13 +61,13 @@ async def _seed_storage(workspace: Path) -> YAMLStorage:
     await storage.save_dataset(SlayerDataset(
         name="qb_over", data_source="lite",
         source_queries=[SlayerQuery(
-            population="nums", dimensions=["nums.id"], filter=["nums.id <= 25"],
+            population="nums", dimensions=["nums.id"], filters=["nums.id <= 25"],
         )],
     ))
     await storage.save_dataset(SlayerDataset(
         name="qb_at_cap", data_source="lite",
         source_queries=[SlayerQuery(
-            population="nums", dimensions=["nums.id"], filter=["nums.id <= 20"],
+            population="nums", dimensions=["nums.id"], filters=["nums.id <= 20"],
         )],
     ))
     return storage
@@ -142,7 +142,7 @@ class TestDefaultCap:
     async def test_result_exactly_at_cap(self, tmp_path: Path) -> None:
         server = await _make_server(tmp_path)
         result = await _call(server, name="query", arguments={
-            "query": {"population": "nums", "dimensions": ["nums.id"], "filter": ["nums.id <= 20"]},
+            "query": {"population": "nums", "dimensions": ["nums.id"], "filters": ["nums.id <= 20"]},
             "format": "json",
         })
         _assert_untruncated(_json_payload(result), rows=20)
@@ -150,7 +150,7 @@ class TestDefaultCap:
     async def test_result_one_past_cap(self, tmp_path: Path) -> None:
         server = await _make_server(tmp_path)
         result = await _call(server, name="query", arguments={
-            "query": {"population": "nums", "dimensions": ["nums.id"], "filter": ["nums.id <= 21"]},
+            "query": {"population": "nums", "dimensions": ["nums.id"], "filters": ["nums.id <= 21"]},
             "format": "json",
         })
         _assert_truncated(_json_payload(result))
@@ -251,7 +251,7 @@ class TestRunByNameCap:
         server = await _make_server(tmp_path)
         result = await _call(server, name="query", arguments={
             "query": "qb_over",
-            "refine": {"filter": ["nums.id >= 2"], "order": [{"field": "nums.id", "direction": "asc"}]},
+            "refine": {"filters": ["nums.id >= 2"], "order": [{"field": "nums.id", "direction": "asc"}]},
             "format": "json",
         })
         payload = _json_payload(result)
@@ -261,14 +261,14 @@ class TestRunByNameCap:
     async def test_refined_query_under_cap(self, tmp_path: Path) -> None:
         server = await _make_server(tmp_path)
         result = await _call(server, name="query", arguments={
-            "query": "qb_over", "refine": {"filter": ["nums.id >= 10"]}, "format": "json",
+            "query": "qb_over", "refine": {"filters": ["nums.id >= 10"]}, "format": "json",
         })
         _assert_untruncated(_json_payload(result), rows=16)
 
     async def test_refined_sql_gets_no_pushed_limit(self, tmp_path: Path) -> None:
         server = await _make_server(tmp_path)
         result = await _call(server, name="query", arguments={
-            "query": "qb_over", "refine": {"filter": ["nums.id >= 2"]}, "dry_run": True,
+            "query": "qb_over", "refine": {"filters": ["nums.id >= 2"]}, "dry_run": True,
         })
         assert "SQL:" in result
         assert ">= 2" in result
@@ -305,8 +305,8 @@ class TestMultiStageCap:
         server = await _make_server(tmp_path)
         result = await _call(server, name="query", arguments={
             "query": [
-                {"name": "low", "population": "nums", "dimensions": ["nums.id"], "filter": ["nums.id <= 15"]},
-                {"name": "high", "population": "nums", "dimensions": ["nums.id"], "filter": ["nums.id > 15"]},
+                {"name": "low", "population": "nums", "dimensions": ["nums.id"], "filters": ["nums.id <= 15"]},
+                {"name": "high", "population": "nums", "dimensions": ["nums.id"], "filters": ["nums.id > 15"]},
                 {"operation": "union", "inputs": ["low", "high"], **({"limit": limit} if limit else {})},
             ],
             "format": "json",

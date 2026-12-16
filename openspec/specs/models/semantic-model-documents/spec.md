@@ -70,7 +70,7 @@ Reading a document from storage SHALL NOT contact the datasource and SHALL NOT w
 - **THEN** the document's datasets are listed and no connection is attempted
 
 ### Requirement: Datasets decompose into native datasets exposing exactly their declared fields
-Each Ossie dataset SHALL be visible as a native dataset of the document's datasource, through every operation that reads datasets (get, load, list, inspect, query, search), exposing exactly its declared fields. Its `source` SHALL be read as a table reference or a query as Ossie defines; each field's `expression` as the field's expression (`models/field-expressions`); `primary_key` as the primary-key flag on each named field (a composite key marks every member); a `unique_keys` entry naming one field as that field's `unique` flag; `dimension.is_time` and Ossie's default from `datatype` as the field's time role; dataset-scoped `metrics` as the dataset's metrics. A `unique_keys` entry naming several fields SHALL be kept in the document and SHALL NOT be used as a uniqueness proof. A dataset declaring no fields SHALL load exposing nothing. An entity's `description`, `label`, `ai_context` and non-portable extensions of any vendor SHALL be kept in the document unchanged. Each dataset's, field's, dataset metric's and relationship's `ai_context` and non-`SLAYER` non-portable extensions SHALL also be read into its metadata (`meta.osi_ai_context`, `meta.osi_nonportable_extensions`), as the 1.x import recorded them, so `inspect` and search show them; a save SHALL NOT write these keys back.
+Each Ossie dataset SHALL be visible as a native dataset of the document's datasource, through every operation that reads datasets (get, load, list, inspect, query, search), exposing exactly its declared fields. Its `source` SHALL be read as a table reference or a query as Ossie defines: a string as `models/table-names` reads it, a `{kind: table, identifier: [...]}` object as `models/table-names` › A structured source names its table by its parts; each field's `expression` as the field's expression (`models/field-expressions`); `primary_key` as the primary-key flag on each named field (a composite key marks every member); a `unique_keys` entry naming one field as that field's `unique` flag; `dimension.is_time` and Ossie's default from `datatype` as the field's time role; dataset-scoped `metrics` as the dataset's metrics; a field's or metric's `display_name` as its display label, and its `extended_metadata` as `models/extended-metadata` specifies. A field's Ossie `label` (a categorization) SHALL NOT be read as its display label, except as `models/stored-upgrade` › Labels a datasource stored before this release keep displaying specifies. A `unique_keys` entry naming several fields SHALL be kept in the document and SHALL NOT be used as a uniqueness proof. A dataset declaring no fields SHALL load exposing nothing. An entity's `description`, `label`, `display_name`, `extended_metadata`, `ai_context` and non-portable extensions of any vendor SHALL be kept in the document unchanged. Each dataset's, field's, dataset metric's and relationship's `ai_context` and non-`SLAYER` non-portable extensions, and each field's Ossie `label`, SHALL also be read into its metadata (`meta.osi_ai_context`, `meta.osi_nonportable_extensions`, `meta.osi_label`), as the 1.x import recorded them, so `inspect` and search show them; a save SHALL NOT write these keys back.
 
 #### Scenario: A field's ai_context reaches inspect and search
 - **WHEN** document field `orders.amount` carries `ai_context` synonyms `revenue` and `gross` and a `SNOWFLAKE` non-portable extension
@@ -83,6 +83,10 @@ Each Ossie dataset SHALL be visible as a native dataset of the document's dataso
 #### Scenario: A composite primary key marks every member
 - **WHEN** a dataset declares `primary_key: [order_id, line_number]`
 - **THEN** both fields carry the primary-key flag and neither is a sole identifier
+
+#### Scenario: display_name is the display label; label is a categorization
+- **WHEN** a document imported by this release declares field `amount` with `display_name: Sales Amount` and `label: Finance`, and field `qty` with only `label: Inventory`
+- **THEN** `amount` displays as `Sales Amount` in inspect and in query result metadata, `qty` has no display label, `inspect` shows `Finance` and `Inventory` as the fields' Ossie labels, and saving the dataset unchanged leaves the document text unchanged
 
 ### Requirement: Relationships decompose into named relationships of their declared cardinality
 Each top-level relationship SHALL become a relationship on its `from` dataset, named by the relationship's `name`, targeting `to`, keyed by `from_columns` and `to_columns` (names of declared fields), with the cardinality its `cardinality` key declares (`ManyToOne` as `many_to_one`, `OneToMany` as `one_to_many`, `OneToOne` as `one_to_one`), `many_to_one` when the key is absent, and a LEFT join unless its `SLAYER` entry declares another join type. Any other `cardinality` value SHALL make the document invalid, naming the relationship. The declared cardinality SHALL prove the hop to-one as `models/join-cardinality` specifies. Relationships of standalone datasets SHALL keep their own declared cardinality. A relationship SHALL name only datasets of its own document.
@@ -135,7 +139,7 @@ Each Ossie construct `slayer import-osi` converted in 1.x SHALL evaluate nativel
 - date literals compared with temporal fields as instants (a date-only literal at its midnight);
 - `source.column` in dataset-scoped metrics.
 
-A field or metric expression with no form SLayer can run on the datasource SHALL be translated in memory at load from the first readable candidate, and SHALL NOT be written back. The candidates are tried in this order: top-level `sql`, an `OSSIE_SQL_2026` entry, an `ANSI_SQL` entry, then any readable SQL dialect entry, in document order within each step.
+A field or metric expression with no form SLayer can run on the datasource SHALL be translated in memory at load from the first readable candidate, and SHALL NOT be written back. The candidates are tried in this order: top-level `sql`, an `ANSI_SQL` entry, then any readable SQL dialect entry, in document order within each step. An `OSSIE_SQL_2026` entry is a dialect entry like any other: it is a candidate of the last step only, read with SLayer's reading of Ossie SQL, and it is never the expression's portable form.
 
 A construct the 1.x importer reported as unconverted SHALL load per "Entities SLayer cannot evaluate yet still load".
 
@@ -151,12 +155,20 @@ A construct the 1.x importer reported as unconverted SHALL load per "Entities SL
 - **WHEN** a document's model-scoped metric `gross_revenue` has only the entry `{dialect: ANSI_SQL, expression: SUM(orders.total_amount)}`
 - **THEN** a query naming `gross_revenue` returns the sum of `orders.total_amount`, and the document's text is unchanged
 
+#### Scenario: An OSSIE_SQL_2026 entry runs as a readable dialect entry
+- **WHEN** a stored document's field `n` has only the entry `{dialect: OSSIE_SQL_2026, expression: "amount / 4"}` over the amounts 10, 20 and 5
+- **THEN** on SQLite and DuckDB querying `n` returns 2.5, 5 and 1.25, and saving the dataset unchanged leaves the entry as written
+
+#### Scenario: An ANSI_SQL entry is tried before an OSSIE_SQL_2026 entry
+- **WHEN** a document's field `n` has no `sql` and the entries `{dialect: OSSIE_SQL_2026, expression: "amount * 2"}` and `{dialect: ANSI_SQL, expression: "amount * 3"}`, in that order
+- **THEN** on DuckDB querying `n` returns 30, 60 and 15
+
 #### Scenario: ARRAY_AGG DISTINCT follows collect's NULL conventions
 - **WHEN** an imported dataset metric `statuses` has expression `ARRAY_AGG(DISTINCT status)` over the statuses `paid`, `paid`, NULL and `open`, and a query reads it once with no dimension and once grouped by a field that gives one group no rows with a non-NULL status
 - **THEN** on DuckDB it returns `['open', 'paid']` with no NULL element, and the empty group gets `[]`; on SQLite the query fails with the typed list error
 
 ### Requirement: Entities SLayer cannot evaluate yet still load
-A field or metric of a valid document whose expression SLayer cannot evaluate yet SHALL load with a structured load warning naming the entity and the reason, visible on `inspect`, `datasets_summary` and search results, and reported by `slayer import-osi`. These are: a model-scoped metric reading a field unqualified or outside an aggregate; an expression whose runnable form SLayer's expression reader cannot parse (for example parentheses nested past the reader's depth limit); a dataset-scoped metric that evaluates a measure of its dataset's source with `AGG(source.measure)` (SLayer's sources expose no measure columns, and Ossie requires a consumer to reject `AGG` on a column that is not a measure and never to replace it with an ordinary aggregate); and any model-scoped metric that reaches such an entity, directly through `AGG(d.m)` or transitively through other model-scoped metrics, whose warning SHALL name the dependency chain. Every query reading the entity SHALL fail with a typed error naming it and the reason; no other entity SHALL be affected. A save SLayer authors that adds or changes a definition to one SLayer cannot evaluate SHALL be refused with that typed error; an unchanged entity that loaded with a warning SHALL survive saves of other parts of its document. A window function SHALL NOT make an entity one SLayer cannot evaluate: a windowed field, a windowed metric and a metric reading either SHALL load without a warning and SHALL be evaluated (`queries/window-functions`).
+A field or metric of a valid document whose expression SLayer cannot evaluate yet SHALL load with a structured load warning naming the entity and the reason, visible on `inspect`, `datasets_summary` and search results, and reported by `slayer import-osi`. These are: a model-scoped metric reading a field unqualified or outside an aggregate; an expression whose runnable form SLayer's expression reader cannot parse (for example parentheses nested past the reader's depth limit); a dataset-scoped metric that evaluates a measure of its dataset's source with `AGG(source.measure)` (SLayer's sources expose no measure columns, and Ossie requires a consumer to reject `AGG` on a column that is not a measure and never to replace it with an ordinary aggregate); a dataset-scoped metric whose only runnable form is a non-portable entry qualifying a name by another dataset or by a name the document does not declare (Ossie makes such an entry a warning, not an error); and any model-scoped metric that reaches such an entity, directly through `AGG(d.m)` or transitively through other model-scoped metrics, whose warning SHALL name the dependency chain. Every query reading the entity SHALL fail with a typed error naming it and the reason; no other entity SHALL be affected. A save SLayer authors that adds or changes a definition to one SLayer cannot evaluate SHALL be refused with that typed error; an unchanged entity that loaded with a warning SHALL survive saves of other parts of its document. A window function SHALL NOT make an entity one SLayer cannot evaluate: a windowed field, a windowed metric and a metric reading either SHALL load without a warning and SHALL be evaluated (`queries/window-functions`).
 
 #### Scenario: A windowed field and metric load and evaluate
 - **WHEN** a document declares a field `running_total` with expression `SUM(amount) OVER (ORDER BY order_date)` beside a field `amount`, and a model-scoped metric `running` with expression `SUM(SUM(sales.amount)) OVER ()`
@@ -169,6 +181,11 @@ A field or metric of a valid document whose expression SLayer cannot evaluate ye
 #### Scenario: SQL keywords inside literals stay evaluable
 - **WHEN** a document declares a field `kind` with expression `CASE WHEN status IN ('select', 'from') THEN 'where' END`
 - **THEN** `kind` loads with no load warning and a query reading it succeeds
+
+#### Scenario: A vendor metric naming another dataset loads not evaluable
+- **WHEN** upstream's harvested document whose dataset `orders` declares the metric `total` with only the entry `{dialect: DATABRICKS, expression: "SUM(customers.id)"}`, and no relationship, is imported, stored, loaded, saved unchanged and exported
+- **THEN** each step succeeds and reproduces the text, `slayer import-osi` reports `orders.total` as not evaluable, and a query reading `orders.total` fails with a typed error naming it
+
 #### Scenario: A source-measure metric loads and fails only when read
 - **WHEN** a document's dataset `orders` declares the metrics `revenue_total` (`AGG(source.revenue)`) and `order_count` (`COUNT(*)`)
 - **THEN** the document loads, `inspect` shows on `orders.revenue_total` a warning that it evaluates a measure of its source, which SLayer cannot evaluate yet, a query of `orders.order_count` succeeds, and a query reading `orders.revenue_total` fails with a typed error naming `revenue_total` and that reason
@@ -315,7 +332,7 @@ A corpus vendored with provenance pinning one upstream apache/ossie commit SHALL
 - **THEN** it holds `core-spec/extended_metadata.md`, every file of `core-spec/grammar/` and `extensions/function_mappings.md`, each with its upstream blob in the provenance
 
 ### Requirement: Upstream's wide-table cases are the query oracle
-Every upstream case script `compliance/wide_table/<case>.ost` SHALL run against the model its script loads, stored as a native document over the SQL data its script connects to, seeded into each Tier-1 database (`compatibility/ossie-compliance`), with the query of its `executeLower` or `executeJson` submitted verbatim under `conformance="ossie-l3"` (`queries/ossie-l3-binding`). A row case (`a*`) SHALL return exactly the script's expected rows, compared as a multiset by logical type, with the result columns named and ordered as the expected header; for an `executeJson` case the expected header is the `name` of each column of the expected JSON result binding, in order, and the expected rows are its `rows`, each read in column order. An error case (`e*`) SHALL raise the Ossie code its expected error starts with. The script's lowering SQL is not part of the oracle. Every row case SHALL also return exactly the expected rows under the default conformance.
+Every upstream case script `compliance/wide_table/<case>.ost` SHALL run against the model its script loads, stored as a native document over the SQL data its script connects to, seeded into each Tier-1 database (`compatibility/ossie-compliance`), with the query of its `executeLower` or `executeJson` submitted verbatim under `conformance="ossie-l3"` (`queries/ossie-l3-binding`), an `executeLower` query with `result_binding="sql"` and an `executeJson` query with `result_binding="json"`. A row case (`a*`) of an `executeLower` script SHALL return exactly the script's expected rows, compared by position as a multiset by logical type, with the result columns named and ordered as the expected header, equal names included. A row case of an `executeJson` script SHALL return exactly the columns of the expected JSON result, in order, each with its `name` and `expression`, and with its `sql_name` where the expected column has one, and exactly the expected `rows`, compared as a multiset by logical type with every row keyed by every column's name. An error case (`e*`) SHALL raise the Ossie code its expected error starts with. The script's lowering SQL is not part of the oracle. Every row case SHALL also return exactly the expected rows under the default conformance, compared by position, unless its query gives two entries one alias.
 
 #### Scenario: The model-scoped metric components case
 - **WHEN** case `a08_model_metric_components` runs on the `retail` data and `retail_model`
@@ -326,8 +343,12 @@ Every upstream case script `compliance/wide_table/<case>.ost` SHALL run against 
 - **THEN** it raises `E_PARTIAL_DIMENSION_REACHABILITY`, while the same query under the default conformance answers
 
 #### Scenario: Output names label the strict result
-- **WHEN** case `a09_aliases` runs under `conformance="ossie-l3"`
+- **WHEN** case `a09_aliases` runs under `conformance="ossie-l3"` with `result_binding="sql"`
 - **THEN** the result columns are named and ordered as its expected header
+
+#### Scenario: Equal names compare by position
+- **WHEN** case `a25_duplicate_output_names` runs under `conformance="ossie-l3"` with `result_binding="sql"`
+- **THEN** the header `customer_id`, `customer_id`, `customer_id` and each positional row equal the script's
 
 #### Scenario: A NULL group matches on every database
 - **WHEN** case `a17_unmatched_home_null_group` runs on SQL Server, ClickHouse and BigQuery
@@ -338,8 +359,12 @@ Every upstream case script `compliance/wide_table/<case>.ost` SHALL run against 
 - **THEN** it is compared as the string it encodes, `a|b` or the empty string, not split or read as NULL
 
 #### Scenario: A JSON result binding case
-- **WHEN** case `a27_json_same_metric_name` is read
-- **THEN** its expected header is `customers.region`, `orders.total_amount`, `returns.total_amount`, its expected rows hold NULL where the JSON holds `null`, and it runs under `conformance="ossie-l3"` like any other wide-table case
+- **WHEN** case `a27_json_same_metric_name` runs under `conformance="ossie-l3"`
+- **THEN** its columns are `customers.region`, `orders.total_amount`, `returns.total_amount` in order, with the script's expressions and SQL names, and its rows keyed by those names hold NULL where the expected JSON holds `null`
+
+#### Scenario: A wrong expression fails a JSON case
+- **WHEN** a JSON case's result names its columns as expected but gives a column another `expression` or `sql_name` than the script's
+- **THEN** the case fails
 
 ### Requirement: SLayer's round trip grades portable on upstream's ladder
 `slayer ossie-roundtrip <in> <out>` SHALL import the input document natively into scratch storage and export it to `<out>`. Upstream's portability grader, vendored with the corpus, SHALL grade every element of rungs m0–m8 `PORTABLE` through it.
@@ -364,7 +389,9 @@ SLayer's validity check SHALL report a document invalid exactly when the vendore
 - In a dataset-scoped `OSSIE_SQL_2026` metric, `AGG` SHALL be valid only as `AGG(source.measure)`: a single column argument qualified by `source` in any case, with no further qualifier, no `*`, a non-empty name and no `FILTER` clause, in a dataset that declares no field named `source`. Any other `AGG` call there SHALL be an error stating that `AGG` in a dataset-scoped metric takes a single `source.measure` reference; a `FILTER` clause and a field named `source` SHALL each be an error stating that cause.
 - `AGG` in a field expression SHALL be an error stating that `AGG` is allowed only in metrics, as `AGG(dataset.metric)` in a model-scoped metric and `AGG(source.measure)` in a dataset-scoped metric.
 - An alias at the root of an expression (`a AS b`, `a b`) SHALL be an error in every dialect the check parses.
-- In `OSSIE_SQL_2026` (the top-level `sql`, or an `OSSIE_SQL_2026` entry it does not supersede), each of these SHALL be an error naming the construct: `INTERVAL`, an `IN` list with no value, an alias nested in the expression, `DISTINCT` without an argument, a `::` cast, a `[...]` array or subscript, a `{...}` literal, a `?`, `:name` or `@name` parameter, `LIKE ... ESCAPE`, and a `*` or `t.*` outside a function call. Other dialects SHALL be unaffected by these.
+- Only the top-level `sql` is `OSSIE_SQL_2026`. A `nonportable_dialects` entry is opaque whatever its dialect, `OSSIE_SQL_2026` included: no rule for `OSSIE_SQL_2026` below SHALL check it, and an entry of a dialect the check does not parse SHALL be reported as a warning that its expressions went unchecked, never as an error.
+- In a dataset-scoped metric, a qualifier other than `source` in the top-level `sql` SHALL be an error naming the metric and the qualifier; in a non-portable entry, a qualifier that is a declared field of the dataset, or a path starting with `source`, SHALL be accepted, and any other qualifier (one naming a dataset the document declares, or a name it does not declare) SHALL be a warning naming the metric and the qualifier, never an error.
+- In `OSSIE_SQL_2026` (the top-level `sql`), each of these SHALL be an error naming the construct: `INTERVAL`, an `IN` list with no value, an alias nested in the expression, `DISTINCT` without an argument, a `::` cast, a `[...]` array or subscript, a `{...}` literal, a `?`, `:name` or `@name` parameter, `LIKE ... ESCAPE`, and a `*` or `t.*` outside a function call. Other dialects SHALL be unaffected by these.
 - An `OSSIE_SQL_2026` field or metric expression that is a query SHALL be an error with upstream's message stating what made it one: a `SELECT` the text writes, a set operation, a `VALUES` list, a projection list, a clause (`FROM`, `WHERE`, `GROUP BY`, …), or a subquery anywhere in the expression (`EXISTS (SELECT …)` and `x IN (SELECT …)` included). An aggregate's `FILTER (WHERE …)` and a window's `PARTITION BY`, `ORDER BY` and frame SHALL NOT count as clauses. Other dialects SHALL be unaffected.
 - In an `OSSIE_SQL_2026` field expression, an aggregate call without an `OVER` clause SHALL be an error naming each such function once, in order, and stating that a field expression is scalar. An aggregate in a window's `PARTITION BY` or `ORDER BY`, or in the windowed call's argument, counts as having no `OVER` clause. `AGG` stays with the `AGG` rule, and a call inside a subquery is not checked. Other dialects SHALL be unaffected.
 - Every line of the vendored `compliance/expressions/valid.txt` SHALL pass the syntax check of an `OSSIE_SQL_2026` expression, and every line of `invalid.txt` SHALL fail it.
@@ -422,6 +449,14 @@ A stored document that a tightened rule makes invalid SHALL be unloadable with t
 #### Scenario: A released document with a tightened construct is unloadable
 - **WHEN** a document stored by 2.1 holds a field with `sql: amount::int`
 - **THEN** the document is unloadable with the `::` error naming the field, its text is unchanged, and the datasource's other documents and datasets load
+
+#### Scenario: An OSSIE_SQL_2026 entry is opaque to the portable rules
+- **WHEN** a field has only the entry `{dialect: OSSIE_SQL_2026, expression: "a::int"}`, and a dataset-scoped metric has only the entry `{dialect: OSSIE_SQL_2026, expression: "AGG(total_usd)"}`
+- **THEN** each document is valid, with a warning that the `OSSIE_SQL_2026` entries went unchecked
+
+#### Scenario: A vendor metric qualifier is a warning
+- **WHEN** dataset `orders` declares a metric `total` with only the entry `{dialect: DATABRICKS, expression: "SUM(custmers.id)"}`, and separately one with only `{dialect: DATABRICKS, expression: "SUM(customers.id)"}` where `customers` is a declared dataset
+- **THEN** both documents are valid, each with a warning naming `orders.total` and the qualifier, and the same expressions as the top-level `sql` are errors
 
 ### Requirement: Portable SQL SLayer writes is valid OSSIE_SQL_2026
 Every `OSSIE_SQL_2026` text SLayer writes — a field or metric expression saved through the dataset tools or `edit_semantic_model`, a model-scoped metric saved through SLayer, a document `slayer import-osi` upgrades from an earlier shape, and every portable `sql` the exporter emits — SHALL pass the native validity check. `INTERVAL` arithmetic SHALL be written as `DATEADD(<unit>, <n>, <expr>)`, a subtraction as a negative `<n>`, and a chain as nested calls, with the same meaning; queries SHALL keep accepting `INTERVAL`. Document text SLayer does not rewrite SHALL be kept byte for byte.

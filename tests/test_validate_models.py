@@ -809,7 +809,7 @@ class TestCascadeRules:
                 SlayerQuery.model_validate({
                     "population": "orders",
                     "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}],
-                    "filter": ["sum(orders.amount) > 100"],
+                    "filters": ["sum(orders.amount) > 100"],
                 }),
             ],
         )

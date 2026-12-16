@@ -33,7 +33,7 @@ class TestSavedMeasureAnchors:
         choice = await infer_population(
             query=SlayerQuery(
                 dimensions=["customers.region"],
-                filter=["tickets.reporter.handled > 0"],
+                filters=["tickets.reporter.handled > 0"],
             ),
             storage=storage,
         )
@@ -48,7 +48,7 @@ class TestSavedMeasureAnchors:
         choice = await infer_population(
             query=SlayerQuery(
                 dimensions=["customers.region"],
-                filter=["orders.revenue > 100"],
+                filters=["orders.revenue > 100"],
             ),
             storage=storage,
             sibling_stage_names={"orders"},
@@ -64,7 +64,7 @@ class TestFoldPins:
         same-named custom aggregation), so its anchor stays and cross-datasource
         scoping still fails closed."""
         query = SlayerQuery(
-            dimensions=["customers.region"], filter=["agents.score > 0"],
+            dimensions=["customers.region"], filters=["agents.score > 0"],
         )
         with pytest.raises(PopulationInferenceError) as ei:
             await infer_population(query=query, storage=storage)
@@ -76,5 +76,5 @@ class TestFoldPins:
         """A saved-measure filter alone contributes no anchor: the query's anchor is the unit, not a
         population error."""
         async with owned_query_engine(storage=storage) as engine:
-            resp = await engine.execute(SlayerQuery(filter=["orders.revenue > 100"]), dry_run=True)
+            resp = await engine.execute(SlayerQuery(filters=["orders.revenue > 100"]), dry_run=True)
         assert resp.population is None
