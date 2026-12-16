@@ -12,7 +12,7 @@ dataset:
     data:
       version: 4
       entity: open_tickets
-      fingerprint: fa6323194d3e85a0acfa74db966dadb24d5d6650b77293a3359f62484e9b9660
+      fingerprint: 5716fea5aafc2cc59d7062b3be31d69e1db978e2265785ac38d780d3cf89163c
       kind: dataset
       source:
         source_queries:
@@ -20,11 +20,7 @@ dataset:
           population: tickets
           dimensions:
           - tickets.status
-        query_variables: {}
-      hidden: false
-      access_tags: []
-      aggregations: []
-      fields: []
-      metrics: []
-      relationships: []
-      enforced_keys: []
+          filters:
+          - tickets.status = '{state}'
+        query_variables:
+          state: open

@@ -1,0 +1,45 @@
+version: 0.3.0.dev0
+name: ledger
+datasets:
+- name: payments
+  source: payments
+  primary_key:
+  - payment_id
+  fields:
+  - name: payment_id
+    expression:
+      sql: payment_id
+    datatype: String
+  - name: method
+    expression:
+      sql: method
+    datatype: String
+  - name: amount
+    expression:
+      sql: amount
+    datatype: Integer
+  metrics:
+  - name: payment_total
+    expression:
+      sql: SUM(amount)
+metrics:
+- name: payments_sum
+  expression:
+    sql: SUM(payments.amount)
+nonportable_extensions:
+- vendor_name: SLAYER
+  data:
+    version: 4
+    entity: ledger
+    fingerprint: 6259a69ded1b0711b6723a8d7d544435109131ed4560d3c022323090d9e1864d
+    kind: semantic_model
+    metrics:
+    - name: doubled_payments
+      expression: payments_sum * 2
+      description: Reads a metric by name.
+    documents:
+    - name: ledger
+      datasets:
+      - payments
+      metrics:
+      - doubled_payments

@@ -1,9 +1,58 @@
 version: 0.3.0.dev0
 name: shop
 datasets:
+- name: agents
+  iri: agents.dataset.yaml
+- name: queues
+  iri: queues.dataset.yaml
+- name: sites
+  iri: sites.dataset.yaml
 - name: tickets
   iri: tickets.dataset.yaml
 - name: open_tickets
   iri: open_tickets.dataset.yaml
 - name: tickets/2024 Q1
   iri: tickets%252F2024%2520Q1.dataset.yaml
+- name: archived_support_ticket_history_and_its_escalations_and_its_escalations_and_its_escalations_and_its_escalations_and_its_escalations_
+  iri: archived_support_ticket_history_and_its_escalations_and_its_escalations_and_its_escalations_and_its_escalat-7c688f2beab2.dataset.yaml
+nonportable_extensions:
+- vendor_name: SLAYER
+  data:
+    version: 4
+    entity: shop
+    fingerprint: 6c1fd3c81306d186a0fc9d43e8221a64c0f2c6395ed7ecb85eba1bde83961902
+    kind: semantic_model
+    relationships:
+    - dataset: tickets
+      relationship:
+        to: returns
+        from_columns:
+        - return_id
+        to_columns:
+        - return_id
+        cardinality: many_to_one
+relationships:
+- name: tickets_agents
+  from: tickets
+  to: agents
+  from_columns:
+  - agent_id
+  to_columns:
+  - agent_id
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: tickets_agents
+      fingerprint: a1e653dd73881d510904bbb0f67e48ab2e94e4339288325927c4a780f96c7d07
+      kind: relationship
+      declarations:
+      - dataset: tickets
+        relationship:
+          to: agents
+          from_columns:
+          - agent_id
+          to_columns:
+          - agent_id
+          join_type: inner
+          trusted: true

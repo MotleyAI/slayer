@@ -7,5 +7,13 @@ dataset:
     expression:
       sql: return_id
     datatype: String
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: String
+  - name: line
+    expression:
+      sql: line
+    datatype: String
   primary_key:
   - return_id

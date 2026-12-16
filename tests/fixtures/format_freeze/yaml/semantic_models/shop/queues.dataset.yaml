@@ -1,0 +1,26 @@
+version: 0.3.0.dev0
+dataset:
+  name: queues
+  source: SELECT queue_id, name FROM queues
+  fields:
+  - name: queue_id
+    expression:
+      sql: queue_id
+    datatype: String
+  - name: name
+    expression:
+      sql: name
+    datatype: String
+  primary_key:
+  - queue_id
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: queues
+      fingerprint: 35adad8f9b3b6baf08c2d200d6e3858a017031092a63bf260299c64f54521243
+      kind: dataset
+      source:
+        sql: SELECT queue_id, name FROM queues
+        filters:
+        - name <> 'spam'

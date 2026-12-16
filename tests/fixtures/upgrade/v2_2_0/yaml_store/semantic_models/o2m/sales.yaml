@@ -1,0 +1,64 @@
+version: 0.3.0.dev0
+name: sales
+datasets:
+- name: orders
+  source: orders
+  primary_key:
+  - order_id
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: String
+  - name: buyer_id
+    expression:
+      sql: customer_id
+    datatype: String
+  - name: amount
+    expression:
+      sql: amount
+    datatype: Integer
+  metrics:
+  - name: total_revenue
+    expression:
+      sql: SUM(amount)
+- name: customers
+  source: customers
+  primary_key:
+  - customer_id
+  fields:
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: String
+  - name: region
+    expression:
+      sql: region
+    datatype: String
+relationships:
+- name: customer_orders
+  from: orders
+  to: customers
+  from_columns:
+  - buyer_id
+  to_columns:
+  - customer_id
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 3
+      entity: customer_orders
+      fingerprint: d04706e8a438d97780bde19b299223a01d279a8d63b6d03db350f66f0bb317c9
+      kind: relationship
+      declarations:
+      - dataset: customers
+        relationship:
+          to: orders
+          from_columns:
+          - customer_id
+          to_columns:
+          - buyer_id
+          join_type: left
+          cardinality: one_to_many
+          trusted: false
+          name: customer_orders

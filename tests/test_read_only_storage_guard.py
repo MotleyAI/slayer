@@ -131,7 +131,7 @@ PRIMITIVES = (
     "_save_ontology_text_impl", "_delete_ontology_row", "_save_ontology_mapping_text_impl",
     "_delete_ontology_mapping_row", "_write_folder", "_complete_pending", "_write_raw_dataset_dict",
     "_write_raw_datasource_dict", "_write_raw_memory_dict", "_write_raw_if_unchanged",
-    "update_field_sampled", "save_embedding", "save_embeddings", "delete_embeddings_for_canonical",
+    "_write_ontology_text_if_unchanged", "update_field_sampled", "save_embedding", "save_embeddings", "delete_embeddings_for_canonical",
 )
 
 #: Write-named members that are not write primitives: each runs only inside a guarded primitive or public write, or
