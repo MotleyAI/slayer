@@ -9,8 +9,6 @@ from typing import Any, Protocol
 
 import pytest
 
-from sqlalchemy.exc import ProgrammingError
-
 from slayer.core.errors import DuplicateMetricNameError, OssieQueryError, SlayerError
 from slayer.engine.query_engine import SlayerResponse
 from tests._dev2215_fixtures import q
@@ -26,8 +24,7 @@ from tests._ossie_case_scripts import read_case as read_case
 from tests._ossie_case_scripts import read_query_cases as read_query_cases
 from tests._ossie_case_scripts import row_cases as row_cases
 from tests._ossie_gate import (
-    PASS, TIER1, Bracket, Declared, assert_logical, expand, gap, multiset_problem, passes, refused_by_default,
-    utc_now,
+    PASS, TIER1, Bracket, Declared, assert_logical, expand, multiset_problem, refused_by_default, utc_now,
 )
 from tests._ossie_gate_fixtures import Provider, Table, gate_tables, select_statement
 
@@ -163,7 +160,7 @@ CASE_STATES: dict[str, tuple[Declared, ...]] = {
     **{name: (PASS,) for name in (
         "a01_shared_dimension", "a02_count_empty_input", "a03_three_branches", "a04_filter_on_dimension",
         "a05_groups_from_orders", "a06_groups_from_returns", "a07_dimension_only", "a08_model_metric_components",
-        "a10_filter_without_dimension", "a11_filter_on_home_dataset", "a12_anchor_from_dimensions",
+        "a09_aliases", "a10_filter_without_dimension", "a11_filter_on_home_dataset", "a12_anchor_from_dimensions",
         "a13_filter_false_with_dimension", "a14_filter_false_without_dimension", "a15_unconnected_filter_false",
         "a16_shared_dimensions_stores", "a17_unmatched_home_null_group", "a18_anchor_with_metric",
         "a19_sales_by_year", "a20_filter_on_sale_year", "a21_single_path_on_ambiguous_model",
@@ -179,9 +176,6 @@ CASE_STATES: dict[str, tuple[Declared, ...]] = {
         "e26_no_step_from_one_side", "e27_deferred_multiple_filters", "e28_order_multiple_filters_before_name",
         "e29_json_name_collision", "e30_json_repeated_entry", "e31_json_errors_of_section_8_first",
     )},
-    # SQL Server refuses a field ordered twice, as a09 selects it bare and aliased.
-    "a09_aliases": (gap("DEV-2677", ProgrammingError, "tsql", default=ProgrammingError),
-                    passes(*(e for e in TIER1 if e != "tsql"))),
     # A native result keyed by name cannot hold two entries of one alias.
     **{name: (refused_by_default(DuplicateMetricNameError),) for name in (
         "a24_duplicate_names_across_branches", "a26_duplicate_names_across_branches")},

@@ -133,6 +133,9 @@ from tests._dev2120_fixtures import (
     lib_dataset,
     server_table_statements as dev2120_table_statements,
 )
+from tests._dev2217_fixtures import DS as WIDE_TABLE_DS
+from tests._dev2677_fixtures import SCENARIOS, Shape, ordered_rows, retail_engine, run_shape
+from tests._ossie_gate_fixtures import Placement, seed_statements as gate_seed_statements, wide_table_fixture
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests.integration._consecutive_periods_calendar import (
@@ -2289,3 +2292,26 @@ class TestSQLServerCollatedNames:
                 datasource_schema=None))
         assert [str(ref.location.name) for ref in scope.schemas if ref.location is not None] == ["dbo"]
         assert scope.skipped == []
+
+
+@pytest.fixture(scope="module")
+def retail_ds(sqlserver_container) -> Iterator[DatasourceConfig]:
+    """Upstream's ``retail`` wide-table data in a module database."""
+    db_name = _create_module_db(sqlserver_container)
+    try:
+        with disposable_engine(_db_url(sqlserver_container, db_name), isolation_level="AUTOCOMMIT") as engine:
+            with engine.connect() as conn:
+                for statement in gate_seed_statements(Placement(engine="tsql"), wide_table_fixture("retail")):
+                    conn.execute(sa.text(statement))
+        yield _ds_config(sqlserver_container, db_name).model_copy(update={"name": WIDE_TABLE_DS})
+    finally:
+        _drop_module_db(sqlserver_container, db_name)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("shape", SCENARIOS, ids=lambda s: s.name)
+async def test_a_value_named_twice_in_an_order_answers(retail_ds, tmp_path, shape: Shape) -> None:
+    """Spec: queries/result-order › A value named more than once in an order sorts by its first entry."""
+    async with retail_engine(tmp_path, retail_ds) as engine:
+        response = await run_shape(engine, shape)
+    assert ordered_rows(response, shape.keys) == shape.rows
