@@ -1,0 +1,15 @@
+version: 0.3.0.dev0
+dataset:
+  name: customers
+  source: customers
+  fields:
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: String
+  - name: region
+    expression:
+      sql: region
+    datatype: String
+  primary_key:
+  - customer_id

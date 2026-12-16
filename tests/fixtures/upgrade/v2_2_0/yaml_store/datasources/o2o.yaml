@@ -1,0 +1,6 @@
+version: 4
+name: o2o
+type: duckdb
+database: data.duckdb
+transaction_pooler: false
+granularities: []

@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from slayer.core.document_text import parse_document_text
 from slayer.core.errors import BrokenDependent, UnreadableDocumentError
+from slayer.ontology.documents import ontology_reasons, upgraded_ontology
 from slayer.ontology.ontology import old_shape_reason
 from slayer.ontology.scope import check_mapping
 from slayer.core.datasource_scope import DatasourceScope
@@ -40,13 +41,21 @@ def stored_data(text: str | None) -> Any:
         return None
 
 
+def is_old_shape(text: str | None) -> bool:
+    """Whether a stored ontology's text is in the shape before Ossie 0.3.0, as 2.1–2.3 stored it."""
+    return old_shape_reason(stored_data(text)) is not None
+
+
 def loaded_ontology(text: str) -> tuple[dict[str, Any] | None, str | None]:
-    """A stored ontology's data, else why it cannot be loaded."""
+    """A stored ontology's data (an old-shape one upgraded, then checked), else why it cannot be loaded."""
     data = stored_data(text)
     if not isinstance(data, dict):
         return None, "the stored text is not a readable ontology document"
-    reason = old_shape_reason(data)
-    return (None, reason) if reason else (data, None)
+    if old_shape_reason(data) is None:
+        return data, None
+    data = upgraded_ontology(data)
+    reasons = ontology_reasons(data)
+    return (None, "; ".join(reasons)) if reasons else (data, None)
 
 
 def broken_mappings(mappings: list[tuple[str, dict[str, Any]]], *, before: DatasourceScope,

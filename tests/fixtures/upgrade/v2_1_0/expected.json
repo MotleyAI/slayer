@@ -236,6 +236,23 @@
       }
     ]
   },
+  "resave_totals": {
+    "data_source": "resave",
+    "ordered": false,
+    "query": {
+      "metrics": [
+        "orders.lower_total",
+        "orders.tripled_total"
+      ],
+      "population": "orders"
+    },
+    "rows": [
+      {
+        "lower_total": "650",
+        "tripled_total": "1950"
+      }
+    ]
+  },
   "sum_by_status": {
     "data_source": "agg",
     "ordered": false,

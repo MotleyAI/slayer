@@ -36,7 +36,7 @@ sqlglot = {version = ">=30.17,<30.18", extras = ["c"]}
 sqlalchemy = ">=2.0.43,<2.1"
 greenlet = ">=1"
 pydantic = ">=2.12"
-# Only 3.3.3's infix_notation keeps the Mode-B grammar fast; DEV-2689 lifts the cap.
+# Mode-B parsing hangs on every other release; DEV-2689 removes the dependence and relaxes this.
 pyparsing = ">=3.3.3,<3.3.4"
 python-dateutil = ">=2.8"
 typing-extensions = ">=4.5"
@@ -57,7 +57,7 @@ psycopg = {version = ">=3.1", extras = ["binary"], optional = true}
 pymysql = {version = ">=1.0", optional = true}
 clickhouse-sqlalchemy = {version = ">=0.3", optional = true}
 pyodbc = {version = ">=5.0", optional = true}
-sqlalchemy-bigquery = {version = ">=1.13", optional = true, python = "<3.15"}
+sqlalchemy-bigquery = {version = ">=1.11", optional = true, python = "<3.15"}
 # 3.31 is the first with the JSON cell parser SLayer keeps JSON text through.
 google-cloud-bigquery = {version = ">=3.31", optional = true, python = "<3.15"}
 # DuckDB + jafgen are core deps so the bundled `slayer datasources create demo`
@@ -205,7 +205,7 @@ typeCheckingMode = "basic"
 pythonVersion = "3.11"
 reportDeprecated = "error"
 include = ["slayer", "tests"]
-exclude = ["slayer/flight/_flight_sql_pb2.py", "tests/fixtures/upgrade/*/generate.py", "tests/fixtures/ossie_corpus", "tests/fixtures/ossie_formula"]
+exclude = ["slayer/flight/_flight_sql_pb2.py", "tests/fixtures/upgrade/*/generate.py", "tests/fixtures/upgrade/release_1x.py", "tests/fixtures/upgrade/release_2x.py", "tests/fixtures/ossie_corpus", "tests/fixtures/ossie_formula"]
 
 [tool.ruff]
 target-version = "py311"

@@ -1,0 +1,6 @@
+version: 5
+name: flights
+type: duckdb
+database: flights.duckdb
+transaction_pooler: false
+granularities: []

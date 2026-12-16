@@ -7,12 +7,14 @@ from typing import Any, Literal
 
 import yaml
 
-from slayer.core.document_text import edit_list_items, edit_text, parse_document_text
+from slayer.core.document_text import edit_list_items, edit_text, parse_document_text, renamed_keys
 from slayer.core.errors import OntologyDocumentInvalidError, OntologyMappingInvalidError, UnreadableDocumentError
 from slayer.core.semantic_model import OSSIE_VERSION, ossie_validity_errors
 from slayer.core.slayer_extension import checked
 from slayer.ontology.names import identifier_key
-from slayer.ontology.ontology import CONCEPT_NAME, CONCEPTS, old_shape_reason, ontology_problems
+from slayer.ontology.ontology import (
+    CONCEPT_NAME, CONCEPTS, OLD_CONCEPT_NAME, OLD_CONCEPTS, old_shape_reason, ontology_problems,
+)
 from slayer.ontology.schema import schema_errors
 
 MAPPING_KEYS = ("concept_mappings", "ontology_ref", "semantic_model_ref")
@@ -62,6 +64,27 @@ def ontology_reasons(data: Any) -> list[str]:
         return [f"the document has no root `{CONCEPTS}`, so it is not an ontology document"]
     reasons = _version(data) or schema_errors(data, kind="ontology")
     return reasons or ontology_problems(data) + _inline_model_problems(data)
+
+
+def _upgraded_key(path: tuple[Any, ...], key: str) -> str | None:
+    if path == () and key == OLD_CONCEPTS:
+        return CONCEPTS
+    return CONCEPT_NAME if len(path) == 2 and path[0] == OLD_CONCEPTS and key == OLD_CONCEPT_NAME else None
+
+
+def upgraded_ontology(data: dict[str, Any]) -> dict[str, Any]:
+    """Old-shape ontology ``data`` (``old_shape_reason``) in the current shape: its two renames, every key in place."""
+    out = {(CONCEPTS if k == OLD_CONCEPTS else k): v for k, v in data.items()}
+    if isinstance(out.get(CONCEPTS), list):
+        out[CONCEPTS] = [c if not isinstance(c, dict) or CONCEPT_NAME in c else
+                         {(CONCEPT_NAME if k == OLD_CONCEPT_NAME else k): v for k, v in c.items()}
+                         for c in out[CONCEPTS]]
+    return out
+
+
+def upgraded_ontology_text(text: str) -> str:
+    """Old-shape ontology ``text`` in the current shape: only its two renames rewritten."""
+    return renamed_keys(text, _upgraded_key)
 
 
 def _extension_reasons(data: dict[str, Any]) -> list[str]:
