@@ -27,7 +27,6 @@ ORDERED_SET_FORMS = ("PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)", "PERCENTILE
     ("sum(DISTINCT coalesce(amount, 0), partition_by=region)", "sum_distinct(coalesce(amount, 0), partition_by=region)"),
     ("sum(  distinct  /* c */ amount)", "sum_distinct(amount)"),
     ("SUM(DISTINCT amount) FILTER (WHERE region = 'EU')", "sum_distinct(amount) FILTER (WHERE region = 'EU')"),
-    ("array_agg(distinct status)", "collect(status)"),
 ])
 def test_distinct_spellings_equal_their_builtins(written: str, native: str) -> None:
     """Scenario: sum, avg, min and max with DISTINCT."""
@@ -85,6 +84,7 @@ def test_unsupported_ordered_set_names_both_forms(text: str) -> None:
     "SUM(DISTINCT orders.amount) OVER (PARTITION BY orders.region)",
     "avg(distinct orders.amount) OVER ()",
     "PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY orders.amount) OVER ()",
+    "ARRAY_AGG(DISTINCT orders.region) OVER (PARTITION BY orders.region)",
 ])
 async def test_distinct_or_ordered_set_inside_a_window_is_a_typed_error(backend: str, text: str) -> None:
     """Scenario: DISTINCT inside a window."""

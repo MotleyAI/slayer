@@ -54,8 +54,8 @@ def test_the_corpus_is_written_at_v22() -> None:
             assert "filters" not in stage
 
 
-def test_slayer_query_is_at_v23() -> None:
-    assert CURRENT_VERSIONS["SlayerQuery"] == 23
+def test_slayer_query_is_at_v24() -> None:
+    assert CURRENT_VERSIONS["SlayerQuery"] == 24
 
 
 def test_a_migration_below_v23_reads_the_stored_filter() -> None:

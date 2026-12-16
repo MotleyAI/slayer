@@ -7,7 +7,11 @@ Every importer reading aggregate SQL (Cube measures, dbt measure expressions, Os
 `percentile_disc(x, p=p)`, and `APPROX_PERCENTILE(x, p)` as `percentile_approx(x, p=p)`, each with an optional
 `FILTER (WHERE …)`. It SHALL import `ARRAY_AGG(x)`, `ARRAY_AGG(DISTINCT x)` and either with an `ORDER BY` of keys, each
 with an optional direction and `NULLS` placement, as the SQL aggregate `ARRAY_AGG` of the same form
-(`aggregations/array-agg`), with an optional `FILTER (WHERE …)`, never as `collect`. An approximate percentile whose arguments are not one value and one fraction literal in [0, 1] — an
+(`aggregations/array-agg`), with an optional `FILTER (WHERE …)`, never as `collect`. On a datasource whose database's own
+`ARRAY_AGG` drops NULL inputs (Snowflake), a source `ARRAY_AGG(DISTINCT x)` that is unordered or ordered ascending by
+`x` SHALL import as `collect(x)`, and every other `ARRAY_AGG` form SHALL be dropped with a report naming that
+difference. An imported `ORDER BY` key without a `NULLS` clause SHALL carry the source database's own NULL placement
+explicitly. An approximate percentile whose arguments are not one value and one fraction literal in [0, 1] — an
 accuracy or weight argument, or a bucket count such as BigQuery's `APPROX_QUANTILES(x, n)` — SHALL be dropped with a
 report, as SHALL a DISTINCT over several operands, a DISTINCT in any other aggregate, a percentile fraction that is
 not a numeric literal in [0, 1], an `ARRAY_AGG` over several operands or with any other modifier (`IGNORE NULLS`, a
@@ -37,6 +41,14 @@ plan time (`aggregations/array-agg` › ARRAY_AGG runs where the database can ho
 #### Scenario: ARRAY_AGG imports as itself
 - **WHEN** Cube calculated measures on a DuckDB datasource are `ARRAY_AGG({CUBE}.status)`, `ARRAY_AGG(DISTINCT {CUBE}.status)` and `ARRAY_AGG({CUBE}.status ORDER BY {CUBE}.placed DESC)`
 - **THEN** each imports as the same `ARRAY_AGG` form over `status`, and returns the source's value, NULL elements included
+
+#### Scenario: Snowflake's NULL-dropping ARRAY_AGG keeps its meaning
+- **WHEN** Cube calculated measures on a Snowflake datasource are `ARRAY_AGG(DISTINCT {CUBE}.status)` and `ARRAY_AGG({CUBE}.status)`
+- **THEN** the first imports as `collect(status)` and the second is dropped with a report naming Snowflake's dropping of NULL inputs
+
+#### Scenario: Imported ORDER BY keeps the source's NULL placement
+- **WHEN** a Cube calculated measure on a DuckDB datasource is `ARRAY_AGG({CUBE}.status ORDER BY {CUBE}.status DESC)`
+- **THEN** it imports with `NULLS LAST` on that key, and returns the source's value, with its NULL element last
 
 #### Scenario: Unsupported ARRAY_AGG is dropped
 - **WHEN** a measure's SQL is `ARRAY_AGG(status IGNORE NULLS)`, or `ARRAY_AGG(DISTINCT status)` on a ClickHouse datasource

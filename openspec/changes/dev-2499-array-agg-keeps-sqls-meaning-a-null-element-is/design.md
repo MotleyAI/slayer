@@ -74,7 +74,7 @@ No arc42 or `.c4` edit is needed. The new spec `aggregations/array-agg` falls un
    - The payloads are the existing digest-fingerprinted ones: `FieldPayload.field.expression` for fields, and `MetricPayload` for dataset and model-scoped core metrics.
    - The load path honouring a model-scoped `MetricPayload` override is added, in the frozen `{dataset, metric}` shape (payload version 4), never in the semantic-model payload's `metrics`.
    - Payloads are written minimally, with no default-valued keys (DEV-2452 decision 11). The fingerprint is DEV-2452's version 2 once that lands, and version-1 fingerprints still verify.
-   - Text already inside `SLAYER` (`source_queries`, SLAYER-held metrics, custom aggregations, `ModelMetricContent`) is SLayer's own and is rewritten in place. (default; codex)
+   - Text already inside `SLAYER` (`source_queries`, SLAYER-held metrics, `ModelMetricContent`) is SLayer's own and is rewritten in place. (default; codex)
 8. **The document upgrade is gated on the datasource's stored version (default; codex).** Ossie documents carry no per-document marker, and content cannot tell an old `ARRAY_AGG` from a new one; DEV-2663's label copy is the precedent.
    - The version stamped is the next `DatasourceConfig` version after main's at implement time: 6 if DEV-2663 has merged, otherwise the next free number, with the DEV-2663 session told to renumber; whichever merges second takes the next.
    - The gate is exactly "below this upgrade's version", so nothing upgrades twice.
@@ -82,7 +82,7 @@ No arc42 or `.c4` edit is needed. The new spec `aggregations/array-agg` falls un
    - An ordinary save stores the current form of only the entities it edits. An edited entity whose expression is unchanged keeps its override; a changed expression is fresh input.
    - Until the upgrade runs, each load upgrades in memory and warns.
    - **Rejected:** "or the first write to the document". Unchanged entities' overrides would be lost, and their meaning would flip silently.
-10. **Native stored text is upgraded through the migrations registry by one shared recursive rewrite (default; codex).** New `SlayerModel`, `SlayerQuery` and `Memory` versions. The rewrite covers fields, metrics, filters, custom aggregation formulas, `source_queries` stages, every stage of a saved query, and memory queries. Fresh input and input without a version are never rewritten.
+10. **Native stored text is upgraded through the migrations registry by one shared recursive rewrite (default; codex).** New `SlayerModel`, `SlayerQuery` and `Memory` versions. The rewrite covers fields, metrics, filters, `source_queries` stages, every stage of a saved query, and memory queries. Fresh input and input without a version are never rewritten. Custom aggregation formulas are SQL templates the database runs as written, so their `ARRAY_AGG` already has the database's meaning; they are not rewritten. (user)
 11. **`ARRAY_AGG` is its own built-in aggregation (default; structural).**
     - **Parse.** `AggCall` gains `distinct` and `order` (a tuple of ordered keys with direction and NULL placement). The grammar accepts `ORDER BY` inside the parentheses for `array_agg` only. Canonical rendering, naming, binding and importer output go through these nodes. (codex)
     - **Registries.** It is registered as a built-in list-valued aggregation whose empty value is NULL, never `EmptyList`. Covered: list result typing, list-input refusal, default allowed aggregations (wherever `collect` is), GraphQL/schema metadata, and composition. A NULL list stays a NULL value through planning and result encoding. (codex)
@@ -104,6 +104,8 @@ No arc42 or `.c4` edit is needed. The new spec `aggregations/array-agg` falls un
     - It reads sqlglot's in-call `ORDER BY`, validates the DISTINCT order keys, and supports a `FILTER` mask.
     - Unsupported shapes (several operands, `IGNORE NULLS`, `LIMIT`, a foreign DISTINCT order key) are reported.
     - The database-refusal probe probes `array_agg`.
+    - On Snowflake, whose `ARRAY_AGG` drops NULL inputs and gives `[]` on no rows (probed live), a source `ARRAY_AGG(DISTINCT x)` unordered or ordered ascending by `x` is exactly `collect(x)`; every other form has no SLayer equivalent and is dropped with a report (importers P1). (user)
+    - A key without a `NULLS` clause is imported with the source database's own placement spelled out (DuckDB, Trino and Presto put NULLs last in both directions; probed on DuckDB), because SLayer's own default follows Ossie's rule (decision 13). (user)
 22. **Snowflake decoding is pinned by tests (default; codex).** The decoder is `_json_list`: a SQL-NULL result is `None`, and JSON text is parsed. Tests cover `[NULL]`, `[1, NULL]`, rows excluded by `FILTER`, and zero rows.
 
 ## Risks / Trade-offs

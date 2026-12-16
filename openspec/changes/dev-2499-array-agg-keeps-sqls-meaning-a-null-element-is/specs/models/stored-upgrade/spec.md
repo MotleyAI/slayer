@@ -3,9 +3,11 @@
 ### Requirement: Stored ARRAY_AGG(DISTINCT) keeps collect's meaning
 
 Every `ARRAY_AGG(DISTINCT x)` (the callee and `DISTINCT` in any letter case) in text stored before `ARRAY_AGG` took SQL's meaning SHALL keep the meaning it had: `collect(x)`. This SHALL hold at every nesting depth and in every place stored Mode B text lives:
-- a stored dataset's fields, metrics, filters and custom aggregation formulas, and the stages of its `source_queries`;
+- a stored dataset's fields, metrics and filters, and the stages of its `source_queries`;
 - a saved query, all its stages included;
 - a memory's queries.
+
+A custom aggregation's formula is SQL the database runs as written; it SHALL NOT be rewritten.
 
 These SHALL be upgraded by their own version (the `SlayerModel`, `SlayerQuery` and `Memory` versions this change introduces), rewriting the text in place to `collect(x)`.
 
@@ -24,7 +26,7 @@ The upgrade SHALL apply in memory on every load and warn per "A load warns when 
 - **THEN** both return `['open', 'paid']` before and after `slayer storage upgrade`, which stores each with `collect(status)`
 
 #### Scenario: A stored document keeps its core text
-- **WHEN** a DuckDB datasource stored by 2.3.0 holds a document whose dataset metric `statuses` and model-scoped metric `all_statuses` have the portable `sql` `ARRAY_AGG(DISTINCT orders.status)` and `ARRAY_AGG(DISTINCT status)`
+- **WHEN** a DuckDB datasource stored by 2.3.0 holds a document whose dataset metric `statuses` and model-scoped metric `all_statuses` have the portable `sql` `ARRAY_AGG(DISTINCT status)` and `ARRAY_AGG(DISTINCT orders.status)`
 - **THEN** both return `['open', 'paid']` before and after `slayer storage upgrade`; afterwards each core `sql` is unchanged byte for byte, each entity's `SLAYER` entry holds `collect`, and a reload emits no upgrade warning
 
 #### Scenario: A quiet, byte-stable upgraded store
