@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 from collections import OrderedDict
@@ -25,7 +24,6 @@ from slayer.graphql.names import (
     graphql_hops,
     hop_field_name,
     nameable_variable,
-    parameter_choices,
 )
 from slayer.core.models import SlayerDataset
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token, provably_to_one
@@ -50,13 +48,27 @@ ANSWERS_PER_SCHEMA = 32
 Resolver = Callable[..., Any]
 
 
-def call_segment(function: str, *, arguments: Mapping[str, Any]) -> str:
-    """The key of one call of ``function`` in a shaped row: its name alone without arguments, else its name with
-    the arguments in a fixed form, which no field name can be. Equal argument sets give equal keys: a null argument
-    is no argument, and a number is read as a float."""
-    given = {name: float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else value
-             for name, value in sorted(arguments.items()) if value is not None}
-    return f"{function}({json.dumps(given)})" if given else function
+class Call(BaseModel):
+    """One call of a function under ``aggregate``: the function and its arguments in name order."""
+
+    model_config = ConfigDict(frozen=True)
+
+    function: str
+    arguments: tuple[tuple[str, float | str], ...] = ()
+
+    @classmethod
+    def of(cls, function: str, *, arguments: Mapping[str, Any]) -> Call:
+        """The call of ``function`` with ``arguments``: a null argument is no argument, a number is a float."""
+        given = tuple((name, float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else value)
+                      for name, value in sorted(arguments.items()) if value is not None)
+        return cls(function=function, arguments=given)
+
+    def __hash__(self) -> int:
+        return hash((self.function, self.arguments))
+
+
+# A path of schema field names; the segment below ``aggregate``, other than ``count``, is a ``Call``.
+SchemaPath = tuple[str | Call, ...]
 
 
 def function_input(
@@ -66,12 +78,6 @@ def function_input(
     name of a parameter is the parameter."""
     names = {p.name for p in parameters}
     return ({k: v for k, v in value.items() if k in names}, {k: v for k, v in value.items() if k not in names})
-
-
-def split_segment(segment: str) -> tuple[str, dict[str, Any]]:
-    """The function and arguments of a key ``call_segment`` wrote; any other path segment has no arguments."""
-    function, called, rest = segment.partition("(")
-    return function, json.loads(rest[:-1]) if called else {}
 
 
 class Variable(BaseModel):
@@ -142,12 +148,12 @@ class DatasetSpec(BaseModel):
     hops: dict[str, Hop] = Field(default_factory=dict)
     count: Member = Field(default_factory=row_count)
 
-    def aggregation(self, path: tuple[str, ...]) -> Member | None:
-        """The metric a path below ``aggregate`` names: ``(count,)`` or ``(function, field)``."""
+    def aggregation(self, path: SchemaPath) -> Member | None:
+        """The metric a path below ``aggregate`` names: ``(count,)`` or ``(Call, field)``."""
         if path == (COUNT,):
             return self.count
-        if len(path) == 2:
-            return self.functions.get(path[0], {}).get(path[1])
+        if len(path) == 2 and isinstance(path[0], Call) and isinstance(path[1], str):
+            return self.functions.get(path[0].function, {}).get(path[1])
         return None
 
 
@@ -157,21 +163,21 @@ class Resolved(BaseModel):
     member: Member
     tokens: tuple[str, ...]
     grain: str | None = None
-    # For a field under a function: the function, the field, the function's parameters, the arguments of this call
-    # by parameter name, and the GraphQL path of the function, which names an argument in an error.
-    function: str | None = None
+    # For a field under a function: the call, the field, the function's parameters, and the GraphQL path of the
+    # function, which names an argument in an error.
+    call: Call | None = None
     field: str | None = None
     parameters: list[AggregationParameter] = Field(default_factory=list)
-    arguments: dict[str, Any] = Field(default_factory=dict)
     site: str = ""
 
 
-def _resolved_member(member: Member, *, rest: tuple[str, ...], tokens: tuple[str, ...]) -> Resolved | None:
+def _resolved_member(member: Member, *, rest: SchemaPath, tokens: tuple[str, ...]) -> Resolved | None:
     """``member`` read through the fields ``rest`` below it: none, or a time member's value or granularity."""
     if not member.is_time:
         return None if rest else Resolved(member=member, tokens=tokens)
-    if len(rest) == 1 and (rest[0] == TIME_VALUE_FIELD or member.grain(rest[0]) is not None):
-        return Resolved(member=member, tokens=tokens, grain=None if rest[0] == TIME_VALUE_FIELD else rest[0])
+    if len(rest) == 1 and isinstance(grain := rest[0], str) and (
+            grain == TIME_VALUE_FIELD or member.grain(grain) is not None):
+        return Resolved(member=member, tokens=tokens, grain=None if grain == TIME_VALUE_FIELD else grain)
     return None
 
 
@@ -229,23 +235,28 @@ class DatasetEntry(BaseModel):
             spec = self.datasets[spec.hops[field].target]
         return spec
 
-    def resolve(self, path: tuple[str, ...]) -> Resolved | None:
+    def resolve(self, path: SchemaPath) -> Resolved | None:
         """The member ``path`` names from the root dataset, or ``None``; a dimension below a to-many hop is not one."""
         spec, to_many, i = self.root, False, 0
         tokens: tuple[str, ...] = ()
-        while i < len(path) - 1 and path[i] in spec.hops:
-            hop = spec.hops[path[i]]
+        while i < len(path) - 1 and isinstance(segment := path[i], str) and segment in spec.hops:
+            hop = spec.hops[segment]
             to_many = to_many or not hop.to_one
             tokens = (*tokens, hop.token)
             spec, i = self.datasets[hop.target], i + 1
         rest = path[i + 1:]
         if i < len(path) and path[i] == AGGREGATE:
             aggregation = spec.aggregation(rest)
-            if aggregation is None or len(rest) != 2:
-                return None if aggregation is None else Resolved(member=aggregation, tokens=tokens)
-            return Resolved(member=aggregation, tokens=tokens, function=rest[0], field=rest[1],
-                            parameters=spec.parameters.get(rest[0], []))
-        member = spec.members.get(path[i]) if i < len(path) else None
+            if aggregation is None:
+                return None
+            match rest:
+                case (Call() as call, str() as field):
+                    return Resolved(member=aggregation, tokens=tokens, call=call, field=field,
+                                    parameters=spec.parameters.get(call.function, []))
+                case _:
+                    return Resolved(member=aggregation, tokens=tokens)
+        segment = path[i] if i < len(path) else None
+        member = spec.members.get(segment) if isinstance(segment, str) else None
         if member is None or (to_many and member.kind == "dimension"):
             return None
         return _resolved_member(member, rest=rest, tokens=tokens)
@@ -310,9 +321,7 @@ def _relationship_description(edge: OrientedRelationship, *, datasets: dict[str,
     return found[0].description if len(found) == 1 else None
 
 
-def _parameters(
-    spec: DatasetSpec, *, dataset: SlayerDataset, offered: dict[str, OfferedFunction], left_out: set[tuple[str, str]],
-) -> None:
+def _parameters(spec: DatasetSpec, *, dataset: SlayerDataset, offered: dict[str, OfferedFunction]) -> None:
     """``spec`` gains each function's parameters, their descriptions and the field enums they use."""
     for function, found in offered.items():
         if not found.parameters:
@@ -322,8 +331,7 @@ def _parameters(
             p.name: parameter_description(dataset, function=function, parameter=p) for p in found.parameters}
         for parameter in found.parameters:
             if parameter.kind != "number":
-                spec.parameter_fields[parameter.kind] = parameter_choices(dataset, kind=parameter.kind,
-                                                                          left_out=left_out)
+                spec.parameter_fields[parameter.kind] = found.choices[parameter.name]
 
 
 def _spec(
@@ -339,7 +347,7 @@ def _spec(
     for function, members in functions(dataset, offered=offered, returned=returned).items():
         spec.functions[function] = {m.name: m for m in members}
         spec.function_descriptions[function] = function_description(dataset, function=function)
-    _parameters(spec, dataset=dataset, offered=offered, left_out=left_out)
+    _parameters(spec, dataset=dataset, offered=offered)
     spec.shadowed = {fn: fields for fn, fields in shadowed.items() if fn in spec.functions}
     for edge in graphql_hops(dataset, universe=universe, exposed=datasets):
         token = canonical_token(edge)

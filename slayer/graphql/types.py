@@ -45,12 +45,12 @@ from slayer.graphql.names import (
 from slayer.graphql.catalog import (
     AGGREGATE,
     BuiltSchema,
+    Call,
     DatasetEntry,
     DatasetSpec,
     Resolver,
     RootVariable,
     SchemaMeta,
-    call_segment,
     dataset_specs,
 )
 from slayer.graphql.members import COUNT, Member, ReturnedTypes
@@ -268,14 +268,14 @@ class _DatasetTypes:
         """The field of one function under ``aggregate``; in the output it takes the function's parameters as
         arguments and answers the object of the call those arguments name."""
         description = self.spec.function_descriptions.get(fn)
-        parameters = self.spec.parameters.get(fn, [])
-        if kind != "output" or not parameters:
+        if kind != "output":
             return _field(kind, of=_present(kind, of), description=description)
-        about = self.spec.parameter_descriptions[fn]
+        parameters = self.spec.parameters.get(fn, [])
+        about = self.spec.parameter_descriptions.get(fn, {})
         args = {p.name: GraphQLArgument(self._parameter_type(p), description=about[p.name]) for p in parameters}
 
         def resolve_call(source: Any, _info: Any, **arguments: Any) -> Any:
-            return source.get(call_segment(fn, arguments=arguments))
+            return source.get(Call.of(fn, arguments=arguments))
 
         return GraphQLField(GraphQLNonNull(of), args=args, resolve=resolve_call, description=description)
 
