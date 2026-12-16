@@ -204,7 +204,8 @@ def bind_mode_a(text: str, variables: Mapping[str, Any], *, dialect: SqlDialect,
     for name in masked.names:
         if name not in variables:
             raise VariableError(
-                f"Undefined variable '{name}' in {field}: {text!r}. Available variables: {sorted(variables)}"
+                f"Undefined variable '{name}' in {field}: {text!r}. Available variables: {sorted(variables)}. "
+                f"For literal braces, write {{{{ and }}}}."
             )
     if not masked.names:
         return masked.text

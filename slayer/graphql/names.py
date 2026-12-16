@@ -21,12 +21,14 @@ from slayer.core.enums import TEMPORAL_DATATYPES
 from slayer.core.errors import SlayerError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import SlayerDataset
-from slayer.core.query import extract_dataset_variables, reserved_query_variable
+from slayer.core.query import extract_dataset_variables, extract_variable_refs, reserved_query_variable
 from slayer.core.relationship_search import addressable_hops, unaddressable_pairs
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token
 from slayer.core.spine_names import TIME_SPINE_DATASET
 from slayer.core.syntax import variable_names
 from slayer.core.warnings import GraphQLNameWarning, SlayerWarning
+from slayer.engine.definitions import running_field
+from slayer.engine.field_dependency import definition_reads
 from slayer.engine.param_binding import aggregation_parameter_names
 from slayer.engine.query_engine import SlayerQueryEngine
 
@@ -189,9 +191,11 @@ def hop_field_name(edge: OrientedRelationship) -> str:
 
 def unexposed_members(
     dataset: SlayerDataset, *, datasource: str, universe: dict[str, SlayerDataset], exposed: Collection[str],
+    needing: dict[str, list[str]],
 ) -> list[SkippedName]:
-    """Every member of ``dataset`` left out. Within a type the first name wins: dimensions, saved metrics, then
-    relationships, each listed by its token. A relationship to the dataset itself is left out too."""
+    """Every member of ``dataset`` left out, ``needing`` its fields that need a variable GraphQL cannot name. Within a
+    type the first name wins: dimensions, saved metrics, then relationships, each listed by its token. A relationship
+    to the dataset itself is left out too."""
     out: list[SkippedName] = []
     taken: dict[str, str] = {}
     named: list[tuple[str, str, MemberKind]] = [
@@ -200,9 +204,10 @@ def unexposed_members(
         *((canonical_token(e), hop_field_name(e), "relationship")
           for e in graphql_hops(dataset, universe=universe, exposed=exposed)),
     ]
-    needing = dict(metrics_needing_variables(dataset))
+    needs = {**{("field", f): v for f, v in needing.items()},
+             **{("metric", m): v for m, v in metrics_needing_variables(dataset)}}
     for member, name, kind in named:
-        problem = _member_problem(member, name=name, kind=kind, needing=needing, taken=taken)
+        problem = _member_problem(member, name=name, kind=kind, needing=needs, taken=taken)
         if problem is None:
             taken[name] = kind
         else:
@@ -215,13 +220,15 @@ def unexposed_members(
 
 
 def _member_problem(
-    member: str, *, name: str, kind: MemberKind, needing: dict[str, list[str]], taken: dict[str, str],
+    member: str, *, name: str, kind: MemberKind, needing: dict[tuple[str, str], list[str]], taken: dict[str, str],
 ) -> tuple[SkipReason, str] | None:
-    """Why the member ``name`` is left out of its type: its name, a variable its metric needs, or a collision."""
+    """Why the member ``name`` is left out of its type: its name, a variable its field or metric needs that GraphQL
+    cannot name (``needing``, by kind and member), or a collision."""
     problem = name_problem(name, member=True)
-    if problem is None and kind == "metric" and member in needing:
-        problem = _NEEDS_A_VARIABLE, (f"it needs the variable {', '.join(needing[member])}, which a GraphQL client "
-                                      "cannot name, and the dataset sets no default")
+    needed = needing.get((kind, member))
+    if problem is None and needed:
+        unset = ", and the dataset sets no default" if kind == "metric" else ""
+        problem = _NEEDS_A_VARIABLE, f"it needs the variable {', '.join(needed)}, which a GraphQL client cannot name{unset}"
     if problem is None and name in taken:
         problem = "collision", f"the {taken[name]} {name!r} has the name"
     return problem
@@ -386,7 +393,8 @@ def _variable_problem(dataset: SlayerDataset) -> tuple[SkipReason, str] | None:
     if reserved is not None:
         return _RESERVED_NAME, f"its query variable {reserved!r} starts with the reserved '__slayer_'"
     surfaces = dataset.model_copy(update={"metrics": []})
-    required = [name for name in extract_dataset_variables(surfaces).required if not nameable_variable(name)]
+    required = [name for name in extract_dataset_variables(surfaces, fields=False).required
+                if not nameable_variable(name)]
     if not required:
         return None
     return _NEEDS_A_VARIABLE, (f"its query needs the variable {', '.join(sorted(required))}, which a GraphQL client "
@@ -402,6 +410,36 @@ def metrics_needing_variables(dataset: SlayerDataset) -> list[tuple[str, list[st
         needed = sorted(v for v in set(variable_names(metric.text)) - defaults if not nameable_variable(v))
         if needed and metric.name is not None:
             out.append((metric.name, needed))
+    return out
+
+
+def fields_needing_variables(
+    universe: Mapping[str, SlayerDataset], *, data_source_type: str | None,
+) -> dict[str, dict[str, list[str]]]:
+    """By dataset, each field whose SQL or filter as a ``data_source_type`` datasource runs it, or the definition of a
+    field it reads on any dataset of the ``universe``, needs a variable that field's dataset gives no default and a
+    GraphQL client cannot name, with those variables."""
+    reachable = dict(universe)
+    needed: dict[tuple[str, str], set[str]] = {}
+    reads: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for host in universe.values():
+        for field in (running_field(f, ds_type=data_source_type) for f in host.fields):
+            key = (host.name, field.name)
+            bare = {name for text in (field.definition_sql, field.filter, *field.native_texts) if text
+                    for name in extract_variable_refs(text)[0]}
+            needed[key] = {v for v in bare - set(host.query_variables or {}) if not nameable_variable(v)}
+            reads[key] = set(definition_reads(field=field, host=host, reachable=reachable)) - {key}
+    changed = True
+    while changed:
+        changed = False
+        for key, read in reads.items():
+            grown = needed[key].union(*(needed.get(r, set()) for r in read))
+            changed = changed or grown != needed[key]
+            needed[key] = grown
+    out: dict[str, dict[str, list[str]]] = {}
+    for (owner, name), found in needed.items():
+        if found:
+            out.setdefault(owner, {})[name] = sorted(found)
     return out
 
 
@@ -467,25 +505,29 @@ class MemberRules:
         """The decisions for each dataset ``in_play``, by name, among every dataset of the ``universe``, on the
         dialect of ``data_source_type``."""
         index = _neighbour_index(universe)
+        needing = fields_needing_variables(universe, data_source_type=data_source_type)
         return {name: self.decided(dataset, datasource=datasource, data_source_type=data_source_type,
-                                   in_play=in_play, universe=universe, neighbours=index[name])
+                                   in_play=in_play, universe=universe, neighbours=index[name],
+                                   needing=needing.get(name, {}))
                 for name, dataset in in_play.items()}
 
     def decided(
         self, dataset: SlayerDataset, *, datasource: str, data_source_type: str | None,
         in_play: dict[str, SlayerDataset], universe: dict[str, SlayerDataset], neighbours: set[str],
+        needing: dict[str, list[str]],
     ) -> Decided:
         """The decisions for ``dataset`` among the datasets ``in_play`` and every dataset of the ``universe``,
-        decided again only when its content, a neighbour's, which neighbours are in play, or the datasource type
-        changed."""
+        decided again only when its content, a neighbour's, which neighbours are in play, the fields ``needing`` a
+        variable GraphQL cannot name, or the datasource type changed."""
         exposed = sorted(n for n in neighbours if n in in_play)
         key = (datasource, data_source_type or "", self._content(dataset),
-               *sorted(self._content(universe[n]) for n in neighbours), "|", *exposed)
+               *sorted(self._content(universe[n]) for n in neighbours), "|", *exposed, "|", repr(sorted(needing.items())))
         found = self._kept.get(key)
         if found is None:
             local = {n: universe[n] for n in neighbours} | {dataset.name: dataset}
             shown = {*exposed, dataset.name}
-            unexposed = unexposed_members(dataset, datasource=datasource, universe=local, exposed=shown)
+            unexposed = unexposed_members(dataset, datasource=datasource, universe=local, exposed=shown,
+                                          needing=needing)
             left_out = {(s.kind, s.member) for s in unexposed if s.member is not None}
             functions, dropped = exposed_functions(dataset, datasource=datasource, left_out=left_out,
                                                    data_source_type=data_source_type)
@@ -670,7 +712,8 @@ def _skip_warning(
     skip: SkippedName, *, saved: SlayerDataset, was: Collection[tuple[object, ...]],
 ) -> GraphQLNameWarning | None:
     """The warning the save of ``saved`` gives for ``skip``: its own or a new one, of a dataset's member, or of a
-    dataset skipped for a collision; a metric that needs a variable is warned by ``_metric_variable_warning``."""
+    dataset skipped for a collision; a field that needs a variable gets none, a metric one from
+    ``_metric_variable_warning``."""
     kind, dataset = skip.kind, skip.dataset
     if dataset is None or skip.functions or kind in ("datasource", "semantic_model", "granularity"):
         return None
@@ -678,7 +721,7 @@ def _skip_warning(
         return None
     if kind == "dataset" and skip.reason not in ("collision", _COINCIDING_TYPE_NAMES):
         return None
-    if kind == "metric" and skip.reason == _NEEDS_A_VARIABLE:
+    if kind in ("metric", "field") and skip.reason == _NEEDS_A_VARIABLE:
         return None
     return GraphQLNameWarning(data_source=skip.datasource, dataset=dataset, member=skip.member, member_kind=kind,
                               reason=skip.reason, detail=skip.detail)

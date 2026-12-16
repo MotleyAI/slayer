@@ -154,10 +154,8 @@ def test_blockfree_empty_vars_leaves_model_untouched():
     assert out.sql == "SELECT * FROM t WHERE tags = '{1,2,3}'"
 
 
-def test_blockfree_required_var_zero_vars_is_untouched_not_raised():
-    # The documented boundary hole: a block-free dataset whose only placeholder is
-    # a *declared-looking* required var, called with zero variables, is left
-    # untouched (NOT raised) — substitution only runs when vars OR a block exist.
+def test_blockfree_required_var_zero_vars_keeps_its_template():
+    # Binding never raises; the unbound surface is refused where a query reads it.
     model = SlayerDataset(
         name="m", sql="SELECT * FROM t WHERE region = '{region}'", data_source="ds",
     )
