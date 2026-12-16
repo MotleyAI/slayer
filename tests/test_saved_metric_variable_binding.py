@@ -213,6 +213,16 @@ class TestTheDeferredFailureSurvivesEveryCopy:
         resp = await engine.execute(self._stage(metric="customers.orders.big_orders", variables={"floor": 30}))
         assert {r["s.id"]: r["s.v"] for r in resp.data} == {1: 1, 2: 2, 3: 0}
 
+    @pytest.mark.parametrize("stage_variables", [{"floor": 30}, {"floor": 30, "k": 1}])
+    async def test_a_stage_rebinds_a_dataset_whose_mode_a_value_the_statement_omits(
+        self, exec_engine, stage_variables: dict,
+    ) -> None:
+        scaled = DatasetField(name="scaled", datatype=DataType.FLOAT, expression=ExpressionObject(nonportable_dialects=[
+            DialectEntry(dialect=d, expression="amount * {k}") for d in ("DUCKDB", "SQLITE")]))
+        await exec_engine.save_dataset(_orders(fields=[scaled]))
+        resp = await exec_engine.execute(self._stage(metric="customers.orders.big_orders", variables=stage_variables))
+        assert {r["s.id"]: r["s.v"] for r in resp.data} == {1: 1, 2: 2, 3: 0}
+
     async def test_a_spliced_stage(self, engine) -> None:
         await _saved_while_st_defaulted(engine, [SlayerDataset.model_validate({
             "name": name, "data_source": "test", "source_queries": [

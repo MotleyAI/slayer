@@ -901,7 +901,7 @@ def _bound_read(
     except VariableError:
         if strict:
             raise
-        return bind_dataset_metrics(dataset, variables={**(base.query_variables or {}), **layers})
+        out = bind_dataset_metrics(base, variables={**(base.query_variables or {}), **layers})
     if out is not base:
         unbound.setdefault(dataset.name, base)
     if stored is not None:
