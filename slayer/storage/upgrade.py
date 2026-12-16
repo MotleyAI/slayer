@@ -40,6 +40,7 @@ Status = Literal["upgraded", "current", "would upgrade", "not upgraded", "confli
 WOULD_UPGRADE: Final = "would upgrade"
 NOT_UPGRADED: Final = "not upgraded"
 SEMANTIC_MODEL: Final = "semantic model"
+_LEFT_AS_IS: Final = "changed in the store since the upgrade read it; left as it is"
 
 
 class Refusal(BaseModel):
@@ -168,7 +169,7 @@ async def _semantic_model_outcome(storage: StorageBackend, *, data_source: str, 
         return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status=WOULD_UPGRADE, detail="\n" + diff)
     if not await storage.store_upgraded_model(name, data_source=data_source, read=read, upgraded=upgraded):
         return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status="conflict",
-                               detail="changed in the store since the upgrade read it; left as it is")
+                               detail=_LEFT_AS_IS)
     return DocumentOutcome(kind=SEMANTIC_MODEL, name=shown, status="upgraded")
 
 
@@ -196,7 +197,7 @@ async def _ontology_outcomes(storage: StorageBackend, *, data_source: str | None
             out.append(DocumentOutcome(kind="ontology", name=name, status="upgraded"))
         else:
             out.append(DocumentOutcome(kind="ontology", name=name, status="conflict",
-                                       detail="changed in the store since the upgrade read it; left as it is"))
+                                       detail=_LEFT_AS_IS))
     return out
 
 
@@ -418,7 +419,7 @@ async def _outcome(storage: StorageBackend, plan: _Plan, *, dry_run: bool) -> Do
                                                     expected=plan.raw, data=plan.upgraded)
     if not written:
         return DocumentOutcome(kind=plan.kind, name=plan.shown, status="conflict",
-                               detail="changed in the store since the upgrade read it; left as it is")
+                               detail=_LEFT_AS_IS)
     return DocumentOutcome(kind=plan.kind, name=plan.shown, status="upgraded")
 
 

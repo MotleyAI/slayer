@@ -467,7 +467,7 @@ def _rename_key(node: MutableMapping[str, Any], key: str, new: str) -> None:
 
 def _renamed_in(node: Any, *, path: tuple[Any, ...], rename: Rename) -> None:
     if isinstance(node, MutableMapping):
-        for key in list(node):
+        for key in list(node):  # NOSONAR(S7504) — a snapshot: the loop renames keys of node
             new = rename(path, key)
             here = key
             if new is not None and new != key and new not in node:
