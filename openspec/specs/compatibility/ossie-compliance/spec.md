@@ -2,7 +2,7 @@
 
 ## Purpose
 The Ossie compliance gate: which upstream compliance suites SLayer claims, on which databases they run, how every result
-cell is declared and judged, how the gate follows upstream `main`, and what the compliance page may claim from it.
+cell is declared and judged, how the vendored corpus tracks upstream releases, and what the compliance page may claim from it.
 
 ## Requirements
 
@@ -72,7 +72,7 @@ Each (Layer 1 row, database), (wide-table case, database), (query case, database
 - **THEN** the gate fails naming the declaration
 
 #### Scenario: A new upstream query case fails the gate
-- **WHEN** the corpus root holds a query script whose case no declaration names, as upstream `main` may in the weekly run
+- **WHEN** the corpus root holds a query script whose case no declaration names, as a re-vendored corpus may
 - **THEN** the gate fails naming the case
 
 #### Scenario: A joined case passes on every database
