@@ -8,6 +8,7 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.errors import VariableError
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.database.client import SlayerSQLClient
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -192,6 +193,30 @@ async def test_a_column_given_its_value_runs(backend: str) -> None:
     assert table(resp, "orders.scaled_plus_sum") == rows((1304,))
 
 
+def dialected_orders() -> SlayerDataset:
+    """``orders`` with ``dialected``: ``amount * {k}`` on SQLite, ``amount`` on DuckDB; no default for ``k``."""
+    base = orders_dataset()
+    expression = ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount * {k}"),
+                                                       DialectEntry(dialect="DUCKDB", expression="amount")])
+    return base.model_copy(update={"fields": [
+        *base.fields, DatasetField(name="dialected", datatype=DataType.FLOAT, expression=expression)]})
+
+
+@pytest.mark.parametrize("variables", NO_VARIABLES)
+async def test_another_dialects_entry_with_no_value_is_not_read(variables: dict | None) -> None:
+    async with seed_engine("duckdb", datasets=seed_datasets(orders=dialected_orders())) as eng:
+        resp = await eng.execute(_query(population="orders", metrics=["sum(orders.dialected)"], variables=variables))
+    assert table(resp, "orders.dialected_sum") == rows((650,))
+
+
+@pytest.mark.parametrize("variables", NO_VARIABLES)
+async def test_the_running_dialects_entry_with_no_value_is_refused(variables: dict | None,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    async with seed_engine("sqlite", datasets=seed_datasets(orders=dialected_orders())) as eng:
+        await refused(eng, monkeypatch, _query(population="orders", metrics=["sum(orders.dialected)"],
+                                               variables=variables), name="k", where="dialected")
+
+
 # --- stages ---
 
 
@@ -209,6 +234,41 @@ async def test_a_stage_supplies_the_value(backend: str, monkeypatch: pytest.Monk
                                          {"population": "missing", "dimensions": ["missing.customers__region", "missing.n"]}],
                       name="region", where="customers")
     assert table(resp, "given.customers__region", "given.n") == rows(("EAST", 3), (None, 1))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_an_unread_stage_reading_a_stage_with_no_value(backend: str) -> None:
+    async with seed_engine(backend, datasets=seed_datasets(customers=customers(**QUOTED))) as eng:
+        resp = await eng.execute([_region_stage("missing"),
+                                  {"name": "uses", "population": "missing", "dimensions": ["missing.n"]},
+                                  {"population": "orders", "metrics": ["sum(orders.amount)"]}])
+    assert table(resp, "orders.amount_sum") == rows((650,))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_stage_reading_a_stage_with_no_value_is_refused(backend: str,
+                                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    async with seed_engine(backend, datasets=seed_datasets(customers=customers(**QUOTED))) as eng:
+        await refused(eng, monkeypatch, [_region_stage("missing"),
+                                         {"name": "uses", "population": "missing", "dimensions": ["missing.n"]},
+                                         {"population": "uses", "dimensions": ["uses.n"]}],
+                      name="region", where="customers")
+
+
+def _order_counts(name: str, *extra: dict[str, str]) -> dict[str, Any]:
+    return {"name": name, "population": "customers", "dimensions": ["customers.region"],
+            "metrics": [{"metric": "count(orders.*)", "alias": "o"}, *extra]}
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_stage_with_no_value_leaves_no_producer_to_reuse(backend: str) -> None:
+    datasets = [customers_dataset(), orders_dataset(), no_default_returns()]
+    root = {"population": "b", "dimensions": ["b.region", "b.o"]}
+    async with seed_engine(backend, datasets=datasets) as eng:
+        alone = await eng.execute([_order_counts("b"), root])
+        resp = await eng.execute([_order_counts("a", {"metric": "count(returns.*)", "alias": "r"}),
+                                  _order_counts("b"), root])
+    assert table(resp, "b.region", "b.o") == table(alone, "b.region", "b.o")
 
 
 def _query_backed() -> SlayerDataset:

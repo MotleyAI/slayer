@@ -839,7 +839,7 @@ def bind_dataset(
     dialect = dialect_for_ds_type(bundle.datasource_type) if bundle.datasource_type else get_dialect(bundle.dialect)
     return substitute_dataset_sql_surfaces(
         dataset=dataset, variables={**(dataset.query_variables or {}), **layers},
-        bind_mode_a=partial(bind_mode_a, dialect=dialect), strict_mode_b=strict_mode_b,
+        bind_mode_a=partial(bind_mode_a, dialect=dialect), strict_mode_b=strict_mode_b, runs=dialect.sqlglot_name,
     )
 
 

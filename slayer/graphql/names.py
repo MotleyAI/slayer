@@ -203,9 +203,11 @@ def _member_problem(
 
 def unexposed_members(
     dataset: SlayerDataset, *, datasource: str, universe: dict[str, SlayerDataset], exposed: Collection[str],
+    needing: dict[str, list[str]],
 ) -> list[SkippedName]:
-    """Every member of ``dataset`` left out. Within a type the first name wins: dimensions, saved metrics, then
-    relationships, each listed by its token. A relationship to the dataset itself is left out too."""
+    """Every member of ``dataset`` left out, ``needing`` its fields that need a variable GraphQL cannot name. Within a
+    type the first name wins: dimensions, saved metrics, then relationships, each listed by its token. A relationship
+    to the dataset itself is left out too."""
     out: list[SkippedName] = []
     taken: dict[str, str] = {}
     named: list[tuple[str, str, MemberKind]] = [
@@ -214,7 +216,6 @@ def unexposed_members(
         *((canonical_token(e), hop_field_name(e), "relationship")
           for e in graphql_hops(dataset, universe=universe, exposed=exposed)),
     ]
-    needing = fields_needing_variables(dataset)
     for member, name, kind in named:
         problem = _member_problem(member, name=name, kind=kind, needing=needing, taken=taken)
         if problem is None:
@@ -404,26 +405,32 @@ def metrics_needing_variables(dataset: SlayerDataset) -> list[tuple[str, list[st
     return out
 
 
-def fields_needing_variables(dataset: SlayerDataset) -> dict[str, list[str]]:
-    """Each field whose own SQL or filter, or the definition of a field of its dataset it reads, needs a variable the
-    dataset gives no default and a GraphQL client cannot name, with those variables."""
-    defaults = set(dataset.query_variables or {})
-    needed: dict[str, set[str]] = {}
-    for field in dataset.fields:
-        bare = {name for text in (field.definition_sql, field.filter, *field.native_texts) if text
-                for name in extract_variable_refs(text)[0]}
-        needed[field.name] = {v for v in bare - defaults if not nameable_variable(v)}
-    own = {dataset.name: dataset}
-    reads = {f.name: {leaf for owner, leaf in definition_reads(field=f, host=dataset, reachable=own)
-                      if owner == dataset.name and leaf != f.name} for f in dataset.fields}
+def fields_needing_variables(universe: Mapping[str, SlayerDataset]) -> dict[str, dict[str, list[str]]]:
+    """By dataset, each field whose own SQL or filter, or the definition of a field it reads on any dataset of the
+    ``universe``, needs a variable that field's dataset gives no default and a GraphQL client cannot name, with those
+    variables."""
+    reachable = dict(universe)
+    needed: dict[tuple[str, str], set[str]] = {}
+    reads: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for host in universe.values():
+        for field in host.fields:
+            key = (host.name, field.name)
+            bare = {name for text in (field.definition_sql, field.filter, *field.native_texts) if text
+                    for name in extract_variable_refs(text)[0]}
+            needed[key] = {v for v in bare - set(host.query_variables or {}) if not nameable_variable(v)}
+            reads[key] = set(definition_reads(field=field, host=host, reachable=reachable)) - {key}
     changed = True
     while changed:
         changed = False
-        for name, read in reads.items():
-            grown = needed[name].union(*(needed.get(r, set()) for r in read))
-            changed = changed or grown != needed[name]
-            needed[name] = grown
-    return {name: sorted(found) for name, found in needed.items() if found}
+        for key, read in reads.items():
+            grown = needed[key].union(*(needed.get(r, set()) for r in read))
+            changed = changed or grown != needed[key]
+            needed[key] = grown
+    out: dict[str, dict[str, list[str]]] = {}
+    for (owner, name), found in needed.items():
+        if found:
+            out.setdefault(owner, {})[name] = sorted(found)
+    return out
 
 
 def _queryable(
@@ -488,25 +495,29 @@ class MemberRules:
         """The decisions for each dataset ``in_play``, by name, among every dataset of the ``universe``, on the
         dialect of ``data_source_type``."""
         index = _neighbour_index(universe)
+        needing = fields_needing_variables(universe)
         return {name: self.decided(dataset, datasource=datasource, data_source_type=data_source_type,
-                                   in_play=in_play, universe=universe, neighbours=index[name])
+                                   in_play=in_play, universe=universe, neighbours=index[name],
+                                   needing=needing.get(name, {}))
                 for name, dataset in in_play.items()}
 
     def decided(
         self, dataset: SlayerDataset, *, datasource: str, data_source_type: str | None,
         in_play: dict[str, SlayerDataset], universe: dict[str, SlayerDataset], neighbours: set[str],
+        needing: dict[str, list[str]],
     ) -> Decided:
         """The decisions for ``dataset`` among the datasets ``in_play`` and every dataset of the ``universe``,
-        decided again only when its content, a neighbour's, which neighbours are in play, or the datasource type
-        changed."""
+        decided again only when its content, a neighbour's, which neighbours are in play, the fields ``needing`` a
+        variable GraphQL cannot name, or the datasource type changed."""
         exposed = sorted(n for n in neighbours if n in in_play)
         key = (datasource, data_source_type or "", self._content(dataset),
-               *sorted(self._content(universe[n]) for n in neighbours), "|", *exposed)
+               *sorted(self._content(universe[n]) for n in neighbours), "|", *exposed, "|", repr(sorted(needing.items())))
         found = self._kept.get(key)
         if found is None:
             local = {n: universe[n] for n in neighbours} | {dataset.name: dataset}
             shown = {*exposed, dataset.name}
-            unexposed = unexposed_members(dataset, datasource=datasource, universe=local, exposed=shown)
+            unexposed = unexposed_members(dataset, datasource=datasource, universe=local, exposed=shown,
+                                          needing=needing)
             left_out = {(s.kind, s.member) for s in unexposed if s.member is not None}
             functions, dropped = exposed_functions(dataset, datasource=datasource, left_out=left_out,
                                                    data_source_type=data_source_type)

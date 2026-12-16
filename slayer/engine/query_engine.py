@@ -751,7 +751,8 @@ def _substitute_dataset_sql_surfaces(
 ) -> SlayerDataset:
     """Copy of ``dataset`` with ``{var}`` bound as literals into its four Mode-A surfaces (no-op when unneeded; never
     mutates input)."""
-    return substitute_dataset_sql_surfaces(dataset=dataset, variables=variables, bind_mode_a=partial(bind_mode_a, dialect=dialect))
+    return substitute_dataset_sql_surfaces(dataset=dataset, variables=variables,
+                                           bind_mode_a=partial(bind_mode_a, dialect=dialect), runs=dialect.sqlglot_name)
 
 
 def _render_probe_dataset(dataset: SlayerDataset, *, dialect: SqlDialect) -> SlayerDataset:
