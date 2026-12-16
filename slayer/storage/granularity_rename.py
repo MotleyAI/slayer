@@ -37,11 +37,15 @@ OSSIE_AGGREGATE_NAMES = frozenset({"sum_distinct", "avg_distinct", "percentile_d
 #: Ossie's reserved ``METRIC``, reserved at the versions after ``_OSSIE_FUNCTIONS_GATE``.
 _METRIC_GATE: Mapping[str, int] = MappingProxyType({"SlayerModel": 33, "SlayerQuery": 21, "Memory": 16})
 METRIC_NAMES = frozenset({"metric"})
+#: SQL's ``ARRAY_AGG``, a built-in aggregation from these versions on.
+_ARRAY_AGG_GATE: Mapping[str, int] = MappingProxyType({"SlayerModel": 35, "SlayerQuery": 24, "Memory": 18})
+ARRAY_AGG_NAMES = frozenset({"array_agg"})
 RENAME_GATES: dict[str, Mapping[str, int]] = {
-    **dict.fromkeys(set(reserved_granularity_names()) - OSSIE_FUNCTION_NAMES - OSSIE_AGGREGATE_NAMES - METRIC_NAMES,
-                    _INITIAL_GATE),
+    **dict.fromkeys(set(reserved_granularity_names()) - OSSIE_FUNCTION_NAMES - OSSIE_AGGREGATE_NAMES - METRIC_NAMES
+                    - ARRAY_AGG_NAMES, _INITIAL_GATE),
     **dict.fromkeys(OSSIE_FUNCTION_NAMES | OSSIE_AGGREGATE_NAMES, _OSSIE_FUNCTIONS_GATE),
     **dict.fromkeys(METRIC_NAMES, _METRIC_GATE),
+    **dict.fromkeys(ARRAY_AGG_NAMES, _ARRAY_AGG_GATE),
 }
 
 _TOKEN = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|[A-Za-z_]\w*|\S")

@@ -447,6 +447,17 @@ def _regions(text: str) -> List[_Region]:
     return out
 
 
+_NON_NEWLINE = re.compile(r"[^\n]")
+
+
+def _blank(chunk: str) -> str:
+    return _NON_NEWLINE.sub(" ", chunk)
+
+
+def _blanked(text: str, regions: List[_Region]) -> str:
+    return "".join(_blank(text[r.start:r.end]) if r.kind == "comment" else text[r.start:r.end] for r in regions)
+
+
 def comments_blanked(text: str) -> str:
     """``text`` with each SQL comment as spaces (newlines kept), every offset unchanged; ``text`` itself when a
     comment does not end."""
@@ -454,8 +465,7 @@ def comments_blanked(text: str) -> str:
         regions = _regions(text)
     except _Problem:
         return text
-    return "".join(re.sub(r"[^\n]", " ", text[r.start:r.end]) if r.kind == "comment" else text[r.start:r.end]
-                   for r in regions)
+    return _blanked(text, regions)
 
 
 class StringLiteralSpan(BaseModel):
@@ -499,7 +509,7 @@ def _mask_placeholders(text: str) -> str:
     for region in _regions(text):
         chunk = text[region.start:region.end]
         if region.kind == "comment":
-            chunk = re.sub(r"[^\n]", " ", chunk)
+            chunk = _blank(chunk)
         elif region.kind == "code":
             chunk = _mask_code(chunk)
         elif region.kind == "ident" and re.search(r"\{" + _VAR_NAME + r"\}", chunk):
@@ -933,7 +943,9 @@ def _array_agg_node(node: Any, *, distinct: bool, order: Tuple[OrderItem, ...]) 
 
 
 def _ref_path(node: Any) -> Tuple[str, ...] | None:
-    return (node.name,) if isinstance(node, Ref) else tuple(node.parts) if isinstance(node, DottedRef) else None
+    if isinstance(node, Ref):
+        return (node.name,)
+    return tuple(node.parts) if isinstance(node, DottedRef) else None
 
 
 def _differs_unrooted(key: Any, source: Any) -> bool:
@@ -3455,9 +3467,7 @@ def _head_respellings(
 ) -> Iterator[Tuple[int, int, str]]:
     """``(start, end, new spelling)`` of each path head of ``text`` to replace, in order."""
     regions = _regions(text)
-    blanked = "".join(
-        re.sub(r"[^\n]", " ", text[r.start:r.end]) if r.kind == "comment" else text[r.start:r.end] for r in regions
-    )
+    blanked = _blanked(text, regions)
     renames = {"code": respell, "ident": respell_quoted}
     for region in regions:
         rename = renames.get(region.kind)

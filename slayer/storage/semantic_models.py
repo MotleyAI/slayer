@@ -34,6 +34,7 @@ from slayer.core.semantic_model import (
     SemanticModelDocument, metadata_attributes, ossie_validity_errors, validated_document,
 )
 from slayer.sql.dialects import dialect_for_ds_type, ossie_token
+from slayer.sql.root_scope import qualified_siblings
 from slayer.sql.ossie_dialects import (
     OSSIE_SQL, source_digest, translated_portable,
 )
@@ -378,6 +379,24 @@ def _built_datasets(doc: SemanticModelDocument, *, keys: list[str], data_source:
     return datasets, failed
 
 
+def _in_model_scope(expression: Expression, *, home: SlayerDataset | None) -> Expression:
+    """A ``MetricPayload`` metric's text, written in its ``home`` dataset's scope, with ``home``'s bare names
+    qualified."""
+    if home is None:
+        return expression
+    names = {*(f.name for f in home.fields), *(m.name for m in home.metrics)}
+
+    def qualified(text: str) -> str:
+        return qualified_siblings(text, dataset=home.name, siblings=names, dialect=None)
+
+    if isinstance(expression, str):
+        return qualified(expression)
+    return expression.model_copy(update={
+        "sql": None if expression.sql is None else qualified(expression.sql),
+        "nonportable_dialects": None if expression.nonportable_dialects is None else [
+            e.model_copy(update={"expression": qualified(e.expression)}) for e in expression.nonportable_dialects]})
+
+
 def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | None,
                      granularities: tuple[str, ...]) -> Decomposition:
     defined = {granularity_key(g.name): g for g in map(CustomGranularity.model_validate_json, granularities)}
@@ -407,7 +426,8 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
         held = read_entry(m.nonportable_extensions, kind="metric", entity=m.name, ossie=entry_digest(m.expression),
                           label=f"metric {m.name!r} of semantic model {doc.name!r}", notes=notes)
         if held is not None and held.matched:
-            expression, problem = held.payload.metric.expression, None
+            expression, problem = _in_model_scope(held.payload.metric.expression,
+                                                  home=datasets.get(held.payload.dataset)), None
             restored_names.add(m.name)
         metrics.append(ModelScopedMetric(
             name=m.name, semantic_model=doc.name, data_source=data_source, expression=expression,

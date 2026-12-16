@@ -23,6 +23,7 @@ from slayer.core.enums import (
     TypeKind,
     kind_of,
 )
+from slayer.core.errors import ArrayAggUnsupportedError
 from slayer.core.models import VALUE_PLACEHOLDER, reserved_value_param_message
 from slayer.sql.dialects.base import ArrayAggOrder, SqlDialect, is_stat_agg1, is_stat_agg2
 from slayer.sql.render.row_expr import data_type_target, int_value
@@ -294,9 +295,11 @@ def _statistical(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
 def _list_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
     if spec.aggregation == "collect":
         return dialect.build_collect(_value(spec), spec.element_type)
-    return dialect.build_array_agg(
-        _value(spec), spec.element_type, distinct=spec.distinct, order=spec.order,
-        mask=None if spec.mask is None else spec.mask.copy(), argument=spec.argument)
+    try:
+        return dialect.build_array_agg(_value(spec), spec.element_type, distinct=spec.distinct, order=spec.order,
+                                       mask=None if spec.mask is None else spec.mask.copy())
+    except ArrayAggUnsupportedError as exc:
+        raise exc.with_argument(spec.argument) from None
 
 
 def _percentile(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:

@@ -28,7 +28,7 @@ class OssieDialect(SqlDialect):
 
     def build_array_agg(
         self, value: Expression, element: Optional[DataType], *, distinct: bool, order: Sequence[ArrayAggOrder],
-        mask: Optional[Expression], argument: Optional[str],
+        mask: Optional[Expression],
     ) -> Expression:
         """Standard SQL's ``ARRAY_AGG``, written in an ``ANSI_SQL`` entry."""
         return self.native_array_agg(value, distinct=distinct, order=order, mask=mask)

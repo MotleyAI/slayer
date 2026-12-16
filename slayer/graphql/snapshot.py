@@ -110,7 +110,7 @@ class StoredSnapshot(StorageBackend):
     async def _raw_datasource_dicts(self) -> dict[str, dict]:
         _not_held("the stored datasource documents")
 
-    async def _labels_pending(self, data_source: str) -> bool:
+    async def _stored_below(self, data_source: str, version: int) -> bool:
         _not_held("the stored datasource documents")
 
     async def _raw_memory_dicts(self) -> dict[str, dict]:

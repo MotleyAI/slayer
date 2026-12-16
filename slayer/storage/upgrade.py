@@ -192,7 +192,7 @@ _LABELS_DETAIL = "field labels copied into display_name"
 _COLLECTS_DETAIL = "ARRAY_AGG(DISTINCT x) keeps collect(x)'s meaning in its SLAYER entry"
 
 
-def _diff(stored: str, text: str, *, file: str, change: str) -> str:
+def _text_diff(stored: str, text: str, *, file: str, change: str) -> str:
     return "\n" + "".join(difflib.unified_diff(stored.splitlines(keepends=True), text.splitlines(keepends=True),
                                                fromfile=f"{file} (stored)", tofile=f"{file} ({change})"))
 
@@ -210,7 +210,7 @@ async def _gated_outcomes(storage: StorageBackend, *, data_source: str | None,
         folder = await storage._read_folder(ds)
         names = {file: name for name, file in classify(folder).models.items()}
 
-        def outcome(file: str, *, status: str, detail: str, names: dict[str, str] = names, ds: str = ds) -> DocumentOutcome:
+        def outcome(file: str, *, status: Status, detail: str, names: dict[str, str] = names, ds: str = ds) -> DocumentOutcome:
             return DocumentOutcome(kind=SEMANTIC_MODEL, name=f"{ds}.{names.get(file, file)}", status=status,
                                    detail=detail)
 
@@ -223,10 +223,10 @@ async def _gated_outcomes(storage: StorageBackend, *, data_source: str | None,
         datasource = await storage.get_datasource(ds)
         held = held_collect_write(applied(folder, copied), ds_type=datasource.type if datasource else None,
                                   reader=await storage._reader(ds))
-        out += [outcome(f, status=WOULD_UPGRADE, detail=_diff(folder.texts[f], t, file=f, change="labels copied"))
+        out += [outcome(f, status=WOULD_UPGRADE, detail=_text_diff(folder.texts[f], t, file=f, change="labels copied"))
                 for f, t in copied.ordered_writes()]
-        out += [outcome(f, status=WOULD_UPGRADE, detail=_diff(applied(folder, copied).texts[f], t, file=f,
-                                                               change="ARRAY_AGG readings held"))
+        out += [outcome(f, status=WOULD_UPGRADE, detail=_text_diff(applied(folder, copied).texts[f], t, file=f,
+                                                                    change="ARRAY_AGG readings held"))
                 for f, t in held.ordered_writes()]
     return out
 

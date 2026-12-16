@@ -450,7 +450,7 @@ class SnowflakeDialect(SqlDialect):
 
     def build_array_agg(
         self, value: Expression, element: Optional[DataType], *, distinct: bool, order: Sequence[ArrayAggOrder],
-        mask: Optional[Expression], argument: Optional[str],
+        mask: Optional[Expression],
     ) -> Expression:
         """A NULL input as a JSON null (``ARRAY_AGG`` drops a SQL NULL), a masked-out row as a SQL NULL (dropped), and
         NULL when no row passes. A DISTINCT orders by its whole argument, as Snowflake requires, where a JSON null

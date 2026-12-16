@@ -28,8 +28,6 @@ from tests._stored_format_fixtures import (
 )
 from tests.test_stored_format_upgrade import legacy_store, place_2_0_document, seeded_db, store_root, stored_state
 
-#: The first config version whose ``label`` is Ossie's categorization only.
-COPIED_VERSION = 5
 #: The version ``slayer storage upgrade`` stamps: every gated document upgrade stored.
 UPGRADED_VERSION = 6
 RELEASED_VERSION = 4
@@ -267,7 +265,7 @@ async def test_the_first_write_after_the_release_persists_the_copy(tmp_path: Pat
     assert await fresh.get_semantic_model_text("stock", DS) == STOCK
     assert (await field_of(fresh, "stock", "qty")).label is None
     assert (await field_of(fresh, "orders", "amount")).label == "Sales Amount"
-    assert stored_config_version(kind, tmp_path) == COPIED_VERSION
+    assert stored_config_version(kind, tmp_path) == UPGRADED_VERSION
 
 
 def _labelled_orders() -> SlayerDataset:

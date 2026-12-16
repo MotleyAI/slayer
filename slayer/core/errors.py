@@ -694,6 +694,7 @@ class ArrayAggUnsupportedError(UnsupportedServerFunctionError):
     """``ARRAY_AGG`` on a database whose lists cannot hold its value (a NULL element, a NULL list)."""
 
     def __init__(self, *, database: str, argument: str | None = None, native_lists: bool = True) -> None:
+        self.database, self.native_lists = database, native_lists
         value = argument or "x"
         suggestion = (f"collect({value}) is the list aggregate that runs on {database}: its distinct non-NULL values, "
                       f"sorted.") if native_lists else (
@@ -704,6 +705,10 @@ class ArrayAggUnsupportedError(UnsupportedServerFunctionError):
                     f"NULL over no rows).",
             suggestion=suggestion,
         )
+
+    def with_argument(self, argument: str | None) -> "ArrayAggUnsupportedError":
+        """This refusal offering ``collect`` over ``argument``."""
+        return ArrayAggUnsupportedError(database=self.database, argument=argument, native_lists=self.native_lists)
 
 
 class ArrayAggOrderError(SlayerError):

@@ -2017,11 +2017,11 @@ class SqlDialect(BaseModel):
 
     def build_array_agg(  # NOSONAR(S1172) — hook signature
         self, value: Expression, element: Optional[DataType], *, distinct: bool, order: Sequence[ArrayAggOrder],
-        mask: Optional[Expression], argument: Optional[str],
+        mask: Optional[Expression],
     ) -> Expression:
         """SQL's ``ARRAY_AGG``: NULL inputs kept as elements, NULL over no rows, ``order`` as written and ``mask``
         excluding rows; refused where a list cannot hold that value."""
-        raise ArrayAggUnsupportedError(database=self.database_name, argument=argument, native_lists=self.native_lists)
+        raise ArrayAggUnsupportedError(database=self.database_name, native_lists=self.native_lists)
 
     def native_array_agg(
         self, value: Expression, *, distinct: bool, order: Sequence[ArrayAggOrder], mask: Optional[Expression],

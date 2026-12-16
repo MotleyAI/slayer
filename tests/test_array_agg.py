@@ -268,8 +268,9 @@ class TestDatabaseSupport:
     @pytest.mark.parametrize("dialect", sorted(REFUSING_DATABASES))
     async def test_collect_is_offered_only_where_it_runs(self, dialect: str) -> None:
         q = SlayerQuery.model_validate(body("ARRAY_AGG(orders.status)"))
+        dataset = orders_dataset()
         with pytest.raises(SlayerError) as caught:
-            await _engine_generate(query=q, dataset=orders_dataset(), dialect=dialect)
+            await _engine_generate(query=q, dataset=dataset, dialect=dialect)
         offered = "is the list aggregate that runs" in str(caught.value)
         assert offered is (dialect in ("clickhouse", "bigquery")), str(caught.value)
 

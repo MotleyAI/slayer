@@ -389,7 +389,7 @@ def dialect_refusal(name: str, *, dialect: SqlDialect | None) -> str | None:
                                                              input_type=None),
         "percentile_approx": lambda d: d.build_percentile_approx(p=exp.Literal.number("0.5"), col_expr=probe),
         "collect": lambda d: d.build_collect(probe, None),
-        "array_agg": lambda d: d.build_array_agg(probe, None, distinct=False, order=(), mask=None, argument=None),
+        "array_agg": lambda d: d.build_array_agg(probe, None, distinct=False, order=(), mask=None),
         **{fn: (lambda d, fn=fn: d.build_list_call(fn, (probe, probe))) for fn in get_args(ListFn)},
     }
     build = builders.get(name)
