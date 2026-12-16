@@ -34,8 +34,8 @@ OSSIE_FUNCTION_NAMES = frozenset({
 })
 #: Ossie Layer 1 aggregates, reserved at the same (unreleased) gate.
 OSSIE_AGGREGATE_NAMES = frozenset({"sum_distinct", "avg_distinct", "percentile_disc", "percentile_approx"})
-#: Ossie's reserved ``METRIC``, reserved at the versions after ``_OSSIE_FUNCTIONS_GATE``.
-_METRIC_GATE: Mapping[str, int] = MappingProxyType({"SlayerModel": 33, "SlayerQuery": 21, "Memory": 16})
+#: Ossie's reserved ``METRIC``, reserved after 2.3.0, which wrote 33 / 21 / 16 without it.
+_METRIC_GATE: Mapping[str, int] = MappingProxyType({"SlayerModel": 34, "SlayerQuery": 22, "Memory": 17})
 METRIC_NAMES = frozenset({"metric"})
 RENAME_GATES: dict[str, Mapping[str, int]] = {
     **dict.fromkeys(set(reserved_granularity_names()) - OSSIE_FUNCTION_NAMES - OSSIE_AGGREGATE_NAMES - METRIC_NAMES,

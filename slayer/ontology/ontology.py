@@ -17,7 +17,9 @@ VALUE_TYPE = "ValueType"
 #: The root list of an ontology document, and the key each of its concepts declares its name in.
 CONCEPTS = "concepts"
 CONCEPT_NAME = "name"
-_OLD_ROOT = "ontology"
+#: The same two keys in the shape before Ossie 0.3.0.
+OLD_CONCEPTS = "ontology"
+OLD_CONCEPT_NAME = "concept"
 OLD_SHAPE_REASON = ("the document is an ontology in the shape before Ossie 0.3.0: its root `ontology` is now `concepts`, "
                     "and a concept declares its name in `name`, not `concept`")
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
@@ -94,7 +96,7 @@ def concepts(data: Any) -> list[dict[str, Any]]:
 
 def old_shape_reason(data: Any) -> str | None:
     """Why ``data`` is refused as an ontology in the shape before Ossie 0.3.0; ``None`` when it is not one."""
-    return OLD_SHAPE_REASON if isinstance(data, dict) and _OLD_ROOT in data and CONCEPTS not in data else None
+    return OLD_SHAPE_REASON if isinstance(data, dict) and OLD_CONCEPTS in data and CONCEPTS not in data else None
 
 
 class Ontology(BaseModel):

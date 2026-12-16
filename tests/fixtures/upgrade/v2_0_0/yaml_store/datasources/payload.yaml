@@ -1,0 +1,6 @@
+version: 3
+name: payload
+type: duckdb
+database: data.duckdb
+transaction_pooler: false
+granularities: []

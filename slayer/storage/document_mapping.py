@@ -206,9 +206,15 @@ def set_slayer(entity: dict[str, Any], entry: dict[str, Any] | None) -> None:
     _set(entity, "nonportable_extensions", [*kept, entry] if entry is not None else kept)
 
 
+def held_entry(entity: dict[str, Any] | None) -> dict[str, Any] | None:
+    """``entity``'s one ``SLAYER`` entry, as stored; ``None`` when it has none, or several."""
+    found = [e for e in (entity or {}).get("nonportable_extensions") or [] if ext.is_slayer(e)]
+    return found[0] if len(found) == 1 and isinstance(found[0], dict) else None
+
+
 def slayer_data(entity: dict[str, Any]) -> dict[str, Any] | None:
-    found = [e for e in entity.get("nonportable_extensions") or [] if ext.is_slayer(e)]
-    return found[0].get("data") if len(found) == 1 and isinstance(found[0].get("data"), dict) else None
+    entry = held_entry(entity)
+    return entry.get("data") if entry is not None and isinstance(entry.get("data"), dict) else None
 
 
 def _slayer_payload(entity: dict[str, Any]) -> ext.Payload | None:
@@ -285,9 +291,11 @@ def _defined(entity: dict[str, Any]) -> bool:
     return ext.matches(payload, ossie=ossie)
 
 
-def field_payload(field: DatasetField, *, core_expression: dict[str, Any], target: str) -> dict[str, Any] | None:
-    """``field``'s SLayer-only attributes as a ``SLAYER`` entry; ``None`` when it has none. Its expression is written
-    exactly when a load does not read it from the core one on ``target``; an unset one as the field's name."""
+def field_payload(field: DatasetField, *, core_expression: dict[str, Any], target: str,
+                  held: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """``field``'s SLayer-only attributes as a ``SLAYER`` entry (``held``'s, the field entity's, when it says the same);
+    ``None`` when it has none. Its expression is written exactly when a load does not read it from the core one on
+    ``target``; an unset one as the field's name."""
     restated = (field.expression is None and field.sql is not None) or _restates(
         core_expression, field=field, target=target)
     written = field.expression if field.expression is not None else field.name
@@ -299,7 +307,7 @@ def field_payload(field: DatasetField, *, core_expression: dict[str, Any], targe
     if content == ext.FieldContent():
         return None
     return ext.encode(ext.FieldPayload(entity=field.name, field=content),
-                      ossie=expression_digest(OSIExpression.model_validate(core_expression)))
+                      ossie=expression_digest(OSIExpression.model_validate(core_expression)), held=held_entry(held))
 
 
 def core_source(source: Any, *, reader: str | None = None) -> tuple[str | None, str | None]:
@@ -347,8 +355,10 @@ def _stored_query(query: Any) -> dict[str, Any]:
 
 
 def dataset_payload(dataset: SlayerDataset, *, source: Any, reader: str, fields: list[DatasetField],
-                    metrics: list[DatasetMetric], relationships: list[DatasetRelationship]) -> dict[str, Any] | None:
-    """``dataset``'s SLayer-only attributes and members as a ``SLAYER`` entry; ``None`` when it has none."""
+                    metrics: list[DatasetMetric], relationships: list[DatasetRelationship],
+                    held: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """``dataset``'s SLayer-only attributes and members as a ``SLAYER`` entry (``held``'s, the dataset entity's, when
+    it says the same); ``None`` when it has none."""
     structure = ext.SourceStructure()
     if dataset.source_kind is not None:
         structure = ext.SourceStructure(source_kind=dataset.source_kind)
@@ -366,9 +376,9 @@ def dataset_payload(dataset: SlayerDataset, *, source: Any, reader: str, fields:
         aggregations=list(dataset.aggregations), fields=fields, metrics=metrics, relationships=relationships,
         enforced_keys=[list(k) for k in dataset.enforced_keys],
     )
-    if payload == ext.DatasetPayload(entity=dataset.name, source=ext.SourceStructure()):
+    if payload.holds_nothing():
         return None
-    return ext.encode(payload, ossie=source_digest(source, reader=reader))
+    return ext.encode(payload, ossie=source_digest(source, reader=reader), held=held_entry(held))
 
 
 def relationship_entity(*, owner: str, relationship: DatasetRelationship, rel_name: str,
@@ -389,8 +399,20 @@ def relationship_entity(*, owner: str, relationship: DatasetRelationship, rel_na
         ext.RelationshipPayload(entity=rel_name, declarations=[
             ext.RelationshipDeclaration(dataset=owner, relationship=relationship)]),
         ossie=ext.relationship_digest(from_dataset=owner, to=relationship.to, from_columns=entity["from_columns"],
-                                      to_columns=entity["to_columns"], cardinality=entity.get("cardinality"))))
+                                      to_columns=entity["to_columns"], cardinality=entity.get("cardinality")),
+        held=held_entry(held)))
     return entity
+
+
+def _repeats_core(payload: ext.MetricPayload, *, core: dict[str, Any]) -> bool:
+    """Whether metric ``payload`` holds nothing core metric expression ``core`` and its core keys do not."""
+    metric = payload.minimal()["metric"]
+    rest = set(metric) - {"name", "description"}
+    if payload.metric.datatype is not None and payload.metric.datatype.value in OSSIE_CORE_TYPES:
+        rest.discard("datatype")
+    if ossie_expression(payload.metric.expression) == core:
+        rest.discard("expression")
+    return not rest
 
 
 def _lift(entity: dict[str, Any], meta: dict[str, Any] | None, *, keys: tuple[str, ...]) -> None:
@@ -532,7 +554,7 @@ class _Writer:
         assert entry is not None
         set_slayer(entry, dataset_payload(self.new, source=entry["source"], reader=self.reader,
                                            fields=self.slayer_fields, metrics=self.slayer_metrics,
-                                           relationships=self.slayer_relationships))
+                                           relationships=self.slayer_relationships, held=entry))
         return self.doc
 
     @staticmethod
@@ -575,7 +597,8 @@ class _Writer:
             _set(entity, "description", field.description)
         if old is None or field.datatype != old.datatype:
             _set(entity, "datatype", core_datatype(field.datatype))
-        set_slayer(entity, field_payload(field, core_expression=entity["expression"], target=self.target))
+        set_slayer(entity, field_payload(field, core_expression=entity["expression"], target=self.target,
+                                         held=entity))
 
     def _keeps_text(self, held: dict[str, Any], *, field: DatasetField, expression: dict[str, Any]) -> bool:
         """Whether held core expression ``held`` already says ``field``'s definition: it is the unfiltered field's
@@ -611,7 +634,8 @@ class _Writer:
         content = ext.FieldContent(expression=field.expression, datatype=field.datatype,
                                    **{k: getattr(field, k) for k in _FIELD_ONLY})
         set_slayer(held, ext.encode(ext.FieldPayload(entity=name, field=content),
-                                     ossie=expression_digest(OSIExpression.model_validate(held["expression"]))))
+                                     ossie=expression_digest(OSIExpression.model_validate(held["expression"])),
+                                     held=held_entry(held)))
         return True
 
     def _field_out_of_core(self, name: str, *, unchanged: bool) -> bool:
@@ -749,7 +773,7 @@ class _Writer:
             return self._metric_out_of_core(held, unchanged=unchanged)
         expression = self.admission.metrics[name] if self.admission is not None else ossie_expression(
             metric.expression)
-        if unchanged and held is not None and same_expression(expression, held["expression"]):
+        if unchanged and held is not None and same_expression(expression, held["expression"], on=self.target):
             return True
         # SLayer's definition (it wrote the formula, or content only its entry holds): core is its rendering, and
         # the entry marks it as such.
@@ -759,7 +783,7 @@ class _Writer:
                                                          own=own)):
             return True
         if held is not None:
-            set_slayer(held, self._metric_entry(metric, core=held["expression"]))
+            set_slayer(held, self._metric_entry(metric, core=held["expression"], held=held))
             return True
         return False
 
@@ -772,7 +796,7 @@ class _Writer:
         if entity is None:
             entity = self._new_core_metric(name, expression=expression)
             home["metrics"].append(entity)
-        elif own and not same_expression(expression, entity["expression"]):
+        elif own and not same_expression(expression, entity["expression"], on=self._unedited(metric, old)):
             entity["expression"] = expression
         if old is None or metric.description != old.description:
             _set(entity, "description", metric.description)
@@ -780,7 +804,12 @@ class _Writer:
             core_type = metric.datatype.value if metric.datatype is not None else None
             _set(entity, "datatype", core_type if core_type in OSSIE_CORE_TYPES else None)
         write_metadata(entity, new=metric, keys=METRIC_METADATA)
-        set_slayer(entity, self._metric_entry(metric, core=entity["expression"]) if own else None)
+        set_slayer(entity, self._metric_entry(metric, core=entity["expression"], held=entity) if own else None)
+
+    def _unedited(self, metric: DatasetMetric, old: DatasetMetric | None) -> str | None:
+        """The dialect a held core expression need only read the same on when ``metric``'s expression is not edited:
+        its other dialect entries stay; ``None`` when it is."""
+        return self.target if old is not None and metric.expression == old.expression else None
 
     def _new_core_metric(self, name: str, *, expression: dict[str, Any]) -> dict[str, Any]:
         """A metric entity new to core, carrying the Ossie content its lifted form stashed."""
@@ -789,9 +818,14 @@ class _Writer:
         _lift(entity, lifted.meta if lifted is not None else None, keys=("ai_context", "nonportable_extensions"))
         return entity
 
-    def _metric_entry(self, metric: DatasetMetric, *, core: dict[str, Any]) -> dict[str, Any]:
-        return ext.encode(ext.MetricPayload(entity=metric.name, dataset=self.new.name, metric=metric),
-                          ossie=expression_digest(OSIExpression.model_validate(core)))
+    def _metric_entry(self, metric: DatasetMetric, *, core: dict[str, Any],
+                      held: dict[str, Any]) -> dict[str, Any] | None:
+        """``metric``'s ``SLAYER`` entry against core expression ``core`` (``held``'s, the metric entity's, when it
+        says the same); ``None`` when it would only repeat core."""
+        payload = ext.MetricPayload(entity=metric.name, dataset=self.new.name, metric=metric)
+        if _repeats_core(payload, core=core):
+            return None
+        return ext.encode(payload, ossie=expression_digest(OSIExpression.model_validate(core)), held=held_entry(held))
 
     # ---- relationships ----
 
@@ -927,8 +961,8 @@ def document_payload(doc: dict[str, Any]) -> ext.DocumentPayload:
 
 
 def with_document_payload(doc: dict[str, Any], payload: ext.DocumentPayload) -> None:
-    empty = payload.model_copy(update={"metrics": [], "fingerprint": ""}) == ext.DocumentPayload(entity=payload.entity)
-    set_slayer(doc, None if empty and not payload.metrics else ext.encode(payload, ossie=doc.get("name")))
+    set_slayer(doc, None if payload.holds_nothing() else ext.encode(payload, ossie=doc.get("name"),
+                                                                     held=held_entry(doc)))
 
 
 def without_dataset(doc: dict[str, Any], *, name: str, reader: str) -> dict[str, Any]:
@@ -946,8 +980,8 @@ def without_dataset(doc: dict[str, Any], *, name: str, reader: str) -> dict[str,
         matched = ext.matches(payload, ossie=digest)
         payload.relationships = [r for r in payload.relationships if _fold(r.to) != _fold(name)]
         if matched and not payload.legacy_sql:
-            empty = payload.content() == ext.DatasetPayload(entity=payload.entity, source=ext.SourceStructure()).content()
-            set_slayer(dataset, None if empty else ext.encode(payload, ossie=digest))
+            set_slayer(dataset, None if payload.holds_nothing() else ext.encode(payload, ossie=digest,
+                                                                                 held=held_entry(dataset)))
     payload = document_payload(out)
     crossing = [d for d in payload.relationships if _fold(name) not in (_fold(d.dataset), _fold(d.relationship.to))]
     if crossing != payload.relationships:

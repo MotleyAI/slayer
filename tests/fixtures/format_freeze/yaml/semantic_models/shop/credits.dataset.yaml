@@ -1,0 +1,11 @@
+version: 0.3.0.dev0
+dataset:
+  name: credits
+  source: credits
+  primary_key:
+  - credit_id
+  fields:
+  - name: credit_id
+    expression:
+      sql: credit_id
+    datatype: String

@@ -3,31 +3,29 @@ hold raises rather than answering empty."""
 
 from __future__ import annotations
 
-from typing import Any, NoReturn
+from typing import NoReturn
 
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.embeddings.models import Embedding
 from slayer.memories.models import Memory
 from slayer.ontology.use import StoredUse
-from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import Loaded
+from slayer.storage.read_only import ReadOnlyBackend
 
 
 _SEMANTIC_DOCUMENTS = "the semantic model documents"
-
-
-def _read_only(what: str) -> NoReturn:
-    raise RuntimeError(f"a schema build writes nothing: {what}")
 
 
 def _not_held(what: str) -> NoReturn:
     raise RuntimeError(f"a schema build reads only what it loaded, and it did not load {what}")
 
 
-class StoredSnapshot(StorageBackend):
+class StoredSnapshot(ReadOnlyBackend):
     """Datasources, datasets, model-scoped metrics, the datasource priority, ontology names and mappings, and the
     ontology use of each datasource with a concept query, as loaded; every write refused."""
+
+    reader = "a schema build"
 
     def __init__(
         self, *, datasources: dict[str, DatasourceConfig], datasets: dict[str, list[SlayerDataset]],
@@ -81,10 +79,10 @@ class StoredSnapshot(StorageBackend):
         return []  # as _document_data_sources
 
     async def _write_pending(self, data_source: str) -> bool:
-        _read_only("completing a pending write")
+        self._refuse("completing a pending write")
 
     async def _complete_pending(self, data_source: str) -> None:
-        _read_only("completing a pending write")
+        self._refuse("completing a pending write")
 
     async def ignored_entities(self, data_source: str) -> list[str]:
         _not_held("the ignored entities")
@@ -119,47 +117,14 @@ class StoredSnapshot(StorageBackend):
     async def graph_fingerprint(self) -> str | None:
         _not_held("the storage fingerprint")
 
-    async def _save_dataset_impl(self, dataset: SlayerDataset) -> None:
-        _read_only("saving a dataset")
-
-    async def _delete_dataset_row(self, *, data_source: str, name: str) -> bool:
-        _read_only("deleting a dataset")
-
-    async def update_field_sampled(self, **_: Any) -> None:
-        _read_only("recording a field sample")
-
-    async def _save_datasource_impl(self, datasource: DatasourceConfig) -> None:
-        _read_only("saving a datasource")
-
-    async def _delete_datasource_row(self, name: str) -> bool:
-        _read_only("deleting a datasource")
-
-    async def _set_datasource_priority_raw(self, priority: list[str]) -> None:
-        _read_only("setting the datasource priority")
-
-    async def _save_memory_row(self, memory: Memory) -> None:
-        _read_only("saving a memory")
-
     async def _get_memory_row(self, memory_id: str) -> Memory | None:
         _not_held("the memories")
 
     async def _list_memories_rows(self, *, entities: list[str] | None) -> Loaded[Memory]:
         _not_held("the memories")
 
-    async def _delete_memory_row(self, memory_id: str) -> bool:
-        _read_only("deleting a memory")
-
-    async def _next_memory_seq(self) -> str:
-        _read_only("allocating a memory id")
-
-    async def save_embedding(self, row: Embedding) -> None:
-        _read_only("saving an embedding")
-
     async def get_embedding(self, *, canonical_id: str, embedding_model_name: str) -> Embedding | None:
         _not_held("the embeddings")
 
     async def list_embeddings(self, *, embedding_model_name: str) -> list[Embedding]:
         _not_held("the embeddings")
-
-    async def delete_embeddings_for_canonical(self, *, canonical_id_prefix: str) -> int:
-        _read_only("deleting embeddings")

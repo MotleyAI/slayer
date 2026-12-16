@@ -1,7 +1,7 @@
 """An ontology in the shape before Ossie 0.3.0 (root ``ontology``, concepts named in ``concept``) is refused on every
-surface with one reason, and one already stored is listed, inspectable, unloadable and deletable, never rewritten.
+surface with one reason, and one already stored loads upgraded, resolves its mappings and is never rewritten by a load.
 
-Spec: ontologies/ontology-documents › The ontology shape before Ossie 0.3.0 is refused.
+Spec: ontologies/ontology-documents › The ontology shape before Ossie 0.3.0 is refused as input and upgraded when stored.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
@@ -19,6 +20,7 @@ from slayer.storage.base import StorageBackend
 from tests._cli_inprocess import run_cli_in_process
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev2243_fixtures import STORAGES
+from tests._stored_format_fixtures import recorded, upgrade_warning_names
 from tests._dev2474_fixtures import (
     FLIGHTS, FLIGHTS_DS, FLIGHTS_MAPPING, FLIGHTS_MODEL, empty_store, example, offline, raises_refusal,
     refusal_text, run_import, write,
@@ -147,51 +149,48 @@ async def stored_old_shape(kind: str, base: Path) -> StorageBackend:
 @pytest.mark.parametrize("kind", STORAGES)
 async def test_a_stored_old_shape_ontology(tmp_path: Path, kind: str) -> None:
     """Spec scenario: A stored old-shape ontology."""
-    reason = await the_reason(tmp_path / "reason")
     storage = await stored_old_shape(kind, tmp_path / "store")
 
     assert await storage.list_ontologies() == [FLIGHTS]
-    assert reason in await mcp_text(storage, "inspect", entity_type="ontology", reference=FLIGHTS)
+    with recorded() as record:
+        loaded, errors = await storage.load_ontologies()
+    assert errors == []
+    assert [o.name for o in loaded] == [FLIGHTS]
+    assert "concepts" in loaded[0].data
+    assert upgrade_warning_names(record) == [FLIGHTS]
+    assert "Airport" in await mcp_text(storage, "inspect", entity_type="ontology", reference=FLIGHTS)
 
-    loaded, errors = await storage.load_ontologies()
-    assert loaded == []
-    assert [(e.kind, e.name) for e in errors] == [("ontology", FLIGHTS)]
-    assert reason in errors[0].cause_text
-
-    problems = "\n".join(await storage.ontology_mapping_problems(FLIGHTS_MAPPING, FLIGHTS_DS))
-    assert FLIGHTS in problems
-    assert reason in problems
+    assert await storage.ontology_mapping_problems(FLIGHTS_MAPPING, FLIGHTS_DS) == []
     _, mapping_errors = await storage.load_ontology_mappings(data_source=FLIGHTS_DS)
-    assert [e.name for e in mapping_errors] == [FLIGHTS_MAPPING]
-
-    with raises_refusal(INVALID) as info:
-        await storage.edit_ontology(FLIGHTS, description="Edited.", warnings_out=[])
-    assert reason in "\n".join(getattr(info.value, "reasons", []))
-
+    assert mapping_errors == []
     assert await storage._get_ontology_text_impl(name=FLIGHTS) == OLD_FLIGHTS
+
+    await storage.edit_ontology(FLIGHTS, description="Edited.", warnings_out=[])
+    edited = yaml.safe_load(await storage._get_ontology_text_impl(name=FLIGHTS) or "")
+    assert edited["description"] == "Edited."
+    assert "ontology" not in edited
+    assert [c["name"] for c in edited["concepts"]][:2] == ["NrFeet", "NrPounds"]
+    assert all("concept" not in c for c in edited["concepts"])
+
+    assert await storage.delete_ontology_mapping(FLIGHTS_MAPPING, FLIGHTS_DS) is True
     assert await storage.delete_ontology(FLIGHTS) is True
     assert await storage.list_ontologies() == []
 
 
-async def test_ontology_use_leaves_it_out_and_the_mapping_unresolved(tmp_path: Path) -> None:
-    reason = await the_reason(tmp_path / "reason")
+async def test_ontology_use_lists_it_and_resolves_the_mapping(tmp_path: Path) -> None:
     storage = await stored_old_shape("yaml", tmp_path / "store")
     use = await storage.ontology_use(FLIGHTS_DS)
-    assert FLIGHTS not in use.ontologies
-    assert use.mappings == []
-    [unresolved] = use.unresolved
-    assert unresolved.name == FLIGHTS_MAPPING
-    assert reason in "\n".join(unresolved.problems)
+    assert FLIGHTS in use.ontologies
+    assert [m.name for m in use.mappings] == [FLIGHTS_MAPPING]
+    assert use.unresolved == []
 
 
-async def test_saving_a_mapping_against_it_is_refused_with_the_reason(tmp_path: Path) -> None:
-    reason = await the_reason(tmp_path / "reason")
+async def test_saving_a_mapping_against_it_succeeds(tmp_path: Path) -> None:
     storage = await stored_old_shape("yaml", tmp_path / "store")
-    with raises_refusal("OntologyMappingInvalidError") as info:
-        await storage.save_ontology_mapping_text(data_source=FLIGHTS_DS, name=FLIGHTS_MAPPING,
-                                                 text=example("flights.mapping.yaml"))
-    assert FLIGHTS in "\n".join(getattr(info.value, "reasons", []))
-    assert reason in "\n".join(getattr(info.value, "reasons", []))
+    await storage.save_ontology_mapping_text(data_source=FLIGHTS_DS, name=FLIGHTS_MAPPING,
+                                             text=example("flights.mapping.yaml"))
+    assert await storage.ontology_mapping_problems(FLIGHTS_MAPPING, FLIGHTS_DS) == []
+    assert await storage._get_ontology_text_impl(name=FLIGHTS) == OLD_FLIGHTS
 
 
 @pytest.mark.parametrize("kind", STORAGES)

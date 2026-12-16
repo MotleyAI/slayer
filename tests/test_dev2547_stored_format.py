@@ -230,7 +230,7 @@ def _v2_field_sql(dataset: dict[str, Any]) -> None:
 def _v3_without_source_kind(dataset: dict[str, Any]) -> None:
     """The dataset payload in version 3, whose ``source`` has no ``source_kind``."""
     entry = _slayer(dataset)
-    source = {k: v for k, v in entry["data"]["source"].items() if k != "source_kind"}
+    source = {k: v for k, v in entry["data"].get("source", {}).items() if k != "source_kind"}
     entry["data"] = _stamped({**entry["data"], "version": 3, "source": source},
                              ossie=source_digest(dataset["source"], reader="duckdb"))
 
