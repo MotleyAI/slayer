@@ -241,7 +241,7 @@ def _rows(resp, *, dim: str, key: str) -> list:
 @pytest.mark.parametrize(("query", "dim", "key", "values"), _REFERENCED)
 async def test_derived_key_in_filter(engine, query, dim, key, values) -> None:
     top = max(values.values())
-    resp = await engine.execute(SlayerQuery.model_validate({**query, "filter": [f"{key} >= {top}"]}))
+    resp = await engine.execute(SlayerQuery.model_validate({**query, "filters": [f"{key} >= {top}"]}))
     assert _rows(resp, dim=dim, key=key) == [(k, v) for k, v in values.items() if v == top]
 
 

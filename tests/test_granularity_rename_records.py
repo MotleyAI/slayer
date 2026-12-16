@@ -21,6 +21,7 @@ from slayer.core.query import SlayerQuery, query_stages
 from slayer.core.vocabulary import stored_query
 from slayer.storage import granularity_rename
 from slayer.storage.base import StorageBackend
+from slayer.storage.label_copy import LABEL_COPY_VERSION
 from slayer.storage.document_keys import CURRENT_KEYS, dataset_in
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.sqlite_conn import transaction
@@ -45,7 +46,7 @@ from tests._granularity_rename_fixtures import (
     write_raw_store,
 )
 from tests._storage_upgrade_cli import store_path, upgrade
-from tests._stored_upgrade_fixtures import run
+from tests._stored_upgrade_fixtures import assert_current, ossie_document, parse_text, run, source_queries
 
 RECORDED_DATASOURCE_VERSION = 4
 CALENDAR_BUCKETS = {"2025-01-01": 1.0, "2025-02-01": 6.0, "2025-03-01": 8.0}
@@ -192,7 +193,7 @@ class TestGate:
         storage, base = await _store(tmp_path, backend=backend, legacy=["left"])
         assert (await upgrade_store(storage)).complete
         stored = _stored_datasource(backend=backend, base=base)
-        assert stored["version"] == RECORDED_DATASOURCE_VERSION
+        assert stored["version"] == LABEL_COPY_VERSION
         assert [(g["name"], g.get("renamed_from")) for g in stored["granularities"]] == [("left_granularity", "left")]
         await write_raw_store(backend=backend, base=base, datasources=[],
                               datasets=[query_backed_doc(name="late", stage=bucket_stage("left"))])
@@ -346,12 +347,16 @@ def test_a_conflicted_dependent_does_not_hold_the_datasource(
     base = str(tmp_path / "store")
     _legacy_store(backend=backend, base=base)
     backend_class = SQLiteStorage if backend == "sqlite" else YAMLStorage
-    write = backend_class._write_raw_if_unchanged
+    write = backend_class._write_folder
 
-    async def conflict_on_bucketed(self: Any, **kwargs: Any) -> bool:
-        return False if kwargs["name"] == "bucketed" else await write(self, **kwargs)
+    async def conflict_on_bucketed(self: Any, data_source: str, plan: Any, **kwargs: Any) -> None:
+        def edited_meanwhile(folder: Any) -> Any:  # ``bucketed`` changes between the upgrade's read and its write
+            if "bucketed" in folder.legacy:
+                folder.legacy["bucketed"] = {**folder.legacy["bucketed"], "description": "edited meanwhile"}
+            return plan(folder)
+        await write(self, data_source, edited_meanwhile, **kwargs)
 
-    monkeypatch.setattr(backend_class, "_write_raw_if_unchanged", conflict_on_bucketed)
+    monkeypatch.setattr(backend_class, "_write_folder", conflict_on_bucketed)
     result = upgrade(store_path(reopen(backend=backend, base=base)))
     assert result.code == 1, result
     assert f"datasource {DS}: upgraded" in result.out.splitlines(), result.out
@@ -392,6 +397,8 @@ def test_the_upgrade_leaves_a_current_dependent_as_written(backend: str, tmp_pat
         backend=backend, base=base, datasources=[datasource_doc(db_path=live_db(base), granularities=["left"])],
         datasets=[events_doc(), backed],
     ))
-    before = raw_documents(backend=backend, base=base)[f"models/{DS}/initials"]
+    before = parse_text(raw_documents(backend=backend, base=base)[f"models/{DS}/initials"])
     assert upgrade(store_path(reopen(backend=backend, base=base))).code == 0
-    assert raw_documents(backend=backend, base=base)[f"models/{DS}/initials"] == before
+    after = ossie_document(backend=backend, base=base, name="initials", data_source=DS)
+    assert_current(after)
+    assert source_queries(after["dataset"]) == before["source_queries"]

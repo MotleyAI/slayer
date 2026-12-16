@@ -59,7 +59,7 @@
       "alias": "n"
      }
     ],
-    "filter": [
+    "filters": [
      "Agg(amount) > 1"
     ]
    }

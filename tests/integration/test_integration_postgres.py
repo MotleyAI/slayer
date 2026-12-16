@@ -234,7 +234,7 @@ class TestPostgresQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed'"],
+            "filters": ["orders.status == 'completed'"],
         })
         result = await pg_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -243,7 +243,7 @@ class TestPostgresQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.total > 100"],
+            "filters": ["orders.total > 100"],
         })
         result = await pg_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3  # 200, 150, 300
@@ -308,7 +308,7 @@ class TestPostgresQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         })
         result = await pg_env.execute(query=query)
         assert result.data[0]["orders._count"] == 5  # 3 completed + 2 pending
@@ -1006,7 +1006,7 @@ class TestPostgresStatAggregations:
         existing = await pg_env.storage.get_dataset("orders")
         assert existing is not None
         cols = list(existing.fields) + [
-            DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="log10(amount)")]), datatype=DataType.FLOAT),
+            DatasetField(name="log_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="log10(amount)")]), datatype=DataType.FLOAT),
         ]
         await pg_env.save_dataset(
             SlayerDataset(
@@ -1097,7 +1097,7 @@ async def planets_pg_env(postgresql):
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1114,7 +1114,7 @@ async def test_filter_on_windowed_column_postgres(planets_pg_env):
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
-        filter=["planets.rn <= 3"],
+        filters=["planets.rn <= 3"],
     )
     result = await engine.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
@@ -1157,7 +1157,7 @@ async def pg_derived_chain_env(postgresql):
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
-                DatasetField(name="foo_normalized", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
+                DatasetField(name="foo_normalized", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
             ],
         )
     )
@@ -1173,7 +1173,7 @@ async def pg_derived_chain_env(postgresql):
                 DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_derived",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="a_tbl.bar / b_tbl.foo_normalized")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1355,7 +1355,7 @@ class TestDev1645ValidPostgres:
         query = SlayerQuery.model_validate({
             "population": "accounts",
             "metrics": [{"metric": "count(accounts.*)", "alias": "cnt"}],
-            "filter": ["accounts.is_inactive == True"],
+            "filters": ["accounts.is_inactive == True"],
         })
         result = await pg_dev1645.execute(query=query)
         assert result.data[0]["cnt"] == 2  # two Dormant rows
@@ -1517,7 +1517,7 @@ def _pg_reserved_storage(postgresql_proc, tmp_path_factory):
                 DatasetField(name="grant_id", expression="grant_id", datatype=DataType.INTEGER),
                 DatasetField(name="qty", expression="qty", datatype=DataType.INTEGER),
                 # derived field referencing the reserved joined dataset `grant`
-                DatasetField(name="bumped", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="grant.amount + 1")]), datatype=DataType.FLOAT),
+                DatasetField(name="bumped", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="grant.amount + 1")]), datatype=DataType.FLOAT),
             ],
             relationships=[DatasetRelationship(to="grant", from_columns=["grant_id"], to_columns=["id"])],
         )
@@ -1566,7 +1566,7 @@ class TestPostgresReservedWordModel:
             "population": "grant",
             "dimensions": ["grant.namespace"],
             "metrics": [{"metric": "sum(grant.amount)"}],
-            "filter": ["grant.amount > 60"],
+            "filters": ["grant.amount > 60"],
         })
         result = await pg_reserved.execute(query=query)
         by_ns = {r["grant.namespace"]: float(r["grant.amount_sum"]) for r in result.data}

@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
 
-from slayer.core.enums import DataType, DatePart, TimeGranularity
+from slayer.core.enums import DataType, DatePart, TimeGranularity, TypeKind
 from slayer.core.errors import CastTypeError
 from slayer.core.time_points import date_bound, parse_temporal_value
 from slayer.core.keys import (
@@ -77,9 +77,11 @@ from slayer.sql.dialects.base import (
     literal_int,
     operand_copy,
     require_library,
+    slayer_type_of,
     temporal_type_of,
     text_length,
 )
+from slayer.ir.planned import ValueSlot
 from slayer.sql.render.library import json_operands, render_library_call
 from slayer.sql.render.parse import rewrite_log_aliases as rewrite_log_alias
 from slayer.sql.render.window import render_window
@@ -316,6 +318,24 @@ def casts_to(dt: Optional[DataType], *, dialect: SqlDialect) -> bool:
     return True
 
 
+def slot_cast_type(slot: ValueSlot, *, dialect: SqlDialect) -> Optional[DataType]:
+    """The declared CAST target for ``slot`` — the single funnel for every slot cast site. Without native exact decimals (SQLite), preservation is a no-op; the dialect's declared-cast policy then suppresses temporal casts it cannot store (P2)."""
+    if slot.preserve_native_type and not dialect.exact_decimal_native:
+        dt = slot.model_copy(update={"preserve_native_type": False}).cast_type
+    else:
+        dt = slot.cast_type
+    return dialect.declared_cast_type(dt)
+
+
+def returned_type(slot: ValueSlot, *, dialect: SqlDialect) -> DataType:
+    """The type of the value projected ``slot`` returns: the type its projection cast reads as (a ``Decimal`` cast
+    is a ``DOUBLE``), else its planned type."""
+    cast = slot_cast_type(slot, dialect=dialect)
+    if cast is None or not casts_to(cast, dialect=dialect) or cast.kind in (TypeKind.TIMESTAMP, TypeKind.TIME):
+        return slot.type
+    return slayer_type_of(data_type_target(cast))[0]
+
+
 def _cast_to_type(expr: Expression, dt: Optional[DataType], *, dialect: SqlDialect) -> Expression:
     """:func:`wrap_cast_for_type` without its bare-column skip."""
     if dt is None or not casts_to(dt, dialect=dialect):
@@ -399,12 +419,8 @@ def render_scalar_call(
         return dialect.build_modulo(args[0], args[1], True)
     if name == "ln":
         return dialect.natural_log(args[0])
-    if name == "round" and len(args) == 2:
-        rounded = dialect.build_round(args[0], args[1])
-        if rounded is not None:
-            return rounded
-    if name == "trunc" and len(args) == 2:
-        raise RuntimeError("trunc(x, digits) renders only from its key (render_scalar_key).")
+    if name in DIGITS_SCALARS and len(args) == 2:
+        raise RuntimeError(f"{name}(x, digits) renders only from its key (render_scalar_key).")
     if name == "zeroifnull":
         return exp.Coalesce(this=args[0], expressions=[exp.Literal.number(0)])
     if name == "nullifzero":
@@ -500,17 +516,27 @@ def _bounded_digits(digits: Expression) -> Expression:
     return exp.Cast(this=bounded, to=exp.DataType.build("INT"))
 
 
+def _render_digits_call(
+    *, key: ScalarCallKey, args: List[Expression], dialect: SqlDialect, field_type: FieldTypeFn,
+) -> Expression:
+    """``round`` (``round(x)`` is ``round(x, 0)``) and two-argument ``trunc``, by their operand's type."""
+    value, digits = args[0], _bounded_digits(args[1] if len(args) == 2 else lit(0))
+    if key.name == "trunc":
+        return dialect.build_trunc(value, digits, integer=integer_valued(key.args[0], field_type=field_type))
+    floating = value_type(key.args[0], field_type=field_type) is DataType.FLOAT
+    rounded = dialect.build_round(value, digits, floating=floating)
+    return rounded if rounded is not None else passthrough_call(name="round", args=[value, digits], dialect=dialect)
+
+
 def render_scalar_key(
     *, key: ScalarCallKey, args: List[Expression], dialect: SqlDialect, field_type: FieldTypeFn,
     part: Callable[[Any], Expression], field_element: Optional[FieldElementFn] = None,
 ) -> Expression:
-    """A non-date scalar key: ``mod`` and ``trunc`` by their operand types, else ``render_scalar_call``."""
+    """A non-date scalar key: ``mod``, ``round`` and ``trunc`` by their operand types, else ``render_scalar_call``."""
     if key.name == "mod":
         return render_modulo(key=key, operands=args, dialect=dialect, field_type=field_type)
-    if key.name in DIGITS_SCALARS and len(args) == 2:
-        args = [args[0], _bounded_digits(args[1])]
-        if key.name == "trunc":
-            return dialect.build_trunc(args[0], args[1], integer=integer_valued(key.args[0], field_type=field_type))
+    if key.name == "round" or (key.name == "trunc" and len(args) == 2):
+        return _render_digits_call(key=key, args=args, dialect=dialect, field_type=field_type)
     if is_list_fn(key.name) and is_list_call(key, field_type=field_type):
         numbers = numbers_read_list(key, field_type=field_type)
         if numbers is not None:

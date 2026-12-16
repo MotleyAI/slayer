@@ -29,7 +29,6 @@ from slayer.core.enums import DataType, JoinType
 from slayer.core.errors import (
     AmbiguousHopError,
     AmbiguousReferenceError,
-    CanonicalAliasShadowsFieldError,
     ListTypeError,
     UnknownReferenceError,
 )
@@ -361,10 +360,8 @@ class TestQuotedNames:
     @pytest.mark.parametrize("ref", ['"AMOUNT"', 'shared."AMOUNT"', "AMOUNT"])
     async def test_an_exact_saved_metric_beats_a_field_in_another_spelling(self, engine: SlayerQueryEngine,
                                                                            ref: str) -> None:
-        # Reaching the metric (not the field ``amount``) meets the shadowed-alias refusal on its own dataset.
-        query = q(population="shared", metrics=[m(ref, "a")])
-        with pytest.raises(CanonicalAliasShadowsFieldError):
-            await engine.execute(query)
+        resp = await engine.execute(q(population="shared", metrics=[m(ref, "a")]))
+        assert num(single(resp, "a")) == 60.0
 
     async def test_an_exact_saved_metric_beats_a_field_from_another_dataset(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(population="orders", metrics=[m('shared."AMOUNT"', "a")]))
@@ -628,6 +625,24 @@ async def resolved_in_memory(tmp: Path, *, fields: list[DatasetField], sql_table
         ds = SlayerDataset(name="probe", data_source=DS, fields=fields, sql_table=sql_table, sql=sql)
         typed = await UnknownTypes().resolve(ds, storage=eng.storage, client_for=eng.client_for)
         return {f.name: f.datatype for f in typed.fields}
+
+
+async def test_a_failed_probe_is_not_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sqlite_seed(tmp_path / "seed.db", "CREATE TABLE probe (v REAL)", "INSERT INTO probe VALUES (1.5)")
+    probe_types = SlayerSQLClient.get_result_column_types
+
+    async def unreachable(self: SlayerSQLClient, sql: str) -> Any:
+        raise RuntimeError("database unreachable")
+
+    async with stored(tmp_path, text=document_text(name="anchor", datasets=[dataset("anchor", fields=[field("id")])])) as eng:
+        assert await eng.storage.graph_fingerprint() is not None
+        ds = SlayerDataset(name="probe", data_source=DS, fields=[DatasetField(name="v", datatype=None)], sql_table="probe")
+        types = UnknownTypes()
+        monkeypatch.setattr(SlayerSQLClient, "get_result_column_types", unreachable)
+        assert (await types.resolve(ds, storage=eng.storage, client_for=eng.client_for)).fields[0].datatype is None
+        monkeypatch.setattr(SlayerSQLClient, "get_result_column_types", probe_types)
+        typed = await types.resolve(ds, storage=eng.storage, client_for=eng.client_for)
+    assert typed.fields[0].datatype is DataType.FLOAT
 
 
 async def test_a_failed_reflection_keeps_the_probed_type(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

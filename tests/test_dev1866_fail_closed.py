@@ -100,7 +100,7 @@ class TestFailClosed:
                     DatasetField(name="v", datatype=DataType.FLOAT)],
         ))
         query = SlayerQuery.model_validate({"dimensions": ["widgets.x"], "metrics": ["count(widgets.*)"],
-                                            "filter": "sum(gadgets.v) > 0"})
+                                            "filters": "sum(gadgets.v) > 0"})
         choice = await infer_population(query=query, storage=storage)
         assert choice.data_source == DS_WIDGETS_B
 
@@ -162,7 +162,7 @@ class TestFailClosed:
 
     async def test_aggregate_filter_only_has_the_unit_as_its_anchor(self, storage) -> None:
         """Aggregate-only filter, no dims, no data_source: the unit, not a population error."""
-        resp = await _dry_run(storage, SlayerQuery(filter=["sum(orders.amount) > 100"]))
+        resp = await _dry_run(storage, SlayerQuery(filters=["sum(orders.amount) > 100"]))
         assert resp.population is None
 
     async def test_measure_referencing_sibling_is_inferred(self, storage) -> None:
@@ -185,7 +185,7 @@ class TestFailClosed:
         choice = await infer_population(
             query=SlayerQuery(
                 dimensions=["customers.region"],
-                filter=["customers.region = 's1.total'"],
+                filters=["customers.region = 's1.total'"],
             ),
             storage=storage,
             sibling_stage_names={"s1"},

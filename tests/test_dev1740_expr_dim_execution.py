@@ -103,7 +103,7 @@ class TestNameReferences:
         resp = await exec_engine.execute(_q(
             dimensions=[{"field": "lower(orders.city)", "alias": "lc"}],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="rev")],
-            filter=["lc == 'paris'"],
+            filters=["lc == 'paris'"],
         ))
         assert len(resp.data) == 1
         assert resp.data[0]["lc"] == "paris"

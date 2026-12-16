@@ -220,7 +220,7 @@ def semi_join_list() -> List[SlayerQuery]:
     """``b`` filters orders by association with sibling ``c`` (an ``EXISTS`` hop)."""
     b = _query(
         name="b", **orders_joined("c"), dimensions=["orders.status"],
-        filter=["c.cspend > 50"],
+        filters=["c.cspend > 50"],
         metrics=[{"metric": "sum(orders.amount)", "alias": "amt"}],
     )
     root = _query(

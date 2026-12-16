@@ -15,12 +15,6 @@ paths are its own ``path`` plus the paths its expanded ``DatasetField.sql`` cros
 Reachability is an ALL-DEPENDENCIES predicate — a filter propagates only if
 EVERY dependency is available in the destination scope. Any unreachable
 dependency drops the filter.
-
-The metadata is computed at PLAN time and carried per filter, NOT on
-``ColumnSqlKey`` (it is interned, and ``_reroot_path_ref`` copies unknown
-fields through rerooting unchanged) and NOT on ``ValueSlot``
-(``filter_referenced_slot_ids`` silently skips keys with no interned slot, and
-filter-only derived fields are exactly such keys).
 """
 
 from __future__ import annotations
@@ -42,12 +36,7 @@ from slayer.core.keys import (
 )
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.engine.population.filter_reachability import (
-    UnhandledValueKindError,
-    filter_reachability_for,
-    recompute_filter_reachability,
-)
-from slayer.engine.reference_closure import key_closure
+from slayer.engine.reference_closure import UnhandledValueKindError, key_closure
 from slayer.ir.bound import bound_filter_from_key
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.compile.stages import (
@@ -204,8 +193,8 @@ class TestCrossedPathScan:
 
 
 class TestCompositeKeyKindsAreTotal:
-    """The summary is recursive over the whole key tree — Codex's finding that
-    the top-level key alone misses crossings nested below it."""
+    """The closure walk is recursive over the whole key tree: the top-level key
+    alone misses crossings nested below it."""
 
     def test_arithmetic_unions_operands(self) -> None:
         key = ArithmeticKey(
@@ -287,12 +276,12 @@ class TestProducerInheritanceRouting:
     inherits: attributable conjuncts inline, the rest push as a correlated
     EXISTS semi-join; an unresolvable hop fails closed."""
 
-    def _split(self, key, *, target_path):
+    def _split(self, key, *, target_path, host=None):
+        host = host or _orders()
         models = {
             m.name: m
-            for m in (_orders(), _customers(), _regions(), _warehouses())
+            for m in (host, _customers(), _regions(), _warehouses())
         }
-        host = models["orders"]
         return _cross_dataset_inherited_filters(
             base_filters=[(bound_filter_from_key(key), "f")],
             target_path=tuple(target_path),
@@ -362,6 +351,27 @@ class TestProducerInheritanceRouting:
         (sj,) = pushed
         assert [h.to for h in sj.hops] == ["orders"]
 
+    def _split_probe(self, *, expression, filter_):
+        host = _orders()
+        host.fields.append(DatasetField(
+            name="probe", datatype=DataType.FLOAT, expression=expression, filter=filter_,
+        ))
+        return self._split(_derived("probe"), target_path=("customers",), host=host)
+
+    def test_crossing_value_with_host_filter_is_not_inherited(self) -> None:
+        """The value crosses into the target, but the field's ``filter`` reads a host field."""
+        inherited, pushed = self._split_probe(expression="customers.balance", filter_="amount > 5")
+        assert not inherited
+        (sj,) = pushed
+        assert [h.to for h in sj.hops] == ["orders", "customers"]
+
+    def test_host_column_with_crossing_filter_is_not_inherited(self) -> None:
+        """No expression: the masked value is the host's own column, whatever the ``filter`` crosses."""
+        inherited, pushed = self._split_probe(expression=None, filter_="customers.balance > 0")
+        assert not inherited
+        (sj,) = pushed
+        assert [h.to for h in sj.hops] == ["orders", "customers"]
+
     def test_push_block_names_the_missing_edge(self) -> None:
         key = FieldKey(
             path=("customers", "regions", "subregions"), leaf="population",
@@ -408,7 +418,7 @@ class TestInlineScalarsAreNotReferences:
                 "population": "orders",
                 "dimensions": [{"field": "orders.amount", "alias": "amount"}],
                 "metrics": [{"metric": "percentile(orders.amount, p=0.9)", "alias": "p90"}],
-                "filter": ["percentile(orders.amount, p=0.9) > 100"],
+                "filters": ["percentile(orders.amount, p=0.9) > 100"],
             }),
             bundle=_bundle(),
         )
@@ -416,21 +426,11 @@ class TestInlineScalarsAreNotReferences:
 
 
 class TestCoordinateSystemInvariant:
-    """D9: every reachability summary is expressed in the coordinate system of
-    the ``PlannedQuery`` that owns it — recomputed per plan, NEVER copied.
-
-    This is the trap that ruled out both alternative homes. On ``ColumnSqlKey``,
-    ``_reroot_path_ref`` re-anchors with ``model_copy(update={"path": ...})``
-    and carries unknown fields through unchanged. On ``ValueSlot``, slots are
-    copied wholesale (e.g. ``agg_slot.model_copy(update={"key": ...})`` in the
-    cross-dataset CTE builder), so a copied slot would carry PARENT-anchored
-    paths into a nested plan.
-    """
+    """A key's closure is expressed in the coordinate system of its anchor."""
 
     def test_same_key_anchored_at_different_roots_differs(self) -> None:
         """A key crossing ('customers','regions') from the orders root is
-        ('regions',) when the anchor IS customers. A summary that were copied
-        rather than recomputed would report the parent's paths."""
+        ('regions',) when the anchor IS customers."""
         key = FieldKey(path=("customers", "regions"), leaf="population")
         from_orders = key_closure(
             key=key, anchor_dataset=_orders(), anchor_relation="orders",
@@ -443,46 +443,7 @@ class TestCoordinateSystemInvariant:
         )
         assert from_orders != from_customers, (
             "reachability must be anchor-relative; identical results for two "
-            "different anchors means the summary is not being recomputed"
+            "different anchors means the closure ignores its anchor"
         )
         assert ("regions",) in (from_customers or ())
         assert ("customers", "regions") in (from_orders or ())
-
-    def test_nested_plan_recomputes_rather_than_inherits(self) -> None:
-        """The nested (rerooted) plan a cross-dataset CTE compiles must carry its
-        OWN summary, not the parent's."""
-        host = _orders()
-        host.fields.append(
-            DatasetField(name="eu_amount", expression="amount",
-                   filter="customers.balance > 0", datatype=DataType.FLOAT),
-        )
-        bundle = ResolvedSourceBundle(
-            dialect="postgres",
-            population=host,
-            referenced_datasets=[host, _customers(), _regions(), _warehouses()],
-        )
-        planned = plan_query(
-            query=SlayerQuery.model_validate({
-                "population": "orders",
-                "dimensions": [{"field": "orders.amount", "alias": "amount"}],
-                "metrics": [{"metric": "sum(orders.eu_amount)", "alias": "eu"}],
-                "filter": ["sum(orders.eu_amount) > 100"],
-            }),
-            bundle=bundle,
-        )
-        # The filtered-local nests as a host-rooted regroup
-        # producer; the invariant is the same — the nested plan carries its
-        # OWN summary.
-        nested = [a.producer_plan for a in planned.regroup_attach_plans]
-        assert nested, "fixture must produce a nested producer plan"
-        for sub in nested:
-            # The summary the nested plan CARRIES must equal a fresh
-            # computation anchored at the nested plan's own root. If the parent
-            # had copied its summary down, the carried value would still be
-            # anchored at the parent root and these would differ.
-            assert filter_reachability_for(sub) == recompute_filter_reachability(
-                sub, bundle=bundle,
-            ), (
-                "nested plan carries a summary anchored in the PARENT's "
-                "coordinate system instead of its own"
-            )

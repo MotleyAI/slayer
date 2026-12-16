@@ -283,9 +283,9 @@ _MEDIAN_QUERY = SlayerQuery(
             "duckdb",
             'SELECT\n'
             '  orders.status AS "orders.status",\n'
-            '  CAST(QUANTILE_CONT(orders.amount, 0.5\n'
+            '  CAST(QUANTILE_CONT(CAST(orders.amount AS DOUBLE), 0.5\n'
             '  ORDER BY\n'
-            '    orders.amount) AS DOUBLE) AS "orders.revenue_median"\n'
+            '    CAST(orders.amount AS DOUBLE)) AS DOUBLE) AS "orders.revenue_median"\n'
             'FROM public.orders AS orders\n'
             'GROUP BY\n'
             '  orders.status\n'
@@ -431,9 +431,9 @@ _PCT_QUERY = SlayerQuery(
             "duckdb",
             'SELECT\n'
             '  orders.status AS "orders.status",\n'
-            '  CAST(QUANTILE_CONT(orders.amount, 0.95\n'
+            '  CAST(QUANTILE_CONT(CAST(orders.amount AS DOUBLE), 0.95\n'
             '  ORDER BY\n'
-            '    orders.amount) AS DOUBLE) AS "orders.revenue_percentile_p_0_95"\n'
+            '    CAST(orders.amount AS DOUBLE)) AS DOUBLE) AS "orders.revenue_percentile_p_0_95"\n'
             'FROM public.orders AS orders\n'
             'GROUP BY\n'
             '  orders.status\n'
@@ -632,7 +632,7 @@ def orders_dataset_with_json() -> SlayerDataset:
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(
                 name="json_data",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="json_extract(blob, '$.k')") for d in ("POSTGRES", "SQLITE", "TSQL")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="json_extract(blob, '$.k')") for d in ("POSTGRES", "SQLITE", "TSQL")]),
                 datatype=DataType.STRING,
             ),
         ],

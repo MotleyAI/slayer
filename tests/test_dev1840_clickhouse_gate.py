@@ -51,7 +51,7 @@ M = QueryMetric(metric="sum(orders.amount)", alias="m")
 CM = QueryMetric(metric="sum(customers.spend)", alias="cm")
 
 PUSHED = q(dimensions=["customers.tier"], metrics=[M, CM],
-           filter=["orders.channel = 'app'"])
+           filters=["orders.channel = 'app'"])
 
 _ORDERS_RULE = JoinFilterRule(
     target_table="orders", join_path=("orders.customer_id = customers.id",),
@@ -115,7 +115,7 @@ class TestPlanPredicate:
     def test_false_on_an_inline_filter(self):
         planned = plan_query(
             query=q(dimensions=["customers.tier"], metrics=[CM],
-                    filter=["customers.regions.name = 'North'"]),
+                    filters=["customers.regions.name = 'North'"]),
             bundle=bundle(),
         )
         assert plan_has_semi_join_filters(planned) is False
@@ -127,7 +127,7 @@ class TestPlanPredicate:
     def test_true_when_only_a_nested_producer_pushes(self):
         planned = plan_query(
             query=q(dimensions=[{"field": SPEND_BAND_170, "alias": "sband"}],
-                    metrics=[M], filter=["orders.channel = 'app'"]),
+                    metrics=[M], filters=["orders.channel = 'app'"]),
             bundle=bundle(),
         )
         assert plan_has_semi_join_filters(planned) is True
@@ -187,7 +187,7 @@ class TestVersionGate:
         sql = await _dry_sql(
             engine,
             q(dimensions=["customers.tier"], metrics=[CM],
-              filter=["customers.plans.level = 'basic'"]),
+              filters=["customers.plans.level = 'basic'"]),
         )
         assert _SETTING not in sql
         assert fake.permission_checks() == 0

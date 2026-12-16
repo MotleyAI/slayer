@@ -42,9 +42,11 @@ from slayer.core.errors import (
     UnknownKeyError,
 )
 from slayer.core.granularity import GranularitySpec, granularity_key
+from slayer.core.query_scoped_metric import QueryScopedMetricSchema
 from slayer.core.models import (
     DatasetMetric,
     DatasetRelationship,
+    RESERVED_NAME_PREFIX,
     MetricBase,
     SlayerDataset,
     _validate_dataset_name,
@@ -571,6 +573,13 @@ def extract_dataset_variables(dataset: SlayerDataset) -> DatasetVariables:
     return DatasetVariables(
         required=sorted(required), optional=sorted(optional)
     )
+
+
+def reserved_query_variable(dataset: SlayerDataset) -> str | None:
+    """The first of ``dataset``'s query variables, declared or referenced, that starts with ``__slayer_``."""
+    referenced = extract_dataset_variables(dataset)
+    names = sorted({*dataset.query_variables, *referenced.required, *referenced.optional})
+    return next((name for name in names if name.startswith(RESERVED_NAME_PREFIX)), None)
 
 
 def declared_variable_specs(dataset: SlayerDataset) -> dict[str, dict]:
@@ -1256,14 +1265,14 @@ def _coerce_filter(v: Any) -> Any:
 
 
 def map_filter(value: str | list[str] | None, fn: Callable[[str], str]) -> str | list[str] | None:
-    """``fn`` over each condition of a ``filter``, the shape kept."""
+    """``fn`` over each condition of a query's ``filters``, the shape kept."""
     if value is None:
         return None
     return fn(value) if isinstance(value, str) else [fn(c) for c in value]
 
 
 def filter_conditions(value: str | list[str] | None) -> list[str]:
-    """A ``filter``'s conditions in order: one string is one condition."""
+    """A query's ``filters`` in order: one string is one condition."""
     if value is None:
         return []
     return [value] if isinstance(value, str) else list(value)
@@ -1343,7 +1352,7 @@ class DatasetExtension(QueryInput):
     _WHAT: ClassVar[str] = "an extension"
 
     dataset: str                                # Dataset/stage to extend
-    metrics: list[DatasetMetric] | None = None
+    metrics: list[Annotated[DatasetMetric, QueryScopedMetricSchema()]] | None = None
     relationships: list[DatasetRelationship] | None = None
 
     @model_validator(mode="wrap")
@@ -1891,7 +1900,7 @@ class SlayerQuery(QueryInput):
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """Unset clauses (``None``, an empty ``filter`` included) are left out of the dump."""
+        """Unset clauses (``None``, an empty ``filters`` included) are left out of the dump."""
         return _without_none(handler(self))
 
     @property
@@ -1955,7 +1964,7 @@ class SlayerQuery(QueryInput):
             "key off; overrides auto-detection when the query has multiple time dimensions."
         ),
     )
-    filter: FilterField = Field(
+    filters: FilterField = Field(
         default=None,
         description=(
             "A condition, or a list of conditions AND-ed; each routes automatically to row filtering (WHERE), aggregate "
@@ -2042,7 +2051,7 @@ class SlayerQuery(QueryInput):
             "Default true: dimension-only queries return distinct dimension "
             "combinations (GROUP BY the projected dimensions). Set false for "
             "raw per-record rows — requires empty `metrics` and no metric "
-            "reference in `filter`/`order`. For rows plus a count, keep the "
+            "reference in `filters`/`order`. For rows plus a count, keep the "
             "default and add `count(<dataset>.*)`."
         ),
     )
@@ -2169,7 +2178,7 @@ class SlayerQuery(QueryInput):
     @property
     def filter_conditions(self) -> list[str]:
         """The filter's conditions, all of which must hold."""
-        return filter_conditions(self.filter)
+        return filter_conditions(self.filters)
 
     @property
     @deprecated("source_model is deprecated; use population", category=None)
@@ -2196,16 +2205,16 @@ class SlayerQuery(QueryInput):
         self.metrics = value
 
     @property
-    @deprecated("filters is deprecated; use filter", category=None)
-    def filters(self) -> str | list[str] | None:
-        attribute_used(self, old="filters", new="filter")
-        return self.filter
+    @deprecated("filter is deprecated; use filters", category=None)
+    def filter(self) -> str | list[str] | None:
+        attribute_used(self, old="filter", new="filters")
+        return self.filters
 
-    @filters.setter
-    @deprecated("filters is deprecated; use filter", category=None)
-    def filters(self, value: str | list[str] | None) -> None:
-        attribute_used(self, old="filters", new="filter")
-        self.filter = value
+    @filter.setter
+    @deprecated("filter is deprecated; use filters", category=None)
+    def filter(self, value: str | list[str] | None) -> None:
+        attribute_used(self, old="filter", new="filters")
+        self.filters = value
 
     @property
     @deprecated("source_model_name is deprecated; use population_name", category=None)
@@ -2291,7 +2300,7 @@ class QueryRefinement(QueryInput):
     dimensions: DimensionsField = _refinement_field("dimensions")
     time_dimensions: list[TimeDimension] | None = _refinement_field("time_dimensions")
     metrics: MetricsField = _refinement_field("metrics")
-    filter: FilterField = _refinement_field("filter")
+    filters: FilterField = _refinement_field("filters")
     order: OrderField = _refinement_field("order")
     limit: int | None = _refinement_field("limit")
     offset: int | None = _refinement_field("offset")
@@ -2336,7 +2345,7 @@ class QueryRefinement(QueryInput):
     @property
     def filter_conditions(self) -> list[str]:
         """The filter's conditions, all of which must hold."""
-        return filter_conditions(self.filter)
+        return filter_conditions(self.filters)
 
     @field_validator("time_zone")
     @classmethod
@@ -2363,16 +2372,16 @@ class QueryRefinement(QueryInput):
         self.metrics = value
 
     @property
-    @deprecated("filters is deprecated; use filter", category=None)
-    def filters(self) -> str | list[str] | None:
-        attribute_used(self, old="filters", new="filter")
-        return self.filter
+    @deprecated("filter is deprecated; use filters", category=None)
+    def filter(self) -> str | list[str] | None:
+        attribute_used(self, old="filter", new="filters")
+        return self.filters
 
-    @filters.setter
-    @deprecated("filters is deprecated; use filter", category=None)
-    def filters(self, value: str | list[str] | None) -> None:
-        attribute_used(self, old="filters", new="filter")
-        self.filter = value
+    @filter.setter
+    @deprecated("filter is deprecated; use filters", category=None)
+    def filter(self, value: str | list[str] | None) -> None:
+        attribute_used(self, old="filter", new="filters")
+        self.filters = value
 
 
 def declared_aliases(*sources: "SlayerQuery | QueryRefinement") -> list[str]:
@@ -2574,7 +2583,7 @@ def refine_query(*, saved: SlayerQuery, refinement: QueryRefinement) -> SlayerQu
             identity=lambda m: ("name", m.alias) if m.alias else ("expression", _parsed_identity(m.metric, root)),
         ),
         "time_dimensions": _merge_time_dimensions(saved.time_dimensions, refinement.time_dimensions, root),
-        "filter": _merged_filter(saved.filter, refinement.filter),
+        "filters": _merged_filter(saved.filters, refinement.filters),
     }
     data.update((name, value) for name, value in merged_lists.items() if value is not getattr(saved, name))
     for name in ("limit", "offset", "main_time_dimension", "time_zone", *_NON_NULLABLE_SETTINGS):

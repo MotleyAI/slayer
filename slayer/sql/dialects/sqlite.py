@@ -578,6 +578,8 @@ def _half_away(exact: Decimal, digits: int) -> Decimal:
 
 def _round(x, digits):
     """``round(x, digits)``, ties away from zero; a negative ``digits`` rounds left of the decimal point."""
+    if isinstance(x, float) and math.isinf(x) and digits is not None:
+        return x
     exact = _exact(x) if isinstance(x, (int, float)) else None
     if exact is None or digits is None:
         return None
@@ -1028,6 +1030,7 @@ class SqliteDialect(SqlDialect):
     regex_flavour: ClassVar[Optional[RegexFlavour]] = PYTHON
     json_db_types: ClassVar[frozenset[str]] = frozenset()
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
+    extremum_propagates_null: ClassVar[bool] = True
 
     def build_text_call(self, fn: TextFn, args: tuple[Expression, ...]) -> Expression:
         """SQLite lacks the padding, reversing, repeating and separator functions: registered ones stand in."""
@@ -1058,11 +1061,12 @@ class SqliteDialect(SqlDialect):
     def truncate(self, value: Expression) -> Expression:
         return anon("slayer_trunc", value)
 
-    def build_round(self, value: Expression, digits: Expression) -> Optional[Expression]:
-        """``ROUND`` ignores a negative digits argument: a registered one stands in unless the digits are known
-        non-negative."""
+    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+        """``ROUND`` ignores a negative digits argument and rounds a REAL just below a tie up: a registered one stands
+        in unless the digits are known non-negative and the value is exact."""
         known = literal_int(digits)
-        return None if known is not None and known >= 0 else anon("slayer_round", value, digits)
+        native = not floating and known is not None and known >= 0
+        return None if native else anon("slayer_round", value, digits)
 
     def build_trunc(self, value: Expression, digits: Expression, *, integer: bool) -> Expression:  # NOSONAR(S1172) — hook signature
         return anon("slayer_trunc", value, digits)
@@ -1070,9 +1074,9 @@ class SqliteDialect(SqlDialect):
     def build_regexp_count(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
         return anon("slayer_regexp_count", value, self.regex_text(pattern), lit("i" if case_insensitive else ""))
 
-    def build_extremum(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
-        """Scalar ``MAX`` / ``MIN`` propagate NULL: each term coalesces to a present argument."""
-        return self.coalesced_extremum(fn, args, spelling="min_max")
+    def extremum_call(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
+        """Scalar ``MAX`` / ``MIN``."""
+        return anon("MAX" if fn == "greatest" else "MIN", *args)
 
     def build_modulo(self, left: Expression, right: Expression, integer: bool) -> Expression:
         """``%`` truncates real operands to integers first; non-integers use ``fmod``."""
@@ -1309,6 +1313,13 @@ class SqliteDialect(SqlDialect):
                 expression=exp.Literal.number(1),
             )
         return _strftime_int(_STRFTIME_PARTS[part], expr)
+
+    def epoch_part(self, expr: Expression) -> Expression:
+        """Whole seconds by ``%s`` of the fraction-free text (``%s`` rounds), plus the ``.ffffff`` fraction."""
+        text = _timestamp_text(expr.copy())
+        fraction = exp.Cast(this=exp.Substring(this=text, start=lit(20), length=lit(7)), to=exp.DataType.build("REAL"))
+        seconds = _strftime("%s", exp.Substring(this=text.copy(), start=lit(1), length=lit(19)))
+        return exp.Add(this=exp.Cast(this=seconds, to=exp.DataType.build("REAL")), expression=fraction)
 
     def _day_gap(self, *, start: Expression, end: Expression) -> Expression:
         def julian(e: Expression) -> Expression:

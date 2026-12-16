@@ -34,9 +34,21 @@ from tests._dev2172_fixtures import (
 )
 
 
+#: ``docs.doc`` (JSON) by id: the stored JSON text; ``None``: SQL NULL.
+DOCS: dict[int, str | None] = {1: '{"a":1}', 2: "null", 3: None, 4: '"abc"', 5: str(BIG)}
+DOCS_DDL = [
+    "CREATE TABLE docs (id INTEGER PRIMARY KEY, doc JSON)",
+    "INSERT INTO docs VALUES " + ", ".join(
+        f"({i}, {'NULL' if t is None else repr(t)})" for i, t in DOCS.items()),
+]
+#: ``docs.doc`` by id in every JSON output.
+DOCS_JSON: dict[int, Any] = {1: {"a": 1}, 2: None, 3: None, 4: "abc", 5: BIG}
+DOCS_QUERY = {"population": "docs", "dimensions": ["docs.id", "docs.doc"]}
+
+
 @pytest.fixture(scope="module")
 def store(tmp_path_factory: pytest.TempPathFactory) -> FacadeStore:
-    return asyncio.run(build_store(tmp_path_factory.mktemp("dev2172-wire-values")))
+    return asyncio.run(build_store(tmp_path_factory.mktemp("dev2172-wire-values"), extra=DOCS_DDL))
 
 
 @pytest.fixture(scope="module")
@@ -142,3 +154,23 @@ def test_json_object_column_is_never_a_python_repr(servers: Servers) -> None:
     text = dict(rows)[1]
     assert "'" not in text
     assert json.loads(text) == {"a": [1, "x"]}
+
+
+class TestJsonColumn:
+    @pytest.mark.parametrize("wire", WIRES)
+    def test_over_the_wire_it_is_the_stored_json_text(self, servers: Servers, wire: str) -> None:
+        rows = _read(wire, servers, "SELECT id, doc FROM docs")
+        assert {r[0]: r[1] for r in rows} == DOCS
+
+    async def test_mcp_json_carries_the_json_values(self, store: FacadeStore) -> None:
+        text = await mcp_text(create_mcp_server(storage=store.storage), DOCS_QUERY, fmt="json")
+        assert {r["docs.id"]: r["docs.doc"] for r in mcp_rows(text)} == DOCS_JSON
+        assert str(BIG) in text
+        assert f'"{BIG}"' not in text
+
+    async def test_mcp_csv_carries_the_json_text_and_an_empty_sql_null(self, store: FacadeStore) -> None:
+        text = await mcp_text(create_mcp_server(storage=store.storage), DOCS_QUERY, fmt="csv")
+        lines = [line for line in text.splitlines() if line and not line.startswith("#")]
+        header, *rows = list(csv.reader(io.StringIO("\n".join(lines))))
+        assert header == ["docs.id", "docs.doc"]
+        assert {int(i): d for i, d in rows} == {i: "" if t is None else t for i, t in DOCS.items()}

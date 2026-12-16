@@ -36,6 +36,8 @@ slayer serve --ingest-on-startup     # run idempotent ingest over every configur
 | `--demo` | off | Generate and ingest the bundled Jaffle Shop demo before starting (idempotent). |
 | `--ingest-on-startup` | off | Walk every configured datasource and run idempotent auto-ingestion before the port opens. Per-datasource errors are logged to stderr and never abort startup. Also enabled by `SLAYER_INGEST_ON_STARTUP=1`. |
 | `--always-load-query` | off | Mark the MCP `query` tool with Claude Code's `anthropic/alwaysLoad` flag so it is never deferred behind tool search. Also enabled by `SLAYER_MCP_ALWAYS_LOAD_QUERY=1`. |
+| `--graphiql` | off | Also serve the GraphiQL page at `GET /graphql`. See [GraphQL API](graphql.md). |
+| `--read-only-storage` | off | Serve only the read surface and write nothing to the store `--storage` names; see [Read-only storage](#read-only-storage). Also enabled by `SLAYER_READ_ONLY_STORAGE=1`. |
 
 ### `slayer mcp`
 
@@ -57,6 +59,19 @@ For MCP over HTTP (SSE), use `slayer serve` instead — it exposes MCP at `/mcp/
 | `--demo` | off | Generate and ingest the bundled Jaffle Shop demo in the background (idempotent); tool calls wait for it. |
 | `--ingest-on-startup` | off | Walk every configured datasource and run idempotent auto-ingestion in the background, after the demo; tool calls wait for it. Per-datasource errors are logged to stderr and never abort startup. Also enabled by `SLAYER_INGEST_ON_STARTUP=1`. |
 | `--always-load-query` | off | Mark the MCP `query` tool with Claude Code's `anthropic/alwaysLoad` flag so it is never deferred behind tool search. Also enabled by `SLAYER_MCP_ALWAYS_LOAD_QUERY=1`. |
+| `--read-only-storage` | off | Serve only the read surface and write nothing to the store `--storage` names; see [Read-only storage](#read-only-storage). Also enabled by `SLAYER_READ_ONLY_STORAGE=1`. |
+
+### Read-only storage
+
+`slayer serve --read-only-storage` and `slayer mcp --read-only-storage` (or `SLAYER_READ_ONLY_STORAGE=1`) start a server that cannot change the semantic layer. It locks the store `--storage` names, not the datasources' databases, which SLayer always reads read-only.
+
+- **Hidden, not refused:** REST registers no write route (a request to one answers 405, or 404 where the path serves no read), and neither the OpenAPI schema nor MCP's tool list shows one. MCP lists only the tools whose `readOnlyHint` is true, and its instructions and tool texts name no other tool.
+- **Nothing is written:** the store is opened without creating, migrating or renaming anything, and every write that a missed path might reach fails with `ReadOnlyStorageError` (REST answers 403).
+- **Refused at startup:** with `--demo`, `--ingest-on-startup` or `SLAYER_INGEST_ON_STARTUP`, on a missing store, and on a store needing an open-time upgrade (run `slayer storage upgrade` on it first).
+- **Sampled values** of fields without a stored sample are profiled once per process and held in memory, never saved; run `slayer datasources refresh-samples` on the writable store first to avoid it.
+- **Help topics** are served from the installed SLayer, never seeded.
+
+`slayer pg-serve` and `slayer flight-serve` do not take the flag: they refuse write statements, and only their `--demo` writes to the store.
 
 ### `slayer pg-serve`
 
@@ -135,6 +150,7 @@ The positional argument is a JSON query if it starts with `{` or `[`, a file pat
 | `--dry-run` | | Generate SQL without executing |
 | `--explain` | | Run the database's EXPLAIN on the query |
 | `--conformance` | `slayer` | `ossie-l3` runs the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md); a refusal prints `OssieQueryError: <code>: …` |
+| `--result-binding` | `json` | Under `ossie-l3`: `sql` names columns as the SQL result binding does, names possibly repeating |
 | `--refine` | | Dataset-name form only: JSON (or `@file`) clauses merged into the saved query's final stage |
 | `--variables KEY=VALUE` | | Runtime variable, repeatable. Overrides `query.variables` and `dataset.query_variables`. |
 | `--variables-json '{...}'` | | Runtime variables from a JSON object. Mutually exclusive with `--variables`. |
@@ -375,7 +391,7 @@ slayer import-osi ./model.yaml --datasource my_postgres
 
 | Flag | Required | Description |
 |------|----------|-------------|
-| `osi_path` | Yes | Path to an Ossie document or a directory of them (`.yaml`/`.yml`/`.json`) |
+| `osi_path` | Yes | Path to an Ossie document or a directory of them (`.yaml`/`.yml`/`.json`); a split model document imports with the dataset documents of its folder |
 | `--datasource` | Yes | Configured SLayer datasource the documents belong to; it must be reachable only to upgrade a legacy `semantic_model` wrapper document |
 | `--storage` | No | Storage path |
 
@@ -401,6 +417,7 @@ Export a datasource as one Ossie (OSI) document: its semantic models merged with
 ```bash
 slayer export-osi --datasource my_postgres --out shop.osi.yaml
 slayer export-osi --datasource my_postgres --datasets orders customers --out shop.osi.json --no-extensions
+slayer export-osi --datasource my_postgres --layout split --out shop/
 ```
 
 | Flag | Required | Description |
@@ -408,7 +425,8 @@ slayer export-osi --datasource my_postgres --datasets orders customers --out sho
 | `--datasource` | Yes, unless `--ontology` | SLayer datasource whose datasets (or, with `--mapping`, whose mapping) to export |
 | `--ontology` | No | Export this stored ontology's text instead; takes no `--datasource` or `--datasets` |
 | `--mapping` | No | Export this stored mapping of `--datasource` instead |
-| `--out` | Yes | Output file; JSON when it ends in `.json`, YAML otherwise |
+| `--out` | Yes | Output file; JSON when it ends in `.json`, YAML otherwise; with `--layout split`, the folder to write into |
+| `--layout` | No | `flat` (default): one document; `split`: one model document plus one dataset document per dataset, YAML, never overwriting a file |
 | `--datasets` | No | Export only these datasets (an unknown name fails with no file written) |
 | `--no-extensions` | No | Omit the `SLAYER` non-portable extensions; SLayer-only content is reported instead of exported |
 | `--storage` | No | Storage path |
@@ -428,11 +446,13 @@ A dataset of a semantic model is edited and deleted inside its document.
 
 ### `slayer semantic-models`
 
-List, show and delete [semantic models](../concepts/semantic-models.md).
+List, show, create, edit and delete [semantic models](../concepts/semantic-models.md).
 
 ```bash
 slayer semantic-models list --datasource shop
 slayer semantic-models show sales --datasource shop
+slayer semantic-models create sales --datasource shop --datasets orders,customers --layout flat
+slayer semantic-models edit sales --datasource shop --metrics metrics.yaml --layout split
 slayer semantic-models delete sales --datasource shop --yes
 ```
 
@@ -440,9 +460,11 @@ slayer semantic-models delete sales --datasource shop --yes
 |------|-------------|
 | `list [--datasource X]` | One line per document: `<datasource>.<name>: <datasets>` |
 | `show <name> [--datasource X]` | Print the document's stored text |
+| `create <name> --datasource X (--file F \| --datasets a,b) [--layout L]` | Create a document from an Ossie file, or from standalone datasets moved into it |
+| `edit <name> --datasource X [--description D] [--metrics F] [--remove-metrics a,b] [--add-datasets a,b] [--layout L]` | Edit in place; `--metrics` is a YAML/JSON list of model-scoped metrics (`name`, `expression`, optionally `description`, `label`, `hidden`, `group_labels`, `desired_direction`) |
 | `delete <name> [--datasource X] [--yes]` | Delete the document and its datasets, after a confirmation prompt that `--yes` skips |
 
-`--datasource` is needed for `show` and `delete` when the name exists in several datasources. An unknown document fails with an `Error:` line and exit code 1.
+`--layout` is `flat` (every dataset inline) or `split` (one dataset document per dataset). `--datasource` is needed for `show` and `delete` when the name exists in several datasources. An unknown document fails with an `Error:` line and exit code 1.
 
 ### `slayer ontologies` / `slayer ontology-mappings`
 
@@ -595,7 +617,7 @@ slayer search --question "lifetime spend" --format json
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--entity ENT` (repeatable) | | Canonical entity string (`<ds>`, `<ds>.<dataset>`, `<ds>.<dataset>.<leaf>`, `memory:<id>`). Pass multiple times to combine. Drives the BM25 channel. |
-| `--query JSON_OR_@FILE` | | Inline SLayer query (or `@path.json`). Entities are auto-extracted from `population`, dimensions, metrics, time dims, and `filter`. |
+| `--query JSON_OR_@FILE` | | Inline SLayer query (or `@path.json`). Entities are auto-extracted from `population`, dimensions, metrics, time dims, and `filters`. |
 | `QUESTION` / `--question TEXT` | | Free-text question, positional or as `--question` (not both). Drives Tantivy + embeddings. |
 | `--datasource DS` | | Pre-narrow every channel to ids rooted at the named datasource. Unknown name raises. |
 | `--cypher-filter CYPHER` | | Pre-narrow all three channels via a graph query. Full openCypher with `advanced_search` (LadybugDB property graph with `Memory` / `Datasource` / `Dataset` / `DatasetField` / `Metric` / `Aggregation` nodes and `MENTIONS` / `CONTAINS` / `RELATIONSHIPS` edges). Without the extra, only the naive `MATCH (n:Label1:Label2…) RETURN n.id AS id` form is accepted; anything richer raises with an install hint. |

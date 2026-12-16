@@ -14,7 +14,9 @@ bare); `RESET slayer.conformance` SHALL restore the startup value, and `SHOW sla
 `current_setting('slayer.conformance')` SHALL return the current one. On Flight SQL the client SHALL choose it per call
 with the header `x-slayer-conformance`. The values SHALL be `slayer` and `ossie-l2`, in any letter case; any other
 value SHALL be refused with an error naming those two, on the Postgres wire with SQLSTATE `22023`, leaving the
-conformance unchanged. The conformance SHALL NOT change what the catalog advertises (`facade/discovery`).
+conformance unchanged. The value `ossie-l3` SHALL be refused so, with a message that Ossie Layer 3 has no SQL query
+representation and is taken by the REST API, MCP, the Python client and the CLI. The conformance SHALL NOT change what the catalog
+advertises (`facade/discovery`).
 
 #### Scenario: The default
 - **WHEN** a client connects without the setting and runs `SELECT deptno, sum_sal FROM scott_model.emp ORDER BY deptno`
@@ -33,5 +35,9 @@ conformance unchanged. The conformance SHALL NOT change what the catalog adverti
 - **THEN** the first is refused and the second returns rows
 
 #### Scenario: An unknown value
-- **WHEN** a Postgres-wire client runs `SET slayer.conformance = 'ossie-l3'`
+- **WHEN** a Postgres-wire client runs `SET slayer.conformance = 'strict'`
 - **THEN** it fails with `22023` naming `slayer` and `ossie-l2`, and the conformance is unchanged
+
+#### Scenario: Ossie Layer 3
+- **WHEN** a Postgres-wire client runs `SET slayer.conformance = 'ossie-l3'`, and a Flight SQL client sends a statement with `x-slayer-conformance: ossie-l3`
+- **THEN** each is refused naming the doors that take `ossie-l3`, and the Postgres-wire conformance is unchanged

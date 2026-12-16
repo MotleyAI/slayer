@@ -130,5 +130,5 @@ async def test_nested_scope_dimension_keeps_its_subquery(db: Path) -> None:
                                            dim("min_amount", "(SELECT MIN(amount) FROM orders)", type="number")])],
                          db=db)
     (field,) = [f for f in fields_of(datasets_of(result)["orders"]) if f["name"] == "min_amount"]
-    assert any("SELECT MIN(amount) FROM orders" in e["expression"] for e in field["expression"]["dialects"])
+    assert any("SELECT MIN(amount) FROM orders" in e["expression"] for e in field["expression"]["nonportable_dialects"])
     assert await by_id(datasets=result.datasets, db=db, dataset="orders", dimension="min_amount") == [5, 5, 5]

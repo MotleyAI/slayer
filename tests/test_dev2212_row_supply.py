@@ -57,7 +57,7 @@ async def test_a_dimension_value_no_metric_reaches_is_not_a_row(backend: str) ->
 async def test_an_orphan_home_row_lands_in_the_null_tuple(backend: str) -> None:
     async with seed_engine(backend, orphan=True) as eng:
         plain = await run(eng, dimensions=[R], metrics=[REV])
-        filtered = await run(eng, dimensions=[R], metrics=[REV], filter=["orders.amount > 60"])
+        filtered = await run(eng, dimensions=[R], metrics=[REV], filters=["orders.amount > 60"])
     assert table(plain, R, REV) == rows(("EAST", 350), ("WEST", 300), (None, 70))
     assert table(filtered, R, REV) == rows(("EAST", 300), ("WEST", 300), (None, 70))
     assert plain.columns == filtered.columns == [R, REV]
@@ -106,20 +106,20 @@ async def test_only_metrics_supply_rows(backend: str, extra: dict) -> None:
 
 async def test_a_filter_aggregate_with_no_metrics_reads_the_anchors_cells(backend: str) -> None:
     async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R], filter=["sum(orders.amount) > 0"])
+        resp = await run(eng, dimensions=[R], filters=["sum(orders.amount) > 0"])
     assert table(resp, R) == rows(("EAST",), ("WEST",))
 
 
 async def test_a_metrics_only_query_no_row_passes_returns_one_null_row(backend: str) -> None:
     async with seed_engine(backend) as eng:
-        resp = await run(eng, metrics=[REV], filter=["1 = 0"])
+        resp = await run(eng, metrics=[REV], filters=["1 = 0"])
     assert table(resp, REV) == rows((None,))
 
 
 async def test_dimension_only_rows_come_from_the_anchor(backend: str) -> None:
     async with seed_engine(backend) as eng:
         plain = await run(eng, dimensions=[R])
-        filtered = await run(eng, dimensions=[R], filter=["orders.amount > 100"])
+        filtered = await run(eng, dimensions=[R], filters=["orders.amount > 100"])
     assert table(plain, R) == rows(("EAST",), ("WEST",), ("NORTH",))
     assert table(filtered, R) == rows(("EAST",), ("WEST",))
     assert filtered.columns == [R]
@@ -128,9 +128,9 @@ async def test_dimension_only_rows_come_from_the_anchor(backend: str) -> None:
 
 async def test_a_filter_never_brings_rows_back(backend: str) -> None:
     async with seed_engine(backend) as eng:
-        grouped = await run(eng, dimensions=[R], metrics=[REV], filter=["orders.amount > 100"])
-        by_order = await run(eng, dimensions=["orders.order_id", R], metrics=[REV], filter=["orders.amount > 100"])
-        none = await run(eng, dimensions=[R], metrics=[REV], filter=["1 = 0"])
+        grouped = await run(eng, dimensions=[R], metrics=[REV], filters=["orders.amount > 100"])
+        by_order = await run(eng, dimensions=["orders.order_id", R], metrics=[REV], filters=["orders.amount > 100"])
+        none = await run(eng, dimensions=[R], metrics=[REV], filters=["1 = 0"])
     assert table(grouped, R, REV) == rows(("EAST", 200), ("WEST", 300))
     assert table(by_order, "orders.order_id", R) == rows(("O2", "EAST"), ("O4", "WEST"))
     assert none.data == []
@@ -138,7 +138,7 @@ async def test_a_filter_never_brings_rows_back(backend: str) -> None:
 
 async def test_a_filter_restricts_every_home(backend: str) -> None:
     async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R], metrics=[REV, RET], filter=["orders.amount > 100"])
+        resp = await run(eng, dimensions=[R], metrics=[REV, RET], filters=["orders.amount > 100"])
     assert table(resp, R, REV, RET) == rows(("EAST", 200, 25), ("WEST", 300, None))
     assert RET in warned_metrics(resp, "semi_join_pushed")
     assert resp.population == "customers"
@@ -147,7 +147,7 @@ async def test_a_filter_restricts_every_home(backend: str) -> None:
 async def test_a_cross_dataset_filter(backend: str) -> None:
     async with seed_engine(backend) as eng:
         resp = await run(eng, dimensions=[R], metrics=[REV],
-                         filter=["orders.status = 'completed' and customers.region = 'EAST'"])
+                         filters=["orders.status = 'completed' and customers.region = 'EAST'"])
     assert table(resp, R, REV) == rows(("EAST", 150),)
 
 
@@ -272,7 +272,7 @@ async def test_a_coarser_constituent_of_a_second_order_metric_supplies_no_rows(b
 async def test_an_absent_cell_and_an_all_null_cell_are_alike(backend: str) -> None:
     async with seed_engine(backend, null_returns=True) as eng:
         resp = await run(eng, dimensions=[R], metrics=[REV, {"metric": "sum(returns.amount)", "alias": "r"}],
-                         filter=["sum(returns.amount) is null"])
+                         filters=["sum(returns.amount) is null"])
     assert table(resp, R, REV, "r") == rows(("WEST", 300, None), ("SOUTH", 40, None))
 
 
@@ -361,7 +361,7 @@ async def test_a_dimension_under_two_aliases_projects_both(backend: str) -> None
 async def test_a_measure_filter_removes_supplied_rows(backend: str, condition: str, expected: list) -> None:
     # A key one branch supplies never resurfaces a row the measure filter removed; an absent cell reads its empty value.
     async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R], filter=[condition], metrics=[
+        resp = await run(eng, dimensions=[R], filters=[condition], metrics=[
             {"metric": "sum(orders.amount)", "alias": "rev"}, {"metric": "count(orders.*)", "alias": "n"}, RET])
     assert table(resp, R, "rev", "n") == rows(*expected)
 
@@ -387,7 +387,7 @@ async def test_an_unquoted_head_supplies_rows_in_any_case(backend: str, metrics:
 @pytest.mark.parametrize("head", ["orders", "ORDERS"])
 async def test_row_supply_cells_read_the_stage_variables(backend: str, head: str) -> None:
     async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R], metrics=[REV, RET], filter=[f"{head}.status = '{{s}}'"],
+        resp = await run(eng, dimensions=[R], metrics=[REV, RET], filters=[f"{head}.status = '{{s}}'"],
                          variables={"s": "completed"})
     assert table(resp, R, REV, RET) == rows(("EAST", 150, 25))
 
@@ -456,7 +456,7 @@ async def test_a_metric_written_through_another_anchor_supplies_rows(backend: st
 async def test_a_filter_on_a_dimension_alias_restricts_the_supply(backend: str) -> None:
     async with seed_engine(backend) as eng:
         resp = await run(eng, dimensions=[{"field": R, "alias": "region"}], metrics=[REV, RET],
-                         filter=["region = 'EAST'"])
+                         filters=["region = 'EAST'"])
     assert table(resp, "region", REV, RET) == rows(("EAST", 350, 25))
 
 
@@ -483,7 +483,7 @@ async def test_a_supplying_hosts_own_filter_never_restricts_another_home(backend
 async def test_a_filter_on_a_computed_dimension_alias_restricts_the_supply(backend: str) -> None:
     async with seed_engine(backend) as eng:
         resp = await run(eng, dimensions=[{"field": "upper(customers.region)", "alias": "region"}], metrics=[REV, RET],
-                         filter=["region = 'EAST'"])
+                         filters=["region = 'EAST'"])
     assert table(resp, "region", REV, RET) == rows(("EAST", 350, 25))
 
 

@@ -2,40 +2,33 @@
 # Each file maps to its upstream git blob sha; harvested/ holds documents harvested from upstream validation/tests.
 # Written by `python scripts/ossie_schema_drift.py --vendor <checkout>`.
 repository: apache/ossie
-commit: c2980498a9daea7a6de379c8e8047f28e65c363a
-committed: '2026-11-26'
+commit: 772bcd4b9d806c892bb47bbef182cf20f582e386
+committed: '2026-12-14'
 harvested: harvested/
-scoped:
-- commit: 43b84be42c242426cc7fb319607299b476ec0707
-  committed: '2026-12-02'
-  paths:
-  - compliance/query/
-  - core-spec/relational_semantics.md
 files:
-  compliance/expressions/invalid.txt: ae047f6369611bdc42197decce4be89e629366a1
+  compliance/expressions/invalid.txt: 26ea1a71bddd0e6e491ea34422f825e209db88ba
   compliance/expressions/valid.txt: 598a8ec5701c10f7e120ccfc68ba4d82b1139f0a
   compliance/portability/grader/.gitignore: 7a60b85e148f80966a550e5ab6a762a907c69ca6
-  compliance/portability/grader/grade.py: 0e6732f123abccc8ba9d3a1f9a5a3ec08c5ba784
-  compliance/portability/grader/README.md: a80ebccc4980bc9c43d5bedf6740893c02c4c4a3
-  compliance/portability/grader/test_grade.py: cb3b1b75fe90342a42f64c2fe46a056492cd4efa
-  compliance/portability/m0/m0_ansi_qualified.ossie.yaml: 3ab09c62154a02a2935be262f522144e4521ef5a
-  compliance/portability/m0/m0_ossiesql_qualified.ossie.yaml: d3de59686f9187eb04903597e7eda7c821e0923b
-  compliance/portability/m0/m0_sum_bare.ossie.yaml: d45a111a684b6cc60d9ccf702ec4dd5c30509d2d
-  compliance/portability/m1/m1_scalar_field.ossie.yaml: bc6cc87f6c2990ea5e6854bcb31bddb1948317a6
-  compliance/portability/m2/m2_aggregates_bare.ossie.yaml: 6458f43058b99a7a86a3a1e4bdc41c21c5d18750
-  compliance/portability/m2/m2_aggregates_qualified.ossie.yaml: 3804417b2f57a33f96df8e675a40440a7b14eaca
-  compliance/portability/m3/m3_filter_clause_bare.ossie.yaml: 2763f78e1326f158206b75948ea574f0737a2c80
-  compliance/portability/m3/m3_filter_clause_qualified.ossie.yaml: b1fa1be434eff29e11477241adbc39b16a6192b8
-  compliance/portability/m3/m3_filtered_agg_bare.ossie.yaml: 7f86740096ccf1737331a7011fe84a333d6cb15e
-  compliance/portability/m3/m3_filtered_agg_qualified.ossie.yaml: 61d4d2d9a7a693d1ab41a9cbf50e50dbb06c0fb1
-  compliance/portability/m4/m4_cross_dataset.ossie.yaml: 82af35afca0932d9ca0ec7b5853f549bbf513b7a
-  compliance/portability/m5/m5_agg_ref.ossie.yaml: 02f3c5959c226647c495897f32444b8a0b382e98
-  compliance/portability/m5/m5_metric_ref.ossie.yaml: b5d1fb8890276a9f55ee676f2e97c787d3832f3e
-  compliance/portability/m6/m6_date_scalars.ossie.yaml: 273a7ec9467e47f4914ecff2b578d6d7f607d0b8
-  compliance/portability/m7/m7_window_order.ossie.yaml: ad5acc17fdd30e5fbf64327971cece65d35af4d2
-  compliance/portability/m8/m8_ratio_to_total.ossie.yaml: 160b402ce0febf99168cbc8add66b35bf514e370
-  compliance/portability/manifest.yaml: 3873f4a7a83281fa75a7bc7cece46301a7102f82
-  compliance/portability/README.md: 518725e386a11dfd9d31deb7367536733a1c0a30
+  compliance/portability/grader/grade.py: e34be5077c815b04024d94dbbae9c80d20cbae09
+  compliance/portability/grader/README.md: a663d80a9ec4ab00e6d712a6fd0bfc1ea18372ca
+  compliance/portability/grader/test_grade.py: 42372bdd3e0f3547a0dfb1558cee44b5c31b7c87
+  compliance/portability/m0/m0_ossiesql_qualified.ossie.yaml: f54efe58c8cfa816ed890999e26c4e22ba8f9b85
+  compliance/portability/m0/m0_sum_bare.ossie.yaml: 4347e8e2f7dda25c355df64af67828c5869f021e
+  compliance/portability/m1/m1_scalar_field.ossie.yaml: 04e29703f800ac514ae8d307d11b6fdff781aeda
+  compliance/portability/m2/m2_aggregates_bare.ossie.yaml: 11d73aa1be4f7f13cbc90468e11a340bd2ca8c9c
+  compliance/portability/m2/m2_aggregates_qualified.ossie.yaml: d771332fef9f2d2eeda5722bc9c89a3ea570d332
+  compliance/portability/m3/m3_filter_clause_bare.ossie.yaml: 826a62ebae30bd9bcadff95376a7ce1d3670b982
+  compliance/portability/m3/m3_filter_clause_qualified.ossie.yaml: 6a75c9781ab16d9b006aadf7d31c3be9ebdff34e
+  compliance/portability/m3/m3_filtered_agg_bare.ossie.yaml: f773d6a57bff643da09b42a6fd29f103cc8b542a
+  compliance/portability/m3/m3_filtered_agg_qualified.ossie.yaml: 2395127242466dbc65ccd75366d4df28b95c2293
+  compliance/portability/m4/m4_cross_dataset.ossie.yaml: 3558ed09f67b48bfc8f99cde0e9aaccb5352723e
+  compliance/portability/m5/m5_agg_ref.ossie.yaml: 09f234c7ae9c85e2adf392d0657af5406c769b7a
+  compliance/portability/m5/m5_metric_ref.ossie.yaml: 54658b316d43cffc2878c07214c3525ff8cf1a24
+  compliance/portability/m6/m6_date_scalars.ossie.yaml: 6f0e6fe4c43b097df05bb54adf96c1fb2ed958a1
+  compliance/portability/m7/m7_window_order.ossie.yaml: 41a5c7f30dc0b3d6dd6fcf7cb1f4c9c98703bd4f
+  compliance/portability/m8/m8_ratio_to_total.ossie.yaml: 958f8a5e28f933953646b6de0cd98a158544d513
+  compliance/portability/manifest.yaml: d1a38c89fd1e386df9b8114c929ee780f205548b
+  compliance/portability/README.md: e2b4e34c850b298c6aedfc9e0ba63d270d288ddd
   compliance/query/a01_grand_total.ost: 82ceb0aee87fb6a85c2b5357ca32538dc8735838
   compliance/query/a02_measure_per_group.ost: cd075fcadb6adef3598901816bf39e7a120207e1
   compliance/query/a03_where_before_measure.ost: 8db283c3f80c7978ebc0e0c5b5796b9a903a1b3e
@@ -71,87 +64,115 @@ files:
   compliance/query/b18_filter_restricts_one_side_measure.ost: 57d6e9d10c9ad007b0df646fa34559841602849c
   compliance/query/b19_nonunique_filter_no_fan_out.ost: cbaf3bb4e067a2ffab6de9fb6943b64a12c73dd4
   compliance/query/b20_having_on_one_side_measure.ost: d67677dfe55a850f3aa00346e9a1dd00b96108fe
+  compliance/query/dayofweek_iso.ost: 788211277ce3765ef4ff9d7242c0fa341b74a9b9
   compliance/query/e01_semantic_model_not_a_relation.ost: 313f07c2fb3e17a7d811cb2a83bd954e4268b0dc
+  compliance/query/greatest_least_null.ost: b548cff08e9f9c7740ae22eddc67de664b628de1
   compliance/query/join_without_measures.ost: ce951f30d4e49c4af68eb45960770c938c41cb21
-  compliance/query/README.md: 70f2d9edda2f29824ad5e4da92fd7b4dfbd62ca2
+  compliance/query/numeric_semantics.ost: 8d9bcdd667488bbd671d10a0f1490ba40409a865
+  compliance/query/README.md: f7fbfedb10a4833551d25a7ff3561794bde75e98
   compliance/query/scott/scott.sql: 63b43bb7247a7dabc134ee8895bdbadba2d60ed0
   compliance/query/scott/scott_model.ossie.yaml: cc7ce1c453e531d80f8ce39bc3cad94ca9fb9fbd
-  compliance/wide_table/a01_shared_dimension.ost: e6f0d81c5d95af46eea2a707ac8156c351557d6f
-  compliance/wide_table/a02_count_empty_input.ost: aaeb1e831ae7a28b3846cb611f8c8ab815c18b7b
-  compliance/wide_table/a03_three_branches.ost: 9bdff0f38285b7e4a991a104cd835944742a737a
-  compliance/wide_table/a04_filter_on_dimension.ost: a5cdbec8ed93b79e5ec22a97a8542cda76d2d2c9
-  compliance/wide_table/a05_groups_from_orders.ost: 6799d56a011d871970a167797cdb128b8455af2f
-  compliance/wide_table/a06_groups_from_returns.ost: 83918075fdb4df0439eb73b1c0d0b5b991182d46
-  compliance/wide_table/a07_dimension_only.ost: 439f83822040a64fbdbe57d260dd24ce558fe638
-  compliance/wide_table/a08_model_metric_components.ost: f3d9656eb806e0f07298adfd7c89a62d9626b672
-  compliance/wide_table/a09_aliases.ost: 5f7f6658c21c3109b7ac80013459317dfa80a427
-  compliance/wide_table/a10_filter_without_dimension.ost: 68135ae5aeda1567331ee18167ac327c0f9dd4f1
-  compliance/wide_table/a11_filter_on_home_dataset.ost: 7c6c4d0ee52e8aa0da62bd6b9d4598b342e4e561
-  compliance/wide_table/a12_anchor_from_dimensions.ost: 5eef26e58c1b866a433b868aa747aa38efc4bab9
-  compliance/wide_table/a13_filter_false_with_dimension.ost: 44bd3fbd14ff5e1f274570b651fef17cb85289ce
-  compliance/wide_table/a14_filter_false_without_dimension.ost: d71c53f9857eed7d7f082005214e008b4cf6850c
-  compliance/wide_table/a15_unconnected_filter_false.ost: dbeafb62ad984a89f4960a11a75840a9b87104c1
-  compliance/wide_table/a16_shared_dimensions_stores.ost: 2e2c0f19b76826232a52fb3b898caae7fd8c4c88
-  compliance/wide_table/a17_unmatched_home_null_group.ost: 705009dbd016a8836be240501e3969a0d10bc8e6
-  compliance/wide_table/a18_anchor_with_metric.ost: a4efed6c16661fb6c1e122cf88ddc028668f8ab0
-  compliance/wide_table/a19_sales_by_year.ost: e56cd29db4313c9a2d59a0ffa5bad5029ad22303
-  compliance/wide_table/a20_filter_on_sale_year.ost: cab3ea5c80ffddba27fea39adc2435e8057c6dfa
-  compliance/wide_table/a21_single_path_on_ambiguous_model.ost: 1623ae02788835b258fc683c49beb4aa73c93137
-  compliance/wide_table/e01_invalid_query_unknown_key.ost: 777162edb5bac32aadbba907af340a70a4b51bea
-  compliance/wide_table/e02_invalid_query_null.ost: f432f548001cf90ea094a4ccab7959c233b56597
-  compliance/wide_table/e03_empty_aggregation_query.ost: 81684b12511bcfdbe0bca6ef591e1c7ef6f9da70
-  compliance/wide_table/e04_name_not_found.ost: feaf475a3c72e939ec745edc256b19ae73848a6c
-  compliance/wide_table/e05_metric_in_dimensions.ost: e3bd2fc31689ad024564be0bb812ff0ea7aa1e13
-  compliance/wide_table/e06_field_in_metrics.ost: 3deefc3962152995a5695555efd17d53952f15ca
-  compliance/wide_table/e07_aggregate_in_filter.ost: bd27a4a7991bcc4811161c0ef71045359cd15c9c
-  compliance/wide_table/e08_window_in_filter.ost: 50268048733004ad1b685c1854e7333ef4e6558a
-  compliance/wide_table/e09_cross_dataset_filter.ost: 8dcd50643660094d62ab8c5db2054c9eb3af111d
-  compliance/wide_table/e10_name_collision.ost: b311721f3c94c2bc14741ca96c0ec72e0d50e981
-  compliance/wide_table/e11_unaggregated_field_in_metric.ost: 01e323668c15c985bca47f0d20510062e95597fd
-  compliance/wide_table/e12_windowed_metric.ost: 27c06c9f47d502de895953bdd7e83ff7ae87e501
-  compliance/wide_table/e13_measure_grain_two_datasets.ost: 41ab4c96795acdeb7ded0beaa68ffcc7171a0313
-  compliance/wide_table/e14_measure_grain_no_dataset.ost: 52c2dfdc486edfaa22eb8c9d7e84f21abf781217
-  compliance/wide_table/e15_no_path.ost: c1c424c3502232b90350dd8c74547325bc1d6f37
-  compliance/wide_table/e16_partial_dimension_reachability.ost: 52822b1d0e8fde3f177eba30806d7831a17a0203
-  compliance/wide_table/e17_no_anchor.ost: 041a529c51804d2683da5b20dab9170f8ba3ad31
-  compliance/wide_table/e18_filter_path_from_metric.ost: ccde6e12bacfc1fafa9ab830fb6280d03cb5837a
-  compliance/wide_table/e19_filter_path_from_anchor.ost: cbb7c44f97b1435c748e219b9b307725a7de6926
-  compliance/wide_table/e20_order_invalid_before_name.ost: 6f75fe822d73d133092470b91a79bd765cb98ab5
-  compliance/wide_table/e21_order_name_before_filter.ost: 8c7ebdacb4884903462948bc25e9a0725aeb3bf2
-  compliance/wide_table/e22_no_path_stores.ost: e21df445b2f404ef1630e875f56113811fca82f6
-  compliance/wide_table/e23_no_anchor_stores.ost: b0401398ab9ef6df65e9085490090e2118e0f865
-  compliance/wide_table/e24_ambiguous_path_dimension.ost: 0a0fd1c8b08223349bffb2a2174088561c0cf49c
-  compliance/wide_table/e25_ambiguous_path_filter.ost: 1198a5c576e986fb2378ef56bf50ed9cc87b56de
-  compliance/wide_table/README.md: b04e9975149f512615f934cc7b5f09c548e097ee
+  compliance/wide_table/a01_shared_dimension.ost: 3d9a398dc02f084c13f386d1e861277aa200a424
+  compliance/wide_table/a02_count_empty_input.ost: 3403330efef1111c0d6683133e9c9adc2a63222a
+  compliance/wide_table/a03_three_branches.ost: d48676d1d26550276cb56dd995a3f2c65627d451
+  compliance/wide_table/a04_filter_on_dimension.ost: 5bb6aaa155c304297e130e1e0fd6ff0084f71679
+  compliance/wide_table/a05_groups_from_orders.ost: 0e1aea76927985cea5f14b8e39612c1d22108664
+  compliance/wide_table/a06_groups_from_returns.ost: 3afcc8eb1c9a26e622fd7e7003c4d57d5cf6b4e2
+  compliance/wide_table/a07_dimension_only.ost: 1acd3d635dfe504d05847cd63d123c96b25ee280
+  compliance/wide_table/a08_model_metric_components.ost: cab8ce2a5a1ccbe0d232d194824280571a507a90
+  compliance/wide_table/a09_aliases.ost: bf69de6b481e38f178a5771ce0c5a58231464c8b
+  compliance/wide_table/a10_filter_without_dimension.ost: 31117927156e384b0e21b424ac3a951ccac3d0a9
+  compliance/wide_table/a11_filter_on_home_dataset.ost: f08d0ca454d892b768259255d7420df3401c2152
+  compliance/wide_table/a12_anchor_from_dimensions.ost: 1821651c90303b45217c3d2fc11c5c15754f6eed
+  compliance/wide_table/a13_filter_false_with_dimension.ost: 282a7661360c943fa7cdf71953c812d0007c41c9
+  compliance/wide_table/a14_filter_false_without_dimension.ost: 3f00737f51ed1285220adfc9614c6e9a52b3aa00
+  compliance/wide_table/a15_unconnected_filter_false.ost: 798ed985ad34c38b9b989b84fb4021feeedb80d3
+  compliance/wide_table/a16_shared_dimensions_stores.ost: bc26330480690c3cc8fbcf7074c1363ce88b8846
+  compliance/wide_table/a17_unmatched_home_null_group.ost: 66eac0c89b54ef74f1b1353183fb762b3af617fa
+  compliance/wide_table/a18_anchor_with_metric.ost: 63d3ff8b1fee65d7090507101a167d7ad539b878
+  compliance/wide_table/a19_sales_by_year.ost: 5bfcb536afe2957e9e615e4afbd57358902832e7
+  compliance/wide_table/a20_filter_on_sale_year.ost: a625ec3b4d529a76e34461b6f0ceaaeef93e348a
+  compliance/wide_table/a21_single_path_on_ambiguous_model.ost: a5a8b525c9d8d27803b06a7a0d3f1a0cbf5534a9
+  compliance/wide_table/a22_step_from_to_side.ost: a53c9f9ddf539bf51fe4c8cfa7c865acce218d7d
+  compliance/wide_table/a23_duplicate_output_names.ost: 3cb831cd6f9970b1de8a9a984e924da49ab804be
+  compliance/wide_table/a23_unmatched_non_null_key.ost: 5b09f896f6962cb9b7403ceb08ab696d787fb781
+  compliance/wide_table/a24_duplicate_names_across_branches.ost: 3ee2f4720be77bdc1822d33ae0e6a606e1d68f68
+  compliance/wide_table/a24_empty_filters.ost: 7decd485f5c3ed97fc2f19ebb814852ebe058455
+  compliance/wide_table/a25_duplicate_output_names.ost: bfbf8838abeafb2a681d2896a5fb30f18dc7da51
+  compliance/wide_table/a26_duplicate_names_across_branches.ost: 20389d962af64b9f8167e97ff21121b87434c1a4
+  compliance/wide_table/a27_json_same_metric_name.ost: 1db810d0d19fc033f0857eae5428630deb5e2c17
+  compliance/wide_table/a28_json_aliases.ost: d4cd07fb17f7469a93dfedf8d253a24c9862706a
+  compliance/wide_table/e01_invalid_query_unknown_key.ost: 22c4732babe5c2d83571660c61016e28c9ab6d87
+  compliance/wide_table/e02_invalid_query_null.ost: 6532bd1d79edc8b27d5343ca838e2554cec29cc7
+  compliance/wide_table/e03_empty_aggregation_query.ost: d6970d4a7a4b91cae3eae9da8fdd6a58daac7743
+  compliance/wide_table/e04_name_not_found.ost: c9033ad1bc50d3ba23cb7c6a0899971a286b7531
+  compliance/wide_table/e05_metric_in_dimensions.ost: 6d366693a4ec8dd0fa2e3428298df13c48c4a1be
+  compliance/wide_table/e06_field_in_metrics.ost: 89f182ef29154400a7a984eb0f9957f04a794af6
+  compliance/wide_table/e07_aggregate_in_filter.ost: b5ef66cb909e724cb723fe0146f3af1f6c458422
+  compliance/wide_table/e08_window_in_filter.ost: 741c065f2a314bb43bd13a1cc05fad14a42b3001
+  compliance/wide_table/e09_cross_dataset_filter.ost: dc3b0ef11fb5b54e4004732f6a3bd925abbf31a6
+  compliance/wide_table/e11_unaggregated_field_in_metric.ost: 1c7d58998897197c04106f67bfd2ff1b72e938b2
+  compliance/wide_table/e12_windowed_metric.ost: 6334bc0da386dfcc62c62502c5916709c100e035
+  compliance/wide_table/e13_measure_grain_two_datasets.ost: 4bc212173b052078d1b7fab37b1e1c3aeaa158c2
+  compliance/wide_table/e14_measure_grain_no_dataset.ost: 76bb3235d9e742b35a7cba554c1a95a0bc8a5855
+  compliance/wide_table/e15_no_path.ost: 941b596cfcb722f82991e1bacd6322fff25fb819
+  compliance/wide_table/e16_partial_dimension_reachability.ost: e92a8c66a1e668492a38186fb232c330c8e3155a
+  compliance/wide_table/e17_no_anchor.ost: e21f5e1f39eaea43c57aa248848691a2d12f8872
+  compliance/wide_table/e18_filter_path_from_metric.ost: c293e73a18149fc2c0679aaeda5fb1eac9ef7c5f
+  compliance/wide_table/e19_filter_path_from_anchor.ost: 42468885e6b6e550795621f245b3e84917fae16b
+  compliance/wide_table/e20_order_invalid_before_name.ost: 80e2c20766935933673e8cb2059b2449418ba62f
+  compliance/wide_table/e21_order_name_before_filter.ost: 9747ffe0afa674da1ab306fed9b5d114b33dc569
+  compliance/wide_table/e22_no_path_stores.ost: 3004d784a36aee2b37e31d3274efa857810f3ce5
+  compliance/wide_table/e23_no_anchor_stores.ost: f2e3aadc4a62af3b35883bd49fc5f902a1beb3ea
+  compliance/wide_table/e24_ambiguous_path_dimension.ost: ca277314a89f3def527d618dfdf86f17edfa736b
+  compliance/wide_table/e25_ambiguous_path_filter.ost: 303e79cabf3d2f4844b597eb2647c4ceb11fd448
+  compliance/wide_table/e26_no_step_from_one_side.ost: d229874e57be632cf64dec3122187e31cecfa3e0
+  compliance/wide_table/e27_deferred_multiple_filters.ost: a1497f688c27ce4d7d66ff7ee99685b6ac9933cb
+  compliance/wide_table/e28_order_multiple_filters_before_name.ost: 37ce0329b471106266a37793cb3af96ff0ac80d9
+  compliance/wide_table/e29_json_name_collision.ost: 704005408936e294e3501d26ab683390b3ec99e4
+  compliance/wide_table/e30_json_repeated_entry.ost: c84ad18d21dd39e17e15400c95a775e71d3dfa67
+  compliance/wide_table/e31_json_errors_of_section_8_first.ost: e9e9460c242d05cdeca09f009f03cff067c0dd7a
+  compliance/wide_table/README.md: 08e6165825a985aa98d5b5a88a94e9411b69428f
   compliance/wide_table/retail/retail.sql: c78df7a7c5c6be5cc0fdee2f4f236f4cbcd3459b
-  compliance/wide_table/retail/retail_model.ossie.yaml: bc89e2f12221f60b921b9a6435d40b2b3609dfb6
-  compliance/wide_table/stores/stores.sql: 41b4889eebc4b4a0939417c55d9f042027e55a0a
+  compliance/wide_table/retail/retail_model.ossie.yaml: 5f337e5db07618b467792fb959cfaea50638722c
+  compliance/wide_table/stores/stores.sql: 2d792783bca78fa3d668fb87fe39cd0c41aeaffd
   compliance/wide_table/stores/stores_ambiguous_model.ossie.yaml: 20d187ca800560b7e8ae18b4f42e3484cf9db861
   compliance/wide_table/stores/stores_model.ossie.yaml: 0de54e980536b71bdfd3c6b113968f2f071fa8d8
-  core-spec/expression_language.md: 7bbd21895ab33f56d581cf472d303df2e2d0645c
-  core-spec/ossie-schema.json: 8c9b934034358e203825af8827657fab20c25855
-  core-spec/relational_semantics.md: 5e36c3b8bbe0ea82cd957a527d5452856c57b9ec
-  core-spec/spec.md: cefe33b6959de606eb0cb943eb3fea81d6e4205b
-  core-spec/spec.yaml: edf973c5fd97028bb3d0097f3ffb6fa0af079c1a
+  core-spec/expression_language.md: 5963ea94a1d98a84f6bdfff46c15bec79aa5a38b
+  core-spec/extended_metadata.md: 93c2ae47127371935eb582dd00c12e473ef24151
+  core-spec/grammar/OssieExpression.g4: 1084b7901fe6e46d5f1320ea0cc8fd3e12a4c27b
+  core-spec/grammar/README.md: 5547f10058d5e932e6c4452a4df4a8eee8517bfd
+  core-spec/grammar/ruff.toml: a04b3c710346208c69895157567a6f2eb051dce6
+  core-spec/grammar/tests/conftest.py: b74ef955e52ca0a6593ec1c5adc2956dfb5a9713
+  core-spec/grammar/tests/test_expression_grammar.py: 43afd8cc2f7a3605f11c4762f764268062367a66
+  core-spec/ossie-schema.json: c3bc165396ea61c2cd44e2a8e723068814760c58
+  core-spec/relational_semantics.md: b8b9d97ffaa7bb880ef09edd5d86def5b6f83bf5
+  core-spec/spec.md: 580ab576b35bbb1b33fd75b36d3b3d8aa061c8ce
+  core-spec/spec.yaml: 14fe172c51e51a81ff2b4d33b43f5eef4f4d459d
   core-spec/spec_layers.md: c152866f6bad8e5c47811c1abbd3936e49529422
-  core-spec/wide_table_semantics.md: 98aa3d2c52667a346bb22c0bb6ba07f8b4cac5e7
+  core-spec/wide_table_semantics.md: 68f7955517968d35babcd0999dcbf17f2a24915f
+  examples/dataset_sources.yaml: 22209fa5d1f3fb9bc015b544604b3880f08fdcaa
   examples/flights.mapping.yaml: eb33ea29d28c4ccdbf27788bdb1cd9a69c33b242
-  examples/flights.ontology.yaml: 053e0fc66fa97d6fb6f9feb88e8e9be494ff37ef
+  examples/flights.ontology.yaml: 9809663333188c7aef144aca37f47c443b7acf9d
   examples/flights.semantic_model.yaml: 02e548f2354fbe0874fa2e31ba3fabdf8f652ae7
-  examples/flights.yaml: 7a85867dde7ae99ffc1102df8ab2a8469006752e
-  examples/foaf_owl_import.yaml: 29b990d8f21ff0cc959fed79a388a14b2fa1469c
+  examples/flights.yaml: 87307135d5b40152a7861bedcc3ad889111a4fac
+  examples/foaf_owl_import.yaml: 7dfb71a87cd25f629d0bc86d64398cb28ec70011
   examples/minimal.json: 9d4199fb06b5777d3ba600672b7f90d57599a600
   examples/minimal.yaml: 99da2e955b2c93c0c16840746fd786f8bc3300c6
-  examples/README.md: 62daf05078742274a07c12d550a2ac4d278b46da
-  examples/renamed_fields.yaml: a6806f25f6d56798eca3064069c37dca5bf1ab22
+  examples/people.mapping.yaml: 268512afd092a8c45ac0a6020bcfbd5cda12b564
+  examples/people.ontology.yaml: 4d3f5f833eee74cb66ef84859fcc2141d91b43bb
+  examples/people.semantic_model.yaml: a08d93e09725ec09f48738b9c4588750cbd07d1e
+  examples/README.md: 3ecb01c79d6beead40544680075703fc65219873
+  examples/renamed_fields.yaml: f1c77302e0274e4bafb42f723c7ea9c5f76a1f3e
   examples/sap_business_partner.mapping.yaml: 7fd4605b7696bc62ef3fcb08af0fce6254a125c6
-  examples/sap_business_partner.ontology.yaml: 81c451c1bc7b1af286208c68402130b4d4fe69b4
+  examples/sap_business_partner.ontology.yaml: 10fc672274ade8a81d2372c806fdbeebdeeeb9fa
   examples/sap_business_partner.semantic_model.yaml: e690dfaafb2ab602b8833ce62c30b84bde07a52f
   examples/tpcds_semantic_model.yaml: daa513a21a12ed616d52cb33a4e87ae325d5ff25
+  extensions/function_mappings.md: 114acdd4a35f6b8517c48860d6e584e27e114783
   LICENSE: 261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64
   NOTICE: e4bc78e2bb5c7e6df4f7692daa419da3076a9bc5
   ontology/mapping.json: b0471cf489ac616a6aed27a8f13ec8b531c91f47
-  ontology/ontology.json: 274a1c1e2a8bf46648196085f2c3c68c139098b6
-  ontology/ontology.md: 89dad577ad256d6432a8a832ddaabf65e4cfd75d
+  ontology/ontology.json: 36f17b5d9627df40f09c93ddf331b7e489ad5874
+  ontology/ontology.md: 69428b4fabb2391516b55d001b744510aa56a04f
   python/src/ossie/_loading.py: fb889e0a4da45023d2edba1a0972ae619c552c35
-  validation/validate.py: 15ed6ee95c6ace0073ba5c2a4ae869eded5ab726
+  validation/validate.py: 3ca6ba5dc452b53a63544bb95a436cd0a3b24e6b

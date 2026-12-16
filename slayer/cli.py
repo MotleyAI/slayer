@@ -12,6 +12,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Coroutine, Sequence
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from types import FrameType
 from typing import Any, ClassVar, Literal, NoReturn, TypedDict, TypeVar, cast
 from urllib.parse import parse_qs, urlparse
@@ -22,10 +23,10 @@ from pydantic import BaseModel, Field, ValidationError
 from slayer import usage_reporting
 from slayer import otel
 from slayer.async_utils import run_sync
-from slayer.core.enums import Conformance
+from slayer.core.enums import Conformance, ResultBinding
 from slayer.core.deprecation import deprecations_on_one_line, unshown
 from slayer.core.document_text import parse_document_text
-from slayer.core.errors import OssieQueryError, SlayerError, UnreadableDocumentError
+from slayer.core.errors import OssieQueryError, SlayerError
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.format import encode_json
 from slayer.core.recommend import render_recommendation_markdown
@@ -113,6 +114,13 @@ _ALWAYS_LOAD_QUERY_HELP = (
 )
 
 
+_READ_ONLY_STORAGE_HELP = (
+    "Serve only the read surface and write nothing to the store --storage names (env: SLAYER_READ_ONLY_STORAGE). "
+    "It locks the store, not the datasources' databases, which SLayer always reads read-only. Refused with --demo "
+    "or --ingest-on-startup."
+)
+
+
 def _env_flag(name: str) -> bool:
     """Whether env var ``name`` is ``1`` / ``true`` / ``yes`` (case- and whitespace-insensitive)."""
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}
@@ -121,14 +129,29 @@ def _env_flag(name: str) -> bool:
 class _ServerFlags(TypedDict):
     ingest_on_startup: bool
     always_load_query: bool
+    read_only_storage: bool
 
 
 def _server_flags(args) -> _ServerFlags:
-    """``ingest_on_startup`` / ``always_load_query`` from the CLI flag or its env var."""
+    """``ingest_on_startup`` / ``always_load_query`` / ``read_only_storage`` from the CLI flag or its env var."""
     return {
         "ingest_on_startup": getattr(args, "ingest_on_startup", False) or _env_flag("SLAYER_INGEST_ON_STARTUP"),
         "always_load_query": getattr(args, "always_load_query", False) or _env_flag("SLAYER_MCP_ALWAYS_LOAD_QUERY"),
+        "read_only_storage": getattr(args, "read_only_storage", False) or _env_flag("SLAYER_READ_ONLY_STORAGE"),
     }
+
+
+def _server_storage(args, flags: _ServerFlags) -> StorageBackend:
+    """The server's store; under read-only storage a startup write is refused before any store opens."""
+    if not flags["read_only_storage"]:
+        return _resolve_storage(args)
+    if getattr(args, "demo", False):
+        _fail("--read-only-storage cannot be combined with --demo, which writes to the store.")
+    if flags["ingest_on_startup"]:
+        _fail("--read-only-storage cannot be combined with --ingest-on-startup, which writes to the store.")
+    storage = resolve_storage(_storage_path(args), read_only=True)
+    usage_reporting.observe_storage(storage)
+    return storage
 
 
 class RefreshSamplesResult(BaseModel):
@@ -158,6 +181,7 @@ class _ExportOsiArgs(argparse.Namespace):
     datasets: list[str] | None
     out: str
     no_extensions: bool
+    layout: str
 
 
 def _add_storage_arg(parser):
@@ -603,6 +627,11 @@ examples:
         help=_INGEST_ON_STARTUP_HELP,
     )
     serve_parser.add_argument("--always-load-query", action="store_true", help=_ALWAYS_LOAD_QUERY_HELP)
+    serve_parser.add_argument("--read-only-storage", action="store_true", help=_READ_ONLY_STORAGE_HELP)
+    serve_parser.add_argument(
+        "--graphiql", action="store_true",
+        help="Also serve the GraphiQL page at GET /graphql.",
+    )
     _add_storage_arg(serve_parser)
 
     # ── flight-serve ──────────────────────────────────────────────────
@@ -646,6 +675,7 @@ examples:
         help=_INGEST_ON_STARTUP_HELP,
     )
     mcp_parser.add_argument("--always-load-query", action="store_true", help=_ALWAYS_LOAD_QUERY_HELP)
+    mcp_parser.add_argument("--read-only-storage", action="store_true", help=_READ_ONLY_STORAGE_HELP)
     _add_storage_arg(mcp_parser)
 
     # ── query ─────────────────────────────────────────────────────────
@@ -698,7 +728,13 @@ examples:
         "--conformance",
         choices=[c.value for c in Conformance],
         default=Conformance.SLAYER.value,
-        help="slayer (default) or ossie-l3: accept only Ossie Layer 3 queries, with Ossie's error codes and output names",
+        help="slayer (default) or ossie-l3: accept only Ossie Layer 3 queries, with Ossie's error codes and result names",
+    )
+    query_parser.add_argument(
+        "--result-binding",
+        choices=[b.value for b in ResultBinding],
+        default=None,
+        help="Under ossie-l3: json (default; columns named by whole reference) or sql (names may repeat)",
     )
     query_parser.add_argument(
         "--refine",
@@ -969,6 +1005,7 @@ examples:
 examples:
   slayer export-osi --datasource my_postgres --out shop.osi.yaml
   slayer export-osi --datasource my_pg --datasets orders customers --out shop.osi.json --no-extensions
+  slayer export-osi --datasource my_postgres --layout split --out shop/
   slayer export-osi --ontology Flights --out flights.ontology.yaml
   slayer export-osi --mapping flights_mapping --datasource flights --out flights.mapping.yaml
 """,
@@ -982,7 +1019,11 @@ examples:
     export_osi_parser.add_argument("--datasets", nargs="+", default=None,
                                    help="Export only these datasets (default: all of the datasource's datasets)")
     export_osi_parser.add_argument("--out", required=True,
-                                   help="Output file: JSON when it ends in .json, YAML otherwise")
+                                   help="Output file: JSON when it ends in .json, YAML otherwise; with --layout split, "
+                                        "the folder to write the model and dataset documents into")
+    export_osi_parser.add_argument("--layout", choices=["flat", "split"], default="flat",
+                                   help="flat: one document (default); split: one model document plus one dataset "
+                                        "document per dataset (YAML; never overwrites a file)")
     export_osi_parser.add_argument("--no-extensions", action="store_true",
                                    help="Omit the SLAYER non-portable extensions (plain Ossie; SLayer-only content "
                                         "is reported, not exported)")
@@ -1018,11 +1059,13 @@ examples:
     # ── semantic-models ──────────────────────────────────────────────
     semantic_models_parser = subparsers.add_parser(
         "semantic-models",
-        help="List, show and delete semantic models (Ossie documents)",
+        help="List, show, create, edit and delete semantic models (Ossie documents)",
         epilog="""\
 examples:
   slayer semantic-models list --datasource shop
   slayer semantic-models show sales --datasource shop
+  slayer semantic-models create sales --datasource shop --datasets orders,customers --layout flat
+  slayer semantic-models edit sales --datasource shop --metrics metrics.yaml --layout split
   slayer semantic-models delete sales --datasource shop --yes
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1037,7 +1080,29 @@ examples:
         sub.add_argument("name", help="Semantic model name")
         sub.add_argument("--datasource", default=None, help="Its datasource (needed when the name is ambiguous)")
     semantic_models_delete_parser.add_argument("--yes", action="store_true", help="Skip the confirmation prompt")
-    for sub in (semantic_models_list_parser, semantic_models_show_parser, semantic_models_delete_parser):
+    semantic_models_create_parser = semantic_models_subparsers.add_parser(
+        "create", help="Create a semantic model from an Ossie document file or from standalone datasets")
+    semantic_models_edit_parser = semantic_models_subparsers.add_parser(
+        "edit", help="Edit a semantic model in place: description, model-scoped metrics, datasets, layout")
+    for sub in (semantic_models_create_parser, semantic_models_edit_parser):
+        sub.add_argument("name", help="Semantic model name")
+        sub.add_argument("--datasource", required=True, help="Its datasource")
+        sub.add_argument("--layout", choices=["flat", "split"], default=None,
+                         help="Store every dataset inline (flat) or as its own dataset document (split)")
+    semantic_models_create_parser.add_argument("--file", default=None, help="An Ossie semantic-model document")
+    semantic_models_create_parser.add_argument("--datasets", default=None,
+                                               help="Comma-separated standalone datasets to move in")
+    semantic_models_edit_parser.add_argument("--description", default=None, help="New description")
+    semantic_models_edit_parser.add_argument(
+        "--metrics", default=None, help="A YAML or JSON file listing model-scoped metrics to add or replace: name, "
+                                        "expression, and optionally description, label, hidden, group_labels, "
+                                        "desired_direction")
+    semantic_models_edit_parser.add_argument("--remove-metrics", default=None,
+                                             help="Comma-separated model-scoped metrics to remove")
+    semantic_models_edit_parser.add_argument("--add-datasets", default=None,
+                                             help="Comma-separated standalone datasets to move in")
+    for sub in (semantic_models_list_parser, semantic_models_show_parser, semantic_models_delete_parser,
+                semantic_models_create_parser, semantic_models_edit_parser):
         _add_storage_arg(sub)
 
     # ── ontologies / ontology-mappings ────────────────────────────────
@@ -2037,6 +2102,7 @@ def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straigh
         explain=bool(args.explain),
         refine=refine,
         conformance=args.conformance,
+        result_binding=getattr(args, "result_binding", None),
     )
     usage_reporting.observe_executed(result)
 
@@ -2047,20 +2113,21 @@ def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straigh
         return
 
     if args.format == "json":
-        print(encode_json(result.data, indent=2))
+        positional = getattr(args, "result_binding", None) == ResultBinding.SQL.value
+        print(encode_json({"columns": result.columns, "rows": result.rows} if positional else result.data, indent=2))
     else:
         if args.explain:
             print(f"SQL:\n{result.sql}\n")
             print("Query Plan:")
-        if not result.data:
+        if not result.data and not result.rows:
             print("No results.")
             return
         header = " | ".join(result.columns)
         separator = " | ".join("-" * len(c) for c in result.columns)
         print(header)
         print(separator)
-        for row in result.data:
-            print(" | ".join(result._format_value(column=c, value=row.get(c, "")) for c in result.columns))
+        for cells in result.formatted_rows():
+            print(" | ".join(cells))
         if not args.explain:
             print(f"\n{result.row_count} row(s)")
 
@@ -2095,10 +2162,12 @@ def _prepare_demo(args, storage, *, stream=None):
 def _run_serve(args):
     from slayer.api.server import create_app  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps FastAPI off non-serve commands
 
-    storage = _resolve_storage(args)
+    graphiql = getattr(args, "graphiql", False)
+    flags = _server_flags(args)
+    storage = _server_storage(args, flags)
     if getattr(args, "demo", False):
         _prepare_demo(args, storage)
-    app = create_app(storage=storage, host=args.host, **_server_flags(args))
+    app = create_app(storage=storage, host=args.host, graphiql=graphiql, **flags)
 
     import uvicorn  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps uvicorn off non-serve commands
 
@@ -2113,9 +2182,10 @@ def _run_serve(args):
 def _run_mcp(args):
     from slayer.mcp.server import create_mcp_server  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps the mcp SDK off non-mcp commands
 
-    storage = _resolve_storage(args)
+    flags = _server_flags(args)
+    storage = _server_storage(args, flags)
     demo_setup = (lambda: _prepare_demo(args, storage)) if getattr(args, "demo", False) else None
-    mcp = create_mcp_server(storage=storage, demo_setup=demo_setup, **_server_flags(args))
+    mcp = create_mcp_server(storage=storage, demo_setup=demo_setup, **flags)
     _serve_until_terminated(run=mcp.run, stop=None)
 
 
@@ -2573,8 +2643,10 @@ async def _import_datasource(storage: StorageBackend, name: str) -> tuple[Dataso
 async def _save_imported_dbt_datasets(*, storage: StorageBackend, datasets: list[SlayerDataset]) -> int:
     """Save and report each imported dataset; returns the hidden count."""
     hidden_count = 0
+    failed = await storage.save_datasets(datasets, stop_at_first_failure=True)
     for dataset in datasets:
-        await storage.save_dataset(dataset)
+        if failed and dataset.name == failed[0].name:
+            raise failed[0].error
         suffix = " [hidden]" if dataset.hidden else ""
         if dataset.hidden:
             hidden_count += 1
@@ -2609,16 +2681,12 @@ async def _import_cube_workflow(args, engine: SlayerQueryEngine) -> None:
         result = converter.convert()
     except UndecidableIdentifierCaseError as exc:
         _fail(str(exc))
-    saved = 0
-    for dataset in result.datasets:
-        try:
-            await storage.save_dataset(dataset)
-            saved += 1
-        except Exception as exc:  # noqa: BLE001 — one bad dataset shouldn't abort the import
-            result.report.add(CubeConversionIssue(
-                category=CubeIssueCategory.SAVE_FAILED, severity="error",
-                cube=dataset.name,
-                message=f"Failed to save dataset '{dataset.name}': {exc}"))
+    failed = await storage.save_datasets(result.datasets)  # one bad dataset doesn't abort the import
+    for failure in failed:
+        result.report.add(CubeConversionIssue(
+            category=CubeIssueCategory.SAVE_FAILED, severity="error", cube=failure.name,
+            message=f"Failed to save dataset '{failure.name}': {failure.error}"))
+    saved = len(result.datasets) - len(failed)
 
     _print_cube_import_summary(result, include_hidden=args.include_hidden)
     report_path = _write_cube_report(result, args)
@@ -2686,6 +2754,18 @@ def _export_document(args: _ExportOsiArgs) -> None:
     print(f"Exported {args.ontology or args.mapping} to {args.out}")
 
 
+def _write_export(result: Any, *, out: str) -> None:
+    """A flat export's document written to ``out``: JSON when it ends in ``.json``, YAML otherwise."""
+    if out.endswith(_JSON_SUFFIX):
+        text = json.dumps(result.document, indent=2, ensure_ascii=False) + "\n"
+    else:
+        text = result.text or dump_yaml(result.document)
+    # The output path is an intended, user-specified CLI location.
+    with open(out, "w", encoding="utf-8") as fh:  # NOSONAR(S8707)
+        fh.write(text)
+    print(f"Exported {len(result.document['datasets'])} datasets to {out}")
+
+
 def _run_export_osi(args: _ExportOsiArgs):
     if args.ontology is not None or args.mapping is not None:
         _export_document(args)
@@ -2693,19 +2773,17 @@ def _run_export_osi(args: _ExportOsiArgs):
     if args.datasource is None:
         _fail("export-osi needs --datasource, --ontology or --mapping.")
     engine = SlayerQueryEngine(storage=_resolve_storage(args))
+    split = args.layout == "split"
     try:
         result = engine.run_sync(export_osi(engine=engine, datasource=args.datasource, datasets=args.datasets,
-                                            extensions=not args.no_extensions))
+                                            extensions=not args.no_extensions, layout=args.layout,
+                                            out=Path(args.out) if split else None))
     except OsiExportError as exc:
         _fail(str(exc))
-    if args.out.endswith(_JSON_SUFFIX):
-        text = json.dumps(result.document, indent=2, ensure_ascii=False) + "\n"
+    if split:
+        print(f"Exported {len(result.document['datasets'])} datasets to {args.out} as {len(result.files)} files")
     else:
-        text = result.text or dump_yaml(result.document)
-    # The output path is an intended, user-specified CLI location.
-    with open(args.out, "w", encoding="utf-8") as fh:  # NOSONAR(S8707)
-        fh.write(text)
-    print(f"Exported {len(result.document['datasets'])} datasets to {args.out}")
+        _write_export(result, out=args.out)
     if result.entries:
         print("\nExport report:")
         print(result.render_report())
@@ -2728,6 +2806,8 @@ async def _import_osi_workflow(args, engine: SlayerQueryEngine) -> None:
         print(result.render_report())
     stored = len(result.ontologies) + len(result.stored) + len(result.mappings)
     print(f"\nDone: {stored} stored, {len(result.refused)} refused")
+    for refusal in result.refused:
+        print(f"Refused {Path(refusal.file).name}: {'; '.join(refusal.reasons)}", file=sys.stderr)
     if result.refused:
         sys.exit(1)
 
@@ -2824,13 +2904,7 @@ def _semantic_models_list(storage: StorageBackend, args) -> None:
     if not found:
         print("No semantic models found.")
     for ds, name in found:
-        text = run_sync(storage.get_semantic_model_text(name, data_source=ds))
-        try:
-            data = parse_document_text(text or "") or {}
-        except UnreadableDocumentError:
-            data = {}
-        data = data if isinstance(data, dict) else {}
-        datasets = [str(d.get("name")) for d in data.get("datasets") or [] if isinstance(d, dict)]
+        datasets = run_sync(storage.semantic_model_members(name, data_source=ds))
         print(f"{ds}.{name}: {', '.join(datasets) or '(no datasets)'}")
 
 
@@ -2850,7 +2924,34 @@ def _semantic_models_delete(storage: StorageBackend, args) -> None:
     print(f"Deleted semantic model '{args.name}'.")
 
 
+def _names_arg(value: str | None) -> list[str] | None:
+    return [n.strip() for n in value.split(",") if n.strip()] if value else None
+
+
+def _semantic_models_create(storage: StorageBackend, args) -> None:
+    if (args.file is None) == (args.datasets is None):
+        _fail("Give --file or --datasets.")
+    content = Path(args.file).read_text(encoding="utf-8") if args.file else None
+    _refused(storage.create_semantic_model(data_source=args.datasource, name=args.name, content=content,
+                                           datasets=_names_arg(args.datasets), layout=args.layout))
+    print(f"Created semantic model '{args.name}'.")
+
+
+def _semantic_models_edit(storage: StorageBackend, args) -> None:
+    metrics = None
+    if args.metrics:
+        metrics = yaml.safe_load(Path(args.metrics).read_text(encoding="utf-8"))
+        if not isinstance(metrics, list):
+            _fail("--metrics must hold a list of metrics.")
+    edits = {"description": args.description} if args.description is not None else {}
+    _refused(storage.edit_semantic_model(args.name, data_source=args.datasource, metrics=metrics,
+                                         remove_metrics=_names_arg(args.remove_metrics),
+                                         add_datasets=_names_arg(args.add_datasets), layout=args.layout, **edits))
+    print(f"Edited semantic model '{args.name}'.")
+
+
 _SEMANTIC_MODELS_COMMANDS = {"list": _semantic_models_list, "show": _semantic_models_show,
+                             "create": _semantic_models_create, "edit": _semantic_models_edit,
                              "delete": _semantic_models_delete}
 
 
@@ -2858,7 +2959,7 @@ def _run_semantic_models(args):
     storage = _resolve_storage(args)
     handler = _SEMANTIC_MODELS_COMMANDS.get(args.semantic_models_command)
     if handler is None:
-        _fail("usage: slayer semantic-models {list,show,delete}")
+        _fail("usage: slayer semantic-models {list,show,create,edit,delete}")
     handler(storage, args)
 
 

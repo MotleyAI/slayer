@@ -36,7 +36,7 @@ def _object_plan(ontology: Ontology, check: RequiresCheck, finding: OntologyFind
     aliases = [f"s{i}" for i in range(len(check.keys))]
     stage = {"name": violations, "ontology": ontology.name, "population": check.population,
              "dimensions": [{"field": written(k), "alias": a} for k, a in zip(check.keys, aliases)],
-             "filter": [*(written(s) for s in check.scope), written(UnaryOp(op="not", operand=check.condition))]}
+             "filters": [*(written(s) for s in check.scope), written(UnaryOp(op="not", operand=check.condition))]}
     count = [stage, {"population": violations, "metrics": [counted(violations)]}]
     sample = [stage, {"population": violations, "limit": SAMPLE_SIZE, "dimensions": [
         {"field": written(DottedRef(parts=(violations, a))), "alias": a} for a in aliases]}]
@@ -51,7 +51,7 @@ def _document_plan(ontology: Ontology, check: RequiresCheck, finding: OntologyFi
                                  "population": aggregate.population,
                                  "metrics": [{"metric": written(aggregate.metric), "alias": "v"}]}
         if aggregate.condition:
-            stage["filter"] = [written(c) for c in aggregate.condition]
+            stage["filters"] = [written(c) for c in aggregate.condition]
         stages.append(stage)
     combined_name = _stage(ontology, AGGREGATES)
     combined = {"name": combined_name, "population": stages[0]["name"], "metrics": [
@@ -59,7 +59,7 @@ def _document_plan(ontology: Ontology, check: RequiresCheck, finding: OntologyFi
         for i, s in enumerate(stages)]}
     holds = map_refs(check.condition, lambda ref: DottedRef(parts=(combined_name, ref.name)) if isinstance(ref, Ref)
                      else ref)
-    final = {"population": combined_name, "filter": [written(UnaryOp(op="not", operand=holds))],
+    final = {"population": combined_name, "filters": [written(UnaryOp(op="not", operand=holds))],
              "metrics": [counted(combined_name)]}
     return CheckPlan(finding=finding, count=[*stages, combined, final])
 

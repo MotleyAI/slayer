@@ -68,7 +68,7 @@ def test_model_measure_formula(stored: str, loaded: str) -> None:
 @pytest.mark.parametrize(("stored", "loaded"), CASES)
 def test_query_filter(stored: str, loaded: str) -> None:
     query = SlayerQuery.model_validate({"version": 6, "source_model": "orders", "filters": [stored]})
-    assert query.filter == [_fully_loaded(stored, loaded)]
+    assert query.filters == [_fully_loaded(stored, loaded)]
 
 
 def test_current_version_text_is_never_rewritten() -> None:

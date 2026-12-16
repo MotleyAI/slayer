@@ -259,7 +259,7 @@ class TestGroupedLocalRowColumnMaxWrapped:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="sum(orders.amount)")],
-            filter=["orders.created_at > '2024-01-01'"],
+            filters=["orders.created_at > '2024-01-01'"],
             order=[OrderItem(field="orders.created_at", direction="desc")],
         )
         sql = await _sql(engine, query)

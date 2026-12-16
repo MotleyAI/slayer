@@ -18,12 +18,13 @@ import pytest
 from scripts import ossie_schema_drift as drift_check
 from tests._dev2243_fixtures import CORPUS
 from tests._dev2474_fixtures import (
-    EXAMPLES, HARVESTED_CASES, dump, empty_store, example, load, offline, run_import, write,
+    EXAMPLES, HARVESTED_CASES, dump, empty_store, load, offline, run_import, write,
 )
 
 CASES = sorted(HARVESTED_CASES.glob("*.yaml"))
-ONTOLOGY_EXAMPLES = ("flights.ontology.yaml", "flights.mapping.yaml", "flights.yaml",
-                     "sap_business_partner.ontology.yaml", "sap_business_partner.mapping.yaml", "foaf_owl_import.yaml")
+ONTOLOGY_EXAMPLES = ("flights.ontology.yaml", "flights.mapping.yaml", "flights.yaml", "people.ontology.yaml",
+                     "people.mapping.yaml", "sap_business_partner.ontology.yaml", "sap_business_partner.mapping.yaml",
+                     "foaf_owl_import.yaml")
 DATASOURCE = "harvest"
 
 #: Runs upstream ``validate_document`` on each item of a JSON list of {id, document, files, base}; prints
@@ -49,7 +50,7 @@ for item in json.loads(open(sys.argv[2], encoding="utf-8").read()):
         if not path.is_absolute() and target.is_relative_to(base.resolve()):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
-    schema = schemas["ontology" if isinstance(document, dict) and "ontology" in document else "mapping"]
+    schema = schemas["ontology" if isinstance(document, dict) and "concepts" in document else "mapping"]
     try:
         found = validate.validate_document(document, schema, base)
     except Exception as exc:
@@ -69,7 +70,7 @@ def upstream(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[str]]:
     for part in ("validation", "core-spec", "python", "ontology", "examples"):
         shutil.copytree(CORPUS / part, copy / part)
     items: list[dict[str, Any]] = [
-        {"id": name, "document": load(example(name)), "base": str(copy / "examples")} for name in ONTOLOGY_EXAMPLES]
+        {"id": name, "document": load((EXAMPLES / name).read_text(encoding="utf-8")), "base": str(copy / "examples")} for name in ONTOLOGY_EXAMPLES]
     for path in CASES:
         case = load(path.read_text(encoding="utf-8"))
         items.append({"id": path.name, "document": case["document"], "files": case["files"]})
@@ -104,6 +105,7 @@ async def test_every_example_is_accepted(tmp_path: Path, monkeypatch: pytest.Mon
         (("flights.yaml",), "flights"),
         (("sap_business_partner.ontology.yaml", "sap_business_partner.semantic_model.yaml",
           "sap_business_partner.mapping.yaml"), "sap"),
+        (("people.ontology.yaml", "people.semantic_model.yaml", "people.mapping.yaml"), "people"),
         (("foaf_owl_import.yaml",), "anywhere"),
     ]:
         base = tmp_path / files[0]

@@ -157,7 +157,7 @@ class TestParserGuards:
         )
         engine, _ = _make_engine_with_orders()
         query = SlayerQuery.model_validate({
-            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": ["orders.status in 'a'"],
+            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": ["orders.status in 'a'"],
         })
         with pytest.raises(DateOperandTypeError, match="status"):
             engine.execute_sync(query=query, dry_run=True)
@@ -297,7 +297,7 @@ class TestSQLEmission:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status in ('completed', 'pending')"],
+            "filters": ["orders.status in ('completed', 'pending')"],
         })
         sql = engine.execute_sync(query=query, dry_run=True).sql
 
@@ -312,7 +312,7 @@ class TestSQLEmission:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status not in ('cancelled', 'expired')"],
+            "filters": ["orders.status not in ('cancelled', 'expired')"],
         })
         sql = engine.execute_sync(query=query, dry_run=True).sql
 
@@ -334,7 +334,7 @@ class TestSQLEmission:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": [
+            "filters": [
                 "orders.status in ('completed', 'pending') and orders.amount > 100",
             ],
         })
@@ -354,7 +354,7 @@ class TestSQLEmission:
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
             "dimensions": ["stores.name"],
-            "filter": ["stores.name in ('Brooklyn', 'Philadelphia')"],
+            "filters": ["stores.name in ('Brooklyn', 'Philadelphia')"],
         })
         sql = engine.execute_sync(query=query, dry_run=True).sql
 

@@ -1,0 +1,50 @@
+version: 0.3.0.dev0
+name: labelled
+datasets:
+- name: orders
+  source: orders
+  primary_key:
+  - order_id
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: String
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: String
+  - name: amount
+    expression:
+      sql: amount
+    datatype: Integer
+  - name: status
+    expression:
+      sql: status
+    datatype: String
+  metrics:
+  - name: total_revenue
+    expression:
+      sql: SUM(amount)
+  - name: labelled_total
+    expression:
+      sql: SUM(amount)
+      dialects:
+      - dialect: SNOWFLAKE
+        expression: SUM(amount)::NUMBER
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 3
+        entity: labelled_total
+        fingerprint: fee6370237b477ffeffbee3e51847c3cbf136a5aead99b74dae3b786df5611f2
+        kind: metric
+        dataset: orders
+        metric:
+          expression:
+            sql: SUM(amount)
+            dialects:
+            - dialect: SNOWFLAKE
+              expression: SUM(amount)::NUMBER
+          name: labelled_total
+          label: Total

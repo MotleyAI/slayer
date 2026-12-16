@@ -92,7 +92,7 @@ class _Printed:
         self.dimensions = [_entry(d, "field") for d in dump.get("dimensions") or []]
         self.time_dimensions = list(dump.get("time_dimensions") or [])
         self.metrics = [_entry(m, "metric") for m in dump.get("metrics") or []]
-        self.filters = [dump["filter"]] if isinstance(dump.get("filter"), str) else list(dump.get("filter") or [])
+        self.filters = [dump["filters"]] if isinstance(dump.get("filters"), str) else list(dump.get("filters") or [])
         self.order = list(dump.get("order") or [])
 
     def texts(self) -> List[str]:

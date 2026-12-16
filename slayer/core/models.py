@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import warnings
-from typing import TYPE_CHECKING, AbstractSet, Annotated, Any, Callable, ClassVar, Optional, Sequence
+from typing import TYPE_CHECKING, AbstractSet, Annotated, Any, Callable, ClassVar, Optional, Sequence, get_args
 
 from pydantic import (
     BaseModel,
@@ -29,6 +29,9 @@ from slayer.core.enums import (
     BUILTIN_AGGREGATION_EXPRESSIONS,
     DEFAULT_AGGREGATIONS_BY_TYPE,
     DataType,
+    DefaultAggregation,
+    DefaultTimeGranularity,
+    DesiredDirection,
     GRANULARITY_NAMES,
     JoinType,
     LIST_AGGREGATIONS,
@@ -48,7 +51,13 @@ from slayer.core.names import NAME_PATTERN, folded_collisions, match_name
 from slayer.core import vocabulary
 from slayer.core.stored_rewrites import stored_input_rewritten
 from slayer.core.vocabulary import SOURCE_ORIGIN_KEYS, Spellings, attribute_used, converted_document, converted_input, method_twin, name_twins, old_keywords, renamed_input, same_ignoring_deprecations
-from slayer.core.warnings import DeprecatedInputWarning, NameCollisionWarning, SlayerUnknownStoredKeyWarning, UnknownStoredKeyWarning
+from slayer.core.warnings import (
+    BuiltinAggregationCaseWarning,
+    DeprecatedInputWarning,
+    NameCollisionWarning,
+    SlayerUnknownStoredKeyWarning,
+    UnknownStoredKeyWarning,
+)
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, GranularitySpec, definition_error, granularity_key
 from slayer.core.keys import RESERVED_SCALAR_NAMES
@@ -99,14 +108,14 @@ class _SubstringRule:
 
 # ``__`` is allowed in names; only the internal ``__slayer_`` prefix
 # is reserved, so user input cannot spoof the parser's placeholder identifiers.
-_RESERVED_NAME_PREFIX = "__slayer_"
+RESERVED_NAME_PREFIX = "__slayer_"
 
 
 def _reject_reserved_prefix(name: str, label: str) -> None:
     """Reject the SLayer-internal ``__slayer_`` name prefix (P3)."""
-    if name.startswith(_RESERVED_NAME_PREFIX):
+    if name.startswith(RESERVED_NAME_PREFIX):
         raise ValueError(
-            f"{label} '{name}' must not start with {_RESERVED_NAME_PREFIX!r}; "
+            f"{label} '{name}' must not start with {RESERVED_NAME_PREFIX!r}; "
             f"that prefix is reserved for SLayer-internal identifiers."
         )
 
@@ -173,6 +182,19 @@ def _validate_field_name(name: str, context: str) -> str:
     _NO_COLON.check(name=name, context=label)
     _reject_reserved_prefix(name, label)
     return name
+
+
+def name_problem(kind: str, name: str) -> str | None:
+    """Why SLayer cannot reference a ``kind`` (dataset, field, metric, relationship) named ``name``; ``None`` if it can."""
+    checks = {"dataset": lambda: _validate_dataset_name(name, "Dataset"),
+              "field": lambda: _validate_field_name(name, "Field"),
+              "metric": lambda: check_metric_name(name, what="DatasetMetric name"),
+              "relationship": lambda: _validate_dataset_name(name, "Relationship")}
+    try:
+        checks[kind]()
+    except ValueError as exc:
+        return str(exc).strip().splitlines()[0]
+    return None
 
 
 def is_base_field_sql(sql: str | None) -> bool:
@@ -286,13 +308,34 @@ def _check_one_expression(*, field: str, sql: str) -> None:
         raise FieldSqlStatementError(field=field, sql=sql)
 
 
+def listed(member: Any) -> bool:
+    """Whether a field or metric appears in listings: it is not ``hidden``. Hidden is never access control; a hidden
+    member stays queryable and referable."""
+    return not member.hidden
+
+
+_VOCABULARIES: dict[str, tuple[str, ...]] = {
+    "default_aggregation": get_args(DefaultAggregation), "default_time_granularity": get_args(DefaultTimeGranularity),
+    "desired_direction": get_args(DesiredDirection),
+}
+
+
+def in_vocabulary(value: Any, *, info: ValidationInfo, owner: str) -> Any:
+    """``value`` of the Ossie vocabulary attribute ``info.field_name``; refused naming the entity and the value."""
+    allowed = _VOCABULARIES[str(info.field_name)]
+    if value is None or value in allowed:
+        return value
+    name = info.data.get("name")
+    raise ValueError(f"{owner} {name!r}: {info.field_name} {value!r} is not one of {', '.join(allowed)}")
+
+
 class DatasetField(DatasetPart):
     """A row-level field, usable per-query as a GROUP BY dimension or an aggregation metric."""
     name: str
     expression: Expression | None = Field(
         default=None,
         description=(
-            "The field's definition: portable SQL as a string (shorthand for {sql: ...}), or {sql, dialects: "
+            "The field's definition: portable SQL as a string (shorthand for {sql: ...}), or {sql, nonportable_dialects: "
             "[{dialect, expression}]}. A bare name reads the source column, dataset.field reads a field. Unset reads "
             "the source column of the field's name."
         ),
@@ -327,8 +370,13 @@ class DatasetField(DatasetPart):
     primary_key: bool = False
     unique: bool = False  # single-field uniqueness; a sole primary key implies it, a composite member does not
     description: str | None = None
-    label: str | None = None
-    hidden: bool = False
+    label: str | None = Field(default=None, description="The display label (Ossie `display_name`).")
+    hidden: bool = Field(default=False, description="Left out of listings; still queryable. Not access control.")
+    group_labels: list[str] | None = Field(default=None, description="UI groups, such as folders.")
+    default_aggregation: DefaultAggregation | None = Field(
+        default=None, description="The aggregation to suggest; never restricts or applies one.")
+    default_time_granularity: DefaultTimeGranularity | None = Field(
+        default=None, description="The time bucket to suggest; never buckets a query.")
     format: NumberFormat | None = None
     granularity: GranularitySpec | None = Field(
         default=None,
@@ -403,6 +451,11 @@ class DatasetField(DatasetPart):
     def _validate_name(cls, v: str) -> str:
         return _validate_field_name(v, "Field")
 
+    @field_validator("default_aggregation", "default_time_granularity", mode="before")
+    @classmethod
+    def _check_vocabulary(cls, v: Any, info: ValidationInfo) -> Any:
+        return in_vocabulary(v, info=info, owner="Field")
+
     @field_validator("filter")
     @classmethod
     def _validate_filter_predicate(cls, v: Optional[str]) -> Optional[str]:
@@ -413,9 +466,9 @@ class DatasetField(DatasetPart):
 
     @model_validator(mode="after")
     def _validate_sql_expression(self) -> "DatasetField":
-        if isinstance(self.expression, ExpressionObject) and not self.expression.sql and not self.expression.dialects:
+        if isinstance(self.expression, ExpressionObject) and not self.expression.sql and not self.expression.nonportable_dialects:
             raise FieldExpressionError(owner=f"Field {self.name!r}", reason="its expression has neither sql nor a "
-                                       "dialects entry.")
+                                       "nonportable_dialects entry.")
         for native in self.native_texts:
             _check_one_expression(field=self.name, sql=native)
         return self
@@ -423,7 +476,7 @@ class DatasetField(DatasetPart):
     @property
     def native_texts(self) -> list[str]:
         """Every native SQL text the field carries: its dialect entries and a deprecated ``sql``."""
-        entries = (self.expression.dialects or []) if isinstance(self.expression, ExpressionObject) else []
+        entries = (self.expression.nonportable_dialects or []) if isinstance(self.expression, ExpressionObject) else []
         return [*(e.expression for e in entries), *([self.sql] if self.sql is not None else [])]
 
     @property
@@ -742,12 +795,17 @@ class DatasetMetric(MetricBase, DatasetPart):
     _TEXT: ClassVar[str] = "expression"
     expression: Expression = Field(
         description=(
-            "Same syntax as the query object's metrics, as a string or {sql, dialects}; only sql (or an "
-            "OSSIE_SQL_2026 entry) is evaluated. source.x reads the dataset's source column."
+            "Same syntax as the query object's metrics, as a string or {sql, nonportable_dialects}; only sql is "
+            "evaluated. source.x reads the dataset's source column."
         ),
     )
     name: str = Field(description="The metric's name; queries, filters and order reference it.")
-    label: str | None = None
+    label: str | None = Field(default=None, description="The display label (Ossie `display_name`).")
+    # Dumped only when set, so a metric dumps as written.
+    hidden: bool = Field(default=False, exclude_if=lambda v: v is False,
+                         description="Left out of listings; still queryable. Not access control.")
+    group_labels: list[str] | None = Field(default=None, description="UI groups, such as folders.")
+    desired_direction: DesiredDirection | None = Field(default=None, description="Whether a higher value is better.")
     description: str | None = None
     datatype: DataType | None = None
     meta: dict[str, Any] | None = None
@@ -763,6 +821,11 @@ class DatasetMetric(MetricBase, DatasetPart):
     def _validate_name(cls, v: str) -> str:
         return check_metric_name(v, what="DatasetMetric name")
 
+    @field_validator("desired_direction", mode="before")
+    @classmethod
+    def _check_vocabulary(cls, v: Any, info: ValidationInfo) -> Any:
+        return in_vocabulary(v, info=info, owner="Metric")
+
     @model_validator(mode="after")
     def _require_portable_text(self) -> "DatasetMetric":
         if self.load_warning is not None:
@@ -771,7 +834,7 @@ class DatasetMetric(MetricBase, DatasetPart):
         if text is None:
             carried = ", ".join(dialect_tokens(self.expression)) or "none"
             raise FieldExpressionError(owner=f"Metric {self.name!r}", reason=f"has no portable sql (dialects carried: "
-                                       f"{carried}); only sql or an OSSIE_SQL_2026 entry is evaluated.")
+                                       f"{carried}); only sql is evaluated.")
         return self
 
     @property
@@ -780,7 +843,7 @@ class DatasetMetric(MetricBase, DatasetPart):
         text = portable_text(self.expression)
         if text is None:
             assert self.load_warning is not None  # validated
-            entries = self.expression.dialects if isinstance(self.expression, ExpressionObject) else None
+            entries = self.expression.nonportable_dialects if isinstance(self.expression, ExpressionObject) else None
             return next((e.expression for e in entries or []), "")
         return text
 
@@ -968,6 +1031,12 @@ def aggregation_definition(*, owner: "SlayerDataset | None", agg: str) -> Aggreg
     return None if name is None else next(a for a in declared if a.name == name)
 
 
+def builtin_case_warnings(dataset: "SlayerDataset") -> list[BuiltinAggregationCaseWarning]:
+    """One warning per aggregation of ``dataset`` whose name equals a built-in's only without case."""
+    return [BuiltinAggregationCaseWarning(dataset=dataset.name, aggregation=a.name, builtin=a.name.lower())
+            for a in dataset.aggregations if a.name.lower() in BUILTIN_AGGREGATIONS and a.name != a.name.lower()]
+
+
 def shadows_library_function(aggregation: Aggregation) -> bool:
     """Whether ``aggregation`` takes a Mode-B function or function-spelling name."""
     return aggregation.name.lower() in RESERVED_SCALAR_NAMES
@@ -1135,8 +1204,6 @@ class DatasetRelationship(DatasetPart):
     _query_local: bool = PrivateAttr(default=False)
     # Runtime-only: a stage edge inherited on pass-through keys, with the edge it derives from.
     _inherited_from: RelationshipOrigin | None = PrivateAttr(default=None)
-    # Runtime-only: the ``from`` dataset of the semantic-model document relationship it stands for.
-    _document_from: str | None = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -1168,15 +1235,6 @@ class DatasetRelationship(DatasetPart):
     def as_inherited(self, origin: RelationshipOrigin) -> "DatasetRelationship":
         out = self.model_copy()
         out._inherited_from = origin
-        return out
-
-    @property
-    def document_from(self) -> str | None:
-        return self._document_from
-
-    def from_document(self, from_dataset: str) -> "DatasetRelationship":
-        out = self.model_copy()
-        out._document_from = from_dataset
         return out
 
     @field_validator("name")
@@ -1402,6 +1460,8 @@ class SlayerDataset(DatasetPart):
     # Runtime-only (never persisted): a query stage's user spelling in relationship paths.
     # Runtime-only: a document dataset as it was read, the base a save merges its changes from.
     _read_as: "SlayerDataset | None" = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
+    #: The version each stored stage was written at, when read from a document's ``SLAYER`` entry.
+    _stage_versions: tuple[int | None, ...] = PrivateAttr(default=())  # NOSONAR(S5890) — pydantic PrivateAttr
     _spelling: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor; the attribute holds str | None
     # Runtime-only: this dataset is the P factor of a ``time_spine × P`` population.
     _population_spine: bool = PrivateAttr(default=False)
@@ -1435,6 +1495,16 @@ class SlayerDataset(DatasetPart):
     # Runtime-only: key sets unique by construction (a stage's grain, a per-query row number).
     _constructed_keys: tuple[tuple[str, ...], ...] = PrivateAttr(default=())
     _singleton: bool = PrivateAttr(default=False)
+
+    @property
+    def stage_versions(self) -> tuple[int | None, ...]:
+        return self._stage_versions
+
+    def with_stage_versions(self, versions: tuple[int | None, ...]) -> "SlayerDataset":
+        """This dataset recording the version each of its stored stages was written at."""
+        out = self.model_copy()
+        out._stage_versions = versions
+        return out
 
     @property
     def constructed_keys(self) -> list[list[str]]:
@@ -1757,6 +1827,16 @@ class SlayerDataset(DatasetPart):
             return self.default_time_dimension
         temporal = [c.name for c in self.fields if c.datatype in TEMPORAL_DATATYPES]
         return temporal[0] if len(temporal) == 1 else None
+
+    @property
+    def listed_fields(self) -> list[DatasetField]:
+        """The fields every listing shows (``listed``)."""
+        return [f for f in self.fields if listed(f)]
+
+    @property
+    def listed_metrics(self) -> list[DatasetMetric]:
+        """The metrics every listing shows (``listed``)."""
+        return [m for m in self.metrics if listed(m)]
 
     def get_field(self, name: str, *, quoted: bool = False, exact: bool = False) -> DatasetField | None:
         """The field ``name`` reaches (``slayer.core.names.match_name``)."""

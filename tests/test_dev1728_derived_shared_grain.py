@@ -212,7 +212,7 @@ class TestForwardDerivedGrainShape:
             population="orders_x",
             dimensions=["customers_v2.deep_pop"],
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["customers_v2.deep_pop > 50"],
+            filters=["customers_v2.deep_pop > 50"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -502,7 +502,7 @@ class TestUnchangedBehaviourGuards:
         query = SlayerQuery(
             population="orders_x",
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["customers_v2.deep_pop > 1"],
+            filters=["customers_v2.deep_pop > 1"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -587,7 +587,7 @@ def _sqlite_datasets() -> "list[SlayerDataset]":
                 DatasetField(name="lifetime_value", datatype=DataType.FLOAT),
                 DatasetField(name="signup_at", datatype=DataType.DATETIME),
                 DatasetField(name="ltv_x2", expression="lifetime_value * 2", datatype=DataType.FLOAT),
-                DatasetField(name="ltv_third", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="lifetime_value / 3.0")]), datatype=DataType.INTEGER),
+                DatasetField(name="ltv_third", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="lifetime_value / 3.0")]), datatype=DataType.INTEGER),
                 DatasetField(name="deep_pop", expression="regions.population", datatype=DataType.FLOAT),
             ],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
@@ -750,7 +750,7 @@ class TestDerivedGrainExecution:
             population="orders_x",
             dimensions=["customers_v2.deep_pop"],
             metrics=[QueryMetric(metric="last(customers_v2.lifetime_value, customers_v2.signup_at)")],
-            filter=["customers_v2.lifetime_value < 25"],
+            filters=["customers_v2.lifetime_value < 25"],
         ))
         by_pop = {r["customers_v2.deep_pop"]: r for r in resp.data}
         key = "customers_v2.lifetime_value_last_signup_at"

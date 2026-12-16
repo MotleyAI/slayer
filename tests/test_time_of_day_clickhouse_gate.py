@@ -32,15 +32,15 @@ TIME_QUERIES: dict[str, SlayerQuery] = {
     "try-cast": q(dimensions=[d("TRY_CAST(shifts.label AS TIME)")]),
     "literal": q(dimensions=[d("TIME '10:30:00'")]),
     "clock": q(dimensions=[d("current_time()")]),
-    "keyword": q(dimensions=["shifts.id"], filter=["CAST(shifts.created_at AS TIME) < CURRENT_TIME"]),
+    "keyword": q(dimensions=["shifts.id"], filters=["CAST(shifts.created_at AS TIME) < CURRENT_TIME"]),
     "field": q(dimensions=["shifts.starts_at"]),
-    "filter": q(dimensions=["shifts.id"], filter=["shifts.starts_at >= '09:00'"]),
+    "filter": q(dimensions=["shifts.id"], filters=["shifts.starts_at >= '09:00'"]),
     "aggregate": q(metrics=[m("min(shifts.starts_at)")]),
     "part": q(dimensions=[d("date_part('hour', shifts.starts_at)")]),
     "order": q(dimensions=["shifts.id"], order=[{"field": "shifts.ends_at"}]),
     "to-text": q(dimensions=[d("CAST(shifts.starts_at AS VARCHAR)")]),
 }
-NO_TIME = q(dimensions=["shifts.label"], metrics=[m("sum(shifts.amount)")], filter=["shifts.created_at >= '2024-01-16'"])
+NO_TIME = q(dimensions=["shifts.label"], metrics=[m("sum(shifts.amount)")], filters=["shifts.created_at >= '2024-01-16'"])
 MODES = ["dry_run", "explain", "execute"]
 
 

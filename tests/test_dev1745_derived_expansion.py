@@ -79,7 +79,7 @@ def _orders() -> SlayerDataset:
             # --- controls: same reference inside a larger expression ---
             DatasetField(name="deep_pop_compound", expression="customers.regions.pop_x2 * 1",
                    datatype=DataType.FLOAT),
-            DatasetField(name="deep_pop_paren", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression="(customers.regions.pop_x2)") for d in ("DUCKDB", "POSTGRES")]),
+            DatasetField(name="deep_pop_paren", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="(customers.regions.pop_x2)") for d in ("DUCKDB", "POSTGRES")]),
                    datatype=DataType.FLOAT),
         ],
         relationships=[DatasetRelationship(
@@ -199,7 +199,7 @@ class TestDerivedOfDerivedEmission:
             "population": "orders",
             "dimensions": [{"field": "orders.status", "alias": "status"}],
             "metrics": [{"metric": "sum(orders.amount)", "alias": "m0"}],
-            "filter": ["orders.deep_pop > 100"],
+            "filters": ["orders.deep_pop > 100"],
         }))
         assert "pop_x2" not in sql, f"dangling derived reference:\n{sql}"
         assert "customers__regions.population" in sql

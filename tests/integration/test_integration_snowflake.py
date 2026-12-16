@@ -78,6 +78,7 @@ from tests._dev2018_fixtures import (
 )
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
+from tests.integration._json_cells import check_json_cells
 from tests.integration._one_request import MARKERS, PATHS, assert_one_request_each, run_three
 from tests.integration import _dev2458_matrix as dev2458
 from tests import _dev2530_fixtures as dev2530
@@ -427,7 +428,7 @@ def test_dev1933_regex_literal_model_column(sf_storage_with_datasets: StorageBac
     assert orders is not None
     run_sync(sf_storage_with_datasets.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
         *orders.fields,
-        DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(dialect="SNOWFLAKE", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]),
+        DatasetField(name="rx", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SNOWFLAKE", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]),
                datatype=DataType.FLOAT),
     ]})))
     result = run_sync(engine.execute(SlayerQuery(
@@ -990,7 +991,7 @@ def test_dev1645_mixed_case_column_executes(sf_dev1645_storage) -> None:
     result = run_sync(engine.execute(SlayerQuery(
         population="dev1645_accounts",
         metrics=[QueryMetric(metric="count(dev1645_accounts.*)", alias="cnt")],
-        filter=["dev1645_accounts.is_inactive == True"],
+        filters=["dev1645_accounts.is_inactive == True"],
     )))
     assert result.data[0]["cnt"] == 2
 
@@ -1613,3 +1614,10 @@ async def test_the_name_equality_follows_the_session_parameter(sf_ignoring_case:
 async def test_the_name_equality_is_exact_by_default(sf_datasource: DatasourceConfig) -> None:
     equality = await _sf_name_equality(sf_datasource)
     assert equality.schema_key("Mixed") != equality.schema_key("MIXED")
+
+
+def test_json_column_cells_are_the_servers_json_text(sf_datasource: DatasourceConfig) -> None:
+    check_json_cells(
+        sf_datasource,
+        "SELECT PARSE_JSON('{\"a\":1}') AS o, PARSE_JSON('null') AS jn, NULL::VARIANT AS sn",
+    )

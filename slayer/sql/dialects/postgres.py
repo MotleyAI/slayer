@@ -7,6 +7,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
+import sqlalchemy as sa
+import sqlalchemy.event as sa_event
 from pydantic import Field
 from sqlalchemy.engine.url import URL
 from sqlglot import exp
@@ -61,6 +63,8 @@ if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
 
 _NUMERIC_OID = 1700
+_TEXT_ARRAY_OID = 1009
+_JSON_ARRAY_OIDS = (199, 3807)  # json[], jsonb[]
 
 # Every transaction read-only from connection start: libpq's ``options``, else a settings argument per driver.
 _READ_ONLY_OPTION = "-c default_transaction_read_only=on"
@@ -244,6 +248,17 @@ class PostgresDialect(SqlDialect):
     def describe_cursor_column(self, description_row: Sequence[Any]) -> ResultColumnType | None:
         return describe_pg_cursor_column(description_row)
 
+    def keep_json_text(self, engine: sa.Engine) -> None:
+        """pg8000 decodes ``json[]`` / ``jsonb[]`` past SQLAlchemy's JSON hook: it reads them as text arrays."""
+        if engine.dialect.driver != "pg8000":
+            return
+
+        @sa_event.listens_for(engine, "connect")
+        def _slayer_json_arrays_as_text(dbapi_connection: Any, _record: Any) -> None:
+            text_array = dbapi_connection.pg_types[_TEXT_ARRAY_OID]
+            for oid in _JSON_ARRAY_OIDS:
+                dbapi_connection.register_in_adapter(oid, text_array)
+
     def read_only_engine_args(
         self, *, url: URL, datasource: DatasourceConfig, connect_args: Mapping[str, Any],
     ) -> ReadOnlyEngineArgs:
@@ -393,6 +408,10 @@ class PostgresDialect(SqlDialect):
         fits = exp.LT(this=exp.Abs(this=exact.copy()), expression=exp.Literal.number("1e308"))
         read = exp.Cast(this=exact, to=exp.DataType.build("DOUBLE PRECISION"))
         return self._valid_json(value, case((exp.And(this=number, expression=fits), read)), native=native)
+
+    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+        """A DOUBLE takes the exact-tie form: its ``numeric`` cast keeps only 15 digits."""
+        return self.exact_tie_round(value, digits) if floating else None
 
     def round_half_away(self, value: Expression, digits: int) -> Expression:
         """``round(double precision)`` breaks a tie to even, and a double reaches ``numeric`` through 15 digits:

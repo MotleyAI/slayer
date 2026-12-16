@@ -9,10 +9,11 @@ from typing import Any
 
 import pytest
 
+from slayer.core.enums import DataType
 from slayer.core.errors import QueryTypeError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._ossie_functions_fixtures import (
-    BACKENDS, assert_twins, by_id, emit_fn, fn_body, fn_engine, fn_query, named, refusal,
+    BACKENDS, assert_twins, by_id, emit_fn, fn_body, fn_dataset, fn_engine, fn_query, named, refusal,
 )
 from tests._ossie_gate import TIER1
 
@@ -102,7 +103,11 @@ class TestTrunc:
     @pytest.mark.parametrize("name", ["round", "trunc"])
     async def test_postgres_numeric_digits_kept(self, name: str) -> None:
         # NUMERIC holds 16383 fractional digits.
-        sql = await emit_fn(fn_query(f"{name}(fn.x, 16383)"), dialect="postgres")
+        # A DOUBLE rounded past 308 digits is itself, so round's case reads an exact x.
+        dataset = fn_dataset()
+        dataset.fields = [f.model_copy(update={"datatype": DataType.DECIMAL}) if f.name == "x" and name == "round" else f
+                          for f in dataset.fields]
+        sql = await emit_fn(fn_query(f"{name}(fn.x, 16383)"), dialect="postgres", datasets=[dataset])
         assert "16383" in sql, sql
 
     @pytest.mark.parametrize("dialect", ["trino", "presto", "duckdb"])

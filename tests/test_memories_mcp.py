@@ -280,7 +280,7 @@ class TestSaveMemoryQuery:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="sum(orders.amount)")],
-            filter=["orders.status = 'paid'"],
+            filters=["orders.status = 'paid'"],
         )
         result = await _call(
             mcp_server,

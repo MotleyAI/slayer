@@ -2045,9 +2045,17 @@ def _aggregate_integer_valued(key: AggregateKey, *, field_type: FieldTypeFn) -> 
     )
 
 
-def _scalar_integer_valued(key: ScalarCallKey, *, field_type: FieldTypeFn) -> bool:
+def scalar_result_type(key: ScalarCallKey) -> Optional[DataType]:
+    """The type ``key`` returns whatever its operands, when its function fixes one (``date_part('epoch', …)`` a FLOAT)."""
+    if key.name == "date_part" and key.args and isinstance(key.args[0], LiteralKey) \
+            and key.args[0].value == DatePart.EPOCH.value:
+        return DataType.FLOAT
     spec = SCALAR_SPECS.get(key.name)
-    if spec is not None and spec.result is DataType.INTEGER:
+    return None if spec is None else spec.result
+
+
+def _scalar_integer_valued(key: ScalarCallKey, *, field_type: FieldTypeFn) -> bool:
+    if scalar_result_type(key) is DataType.INTEGER:
         return True
     if key.name not in _INT_SCALARS and key.name not in _VALUE_ARG_SCALARS:
         return False
@@ -2445,9 +2453,9 @@ def _int_scalar_type(
 def _scalar_value_type(
     key: ScalarCallKey, *, field_type: FieldTypeFn, aggregate_type: Optional[AggregateTypeFn] = None,
 ) -> Optional[DataType]:
-    spec = SCALAR_SPECS.get(key.name)
-    if spec is not None and spec.result is not None:
-        return spec.result
+    result = scalar_result_type(key)
+    if result is not None:
+        return result
     types = {value_type(a, field_type=field_type, aggregate_type=aggregate_type) for a in _returned_args(key)}
     return types.pop() if len(types) == 1 else None
 

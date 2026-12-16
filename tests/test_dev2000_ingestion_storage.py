@@ -166,7 +166,7 @@ MYSQL = DatasourceConfig(name=DS, type="mysql", host="localhost", database="db")
 NO_ZONE_QUERY = SlayerQuery.model_validate({
     "population": "events", "metrics": [{"metric": "count(events.*)", "alias": "n"}],
     "time_dimensions": [{"field": "events.created_at", "granularity": "month"}],
-    "filter": ["events.created_at >= '2025-01-01 00:00:00'", "events.created_at < now()"],
+    "filters": ["events.created_at >= '2025-01-01 00:00:00'", "events.created_at < now()"],
 })
 # The SQL of ``NO_ZONE_QUERY`` over ``created_at`` typed DateTime with db_type TIMESTAMP, before the upgrade existed.
 NO_ZONE_SQL = (
@@ -191,7 +191,7 @@ async def _v30_store(tmp_path: Path, *, backend: str, datasource: DatasourceConf
 
 
 def test_the_dataset_version_is_bumped() -> None:
-    assert CURRENT_VERSIONS["SlayerModel"] == 33
+    assert CURRENT_VERSIONS["SlayerModel"] == 34
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

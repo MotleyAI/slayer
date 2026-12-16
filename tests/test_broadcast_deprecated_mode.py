@@ -13,11 +13,9 @@ import json
 import tempfile
 import warnings
 from collections.abc import AsyncGenerator, AsyncIterator
-from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -45,6 +43,7 @@ from tests._deprecated_input_helpers import (
 )
 from tests._dev1840_fixtures import make_exec_engine
 from tests._stored_upgrade_fixtures import rev_query
+from tests._stored_format_fixtures import hand_edit_stage
 
 B = "broadcast"
 SAVED_B = "by_status_b"
@@ -239,7 +238,7 @@ class TestEveryRun:
 
     async def test_runtime_variables_keep_the_report(self, engine: SlayerQueryEngine) -> None:
         with recorded():
-            query = SlayerQuery.model_validate({**CROSS_B, "filter": ["orders.status = '{s}'"]})
+            query = SlayerQuery.model_validate({**CROSS_B, "filters": ["orders.status = '{s}'"]})
         response = await engine.execute(query, variables={"s": "ok"})
         assert len(deprecated_in(response.warnings)) == 1
 
@@ -307,10 +306,7 @@ def _store_broadcast_stage(engine: SlayerQueryEngine) -> None:
     assert isinstance(engine.storage, EngineStorage)
     storage = engine.storage.inner
     assert isinstance(storage, YAMLStorage)
-    path = next(Path(storage.base_dir).glob(f"models/*/{SAVED}.yaml"))
-    doc = yaml.safe_load(path.read_text())
-    doc["source_queries"][0]["to_many_handling"] = B
-    path.write_text(yaml.safe_dump(doc))
+    hand_edit_stage(storage.base_dir, SAVED, {"to_many_handling": B}, reader="sqlite")
 
 
 class TestStoredStage:
@@ -368,7 +364,7 @@ class TestStoredStage:
 
 REFINEMENTS = {
     "sets_broadcast": (SAVED, {"to_many_handling": B}, 1),
-    "inherits_broadcast": (SAVED_B, {"filter": ["orders.status = 'ok'"]}, 1),
+    "inherits_broadcast": (SAVED_B, {"filters": ["orders.status = 'ok'"]}, 1),
     "overrides_to_associate": (SAVED_B, {"to_many_handling": "associate"}, 0),
 }
 
@@ -581,7 +577,7 @@ class TestConcreteReplacement:
 POSITIONS: dict[str, dict[str, Any]] = {
     "aliased": {"metrics": [{"metric": "sum(customers.spend)", "alias": "total_spend"}]},
     "repeated_in_a_composite": {"metrics": [{"metric": "sum(customers.spend) + sum(customers.spend)", "alias": "twice"}]},
-    "filter_only": {"metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filter": ["sum(customers.spend) > 100"]},
+    "filter_only": {"metrics": [{"metric": "count(orders.*)", "alias": "n"}], "filters": ["sum(customers.spend) > 100"]},
     "order_only": {"metrics": [{"metric": "count(orders.*)", "alias": "n"}], "order": [{"field": "sum(customers.spend)", "direction": "desc"}]},
 }
 

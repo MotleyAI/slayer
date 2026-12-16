@@ -809,7 +809,7 @@ class TestCascadeRules:
                 SlayerQuery.model_validate({
                     "population": "orders",
                     "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}],
-                    "filter": ["sum(orders.amount) > 100"],
+                    "filters": ["sum(orders.amount) > 100"],
                 }),
             ],
         )
@@ -1342,7 +1342,7 @@ class TestValidateModelsSqliteProbe:
                     name="id", expression="id", datatype=DataType.INTEGER, primary_key=True,
                 ),
                 DatasetField(name="tempstabidx", expression="tempstabidx", datatype=DataType.INTEGER),
-                DatasetField(name="doubled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="tempstabidx * 2")]), datatype=DataType.INTEGER),
+                DatasetField(name="doubled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="tempstabidx * 2")]), datatype=DataType.INTEGER),
             ],
         )
         result = await engine.validate_datasets(data_source="ds")

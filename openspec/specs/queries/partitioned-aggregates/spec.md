@@ -1786,6 +1786,40 @@ Values below are on the DEV-2119 `orders` fixture (Paris EU 10, Berlin EU 20, NY
   `max(sum(orders.amount, partition_by=orders.city), partition_by=sum(orders.amount, partition_by=orders.status))`
 - **THEN** each fails at plan time with the typed partition-key error naming the key, never an internal error
 
+#### Scenario: A key aggregate carrying its own attached parameter
+- **WHEN** a query over `[orders.region]`, on an `orders` table holding North ok 45, North ok 20, North new 20,
+  North ok 20, South new 25, South ok 25 and South ok 60 (region, status, amount), names the key
+  `K = weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=orders.status), partition_by=orders.region)`
+  and selects `sum(orders.amount, partition_by=K)`, and separately
+  `weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=K))`
+- **THEN** the first returns North 105 and South 110 and the second North 105/4 and South 110/3 on SQLite and DuckDB —
+  `K` is North 15350/555 and South 15575/385, so each region keeps its own partition — and the same values when `K` is
+  spelled without its own `partition_by=`, taking the query grain
+
+#### Scenario: A key aggregate carrying its own parameter in every consumer position
+- **WHEN** the same query over `[orders.region]` with the measure `count(orders.*)` filters
+  `sum(orders.amount, partition_by=K) > 107`, separately orders by `sum(orders.amount, partition_by=K)` descending,
+  separately filters `weighted_avg(orders.amount, weight=sum(orders.amount, partition_by=K)) > 30`, separately selects
+  `K` and `sum(orders.amount, partition_by=K)` as two measures, and separately declares `K` as a computed dimension
+  beside each of these
+- **THEN** each filter keeps only South with `count(orders.*)` 3, the order lists South then North, the two measures
+  return `K` North 15350/555 and South 15575/385 beside North 105 and South 110, and declaring `K` as a computed
+  dimension changes none of these values
+
+#### Scenario: A key aggregate carrying its own parameter inside an expression key
+- **WHEN** the same query over `[orders.region]` selects
+  `sum(orders.amount, partition_by=CASE WHEN K > 20 THEN 1 ELSE 0 END)`
+- **THEN** both regions fall in one partition and it returns North 215 and South 215 on SQLite and DuckDB
+
+#### Scenario: A key aggregate at exactly the query grain computes in the reading plan
+- **WHEN** the same query over `[orders.region]` selects `K` alone
+- **THEN** it returns North 15350/555 and South 15575/385, computed in the plan that reads it with no separate producer
+  for it, its SQL unchanged
+
+#### Scenario: A key aggregate carrying its own parameter the query grain does not determine keeps its error
+- **WHEN** the same `orders` table is queried over `[orders.status]` selecting `sum(orders.amount, partition_by=K)`
+- **THEN** it fails at plan time with the typed partition-key error naming `K`, never an internal error
+
 ### Requirement: A dataset as a partition key is its row identity
 
 A `partition_by=` key of an aggregation or of a rank-family transform written `D.*`, or `A.<route>.*` reaching dataset `D`, SHALL stand for `D`'s primary-key fields, each reached by the same path as `D`; a composite primary key SHALL stand for all of its fields. Grain, attribution and association SHALL treat these keys exactly as the same fields written out. A key written `D` or `A.<route>` that is no name the query declares, no model-scoped metric and no field, and that names a dataset or reaches one, SHALL be read as its star form, and the response SHALL carry one `DATASET_PARTITION_KEY` normalization warning naming the written key and its star form. A dataset key whose dataset declares no primary key SHALL fail with `PartitionKeyWithoutPrimaryKeyError` naming the dataset and suggesting declaring `primary_key` on it; a keyless dataset's other uses SHALL behave as before.

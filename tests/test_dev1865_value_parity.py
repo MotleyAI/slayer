@@ -29,7 +29,7 @@ async def _twin_query_law(engine, *, dims, value_expression, threshold, td=None)
         base["time_dimensions"] = td
     display = [QueryMetric(metric="sum(orders.amount)", alias="s")]
     filtered = (await engine.execute(q(
-        **base, metrics=display, filter=[f"{value_expression} > {threshold}"],
+        **base, metrics=display, filters=[f"{value_expression} > {threshold}"],
     ))).data
     twin = (await engine.execute(q(
         **base, metrics=display + [QueryMetric(metric=value_expression, alias="e")],
@@ -90,7 +90,7 @@ class TestNullPredicateDropsRow:
         filtered = (await exec_engine.execute(q(
             dimensions=["orders.region"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="s")],
-            filter=["sum(orders.nomatch) > 0"],
+            filters=["sum(orders.nomatch) > 0"],
         ))).data
         assert filtered == []
 
@@ -108,7 +108,7 @@ class TestPositionSupportCannotLag:
         as_filter = (await exec_engine.execute(q(
             dimensions=dims,
             metrics=[QueryMetric(metric="sum(customers.spend)", alias="sp")],
-            filter=[f"{expr} > 100"],
+            filters=[f"{expr} > 100"],
         ))).data
         assert 0 < len(as_filter) <= len(as_measure)
         ordered = (await exec_engine.execute(q(

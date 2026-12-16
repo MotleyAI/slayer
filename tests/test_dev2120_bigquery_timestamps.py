@@ -29,7 +29,7 @@ def _zoned_lib() -> SlayerDataset:
 
 
 async def _sql(expr: str, *, dialect: str = "bigquery", filtered: bool = False, zoned: bool = False) -> str:
-    query = lib_query(filter=[expr]) if filtered else lib_query(expr)
+    query = lib_query(filters=[expr]) if filtered else lib_query(expr)
     sql = await emit_lib(query, dialect=dialect, datasets=[_zoned_lib()] if zoned else None)
     return " ".join(sql.upper().split())
 
@@ -83,7 +83,7 @@ class TestZonedColumn:
 
     async def test_a_stage_reads_the_zoned_column_naive(self) -> None:
         s1 = SlayerQuery.model_validate({"name": "s1", "population": "lib", "dimensions": ["lib.id", "lib.ts"]})
-        root = SlayerQuery.model_validate({"population": "s1", "dimensions": ["s1.id"], "filter": ["s1.ts < now()"]})
+        root = SlayerQuery.model_validate({"population": "s1", "dimensions": ["s1.id"], "filters": ["s1.ts < now()"]})
         sql = " ".join((await _engine_generate(query=[s1, root], dataset=_zoned_lib(), dialect="bigquery")).upper().split())
         assert "CAST(LIB.TS AS DATETIME) AS `LIB___TS`" in sql, sql
         assert "WHERE S1.`TS` < CURRENT_DATETIME()" in sql, sql
@@ -124,7 +124,7 @@ class TestZonedColumnReadsNaive:
     async def test_derived_aggregate_source_reads_naive_once(self) -> None:
         base = _zoned_lib()
         model = base.model_copy(update={"fields": [*base.fields, DatasetField(
-            name="ts_shifted", expression=ExpressionObject(dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(ts, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME_TZ, db_type="TIMESTAMP")]})
+            name="ts_shifted", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(ts, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME_TZ, db_type="TIMESTAMP")]})
         query = SlayerQuery.model_validate({"population": "lib", "metrics": [{"metric": "max(lib.ts_shifted)",
                                                                                  "alias": "agg_v"}]})
         sql = " ".join((await _engine_generate(query=query, dataset=model, dialect="bigquery")).upper().split())
@@ -144,7 +144,7 @@ class TestZonedColumnReadsNaive:
     async def test_derived_time_column_reads_naive(self) -> None:
         base = _zoned_lib()
         model = base.model_copy(update={"fields": [*base.fields, DatasetField(
-            name="ts_shifted", expression=ExpressionObject(dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(ts, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME_TZ, db_type="TIMESTAMP")]})
+            name="ts_shifted", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(ts, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME_TZ, db_type="TIMESTAMP")]})
         query = SlayerQuery.model_validate({"population": "lib", "metrics": [{"metric": "count(lib.*)"}],
                                             "time_dimensions": [{"field": "lib.ts_shifted", "granularity": "month"}]})
         sql = " ".join((await _engine_generate(query=query, dataset=model, dialect="bigquery")).upper().split())
@@ -159,7 +159,7 @@ class TestZonedColumnReadsNaive:
             DatasetRelationship(to="b", from_columns=["at"], to_columns=["bt"])], fields=[
             DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="at", expression="at_raw", datatype=DataType.DATETIME_TZ, db_type="TIMESTAMP"),
-            DatasetField(name="ts_shifted", expression=ExpressionObject(dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(at_raw, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME)])
+            DatasetField(name="ts_shifted", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="BIGQUERY", expression="TIMESTAMP_ADD(at_raw, INTERVAL 1 HOUR)")]), datatype=DataType.DATETIME)])
         b = SlayerDataset(name="b", sql_table="b", data_source="test", fields=[
             DatasetField(name="bt", datatype=DataType.DATETIME if target_db_type is None else DataType.DATETIME_TZ,
                          db_type=target_db_type, primary_key=True),

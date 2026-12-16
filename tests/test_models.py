@@ -1689,7 +1689,7 @@ class TestSubstituteVariables:
         q = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": ["count(orders.*)"],
-            "filter": ["status = '{val}'"],
+            "filters": ["status = '{val}'"],
             "variables": {"val": "completed"},
         })
         assert q.variables == {"val": "completed"}

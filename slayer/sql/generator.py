@@ -47,7 +47,7 @@ from slayer.core.enums import RANK_FAMILY_TRANSFORMS
 from slayer.core.field_expression import portable_text
 from slayer.core.granularity import CustomGranularity, Granularity, granularity_parts, nests_into
 from slayer.core.granularity import bucket_type as granularity_bucket_type
-from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine
+from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine, spine_field
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_zones import CIVIL
 from slayer.core.keys import split_top_level_and, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, is_query_window, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
@@ -134,6 +134,7 @@ from slayer.sql.naming import (
     flat_name,
     key_identifier,
     maybe_quote_ident,
+    nested_window_column,
     internal_result_key,
     next_slot_result_key,
     result_key_from_alias,
@@ -186,7 +187,7 @@ from slayer.sql.render.aggregates import (
 )
 from slayer.sql.render.parse import apply_ast_rewrites, parse_expression, parse_predicate, parse_table
 from slayer.sql.sql_template import SqlTemplate, SqlTemplateError, sql_template
-from slayer.sql.render.row_expr import _literal, bucket_operand, render_bucket
+from slayer.sql.render.row_expr import _literal, bucket_operand, render_bucket, slot_cast_type
 from slayer.sql.render.value_expr import (
     AliasFacilities,
     CompositeFacilities,
@@ -1244,20 +1245,12 @@ class SQLGenerator:
         """The sqlglot dialect name. Read-only — derived from"""
         return self._dialect.sqlglot_name
 
-    def _slot_cast_type(self, slot: ValueSlot) -> Optional[DataType]:
-        """The declared CAST target for ``slot`` — the single funnel for every slot cast site. Without native exact decimals (SQLite), preservation is a no-op; the dialect's declared-cast policy then suppresses temporal casts it cannot store (P2)."""
-        if slot.preserve_native_type and not self._dialect.exact_decimal_native:
-            dt = slot.model_copy(update={"preserve_native_type": False}).cast_type
-        else:
-            dt = slot.cast_type
-        return self._dialect.declared_cast_type(dt)
-
     def _typed_dimension(self, expr: Expression, *, slot: ValueSlot) -> Expression:
         """Computed dimension ``slot``'s value as grouped, displayed and joined back: cast to its type (a cast
         dimension already is its declared type, and a wide unsigned target must stay wide)."""
         if isinstance(slot.key, CastKey):
             return expr
-        return _wrap_cast_for_type(dialect=self._dialect, expr=expr, dt=self._slot_cast_type(slot))
+        return _wrap_cast_for_type(dialect=self._dialect, expr=expr, dt=slot_cast_type(slot, dialect=self._dialect))
 
     def _field_cast_type(self, col: DatasetField) -> Optional[DataType]:
         """The CAST target for derived field ``col``; none when it keeps its native type."""
@@ -2028,7 +2021,7 @@ class SQLGenerator:
             names = list(slot.public_aliases) or [slot.declared_name]
             rendered = render(slot)
             if slot.type is not None:
-                rendered = _wrap_cast_for_type(dialect=self._dialect, expr=rendered, dt=self._slot_cast_type(slot))
+                rendered = _wrap_cast_for_type(dialect=self._dialect, expr=rendered, dt=slot_cast_type(slot, dialect=self._dialect))
             # One column per declared name (C13); as_ copies its child, so the rendered node is safely reused.
             for alias in names:
                 full_alias = (result_key_from_alias(source_relation=source_relation, alias=alias) if slot.public_aliases
@@ -2572,7 +2565,7 @@ class SQLGenerator:
                     # A constant needs no GROUP BY entry (a constant one is refused or read as a position).
                     shown = _wrap_cast_for_type(
                         dialect=self._dialect, expr=_literal(key.value, dialect=self._dialect),
-                        dt=self._slot_cast_type(slot),
+                        dt=slot_cast_type(slot, dialect=self._dialect),
                     )
                     select_columns.append(shown.as_(full_alias, quoted=True))
                     _record_alias(sid, full_alias)
@@ -2616,7 +2609,7 @@ class SQLGenerator:
                 )
                 agg_expr, is_agg = self._build_agg(synth)
                 if is_agg:
-                    agg_expr = _wrap_cast_for_type(dialect=self._dialect, expr=agg_expr, dt=self._slot_cast_type(slot))
+                    agg_expr = _wrap_cast_for_type(dialect=self._dialect, expr=agg_expr, dt=slot_cast_type(slot, dialect=self._dialect))
                     has_aggregation = True
                 select_columns.append(agg_expr.copy().as_(full_alias, quoted=True))
                 _record_alias(sid, full_alias)
@@ -2657,7 +2650,7 @@ class SQLGenerator:
                 ),
             )
             if contains_aggregate(slot.key):
-                composite = _wrap_cast_for_type(dialect=self._dialect, expr=composite, dt=self._slot_cast_type(slot))
+                composite = _wrap_cast_for_type(dialect=self._dialect, expr=composite, dt=slot_cast_type(slot, dialect=self._dialect))
             elif grand_total:
                 composite = _grand_total_value(composite)
             select_columns[idx] = composite.as_(full_alias, quoted=True)
@@ -2993,7 +2986,7 @@ class SQLGenerator:
                     input_type=value_type,
                     dialect=self._dialect,
                 ),
-                dt=_ranked_value_cast_type(self._slot_cast_type(agg_slot)),
+                dt=_ranked_value_cast_type(slot_cast_type(agg_slot, dialect=self._dialect)),
             )
             grain_proj = [
                 RankedGrainProjection(
@@ -3036,7 +3029,7 @@ class SQLGenerator:
                 true=exp.Null(),
             )], default=agg_expr)
         agg_expr = _wrap_cast_for_type(
-            dialect=self._dialect, expr=agg_expr, dt=self._slot_cast_type(agg_slot),
+            dialect=self._dialect, expr=agg_expr, dt=slot_cast_type(agg_slot, dialect=self._dialect),
         )
 
         outer = exp.Select()
@@ -3395,7 +3388,7 @@ class SQLGenerator:
             dialect=self._dialect, expr=build_ranked_pick(
                 value_ref=value_ref, dialect=self._dialect, input_type=value_type,
             ),
-            dt=_ranked_value_cast_type(self._slot_cast_type(agg_slot)),
+            dt=_ranked_value_cast_type(slot_cast_type(agg_slot, dialect=self._dialect)),
         )
         return build_ranked_cte_select(
             inner=inner, grain=grain, pick=pick, agg_alias=full_agg_alias,
@@ -3841,7 +3834,7 @@ class SQLGenerator:
                 expression=spec.expression,
             )
         agg_expr, _ = self._build_agg(level2_spec)
-        agg_expr = _wrap_cast_for_type(dialect=self._dialect, expr=agg_expr, dt=self._slot_cast_type(agg_slot))
+        agg_expr = _wrap_cast_for_type(dialect=self._dialect, expr=agg_expr, dt=slot_cast_type(agg_slot, dialect=self._dialect))
         outer_cols: List[Expr] = [
             self._grouped_display(_base_col(alias), key=grain_key_of[alias]).as_(exp.to_identifier(alias, quoted=True))
             for alias in grain_aliases
@@ -3892,7 +3885,7 @@ class SQLGenerator:
         pick = _wrap_cast_for_type(
             dialect=self._dialect,
             expr=build_ranked_pick(value_ref=exp.column(value_alias), input_type=value_type, dialect=self._dialect),
-            dt=_ranked_value_cast_type(self._slot_cast_type(agg_slot)),
+            dt=_ranked_value_cast_type(slot_cast_type(agg_slot, dialect=self._dialect)),
         )
         outer = exp.Select().select(
             *(self._grouped_display(col(a), key=k).as_(exp.to_identifier(a, quoted=True))
@@ -4254,7 +4247,7 @@ class SQLGenerator:
                     ),
                 )
                 if cslot.type is not None:
-                    rendered = _wrap_cast_for_type(dialect=self._dialect, expr=rendered, dt=self._slot_cast_type(cslot))
+                    rendered = _wrap_cast_for_type(dialect=self._dialect, expr=rendered, dt=slot_cast_type(cslot, dialect=self._dialect))
                 return rendered
 
             # Cycle public_aliases per projection occurrence: emitting public_aliases[0] twice would drop the second C13
@@ -5273,7 +5266,7 @@ class SQLGenerator:
             ]
             wrapped = build_flat_rename_wrapper(
                 stage=cte_name, source_relation=relation, inner=producer_body,
-                expected_columns=expected, dialect=self.dialect,
+                expected_columns=expected, dialect=self.dialect, population=None,
             )
             for h in producer_hoisted:
                 ctes.append(Node(
@@ -6387,7 +6380,7 @@ class SQLGenerator:
         columns = {w.key: w.column for w in layer.windows}
         nested = [k for w in layer.windows for k in walk_value_keys(w.key) if is_query_window(k) and k not in columns]
         for i, k in enumerate(dict.fromkeys(reversed(nested))):
-            columns[k] = f"__slayer_wn_{i}"
+            columns[k] = nested_window_column(i)
         depth: Dict[ValueKey, int] = {}
         for k in sorted(columns, key=lambda w: len(list(walk_value_keys(w)))):
             depth[k] = 1 + max((depth[c] for c in walk_value_keys(k) if c is not k and c in columns), default=0)
@@ -6404,7 +6397,7 @@ class SQLGenerator:
                 read: Dict[ValueKey, ValueKey] = {k: FieldKey(leaf=c) for k, c in columns.items() if depth[k] < level}
                 select = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(alias)), *(
                     render_value_key(key=k.map_children(lambda child, read=read: substitute_value_keys(child, read)),
-                                     ctx=ctx).as_(c)
+                                     ctx=ctx).as_(base_identifier(extended.get_field(c), name=c))
                     for k, c in columns.items() if depth[k] == level))
                 conditions: List[Expression] = []
                 if level == 1:
@@ -6756,7 +6749,7 @@ class SQLGenerator:
             for cte in with_node.expressions:
                 self._gen_spine_ctes.append(cte_entry(cte=cte, name=cte.alias_or_name, depends_on=[]))
             with_node.pop()
-        series = exp.select(start.as_(exp.to_identifier(TIME_SPINE_FIELD, quoted=True))).from_(
+        series = exp.select(start.as_(base_identifier(spine_field(), name=TIME_SPINE_FIELD))).from_(
             exp.Subquery(this=sequence, alias=exp.to_identifier("_seq")),
         ).where(exp.and_(
             d.build_temporal_comparison(op="<", operand=start.copy(), value=factor.upper),
@@ -7947,7 +7940,7 @@ def _user_authored_exemptions(
             texts.append(expression)
         elif isinstance(expression, dict):
             texts += [expression.get("sql"),
-                      *(e.get("expression") for e in expression.get("dialects") or [] if isinstance(e, dict))]
+                      *(e.get("expression") for e in expression.get("nonportable_dialects") or [] if isinstance(e, dict))]
         return [s for s in texts if isinstance(s, str) and s]
 
     surfaces: List[str] = []
@@ -8316,7 +8309,6 @@ def _renamed_stage_entry(planned: PlannedQuery, *, relation: str, body: exp.Sele
                          dialect: "str | SqlDialect", depends_on: List[str]) -> CteEntry:
     """A stage's CTE: ``body`` renamed to the stage's flat column names."""
     assert planned.stage_schema is not None  # _stage_relation guarantees it
-    population = bundle.population
     return CteEntry(
         name=relation,
         query=build_flat_rename_wrapper(
@@ -8325,7 +8317,7 @@ def _renamed_stage_entry(planned: PlannedQuery, *, relation: str, body: exp.Sele
             inner=body,
             expected_columns=[c.name for c in planned.stage_schema.fields],
             dialect=_as_dialect(dialect).sqlglot_name,
-            aliases=population.joined_aliases if population is not None else (),
+            population=bundle.population,
         ),
         depends_on=depends_on,
     )

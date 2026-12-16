@@ -74,15 +74,18 @@ A field is the unit of structure on the dataset. The same field entry can serve 
 |-------|------|----------|---------|-------------|
 | `name` | string | Yes | — | Unique within the dataset. Must not contain `.` or `:`; the `__slayer_` prefix is reserved. `__` is otherwise allowed |
 | `description` | string | No | — | Clarifies meaning for agents and users |
-| `label` | string | No | — | Display name; propagates into query result metadata |
-| `expression` | string or object | No | (the source column of the field's name) | The definition: portable SQL as a string (shorthand for `{sql: …}`), or Ossie's `{sql, dialects: [{dialect, expression}]}`. See [Field expressions](#field-expressions) |
+| `label` | string | No | — | Display label, stored as Ossie `display_name`; propagates into query result metadata. Ossie's own `label` (a categorization) is kept as written and shown by `inspect` |
+| `expression` | string or object | No | (the source column of the field's name) | The definition: portable SQL as a string (shorthand for `{sql: …}`), or Ossie's `{sql, nonportable_dialects: [{dialect, expression}]}`. See [Field expressions](#field-expressions) |
 | `sql` | string | No | — | Deprecated spelling of `expression`, converted on load; removed in 3.0 |
 | `datatype` | string | No | `String` | One of the [data types](#data-types), matched by exact case. A semantic-model field that declares none has an [unknown type](semantic-models.md#fields-without-a-datatype), read from the live column at query time |
 | `element_type` | string | With `Array` on a table-backed dataset | `Opaque` on an `sql`-mode dataset's `Array` | A list's element type (any data type but `Array`; `Opaque` for nested lists and records, which support only NULL tests and `count`); rejected on any other type |
 | `db_type` | string | No | — | The raw database type, recorded by ingestion where `datatype` loses information: `Opaque`, exact `NUMERIC` / `DECIMAL`, JSON, zoned timestamps and lists |
 | `primary_key` | bool | No | `false` | A dataset's sole primary key is an identifier, restricted to counting, `min` / `max` and `collect`; members of a composite key are ordinary fields |
 | `unique` | bool | No | `false` | Single-field uniqueness (non-PK). A sole `primary_key` implies unique; a composite-key member does not. Auto-set from `UNIQUE` constraints / unique indexes; used to infer one-to-one relationships |
-| `hidden` | bool | No | `false` | Hide from listings |
+| `hidden` | bool | No | `false` | Left out of listings (inspect, search, `datasets_summary`, REST, GraphQL, the SQL catalog); still queryable and referable. Not access control. Stored as `extended_metadata.hidden` |
+| `group_labels` | list[str] | No | — | UI groups, such as folders. Stored in `extended_metadata` |
+| `default_aggregation` | string | No | — | The aggregation to suggest: `sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `median`, `stddev`, `variance` or `none`. Never restricts or applies one |
+| `default_time_granularity` | string | No | — | The time bucket to suggest: `day`, `week`, `month`, `quarter`, `year` or `auto`. Never buckets a query |
 | `format` | dict | No | — | `NumberFormat` used by response metadata |
 | `allowed_aggregations` | list[str] | No | — | Whitelist (must be a subset of the type-default eligibility set, or a custom aggregation defined on this dataset) |
 | `filter` | string | No | — | SQL condition wrapping the field value in `CASE WHEN` — a value mask that fires in every position. See [Filtered fields](#filtered-fields) |
@@ -155,7 +158,7 @@ fields:
     filter: "status = 'completed'"
 ```
 
-`sum(orders.active_revenue)` then generates `SUM(CASE WHEN status = 'active' THEN amount END)`. The filter is pure syntactic sugar for `CASE WHEN <filter> THEN <value> END`, a **value mask** that fires in *every* position: as a group-by dimension, rows where the filter is false fall into the `NULL` group; a `first`/`last` picks the masked value at the chosen row (`NULL` if it does not match). It never removes rows or changes which row is picked — a genuine row restriction belongs in a query `filter`.
+`sum(orders.active_revenue)` then generates `SUM(CASE WHEN status = 'active' THEN amount END)`. The filter is pure syntactic sugar for `CASE WHEN <filter> THEN <value> END`, a **value mask** that fires in *every* position: as a group-by dimension, rows where the filter is false fall into the `NULL` group; a `first`/`last` picks the masked value at the chosen row (`NULL` if it does not match). It never removes rows or changes which row is picked — a genuine row restriction belongs in a query's `filters`.
 
 A bare name in a filter reads the source column and a path (`orders.status`, `categories.type`) reads a field. Filtered and unfiltered fields coexist freely in the same query and combine cleanly in arithmetic expressions (e.g. `"sum(orders.active_revenue) / sum(orders.total_revenue)"`).
 
@@ -169,14 +172,15 @@ fields:
   - name: amount_rounded
     expression:
       sql: "ROUND(amount, 2)"
-      dialects:
+      nonportable_dialects:
         - {dialect: POSTGRES, expression: "round(amount::numeric, 2)"}
 ```
 
-- **Which form runs**: the entry for the datasource's own dialect (its type's SQL dialect name, upper-cased: `POSTGRES`, `DUCKDB`, `SQLITE`, …), else the portable `sql`, else an `OSSIE_SQL_2026` entry. Entries for other dialects are kept and never run; a field with two entries for its datasource's dialect, or with no form that runs there, is refused at save.
+- **Which form runs**: the entry for the datasource's own dialect (its type's SQL dialect name, upper-cased: `POSTGRES`, `DUCKDB`, `SQLITE`, …), else the portable `sql`. Only the top-level `sql` is portable: an `OSSIE_SQL_2026` entry is a dialect entry like any other. Entries for other dialects are kept and never run, except that a semantic-model document's field with no runnable form runs by translation from its first readable entry (`ANSI_SQL` first, then the rest in order). A field with two entries for its datasource's dialect, or with no form that runs there, is refused when the dataset tools save it; one whose only form is an `OSSIE_SQL_2026` entry is refused with the hint to write that text in `sql`.
 - **Portable `sql`** is read by SLayer's Mode B grammar with [Ossie's meaning](expressions.md); a dialect entry reaches the database verbatim.
 - **Names**: inside a field's `expression` or `filter`, and a dataset's `filters`, a bare name or `source.x` reads the dataset's **source column**, and a path from the dataset reads a **field** (`orders.gross`, `customers.region`). So a derived field may take a source column's name (`status: UPPER(status)` upper-cases the physical `status`).
 - **Physical reader**: a field whose running form is one bare source column and which has no `filter`; schema drift and live typing read only these.
+- Ossie's earlier key `dialects` reads as `nonportable_dialects`, with a deprecation warning, until SLayer 3.0; an expression carrying both is refused.
 - The pre-2.0 `sql` converts to `expression`: one column becomes the shorthand, other text becomes the entry for the datasource's dialect with each sibling it read written as a path, so its results do not change.
 
 ### Derived fields referencing other fields
@@ -209,7 +213,7 @@ Cycles in the reference graph (e.g., `c1: "orders.c2 + 1"` and `c2: "orders.c1 -
 
 ### Window functions in a field's expression
 
-A field whose definition — portable `sql`, `OSSIE_SQL_2026` or dialect entry — contains a window function (`ROW_NUMBER() OVER (PARTITION BY region ORDER BY ordered_at)`, …) is computed over its dataset's filtered rows before any join, query filter or aggregation, then read as a column in every position; a field's `filter` may hold one too. A dataset filter holding a window, or reading its own dataset's windowed field, is a filter cycle. A portable window places NULL as Ossie does ([SQL window functions](expressions.md#sql-window-functions-over)); a dialect entry or a `filter` keeps the database's placement.
+A field whose definition — portable `sql` or dialect entry — contains a window function (`ROW_NUMBER() OVER (PARTITION BY region ORDER BY ordered_at)`, …) is computed over its dataset's filtered rows before any join, query filter or aggregation, then read as a column in every position; a field's `filter` may hold one too. A dataset filter holding a window, or reading its own dataset's windowed field, is a filter cycle. A portable window places NULL as Ossie does ([SQL window functions](expressions.md#sql-window-functions-over)); a dialect entry or a `filter` keeps the database's placement.
 
 ### SQLite JSON extraction
 
@@ -219,11 +223,11 @@ A field whose definition — portable `sql`, `OSSIE_SQL_2026` or dialect entry �
 fields:
   - name: tier
     datatype: String
-    expression: {dialects: [{dialect: SQLITE, expression: "json_extract(payload, '$.tier')"}]}
+    expression: {nonportable_dialects: [{dialect: SQLITE, expression: "json_extract(payload, '$.tier')"}]}
   - name: is_gold
     datatype: Integer
     expression:
-      dialects:
+      nonportable_dialects:
         - {dialect: SQLITE, expression: "CASE LOWER(json_extract(payload, '$.tier')) WHEN 'gold' THEN 1 ELSE 0 END"}
 ```
 
@@ -256,10 +260,17 @@ A metric is a saved expression. Its shape is identical to an inline `SlayerQuery
 |-------|------|----------|-------------|
 | `expression` | string | Yes | e.g. `"sum(revenue) / count(*)"`, `"cumsum(sum(revenue))"` |
 | `name` | string | No | Queries reference this as `<dataset>.<name>` (auto-derived if omitted) |
-| `label` | string | No | Display name |
+| `label` | string | No | Display label, stored as Ossie `display_name` |
+| `hidden` | bool | No | Left out of listings like a hidden field; still queryable |
+| `group_labels` | list[str] | No | UI groups, such as folders |
+| `desired_direction` | string | No | `higher_is_better`, `lower_is_better` or `neutral` |
 | `description` | string | No | Explanatory text |
 | `datatype` | DataType | No | Declares the expression's result type (drives outer CAST) |
 | `meta` | dict | No | Arbitrary JSON metadata |
+
+`label`, `hidden`, `group_labels`, `desired_direction`, `default_aggregation` and `default_time_granularity` are
+presentation metadata (Ossie's `display_name` and `extended_metadata`): none changes the SQL a query generates or the
+rows it returns.
 
 An inferred integer metric type describes the result without narrowing the
 database's native integer range. For example, `"sum(amount)"` can return a total
@@ -346,7 +357,7 @@ aggregations:
     expression: "avg(CASE WHEN {value} BETWEEN {low} AND {high} THEN {value} END)"
 ```
 
-Use at query time: `weighted_avg(orders.price, weight=orders.quantity)`, `trimmed_mean(orders.revenue, low=10, high=1000)`. An aggregation entry can also override a built-in's default parameters without redefining the SQL, or give a built-in other than `first`/`last` an `expression`, which then replaces its SQL. Like fields and metrics, aggregations accept an optional `meta` dict for caller bookkeeping. An expression that does not parse as SQL is rejected when the dataset is saved, and so is a parameter whose default `sql` is empty, whose name is `value` (which always stands for the aggregated field) or `window` (the trailing-window argument), or that the expression never references; a query argument the aggregation does not accept is rejected, listing the accepted names. A built-in aggregation's name, in any case, resolves only to an aggregation named exactly that built-in's lowercase name.
+Use at query time: `weighted_avg(orders.price, weight=orders.quantity)`, `trimmed_mean(orders.revenue, low=10, high=1000)`. An aggregation entry can also override a built-in's default parameters without redefining the SQL, or give a built-in other than `first`/`last` an `expression`, which then replaces its SQL. Like fields and metrics, aggregations accept an optional `meta` dict for caller bookkeeping. An expression that does not parse as SQL is rejected when the dataset is saved, and so is a parameter whose default `sql` is empty, whose name is `value` (which always stands for the aggregated field) or `window` (the trailing-window argument), or that the expression never references; a query argument the aggregation does not accept is rejected, listing the accepted names. A built-in aggregation's name, in any case, resolves only to an aggregation named exactly that built-in's lowercase name. Saving an aggregation named like a built-in in another case, such as `Sum`, returns a `builtin_aggregation_case` warning, because every surface runs the built-in under that name and never the aggregation's own definition.
 
 An aggregation may take the name of a library function or function spelling (`reverse`, `left`, `strpos`, …): inside its own dataset every call over that dataset's fields — `reverse(a)`, `t.reverse(a)`, in any letter case — is the aggregation, the library function stays reachable everywhere else (another dataset's fields, a literal argument), and saving, loading and every query response that resolves through it carry a `library_name_shadow` warning; transform, date-part and granularity names stay reserved.
 

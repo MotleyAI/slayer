@@ -317,7 +317,7 @@ def check_bucket_values(
 
 async def ids(engine: SlayerQueryEngine, *filters: str, model: str = "mx", data_source: Optional[str] = None) -> set[int]:
     resp = await engine.execute(SlayerQuery.model_validate({
-        "population": model, "dimensions": [f"{model}.id"], "filter": list(filters),
+        "population": model, "dimensions": [f"{model}.id"], "filters": list(filters),
     }), data_source=data_source)
     return {int(r[f"{model}.id"]) for r in resp.data}
 

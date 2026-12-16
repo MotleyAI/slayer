@@ -95,14 +95,17 @@ def layer2_claimed(declarations: dict[str, dict[str, Declared]], conditions: tup
 
 def test_the_page_lists_exactly_the_gaps() -> None:
     gaps = ({r.form for r in ROWS for s in r.states if s.state == "gap"} | {g.case for g in GAPS}
-            | layer2_listed("gap") | set(OPEN_CLAIM_CONDITIONS))
+            | layer2_listed("gap") | layer3_listed("gap") | set(OPEN_CLAIM_CONDITIONS))
     page = listed(page_text(), "planned")
     assert sorted(page - gaps) == [], "page rows without a declared gap"
     assert sorted(gaps - page) == [], "declared gaps without a page row"
 
 
 def test_the_page_lists_exactly_the_refusals() -> None:
-    refusals = {r.form for r in ROWS for s in r.states if s.state == "refused"} | layer2_listed("refused")
+    layer3_refusals = {name for name, cells in layer3_declarations().items()
+                       if any(d.default_refusal is not None for d in cells.values())}
+    refusals = ({r.form for r in ROWS for s in r.states if s.state == "refused"} | layer2_listed("refused")
+                | layer3_refusals)
     assert listed(page_text(), "refused") == refusals
 
 
@@ -152,12 +155,56 @@ def test_measure_discovery_is_delivered_and_no_longer_open() -> None:
     assert "Layer 2 is not claimed" in layer2
 
 
-def test_layer3_is_claimed_on_every_tier1_database() -> None:
-    """The Layer 3 claim names every database."""
-    assert all(case_state(c.name, e).state == "pass" for c in cases() for e in TIER1)
-    certified = {name.strip() for name in summary_row(page_text(), "3.")[2].split(",")}
-    assert certified == set(DISPLAY.values())
-    assert CAVEAT in page_text()
+def layer3_declarations() -> dict[str, dict[str, Declared]]:
+    """Wide-table case → engine → state."""
+    return {c.name: {e: case_state(c.name, e) for e in TIER1} for c in cases()}
+
+
+def layer3_listed(state: str) -> set[str]:
+    return {name for name, cells in layer3_declarations().items() if any(d.state == state for d in cells.values())}
+
+
+def layer3_claimed(declarations: dict[str, dict[str, Declared]]) -> set[str]:
+    """The databases Layer 3 is claimed on: every wide-table cell there passes."""
+    return {DISPLAY[e] for e in TIER1 if all(cells[e].state == "pass" for cells in declarations.values())}
+
+
+def test_the_layer3_claim_rule() -> None:
+    every = {"a01": expand("a01", (Declared(),))}
+    one_gap = {**every, "a27": expand("a27", (Declared(state="gap", engines=frozenset({"mysql"})), Declared(
+        engines=frozenset(e for e in TIER1 if e != "mysql"))))}
+    everywhere = {**every, "a28": expand("a28", (Declared(state="gap"),))}
+    assert layer3_claimed(every) == set(DISPLAY.values())
+    assert layer3_claimed(one_gap) == set(DISPLAY.values()) - {"MySQL"}
+    assert layer3_claimed(everywhere) == set()
+
+
+def test_the_layer3_claim_follows_the_declarations() -> None:
+    """The Layer 3 claim names every database; Layer 3 is not claimed while a case is planned."""
+    _, claim, certified = summary_row(page_text(), "3.")
+    layer3 = section(page_text(), "3")
+    claimed = layer3_claimed(layer3_declarations())
+    if claimed:
+        assert 'conformance="ossie-l3"' in claim
+        assert {name.strip() for name in certified.split(",")} == claimed
+        assert CAVEAT in layer3
+    else:
+        assert (claim, certified) == ("not claimed", "—")
+    assert ("Layer 3 is not claimed" in layer3) == (claimed != set(DISPLAY.values()))
+
+
+def test_the_layer3_section_lists_exactly_its_planned_cases() -> None:
+    layer3 = section(page_text(), "3")
+    assert listed(layer3, "planned") == layer3_listed("gap")
+    assert not re.search(r"\b[A-Z]{2,5}-\d+\b", layer3), "the page names cases, not issues"
+
+
+def test_the_layer3_section_lists_exactly_its_default_refusals() -> None:
+    """A case whose default-conformance run is a declared refusal is listed refused."""
+    refused = {name for name, cells in layer3_declarations().items()
+               if any(d.default_refusal is not None for d in cells.values())}
+    assert refused
+    assert listed(section(page_text(), "3"), "refused") == refused
 
 
 def test_the_full_layer1_claim_follows_the_gaps() -> None:

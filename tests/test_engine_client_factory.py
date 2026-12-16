@@ -147,7 +147,7 @@ class TestStatementsReachTheFactoryClient:
 _PUSHED = q(
     dimensions=["customers.tier"],
     metrics=[QueryMetric(metric="sum(orders.amount)", alias="m"), QueryMetric(metric="sum(customers.spend)", alias="cm")],
-    filter=["orders.channel = 'app'"],
+    filters=["orders.channel = 'app'"],
 )
 
 

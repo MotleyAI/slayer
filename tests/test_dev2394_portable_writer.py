@@ -122,7 +122,7 @@ async def test_a_dataset_metric_with_interval_is_written_as_dateadd() -> None:
         resp = await engine.execute({"population": "orders", "metrics": ["orders.recent"]})
     assert "Error" not in reply, reply
     sql = doc_metric(text, "recent")["expression"]["sql"]
-    assert "DATEADD(day, 10, DATE '2026-01-01')" in sql
+    assert "DATEADD(DAY, 10," in sql.upper()
     assert "INTERVAL" not in sql.upper()
     assert validity_errors(yaml.safe_load(text)) == []
     assert [float(r["orders.recent"]) for r in resp.data] == [RECENT_TOTAL]

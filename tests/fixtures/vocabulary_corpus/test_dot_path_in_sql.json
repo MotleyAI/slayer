@@ -64,7 +64,7 @@
    },
    "new": {
     "population": "orders",
-    "filter": [
+    "filters": [
      "customers.regions.name = 'EU'"
     ]
    }

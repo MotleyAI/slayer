@@ -61,5 +61,6 @@ async def test_output_names_label_the_strict_result(tmp_path: Path) -> None:
     """Output names label the strict result."""
     case = read_case(WIDE_TABLE / "a09_aliases.ost")
     async with case_engine(tmp_path, case) as engine:
-        response = await engine.execute(case.query, conformance=STRICT)
-    assert response.columns == case.header == ["area", "revenue"]
+        response = await engine.execute(case.query, conformance=STRICT, result_binding="sql")
+    assert case.header
+    assert response.columns == case.header

@@ -27,7 +27,7 @@ async def test_saved_query_backed_join_filters_population(saved_totals_engine):
     response = await saved_totals_engine.execute(_query(
         population="customer_totals",
         metrics=[{"metric": "sum(customer_totals.amt)", "alias": "total"}],
-        filter=["customers.tier = 'gold'"],
+        filters=["customers.tier = 'gold'"],
     ))
     assert response.data == [{"total": 120.0}]
 

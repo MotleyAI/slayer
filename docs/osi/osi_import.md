@@ -28,13 +28,15 @@ print(result.render_report())
 
 **Current documents.** A flat document declaring `version: 0.3.0.dev0` (`version`, `name`, `datasets`, and optionally `description`, `ai_context`, `relationships`, `metrics`, `nonportable_extensions`) is checked for Ossie validity and stored with its text unchanged, comments included.
 
+**Split models.** A split model document (a `datasets` entry that is a reference, `{name, iri}`) imports with the dataset documents it references, given as its file or within its folder. It is resolved as Ossie's multi-file models define it: each `iri` names a file of the model document's own folder, compared exactly; that file is a dataset document (exactly `version`, equal to the model's, and `dataset`, named like the reference); and the resolved document must be valid. Any resolution error refuses the model whole, naming the files involved, and stores none of its files. The model is stored split, each text unchanged under its own file name; a name the datasource's folder already holds for another document is replaced by one the store derives, and the reference's `iri` is rewritten to it. A dataset document no imported model references is reported (`not_imported`) and not imported.
+
 **Earlier flat documents.** A flat document declaring `1.0`, `0.1.0`, `0.1.1` or `0.2.0.dev0` is upgraded as Ossie's migration guidance prescribes (its `version` set to `0.3.0.dev0`, root-level `dialects` and `vendors` removed), then validated and stored. The report lists each change. Any other version is refused.
 
 **Legacy wrapper documents.** A document whose models sit under `semantic_model` (an array or a single object) is split into one flat document per model. A legacy dataset exposed every source column, so the importer introspects each one and declares every source column no field declares as a field, typed from the database; this upgrade alone needs a reachable datasource. A model-level metric's bare reference that exactly one dataset declares is qualified (`SUM(amount)` becomes `SUM(orders.amount)`); an ambiguous one is stored as written and reported as not evaluable. The report lists each split, added field and rewritten metric.
 
 **Legacy `custom_extensions`.** Entries under `custom_extensions`, whose `data` is a JSON string (SLayer 1.8 exports), are read at every level as `nonportable_extensions` entries with the decoded object, after the entity's own entries. The report holds one entry per document.
 
-**Ontology and mapping documents.** An ontology (root `ontology`) is stored once per store, whatever `--datasource` names; a mapping (root `concept_mappings`, `ontology_ref` and `semantic_model_ref`) is stored in `--datasource`. Within one import, ontologies are imported first, semantic models next and mappings last, so a mapping resolves against the documents of the same import whatever the file order; a mapping whose ontology or semantic model was refused in the same import is refused too. Each is checked and stored as described in [Ontologies and mappings](../concepts/ontologies.md).
+**Ontology and mapping documents.** An ontology (root `concepts`) is stored once per store, whatever `--datasource` names; a mapping (root `concept_mappings`, `ontology_ref` and `semantic_model_ref`) is stored in `--datasource`. Within one import, ontologies are imported first, semantic models next and mappings last, so a mapping resolves against the documents of the same import whatever the file order; a mapping whose ontology or semantic model was refused in the same import is refused too. Each is checked and stored as described in [Ontologies and mappings](../concepts/ontologies.md).
 
 **Embedded `ontology_mappings`.** An ontology carrying the deprecated `ontology_mappings` is upgraded: each entry's inline semantic model is imported into `--datasource`, each entry becomes a standalone mapping named by the entry's `name`, and the ontology is stored without them. The report holds one `upgraded` entry. When any part is refused, nothing of the document is stored.
 
@@ -49,7 +51,7 @@ A document that is not valid Ossie stores nothing and is refused with every reas
 - a duplicate name, compared as Ossie compares identifiers;
 - a key or relationship naming an undeclared field, mismatched relationship key lengths, or a relationship naming a dataset outside the document;
 - a metric reference that breaks Ossie's metric scoping;
-- an expression with neither `sql` nor a `dialects` entry;
+- an expression with neither `sql` nor a `nonportable_dialects` entry;
 - an extension whose `data` is not a JSON object (a list, a scalar, or an object holding a date, a timestamp, `.inf`/`.nan` or a non-string key at any depth);
 - a dataset or model-scoped metric name already used by another document or a standalone dataset of the datasource ([one namespace per datasource](../concepts/semantic-models.md#one-namespace-per-datasource)).
 
@@ -70,6 +72,8 @@ Each report entry names its document and entity:
 | `unexpressed` | a field of a replaced 1.x dataset that the document no longer declares; its settings were not carried |
 | `standalone` | a dataset of a merged export stored as a standalone dataset |
 | `not_checked` | a mapping's expressions whose type is unknown, so not checked against their concepts |
+| `validity_warning` | an upstream validator warning: a dialect entry no check reads (an `OSSIE_SQL_2026` entry is opaque), or a dataset-scoped metric qualifier in a non-portable entry |
+| `not_imported` | a dataset document no imported semantic model references |
 
 Whether SLayer can evaluate an entity is never checked at import: upstream's TPC-DS example, for instance, is stored whole, and its window-function metrics evaluate. A `FIRST_VALUE` / `LAST_VALUE` window keeps its form: it is never rewritten into SLayer's `first` / `last`, which skip NULL ranking keys.
 
@@ -80,7 +84,7 @@ Whether SLayer can evaluate an entity is never checked at import: upstream's TPC
 SLayer 1.x converted each document into standalone datasets and attached each model-level metric to an anchor dataset. Importing the same document again replaces those datasets with the native document:
 
 - each anchored metric becomes the document's model-scoped metric, queried by bare name (`revenue_per_customer`, no longer `orders.revenue_per_customer`), and the report lists the move;
-- SLayer-only settings added to the replaced datasets (formats, hidden flags, row filters, access tags, custom aggregations, extra metrics) are carried into `SLAYER` entries of the document;
+- SLayer-only settings added to the replaced datasets (formats, row filters, access tags, custom aggregations, extra metrics) are carried into `SLAYER` entries of the document, and fields' hidden flags into their core `extended_metadata`;
 - dataset names are kept, so saved queries, stages and memories referring to them keep resolving.
 
 Until re-imported, 1.x-converted datasets keep loading unchanged.

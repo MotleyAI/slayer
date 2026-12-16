@@ -248,7 +248,11 @@ def check_portable_fields(dataset: SlayerDataset, *, datasets: Sequence[SlayerDa
     for field in dataset.fields:
         if field.resolved or field.load_warning is not None or field.expression is None:
             continue
-        form = running_form(owner=f"Field {field.name!r}", expression=field.expression, dialect=ossie_token(ds_type))
+        try:
+            form = running_form(owner=f"Field {field.name!r}", expression=field.expression,
+                                dialect=ossie_token(ds_type))
+        except FieldExpressionError:  # its forms are ``check_forms``'s to refuse
+            continue
         if form.native or unquoted_identifier(form.text) is not None:
             continue
         try:

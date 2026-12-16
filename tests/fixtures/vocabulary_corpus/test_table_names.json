@@ -34,7 +34,7 @@
     "dimensions": [
      "name"
     ],
-    "filter": [
+    "filters": [
      "orders.status = 'x'"
     ]
    }
@@ -55,7 +55,7 @@
     "dimensions": [
      "name"
     ],
-    "filter": [
+    "filters": [
      "name = 'a' OR orders.status = 'x'"
     ]
    }

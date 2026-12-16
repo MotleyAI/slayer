@@ -157,7 +157,7 @@ class TestDev1701AnchoringDirectionMatrix:
         """A one-hop joined derived TD (customers_v2.signup_at based) anchors at
         the direct ``customers_v2`` alias, never double-prefixed."""
         customers_extra = [DatasetField(
-            name="signup_eff", expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="datetime(signup_at, '+1 month')")]),
+            name="signup_eff", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="datetime(signup_at, '+1 month')")]),
             datatype=DataType.DATETIME)]
         query = SlayerQuery(
             population="orders_x",
@@ -338,7 +338,7 @@ class TestDev1702B2ForwardMaterialization:
             dimensions=["customers_v2.status"],
             metrics=[QueryMetric(
                 metric="last(customers_v2.deep_pop, customers_v2.signup_at)")],
-            filter=["last(customers_v2.deep_pop, customers_v2.signup_at) > 5"],
+            filters=["last(customers_v2.deep_pop, customers_v2.signup_at) > 5"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -363,7 +363,7 @@ class TestDev1702B2ForwardMaterialization:
             population="orders_x",
             dimensions=["customers_v2.status"],
             metrics=[QueryMetric(metric="sum(customers_v2.deep_pop)")],
-            filter=["sum(customers_v2.deep_pop) + 1 > 5"],
+            filters=["sum(customers_v2.deep_pop) + 1 > 5"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -412,7 +412,7 @@ class TestRoutedFilterDerivedCrossing:
         query = SlayerQuery(
             population="orders_x",
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["customers_v2.deep_pop > 5"],
+            filters=["customers_v2.deep_pop > 5"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -428,7 +428,7 @@ class TestRoutedFilterDerivedCrossing:
         query = SlayerQuery(
             population="orders_x",
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["abs(customers_v2.deep_pop) > 5"],
+            filters=["abs(customers_v2.deep_pop) > 5"],
         )
         sql = await _gen(query)
         assert_scope_closed(sql)
@@ -478,7 +478,7 @@ class TestDerivedSharedGrainRenders:
         query = SlayerQuery(
             population="orders_x",
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["customers_v2.deep_pop > 1"],
+            filters=["customers_v2.deep_pop > 1"],
         )
         sql = await _gen(query)  # must not raise
         assert_scope_closed(sql)

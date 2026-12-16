@@ -1,11 +1,4 @@
-"""Tests for slayer.facade.catalog_sql — DuckDB-backed catalog SQL executor.
-
-Replaces canned-row catalog matching with arbitrary SQL execution against an
-in-memory DuckDB materialising the catalog corpus. These tests pin the corpus
-shape, the AST pre-rewrite pass, the function stubs, the result-type coercion,
-and the executor cache. The Metabase v0.62 golden-corpus tests live in
-``test_catalog_sql_metabase_golden.py``.
-"""
+"""The DuckDB-backed catalog SQL executor: corpus, rewrites, stubs, coercion, cache."""
 
 from __future__ import annotations
 
@@ -13,6 +6,7 @@ import logging
 import zlib
 from typing import Any
 
+import duckdb
 import pytest
 import sqlglot
 from pydantic import BaseModel
@@ -38,6 +32,7 @@ from slayer.facade.catalog_sql import (
     udt_name,
 )
 from slayer.lang import CatalogDataset, CatalogField, CatalogModel
+from slayer.facade.pg_relations import PG14_COLUMNS, PG14_TYPES
 from slayer.facade.rows import FacadeColumn, RowBatch
 from slayer.facade.translator import PgCatalogResult, TranslationError, translate
 from slayer.pg_facade.protocol import OID_FLOAT8, OID_INT8, OID_TEXT
@@ -84,12 +79,7 @@ def _demo_catalog() -> FacadeCatalog:
     return build_catalog(datasets_by_datasource={"jaffle": [orders, customers]})
 
 
-# Building a CatalogSqlExecutor materialises an in-memory DuckDB
-# (37 table creates + bulk inserts). The default demo catalog is deterministic
-# and every query here is read-only, so reuse one executor per datasource across
-# the ~80 default-catalog tests instead of rebuilding it each call. Tests that
-# pass a custom catalog, or that exercise the executor_for cache/eviction, are
-# unaffected (they never hit this cache).
+# One read-only executor per datasource for the demo catalog: building one is costly.
 _DEMO_EXECUTOR_CACHE: dict[str, CatalogSqlExecutor] = {}
 
 
@@ -189,35 +179,43 @@ def test_pg_stat_user_tables_n_live_tup_is_null() -> None:
 
 
 @pytest.mark.parametrize("relname", [
-    "pg_enum", "pg_views", "pg_matviews", "pg_constraint", "pg_index", "pg_attrdef",
+    "pg_enum", "pg_views", "pg_matviews", "pg_attrdef",
 ])
 def test_relations_designed_empty_are_empty(relname: str) -> None:
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
     assert relations[relname].rows == []
 
 
+#: The demo catalog's constraints: (name, type, table).
+DEMO_CONSTRAINTS = [("customers_pkey", "PRIMARY KEY", "customers"), ("order_customer", "RELATIONSHIP", "orders"),
+                    ("order_customer_fkey", "FOREIGN KEY", "orders"), ("orders_pkey", "PRIMARY KEY", "orders")]
+
+
 def test_is_table_constraints_lists_a_relationship_on_its_source() -> None:
     batch = _run("SELECT table_schema, table_name, constraint_name, constraint_type, target_table_schema, "
                  "target_table_name, target_columns, relationship_cardinality "
                  "FROM information_schema.table_constraints")
-    assert batch.rows == [{
+    assert [r for r in batch.rows if r["constraint_type"] == "RELATIONSHIP"] == [{
         "table_schema": "jaffle", "table_name": "orders", "constraint_name": "order_customer",
         "constraint_type": "RELATIONSHIP", "target_table_schema": "jaffle", "target_table_name": "customers",
         "target_columns": "id", "relationship_cardinality": "MANY_TO_ONE",
     }]
+    assert sorted((r["constraint_name"], r["constraint_type"], r["table_name"]) for r in batch.rows) == DEMO_CONSTRAINTS
 
 
 def test_is_key_column_usage_lists_a_relationships_source_columns() -> None:
     batch = _run("SELECT constraint_name, table_schema, table_name, column_name "
                  "FROM information_schema.key_column_usage")
-    assert batch.rows == [{"constraint_name": "order_customer", "table_schema": "jaffle", "table_name": "orders",
-                           "column_name": "id"}]
+    assert sorted((r["constraint_name"], r["table_schema"], r["table_name"], r["column_name"]) for r in batch.rows) == [
+        ("customers_pkey", "jaffle", "customers", "id"), ("order_customer", "jaffle", "orders", "id"),
+        ("order_customer_fkey", "jaffle", "orders", "id"), ("orders_pkey", "jaffle", "orders", "id")]
 
 
-def test_a_relationship_is_no_primary_or_foreign_key() -> None:
-    batch = _run("SELECT constraint_name FROM information_schema.table_constraints "
+def test_primary_and_foreign_keys_are_listed() -> None:
+    batch = _run("SELECT constraint_name, constraint_type FROM information_schema.table_constraints "
                  "WHERE constraint_type IN ('PRIMARY KEY', 'FOREIGN KEY')")
-    assert batch.rows == []
+    assert sorted((r["constraint_name"], r["constraint_type"]) for r in batch.rows) == [
+        ("customers_pkey", "PRIMARY KEY"), ("order_customer_fkey", "FOREIGN KEY"), ("orders_pkey", "PRIMARY KEY")]
 
 
 def test_pg_tables_one_row_per_table_typed_model() -> None:
@@ -257,7 +255,8 @@ def test_table_typed_models_stay_as_pg_class_r() -> None:
     do not bleed into pg_views."""
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
     for row in relations["pg_class"].rows:
-        assert row["relkind"] == "r"
+        if row["relkind"] != "i":  # a primary key's index
+            assert row["relkind"] == "r"
     assert relations["pg_views"].rows == []
 
 
@@ -314,15 +313,7 @@ def test_empty_catalog_relations_project_metabase_referenced_columns() -> None:
         ("pg_views", "SELECT schemaname, viewname, viewowner, definition FROM pg_views"),
         ("pg_matviews", "SELECT schemaname, matviewname, matviewowner, "
                         "hasindexes, ispopulated FROM pg_matviews"),
-        ("pg_constraint", "SELECT oid, conname, contype, conrelid, confrelid, "
-                          "connamespace, conkey, confkey FROM pg_constraint"),
-        ("pg_index", "SELECT indexrelid, indrelid, indkey, indisprimary, "
-                     "indnkeyatts FROM pg_index"),
         ("pg_attrdef", "SELECT oid, adrelid, adnum, adbin FROM pg_attrdef"),
-        ("information_schema.table_constraints",
-         "SELECT constraint_name, constraint_schema, constraint_name, table_schema, "
-         "table_name, constraint_type FROM information_schema.table_constraints "
-         "WHERE constraint_type <> 'RELATIONSHIP'"),
     ]
     ex = _executor()
     for _label, sql in queries:
@@ -588,12 +579,7 @@ def test_current_schema_resolves_to_public(expr: str) -> None:
     "SELECT current_catalog",
 ])
 def test_tableless_context_function_routes_to_executor_via_translator(sql: str) -> None:
-    """CR/Codex round 15: ``SELECT current_role`` (and the niladic
-    siblings) are parsed by sqlglot as bare Column refs without a
-    FROM clause. The translator must classify them as catalog-only
-    (via is_catalog_only) so they reach the executor instead of
-    falling through to the SLayer dataset-query path with a 'no FROM
-    clause' error."""
+    """A FROM-less niladic context function (``SELECT current_role``) reaches the executor."""
     parsed = _parse(sql)
     assert is_catalog_only(parsed) is True
 
@@ -616,12 +602,7 @@ def test_information_schema_qualified_column_projection_resolves() -> None:
 
 
 def test_pg_catalog_qualified_column_projection_resolves() -> None:
-    """Codex round 15: a catalog query that fully qualifies a Column
-    ref (e.g. ``SELECT pg_catalog.pg_namespace.nspname FROM
-    pg_catalog.pg_namespace``) is legal Postgres SQL. The FROM-side
-    strip already turns the table into bare ``pg_namespace``; the
-    column-side strip must remove the matching catalog qualifier from
-    the projection so DuckDB binds cleanly."""
+    """``SELECT pg_catalog.pg_namespace.nspname FROM pg_catalog.pg_namespace`` binds."""
     batch = _run(
         "SELECT pg_catalog.pg_namespace.nspname FROM pg_catalog.pg_namespace "
         "WHERE pg_catalog.pg_namespace.nspname = 'jaffle'"
@@ -631,12 +612,7 @@ def test_pg_catalog_qualified_column_projection_resolves() -> None:
 
 
 def test_pg_catalog_four_part_qualified_column_resolves() -> None:
-    """Round 20 follow-up (Codex review): a 4-part column ref
-    ``slayer.pg_catalog.pg_namespace.nspname`` keeps a stale ``slayer``
-    catalog qualifier on the column AST even after the schema part is
-    stripped, breaking DuckDB binding against ``main.pg_namespace``.
-    ``_strip_column_schema_qualifiers`` must drop the catalog qualifier
-    symmetrically with the FROM-side ``_strip_schema_qualifiers``."""
+    """A 4-part ``slayer.pg_catalog.pg_namespace.nspname`` loses its catalog qualifier too."""
     batch = _run(
         "SELECT slayer.pg_catalog.pg_namespace.nspname "
         "FROM slayer.pg_catalog.pg_namespace "
@@ -683,13 +659,7 @@ def test_current_database_full_tree_walk_inside_projection() -> None:
 
 
 def test_catalog_union_all_routes_to_executor() -> None:
-    """Live-Metabase repro: corpus #12 (describe-fields) is a top-level
-    ``UNION ALL`` between an info-schema branch and a pg_catalog
-    branch. The translator must route ``exp.Union`` through the
-    catalog executor when every leaf Table resolves to a catalog
-    relation — previously the Select-only gate raised
-    ``Unsupported statement: Union`` before the executor branch
-    ever fired."""
+    """A ``UNION ALL`` whose every leaf is a catalog relation (Metabase describe-fields) reaches the executor."""
     sql = (
         "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c "
         "INNER JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid "
@@ -754,11 +724,7 @@ def test_current_schemas_bare_returns_single_element_list() -> None:
 
 
 def test_current_schemas_non_first_index_returns_null() -> None:
-    """CR review: ``current_schemas(true)[2]`` must NOT collapse to
-    'public' — the indexed-rewrite only fires for ``[1]``. The bare
-    ``current_schemas(...)`` rewrite leaves the call as
-    ``LIST_VALUE('public')`` (a single-element list); indexing with
-    ``[2]`` then returns NULL (out of bounds) under DuckDB."""
+    """``current_schemas(true)[2]`` is out of bounds of the one-element list: NULL."""
     batch = _run("SELECT (current_schemas(true))[2] AS s")
     assert batch.rows == [{"s": None}]
 
@@ -798,11 +764,7 @@ def test_information_schema_schema_name_is_the_advertised_schema() -> None:
 
 
 def test_information_schema_catalog_name_is_datasource() -> None:
-    """CR/Codex review: PostgreSQL clients filter
-    ``information_schema.*`` by ``current_database()`` (which the AST
-    rewrite substitutes with the connection's datasource). The
-    ``table_catalog`` / ``catalog_name`` columns must therefore carry the
-    same datasource value — not the hardcoded ``slayer`` catalog name."""
+    """``table_catalog`` / ``catalog_name`` carry the datasource, as ``current_database()`` does."""
     relations = {
         r.name: r for r in build_catalog_relations(_demo_catalog(), datasource="jaffle")
     }
@@ -821,13 +783,7 @@ def test_information_schema_catalog_name_is_datasource() -> None:
     "read_text", "read_csv", "read_blob", "read_parquet",
 ])
 def test_executor_blocks_filesystem_readers(dangerous_fn: str) -> None:
-    """Codex round 9 critical: an authenticated catalog query must not
-    be able to read local files via DuckDB's filesystem built-ins.
-
-    The DuckDB session is locked into
-    ``enable_external_access = false`` at construction; every FS / HTTP
-    reader raises a BinderException at bind time, which the executor
-    surfaces as a ``TranslationError``."""
+    """A catalog query cannot read files: DuckDB's FS / HTTP readers raise a ``TranslationError``."""
     sql = (
         f"SELECT {dangerous_fn}('/etc/hostname') AS x "
         "FROM pg_catalog.pg_class LIMIT 1"
@@ -851,12 +807,8 @@ def test_executor_cannot_re_enable_external_access() -> None:
 
 
 def test_executor_distinguishes_duplicate_output_column_names() -> None:
-    """CR/Codex review: PostgreSQL allows duplicate output column names
-    (``SELECT oid AS x, relname AS x FROM pg_class``). The previous
-    row-as-dict shape collapsed them. The executor now disambiguates
-    per-row keys via a ``__N`` suffix on the second-and-later
-    occurrences, while the wire-visible RowDescription preserves the
-    duplicate name; the wire emitter uses the position-aware keys."""
+    """Duplicate output names keep both columns: later row keys take a ``__N`` suffix, the description keeps
+    the name."""
     batch = _run('SELECT 1 AS x, 2 AS x')
     # RowDescription preserves the duplicate name.
     assert [c.name for c in batch.columns] == ["x", "x"]
@@ -911,9 +863,9 @@ def test_format_type_known_oid_returns_typname() -> None:
     assert batch.rows == [{"t": "text"}]
 
 
-def test_format_type_unknown_oid_falls_back_to_text() -> None:
-    batch = _run("SELECT format_type(99999, NULL) AS t")
-    assert batch.rows == [{"t": "text"}]
+def test_format_type_of_an_unknown_oid_and_of_oid_0() -> None:
+    batch = _run("SELECT format_type(99999, NULL) AS t, format_type(0, -1) AS z")
+    assert batch.rows == [{"t": "???", "z": "-"}]
 
 
 def test_obj_description_returns_table_description() -> None:
@@ -947,15 +899,26 @@ def test_pg_total_relation_size_zero() -> None:
     assert batch.rows == [{"s": 0}]
 
 
-def test_pg_expandarray_stub_struct_pack_yields_null_fields() -> None:
-    # _pg_expandarray returns a struct with `n` and `x` fields per Codex B2 fix.
-    batch = _run("SELECT (_pg_expandarray('1 2 3')).n AS n, (_pg_expandarray('1 2 3')).x AS x")
-    assert batch.rows[0]["n"] is None
-    assert batch.rows[0]["x"] is None
+def test_pg_expandarray_yields_each_element_and_its_position() -> None:
+    batch = _run("SELECT (_pg_expandarray(ARRAY[10, 20, 30])).x AS x, (_pg_expandarray(ARRAY[10, 20, 30])).n AS n")
+    assert sorted((r["x"], r["n"]) for r in batch.rows) == [(10, 1), (20, 2), (30, 3)]
 
 
-def test_pg_expandarray_through_empty_pg_index_yields_zero_rows() -> None:
-    # End-to-end shape of corpus #14: pg_index empty + _pg_expandarray stub ⇒ 0 rows.
+def test_the_stubs_need_no_lambda_arrow(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_connect = duckdb.connect
+
+    def _arrowless(*args: Any, **kwargs: Any) -> Any:
+        conn = real_connect(*args, **kwargs)
+        conn.execute("SET lambda_syntax = 'DISABLE_SINGLE_ARROW'")
+        return conn
+
+    monkeypatch.setattr(duckdb, "connect", _arrowless)
+    batch = _run("SELECT (_pg_expandarray(ARRAY[10, 20])).x AS x, (_pg_expandarray(ARRAY[10, 20])).n AS n",
+                 executor=_executor(_demo_catalog()))
+    assert sorted((r["x"], r["n"]) for r in batch.rows) == [(10, 1), (20, 2)]
+
+
+def test_pg_expandarray_through_pg_index_lists_each_primary_key() -> None:
     sql = """
     SELECT result.PK_NAME
     FROM (
@@ -972,7 +935,7 @@ def test_pg_expandarray_through_empty_pg_index_yields_zero_rows() -> None:
     ) result
     """
     batch = _run(sql)
-    assert batch.rows == []
+    assert {r["pk_name"] for r in batch.rows} == {"orders_pkey", "customers_pkey"}
 
 
 # --- result-type coercion ---------------------------------------------------
@@ -1204,13 +1167,14 @@ def test_pg_attribute_oids_match_datatype() -> None:
     assert nums == list(range(1, len(nums) + 1))
 
 
-def test_pg_type_covers_six_oids() -> None:
+def test_pg_type_lists_the_pg14_types() -> None:
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
-    oids = {r["oid"] for r in relations["pg_type"].rows}
-    assert oids == {16, 20, 25, 701, 1082, 1083, 1114}
     by_oid = {r["oid"]: r for r in relations["pg_type"].rows}
+    assert set(by_oid) == {oid for oid, *_ in PG14_TYPES}
+    assert {16, 20, 25, 701, 1082, 1083, 1114} <= set(by_oid)  # every wire value type
     assert by_oid[25]["typname"] == "text"
     assert by_oid[20]["typname"] == "int8"
+    assert by_oid[1005]["typelem"] == 21  # _int2 → int2
 
 
 def test_pg_proc_is_empty() -> None:
@@ -1236,7 +1200,7 @@ def test_pg_namespace_has_the_schema_and_pg_catalog() -> None:
 
 def test_pg_class_one_row_per_model_relkind_r() -> None:
     relations = {r.name: r for r in build_catalog_relations(_demo_catalog())}
-    rows = relations["pg_class"].rows
+    rows = [r for r in relations["pg_class"].rows if r["relkind"] != "i"]  # without the primary keys' indexes
     by_name = {r["relname"]: r for r in rows}
     assert set(by_name) == {"orders", "customers"}
     assert all(r["relkind"] == "r" for r in rows)
@@ -1343,12 +1307,7 @@ class TestCatalogExtensibilityHook:
 
 
 class TestCatalogRoutingAllowlistParity:
-    """``is_catalog_only`` consults a hardcoded allowlist (``_PG_CATALOG_NAMES``)
-    to decide whether a query routes to the catalog executor or falls through
-    to user-table resolution. Adding a builder without adding the name to the
-    allowlist makes the new table silently invisible at the routing layer —
-    the user gets "Unknown schema: 'pg_catalog'" even though the executor
-    knows about the table. Lock the two in step."""
+    """Every built catalog relation is in the routing allowlist ``_PG_CATALOG_NAMES``."""
 
     def test_every_pg_builder_is_in_the_routing_allowlist(self) -> None:
         # Every relation the builder list emits whose name starts with `pg_`
@@ -1391,12 +1350,7 @@ class TestCatalogRoutingAllowlistParity:
 
 
 class TestUnknownSchemaQualifiedCallRewrite:
-    """Unknown ``pg_catalog.<fn>(...)`` / ``information_schema.<fn>(...)``
-    calls have their schema qualifier stripped — otherwise DuckDB parses
-    the Dot as ``<schema>.<attr>`` (a column reference), which surfaces a
-    misleading "column not found in FROM clause" Binder error. The fix
-    lets native DuckDB functions resolve cleanly and surfaces a sensible
-    "function not found" for truly-unknown names."""
+    """An unknown ``pg_catalog.<fn>(...)`` / ``information_schema.<fn>(...)`` call loses its schema qualifier."""
 
     def test_psql_backslash_l_query_executes(self) -> None:
         """psql's ``\\l`` calls ``pg_catalog.array_to_string`` (native to
@@ -1517,12 +1471,7 @@ class TestSchemaQualifiedCastRewrite:
         assert batch.rows == [{"v": 100}]
 
     def test_pg_catalog_regclass_string_lookup(self) -> None:
-        """``'pg_class'::pg_catalog.regclass`` normalizes to bare
-        ``regclass`` and gets the OID-lookup semantics of the existing
-        pass — critical for psql's ``\\dx`` which classoid-checks with
-        ``'pg_catalog.pg_extension'::pg_catalog.regclass``. Pre-fix, the
-        pg_catalog qualifier caused this to coerce silently to BIGINT,
-        losing the lookup."""
+        """``'pg_class'::pg_catalog.regclass`` (psql ``\\dx``) is the OID lookup of bare ``regclass``."""
         batch = _run("SELECT CAST('pg_class' AS pg_catalog.regclass) AS o")
         # ``pg_class`` is in KNOWN_SYSTEM_OIDS with the canonical OID 1259.
         assert batch.rows == [{"o": 1259}]
@@ -1580,12 +1529,7 @@ class TestPgClassPsqlDescribeCompleteness:
 
 
 class TestPgCollationAndTypcollation:
-    """psql's ``\\d <table>`` runs a sub-select through pg_collation JOIN
-    pg_type to detect non-default collations. Pre-fix: pg_collation
-    wasn't in the routing allowlist, and pg_type lacked ``typcollation``
-    — the query fell through to user-table resolution and yielded
-    "Unknown schema: 'pg_catalog'", or a misleading DuckDB "Referenced
-    table 't' not found" (which really means a missing column)."""
+    """psql's ``\\d <table>`` collation sub-select over pg_collation JOIN pg_type (``typcollation``) runs."""
 
     def test_pg_collation_routes_and_returns_empty(self) -> None:
         batch = _run("SELECT * FROM pg_catalog.pg_collation")
@@ -1794,13 +1738,7 @@ class TestUnknownPgFunctionFallback:
 
 
 class TestRegclassCastOnNumericExpr:
-    """``CAST(<numeric_column> AS regclass)`` — psql's ``\\d`` emits this
-    pattern for inheritance / partitioning queries (``CAST(c.oid AS
-    regclass)``). Pre-fix, the rewrite wrapped it in
-    ``slayer_regclass_oid(<expr>)`` which is a VARCHAR-only UDF — Binder
-    Error on any BIGINT arg. Now: pass through unchanged (the OID value
-    itself is the most useful answer we can produce for our minimal
-    catalog)."""
+    """``CAST(<numeric> AS regclass)`` (psql ``\\d``'s ``CAST(c.oid AS regclass)``) passes the OID through."""
 
     def test_regclass_cast_on_numeric_column_passes_through(self) -> None:
         # Uses pg_class.oid which is INT in our schema.
@@ -1863,3 +1801,144 @@ class TestPR213ReviewFixes:
         )
         # Executes cleanly, returns empty rows with the odd column name.
         assert batch.rows == []
+
+
+# --- Postgres fidelity of the catalog relations ------------------------------
+
+
+def _keyed_catalog(*key: str) -> FacadeCatalog:
+    """One table ``t`` whose primary key is ``key``, then a plain column ``v``."""
+    fields = [DatasetField(name=c, datatype=DataType.INTEGER, primary_key=True) for c in key]
+    table = SlayerDataset(name="t", data_source="jaffle", sql_table="t",
+                          fields=[*fields, DatasetField(name="v", datatype=DataType.STRING)])
+    return build_catalog(datasets_by_datasource={"jaffle": [table]})
+
+
+def test_a_primary_key_column_is_not_nullable() -> None:
+    batch = _run("SELECT column_name, is_nullable FROM information_schema.columns WHERE table_name = 'orders'")
+    assert {r["column_name"]: r["is_nullable"] for r in batch.rows} == {
+        "id": "NO", "revenue": "YES", "status": "YES", "ordered_at": "YES", "aov": "YES"}
+
+
+@pytest.mark.parametrize(("call", "text"), [
+    ("json_build_object('a', 1, 'b', 'x')", '{"a" : 1, "b" : "x"}'),
+    ("json_build_object(7, 'x')", '{"7" : "x"}'),
+    ("json_build_object('a', NULL)", '{"a" : null}'),
+    ("json_build_object(true, false)", '{"true" : false}'),
+], ids=["text", "a number key", "a null value", "a boolean key"])
+def test_json_build_object_gives_postgres_text(call: str, text: str) -> None:
+    batch = _run(f"SELECT {call}::text AS j FROM pg_catalog.pg_namespace WHERE nspname = 'pg_catalog'")
+    assert batch.rows == [{"j": text}]
+
+
+def test_a_primary_keys_index_has_its_key_columns_as_attributes() -> None:
+    ex = _executor(_keyed_catalog("b", "a"))
+    batch = _run("SELECT c.relname, a.attnum, a.attname, a.atttypid, a.attnotnull FROM pg_catalog.pg_index i "
+                 "JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid "
+                 "JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indexrelid ORDER BY a.attnum", executor=ex)
+    assert [tuple(r.values()) for r in batch.rows] == [("t_pkey", 1, "b", OID_INT8, False),
+                                                      ("t_pkey", 2, "a", OID_INT8, False)]
+
+
+@pytest.mark.parametrize(("column", "written"), [
+    ("window", '"window"'), ("lateral", '"lateral"'), ("fetch", '"fetch"'), ("analyse", '"analyse"'),
+    ("verbose", '"verbose"'), ("between", '"between"'), ("a$b", '"a$b"'), ("name", "name"), ("id", "id"),
+])
+def test_pg_get_constraintdef_quotes_as_quote_ident(column: str, written: str) -> None:
+    batch = _run("SELECT pg_get_constraintdef(oid) AS d FROM pg_catalog.pg_constraint WHERE conname = 't_pkey'",
+                 executor=_executor(_keyed_catalog(column)))
+    assert batch.rows == [{"d": f"PRIMARY KEY ({written})"}]
+
+
+@pytest.mark.parametrize(("sql", "types"), [
+    ("SELECT attnum, attrelid, attname FROM pg_catalog.pg_attribute", ["int2", "oid", "name"]),
+    ("SELECT a.attnum AS n, c.relkind, c.reltuples FROM pg_catalog.pg_attribute a "
+     "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid", ["int2", "char", "float4"]),
+    ("SELECT indkey, indclass, conkey FROM pg_index, pg_constraint", ["int2vector", "oidvector", "int2[]"]),
+    ("SELECT x.attnum FROM (SELECT attnum FROM pg_catalog.pg_attribute) x", ["int2"]),
+    ("SELECT attnum + 1, max(attnum), 'x' AS attname FROM pg_catalog.pg_attribute GROUP BY attnum",
+     [None, None, None]),
+    ("SELECT table_name FROM information_schema.tables", [None]),
+    ("SELECT attnum FROM pg_attribute UNION ALL SELECT attnum FROM pg_attribute", [None]),
+], ids=["plain", "aliased and joined", "arrays", "through a subquery", "computed", "information_schema", "union"])
+def test_a_plain_catalog_column_keeps_its_postgres_type(sql: str, types: list[str | None]) -> None:
+    assert [c.pg_type for c in _run(sql).columns] == types
+
+
+def test_a_star_keeps_every_postgres_type() -> None:
+    assert [c.pg_type for c in _run("SELECT * FROM pg_catalog.pg_index LIMIT 0").columns] == [
+        kind for _, kind in PG14_COLUMNS["pg_index"]]
+
+
+# --- asyncpg's type introspection ---------------------------------------------
+
+
+def test_regtype_text_names_the_type_as_postgres_does() -> None:
+    batch = _run("SELECT typelem::regtype::text AS e, NULL::regtype::text AS n, 0::regtype::text AS z, "
+                 "99999::regtype::text AS u, 'int2'::regtype AS o, typelem::regtype AS r "
+                 "FROM pg_catalog.pg_type WHERE oid = 1005")
+    assert batch.rows == [{"e": "smallint", "n": None, "z": "-", "u": "99999", "o": 21, "r": 21}]
+
+
+def test_pg_range_is_an_empty_catalog_relation() -> None:
+    parsed = _parse("SELECT rngsubtype FROM pg_range")
+    assert is_catalog_only(parsed)
+    assert _run("SELECT rngtypid, rngsubtype FROM pg_range").rows == []
+
+
+#: The shapes of asyncpg's type-introspection query: a recursive CTE with a column list, a CASE … ELSE NULL over a
+#: scalar subquery, COALESCE and array_agg.
+_INTROSPECTION_SHAPE = """
+WITH RECURSIVE tree(oid, kind, elemdelim, range_subtype, attrtypoids, depth) AS (
+    SELECT ti.oid, ti.kind, ti.elemdelim, ti.range_subtype, ti.attrtypoids, 0
+    FROM (
+        SELECT t.oid AS oid, t.typtype AS kind, elem_t.typdelim AS elemdelim,
+            COALESCE(r.rngsubtype, m.rngsubtype) AS range_subtype,
+            (CASE WHEN t.typtype = 'c' THEN
+                (SELECT array_agg(ia.atttypid ORDER BY ia.attnum) FROM pg_attribute ia
+                 INNER JOIN pg_class c ON ia.attrelid = c.oid WHERE c.reltype = t.oid)
+             ELSE NULL END) AS attrtypoids
+        FROM pg_catalog.pg_type AS t
+        LEFT JOIN pg_type elem_t ON t.typelem = elem_t.oid
+        LEFT JOIN pg_range r ON t.oid = r.rngtypid
+        LEFT JOIN pg_range m ON t.oid = m.rngmultitypid
+    ) AS ti
+    WHERE ti.oid = 1005
+    UNION ALL
+    SELECT ti.oid, ti.kind, ti.elemdelim, ti.range_subtype, ti.attrtypoids, tt.depth + 1
+    FROM (SELECT t.oid AS oid, t.typtype AS kind, t.typdelim AS elemdelim, NULL AS range_subtype,
+                 NULL AS attrtypoids FROM pg_type t) ti, tree tt
+    WHERE ti.oid = 21 AND tt.depth = 0
+)
+SELECT DISTINCT * FROM tree ORDER BY depth DESC
+"""
+
+
+def test_a_recursive_cte_keeps_its_first_terms_postgres_types() -> None:
+    """asyncpg reads ``kind`` as a "char" and needs no introspection of ``attrtypoids`` (``oid[]``)."""
+    batch = _run(_INTROSPECTION_SHAPE)
+    assert [c.pg_type for c in batch.columns] == ["oid", "char", "char", "oid", "oid[]", None]
+    assert [r["oid"] for r in batch.rows] == [21, 1005]
+
+
+@pytest.mark.parametrize(("sql", "types"), [
+    ("SELECT CASE WHEN attnum > 0 THEN attnum ELSE NULL END FROM pg_attribute", ["int2"]),
+    ("SELECT CASE WHEN attnum > 0 THEN attnum ELSE attrelid END FROM pg_attribute", [None]),
+    ("SELECT COALESCE(attnum, NULL) FROM pg_attribute", ["int2"]),
+    ("SELECT (SELECT max(attnum) FROM pg_attribute), (SELECT attnum FROM pg_attribute LIMIT 1)", [None, "int2"]),
+    ("SELECT array_agg(attrelid) FROM pg_attribute", ["oid[]"]),
+    ("WITH a AS (SELECT attnum FROM pg_attribute) SELECT * FROM a", ["int2"]),
+    ("WITH a AS (SELECT attnum FROM pg_attribute UNION ALL SELECT attnum FROM pg_attribute) SELECT * FROM a",
+     None),
+], ids=["case", "case disagreeing", "coalesce", "scalar subquery", "array_agg", "cte", "non-recursive union cte"])
+def test_a_passed_through_catalog_column_keeps_its_postgres_type(sql: str, types: list[str | None] | None) -> None:
+    columns = _run(sql).columns
+    assert [c.pg_type for c in columns] == (types if types is not None else [None] * len(columns))
+
+
+@pytest.mark.parametrize(("spelling", "oid"), [
+    ("integer", 23), ("int4", 23), ("integer[]", 1007), ("int4[]", 1007), ("double precision", 701),
+    ("character varying", 1043), ("oid[]", 1028),
+])
+def test_regtype_reads_each_postgres_spelling_of_a_type(spelling: str, oid: int) -> None:
+    assert _run(f"SELECT '{spelling}'::regtype AS oid").rows == [{"oid": oid}]

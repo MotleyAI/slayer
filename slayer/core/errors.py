@@ -25,6 +25,10 @@ class SlayerError(ValueError):
     ``(SlayerError, ValueError)`` classes remain valid (redundant but harmless)."""
 
 
+class ReservedQueryVariableError(SlayerError):
+    """A saved dataset's query variable starts with the reserved ``__slayer_`` prefix."""
+
+
 class AmbiguousDatasetError(SlayerError):
     """A bare dataset name resolves to ≥2 datasources with no priority winner; the surface-neutral message lets each surface append its own remediation."""
 
@@ -94,6 +98,15 @@ class DatasetNotFoundError(SlayerError):
         super().__init__(f"{context}: dataset '{name}' not found" if context else f"Dataset '{name}' not found")
 
 
+class SemanticModelNotFoundError(SlayerError):
+    """A semantic model does not exist in its datasource."""
+
+    def __init__(self, name: str, *, data_source: str) -> None:
+        self.name = name
+        self.data_source = data_source
+        super().__init__(f"Semantic model {name!r} not found in datasource {data_source!r}")
+
+
 class MemoryNotFoundError(SlayerError):
     """A memory id does not exist in storage."""
 
@@ -104,7 +117,8 @@ class MemoryNotFoundError(SlayerError):
 
 class SchemaDriftError(SlayerError):
     """A query failed and schema drift in the datasets it read explains it; carries the drifted datasets, their
-    ``to_delete`` entries, the report-only ``findings`` and the DBAPI cause (as ``__cause__``)."""
+    ``to_delete`` entries, the report-only ``findings``, a ``summary`` without the cause, and the DBAPI cause (as
+    ``__cause__``)."""
 
     def __init__(
         self,
@@ -117,11 +131,12 @@ class SchemaDriftError(SlayerError):
         self.to_delete = list(to_delete)
         self.findings = list(findings or [])
         notes = "".join(f" {getattr(f, 'summary', f)}" for f in self.findings)
-        super().__init__(
+        self.summary = (
             f"Schema drift detected on datasets {sorted(self.datasets)}. "
             f"Run validate_datasets to inspect the {len(self.to_delete)} "
-            f"pending delete(s).{notes} Original error: {original}"
+            f"pending delete(s).{notes}"
         )
+        super().__init__(f"{self.summary} Original error: {original}")
         self.__cause__ = original
 
 
@@ -323,6 +338,27 @@ class ReadOnlyConnectionError(SlayerError):
         ))
 
 
+class ReadOnlyStorageError(Exception):
+    """A write to a store opened read-only; not a ``ValueError``, so no validation handler reports it."""
+
+    def __init__(self, store: str) -> None:
+        self.store = store
+        super().__init__(f"The store {store} is opened read-only (--read-only-storage); it refuses every write.")
+
+
+class ReadOnlyOpenError(SlayerError):
+    """A store that cannot be opened read-only: absent, or needing an open-time upgrade."""
+
+    def __init__(self, *, store: str, reason: str) -> None:
+        self.store = store
+        super().__init__(f"Cannot open the store {store} read-only: {reason}.")
+
+
+def upgrade_needed(*, store: str, what: str) -> ReadOnlyOpenError:
+    """The refusal of a store needing an open-time upgrade."""
+    return ReadOnlyOpenError(store=store, reason=f"{what}; run `slayer storage upgrade` on it first")
+
+
 class ExplainUnsupportedError(SlayerError):
     """An EXPLAIN its dialect, or the client serving it, cannot run."""
 
@@ -415,9 +451,11 @@ class QueryTypeError(SlayerError):
 
 
 class OssieErrorCode(StrEnum):
-    """Ossie Layer 3's error codes (``wide_table_semantics.md`` §8), in precedence order."""
+    """Ossie Layer 3's error codes (``wide_table_semantics.md`` §8), in precedence order, then the JSON result
+    binding's."""
 
     E_INVALID_QUERY = "E_INVALID_QUERY"
+    E_DEFERRED_MULTIPLE_FILTERS = "E_DEFERRED_MULTIPLE_FILTERS"
     E_EMPTY_AGGREGATION_QUERY = "E_EMPTY_AGGREGATION_QUERY"
     E_NAME_NOT_FOUND = "E_NAME_NOT_FOUND"
     E_METRIC_IN_DIMENSIONS = "E_METRIC_IN_DIMENSIONS"
@@ -425,7 +463,6 @@ class OssieErrorCode(StrEnum):
     E_AGGREGATE_IN_WHERE = "E_AGGREGATE_IN_WHERE"
     E_WINDOW_IN_WHERE = "E_WINDOW_IN_WHERE"
     E_CROSS_DATASET_FILTER = "E_CROSS_DATASET_FILTER"
-    E_NAME_COLLISION = "E_NAME_COLLISION"
     E_UNAGGREGATED_FINER_GRAIN_REFERENCE = "E_UNAGGREGATED_FINER_GRAIN_REFERENCE"
     E_DEFERRED_WINDOWED_METRIC = "E_DEFERRED_WINDOWED_METRIC"
     E_AMBIGUOUS_MEASURE_GRAIN = "E_AMBIGUOUS_MEASURE_GRAIN"
@@ -434,6 +471,9 @@ class OssieErrorCode(StrEnum):
     E_NO_ANCHOR = "E_NO_ANCHOR"
     E_UNSUPPORTED_FILTER_PATH = "E_UNSUPPORTED_FILTER_PATH"
     E_AMBIGUOUS_PATH = "E_AMBIGUOUS_PATH"
+    E_UNSUPPORTED_QUERY = "E_UNSUPPORTED_QUERY"
+    #: The JSON result binding's error, raised only after every §8 row.
+    E_NAME_COLLISION = "E_NAME_COLLISION"
 
 
 class OssieQueryError(SlayerError):
@@ -482,10 +522,34 @@ class UnknownConformanceError(SlayerError):
     def __init__(self, value: Any, other: str = "ossie-l3") -> None:
         self.value = value
         self.other = other
-        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or {other!r}.")
+        layer3 = other == "ossie-l2" and str(value).strip().lower() == "ossie-l3"
+        note = (" Ossie Layer 3 has no SQL query representation: the REST API, MCP, the Python client and the CLI "
+                "take conformance 'ossie-l3'.") if layer3 else ""
+        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or {other!r}.{note}")
 
     def __reduce__(self):
         return type(self), (self.value, self.other)
+
+
+class ResultBindingError(SlayerError):
+    """A result binding the run does not take: one other than ``json`` and ``sql``, or one under ``slayer``."""
+
+    def __init__(self, value: Any, *, misplaced: bool = False) -> None:
+        self.value = value
+        self.misplaced = misplaced
+        if misplaced:
+            message = (f"result_binding {value!r} applies only under conformance 'ossie-l3'; drop it, or run the "
+                       "query with conformance 'ossie-l3'.")
+        else:
+            message = f"Unknown result binding {value!r}: use 'json' (the default) or 'sql'."
+        super().__init__(message)
+
+    def __reduce__(self):
+        return _rebuild_result_binding_error, (self.value, self.misplaced)
+
+
+def _rebuild_result_binding_error(value: Any, misplaced: bool) -> ResultBindingError:
+    return ResultBindingError(value, misplaced=misplaced)
 
 
 def _rebuild_query_type_error(cls: "type[SlayerError]", args: tuple, state: dict) -> SlayerError:
@@ -805,8 +869,8 @@ class DuplicateMetricNameError(NameCollisionError):
         )
 
 
-class CanonicalAliasShadowsFieldError(NameCollisionError):
-    """An expression's canonical alias (``amount_sum`` for ``sum(amount)``) shadows a source field."""
+class _RetiredCanonicalAliasShadowsFieldError(NameCollisionError):
+    """Retired: nothing raises it; reached as ``CanonicalAliasShadowsFieldError`` and its 1.x name."""
 
     def __init__(self, expression: str, canonical: str, dataset: str) -> None:
         self.expression = expression
@@ -1339,13 +1403,17 @@ class GranularityCallError(SlayerError, ValueError):
 
 
 class ReservedFunctionNameError(SlayerError, ValueError):
-    """A call of, or a new aggregation named, a reserved function name (``agg``)."""
+    """A call of, or a new aggregation named, a reserved function name (``agg``, ``metric``)."""
+
+    _PURPOSE = {"agg": "metric evaluation", "metric": "metric definition"}
 
     def __init__(self, *, name: str, where: str) -> None:
         self.name = name
+        folded = name.casefold()
         super().__init__(
-            f"{where}: {name!r} is reserved — AGG (`agg` in any case) names metric evaluation, so it is never a "
-            f"function or an aggregation name. A field or metric may still be named agg."
+            f"{where}: {name!r} is reserved — {folded.upper()} (`{folded}` in any case) names "
+            f"{self._PURPOSE.get(folded, 'an Ossie function')}, so it is never a function or an aggregation name. A "
+            f"field or metric may still be named {folded}."
         )
 
 
@@ -1454,6 +1522,16 @@ class SlayerSqlOptionError(SlayerSqlError):
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=f"{owner}: {key!r} {reason}",
         ))
+
+
+class SlayerSqlValueError(SlayerSqlError):
+    """A statement value the native query it converts to refuses: a name, a setting's value."""
+
+    @classmethod
+    def of(cls, error: Any) -> "SlayerSqlValueError":
+        """From a pydantic ``ValidationError``: each refused value's place and reason."""
+        reasons = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'value'}: {e['msg']}" for e in error.errors())
+        return cls(_format_error_message(cls_name=cls.__name__, summary=f"a value the query refuses — {reasons}"))
 
 
 class UnsupportedSlayerSqlError(SlayerSqlError):
@@ -1776,12 +1854,16 @@ class UndeterminedDatasourceError(SlayerError):
 
 
 class StoredDocumentLoadError(SlayerError, ValueError):
-    """One stored dataset or memory could not be loaded; the original failure is ``__cause__``."""
+    """One stored dataset, memory or ontology could not be loaded; the original failure is ``__cause__``. ``datasets``: what a
+    ``semantic_model``'s document lists, empty when unreadable; ``holder``: a ``relationship``'s dataset."""
 
-    def __init__(self, *, kind: str, name: str, data_source: str | None, cause: BaseException) -> None:
+    def __init__(self, *, kind: str, name: str, data_source: str | None, cause: BaseException,
+                 datasets: Sequence[str] = (), holder: str | None = None) -> None:
         self.kind = kind
         self.name = name
         self.data_source = data_source
+        self.datasets = list(datasets)
+        self.holder = holder
         self.cause_text = str(cause)
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=f"{self.document}: {cause}",
@@ -1789,8 +1871,8 @@ class StoredDocumentLoadError(SlayerError, ValueError):
 
     @property
     def document(self) -> str:
-        """``<data_source>.<name>`` for a dataset, ``memory:<id>`` for a memory."""
-        return f"{self.data_source}.{self.name}" if self.data_source is not None else f"memory:{self.name}"
+        """``<data_source>.<name>`` for a dataset, ``<kind>:<name>`` for a memory or an ontology."""
+        return f"{self.data_source}.{self.name}" if self.data_source is not None else f"{self.kind}:{self.name}"
 
     def __reduce__(self):
         return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
@@ -1828,6 +1910,32 @@ class NamespaceCollisionError(SlayerError):
             summary=f"{name!r} in {owner} collides with {existing} in datasource {data_source!r}; dataset and "
                     "model-scoped metric names are unique per datasource (case-insensitively).",
             suggestion="Rename one of them.",
+        ))
+
+
+class ModelResolutionError(SlayerError):
+    """A split model document whose dataset documents do not resolve; ``files`` names every file involved."""
+
+    def __init__(self, *, model: str, files: Sequence[str], reasons: Sequence[str]) -> None:
+        self.model = model
+        self.files = list(files)
+        self.reasons = list(reasons)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Semantic model {model!r} does not resolve:\n" + "\n".join(f"  - {r}" for r in self.reasons),
+        ))
+
+
+class UnreferenceableNameError(SlayerError):
+    """A save that adds a name SLayer cannot reference yet."""
+
+    def __init__(self, *, kind: str, name: str, reason: str) -> None:
+        self.kind = kind
+        self.name = name
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"The {kind} name {name!r} {reason}; SLayer cannot reference it yet, so it cannot be authored.",
+            suggestion="Choose a name of letters, digits and underscores.",
         ))
 
 
@@ -2036,7 +2144,6 @@ class QueryBackedCycleError(SlayerError, ValueError):
 _RENAMED_CLASSES = {
     "AmbiguousJoinPathError": "AmbiguousRelationshipPathError",
     "AmbiguousModelError": "AmbiguousDatasetError",
-    "CanonicalAliasShadowsColumnError": "CanonicalAliasShadowsFieldError",
     "CircularJoinPathError": "CircularRelationshipPathError",
     "ColumnCycleError": "DatasetFieldCycleError",
     "ColumnSqlStatementError": "FieldSqlStatementError",
@@ -2067,8 +2174,11 @@ if TYPE_CHECKING:
     @deprecated("AmbiguousModelError is deprecated; use AmbiguousDatasetError", category=None)
     class AmbiguousModelError(AmbiguousDatasetError): ...
 
-    @deprecated("CanonicalAliasShadowsColumnError is deprecated; use CanonicalAliasShadowsFieldError", category=None)
-    class CanonicalAliasShadowsColumnError(CanonicalAliasShadowsFieldError): ...
+    @deprecated("CanonicalAliasShadowsFieldError is retired and never raised", category=None)
+    class CanonicalAliasShadowsFieldError(_RetiredCanonicalAliasShadowsFieldError): ...
+
+    @deprecated("CanonicalAliasShadowsColumnError is retired and never raised", category=None)
+    class CanonicalAliasShadowsColumnError(_RetiredCanonicalAliasShadowsFieldError): ...
 
     @deprecated("CircularJoinPathError is deprecated; use CircularRelationshipPathError", category=None)
     class CircularJoinPathError(CircularRelationshipPathError): ...
@@ -2136,8 +2246,15 @@ if TYPE_CHECKING:
     class UnsafeJoinInputError(UnsafeRelationshipInputError): ...
 
 
-from slayer.core import vocabulary  # noqa: E402  # ALLOW(import-not-top): circular — vocabulary imports errors
+from slayer.core import deprecation, vocabulary  # noqa: E402  # ALLOW(import-not-top): circular — vocabulary imports errors
+
+
+_RETIRED_CLASSES = frozenset({"CanonicalAliasShadowsFieldError", "CanonicalAliasShadowsColumnError"})
 
 
 def __getattr__(name: str) -> Any:
+    if name in _RETIRED_CLASSES:
+        deprecation.warn_deprecated(
+            f"slayer.core.errors.{name} is retired and never raised; it is removed in SLayer 3.0.", removal="3.0")
+        return _RetiredCanonicalAliasShadowsFieldError
     return vocabulary.renamed_name(name, namespace=globals(), renames=_RENAMED_CLASSES)

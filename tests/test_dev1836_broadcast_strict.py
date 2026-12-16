@@ -75,7 +75,7 @@ class TestBroadcastMetadata:
         resp = await engine.execute(q(
             to_many_handling="broadcast",
             dimensions=["orders.status"], metrics=[M, CM],
-            filter=["sum(customers.spend) > 0"],
+            filters=["sum(customers.spend) > 0"],
             order=[OrderItem.model_validate({"field": "sum(customers.spend)", "direction": "desc"})],
         ))
         assert len(broadcast_warnings(resp)) == 1
@@ -99,7 +99,7 @@ class TestBroadcastMetadata:
         resp = await engine.execute(q(
             to_many_handling="broadcast",
             dimensions=["orders.status"], metrics=[M],
-            filter=["sum(customers.spend) > 0"],
+            filters=["sum(customers.spend) > 0"],
         ))
         (w,) = broadcast_warnings(resp)
         assert "spend" in w.metric
@@ -177,7 +177,7 @@ class TestStrictMode:
         _, engine = exec_backend
         resp = await engine.execute(q(
             to_many_handling="error", dimensions=["customers.tier"], metrics=[M, CM],
-            filter=["orders.channel = 'app'"],
+            filters=["orders.channel = 'app'"],
         ))
         by = rows_by(resp, "customers.tier")
         assert set(by) == {("gold",)}
@@ -190,7 +190,7 @@ class TestStrictMode:
         _, engine = exec_backend
         resp = await engine.execute(q(
             to_many_handling="error", dimensions=["customers.tier"], metrics=[M, CM],
-            filter=["customers.tier = 'gold' OR orders.channel = 'app'"],
+            filters=["customers.tier = 'gold' OR orders.channel = 'app'"],
         ))
         by = rows_by(resp, "customers.tier")
         # Every app order belongs to a gold customer, so both legs yield gold only.

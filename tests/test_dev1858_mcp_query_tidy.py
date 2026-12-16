@@ -27,7 +27,8 @@ RETIRED_ARGS = {
     "order", "limit", "offset", "whole_periods_only", "strict",
     "distinct_dimension_values",
 }
-UNIFIED_ARGS = {"query", "variables", "refine", "show_sql", "dry_run", "explain", "format", "conformance"}
+UNIFIED_ARGS = {"query", "variables", "refine", "show_sql", "dry_run", "explain", "format", "conformance",
+                "result_binding"}
 
 
 def _is_object_shaped(schema: dict) -> bool:

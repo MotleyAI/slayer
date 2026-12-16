@@ -16,7 +16,7 @@ from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import datetime
 from functools import partial
 from zoneinfo import ZoneInfo
-from typing import Any, Callable, Coroutine, Dict, FrozenSet, Iterator, List, Optional, Set, Tuple, TypeVar, Unpack
+from typing import Any, Callable, Coroutine, Dict, FrozenSet, Iterator, List, Optional, Protocol, Set, Tuple, TypeVar, Unpack
 
 from sqlglot import exp
 from sqlglot.expressions.core import Expr
@@ -33,10 +33,11 @@ from slayer.async_utils import run_sync
 from slayer.core import probes
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.enums import (
-    DEFAULT_AGGREGATIONS_BY_TYPE, RANKED_AGGREGATIONS, Conformance, DataType, RelationshipCardinality, SqlConformance,
+    DEFAULT_AGGREGATIONS_BY_TYPE, RANKED_AGGREGATIONS, Conformance, DataType, RelationshipCardinality, ResultBinding,
+    SqlConformance,
     TimeGranularity,
 )
-from slayer.core.ossie_conformance import parse_conformance
+from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
 from slayer.core.errors import (
     QueryBackedMetricError,
     SetQueryRefinementError,
@@ -53,6 +54,7 @@ from slayer.core.errors import (
     DatasetSqlValidationError,
     PopulationInferenceError,
     QueryBackedCycleError,
+    ReservedQueryVariableError,
     SchemaDriftError,
     SlayerError,
     StoredDocumentLoadError,
@@ -67,7 +69,7 @@ from slayer.engine.cardinality.inference import (
     declares_solo_unique,
 )
 from slayer.core.policy import SessionPolicy
-from slayer.core.format import encode_text, format_number
+from slayer.core.format import NumberFormat, encode_text, format_number
 from slayer.core.relationship_edges import RelationshipEdgeRef, resolve_relationship_refs, without_relationships
 from slayer.core.models import (
     DatasetMetric,
@@ -77,6 +79,7 @@ from slayer.core.models import (
     is_identifier,
     _check_relationship_keys,
     relationship_key_error,
+    builtin_case_warnings,
 )
 from slayer.core.query import (
     OrderItem,
@@ -92,17 +95,18 @@ from slayer.core.query import (
     mode_a_texts,
     refine_query,
     render_probe_text,
+    reserved_query_variable,
 )
 from slayer.core.relationship_search import blocking_pairs, shortest_routes, unreachable_target
 from slayer.core.relationship_walker import relationship_graph_memo
 from slayer.engine.definitions import needs_live_types, resolved_dataset
 from slayer.engine.field_dependency import check_definition_ambiguity, check_definition_reach, check_dataset_filters
+from slayer.engine.population.stage_reading import SiblingStage, read_stage
 from slayer.engine.population.inference import (
     DimensionAnchor,
     PopulationChoice,
     ambiguity_resolved_path,
     determined_path,
-    SiblingStage,
     infer_rows,
     infer_spine_population,
     item_blockers,
@@ -114,7 +118,7 @@ from slayer.engine.population.inference import (
     stage_datasets,
 )
 from slayer.core.time_points import host_clock
-from slayer.core.names import match_name, name_taken
+from slayer.core.names import name_taken
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine_query, respell_spine, spine_variant_warnings
 from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings, peek_dataset_member
 from slayer.core.legacy_spellings import collect_legacy_spellings, emit_deprecations
@@ -129,11 +133,15 @@ from slayer.core.warnings import (
     DeprecatedInputWarning,
     LibraryNameShadowWarning,
     NameCollisionWarning,
+    BuiltinAggregationCaseWarning,
+    GraphQLNameWarning,
     NarrowedAccessWarning,
     NormalizationWarning,
     SemiJoinPushedWarningPayload,
     SlayerLibraryNameShadowWarning,
     SlayerNameCollisionWarning,
+    SlayerBuiltinAggregationCaseWarning,
+    SlayerGraphQLNameWarning,
     SlayerNarrowedAccessWarning,
     SlayerUnrelatedDatasetWarning,
     SlayerWarning,
@@ -196,13 +204,15 @@ from slayer.engine.unknown_types import UnknownTypes
 from slayer.engine.response_meta import (
     FieldMetadata as FieldMetadata,  # re-export for slayer_client / tests
     ResponseAttributes,
+    ResultColumn,
     build_response_metadata,
     result_column_types,
+    returned_column_types,
     time_of_day_cells,
     time_of_day_columns,
     projection_result_keys,
 )
-from slayer.sql.definitions import with_converted_sql
+from slayer.sql.definitions import check_forms, with_converted_sql
 from slayer.sql.field_expansion import expand_derived_refs_sync
 from slayer.ir.source_bundle import (
     ROOT_STAGE,
@@ -219,7 +229,7 @@ from slayer.engine.statement_reads import StatementReads, statement_reads, time_
 from slayer.engine.binding import collect_bind_records
 from slayer.engine.elaborate_env import check_result_names_case, check_stage_flatten_collision, saved_date_only_notices
 from slayer.engine.concept_queries import read_dataset, rewritten
-from slayer.engine.extensions import stage_output_names, with_own_extension
+from slayer.engine.extensions import with_own_extension
 from slayer.engine.plan import bind_dataset, bind_read_datasets, plan_stages
 from slayer.ir.variables import (
     apply_variables_to_query,
@@ -283,6 +293,16 @@ _T = TypeVar("_T")
 
 #: Builds the client an engine uses for one datasource; the default builds ``SlayerSQLClient``.
 ClientFactory = Callable[[DatasourceConfig], SqlClient]
+
+
+class SaveWarningProvider(Protocol):
+    """Extra warnings for a dataset save, from the stored datasets by datasource before and after it, and the type of
+    each of those datasources that loads."""
+
+    def __call__(
+        self, *, before: Dict[str, List[SlayerDataset]], after: Dict[str, List[SlayerDataset]], saved: SlayerDataset,
+        data_source_types: Mapping[str, Optional[str]],
+    ) -> Sequence[SlayerWarning]: ...
 
 REFINE_REQUIRES_NAME = (
     "refine applies only to a saved query run by name; put these clauses in the query object instead"
@@ -626,74 +646,6 @@ def _displayed(anchor: DimensionAnchor, *, names: Mapping[str, str]) -> Optional
                           for link in anchor.linkages)}).display
 
 
-def _sibling_stage(
-    identity: str, *, stage: Optional[SlayerQuery], named: Mapping[str, SlayerQuery], displays: Mapping[str, str],
-    datasets: Mapping[str, SlayerDataset], seen: FrozenSet[str] = frozenset(),
-) -> SiblingStage:
-    """Sibling stage ``stage`` as inference reads it, read statically: its columns (read over ``datasets``), and the
-    plain fields of its stored population it passes through, through the sibling stages it is written over.
-    ``displays``: identities → names."""
-    columns = _stage_columns(stage, named=named, displays=displays, datasets=datasets)
-    population = stage.population if stage is not None and isinstance(stage.population, str) else None
-    plain = SiblingStage(identity=identity, columns=tuple(columns))
-    if stage is None or population is None or not stage.dimensions:
-        return plain
-    through: Optional[Dict[str, Tuple[Tuple[str, ...], str]]] = None
-    root, head = population, population
-    if population in named:
-        if stage.population_inferred or population in seen:
-            return plain
-        producer = _sibling_stage(population, stage=named[population], named=named, displays=displays,
-                                  datasets=datasets, seen=seen | {identity})
-        if producer.population is None:
-            return plain
-        through = {column: (route, leaf) for column, route, leaf in producer.passes}
-        root, head = producer.population, displays.get(population, population)
-    return SiblingStage(identity=identity, columns=tuple(columns), population=root,
-                        passes=_passes(stage, columns=columns, head=head, through=through),
-                        grain=tuple(columns[:len(stage.dimensions)])
-                        if stage.distinct_dimension_values and not stage.time_dimensions else None)
-
-
-def _passes(
-    stage: SlayerQuery, *, columns: Sequence[str], head: str, through: Optional[Mapping[str, Tuple[Tuple[str, ...], str]]],
-) -> Tuple[Tuple[str, Tuple[str, ...], str], ...]:
-    """``stage``'s dimensions passing a stored field through, as ``(column, route, field)``: read under ``head``, or
-    (``through``) a producer stage's column passing one through."""
-    passes: List[Tuple[str, Tuple[str, ...], str]] = []
-    for column, dimension in zip(columns, stage.dimensions or []):
-        ref = dimension.ref
-        if ref is None or dimension.is_computed or len(ref.parts) < 2 or match_name(
-                name=ref.parts[0], declared=[head], quoted=bool(ref.quoted and ref.quoted[0])) is None:
-            continue
-        if through is None:
-            passes.append((column, tuple(ref.parts[1:-1]), ref.parts[-1]))
-        elif len(ref.parts) == 2 and ref.parts[1] in through:
-            passes.append((column, *through[ref.parts[1]]))
-    return tuple(passes)
-
-
-def _stage_columns(
-    stage: Optional[SlayerQuery], *, named: Mapping[str, SlayerQuery], displays: Mapping[str, str],
-    datasets: Mapping[str, SlayerDataset],
-) -> List[str]:
-    """Stage ``stage``'s output columns, read statically (a sibling population spelled by its name, as the stage's
-    items read it); a set query's stand-in (no items) has its first input's."""
-    seen: Set[int] = set()
-    while stage is not None and id(stage) not in seen:
-        seen.add(id(stage))
-        population = stage.population
-        if stage.dimensions or stage.time_dimensions or stage.metrics or not isinstance(population, str):
-            if isinstance(population, str) and population in displays:
-                stage = stage.model_copy(update={"population": displays[population]})
-            try:
-                return stage_output_names(stage, datasets=datasets)
-            except ValueError:  # an unparseable entry is refused where it binds
-                return []
-        stage = named.get(population)
-    return []
-
-
 def _reported_population(reported: Optional[str], *, query: SlayerQuery,
                          displays: "Mapping[str, StageDisplay]") -> Optional[str]:
     """The population a statement reports: a stage by its name, a spine query's as the spine × it."""
@@ -709,8 +661,8 @@ class _SiblingLender:
 
     def __init__(self, engine: "SlayerQueryEngine", *, named: Mapping[str, SlayerQuery],
                  displays: "Mapping[str, StageDisplay]", data_source: Optional[str],
-                 reads: Dict[str, Set[str]]) -> None:
-        self.engine, self.named, self.data_source, self.reads = engine, named, data_source, reads
+                 reads: Dict[str, Set[str]], sets: FrozenSet[str] = frozenset()) -> None:
+        self.engine, self.named, self.data_source, self.reads, self.sets = engine, named, data_source, reads, sets
         self.displays = {ident: d.name for ident, d in displays.items()}
         self.lent: Dict[str, Optional[SlayerQuery]] = {}
         self._naming: Dict[FrozenSet[str], Dict[str, SlayerDataset]] = {}
@@ -721,9 +673,9 @@ class _SiblingLender:
         for ident, _ in others:
             if (stage := await self._stage(ident, visiting=visiting)) is not None:
                 stages[ident] = stage
-        datasets = await self._datasets(list(stages.values())) if others else {}
-        return {name: _sibling_stage(ident, stage=stages.get(ident), named=stages, displays=self.displays,
-                                     datasets=datasets)
+        naming = await self._datasets(list(stages.values())) if others else {}
+        return {name: read_stage(ident, stage=stages.get(ident), named=stages, displays=self.displays, sets=self.sets,
+                                 naming=naming)
                 for ident, name in others}
 
     async def _datasets(self, stages: List[SlayerQuery]) -> Dict[str, SlayerDataset]:
@@ -1070,6 +1022,10 @@ class SlayerResponse(BaseModel):
 
     data: List[Dict[str, Any]]
     columns: List[str] = PydanticField(default_factory=list)
+    #: The rows by position, in column order: a strict SQL result binding's, whose names may repeat.
+    rows: List[List[Any]] = PydanticField(default_factory=list)
+    #: A strict result's columns in order, with their expressions, SQL names, labels and formats.
+    result_columns: List[ResultColumn] = PydanticField(default_factory=list)
     sql: Optional[str] = None
     attributes: ResponseAttributes = PydanticField(default_factory=ResponseAttributes)
     # Query advisories, discriminated on ``kind``; empty for a clean query.
@@ -1096,26 +1052,39 @@ class SlayerResponse(BaseModel):
 
     @property
     def row_count(self) -> int:
-        return len(self.data)
+        return len(self.rows) if self.rows else len(self.data)
 
-    def _format_value(self, column: str, value: Any) -> str:
-        """Format a single cell value using column format metadata if available."""
-        fm = self.attributes.get(column)
-        if fm and fm.format and isinstance(value, (int, float, decimal.Decimal)):
-            return format_number(value=value, format_spec=fm.format)
-        return encode_text(value)
+    def positional_rows(self) -> List[List[Any]]:
+        """Every row's values in column order."""
+        if self.rows:
+            return self.rows
+        return [[row.get(c, "") for c in self.columns] for row in self.data]
+
+    def column_formats(self) -> List[Optional[NumberFormat]]:
+        """Each column's number format, by position."""
+        if self.result_columns:
+            return [c.format for c in self.result_columns]
+        return [fm.format if (fm := self.attributes.get(c)) is not None else None for c in self.columns]
+
+    def formatted_rows(self) -> List[List[str]]:
+        """Every row's cells as text in column order, each number in its column's format."""
+        formats = self.column_formats()
+        return [[_formatted_cell(value, fmt) for value, fmt in zip(row, formats)] for row in self.positional_rows()]
 
     def to_markdown(self) -> str:
         """Format data as a Markdown table with number formatting applied."""
-        if not self.data:
+        if not self.data and not self.rows:
             return "No results."
         header = "| " + " | ".join(self.columns) + " |"
         separator = "| " + " | ".join("---" for _ in self.columns) + " |"
-        body_lines = []
-        for row in self.data:
-            cells = [self._format_value(column=c, value=row.get(c, "")) for c in self.columns]
-            body_lines.append("| " + " | ".join(cells) + " |")
+        body_lines = ["| " + " | ".join(cells) + " |" for cells in self.formatted_rows()]
         return "\n".join([header, separator] + body_lines)
+
+
+def _formatted_cell(value: Any, fmt: Optional[NumberFormat]) -> str:
+    if fmt is not None and isinstance(value, (int, float, decimal.Decimal)):
+        return format_number(value=value, format_spec=fmt)
+    return encode_text(value)
 
 
 class _Prepared(BaseModel):
@@ -1318,6 +1287,8 @@ class SlayerQueryEngine:
         self._zone_checks: dict[tuple, dict[str, concurrent.futures.Future[Optional[TimeZoneError]]]] = {}
         self._zone_lock = threading.Lock()
         self._unknown_types = UnknownTypes()
+        # Called after each dataset save; empty unless a surface registers one.
+        self.save_warning_providers: List[SaveWarningProvider] = []
 
     async def _resolve_unknown_types(self, dataset: SlayerDataset) -> SlayerDataset:
         """``dataset`` as a query reads it: its concept queries rewritten, its unknown field types resolved."""
@@ -1631,7 +1602,7 @@ class SlayerQueryEngine:
     @probes.probe(
         name="query",
         params={"query.dry_run": "dry_run", "query.explain": "explain"},
-        result=lambda response: {"query.rows": len(response.data)},
+        result=lambda response: {"query.rows": response.row_count},
     )
     async def execute(
         self,
@@ -1644,10 +1615,34 @@ class SlayerQueryEngine:
         cache: bool = False,
         refine: "QueryRefinement | dict | None" = None,
         conformance: "Conformance | str" = Conformance.SLAYER,
+        result_binding: "ResultBinding | str | None" = None,
     ) -> SlayerResponse:
-        if parse_conformance(conformance) is Conformance.OSSIE_L3:
-            return await execute_strict(self, query, variables=variables, dry_run=dry_run, explain=explain,
-                                        data_source=data_source, cache=cache, refine=refine, run=self.execute)
+        chosen = parse_conformance(conformance)
+        binding = parse_result_binding(result_binding, conformance=chosen)
+        if binding is not None:
+            response = await execute_strict(self, query, variables=variables, dry_run=dry_run, explain=explain,
+                                            data_source=data_source, cache=cache, refine=refine, binding=binding,
+                                            run=self._execute_native)
+        else:
+            response = await self._execute_native(query, variables, dry_run=dry_run, explain=explain,
+                                                  data_source=data_source, cache=cache, refine=refine)
+        # The one Python-warnings emission: after the response is built (under
+        # ``-W error`` this raises) and path-independent (dry_run/explain/execute).
+        _emit_python_warnings(response)
+        return response
+
+    async def _execute_native(
+        self,
+        query: "SlayerQuery | dict | list[SlayerQuery | dict] | str",
+        variables: Optional[Dict[str, Any]] = None,
+        *,
+        dry_run: bool,
+        explain: bool,
+        data_source: Optional[str],
+        cache: bool,
+        refine: "QueryRefinement | dict | None",
+    ) -> SlayerResponse:
+        """``execute`` under ``conformance="slayer"``, its advisory Python warnings left to the caller."""
         runtime_kwarg = variables or {}
         deprecations: List[DeprecatedInputWarning] = []
         with collect_legacy_spellings() as legacy, announced_by_caller(), one_upgrade_pass():
@@ -1672,10 +1667,7 @@ class SlayerQueryEngine:
             )
         if deprecations:
             response = response.model_copy(update={"warnings": [*response.warnings, *deprecations]})
-        # The one Python-warnings emission: after the response is built (under
-        # ``-W error`` this raises) and path-independent (dry_run/explain/execute).
         response.warnings.extend(emit_deprecations(legacy))
-        _emit_python_warnings(response)
         return response
 
     @probes.probe(name="query.normalize")
@@ -2146,7 +2138,7 @@ class SlayerQueryEngine:
         )
 
         lender = _SiblingLender(self, named=named_queries, displays=stage_displays, data_source=prefer_data_source,
-                                reads=reads)
+                                reads=reads, sets=frozenset(name for name in sets if name))
         main = await self._infer_population_of(
             query=query, data_source=prefer_data_source, siblings=await lender.siblings(query.name), reads=reads,
         )
@@ -3013,11 +3005,12 @@ class SlayerQueryEngine:
         cache: bool = False,
         refine: "QueryRefinement | dict | None" = None,
         conformance: "Conformance | str" = Conformance.SLAYER,
+        result_binding: "ResultBinding | str | None" = None,
     ) -> SlayerResponse:
         """Synchronous wrapper for execute(), run through ``run_sync``."""
         return self.run_sync(self.execute(
-            query, variables=variables, dry_run=dry_run,
-            explain=explain, data_source=data_source, cache=cache, refine=refine, conformance=conformance,
+            query, variables=variables, dry_run=dry_run, explain=explain, data_source=data_source, cache=cache,
+            refine=refine, conformance=conformance, result_binding=result_binding,
         ))
 
     async def execute_slayer_sql(
@@ -3077,15 +3070,30 @@ class SlayerQueryEngine:
         self, query: "SlayerQuery | dict | list[SlayerQuery | dict]", *, data_source: Optional[str] = None,
     ) -> List[Optional[DataType]]:
         """The planned datatype of each result column of ``query``, in result order; reads no database."""
+        rendered = await self._rendered_unrun(query, data_source=data_source)
+        types = result_column_types(root_planned=rendered.planned_list[-1])
+        return [types.get(name) for name in rendered.statement.named_selects]
+
+    async def returned_column_types(
+        self, query: "SlayerQuery | dict", *, data_source: Optional[str] = None,
+    ) -> List[Optional[Tuple[DataType, Optional[DataType]]]]:
+        """The type of the value each result column of ``query`` returns (its projection cast's), with a list's
+        element type, in result order; reads no database."""
+        rendered = await self._rendered_unrun(query, data_source=data_source)
+        types = returned_column_types(root_planned=rendered.planned_list[-1], dialect=get_dialect(rendered.dialect))
+        return [types.get(name) for name in rendered.statement.named_selects]
+
+    async def _rendered_unrun(
+        self, query: "SlayerQuery | dict | list[SlayerQuery | dict]", *, data_source: Optional[str],
+    ) -> _Rendered:
+        """``query`` planned and rendered in result order, without running it."""
         with collect_legacy_spellings(), announced_by_caller(), one_upgrade_pass():
             run_input = _validated_run_input(resolve_run_input(query, None))
             main_query, named_queries, prefer_data_source, splice_chain = await self._normalize_input(
                 run_input, runtime_kwarg={}, prefer_data_source=data_source)
-            rendered = await self._plan_and_render(
+            return await self._plan_and_render(
                 query=main_query, named_queries=named_queries, runtime_kwarg={},
                 prefer_data_source=prefer_data_source, splice_chain=splice_chain, result_order=True)
-        types = result_column_types(root_planned=rendered.planned_list[-1])
-        return [types.get(name) for name in rendered.statement.named_selects]
 
     async def query_backed_column_types(self, dataset: SlayerDataset) -> Dict[str, DataType]:
         """Each column of query-backed ``dataset`` with the datatype of its final stage's field; reads no database."""
@@ -3987,6 +3995,7 @@ class SlayerQueryEngine:
             inner=rendered.statement,
             expected_columns=[c.name for c in expansion.stage_schema.fields],
             dialect=dialect,
+            population=(root_planned.stage_bundle or bundle).population,
         )
         # A flat name equals the user-authored field name, which the finishing pass exempts, so the output
         # aliases are fitted here.
@@ -4149,6 +4158,11 @@ class SlayerQueryEngine:
         # Save preserves the author's expression spelling — no slack
         # rewriting; both aggregation spellings are first-class parser input.
         prior_data_source = await self._prior_data_source(dataset)
+        reserved = reserved_query_variable(dataset)
+        if reserved is not None:
+            raise ReservedQueryVariableError(
+                f"Dataset {dataset.name!r}: query variable {reserved!r} must not start with '__slayer_'; "
+                f"that prefix is reserved for SLayer-internal identifiers.")
         # Fail fast before any trial run / expansion; storage re-checks in the saved dialect.
         _reject_expressions_unparseable_everywhere(dataset)
         if dataset.source_queries:
@@ -4164,6 +4178,7 @@ class SlayerQueryEngine:
         ds = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
         resolved = dataset
         if ds is not None and not dataset.source_queries:
+            check_forms(dataset, ds_type=ds.type)  # the dataset tools refuse a field only a load's translation runs
             dataset = with_converted_sql(dataset, ds_type=ds.type)
             resolved = await self._resolved(dataset, datasource=ds,
                                             datasets=[d for d in loaded.values() if d is not None])
@@ -4183,14 +4198,46 @@ class SlayerQueryEngine:
         # Clean up the stale entry if the dataset moved datasource.
         if moved_from is not None:
             await self.storage.delete_dataset(dataset.name, data_source=moved_from)
-        payloads = await self._narrowed_access(dataset=dataset, prior=prior)
+        loaded, _ = await self.storage.load_datasets()
+        payloads = _narrowed_access(dataset=dataset, prior=prior, loaded=loaded)
         unique = list({n.message: n for n in notices}.values())
         mismatches = await self.storage.ontology_mismatches(data_source=dataset.data_source, datasets=[dataset.name]) \
             if dataset.data_source else []
+        provided = await self._provided_warnings(loaded=loaded, prior=prior, saved=dataset) \
+            if self.save_warning_providers else []
         _report_saved_dataset_warnings(
-            notices=unique, payloads=payloads, mismatches=mismatches, warnings_out=warnings_out,
+            notices=unique, payloads=payloads, mismatches=mismatches,
+            names=[*builtin_case_warnings(dataset), *provided], warnings_out=warnings_out,
         )
         return dataset
+
+    async def _provided_warnings(
+        self, *, loaded: List[SlayerDataset], prior: Optional[SlayerDataset], saved: SlayerDataset,
+    ) -> List[SlayerWarning]:
+        """The save-warning providers' warnings; a provider that raises is logged and skipped."""
+        others = [d for d in loaded if (d.data_source, d.name) != (saved.data_source, saved.name)]
+        before = _by_datasource([*others, *([prior] if prior else [])])
+        after = _by_datasource(loaded)
+        types = await self._data_source_types(sorted({*before, *after}))
+        found: List[SlayerWarning] = []
+        for provider in self.save_warning_providers:
+            try:
+                found.extend(provider(before=before, after=after, saved=saved, data_source_types=types))
+            except Exception:  # a provider never fails a save that already happened
+                logger.exception("A save-warning provider failed for dataset %r", saved.name)
+        return found
+
+    async def _data_source_types(self, names: List[str]) -> Dict[str, Optional[str]]:
+        """The type of each of the datasources ``names`` that loads."""
+        out: Dict[str, Optional[str]] = {}
+        for name in names:
+            try:
+                config = await self.storage.get_datasource(name)
+            except ValueError:  # a datasource that does not load has no type to read with
+                continue
+            if config is not None:
+                out[name] = config.type
+        return out
 
     async def _prior_data_source(self, dataset: SlayerDataset) -> Optional[str]:
         """A query-backed dataset's stored datasource, so a move cleans up its stale entry; ``None`` when ambiguous, so
@@ -4202,26 +4249,6 @@ class SlayerQueryEngine:
         except AmbiguousDatasetError:
             return None
         return identity[0] if identity is not None else None
-
-    async def _narrowed_access(
-        self, *, dataset: SlayerDataset, prior: Optional[SlayerDataset],
-    ) -> List[NarrowedAccessWarning]:
-        """The saved dataset, if narrowed, and — when its tags changed — each reader it newly narrows, in any datasource."""
-        loaded, _ = await self.storage.load_datasets()
-        retagged = prior if prior is not None and prior.access_tags != dataset.access_tags else None
-        if retagged is None and not any(m.access_tags for m in loaded):
-            return []
-        key = (dataset.data_source, dataset.name)
-        after = narrowing_datasets(loaded)
-        flagged = {key} & set(after)
-        if retagged is not None:
-            replaced = {key, (retagged.data_source, retagged.name)}
-            before = narrowing_datasets([*(m for m in loaded if (m.data_source, m.name) not in replaced), retagged])
-            flagged |= set(after) - set(before)
-        return [
-            NarrowedAccessWarning(data_source=ds, dataset=name, narrowed_by=[f"{d}.{n}" for d, n in after[(ds, name)]])
-            for ds, name in sorted(flagged)
-        ]
 
     async def validate_sql_dataset_source(self, dataset: SlayerDataset) -> None:
         """Statically classify a raw-``sql`` source, then trial-execute it: a placeholder outside a literal
@@ -4511,19 +4538,60 @@ def _key_reads(*, dataset: SlayerDataset, keys: List[str], dialect: str) -> List
     ]
 
 
+def _narrowed_access(
+    *, dataset: SlayerDataset, prior: Optional[SlayerDataset], loaded: List[SlayerDataset],
+) -> List[NarrowedAccessWarning]:
+    """The saved dataset, if narrowed, and — when its tags changed — each reader it newly narrows, in any datasource;
+    ``loaded`` is every stored dataset after the save."""
+    retagged = prior if prior is not None and prior.access_tags != dataset.access_tags else None
+    if retagged is None and not any(m.access_tags for m in loaded):
+        return []
+    key = (dataset.data_source, dataset.name)
+    after = narrowing_datasets(loaded)
+    flagged = {key} & set(after)
+    if retagged is not None:
+        replaced = {key, (retagged.data_source, retagged.name)}
+        before = narrowing_datasets([*(m for m in loaded if (m.data_source, m.name) not in replaced), retagged])
+        flagged |= set(after) - set(before)
+    return [
+        NarrowedAccessWarning(data_source=ds, dataset=name, narrowed_by=[f"{d}.{n}" for d, n in after[(ds, name)]])
+        for ds, name in sorted(flagged)
+    ]
+
+
+def _by_datasource(datasets: List[SlayerDataset]) -> Dict[str, List[SlayerDataset]]:
+    """``datasets`` grouped by their datasource; one without a datasource is in none."""
+    grouped: Dict[str, List[SlayerDataset]] = {}
+    for d in datasets:
+        if d.data_source:
+            grouped.setdefault(d.data_source, []).append(d)
+    return grouped
+
+
 def _report_saved_dataset_warnings(
     *, notices: Sequence[DateOnlyMidnightWarning], payloads: Sequence[NarrowedAccessWarning],
-    mismatches: Sequence[SlayerWarning], warnings_out: Optional[List[SlayerWarning]],
+    mismatches: Sequence[SlayerWarning], names: Sequence[SlayerWarning], warnings_out: Optional[List[SlayerWarning]],
 ) -> None:
     """A dataset save's warnings into ``warnings_out``, else emitted — last, so under ``-W error`` they raise after the save."""
     if warnings_out is not None:
-        warnings_out.extend([*notices, *payloads, *mismatches])
+        warnings_out.extend([*notices, *payloads, *mismatches, *names])
         return
     report_save_warnings(None, mismatches)
     for notice in notices:
         _warnings_module.warn(SlayerDateOnlyMidnightWarning(notice), stacklevel=3)
     for payload in payloads:
         _warnings_module.warn(SlayerNarrowedAccessWarning(payload), stacklevel=3)
+    for name in names:
+        _warnings_module.warn(_carrier(name), stacklevel=3)
+
+
+def _carrier(warning: SlayerWarning) -> UserWarning:
+    """The Python warning that carries ``warning``."""
+    if isinstance(warning, GraphQLNameWarning):
+        return SlayerGraphQLNameWarning(warning)
+    if isinstance(warning, BuiltinAggregationCaseWarning):
+        return SlayerBuiltinAggregationCaseWarning(warning)
+    return UserWarning(warning.human_message())
 
 
 def _validate_relationship_keys(

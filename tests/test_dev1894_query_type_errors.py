@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 from slayer.api.server import create_app
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.errors import (
-    CanonicalAliasShadowsFieldError,
     ComputedDimensionError,
     DimensionTypeError,
     DistinctDimensionValuesError,
@@ -165,13 +164,13 @@ FAMILY_CASES = [
     ("position-typing",
      lambda: (SlayerQuery(
          population="orders", time_dimensions=_MONTH, metrics=[QueryMetric(metric="count(orders.*)")],
-         filter=["widgets.weight > count(orders.*)"],
+         filters=["widgets.weight > count(orders.*)"],
      ), [_orders(), _widgets()]),
      PositionTypingError, None, True),
     ("raw-rows",
      lambda: (SlayerQuery(
          population="orders", dimensions=[QueryDimension(field="orders.status")],
-         filter=["sum(orders.amount) > 100"], distinct_dimension_values=False,
+         filters=["sum(orders.amount) > 100"], distinct_dimension_values=False,
      ), [_orders()]),
      DistinctDimensionValuesError, "filter 'sum(orders.amount) > 100'", True),
     ("time-dimension-column",
@@ -209,10 +208,6 @@ async def test_family_error_layout(
 
 
 @pytest.mark.parametrize(("case", "cls", "location"), [
-    pytest.param(lambda: (SlayerQuery(
-        population="orders", dimensions=[QueryDimension(field="orders.status")], metrics=[_m("sum(orders.amount)", "rev2")],
-    ), [_orders(extra_fields=(DatasetField(name="amount_sum", datatype=DataType.FLOAT),))]),
-        CanonicalAliasShadowsFieldError, "metric 'rev2'", id="canonical-alias-shadows"),
     pytest.param(lambda: (SlayerQuery(
         population="orders", dimensions=[QueryDimension(field="orders.status")],
         metrics=[_m("sum(orders.revenue)", "profit_avg"), _m("avg(orders.profit)", "profit_avg")],

@@ -146,7 +146,7 @@ def _orders() -> SlayerDataset:
             # baseline entry records exactly that, which is what the dialect
             # does with this input rather than a defect to fix here. Mode-A
             # portability across quoting styles is a separate concern.
-            DatasetField(name="quoted_cross", expression=ExpressionObject(dialects=[DialectEntry(dialect=d, expression='"customers"."spend"') for d in ("BIGQUERY", "DUCKDB", "POSTGRES", "SQLITE", "TSQL")]),
+            DatasetField(name="quoted_cross", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression='"customers"."spend"') for d in ("BIGQUERY", "DUCKDB", "POSTGRES", "SQLITE", "TSQL")]),
                    datatype=DataType.FLOAT),
             # derived-of-derived, two hops (currently BROKEN — see module doc)
             DatasetField(name="deep_pop", expression="customers.regions.pop_x2",
@@ -188,7 +188,7 @@ def _cases() -> dict:
         "host/const_expanding_ref": _q(
             dimensions=dim_status,
             metrics=[{"metric": "sum(orders.amount)", "alias": "m"}],
-            filter=["orders.flag_const == 1"],
+            filters=["orders.flag_const == 1"],
         ),
         "host/quoted_dotted_identifier": _q(
             dimensions=["orders.quoted_cross"],
@@ -201,7 +201,7 @@ def _cases() -> dict:
         "host/same_named_column_and_model": _q(
             dimensions=dim_status,
             metrics=[{"metric": "sum(orders.amount)", "alias": "m"}],
-            filter=["orders.status == 'x'"],
+            filters=["orders.status == 'x'"],
         ),
         # --- derived expansion ---
         "expand/derived_of_derived": _q(
@@ -226,7 +226,7 @@ def _cases() -> dict:
         "cm/outer_where_wrapper": _q(
             dimensions=dim_status,
             metrics=[{"metric": "sum(orders.eu_amount)", "alias": "eu"}],
-            filter=["sum(orders.eu_amount) > 100"],
+            filters=["sum(orders.eu_amount) > 100"],
         ),
         # --- windowed _src scope ---
         "windowed/src_scope": _q(

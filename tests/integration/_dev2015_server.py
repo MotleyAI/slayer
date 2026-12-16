@@ -101,7 +101,7 @@ async def _buckets(engine: SlayerQueryEngine, *, data_source: str, dataset: str,
     resp = await engine.execute(SlayerQuery.model_validate({
         "population": dataset, "metrics": [m(f"sum({dataset}.amount)", "s")],
         "time_dimensions": [{"field": f"{dataset}.{field}", "granularity": granularity}],
-        "filter": [f"{dataset}.series = '{series}'"] if series else [],
+        "filters": [f"{dataset}.series = '{series}'"] if series else [],
     }), data_source=data_source)
     return {bucket_key(value(r, field), width=width): float(value(r, "s")) for r in resp.data}
 

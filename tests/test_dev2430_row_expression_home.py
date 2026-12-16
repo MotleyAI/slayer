@@ -236,7 +236,7 @@ async def test_a_derived_operand_reading_only_across_a_many_to_many_hop_is_homed
                                        "alias": "x"}]}, id="time-dimension"),
 ])
 async def test_an_unanalysable_derived_operand_keeps_its_resolution_error(backend: str, extra: dict) -> None:
-    bad = DatasetField(name="bad_ts", datatype=DataType.DATE, expression=ExpressionObject(dialects=[
+    bad = DatasetField(name="bad_ts", datatype=DataType.DATE, expression=ExpressionObject(nonportable_dialects=[
         DialectEntry(dialect=d, expression=UNPARSEABLE_SQL) for d in ("DUCKDB", "SQLITE")]))
     async with _engine(backend, orders=_plus(orders_dataset(), bad)) as eng:
         err = await _refused(eng, q(population="customers", metrics=[COUNT], **extra), error=ModeASqlParseError)
@@ -431,6 +431,6 @@ async def test_a_parent_and_child_order_key_is_still_wrapped_by_direction(
 async def test_a_field_filter_with_sibling_operands_still_restricts_by_association(backend: str) -> None:
     async with _engine(backend) as eng:
         resp = await run(eng, population="customers", dimensions=[R], metrics=[COUNT],
-                         filter=[f"{SIBLINGS} > 100"])
+                         filters=[f"{SIBLINGS} > 100"])
     assert table(resp, R, "m") == rows(("EAST", 1))
     assert kinds(resp, "semi_join_pushed")

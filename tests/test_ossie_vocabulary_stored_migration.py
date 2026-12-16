@@ -24,13 +24,15 @@ from tests._ossie_vocabulary_fixtures import (
     shop_customers,
     shop_orders,
     shop_store,
-    stored_document,
 )
-from tests._stored_upgrade_fixtures import AMOUNT_BY_REGION, BACKENDS, DS, by_dimension, memory_v2, run
+from tests._stored_upgrade_fixtures import (
+    AMOUNT_BY_REGION, BACKENDS, DS, assert_current, by_dimension, memory_v2, ossie_dataset, ossie_document, run,
+    slayer_payload, source_queries,
+)
 from tests._upgrade_corpus import Corpus, load_all, offline, release_param
 
 PRE = {"SlayerModel": 25, "SlayerQuery": 15, "Memory": 11, "Embedding": 1}
-CURRENT = {"SlayerModel": 33, "SlayerQuery": 21, "Memory": 16, "Embedding": 2}
+CURRENT = {"SlayerModel": 34, "SlayerQuery": 23, "Memory": 17, "Embedding": 2}
 CORPORA = {
     "v0_10_2": Corpus.load(release="v0_10_2", datasources=("shop", "cube", "lite"),
                            data_files=("data.duckdb", "data.sqlite")),
@@ -56,7 +58,7 @@ def stored_query(**extra: Any) -> dict[str, Any]:
 
 
 def assert_new_query_keys(dumped: dict[str, Any]) -> None:
-    assert not {"source_model", "measures", "filters"} & dumped.keys(), dumped
+    assert not {"source_model", "measures", "filter"} & dumped.keys(), dumped
     for entry in dumped.get("metrics") or []:
         assert "formula" not in entry, entry
     for entry in dumped.get("dimensions") or []:
@@ -90,7 +92,7 @@ def assert_migrated_query(query: SlayerQuery | None, *, q: str = "") -> None:
     assert (region.field, region.alias) == ("customers.region", None)
     assert (computed.field, computed.alias) == (f"upper({q}status)", "s")
     assert [td.field for td in query.time_dimensions or []] == [f"{q}ordered_at"]
-    assert query.filter == [f"{q}amount > 1"]
+    assert query.filters == [f"{q}amount > 1"]
     assert [o.field for o in query.order or []] == ["rev"]
     assert_new_query_keys(query.model_dump(mode="json"))
 
@@ -191,10 +193,14 @@ class TestStores:
             assert loaded is not None
             await storage.save_dataset(loaded)
         for name in ("orders", "by_region"):
-            doc = stored_document(backend=backend, base=str(tmp_path), name=name)
-            assert doc["version"] == CURRENT_VERSIONS["SlayerModel"]
-            assert_new_dataset_keys(doc)
-        assert "fields" in stored_document(backend=backend, base=str(tmp_path), name="orders")
+            doc = ossie_document(backend=backend, base=str(tmp_path), name=name)
+            assert_current(doc)
+            assert_new_dataset_keys(doc["dataset"])
+            assert_new_dataset_keys(slayer_payload(doc["dataset"]))
+            for query in source_queries(doc["dataset"]):
+                assert_new_query_keys(query)
+        assert "fields" in ossie_dataset(backend=backend, base=str(tmp_path), name="orders")
+        assert source_queries(ossie_dataset(backend=backend, base=str(tmp_path), name="by_region"))
 
     @pytest.mark.parametrize("query_version", [None, PRE["SlayerQuery"]])
     async def test_a_nested_stored_query_loads_silently(
@@ -226,7 +232,7 @@ class TestStores:
         assert future(caught) == []
         assert memory is not None
         assert memory.query is not None
-        assert memory.query.filter == ["orders.amount > 1"]
+        assert memory.query.filters == ["orders.amount > 1"]
         assert [(m.metric, m.alias) for m in memory.query.metrics or []] == [("sum(orders.amount)", "rev")]
         assert_new_query_keys(memory.query.model_dump(mode="json"))
 

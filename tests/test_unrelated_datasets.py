@@ -124,13 +124,13 @@ class TestResolution:
         assert rows(resp, "ne_max") == {"A": (5.0,), "B": (5.0,)}
 
     async def test_field_filter_is_the_only_reference(self, engine) -> None:
-        kept = await engine.execute(grouped_query(metrics=[m("count(customers.*)", "n")], filter=["events.amount > 25"]))
+        kept = await engine.execute(grouped_query(metrics=[m("count(customers.*)", "n")], filters=["events.amount > 25"]))
         assert rows(kept, "n") == {"A": (2.0,), "B": (1.0,)}
-        emptied = await engine.execute(grouped_query(metrics=[m("count(customers.*)", "n")], filter=["events.amount > 1000"]))
+        emptied = await engine.execute(grouped_query(metrics=[m("count(customers.*)", "n")], filters=["events.amount > 1000"]))
         assert emptied.data == []
 
     async def test_measure_filter_is_the_only_reference(self, engine) -> None:
-        resp = await engine.execute(grouped_query(metrics=[m("count(customers.*)", "n")], filter=["count(events.id) > 4"]))
+        resp = await engine.execute(grouped_query(metrics=[m("count(customers.*)", "n")], filters=["count(events.id) > 4"]))
         assert rows(resp, "n") == {"A": (2.0,), "B": (1.0,)}
 
     async def test_order_entry_is_the_only_reference(self, engine) -> None:
@@ -234,7 +234,7 @@ class TestStoredDefinitionsRefuse:
     @pytest.mark.parametrize("definition", ["column", "filter"])
     async def test_column_sql_and_model_filter(self, engine: SlayerQueryEngine, definition: str) -> None:
         if definition == "column":
-            model = customers_dataset(fields=[DatasetField(name="ev_amount", datatype=DataType.FLOAT, expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="events.amount"), DialectEntry(dialect="SQLITE", expression="events.amount")]))])
+            model = customers_dataset(fields=[DatasetField(name="ev_amount", datatype=DataType.FLOAT, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="events.amount"), DialectEntry(dialect="SQLITE", expression="events.amount")]))])
             use, named = query(metrics=[m("sum(customers.ev_amount)", "x")]), "ev_amount"
         else:
             model = customers_dataset(filters=["events.amount > 1"])
@@ -252,7 +252,7 @@ class TestStoredDefinitionsRefuse:
     @pytest.mark.parametrize("sql", ['"events".amount', '"events"."amount"'])
     async def test_quoted_qualifier(self, engine: SlayerQueryEngine, sql: str) -> None:
         model = customers_dataset(fields=[DatasetField(name="ev_amount", datatype=DataType.FLOAT, expression=ExpressionObject(
-            dialects=[DialectEntry(dialect=d, expression=sql) for d in ("SQLITE", "DUCKDB")]))])
+            nonportable_dialects=[DialectEntry(dialect=d, expression=sql) for d in ("SQLITE", "DUCKDB")]))])
         await engine.storage.save_dataset(model, _validate=False)
         q = query(metrics=[m("sum(customers.ev_amount)", "x")])
         with pytest.raises(SlayerError, match="no relationship path reaches 'events'"):
@@ -264,7 +264,7 @@ class TestStoredDefinitionsRefuse:
             name="logs", sql_table="orgs", data_source="test",
             fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING)],
         ))
-        stale = customers_dataset(fields=[DatasetField(name="lx", datatype=DataType.STRING, expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="logs.name"), DialectEntry(dialect="SQLITE", expression="logs.name")]))])
+        stale = customers_dataset(fields=[DatasetField(name="lx", datatype=DataType.STRING, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="logs.name"), DialectEntry(dialect="SQLITE", expression="logs.name")]))])
         await engine.storage.save_dataset(stale, _validate=False)
         await engine.storage.save_dataset(SlayerDataset(name="per_city", data_source="test", source_queries=[
             query(dimensions=["customers.city"], metrics=[m("count(customers.lx)", "n")]),
@@ -363,7 +363,7 @@ class TestAggregates:
     async def test_composed_aggregates(self, engine) -> None:
         resp = await engine.execute(grouped_query(
             metrics=[m("count(events.id) * 2", "twice"), m("count(customers.*) / count(events.id)", "share")],
-            filter=["count(events.id) > 4"],
+            filters=["count(events.id) > 4"],
             order=[{"field": "count(events.id)", "direction": "desc"}],
         ))
         got = rows(resp, "twice", "share")
@@ -436,24 +436,24 @@ class TestRowLevelRefusal:
 
 class TestFilters:
     async def test_filter_on_the_unrelated_dataset(self, engine) -> None:
-        resp = await engine.execute(grouped_query(filter=["events.amount > 25"]))
+        resp = await engine.execute(grouped_query(filters=["events.amount > 25"]))
         assert rows(resp, "n_customers", "n_events") == {"A": (2.0, 3.0), "B": (1.0, 3.0)}
 
     async def test_filter_on_the_population(self, engine) -> None:
-        resp = await engine.execute(grouped_query(filter=["customers.city = 'A'"]))
+        resp = await engine.execute(grouped_query(filters=["customers.city = 'A'"]))
         assert rows(resp, "n_customers", "n_events") == {"A": (2.0, 5.0)}
 
     async def test_filter_no_population_row_passes(self, engine) -> None:
-        resp = await engine.execute(query(metrics=[*GROUPED, RATIO], filter=["customers.city = 'Z'"]))
+        resp = await engine.execute(query(metrics=[*GROUPED, RATIO], filters=["customers.city = 'Z'"]))
         assert only_row(resp, "n_customers", "n_events", "events_per_customer") == (0.0, 0.0, None)
 
     async def test_filters_on_both_sides(self, engine) -> None:
-        resp = await engine.execute(grouped_query(filter=["events.amount > 25", "customers.city = 'A'"]))
+        resp = await engine.execute(grouped_query(filters=["events.amount > 25", "customers.city = 'A'"]))
         assert rows(resp, "n_customers", "n_events") == {"A": (2.0, 3.0)}
 
     @pytest.mark.parametrize("conjunct", ["events.amount > customers.id", "customers.city = 'A' or events.amount > 100"])
     async def test_mixed_conjuncts_are_refused(self, engine, conjunct: str) -> None:
-        q = query(metrics=[m("count(events.id)", "n")], filter=[conjunct])
+        q = query(metrics=[m("count(events.id)", "n")], filters=[conjunct])
         with pytest.raises(UnrelatedDatasetError) as exc:
             await engine.execute(q)
         msg = str(exc.value)
@@ -461,9 +461,9 @@ class TestFilters:
         assert "split" in msg.lower()
 
     async def test_filter_no_unrelated_row_passes(self, engine) -> None:
-        grouped = await engine.execute(grouped_query(filter=["events.amount > 1000"]))
+        grouped = await engine.execute(grouped_query(filters=["events.amount > 1000"]))
         assert grouped.data == []
-        total = await engine.execute(query(metrics=[*GROUPED, RATIO], filter=["events.amount > 1000"]))
+        total = await engine.execute(query(metrics=[*GROUPED, RATIO], filters=["events.amount > 1000"]))
         assert only_row(total, "n_customers", "n_events", "events_per_customer") == (0.0, 0.0, None)
 
     @pytest.mark.parametrize("backend", BACKENDS)
@@ -591,8 +591,8 @@ class TestEmittedSql:
     @pytest.mark.parametrize("q", [
         grouped_query(to_many_handling="associate"),
         _spine_query(),
-        grouped_query(filter=["events.amount > 25", "customers.city = 'A'"]),
-        ratio_query(filter=["customers.city = 'Z'"]),
+        grouped_query(filters=["events.amount > 25", "customers.city = 'A'"]),
+        ratio_query(filters=["customers.city = 'Z'"]),
     ], ids=["associate", "spine", "filters_on_both_sides", "population_filter"])
     async def test_main_seed_queries(self, backend, q: SlayerQuery) -> None:
         async with main_engine(backend) as eng:

@@ -37,7 +37,7 @@ Given the demo's `orders` [dataset](concepts/datasets.md), with an `order_total`
     "granularity": "month",
     "date_range": "last 12 months"
   }],
-  "filter": ["orders.status = 'completed'", "change(sum(orders.order_total)) > 0"],
+  "filters": ["orders.status = 'completed'", "change(sum(orders.order_total)) > 0"],
   "order": [{"field": "orders.order_total_sum", "direction": "desc"}]
 }
 ```
@@ -66,6 +66,7 @@ One query, and SLayer handles:
 - **[MCP](getting-started/mcp.md)** — for AI agents (Claude Code, Cursor, etc.)
 - **[CLI](getting-started/cli.md)** — query from the terminal, manage datasets and datasources
 - **[REST API](getting-started/rest-api.md)** — build apps in any language
+- **[GraphQL](reference/graphql.md)** — typed, introspectable queries for apps
 - **[Python SDK](getting-started/python.md)** — embed SLayer directly, no server needed
 
 ## Under the hood

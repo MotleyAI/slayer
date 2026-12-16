@@ -35,13 +35,13 @@ async def test_adding_a_measure_to_an_inferred_query_only_adds_rows(backend: str
 # --------------------------------------------------------------------------- #
 async def test_one_filter_two_homes(backend: str) -> None:
     async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R], metrics=[REV, RET], filter=["orders.amount > 100"])
+        resp = await run(eng, dimensions=[R], metrics=[REV, RET], filters=["orders.amount > 100"])
     assert table(resp, R, REV, RET) == rows(("EAST", 200, 25), ("WEST", 300, None))
 
 
 async def test_a_filter_on_a_dataset_no_metric_is_homed_on(backend: str) -> None:
     async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R], metrics=[REV], filter=["visits.visit_id is not null"])
+        resp = await run(eng, dimensions=[R], metrics=[REV], filters=["visits.visit_id is not null"])
     assert table(resp, R, REV) == rows(("WEST", 300),)
     assert resp.population == "customers"
 
@@ -70,7 +70,7 @@ async def test_an_unrelated_metric_alone_supplies_the_anchors_cells(backend: str
 
 async def test_a_filter_on_the_unrelated_dataset_in_an_inferred_query(backend: str) -> None:
     async with seed_engine(backend) as eng:
-        resp = await run(eng, dimensions=[R], metrics=["count(customers.*)", TIX], filter=["tickets.priority = 'none'"])
+        resp = await run(eng, dimensions=[R], metrics=["count(customers.*)", TIX], filters=["tickets.priority = 'none'"])
     assert resp.data == []
 
 
@@ -96,7 +96,7 @@ def _spine_rows(resp) -> list[tuple]:
 async def test_a_filter_on_a_finer_dataset_keeps_p(backend: str) -> None:
     async with seed_engine(backend) as eng:
         resp = await run(eng, dimensions=[R], time_dimensions=[SPINE_MONTH], metrics=["sum(orders.amount)"],
-                         filter=["orders.amount > 60"])
+                         filters=["orders.amount > 60"])
     assert resp.population == "time_spine × customers"
     expected = {("EAST", "2025-01"): 100, ("EAST", "2025-02"): 200, ("WEST", "2025-02"): 300}
     assert _spine_rows(resp) == rows(*((reg, m, expected.get((reg, m))) for reg in ("EAST", "WEST") for m in MONTHS))

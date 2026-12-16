@@ -29,7 +29,9 @@ from tests._stored_upgrade_fixtures import (
     memory_v2,
     orders_v10,
     query_backed_v10,
-    raw_doc,
+    raw_ossie,
+    assert_current,
+    source_queries,
     raw_store,
     region_join,
     regions_v10,
@@ -128,9 +130,9 @@ class TestDimension:
         assert again == model
         assert _conversion_warnings(caught, document="rev_by_tier", column="tier_label") != []
         await storage.save_dataset(model)
-        doc = await raw_doc(storage, "rev_by_tier")
-        assert doc["version"] == CURRENT_VERSIONS["SlayerModel"]
-        [stage] = doc["source_queries"]
+        doc = await raw_ossie(storage, "rev_by_tier")
+        assert_current(doc)
+        [stage] = source_queries(doc["dataset"])
         assert stage["version"] == CURRENT_VERSIONS["SlayerQuery"]
         assert all("columns" not in e for e in stage.get("extensions") or [])
         async with owned_query_engine(storage=storage) as engine:
@@ -232,7 +234,7 @@ class TestQualification:
         # A hop keeps its written spelling, which resolves the same.
         assert [d.field.casefold() for d in loaded.dimensions or [] if d.ref is None] == [
             "upper(customers.region)"]
-        assert [f.casefold() for f in loaded.filter or []] == ["upper(customers.region) = 'north'"]
+        assert [f.casefold() for f in loaded.filters or []] == ["upper(customers.region) = 'north'"]
         resp = await run(storage, loaded)
         assert [r["rev"] for r in resp.data] == [120.0]
 
@@ -298,8 +300,8 @@ class TestColumnShapes:
         formulas = {m.alias: m.metric for m in stage.metrics or []}
         assert formulas == {"q_amount_sum": f"sum({_Q_AMOUNT})", "q_double_sum": f"sum({_Q_AMOUNT} * 2)",
                             "status_count": "count(orders.status)"}
-        assert f"{_Q_AMOUNT} * 2" in (stage.filter or [])[0]
-        assert (stage.filter or [])[1] == "orders.status = 'ok'"
+        assert f"{_Q_AMOUNT} * 2" in (stage.filters or [])[0]
+        assert (stage.filters or [])[1] == "orders.status = 'ok'"
         assert _Q_AMOUNT in ((stage.order or [])[0].raw_expression or "")
         for column in ("q_amount", "q_double", "status"):
             assert len(_conversion_warnings(caught, document="shapes", column=column)) == 1

@@ -7,14 +7,18 @@ queries and Appendix A run here in ``tests/test_ossie_l2_differential.py`` and `
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 
 import tests._ossie_gate_suite as suite
+from slayer.core.errors import DuplicateMetricNameError, OssieQueryError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2446_required_manifest import ROWS, Row
-from tests._ossie_gate import IN_PROCESS, declaration_problems, mark_cell
+from tests._ossie_gate import (
+    IN_PROCESS, TIER1, cell_marks, declaration_problems, gap, mark_cell, passes, refused_by_default,
+)
 from tests._ossie_gate_fixtures import (
     APPENDIX_TABLES, FileProvider, Table, file_provider, layer1_engine, mixed_case_engine, query_engine, query_fixture,
 )
@@ -93,7 +97,7 @@ async def test_wide_table_case_under_strict(request: pytest.FixtureRequest, prov
 @pytest.mark.parametrize("case", row_cases(), ids=lambda c: c.name)
 async def test_wide_table_row_case_under_the_default(request: pytest.FixtureRequest, provider: FileProvider,
                                                      wide_table: dict[str, SlayerQueryEngine], case: WideCase) -> None:
-    mark_cell(request, case_state(case.name, provider.engine))
+    mark_cell(request, case_state(case.name, provider.engine), "default")
     await check_row_case_under_the_default(wide_table, case, engine_name=provider.engine)
 
 
@@ -122,5 +126,64 @@ def test_every_wide_table_case_is_declared() -> None:
     assert declaration_problems(CASE_STATES, [c.name for c in cases()]) == []
 
 
+def test_the_compile_check_has_one_state_per_case() -> None:
+    assert suite.compile_problems() == []
+
+
+def test_a_gap_names_each_checks_error() -> None:
+    declared = gap("DEV-2677", OssieQueryError, default=DuplicateMetricNameError, compile=AssertionError)
+    assert [m.kwargs["raises"] for check in ("strict", "default", "compile") for m in cell_marks(declared, check)] == [
+        OssieQueryError, DuplicateMetricNameError, AssertionError]
+    assert cell_marks(gap("DEV-2677", AssertionError), "default") == ()
+
+
+def test_a_default_refusal_is_declared_on_a_passing_case_only() -> None:
+    """One alias for two entries is refused only natively: the strict cell passes, the default cell raises."""
+    declared = refused_by_default(DuplicateMetricNameError)
+    assert (declared.state, declared.default_refusal) == ("pass", DuplicateMetricNameError)
+    assert cell_marks(declared, "strict") == cell_marks(declared, "default") == ()
+    assert declaration_problems({"a26": (declared,)}, ["a26"]) == []
+    bad = gap("DEV-2677", AssertionError).model_copy(update={"default_refusal": DuplicateMetricNameError})
+    assert declaration_problems({"a26": (bad,)}, ["a26"]) == ["a26: only a passing case is refused by default"]
+
+
+@pytest.mark.parametrize("name", ["a24_duplicate_names_across_branches", "a26_duplicate_names_across_branches"])
+def test_one_alias_for_two_entries_is_refused_only_natively(name: str) -> None:
+    for engine in TIER1:
+        declared = case_state(name, engine)
+        assert (declared.state, declared.default_refusal) == ("pass", DuplicateMetricNameError)
+
+
+def test_only_a09_on_sql_server_is_a_layer3_gap() -> None:
+    gaps = {(c.name, e): case_state(c.name, e).issue for c in cases() for e in TIER1
+            if case_state(c.name, e).state != "pass"}
+    assert gaps == {("a09_aliases", "tsql"): "DEV-2677"}
+
+
+def _json_result(case: WideCase, **column: str) -> SimpleNamespace:
+    """``case``'s expected JSON result, its second column's fields replaced by ``column``."""
+    columns = [SimpleNamespace(name=c.name, expression=c.expression, sql_name=c.sql_name) for c in case.json_columns]
+    columns[1] = SimpleNamespace(**{**vars(columns[1]), **column})
+    return SimpleNamespace(columns=list(case.header), result_columns=columns,
+                           data=[dict(zip(case.header, row)) for row in case.rows])
+
+
+@pytest.mark.parametrize("column", [{}, {"expression": "orders.total_revenue"}, {"sql_name": "amount"}],
+                         ids=["as-expected", "wrong-expression", "wrong-sql-name"])
+def test_a_wrong_expression_fails_a_json_case(column: dict[str, str]) -> None:
+    """A JSON case's result naming its columns as expected but another expression or SQL name fails."""
+    case = next(c for c in cases() if c.name == "a27_json_same_metric_name")
+    problem = suite.json_problem(_json_result(case, **column), case, engine="duckdb")  # type: ignore[arg-type]
+    assert (problem is None) == (not column), problem
+
+
 def test_every_query_case_is_declared() -> None:
     assert declaration_problems(suite.QUERY_CASE_STATES, [c.name for c in query_cases()]) == []
+
+
+def test_a_gap_is_a_strict_expected_failure_naming_its_issue() -> None:
+    """A gap that starts passing fails the run."""
+    (mark,) = cell_marks(gap("DEV-2677", AssertionError, "duckdb"))
+    assert mark.name == "xfail"
+    assert mark.kwargs == {"strict": True, "raises": AssertionError, "reason": "DEV-2677"}
+    assert cell_marks(passes("duckdb")) == ()

@@ -68,7 +68,7 @@ async def pg(postgresql, tmp_path):
 ])
 async def test_lists_of_differing_physical_types(pg, expr: str, kept: set[int]) -> None:
     resp = await pg.execute(SlayerQuery.model_validate({"population": "typed", "dimensions": ["typed.id"],
-                                                        "filter": [expr]}))
+                                                        "filters": [expr]}))
     assert {int(r["typed.id"]) for r in resp.data} == kept, resp.sql
 
 

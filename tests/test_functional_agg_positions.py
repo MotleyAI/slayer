@@ -8,6 +8,7 @@ import os
 import tempfile
 
 import pytest
+import yaml
 
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.errors import DistinctDimensionValuesError
@@ -141,20 +142,20 @@ class TestMeasurePosition:
 
 class TestFilterPosition:
     async def test_having_filter(self) -> None:
-        f = await _dry(_q(metrics=["sum(orders.revenue)"], dimensions=["orders.status"], filter=["sum(orders.revenue) > 100"]))
+        f = await _dry(_q(metrics=["sum(orders.revenue)"], dimensions=["orders.status"], filters=["sum(orders.revenue) > 100"]))
         assert "HAVING" in f.sql.upper()
 
     async def test_arithmetic_filter(self) -> None:
-        await _dry(_q(metrics=["sum(orders.revenue)"], dimensions=["orders.status"], filter=["sum(orders.revenue) / count(orders.*) > 5"]))
+        await _dry(_q(metrics=["sum(orders.revenue)"], dimensions=["orders.status"], filters=["sum(orders.revenue) / count(orders.*) > 5"]))
 
     def test_construction_time_custom_agg_filter(self) -> None:
         # No dataset context at construction — the unknown functional name defers to binding.
         q = SlayerQuery(
             population="orders",
             metrics=["my_agg(orders.price)"],
-            filter=["my_agg(orders.price) > 0"],
+            filters=["my_agg(orders.price) > 0"],
         )
-        assert q.filter
+        assert q.filters
 
 
 # ===========================================================================
@@ -213,10 +214,11 @@ class TestModelMeasurePosition:
         await storage.save_datasource(DatasourceConfig(name="test", type="postgres"))
         await storage.save_dataset(_orders(metrics=[DatasetMetric(name="rev", expression="max(revenue)")]))
         await storage.save_dataset(_customers())
-        path = tmp_path / "models" / "test" / "orders.yaml"
+        [path] = [p for p in (tmp_path / "semantic_models" / "test").glob("*.yaml")
+                  if (yaml.safe_load(p.read_text()).get("dataset") or {}).get("name") == "orders"]
         text = path.read_text()
-        assert "max(revenue)" in text
-        path.write_text(text.replace("max(revenue)", "sum(orders.revenue)"))
+        assert "MAX(revenue)" in text  # core holds the rendered form
+        path.write_text(text.replace("MAX(revenue)", "SUM(revenue)"))
         engine = SlayerQueryEngine(storage=YAMLStorage(base_dir=str(tmp_path)))
         resp = await engine.execute(_q(metrics=["orders.rev"], dimensions=["orders.status"]), dry_run=True)
         assert resp.sql is not None
@@ -391,7 +393,7 @@ class TestExecuted:
             _q(
                 metrics=["sum(orders.revenue)", "count(orders.*)"],
                 dimensions=[QueryDimension(field="orders.status")],
-                filter=["sum(orders.revenue) > 10"],
+                filters=["sum(orders.revenue) > 10"],
                 order=[OrderItem(field="sum(orders.revenue)", direction="desc")],
             )
         )

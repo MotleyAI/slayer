@@ -25,11 +25,11 @@ def _by_id(resp: SlayerResponse, name: str) -> dict[int, float | None]:
 
 class TestExpressionArgument:
     async def test_in_a_filter(self, engine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=[f"date_trunc('month', {EFF}) >= '2025-02-15'"]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=[f"date_trunc('month', {EFF}) >= '2025-02-15'"]))
         assert _ids(resp) == {4, 5, 6}
 
     async def test_compared_with_another_granularity_call(self, engine) -> None:
-        resp = await engine.execute(q(dimensions=["orders.id"], filter=[f"date_trunc('month', {EFF}) = date_trunc('month', orders.created_at)"]))
+        resp = await engine.execute(q(dimensions=["orders.id"], filters=[f"date_trunc('month', {EFF}) = date_trunc('month', orders.created_at)"]))
         assert _ids(resp) == {1, 3}
 
     async def test_in_a_computed_dimension_over_a_cast(self, engine) -> None:
@@ -51,7 +51,7 @@ class TestExpressionArgument:
 
 class TestNonTemporalArgument:
     async def test_in_a_filter_names_the_operand(self, engine) -> None:
-        query = q(dimensions=["orders.id"], filter=["date_trunc('month', upper(orders.status)) >= '2025-01-01'"])
+        query = q(dimensions=["orders.id"], filters=["date_trunc('month', upper(orders.status)) >= '2025-01-01'"])
         with pytest.raises(DateOperandTypeError) as ei:
             await engine.execute(query, dry_run=True)
         assert "upper(status)" in str(ei.value)

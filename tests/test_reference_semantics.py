@@ -39,7 +39,7 @@ def _make_planets_dataset(*, with_window_field: bool = False) -> SlayerDataset:
         columns.append(
             DatasetField(
                 name="rn",
-                expression=ExpressionObject(dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
+                expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
                 datatype=DataType.INTEGER,
             )
         )
@@ -325,38 +325,38 @@ class TestDslModeAcceptance:
     def test_query_filter_accepts_aggregation(self) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["sum(orders.revenue) > 100"],
+            filters=["sum(orders.revenue) > 100"],
         )
-        assert q.filter == ["sum(orders.revenue) > 100"]
+        assert q.filters == ["sum(orders.revenue) > 100"]
 
     def test_query_filter_accepts_transform_predicate(self) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["change(sum(orders.revenue)) > 0"],
+            filters=["change(sum(orders.revenue)) > 0"],
         )
-        assert q.filter == ["change(sum(orders.revenue)) > 0"]
+        assert q.filters == ["change(sum(orders.revenue)) > 0"]
 
     def test_query_filter_accepts_nested_transform(self) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["last(change(sum(orders.revenue))) < 0"],
+            filters=["last(change(sum(orders.revenue))) < 0"],
         )
-        assert q.filter == ["last(change(sum(orders.revenue))) < 0"]
+        assert q.filters == ["last(change(sum(orders.revenue))) < 0"]
 
     def test_query_filter_accepts_dotted_join_path(self) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["customers.region == 'EU'"],
+            filters=["customers.region == 'EU'"],
         )
-        assert q.filter == ["customers.region == 'EU'"]
+        assert q.filters == ["customers.region == 'EU'"]
 
     def test_query_filter_accepts_variable_placeholder(self) -> None:
         q = SlayerQuery(
             population="orders",
-            filter=["orders.status = '{status_val}'"],
+            filters=["orders.status = '{status_val}'"],
             variables={"status_val": "active"},
         )
-        assert q.filter == ["orders.status = '{status_val}'"]
+        assert q.filters == ["orders.status = '{status_val}'"]
 
     def test_model_measure_accepts_cross_model_dotted_ref(self) -> None:
         """Cross-dataset dotted refs in DatasetMetric expressions remain supported (per spec)."""
@@ -389,7 +389,7 @@ class TestDslModeRejection:
         query = SlayerQuery(
             population="orders",
             dimensions=["orders.id"],
-            filter=["initcap(orders.data) = 'X'"],
+            filters=["initcap(orders.data) = 'X'"],
         )
         with pytest.raises(Exception, match="(?i)function|initcap|raw SQL|unknown|transform"):
             await _engine_generate(query=query, dataset=model)
@@ -409,7 +409,7 @@ class TestDslModeRejection:
         query = SlayerQuery(
             population="orders",
             dimensions=["orders.id"],
-            filter=["orders.customers__region = 'EU'"],
+            filters=["orders.customers__region = 'EU'"],
         )
         with pytest.raises(Exception, match="(?i)customers__region|unknown|not a Column"):
             await _engine_generate(query=query, dataset=model)
@@ -417,9 +417,9 @@ class TestDslModeRejection:
     def test_query_filter_with_raw_over_constructs(self) -> None:
         query = SlayerQuery(
             population="orders",
-            filter=["row_number() over (order by mass) <= 3"],
+            filters=["row_number() over (order by mass) <= 3"],
         )
-        assert query.filter == ["row_number() over (order by mass) <= 3"]
+        assert query.filters == ["row_number() over (order by mass) <= 3"]
 
     async def test_model_measure_rejects_raw_sql_function_at_enrichment(self) -> None:
         """DatasetMetric is DSL — ``json_extract`` has no place there. The
@@ -462,7 +462,7 @@ class TestStrictResolution:
         query = SlayerQuery(
             population="m",
             dimensions=[QueryDimension(field="m.id")],
-            filter=["m.unknown_col > 0"],
+            filters=["m.unknown_col > 0"],
         )
         with pytest.raises(Exception, match="(?i)unknown_col|not.*column.*measure|undefined|unknown"):
             await _engine_generate(query=query, dataset=model)
@@ -483,7 +483,7 @@ class TestStrictResolution:
             query = SlayerQuery(
                 population="m",
                 dimensions=[QueryDimension(field="m.id")],
-                filter=[f"{typo} > 0"],
+                filters=[f"{typo} > 0"],
             )
             with pytest.raises(Exception, match=f"(?i){typo}|unknown|not a Column"):
                 await _engine_generate(query=query, dataset=model)
@@ -508,7 +508,7 @@ class TestStrictResolution:
         query = SlayerQuery(
             population="households",
             dimensions=[QueryDimension(field="households.housenum")],
-            filter=["households.transportation_assets.total_vehicles >= 3"],
+            filters=["households.transportation_assets.total_vehicles >= 3"],
         )
         # An unreachable short form is route-aware-rejected (a ValueError) — still a loud raise, never silent unbound SQL.
         with pytest.raises(
@@ -538,7 +538,7 @@ class TestStrictResolution:
         query = SlayerQuery(
             population="m",
             dimensions=[QueryDimension(field="m.id")],
-            filter=["m.status = 'active'"],
+            filters=["m.status = 'active'"],
         )
         # Should not raise.
         await _engine_generate(query=query, dataset=model)
@@ -557,7 +557,7 @@ class TestPredicatePromotionRemoved:
         query = SlayerQuery(
             population="planets",
             dimensions=[QueryDimension(field="planets.name")],
-            filter=["planets.rn <= 3"],
+            filters=["planets.rn <= 3"],
         )
         await _engine_generate(query=query, dataset=model)
 

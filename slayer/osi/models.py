@@ -6,7 +6,7 @@ semantic model; ``legacy`` marks a model split out of a ``semantic_model``
 wrapper by the parser.
 """
 
-from typing import Any, Optional, Self, Union
+from typing import Any, Optional, Self
 
 from pydantic import (
     BaseModel,
@@ -18,27 +18,8 @@ from pydantic import (
     model_validator,
 )
 
-from slayer.core.enums import DataType
 from slayer.core.ossie_expression import OSIExpression, OSINonportableExtension
-
-#: Ossie's datatype names, each SLayer's value of the same name.
-OSSIE_DATATYPES: dict[str, DataType] = {t.value: t for t in DataType if t is not DataType.ARRAY}
-TEMPORAL_DATATYPES = frozenset({"Date", "Time", "DateTime", "DateTimeTz"})
-
-
-class OSIAIContextObject(BaseModel):
-    """Structured AI context with instructions, synonyms, and examples."""
-
-    model_config = ConfigDict(extra="allow")
-
-    instructions: Optional[str] = None
-    synonyms: Optional[list[str]] = None
-    examples: Optional[list[str]] = None
-
-
-# ai_context is either a plain string or the structured object above.
-OSIAIContext = Union[str, OSIAIContextObject]
-
+from slayer.core.ossie_content import OSIAIContext
 
 class _Extensible(BaseModel):
     """An entity carrying ``nonportable_extensions``; legacy ``custom_extensions`` entries are appended, marked."""
@@ -81,6 +62,27 @@ class OSIDimension(BaseModel):
     is_time: Optional[bool] = None
 
 
+class OSIFieldExtendedMetadata(BaseModel):
+    """A field's presentation metadata, which never changes a result."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    default_aggregation: Optional[str] = None
+    default_time_granularity: Optional[str] = None
+    hidden: Optional[bool] = None
+    group_labels: Optional[list[str]] = None
+
+
+class OSIMetricExtendedMetadata(BaseModel):
+    """A metric's presentation metadata, which never changes a result."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    desired_direction: Optional[str] = None
+    hidden: Optional[bool] = None
+    group_labels: Optional[list[str]] = None
+
+
 class OSIField(_Extensible):
     """Row-level attribute for grouping, filtering, and metric expressions."""
 
@@ -90,9 +92,11 @@ class OSIField(_Extensible):
     expression: OSIExpression
     dimension: Optional[OSIDimension] = None
     label: Optional[str] = None
+    display_name: Optional[str] = None
     description: Optional[str] = None
     datatype: Optional[str] = None
     ai_context: Optional[OSIAIContext] = None
+    extended_metadata: Optional[OSIFieldExtendedMetadata] = None
 
 
 class OSIMetric(_Extensible):
@@ -102,9 +106,20 @@ class OSIMetric(_Extensible):
 
     name: str
     expression: OSIExpression
+    display_name: Optional[str] = None
     description: Optional[str] = None
     datatype: Optional[str] = None
     ai_context: Optional[OSIAIContext] = None
+    extended_metadata: Optional[OSIMetricExtendedMetadata] = None
+
+
+class OSITableSource(BaseModel):
+    """A structured table source: name parts, outermost first."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    kind: str
+    identifier: list[str]
 
 
 class OSIDataset(_Extensible):
@@ -113,7 +128,7 @@ class OSIDataset(_Extensible):
     model_config = ConfigDict(extra="ignore")
 
     name: str
-    source: str
+    source: str | OSITableSource
     primary_key: Optional[list[str]] = None
     unique_keys: Optional[list[list[str]]] = None
     description: Optional[str] = None
@@ -123,7 +138,7 @@ class OSIDataset(_Extensible):
 
 
 class OSIRelationship(_Extensible):
-    """Foreign key relationship between datasets (``from`` = many, ``to`` = one)."""
+    """A relationship between datasets; ``cardinality`` (absent: ``ManyToOne``) is measured from ``from`` to ``to``."""
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
@@ -132,6 +147,7 @@ class OSIRelationship(_Extensible):
     to: str
     from_columns: list[str]
     to_columns: list[str]
+    cardinality: Optional[str] = None
     ai_context: Optional[OSIAIContext] = None
 
 
@@ -158,39 +174,3 @@ class OSIDocument(_Extensible):
         return v
 
 
-def ai_context_to_dict(ctx: Optional[OSIAIContext]) -> Optional[dict[str, Any]]:
-    """Normalize an ai_context (string or object) into a plain dict, or None."""
-    if ctx is None:
-        return None
-    if isinstance(ctx, str):
-        return {"instructions": ctx}
-    return ctx.model_dump(exclude_none=True)
-
-
-def render_description(explicit: Optional[str], ctx: Optional[OSIAIContext]) -> Optional[str]:
-    """Explicit description (lead) + ai_context instructions + synonyms, as the importer stores it."""
-    parts: list[str] = []
-    if explicit:
-        parts.append(explicit)
-    ctx_dict = ai_context_to_dict(ctx)
-    if ctx_dict:
-        instructions = ctx_dict.get("instructions")
-        if instructions and instructions != explicit:
-            parts.append(instructions)
-        synonyms = ctx_dict.get("synonyms")
-        if synonyms:
-            parts.append("Synonyms: " + ", ".join(synonyms))
-    return "\n".join(parts) or None
-
-
-def explicit_description(stored: Optional[str], ctx: Optional[dict[str, Any]]) -> Optional[str]:
-    """The explicit description ``render_description`` turned into ``stored`` (``stored`` when none did)."""
-    if not stored or not ctx:
-        return stored
-    context = OSIAIContextObject.model_validate(ctx)
-    lines = stored.split("\n")
-    for cut in range(len(lines), -1, -1):
-        explicit = "\n".join(lines[:cut]) or None
-        if render_description(explicit, context) == stored:
-            return explicit
-    return stored

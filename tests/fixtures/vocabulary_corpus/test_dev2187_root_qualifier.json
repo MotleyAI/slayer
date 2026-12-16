@@ -69,7 +69,7 @@
     "metrics": [
      "sum(qb.tot)"
     ],
-    "filter": [
+    "filters": [
      "qb.tot > 25"
     ]
    }
@@ -96,7 +96,7 @@
     "metrics": [
      "sum(tot)"
     ],
-    "filter": [
+    "filters": [
      "tot > 25"
     ]
    }

@@ -17,7 +17,7 @@
     "dimensions": [
      "team"
     ],
-    "filter": [
+    "filters": [
      "contains(rates, '10')"
     ]
    }
@@ -38,7 +38,7 @@
     "dimensions": [
      "team"
     ],
-    "filter": [
+    "filters": [
      "rates.value > '45'"
     ]
    }

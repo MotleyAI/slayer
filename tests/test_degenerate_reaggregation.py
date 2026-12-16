@@ -226,7 +226,7 @@ async def test_a_reading_position_pins_north_april(backend: str, position: str, 
 
 
 async def test_a_measure_filter_keeps_the_cell_reading_zero(backend: str) -> None:
-    resp = await _seed(backend, AMOUNT, filter=[f"max({CZ}) = 0"])
+    resp = await _seed(backend, AMOUNT, filters=[f"max({CZ}) = 0"])
     assert _cells(resp) == {NORTH_APRIL: 35.0}
 
 
@@ -304,7 +304,7 @@ async def test_population_items_has_no_such_cell(backend: str) -> None:
 
 async def test_a_field_filter_keeps_the_cells_one_row(backend: str) -> None:
     resp = await _seed(backend, _mt(f"max({CZ})"), _mt(f"sum(orders.amount + max({CZ}))", "mixed"),
-                       filter=["orders.amount < 50"])
+                       filters=["orders.amount < 50"])
     assert _cells(resp) == {("North", "2025-01"): 5.0, NORTH_APRIL: 0.0}
     assert _cells(resp, "mixed") == {("North", "2025-01"): 35.0, NORTH_APRIL: 35.0}
 

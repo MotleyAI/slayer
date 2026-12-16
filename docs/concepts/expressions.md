@@ -443,7 +443,7 @@ The rank family — `rank`, `percent_rank`, `dense_rank`, `ntile` — are timele
 Combine with a filter to get "top N" (or `direction='asc'` for "bottom N"):
 
 ```json
-{"filter": ["rank(sum(orders.revenue), direction='desc') <= 10"]}
+{"filters": ["rank(sum(orders.revenue), direction='desc') <= 10"]}
 ```
 
 A row whose inner value is NULL gets a NULL result from all four, takes no rank position or `ntile` bucket, and does not count in `percent_rank`'s denominator; the other rows rank as if it were absent, on every database. A `rank(...) <= N` filter therefore drops NULL-valued rows.
@@ -490,7 +490,7 @@ A window whose arguments and keys hold no aggregate is **row-level**: read as a 
   "population": "orders",
   "distinct_dimension_values": false,
   "dimensions": ["orders.id", {"field": "ROW_NUMBER() OVER (PARTITION BY orders.region ORDER BY orders.ordered_at)", "alias": "rn"}],
-  "filter": ["orders.id > 1"]
+  "filters": ["orders.id > 1"]
 }
 ```
 
@@ -556,7 +556,7 @@ Any scalar function can wrap aggregates as the **top-level** form of a query met
 "round(sum(orders.revenue) / count(orders.*), 2)"
 ```
 
-On Postgres, 2-argument `round` over a floating-point value is automatically cast to `numeric` so it executes (Postgres has no `round(double precision, integer)` overload). SQLite and DuckDB round `DOUBLE` natively. A DECIMAL tie rounds away from zero (`round(2.5)` is `3`, `round(-0.125, 2)` is `-0.13`); a floating-point tie is rounded as the database rounds it, since a binary value is rarely an exact tie.
+`round` breaks a tie away from zero on every database; see [its rule](references.md#scalar-functions-and-dialect-semantics).
 
 These are native on Postgres / DuckDB / MySQL / ClickHouse. SQLite doesn't have most of them in the standard build, so SLayer registers Python implementations on every connection (see `slayer/sql/dialects/sqlite.py`). NULL inputs always return NULL. Math-domain errors (`ln(0)`, `sqrt(-1)`, `pow(0, -1)`) propagate as `sqlite3.OperationalError` — matching Postgres's strict semantics rather than SQLite ≥3.35's silent-NULL built-in `log()`.
 

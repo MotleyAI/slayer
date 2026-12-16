@@ -58,6 +58,7 @@ from slayer.database.client import DelegatingSqlClient, ExecutionResult, SlayerS
 from slayer.sql.dialects import get_dialect
 from slayer.sql.dialects.base import ServerProfile
 from slayer.storage.yaml_storage import YAMLStorage
+from tests.integration._json_cells import check_json_cells
 from tests.integration._live_env import skip_unavailable
 from tests.integration._dev2015_server import (
     check_all,
@@ -117,6 +118,7 @@ from tests._dev2000_fixtures import (
     orders_dataset as tz_orders_dataset,
     orders_naive_instant_dataset,
     row_values,
+    to_zone as tz_to_zone,
 )
 from tests._engine_helpers import disposable_engine
 from tests._dotted_schema import TABLE_COMMENT, DottedSchemaChecks, Seed
@@ -362,7 +364,7 @@ class TestClickHouseQueries:
         lowered = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["lower(orders.status) = 'completed'"],
+            "filters": ["lower(orders.status) = 'completed'"],
         })
         result = await clickhouse_env.execute(query=lowered)
         assert result.data[0]["orders._count"] > 0
@@ -371,7 +373,7 @@ class TestClickHouseQueries:
         subs = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["substr(orders.status, 1, 4) = 'comp'"],
+            "filters": ["substr(orders.status, 1, 4) = 'comp'"],
         })
         result = await clickhouse_env.execute(query=subs)
         assert result.data[0]["orders._count"] > 0
@@ -389,7 +391,7 @@ class TestClickHouseQueries:
         acceptance = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["trunc(orders.total) >= 100"],
+            "filters": ["trunc(orders.total) >= 100"],
         })
         result = await clickhouse_env.execute(query=acceptance)
         assert result.data[0]["orders._count"] > 0
@@ -399,7 +401,7 @@ class TestClickHouseQueries:
         truncates = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["trunc(orders.total / 40.0) == 2"],
+            "filters": ["trunc(orders.total / 40.0) == 2"],
         })
         result = await clickhouse_env.execute(query=truncates)
         assert result.data[0]["orders._count"] == 1, result.sql
@@ -426,7 +428,7 @@ class TestClickHouseQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed'"],
+            "filters": ["orders.status == 'completed'"],
         })
         result = await clickhouse_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -435,7 +437,7 @@ class TestClickHouseQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.total > 100"],
+            "filters": ["orders.total > 100"],
         })
         result = await clickhouse_env.execute(query=query)
         assert result.data[0]["orders._count"] == 3
@@ -498,7 +500,7 @@ class TestClickHouseQueries:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         })
         result = await clickhouse_env.execute(query=query)
         assert result.data[0]["orders._count"] == 5
@@ -1036,7 +1038,7 @@ def clickhouse_log10_env(clickhouse_container):
         fields=[
             DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="CLICKHOUSE", expression="log10(amount)")]), datatype=DataType.FLOAT),
+            DatasetField(name="log_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="CLICKHOUSE", expression="log10(amount)")]), datatype=DataType.FLOAT),
         ],
     )))
     yield SlayerQueryEngine(storage=storage)
@@ -1111,7 +1113,7 @@ def planets_clickhouse_env(clickhouse_container):
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
                     name="rn",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="CLICKHOUSE", expression="row_number() over (order by mass desc)")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="CLICKHOUSE", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1128,7 +1130,7 @@ async def test_filter_on_windowed_column_clickhouse(planets_clickhouse_env) -> N
     query = SlayerQuery(
         population="planets",
         dimensions=["planets.name"],
-        filter=["planets.rn <= 3"],
+        filters=["planets.rn <= 3"],
     )
     result = await engine.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Neptune"}
@@ -1184,7 +1186,7 @@ def clickhouse_derived_chain_env(clickhouse_container):
                 DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                 DatasetField(
                     name="ratio_using_derived",
-                    expression=ExpressionObject(dialects=[DialectEntry(dialect="CLICKHOUSE", expression="a_tbl.bar / b_tbl.foo_normalized")]),
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="CLICKHOUSE", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
             ],
@@ -1805,7 +1807,7 @@ _SHARD_ROWS = {
 _SEMI_JOIN_QUERY = SlayerQuery.model_validate({
     "population": "sj_orders", "dimensions": ["sj_customers.org"],
     "metrics": [{"metric": "sum(sj_orders.amount)", "alias": "m"}, {"metric": "sum(sj_customers.spend)", "alias": "cm"}],
-    "filter": ["sj_orders.channel = 'app'"],
+    "filters": ["sj_orders.channel = 'app'"],
 })
 _SEMI_JOIN_ROWS = [{"sj_customers.org": "A", "m": 5.0, "cm": 100.0}]
 
@@ -2404,13 +2406,27 @@ def _ch_value(value: Any) -> str:
     return repr(value) if isinstance(value, float) else f"'{value}'"
 
 
+#: A New York daylight-time order, whose UTC offset differs from the 1970 origin's.
+_TZ_SUMMER_ROWS = {5: (50.0, "2025-07-15 16:00:00", "2025-07-15 09:00:00", "2025-07-15")}
+
+
 @pytest.fixture
 def clickhouse_tz_env(clickhouse_container, tmp_path) -> Generator[SlayerQueryEngine]:
+    yield from _clickhouse_tz_env(clickhouse_container, tmp_path, rows=TZ_ROWS)
+
+
+@pytest.fixture
+def clickhouse_tz_summer_env(clickhouse_container, tmp_path) -> Generator[SlayerQueryEngine]:
+    yield from _clickhouse_tz_env(clickhouse_container, tmp_path, rows=_TZ_SUMMER_ROWS)
+
+
+def _clickhouse_tz_env(clickhouse_container, tmp_path, *, rows: dict[int, tuple[float, str, str, str]]
+                       ) -> Generator[SlayerQueryEngine]:
     db_name = _create_module_db(clickhouse_container)
-    rows = ", ".join(
+    values = ", ".join(
         "(" + ", ".join([str(i), _ch_value(a), _ch_value(ts), _ch_value(ts), _ch_value(slot), _ch_value(d),
                          _ch_value(ts)]) + ")"
-        for i, (a, ts, slot, d) in TZ_ROWS.items()
+        for i, (a, ts, slot, d) in rows.items()
     )
     marks = ", ".join(f"('{at}', '{label}')" for at, label in TZ_MARKS.items())
     try:
@@ -2421,7 +2437,7 @@ def clickhouse_tz_env(clickhouse_container, tmp_path) -> Generator[SlayerQueryEn
                     "paid_at DateTime64(6, 'UTC'), local_slot DateTime64(6), order_day Date, "
                     "created_raw DateTime64(6)) ENGINE = MergeTree() ORDER BY id"
                 ))
-                conn.execute(sa.text(f"INSERT INTO orders VALUES {rows}"))
+                conn.execute(sa.text(f"INSERT INTO orders VALUES {values}"))
                 conn.execute(sa.text(
                     "CREATE TABLE marks (marked_at DateTime64(6), label String) ENGINE = MergeTree() ORDER BY marked_at"
                 ))
@@ -2464,7 +2480,7 @@ class TestClickHouseTimeZones:
     async def test_a_filter_literal_is_zoned(self, clickhouse_tz_env: SlayerQueryEngine) -> None:
         resp = await clickhouse_tz_env.execute(SlayerQuery.model_validate({
             "population": "orders", "time_zone": TZ_NY, "dimensions": ["orders.id"],
-            "filter": ["orders.ordered_at in '2024-12-31'"],
+            "filters": ["orders.ordered_at in '2024-12-31'"],
         }))
         assert {int(r["orders.id"]) for r in resp.data} == {1}, resp.sql
         assert resp.sql is not None
@@ -2481,11 +2497,29 @@ class TestClickHouseTimeZones:
         assert resp.sql is not None
         assert _TZ_LITERAL in resp.sql, resp.sql
 
+    async def test_epoch_reads_the_query_zone_wall_clock(self, clickhouse_tz_env: SlayerQueryEngine) -> None:
+        resp = await clickhouse_tz_env.execute(SlayerQuery.model_validate({
+            "population": "orders", "time_zone": TZ_NY,
+            "dimensions": ["orders.id", {"field": "date_part('epoch', orders.ordered_at)", "alias": "e"}],
+        }))
+        got = {int(r["orders.id"]): float(r["e"]) for r in resp.data}
+        assert got == {i: (tz_local(i, TZ_NY) - datetime(1970, 1, 1)).total_seconds() for i in TZ_ROWS}, resp.sql
+
+    async def test_epoch_reads_a_daylight_time_wall_clock(self, clickhouse_tz_summer_env: SlayerQueryEngine) -> None:
+        """16:00 UTC on 15 July is 12:00 EDT: the epoch is of 12:00, though the 1970 origin is EST."""
+        resp = await clickhouse_tz_summer_env.execute(SlayerQuery.model_validate({
+            "population": "orders", "time_zone": TZ_NY,
+            "dimensions": ["orders.id", {"field": "date_part('epoch', orders.ordered_at)", "alias": "e"}],
+        }))
+        wall = tz_to_zone(datetime.fromisoformat(_TZ_SUMMER_ROWS[5][1]), TZ_NY)
+        assert wall == datetime(2025, 7, 15, 12, 0)
+        assert [float(r["e"]) for r in resp.data] == [(wall - datetime(1970, 1, 1)).total_seconds()], resp.sql
+
     async def test_a_converted_value_meets_a_civil_one_as_wall_clocks(self, clickhouse_tz_env: SlayerQueryEngine) -> None:
         resp = await clickhouse_tz_env.execute(SlayerQuery.model_validate({
             "population": "orders", "time_zone": TZ_NY,
             "dimensions": ["orders.id", {"field": "greatest(orders.ordered_at, orders.local_slot)", "alias": "v"}],
-            "filter": ["orders.ordered_at < orders.local_slot"],
+            "filters": ["orders.ordered_at < orders.local_slot"],
         }))
         got = {int(r["orders.id"]): _wall(r["v"]) for r in resp.data}
         slots = {i: datetime.fromisoformat(TZ_ROWS[i][2]) for i in TZ_ROWS}
@@ -2508,7 +2542,7 @@ class TestClickHouseTimeZones:
                     "'2024-11-03 06:30:00')"))
         resp = await clickhouse_tz_env.execute(SlayerQuery.model_validate({
             "population": "orders", "time_zone": TZ_NY, "dimensions": ["orders.id"],
-            "filter": ["orders.ordered_at = orders.local_slot"],
+            "filters": ["orders.ordered_at = orders.local_slot"],
         }))
         assert len({int(r["orders.id"]) for r in resp.data} & {5, 6}) == 1, resp.sql
 
@@ -2580,7 +2614,7 @@ class TestVersionedTimeOfDay:
     @pytest.mark.parametrize("expression", _TIME_CONSTRUCTS)
     async def test_a_construct_runs_from_25_6_and_is_refused_below(self, clickhouse_shifts, expression: str) -> None:
         version, container, db_name = clickhouse_shifts
-        query = _shift_query(dimensions=[{"field": expression, "alias": "v"}], filter=["shifts.id = 1"])
+        query = _shift_query(dimensions=[{"field": expression, "alias": "v"}], filters=["shifts.id = 1"])
         with _user_datasource(container, db_name, settings="readonly = 0") as ds:
             engine = _shifts_engine(ds)
             if version == "25.4":
@@ -2612,7 +2646,7 @@ class TestVersionedTimeOfDay:
                 "field": "date_part('hour', shifts.starts_at)", "alias": "h"}]))
             ends = await engine.execute(_shift_query(metrics=[{"metric": "min(shifts.starts_at)", "alias": "lo"},
                                                                {"metric": "max(shifts.starts_at)", "alias": "hi"}]))
-            late = await engine.execute(_shift_query(dimensions=["shifts.id"], filter=["shifts.starts_at >= '12:00'"]))
+            late = await engine.execute(_shift_query(dimensions=["shifts.id"], filters=["shifts.starts_at >= '12:00'"]))
         assert {int(r["shifts.id"]): (r["shifts.starts_at"], int(r["h"])) for r in rows.data} == {
             1: (time(9, 30), 9), 2: (time(17, 0), 17)}
         assert ends.data == [{"lo": time(9, 30), "hi": time(17, 0)}], ends.sql
@@ -2624,7 +2658,7 @@ class TestVersionedTimeOfDay:
         _from_25_6(version)
         with _user_datasource(container, db_name, settings="readonly = 0") as ds:
             resp = await _shifts_engine(ds).execute(_shift_query(
-                dimensions=[{"field": f"TRY_CAST('{text}' AS TIME)", "alias": "v"}], filter=["shifts.id = 1"]))
+                dimensions=[{"field": f"TRY_CAST('{text}' AS TIME)", "alias": "v"}], filters=["shifts.id = 1"]))
         assert resp.data == [{"v": None}], resp.sql
 
     async def test_a_stored_duration_fails_the_query(self, clickhouse_shifts) -> None:
@@ -2851,3 +2885,17 @@ class TestClickHouseExactNames:
             await client.aclose()
             client.close()
         assert [e.dataset_name for e in entries if isinstance(e, WholeDatasetDelete)] == ["orders"]
+
+
+@pytest.mark.integration
+def test_json_column_cells_are_the_servers_json_text(clickhouse_container) -> None:
+    """ClickHouse's JSON holds objects only and is never Nullable: no JSON null, no SQL NULL."""
+    db_name = _create_module_db(clickhouse_container)
+    try:
+        check_json_cells(
+            _ds_config(clickhouse_container, db_name),
+            "SELECT CAST('{\"a\":1}' AS JSON) AS o SETTINGS allow_experimental_json_type = 1",
+            json_null=False, sql_null=False,
+        )
+    finally:
+        _drop_module_db(clickhouse_container, db_name)

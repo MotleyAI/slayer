@@ -181,7 +181,7 @@
     "dimensions": [
      "region"
     ],
-    "filter": [
+    "filters": [
      "amount > {threshold}"
     ],
     "dry_run": true
@@ -208,7 +208,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "amount > {threshold}"
     ],
     "dry_run": true
@@ -509,7 +509,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "amount > {threshold}"
     ],
     "dry_run": true
@@ -686,7 +686,7 @@
       "metric": "sum(amount)"
      }
     ],
-    "filter": [
+    "filters": [
      "amount > {x}"
     ],
     "variables": {

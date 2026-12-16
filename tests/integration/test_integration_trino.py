@@ -36,6 +36,8 @@ from slayer.database.client import SlayerSQLClient, get_result_column_types_sync
 from slayer.sql.dialects import TrinoDialect, dialect_for_ds_type
 from slayer.sql.dialects import trino as trino_dialect_module
 from slayer.storage.yaml_storage import YAMLStorage
+from tests.integration._container_memory import TRINO_MEMORY
+from tests.integration._json_cells import check_json_cells
 from tests.integration._live_env import skip_unavailable
 from tests._dev1737_fixtures import (
     DateCase,
@@ -118,7 +120,7 @@ def trino_container(tmp_path_factory):
     # An empty second memory catalog for the dotted-schema suite, which ingests ``--all-schemas``.
     dotted = tmp_path_factory.mktemp("trino_catalogs") / f"{_DOTTED_CATALOG}.properties"
     dotted.write_text("connector.name=memory\n")
-    trino = TrinoContainer(_IMAGE, container_start_timeout=180)
+    trino = TrinoContainer(_IMAGE, container_start_timeout=180, mem_limit=TRINO_MEMORY)
     trino.with_volume_mapping(str(dotted), f"/etc/trino/catalog/{_DOTTED_CATALOG}.properties")
     with trino as container:
         yield container
@@ -313,7 +315,7 @@ class TestTrinoQueries:
         orders = await trino_env.storage.get_dataset("orders")
         assert orders is not None
         await trino_env.storage.save_dataset(orders.model_copy(update={"name": "orders_rx", "fields": [
-            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(dialects=[DialectEntry(dialect="TRINO", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
+            *orders.fields, DatasetField(name="rx", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TRINO", expression="CASE WHEN status LIKE '%pend%' OR status = '(?i)(?:too complicated|too complex)' THEN 1 ELSE 0 END")]), datatype=DataType.FLOAT),
         ]}))
         query = SlayerQuery(
             population="orders_rx",
@@ -333,14 +335,14 @@ class TestTrinoQueries:
     async def test_string_hygiene_functions_execute(self, trino_env: SlayerQueryEngine) -> None:
         for filt in ("lower(orders.status) = 'completed'", "substr(orders.status, 1, 4) = 'comp'"):
             result = await trino_env.execute(query=SlayerQuery.model_validate({
-                "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": [filt],
+                "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": [filt],
             }))
             assert result.data[0]["orders._count"] == 3, result.sql
 
     async def test_trunc_truncates_toward_zero(self, trino_env: SlayerQueryEngine) -> None:
         for filt, expected in (("trunc(orders.total) >= 100", 4), ("trunc(orders.total / 40.0) == 2", 1)):
             result = await trino_env.execute(query=SlayerQuery.model_validate({
-                "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": [filt],
+                "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": [filt],
             }))
             assert result.data[0]["orders._count"] == expected, result.sql
 
@@ -356,20 +358,20 @@ class TestTrinoQueries:
 
     async def test_filter_equals(self, trino_env: SlayerQueryEngine) -> None:
         result = await trino_env.execute(query=SlayerQuery.model_validate({
-            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": ["orders.status == 'completed'"],
+            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": ["orders.status == 'completed'"],
         }))
         assert result.data[0]["orders._count"] == 3
 
     async def test_filter_gt(self, trino_env: SlayerQueryEngine) -> None:
         result = await trino_env.execute(query=SlayerQuery.model_validate({
-            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filter": ["orders.total > 100"],
+            "population": "orders", "metrics": [{"metric": "count(orders.*)"}], "filters": ["orders.total > 100"],
         }))
         assert result.data[0]["orders._count"] == 3
 
     async def test_composite_filter(self, trino_env: SlayerQueryEngine) -> None:
         result = await trino_env.execute(query=SlayerQuery.model_validate({
             "population": "orders", "metrics": [{"metric": "count(orders.*)"}],
-            "filter": ["orders.status == 'completed' or orders.status == 'pending'"],
+            "filters": ["orders.status == 'completed' or orders.status == 'pending'"],
         }))
         assert result.data[0]["orders._count"] == 5
 
@@ -776,7 +778,7 @@ _FED_SEED = [
 def trino_federation_env(tmp_path_factory):
     """A Trino whose ``postgresql`` / ``mysql`` catalogs are live containers, as one SLayer datasource."""
     catalog_dir = tmp_path_factory.mktemp("trino_catalogs")
-    trino = TrinoContainer(_IMAGE, container_start_timeout=180)
+    trino = TrinoContainer(_IMAGE, container_start_timeout=180, mem_limit=TRINO_MEMORY)
     for name, properties in _FED_CATALOGS.items():
         path = catalog_dir / f"{name}.properties"
         path.write_text(properties)
@@ -855,7 +857,7 @@ def trino_derived_chain_env(trino_container, tmp_path):
                 fields=[
                     DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                     DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
-                    DatasetField(name="foo_normalized", expression=ExpressionObject(dialects=[DialectEntry(dialect="TRINO", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
+                    DatasetField(name="foo_normalized", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TRINO", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
                 ],
             ),
             SlayerDataset(
@@ -865,7 +867,7 @@ def trino_derived_chain_env(trino_container, tmp_path):
                     DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
                     DatasetField(name="b_id", expression="b_id", datatype=DataType.INTEGER),
                     DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
-                    DatasetField(name="ratio_using_derived", expression=ExpressionObject(dialects=[DialectEntry(dialect="TRINO", expression="a_tbl.bar / b_tbl.foo_normalized")]), datatype=DataType.FLOAT),
+                    DatasetField(name="ratio_using_derived", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TRINO", expression="a_tbl.bar / b_tbl.foo_normalized")]), datatype=DataType.FLOAT),
                 ],
                 relationships=[DatasetRelationship(to="b_tbl", from_columns=["b_id"], to_columns=["id"])],
             ),
@@ -884,6 +886,38 @@ async def test_cross_model_derived_columnsql(trino_derived_chain_env: SlayerQuer
 
 
 # ---------------------------------------------------------------------------
+# epoch
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def trino_epoch_env(trino_container, tmp_path):
+    seed = ["CREATE TABLE ep (id INTEGER, ts TIMESTAMP(6), d DATE)",
+            "INSERT INTO ep VALUES (1, TIMESTAMP '1970-01-01 00:00:00.999999', DATE '1970-01-02'), "
+            "(2, TIMESTAMP '2024-01-01 00:00:01.500000', DATE '1969-12-31')"]
+    with _seeded_schema(trino_container, seed) as schema:
+        storage = _storage(str(tmp_path), _ds_config(trino_container, schema), [SlayerDataset(
+            name="ep", sql_table="ep", data_source=_DS, fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="ts", expression="ts", datatype=DataType.DATETIME),
+                DatasetField(name="d", expression="d", datatype=DataType.DATE)],
+        )])
+        yield SlayerQueryEngine(storage=storage)
+
+
+@pytest.mark.integration
+async def test_epoch_keeps_microseconds(trino_epoch_env: SlayerQueryEngine) -> None:
+    """``date_diff`` stops at milliseconds; a ``TIMESTAMP(6)``'s epoch keeps all six digits."""
+    resp = await trino_epoch_env.execute(SlayerQuery.model_validate({
+        "population": "ep", "distinct_dimension_values": False,
+        "dimensions": ["ep.id", {"field": "date_part('epoch', ep.ts)", "alias": "t"},
+                       {"field": "date_part('epoch', ep.d)", "alias": "d"}],
+    }))
+    got = {int(r["ep.id"]): (float(r["t"]), float(r["d"])) for r in resp.data}
+    assert got == {1: (0.999999, 86400.0), 2: (1704067201.5, -86400.0)}, resp.sql
+
+
+# ---------------------------------------------------------------------------
 # log10 / log2, windowed-field filter
 # ---------------------------------------------------------------------------
 
@@ -897,8 +931,8 @@ def trino_log_env(trino_container, tmp_path):
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                DatasetField(name="log_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="TRINO", expression="log10(amount)")]), datatype=DataType.FLOAT),
-                DatasetField(name="log2_amount", expression=ExpressionObject(dialects=[DialectEntry(dialect="TRINO", expression="log2(amount)")]), datatype=DataType.FLOAT),
+                DatasetField(name="log_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TRINO", expression="log10(amount)")]), datatype=DataType.FLOAT),
+                DatasetField(name="log2_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TRINO", expression="log2(amount)")]), datatype=DataType.FLOAT),
             ],
         )])
         yield SlayerQueryEngine(storage=storage)
@@ -934,7 +968,7 @@ def trino_planets_env(trino_container, tmp_path):
                 DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
-                DatasetField(name="rn", expression=ExpressionObject(dialects=[DialectEntry(dialect="TRINO", expression="row_number() over (order by mass desc)")]), datatype=DataType.FLOAT),
+                DatasetField(name="rn", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TRINO", expression="row_number() over (order by mass desc)")]), datatype=DataType.FLOAT),
             ],
         )])
         yield SlayerQueryEngine(storage=storage)
@@ -943,7 +977,7 @@ def trino_planets_env(trino_container, tmp_path):
 @pytest.mark.integration
 async def test_filter_on_windowed_column(trino_planets_env: SlayerQueryEngine) -> None:
     """A filter on a windowed field applies outside the materialised window."""
-    query = SlayerQuery.model_validate({"population": "planets", "dimensions": ["planets.name"], "filter": ["planets.rn <= 3"]})
+    query = SlayerQuery.model_validate({"population": "planets", "dimensions": ["planets.name"], "filters": ["planets.rn <= 3"]})
     result = await trino_planets_env.execute(query)
     assert {r["planets.name"] for r in result.data} == {"Jupiter", "Saturn", "Earth"}
 
@@ -1537,3 +1571,12 @@ async def test_a_case_differing_spelling_is_the_same_table(trino_container) -> N
             await client.aclose()
             client.close()
     assert entries == []
+
+
+@pytest.mark.integration
+def test_json_column_cells_are_the_servers_json_text(trino_container) -> None:
+    with _seeded_schema(trino_container, []) as schema:
+        check_json_cells(
+            _ds_config(trino_container, schema),
+            "SELECT JSON '{\"a\":1}' AS o, JSON 'null' AS jn, CAST(NULL AS JSON) AS sn",
+        )

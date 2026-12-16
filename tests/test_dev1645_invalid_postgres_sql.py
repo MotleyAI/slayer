@@ -277,7 +277,7 @@ class TestFlavorAOrderByUnprojected:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "sum(orders.amount)", "alias": "rev"}],
-            "filter": ["customers.regions.name == 'US'"],
+            "filters": ["customers.regions.name == 'US'"],
             "order": [OrderItem(field="customers.regions.name", direction="desc")],
         })
         sql = _norm(await _engine_generate(
@@ -297,7 +297,7 @@ class TestFlavorAOrderByUnprojected:
             "population": "orders",
             "time_dimensions": [TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             "metrics": [{"metric": "cumsum(sum(orders.amount))", "alias": "cs"}],  # windowed -> combined CTE path
-            "filter": ["customers.regions.name == 'US'"],  # pulls the relationship into resolved_joins
+            "filters": ["customers.regions.name == 'US'"],  # pulls the relationship into resolved_joins
             "order": [OrderItem(field="customers.regions.name", direction="desc")],
         })
         sql = _norm(await _engine_generate(
@@ -316,7 +316,7 @@ class TestFlavorAOrderByUnprojected:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "last(orders.amount, orders.created_at)", "alias": "latest"}],
-            "filter": ["customers.regions.name == 'US'"],
+            "filters": ["customers.regions.name == 'US'"],
             "order": [OrderItem(field="customers.regions.name", direction="desc")],
         })
         sql = _norm(await _engine_generate(
@@ -346,7 +346,7 @@ class TestFlavorAJoinedOrderByResolves:
         query = SlayerQuery.model_validate({
             "population": "orders",
             "metrics": [{"metric": "sum(orders.amount)", "alias": "rev"}],
-            "filter": ["customers.regions.name == 'US'"],
+            "filters": ["customers.regions.name == 'US'"],
             "order": [OrderItem(field="customers.regions.name", direction="desc")],
         })
         sql = _norm(await _engine_generate(
@@ -377,7 +377,7 @@ class TestFlavorAJoinedOrderByResolves:
             "population": "orders",
             "time_dimensions": [TimeDimension(field="orders.created_at", granularity=TimeGranularity.MONTH)],
             "metrics": [{"metric": "cumsum(sum(orders.amount))", "alias": "cs"}],
-            "filter": ["customers.regions.name == 'US'"],
+            "filters": ["customers.regions.name == 'US'"],
             "order": [OrderItem(field="customers.regions.name", direction="desc")],
         })
         sql = _norm(await _engine_generate(
@@ -424,7 +424,7 @@ class TestFlavorBMixedCaseQuoting:
         query = SlayerQuery.model_validate({
             "population": "accounts",
             "metrics": [{"metric": "count(accounts.*)", "alias": "cnt"}],
-            "filter": ["accounts.is_inactive == True"],
+            "filters": ["accounts.is_inactive == True"],
         })
         sql = _norm(await _engine_generate(query=query, dataset=accounts_dataset))
         assert "WHERE" in sql
@@ -733,7 +733,7 @@ class TestMixedCaseQuotingMultiDialect:
                 DatasetField(
                     name="is_inactive",
                     datatype=DataType.BOOLEAN,
-                    expression=ExpressionObject(dialects=[DialectEntry(
+                    expression=ExpressionObject(nonportable_dialects=[DialectEntry(
                         dialect=dialect.upper(), expression="CASE WHEN StateFlag = 'Dormant' THEN TRUE ELSE FALSE END")]),
                 ),
             ],

@@ -1,0 +1,68 @@
+version: 0.3.0.dev0
+dataset:
+  name: tickets
+  source: tickets
+  fields:
+  - name: ticket_id
+    expression:
+      sql: ticket_id
+    datatype: String
+  - name: status
+    expression:
+      sql: status
+    extended_metadata:
+      hidden: true
+      group_labels:
+      - Triage
+    datatype: String
+  - name: labels
+    expression:
+      sql: labels
+    datatype: Opaque
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: labels
+        fingerprint: 5f3df5e23e9d01af31b7ea5eee70088b10a1120dc4983f3c60fd9e16f7ec37ae
+        kind: field
+        field:
+          datatype: Array
+          element_type: String
+  primary_key:
+  - ticket_id
+  metrics:
+  - name: ticket_count
+    expression:
+      sql: COUNT(*)
+    display_name: Tickets
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: ticket_count
+        fingerprint: cbf446a15a3c81ac7a44c508da2e891f74283c51170776764f1b95cc561ede3b
+        kind: metric
+        dataset: tickets
+        metric:
+          expression: COUNT(*)
+          name: ticket_count
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: tickets
+      fingerprint: 9efdfd60436ba230b2f52ccdd20b93b9a54c6f2a3fac9b35f2e13edc92a0a106
+      kind: dataset
+      source:
+        sql_table: tickets
+        filters:
+        - status <> 'test'
+        query_variables: {}
+      hidden: false
+      access_tags: []
+      aggregations: []
+      fields: []
+      metrics: []
+      relationships: []
+      enforced_keys: []

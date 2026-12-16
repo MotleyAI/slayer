@@ -337,7 +337,7 @@ class TestReservedStringReparsePaths:
             "population": "grant",
             "dimensions": ["grant.namespace"],
             "metrics": ["count(grant.*)"],
-            "filter": ["grant.amount > 0"],
+            "filters": ["grant.amount > 0"],
         })
         sql = _norm(await _gen(q, _grant_dataset(), extra_datasets=[_merchant_dataset()]))
         assert '"grant".amount' in sql, sql
@@ -360,7 +360,7 @@ class TestReservedStringReparsePaths:
             "population": "grant",
             "time_dimensions": [TimeDimension(field="grant.created_at", granularity="month")],
             "metrics": [{"metric": "change(sum(grant.amount))"}],
-            "filter": ["grant.amount > 0"],
+            "filters": ["grant.amount > 0"],
         })
         sql = await _gen(q, _grant_dataset(), extra_datasets=[_merchant_dataset()])
         _assert_parses(sql)
@@ -371,7 +371,7 @@ class TestReservedStringReparsePaths:
             "population": "grant",
             "dimensions": ["grant.namespace"],
             "metrics": ["count(grant.*)"],
-            "filter": ["grant.amount > 0"],
+            "filters": ["grant.amount > 0"],
         })
         sql = _norm(await _gen(q, _grant_dataset(), extra_datasets=[_merchant_dataset()]))
         assert '"grant".amount > 0' in sql, sql
@@ -399,7 +399,7 @@ class TestReservedStringReparsePaths:
             "population": "grant",
             "dimensions": ["grant.namespace"],
             "metrics": [{"metric": "sum(grant.amount)"}],
-            "filter": ["sum(grant.amount) > 100"],
+            "filters": ["sum(grant.amount) > 100"],
         })
         sql = _norm(await _gen(q, _grant_dataset(), extra_datasets=[_merchant_dataset()]))
         assert 'HAVING SUM("grant".amount) > 100' in sql, sql
@@ -468,7 +468,7 @@ class TestReservedJoinedFromNonReservedRoot:
             "population": "orders",
             "dimensions": ["grant.status"],
             "metrics": ["count(orders.*)"],
-            "filter": ["grant.status == 'active'"],
+            "filters": ["grant.status == 'active'"],
         })
         sql = _norm(await _gen(q, orders, extra_datasets=[grant]))
         # joined reserved qualifier quoted in BOTH the ON clause and the WHERE
@@ -570,7 +570,7 @@ def _orders_derived_grant_datasets() -> tuple[SlayerDataset, SlayerDataset]:
         fields=[
             DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
             DatasetField(name="grant_id", expression="grant_id", datatype=DataType.INTEGER),
-            DatasetField(name="bumped", expression=ExpressionObject(dialects=[
+            DatasetField(name="bumped", expression=ExpressionObject(nonportable_dialects=[
                 DialectEntry(dialect=d, expression="grant.amount + 1")
                 for d in ("POSTGRES", "MYSQL", "BIGQUERY", "TSQL", "SQLITE", "DUCKDB")]), datatype=DataType.FLOAT),
         ],
@@ -618,7 +618,7 @@ class TestReservedInComputedPaths:
         target = grant.model_copy(update={"name": word})
         orders = orders.model_copy(update={
             "fields": [c.model_copy(update={"expression": ExpressionObject(
-                dialects=[DialectEntry(dialect=dialect.upper(), expression=f"{word}.amount + 1")])}) if c.name == "bumped" else c
+                nonportable_dialects=[DialectEntry(dialect=dialect.upper(), expression=f"{word}.amount + 1")])}) if c.name == "bumped" else c
                         for c in orders.fields],
             "relationships": [DatasetRelationship(to=word, from_columns=["grant_id"], to_columns=["id"])],
         })

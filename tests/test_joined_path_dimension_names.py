@@ -275,7 +275,7 @@ def test_flat_rename_wrapper_error_names_the_stage() -> None:
     with pytest.raises(ValueError, match="stage 'cr'") as info:
         build_flat_rename_wrapper(
             stage="cr", source_relation="orders", inner=inner,
-            expected_columns=["region_id"], dialect="duckdb",
+            expected_columns=["region_id"], dialect="duckdb", population=None,
         )
     assert "stage 'orders'" not in str(info.value)
 

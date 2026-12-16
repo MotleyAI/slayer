@@ -223,7 +223,7 @@ async def test_filter_only_windowed_count(exec_backend: tuple[str, SlayerQueryEn
     resp = await engine.execute(F.q(
         time_dimensions=F.month_td(),
         metrics=[_m("sum(orders.amount)", "s")],
-        filter=["count(orders.amount, window='90d') >= 3"],
+        filters=["count(orders.amount, window='90d') >= 3"],
     ))
     assert set(F.by_month(resp, "s")) == set(F.FILTER_COUNT_GE3_MONTHS)
 

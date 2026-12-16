@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import os
 import tempfile
-from typing import AsyncIterator, List
+from typing import Any, AsyncIterator, List
 
 import pytest
-from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import TimeGranularity
 from slayer.core.keys import TransformKey
@@ -17,7 +16,6 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
 from slayer.sql.generator import SQLGenerator
-from slayer.sql.scope import ScopeFrame
 
 from tests._cross_dataset_chain import (
     _countries,
@@ -662,7 +660,7 @@ class TestB11JoinOrdering:
                 population="orders_x",
                 dimensions=[QueryDimension(field="orders_x.status")],
                 metrics=[QueryMetric(metric="sum(orders_x.amount)")],
-                filter=["customers_v2.status == 'active'"],
+                filters=["customers_v2.status == 'active'"],
             ),
             dialect="postgres",
         )
@@ -679,7 +677,7 @@ class TestB11JoinOrdering:
                 population="orders_x",
                 dimensions=[QueryDimension(field="orders_x.status")],
                 metrics=[QueryMetric(metric="sum(orders_x.amount)")],
-                filter=["customers_v2.deep_pop > 0"],
+                filters=["customers_v2.deep_pop > 0"],
             ),
             dialect="postgres",
         )
@@ -721,7 +719,7 @@ class TestB11JoinOrdering:
                 QueryDimension(field="customers_v2.deep_pop"),
             ],
             metrics=[QueryMetric(metric="sum(orders_x.amount)")],
-            filter=["customers_v2.status != 'x'"],
+            filters=["customers_v2.status != 'x'"],
         )
         first = await _gen(query, dialect="postgres")
         second = await _gen(query, dialect="postgres")
@@ -734,7 +732,7 @@ class TestB11JoinOrdering:
                 population="orders_x",
                 dimensions=[QueryDimension(field="customers_v2.deep_pop")],
                 metrics=[QueryMetric(metric="sum(orders_x.amount)")],
-                filter=["customers_v2.status != 'x'"],
+                filters=["customers_v2.status != 'x'"],
             ),
             dialect="postgres",
         )
@@ -784,27 +782,22 @@ class TestB11JoinOrdering:
     ) -> None:
         """Whatever the host scope registers must end up in the FROM; a path in one list but not the other becomes a missing join (order is not pinned — B11 is execution-identical)."""
         registered: List[str] = []
-        original = ScopeFrame._register_relationship_paths
+        original = SQLGenerator._build_from_and_joins
 
-        def _wrapped(self_frame: ScopeFrame, parsed: Expression) -> None:
-            result = original(self_frame, parsed)
-            # Only the HOST scope; throwaway frames' join_paths are intentionally discarded and need not appear in the FROM.
-            if self_frame.root_relation == "orders_x":
-                registered.extend(
-                    "__".join(p) for p in self_frame.relationship_paths.as_list()
-                )
-            return result
+        def _wrapped(self_gen: SQLGenerator, **kwargs: Any) -> Any:
+            if kwargs.get("source_relation") == "orders_x":
+                registered.extend("__".join(p) for p in kwargs["joined_paths"])
+            return original(self_gen, **kwargs)
 
-        monkeypatch.setattr(
-            ScopeFrame, "_register_relationship_paths", _wrapped, raising=True,
-        )
+        monkeypatch.setattr(SQLGenerator, "_build_from_and_joins", _wrapped, raising=True)
         query = SlayerQuery(
             population="orders_x",
             dimensions=[QueryDimension(field="customers_v2.status")],
             metrics=[QueryMetric(metric="sum(customers_v2.lifetime_value)")],
-            filter=["customers_v2.status != 'x'"],
+            filters=["customers_v2.status != 'x'"],
         )
         sql = await _gen(query, dialect="postgres")
+        assert registered, "the host FROM was never built: the hook observed nothing"
         emitted = set(_join_aliases(sql))
         missing = {p for p in registered if p not in emitted}
         assert not missing, (

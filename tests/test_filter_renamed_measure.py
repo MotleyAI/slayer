@@ -58,7 +58,7 @@ class TestFilterRenamedMeasureRemap:
             metrics=[
                 QueryMetric(metric="count_distinct(orders.customer_id)", alias="num_customers"),
             ],
-            filter=["count_distinct(orders.customer_id) >= 5"],
+            filters=["count_distinct(orders.customer_id) >= 5"],
         )
         sql = await _generate(query, model)
 
@@ -86,7 +86,7 @@ class TestFilterRenamedMeasureRemap:
             metrics=[
                 QueryMetric(metric="count_distinct(orders.customer_id)", alias="num_customers"),
             ],
-            filter=["num_customers >= 5"],
+            filters=["num_customers >= 5"],
         )
         sql = await _generate(query, model)
 
@@ -104,7 +104,7 @@ class TestFilterRenamedMeasureRemap:
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
             metrics=[QueryMetric(metric="count_distinct(orders.customer_id)")],
-            filter=["count_distinct(orders.customer_id) >= 5"],
+            filters=["count_distinct(orders.customer_id) >= 5"],
         )
         sql = await _generate(query, model)
 
@@ -126,7 +126,7 @@ class TestFilterRenamedMeasureRemap:
                 QueryMetric(metric="sum(orders.amount)", alias="revenue"),
                 QueryMetric(metric="count_distinct(orders.customer_id)"),
             ],
-            filter=["sum(orders.amount) / count_distinct(orders.customer_id) > 100"],
+            filters=["sum(orders.amount) / count_distinct(orders.customer_id) > 100"],
         )
         sql = await _generate(query, model)
 
@@ -158,7 +158,7 @@ class TestFilterRenamedMeasureRemap:
             metrics=[
                 QueryMetric(metric="count_distinct(orders.customer_id)", alias="num_customers"),
             ],
-            filter=["count_distinct(orders.customer_id) >= 5"],
+            filters=["count_distinct(orders.customer_id) >= 5"],
         )
         sql = await _generate(query, model)
         having = _having_text(sql)
@@ -248,7 +248,7 @@ class TestRemapEdgeCases:
             metrics=[
                 QueryMetric(metric="first(orders.country)", alias="primary_country"),
             ],
-            filter=["first(orders.country) = 'country_first'"],
+            filters=["first(orders.country) = 'country_first'"],
         )
         sql = await _generate(query, model)
         # The literal 'country_first' must still appear in the emitted
@@ -331,16 +331,10 @@ class TestRemapEdgeCases:
         with pytest.raises(ValueError, match=r"declared more than once"):
             await _generate(query, model)
 
-    async def test_filter_canonical_name_collides_with_source_column_raises(
+    async def test_aliased_aggregate_beside_a_field_of_its_canonical_name_runs(
         self,
     ) -> None:
-        """If the canonical agg alias
-        of a renamed metric literally shadows a source ``DatasetField`` on the
-        dataset, the filter ``agg(col) <op> N`` is ambiguous (it
-        could mean the renamed aggregate or the source field). Refuse
-        the query at enrichment time rather than silently picking one and
-        producing surprising SQL.
-        """
+        """An aliased aggregate runs beside a field named like its derived name."""
         model = SlayerDataset(
             name="orders",
             sql_table="public.orders",
@@ -349,20 +343,19 @@ class TestRemapEdgeCases:
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                # Pathological: a real field whose name happens to equal
-                # the canonical alias of ``sum(amount)``.
+                # Named like the derived name of ``sum(amount)``.
                 DatasetField(name="amount_sum", expression="amount_sum", datatype=DataType.FLOAT),
             ],
         )
         query = SlayerQuery(
             population="orders",
             dimensions=[QueryDimension(field="orders.status")],
-            # Rename triggers the collision check: canonical
-            # ``amount_sum`` already names a source field.
+            # The alias replaces the derived name ``amount_sum``.
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="revenue")],
         )
-        with pytest.raises(ValueError, match=r"shadows a source field"):
-            await _generate(query, model)
+        sql = await _generate(query, model)
+        assert 'SUM(orders.amount) AS DOUBLE PRECISION) AS "revenue"' in sql
+        assert "orders.amount_sum" not in sql
 
     async def test_model_level_filter_unaffected_by_query_measure_rename(
         self,

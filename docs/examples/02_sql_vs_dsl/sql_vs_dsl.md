@@ -10,7 +10,7 @@ Many semantic layers achieve that via some sort of escape syntax, such as {} or 
 
 In SLayer, we chose a different path: the dataset defines the abstraction between the DSL and the underlying database, so the `sql` and `filter` properties of a dataset's `fields` (and the dataset-level `filters` list) only allow raw SQL. And the query underlying a `sql`-mode dataset can be any valid SQL SELECT expression at all.
 
-Any [transforms](../../concepts/expressions.md#transform-functions) from our DSL are then applied at query time inside a query's `metrics` list; the `filter` list of a query likewise only refers to DSL-side entities — field names, query-time aggregations, transforms, and named expressions from that query.
+Any [transforms](../../concepts/expressions.md#transform-functions) from our DSL are then applied at query time inside a query's `metrics` list; the `filters` list of a query likewise only refers to DSL-side entities — field names, query-time aggregations, transforms, and named expressions from that query.
 
 What if a query needs an expression the dataset doesn't define? Write it right where it is used, in the DSL: a query carries no raw SQL, so the expression uses SLayer's portable function library and the dataset's field names.
 
@@ -19,7 +19,7 @@ What if a query needs an expression the dataset doesn't define? Write it right w
   "population": "orders",
   "metrics": ["count(orders.*)", "sum(orders.order_total)"],
   "dimensions": ["stores.name"],
-  "filter": ["day_of_week(orders.ordered_at) IN (6, 7)"]
+  "filters": ["day_of_week(orders.ordered_at) IN (6, 7)"]
 }
 ```
 

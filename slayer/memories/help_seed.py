@@ -8,14 +8,18 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Hashable, Mapping, Sequence
+from datetime import datetime, timezone
 from importlib.resources import files
 
 from pydantic import BaseModel
 
-from slayer.core.errors import MemoryNotFoundError
+from slayer.core.errors import MemoryNotFoundError, StoredDocumentLoadError
+from slayer.memories.models import Memory
 from slayer.search.service import SearchService
+from slayer.storage.access_filtered import AccessFilteredStorage
 from slayer.storage.base import StorageBackend
+from slayer.storage.document_loading import Loaded
 
 _CONTENT_SUBDIR = "help_content"
 HELP_ID_PREFIX = "help."
@@ -159,6 +163,57 @@ def _load_topics() -> tuple[HelpTopic, ...]:
 
 
 HELP_TOPICS: tuple[HelpTopic, ...] = load_help_topics()
+
+
+class BundledHelpStorage(AccessFilteredStorage):
+    """``backend`` read with the bundled help topics in place of its stored ones and no retired topic; nothing is
+    seeded."""
+
+    _serves_bundled_help = True
+
+    def __init__(self, backend: StorageBackend, *, topics: Sequence[HelpTopic] | None = None) -> None:
+        super().__init__(backend, tags=(), bypass=True)
+        self._topics = {t.id: t for t in (HELP_TOPICS if topics is None else topics)}
+        self._shadowed = set(self._topics) | set(RETIRED_HELP_IDS)
+        self._bundled_at = datetime.now(timezone.utc)
+
+    def _bundled(self, topic: HelpTopic, *, stored: Memory | None) -> Memory:
+        created_at = stored.created_at if stored is not None else self._bundled_at
+        return Memory(id=topic.id, learning=topic.learning, description=topic.description, entities=[],
+                      created_at=created_at)
+
+    async def _get_memory_row(self, memory_id: str) -> Memory | None:
+        topic = self._topics.get(memory_id)
+        if topic is not None:
+            try:
+                stored = await self._inner._get_memory_row(memory_id)
+            except StoredDocumentLoadError:  # shadowed: only its timestamp would be used
+                stored = None
+            return self._bundled(topic, stored=stored)
+        if memory_id in self._shadowed:
+            return None
+        return await self._inner._get_memory_row(memory_id)
+
+    async def _list_memories_rows(self, *, entities: list[str] | None) -> Loaded[Memory]:
+        rows, errors = await self._inner._list_memories_rows(entities=entities)
+        kept = [m for m in rows if m.id not in self._shadowed]
+        failed = [e for e in errors if e.name not in self._shadowed]
+        if entities is not None:  # help topics link no entity
+            return kept, failed
+        stored = {m.id: m for m in rows if m.id in self._topics}
+        bundled = [self._bundled(t, stored=stored.get(t.id)) for t in self._topics.values()]
+        return sorted([*kept, *bundled], key=lambda m: (m.created_at, m.id)), failed
+
+    async def _memory_ids(self) -> list[str]:
+        return [i for i in await self._inner._memory_ids() if i not in self._shadowed] + list(self._topics)
+
+    async def cache_identity(self) -> Hashable:
+        return (await self._inner.cache_identity(), "bundled-help")
+
+
+def with_bundled_help(storage: StorageBackend) -> StorageBackend:
+    """``storage`` reading the bundled help topics, unless it already does."""
+    return storage if getattr(storage, "_serves_bundled_help", False) else BundledHelpStorage(storage)
 
 
 async def seed_help_memories(

@@ -90,7 +90,7 @@ class TestConditionalInFilter:
     async def test_case_predicate_removes_a_group(self, exec_engine) -> None:
         resp = await exec_engine.execute(_q(
             dimensions=["orders.region"],
-            filter=["CASE WHEN sum(orders.amount) >= 10000 THEN 1 ELSE 0 END == 1"],
+            filters=["CASE WHEN sum(orders.amount) >= 10000 THEN 1 ELSE 0 END == 1"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="rev")],
         ))
         regions = {r["orders.region"] for r in resp.data}
@@ -236,7 +236,7 @@ class TestConditionalFilterPullsJoin:
         # customers join (gold customers 1 & 3 → orders 1, 2, 5, 6 — all EU).
         resp = await exec_engine.execute(_q(
             dimensions=["orders.region"],
-            filter=["CASE WHEN customers.tier = 'gold' THEN 1 ELSE 0 END == 1"],
+            filters=["CASE WHEN customers.tier = 'gold' THEN 1 ELSE 0 END == 1"],
             metrics=[QueryMetric(metric="sum(orders.amount)", alias="rev")],
         ))
         by = rows_by(resp, "orders.region")

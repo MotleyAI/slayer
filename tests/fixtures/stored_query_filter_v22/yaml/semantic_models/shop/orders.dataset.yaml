@@ -1,0 +1,19 @@
+version: 0.3.0.dev0
+dataset:
+  name: orders
+  source: orders
+  fields:
+  - name: id
+    expression:
+      sql: id
+    datatype: Integer
+  - name: status
+    expression:
+      sql: status
+    datatype: String
+  - name: amount
+    expression:
+      sql: amount
+    datatype: Integer
+  primary_key:
+  - id

@@ -59,6 +59,7 @@ from tests._sql_mode_retype_fixtures import (
     stale_sql_dataset,
 )
 from tests.integration._bigquery_sweep import TEST_DATASET_PREFIX, stale_test_datasets
+from tests.integration._json_cells import check_json_cells
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
 from tests.integration import _dev2458_matrix as dev2458
 from tests import _dev2530_fixtures as dev2530
@@ -460,7 +461,7 @@ async def test_dev2120_zoned_timestamp_column(bq_dev2120_storage: StorageBackend
     for column in ("zoned_ts", "wall_ts"):
         resp = await engine.execute(SlayerQuery.model_validate({
             "population": "events", "dimensions": ["events.id", {"field": f"date_add(events.{column}, 1, 'day')", "alias": "v"}],
-            "filter": [f"events.{column} < now()", f"events.{column} > date_add(now(), -36500, 'day')"],
+            "filters": [f"events.{column} < now()", f"events.{column} > date_add(now(), -36500, 'day')"],
         }))
         got = {int(r["events.id"]): r["v"] for r in resp.data}
         assert got == {1: datetime(2024, 3, 1, 10, 0), 2: datetime(2025, 6, 2, 23, 30)}, (column, resp.sql)
@@ -895,3 +896,11 @@ class TestBigQueryMeasureRelationSources:
         assert [float(r["native_orders.revenue"]) for r in native_resp.data] == [360]
         assert planned == [DataType.FLOAT, DataType.INTEGER]
         assert [c.datatype for c in described] == [DataType.FLOAT, DataType.INTEGER]
+
+
+def test_json_column_cells_are_the_servers_json_text(bq_dataset) -> None:
+    _client, dataset_id = bq_dataset
+    check_json_cells(
+        _ds_config(dataset_id),
+        "SELECT JSON '{\"a\":1}' AS o, JSON 'null' AS jn, CAST(NULL AS JSON) AS sn",
+    )

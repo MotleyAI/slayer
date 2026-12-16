@@ -198,7 +198,7 @@ def _assert_query_filled(q: SlayerQuery) -> None:
     measures = q.metrics or []
     _assert_only_direction_added(before=raw["measures"][0], after=measures[0].metric)
     _assert_only_direction_added(before=raw["measures"][1]["formula"], after=measures[1].metric)
-    assert q.filter == ["rank(sum(amount, partition_by=region), direction='desc') <= 3 and city <> 'rank('"]
+    assert q.filters == ["rank(sum(amount, partition_by=region), direction='desc') <= 3 and city <> 'rank('"]
     order = q.order or []
     assert order[0].raw_expression == "abs(rank(sum(amount), direction='desc'))"
     assert q.main_time_dimension == FILLED
@@ -241,7 +241,7 @@ class TestPayloadVersions:
         v = mig.CURRENT_VERSIONS["SlayerQuery"] if version == "current" else None
         q = SlayerQuery.model_validate({**_query_dict(version=v)})
         assert (q.metrics or [])[0].metric == "rank(sum(amount)) + 1"
-        assert q.filter == _query_dict(version=v)["filter"]
+        assert q.filters == _query_dict(version=v)["filters"]
 
     @pytest.mark.parametrize("version", [None, "current"])
     def test_fresh_or_current_model_untouched(self, version):
@@ -361,7 +361,7 @@ class TestStorageLoad:
         mem = await storage.get_memory("m1")
         assert mem.query is not None
         assert (mem.query.metrics or [])[0].metric == FILLED
-        assert mem.query.filter == [f"{FILLED} <= 2"]
+        assert mem.query.filters == [f"{FILLED} <= 2"]
 
     async def test_versioned_legacy_memory(self, seed: Seeder):
         storage = await seed(models=[_model_dict(measures=[])], memories=[{

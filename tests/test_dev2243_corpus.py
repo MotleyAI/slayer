@@ -90,16 +90,17 @@ def _validate_upstream(uv: str, *, copy: Path) -> dict[str, str]:
 # --------------------------------------------------------------------------- #
 # Which metrics SLayer cannot evaluate yet (model-scoped metrics Ossie rejects at query time)
 # --------------------------------------------------------------------------- #
+def _readable(dialect: str) -> bool:
+    return dialect.upper() == "OSSIE_SQL_2026" or reader_for(dialect) is not None
+
+
 def _expression_text(expression: dict[str, Any]) -> str | None:
-    """The first readable candidate: top-level ``sql``, then OSSIE_SQL_2026, ANSI_SQL, any SQL entry; else None."""
+    """The first readable candidate: top-level ``sql``, then ANSI_SQL, then any readable entry; else None."""
     if expression.get("sql"):
         return expression["sql"]
-    entries = expression.get("dialects") or []
-    for wanted in ("OSSIE_SQL_2026", "ANSI_SQL"):
-        for entry in entries:
-            if entry.get("dialect") == wanted:
-                return entry["expression"]
-    return next((e["expression"] for e in entries if reader_for(e.get("dialect") or "") is not None), None)
+    entries = expression.get("nonportable_dialects") or []
+    ansi = next((e["expression"] for e in entries if (e.get("dialect") or "").upper() == "ANSI_SQL"), None)
+    return ansi or next((e["expression"] for e in entries if _readable(e.get("dialect") or "")), None)
 
 
 def _parse(sql: str | None) -> exp.Expr | None:
@@ -135,6 +136,13 @@ def _agg_columns(tree: exp.Expr) -> list[exp.Column]:
 def _evaluates_source_measure(tree: exp.Expr) -> bool:
     """Calls ``AGG(source.measure)``, which no SLayer source can evaluate (Ossie rule 9)."""
     return any(c.table.casefold() == "source" for c in _agg_columns(tree))
+
+
+def _foreign_qualifier(tree: exp.Expr, *, dataset: dict[str, Any]) -> bool:
+    """Qualifies a name by another dataset or an undeclared name: neither ``source``, its own name nor a field."""
+    accepted = {"source", dataset["name"].casefold(), *(f["name"].casefold() for f in dataset.get("fields") or [])}
+    return any((c.parts[0].name if c.parts else c.table).casefold() not in accepted
+               for c in tree.find_all(exp.Column) if c.table)
 
 
 #: Ranking and offset functions: legal only under ``OVER``, never an aggregate (sqlglot types them ``AggFunc``).
@@ -202,25 +210,28 @@ def _model_scoped_rejection(tree: exp.Expr, *, metric_names: set[str]) -> str | 
 
 #: (document, metric) → the typed error its query raises: Ossie-schema-valid metrics no query can evaluate.
 REFUSED: dict[tuple[str, str], str] = {
-    ("harvested/216f1c025746.yaml", "revenue"): "UnknownMetricError",
-    ("harvested/738601d2a838.yaml", "revenue"): "UnknownMetricError",
-    ("harvested/ddeb8527e638.yaml", "revenue"): "UnknownMetricError",
-    ("harvested/3cdbe43998c6.yaml", "now_metric"): "NoRowSourceError",
-    ("harvested/41093682a932.yaml", "revenue"): "NoRowSourceError",
-    ("harvested/c82499fbddd2.yaml", "revenue"): "NoRowSourceError",
-    ("harvested/fad5e6f81b85.yaml", "revenue"): "NoRowSourceError",
+    ("harvested/ae0dd2657cd5.yaml", "revenue"): "UnknownMetricError",
+    ("harvested/d487bd2e3140.yaml", "revenue"): "UnknownMetricError",
+    ("harvested/afa57e915030.yaml", "revenue"): "UnknownMetricError",
+    ("harvested/9ce985c625be.yaml", "now_metric"): "NoRowSourceError",
+    ("harvested/f1524852a37b.yaml", "revenue"): "NoRowSourceError",
+    ("harvested/e247f65fd38d.yaml", "revenue"): "NoRowSourceError",
+    ("harvested/3c80d6be079f.yaml", "revenue"): "NoRowSourceError",
     ("compliance/wide_table/retail/retail_model.ossie.yaml", "order_less_return"): "UnsafeRelationshipInputError",
+    ("harvested/a672210fdf80.yaml", "revenue"): "UnknownMetricError",
 }
 
 #: (document, metric) → the undeclared field it reads: Ossie-valid, but unloadable.
 UNRESOLVED: dict[tuple[str, str], str] = {
-    ("harvested/216f1c025746.yaml", "revenue"): "orders.amount",
-    ("harvested/738601d2a838.yaml", "revenue"): "orders.amount",
-    ("harvested/ddeb8527e638.yaml", "revenue"): "orders.opened_at",
+    ("harvested/ae0dd2657cd5.yaml", "revenue"): "orders.amount",
+    ("harvested/d487bd2e3140.yaml", "revenue"): "orders.amount",
+    ("harvested/afa57e915030.yaml", "revenue"): "orders.opened_at",
+    ("harvested/a672210fdf80.yaml", "revenue"): "orders.status",
 }
 
 #: (document, metric) whose runnable form SLayer's expression reader rejects: loaded not evaluable.
-UNPARSEABLE: set[tuple[str, str]] = {("harvested/58a8515b964f.yaml", "revenue")}
+UNPARSEABLE: set[tuple[str, str]] = {(f"harvested/{doc}.yaml", "revenue") for doc in (
+    "b5acc1610458", "acc7a45ea12d", "9899247a0a77")}
 
 
 def expected_outcomes(data: dict[str, Any]) -> dict[str, str]:
@@ -230,7 +241,9 @@ def expected_outcomes(data: dict[str, Any]) -> dict[str, str]:
         for metric in dataset.get("metrics") or []:
             text = _expression_text(metric["expression"])
             tree = _parse(text)
-            unevaluable = text is None or tree is not None and _evaluates_source_measure(tree)
+            nonportable = not metric["expression"].get("sql")
+            unevaluable = text is None or tree is not None and (_evaluates_source_measure(tree) or nonportable and (
+                _foreign_qualifier(tree, dataset=dataset)))
             outcomes[f"{dataset['name']}.{metric['name']}"] = "unevaluable" if unevaluable else "compiled"
     metric_names = {m["name"].casefold() for m in data.get("metrics") or []}
     trees: dict[str, exp.Expr | None] = {}
@@ -403,6 +416,7 @@ REASON_CATEGORIES: list[tuple[str, str]] = [
     ("over no dataset", "aggregate over no dataset"),
     ("has no readable SQL expression", "no readable SQL"),
     ("is not an expression SLayer can parse", "unparseable"),
+    ("qualifies a name by", "foreign qualifier"),
 ]
 
 _UNQUALIFIED = "unqualified field"
@@ -410,21 +424,36 @@ _UNQUALIFIED = "unqualified field"
 NOT_EVALUABLE: set[tuple[str, str, str]] = {
     ("compliance/wide_table/retail/retail_model.ossie.yaml", "amount_less_order", "unaggregated field"),
     ("compliance/wide_table/retail/retail_model.ossie.yaml", "row_count", "aggregate over no dataset"),
-    ("harvested/0c27bf637ef2.yaml", "revenue_total", "source measure"),
-    ("harvested/0c27bf637ef2.yaml", "revenue_per_order", "source measure"),
-    ("harvested/0c27bf637ef2.yaml", "revenue_per_customer", "source measure"),
-    ("harvested/269cda93ab10.yaml", "total_revenue", _UNQUALIFIED),
-    ("harvested/28a63afb0c2a.yaml", "total_amount", _UNQUALIFIED),
-    ("harvested/58a8515b964f.yaml", "revenue", "unparseable"),
-    ("harvested/adcaa27290a5.yaml", "order_count", "no readable SQL"),
-    ("harvested/e6812ba8ec56.yaml", "order_count", "no readable SQL"),
+    ("harvested/c1d8d6238f23.yaml", "revenue_total", "source measure"),
+    ("harvested/c1d8d6238f23.yaml", "revenue_per_order", "source measure"),
+    ("harvested/c1d8d6238f23.yaml", "revenue_per_customer", "source measure"),
+    ("harvested/13d4887cf5b6.yaml", "total_revenue", _UNQUALIFIED),
+    ("harvested/d487d9238326.yaml", "total_amount", _UNQUALIFIED),
+    ("harvested/b5acc1610458.yaml", "revenue", "unparseable"),
+    ("harvested/0d953c32cf7a.yaml", "order_count", "no readable SQL"),
+    ("harvested/84cb40a0fc81.yaml", "total", "foreign qualifier"),
+    ("harvested/c5158d8027e8.yaml", "total", "foreign qualifier"),
+    ("harvested/c1e71971c4ef.yaml", "order_count", "no readable SQL"),
+    *((f"harvested/{doc}.yaml", "revenue", "unparseable") for doc in (
+        "9899247a0a77", "d73907c70f5d", "19c13d899302", "acc7a45ea12d", "fbd2c1ccc056", "1bcbbc65593d")),
+    *((f"harvested/{doc}.yaml", "revenue", "aggregate over no dataset") for doc in ("607603b390ae", "c5cd9d21b9c8")),
     *((f"harvested/{doc}.yaml", "revenue", _UNQUALIFIED) for doc in (
-        "09e96abe49a4", "0a107b598974", "12b3ebf4d61a", "152a03e0a8d9", "15e90d3dc133", "1be05c26429a",
-        "1e1ac992b757", "219d5b4b9c8e", "2288c5df1e07", "2f598a144bcd", "3209a46ce384", "3f7c4b0da522",
-        "410933204047", "43608890e589", "44b51e773704", "46b1ba475f36", "46bb58d4041d", "4a4d578675f8",
-        "520ad754ea22", "5a76ced78444", "65e6087eb8a0", "6890d4f2d89a", "7553c303a86e", "85d2776829c7",
-        "a64c02c5e57c", "c76bb508c214", "cb9561c6ceb0", "ccf9e973719e", "d836503015e6", "dc8637aa5487",
-        "e985772b62fb", "f380135a88da")),
+        "f1eda0024d1a", "daec32e3d2ec", "d259b9d60554", "30ddcef290d0", "50d8833ec195", "ed3f53ed8879",
+        "6bf82eab971e", "28ad41d158ec", "5706ee5aedaa", "ae8c03d47ec9", "035a9d1df08a", "e4d18fcce227",
+        "a3bb58a9b1cf", "c997166e403a", "c805dae76f94", "c080d638d044", "d0f257ad66f4", "75945db9e0bc",
+        "c7ee3ca8aee7", "4e425141b8d9", "0b67a5e3ae74", "d6ebff0940a0", "0e110607073f", "e4d2f032849d",
+        "83f3e7992b72", "dd6b8d250d41", "29395a1b21b6", "b85758e95e82", "1c6e2e00025b", "e4278950a21a",
+        "57a09196ed46", "79e7beb0014a", "107eccdd69ec", "1df99c9581d4", "31bfc0f71c24", "33b0cb4d3fee",
+        "45f6332b94bf", "7de0c0e27cf9", "9ab30c23b055", "be0935ac40ec", "fe7da6ef0d64", "06849716867d",
+        "0e2af618b283", "18fb2412c724", "292170c3b129", "32bbf7739824", "34e10d2b9762", "356f8f33695b",
+        "357824d0a0b3", "4013493a18ed", "413dc03bc11a", "4b9f6d5c6278", "4f5bcc3e4847", "4f83685e21d1",
+        "5173cd3c22dd", "51a76e761eeb", "532d61214f24", "53ec7e873eba", "5d8c5996b36f", "5da81e7c65c9",
+        "5dbeaf905007", "5ddaf8d13c1b", "5f145e78dd1b", "602fcc763476", "697e28e2e488", "7257579f74f4",
+        "7bd2eb5bd462", "7c84560c6c7a", "8011327b3775", "85a9a67bf6cf", "8f1b5e456ed9", "9647077bfcb3",
+        "9e31c3178969", "a0ad84cb05d9", "a283c3e9b787", "a30d6a728717", "a386ff594ee6", "aa2cb19c5b40",
+        "c394d4ee5052", "c6a3be256a76", "cb9828975b2d", "d00459855f17", "d19f58a5773d", "d2d7a380f9bf",
+        "d660e555350d", "dddc135592bc", "e3301ecdcf9f", "e5ff6b0b40a2", "ed394307fc70", "f33f04cc73d1",
+        "fbe9b0606816")),
 }
 
 

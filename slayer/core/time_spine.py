@@ -15,6 +15,11 @@ from slayer.core.syntax import respell_path_heads, text_paths
 from slayer.core.warnings import NameCollisionWarning
 
 
+def spine_field() -> DatasetField:
+    """The spine's one field: a column of SLayer's own bucket series, so exactly spelled."""
+    return DatasetField(name=TIME_SPINE_FIELD, datatype=TIME_SPINE_FIELD_TYPE, primary_key=True).exactly_spelled()
+
+
 def spine_dataset(*, data_source: str, wired: Optional[Sequence[SlayerDataset]] = None) -> SlayerDataset:
     """The virtual ``time_spine`` dataset; never stored, its rows are rendered as a bucket series.
     With ``wired`` (the datasource's datasets) its description is the full one naming each axis;
@@ -39,7 +44,7 @@ def spine_dataset(*, data_source: str, wired: Optional[Sequence[SlayerDataset]] 
     return SlayerDataset(
         name=TIME_SPINE_DATASET, data_source=data_source, sql_table=TIME_SPINE_DATASET,
         description=status + details,
-        fields=[DatasetField(name=TIME_SPINE_FIELD, datatype=TIME_SPINE_FIELD_TYPE, primary_key=True)],
+        fields=[spine_field()],
     )
 
 
@@ -122,8 +127,8 @@ def respell_spine(query: SlayerQuery, *, keep: Callable[[str], bool]) -> Tuple[S
             td.model_copy(update={"field": r.text(td.field)}) for td in query.time_dimensions]
     if query.metrics is not None:
         update["metrics"] = [r.metric(m) for m in query.metrics]
-    if query.filter is not None:
-        update["filter"] = map_filter(query.filter, r.text)
+    if query.filters is not None:
+        update["filters"] = map_filter(query.filters, r.text)
     if query.order is not None:
         update["order"] = [r.order(o) for o in query.order]
     if query.main_time_dimension is not None:

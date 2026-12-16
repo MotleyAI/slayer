@@ -211,7 +211,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "orders.amount > 5"
     ]
    }
@@ -888,7 +888,7 @@
       "metric": "count(*)"
      }
     ],
-    "filter": [
+    "filters": [
      "orders.amount > 5"
     ]
    }

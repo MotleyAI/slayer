@@ -16,7 +16,7 @@ from tests._dev2210_fixtures import seed, table_datasets
 from tests._engine_helpers import seeded_exec_engine
 
 RANKED = DatasetField(name="ranked", datatype=DataType.INTEGER, expression=ExpressionObject(
-    dialects=[DialectEntry(dialect="SQLITE", expression="rank() over (order by amount)")]))
+    nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="rank() over (order by amount)")]))
 
 
 def _orders(name: str, *, fields: Sequence[DatasetField] = (), **kw) -> SlayerDataset:
@@ -73,7 +73,7 @@ class TestSaveRefusesInvalidFilters:
         assert stored.filters == ["ranked_orders.ranked > 1"]
 
     async def test_filter_on_windowed_column_through_derived_column(self, engine, door):
-        model = _orders("orders_rank_plus", fields=[RANKED, DatasetField(name="rank_plus", datatype=DataType.INTEGER, expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="orders_rank_plus.ranked + 0")]))],
+        model = _orders("orders_rank_plus", fields=[RANKED, DatasetField(name="rank_plus", datatype=DataType.INTEGER, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="orders_rank_plus.ranked + 0")]))],
                         filters=["orders_rank_plus.rank_plus > 1"])
         with pytest.raises(DatasetFilterCycleError):
             await _save(engine, model, door=door)

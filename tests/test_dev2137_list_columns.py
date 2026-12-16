@@ -38,7 +38,7 @@ from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2120_fixtures import contractors_engine, contractors_dataset, emit_contractors
 from tests._dev2137_fixtures import list_engine, metric, num, query
-from tests._stored_upgrade_fixtures import DS, raw_doc, raw_store
+from tests._stored_upgrade_fixtures import DS, raw_ossie, raw_store, slayer_payload
 
 
 def _array(element: str) -> dict[str, Any]:
@@ -198,13 +198,13 @@ class TestEligibility:
         ("contractors.skills = 'go'", "contains"), ("contractors.skills <> 'go'", "contains"), ("contractors.skills IN ('go', 'sql')", "contains_any"),
     ])
     async def test_comparing_a_list(self, engine, filter_: str, remedy: str) -> None:
-        await _refused(engine, names=(remedy,), metrics=[metric("count(contractors.*)", "n")], filter=[filter_])
+        await _refused(engine, names=(remedy,), metrics=[metric("count(contractors.*)", "n")], filters=[filter_])
 
     @pytest.mark.parametrize("filter_", [
         "contractors.skills < 'go'", "contractors.skills >= 'go'", "contractors.skills BETWEEN 'a' AND 'z'",
     ])
     async def test_other_comparisons_refused(self, engine, filter_: str) -> None:
-        await _refused(engine, names=("skills",), metrics=[metric("count(contractors.*)", "n")], filter=[filter_])
+        await _refused(engine, names=("skills",), metrics=[metric("count(contractors.*)", "n")], filters=[filter_])
 
     @pytest.mark.parametrize("agg", ["min", "max", "first", "last", "count_distinct_approx"])
     async def test_other_builtins_refused(self, engine, agg: str) -> None:
@@ -212,7 +212,7 @@ class TestEligibility:
 
     async def test_counting_lists(self, engine) -> None:
         resp = await engine.execute(query(metrics=[metric("count(contractors.skills)", "n")],
-                                          filter=["contractors.name IN ('Cid', 'Dee', 'Eve')"]))
+                                          filters=["contractors.name IN ('Cid', 'Dee', 'Eve')"]))
         assert num(resp.data[0]["n"]) == 2
 
     async def test_counting_lists_unnamed_measure(self, engine) -> None:
@@ -245,7 +245,7 @@ class TestEligibility:
             DatasetField(name="skills", datatype=DataType.ARRAY, element_type=DataType.STRING, allowed_aggregations=["count"])])
 
     async def test_null_test(self, engine) -> None:
-        resp = await engine.execute(query(dimensions=["contractors.name"], filter=["contractors.skills IS NULL"]))
+        resp = await engine.execute(query(dimensions=["contractors.name"], filters=["contractors.skills IS NULL"]))
         assert {r["contractors.name"] for r in resp.data} == {"Dee"}
 
 
@@ -255,12 +255,12 @@ class TestNullElements:
         resp = await engine.execute(query(
             dimensions=["contractors.name", {"field": "length(contractors.skills)", "alias": "n"},
                         {"field": "contains(contractors.skills, 'go')", "alias": "has_go"}],
-            filter=bob))
+            filters=bob))
         row = resp.data[0]
         assert num(row["n"]) == 1
         assert row["has_go"] in (False, 0)
         elements = await engine.execute(query(dimensions=["contractors.skills.value"], metrics=[metric("count(contractors.skills.*)", "n")],
-                                              filter=bob))
+                                              filters=bob))
         assert {r["contractors.skills.value"]: num(r["n"]) for r in elements.data} == {"sql": 1}
 
 
@@ -297,7 +297,7 @@ class TestOpaqueElements:
 class TestNoNativeLists:
     async def test_list_function_on_sqlite(self) -> None:
         async with contractors_engine("sqlite") as e:
-            q = query(metrics=[metric("count(contractors.*)", "n")], filter=["contains(contractors.skills, 'go')"])
+            q = query(metrics=[metric("count(contractors.*)", "n")], filters=["contains(contractors.skills, 'go')"])
             with pytest.raises(SlayerError) as info:
                 await e.execute(q)
         assert "contains" in str(info.value), str(info.value)
@@ -315,14 +315,14 @@ class TestNoNativeLists:
     @pytest.mark.parametrize(("dialect", "database"), [("mysql", "MySQL"), ("tsql", "SQL Server"),
                                                        ("sqlite", "SQLite")])
     async def test_element_access(self, dialect: str, database: str) -> None:
-        q = query(metrics=[metric("count(contractors.*)", "n")], filter=["contractors.skills.value = 'go'"])
+        q = query(metrics=[metric("count(contractors.*)", "n")], filters=["contractors.skills.value = 'go'"])
         with pytest.raises(SlayerError) as info:
             await emit_contractors(q, dialect=dialect)
         assert database in str(info.value), str(info.value)
 
     @pytest.mark.parametrize(("dialect", "database"), [("mysql", "MySQL"), ("tsql", "SQL Server")])
     async def test_array_literal(self, dialect: str, database: str) -> None:
-        q = query(metrics=[metric("count(contractors.*)", "n")], filter=["contains_any(contractors.skills, ['go'])"])
+        q = query(metrics=[metric("count(contractors.*)", "n")], filters=["contains_any(contractors.skills, ['go'])"])
         with pytest.raises(SlayerError) as info:
             await emit_contractors(q, dialect=dialect)
         assert database in str(info.value), str(info.value)
@@ -408,7 +408,7 @@ class TestReingest:
         assert (merged.element_type if merged is not None else None) == refilled
 
     async def test_a_derived_text_column_named_like_a_live_list_untouched(self) -> None:
-        derived = DatasetField(name="skills", expression=ExpressionObject(dialects=[DialectEntry(dialect="DUCKDB", expression="CAST(id AS VARCHAR)")]), datatype=DataType.STRING)
+        derived = DatasetField(name="skills", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="CAST(id AS VARCHAR)")]), datatype=DataType.STRING)
         with _duckdb_file(*LIVE) as (ds, tmp):
             loaded = await _reingest(ds, tmp, _stored(derived))
         skills = loaded.get_field("skills")
@@ -562,8 +562,8 @@ class TestSqlModeElementType:
         assert _skills(loaded).element_type is DataType.OPAQUE
         assert loaded is not None
         await storage.save_dataset(loaded)
-        (saved,) = [c for c in (await raw_doc(storage, "dev_skills"))["fields"] if c["name"] == "skills"]
-        assert saved.get("element_type") == "Opaque", saved
+        (saved,) = [c for c in (await raw_ossie(storage, "dev_skills"))["dataset"]["fields"] if c["name"] == "skills"]
+        assert (slayer_payload(saved).get("field") or {}).get("element_type") == "Opaque", saved
 
     async def test_a_declared_element_type_survives_re_ingest(self) -> None:
         with _duckdb_file(*LIVE) as (ds, tmp):

@@ -86,6 +86,7 @@ nav = [
     { "OpenTelemetry" = "reference/opentelemetry.md" },
     { "Usage Reporting" = "reference/usage-reporting.md" },
     { "Upgrading to 2.0" = "upgrading/2.0.md" },
+    { "Upgrading to the Ossie Stored Format" = "upgrading/stored-format.md" },
     { "Upgrading the SQL interfaces" = "upgrading/sql-interfaces.md" },
   ]},
   { "Tutorials" = [
@@ -146,6 +147,7 @@ nav = [
   { "Reference" = [
     { "MCP Server" = "reference/mcp.md" },
     { "REST API" = "reference/rest-api.md" },
+    { "GraphQL API" = "reference/graphql.md" },
     { "Python Client" = "reference/python-client.md" },
     { "CLI" = "reference/cli.md" },
     { "Glossary" = "concepts/terminology.md" },

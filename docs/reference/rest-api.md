@@ -8,7 +8,10 @@ SLayer provides a FastAPI-based REST API on port **5143** by default.
 slayer serve --storage ./slayer_data
 slayer serve --host 0.0.0.0 --port 8080 --storage ./slayer_data
 slayer serve --ingest-on-startup --storage ./slayer_data   # idempotent ingest across every configured datasource before the port opens
+slayer serve --read-only-storage --storage ./slayer_data   # serve only the read routes; write nothing to the store
 ```
+
+With `--read-only-storage` (or `SLAYER_READ_ONLY_STORAGE=1`) no route that creates, edits or deletes stored content is served or listed in `/openapi.json`: a request to one answers 405, or 404 where the path serves no read, and a request reaching a storage write answers 403. See [Read-only storage](cli.md#read-only-storage).
 
 ## Endpoints
 
@@ -57,7 +60,19 @@ Response:
 
 The response also carries `population` (the named population, else the inferred dimension anchor), `population_inferred`
 (whether the rows were inferred) and `row_sources`, the datasets whose rows supplied the result (`["unit"]` with no dimensions) — see
-[Population](../concepts/queries.md#population).
+[Population](../concepts/queries.md#population). `time_zone` is the query's zone, or `null`. `attributes` holds the
+label and format of each column, split into `dimensions` and `metrics`. `sql` is present only with `dry_run` or `explain`.
+
+`POST /query` passes a negative `limit` or `offset` to the database unchanged, so the database decides the answer.
+
+Status codes:
+
+| Status | When |
+| -- | -- |
+| 200 | The query ran, or a `dry_run` / `explain` succeeded. |
+| 400 | The query is refused, for example an unknown reference or an ambiguous dataset name. `detail` is the message. |
+| 422 | The body names a key that the query does not read (`UnknownKeyError`), or a stored dataset no longer matches the database: `{"detail": {"error": "schema_drift", ...}}` (see [Schema Drift](../concepts/schema-drift.md)). |
+| 502 | The database failed: `{"detail": {"error": "database_error", "kind": ...}}`, where `kind` is `unavailable`, `authentication`, `refused`, `not_found`, `timeout` (the statement was cancelled at its timeout) or `query_failed`. The body carries no database message; the server log has it. |
 
 Cell values use SLayer's one JSON encoding: a list is a JSON array, a decimal a number with its exact digits, a
 UUID its string, bytes `\x` + lowercase hex, an interval an ISO-8601 duration and NaN / ±Infinity `null`;
@@ -78,7 +93,7 @@ The body accepts the same fields as a `SlayerQuery`, plus `dry_run`, `explain`, 
 - `whole_periods_only` (bool) — snap time bounds to bucket boundaries; see [Time](../concepts/time.md#whole_periods_only).
 - `ontology` (str, optional) — a stored ontology's name: the query reads its concepts and relationships; see [Queries by concept](../concepts/ontologies.md#queries-by-concept).
 - `time_zone` (str, optional) — IANA zone timestamps are bucketed, filtered and returned in; the response reports it as `time_zone`. See [Time zones](../concepts/time.md#time-zones).
-- `distinct_dimension_values` (bool, default `true`) — set `false` to emit raw rows (no top-level `GROUP BY`); rejects any metric reference in `metrics` / `filter` / `order`.
+- `distinct_dimension_values` (bool, default `true`) — set `false` to emit raw rows (no top-level `GROUP BY`); rejects any metric reference in `metrics` / `filters` / `order`.
 - `to_many_handling` (str, optional) — how an aggregate resolves query dimensions [unattributable from its root](../concepts/cross-dataset-queries.md#cross-dataset-metrics): omitted or `associate` (per-cell value over the distinct associated rows) or `error` (refuse); `broadcast` is deprecated, removed in 3.0 — give each aggregate `partition_by=` instead. Rejected at the top level of run-by-name bodies (`{"name": ...}`) — put it in `refine` instead.
 
 Run-by-name bodies (`{"name": ...}`) run a query-backed dataset's stored query and allow only `name`, `variables`, `dry_run`, `explain` and `refine`; query clauses go inside `refine`, which merges them into the saved query's final stage ([Refining a saved query](../concepts/saved-and-multistage-queries.md#refining-a-saved-query)).
@@ -89,9 +104,18 @@ curl -X POST http://localhost:5143/query \
   -d '{"name": "monthly_revenue", "variables": {"region": "US"}}'
 ```
 
-`POST /query?conformance=ossie-l3` runs the body under the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md): the body is the query, beside the wrappers `variables`, `dry_run`, `explain`, `name` and `refine`, and a refusal answers 400 with `detail.code`.
+`POST /query?conformance=ossie-l3` runs the body under the strict [Ossie Layer 3 binding](../interfaces/ossie-layer-3.md): the body is the query, beside the wrappers `variables`, `dry_run`, `explain`, `name` and `refine`, and a refusal answers 400 with `detail.code`. `&result_binding=sql` selects the SQL result binding, whose rows arrive in `rows` by position; every strict response lists its `result_columns`.
 
 Multi-stage DAG bodies use `{"queries": [...]}` — each stage in the list honours its own `distinct_dimension_values`.
+
+### GraphQL
+
+```
+POST /graphql
+```
+
+The server also answers read-only GraphQL queries over the same models. See
+[GraphQL API](graphql.md).
 
 ### Datasets
 
@@ -130,7 +154,7 @@ curl -X POST http://localhost:5143/datasets \
   }'
 ```
 
-`POST /datasets` and `PUT /datasets/{name}` return `{"status": "created" | "updated", "name": ..., "warnings": [...]}`; `warnings` holds the same `kind`-tagged entries as a query response, here `deprecated_input`, `deprecated_spelling` and `narrowed_access` (the saved dataset reads tagged datasets whose access tags do not cover its own: `data_source`, `dataset`, `narrowed_by`).
+`POST /datasets` and `PUT /datasets/{name}` return `{"status": "created" | "updated", "name": ..., "warnings": [...]}`; `warnings` holds the same `kind`-tagged entries as a query response, here `deprecated_input`, `deprecated_spelling`, `narrowed_access` (the saved dataset reads tagged datasets whose access tags do not cover its own: `data_source`, `dataset`, `narrowed_by`) and, from `slayer serve`, `graphql_name` (a dataset or member the [GraphQL API](graphql.md) leaves out: `data_source`, `dataset`, `member` (`null` for a dataset), `member_kind`, `reason` and `detail`) and `builtin_aggregation_case` (a custom aggregation whose name differs from a built-in's only in case, which every surface runs as the built-in: `dataset`, `aggregation`, `builtin`).
 
 A query-backed dataset's `fields` are generated at save, so supplying them returns 400.
 
@@ -145,10 +169,11 @@ GET    /semantic-models                        # List: [{"data_source", "name"}]
 GET    /semantic-models/{data_source}/{name}   # {"data_source", "name", "text"}: the stored text
 POST   /semantic-models                        # Create
 PUT    /semantic-models/{data_source}/{name}   # Replace the document's text
+PATCH  /semantic-models/{data_source}/{name}   # Edit it in place
 DELETE /semantic-models/{data_source}/{name}   # Delete it and its datasets
 ```
 
-`POST` takes `{"data_source", "name", "content"}`, where `content` is an Ossie `0.3.0.dev0` document as YAML/JSON text or an object, or `{"data_source", "name", "datasets": [...]}` to move standalone datasets into a new document. `PUT` takes `{"content"}`. A refused document, or a delete that would break a stored dependent, returns 400 with the reasons; an unknown document returns 404. See [Semantic models](../concepts/semantic-models.md).
+`POST` takes `{"data_source", "name", "content"}`, where `content` is an Ossie `0.3.0.dev0` document as YAML/JSON text or an object, or `{"data_source", "name", "datasets": [...]}` to move standalone datasets into a new document; either takes `"layout": "flat" | "split"`. `PUT` takes `{"content"}` and optionally `layout`. `PATCH` takes any of `description`, `ai_context`, `metrics` (model-scoped metrics to add or replace, each optionally with `label`, `hidden`, `group_labels`, `desired_direction`), `remove_metrics`, `relationships`, `remove_relationships`, `add_datasets` and `layout`. A refused document, or a delete that would break a stored dependent, returns 400 with the reasons; an unknown document returns 404. See [Semantic models](../concepts/semantic-models.md).
 
 ```bash
 curl -X POST http://localhost:5143/semantic-models \

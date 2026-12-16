@@ -151,7 +151,7 @@ class TestColumnSqlSubstitution:
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                DatasetField(name="scaled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
+                DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
             ],
         )
 
@@ -453,7 +453,7 @@ class TestEscapingEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "t",
                 "metrics": [{"metric": "sum(t.amount)"}],
-                "filter": ["t.status = '{v}'"],
+                "filters": ["t.status = '{v}'"],
                 "variables": {"v": "a\\b"},
             })
             resp = await engine.execute(q)
@@ -466,7 +466,7 @@ class TestEscapingEndToEnd:
     async def test_mode_b_query_filter_matches_only_its_row(
         self, value: str, expected: float
     ) -> None:
-        # Mode-B: SlayerQuery.filter bind the value as a literal; quote values round-trip.
+        # Mode-B: SlayerQuery.filters bind the value as a literal; quote values round-trip.
         model = SlayerDataset(
             name="t",
             sql_table="t",
@@ -482,7 +482,7 @@ class TestEscapingEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "t",
                 "metrics": [{"metric": "sum(t.amount)"}],
-                "filter": ["t.status = '{v}'"],
+                "filters": ["t.status = '{v}'"],
                 "variables": {"v": value},
             })
             resp = await engine.execute(q)
@@ -717,7 +717,7 @@ class TestDeferredScope:
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-                DatasetField(name="scaled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="id * {mult}")]), datatype=DataType.FLOAT),
+                DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="id * {mult}")]), datatype=DataType.FLOAT),
             ],
         )
         orders = SlayerDataset(
@@ -972,7 +972,7 @@ class TestSubstituteHelperScope:
             filters=["region IN ({regions})"],
             fields=[
                 DatasetField(name="in_flag", expression=ExpressionObject(
-                    dialects=[DialectEntry(dialect="SQLITE", expression="region IN ({regions})")]), datatype=DataType.BOOLEAN),
+                    nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="region IN ({regions})")]), datatype=DataType.BOOLEAN),
                 DatasetField(
                     name="amt",
                     expression="amount",
@@ -1014,7 +1014,7 @@ class TestQueryFilterRegression:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region = '{region}'"],
+                "filters": ["orders.region = '{region}'"],
                 "variables": {"region": "EU"},
             })
             resp = await engine.execute(q)
@@ -1028,7 +1028,7 @@ class TestQueryFilterRegression:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.status = '{status}'"],
+                "filters": ["orders.status = '{status}'"],
                 "variables": {"status": "O'Brien"},
             })
             resp = await engine.execute(q)
@@ -1107,7 +1107,7 @@ class TestMissingVariablePerSurface:
             fields=[
                 pk(),
                 col("amount"),
-                DatasetField(name="scaled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
+                DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
             ],
         )
         engine, tmp = await _engine_with(model)
@@ -1163,7 +1163,7 @@ class TestGetResultColumnTypesDefaults:
             fields=[
                 DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                DatasetField(name="scaled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
+                DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
             ],
         )
         engine, tmp = await _engine_with(model)
@@ -1184,7 +1184,7 @@ class TestGetResultColumnTypesDefaults:
             fields=[
                 pk(),
                 col("amount"),
-                DatasetField(name="scaled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
+                DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
             ],
         )
         engine, tmp = await _engine_with(model)
@@ -1207,7 +1207,7 @@ class TestGetResultColumnTypesDefaults:
             fields=[
                 pk(),
                 col("amount"),
-                DatasetField(name="scaled", expression=ExpressionObject(dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
+                DatasetField(name="scaled", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount * {mult}")]), datatype=DataType.FLOAT),
             ],
         )
         engine, tmp = await _engine_with(model)
@@ -1466,7 +1466,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region in ({regions})"],
+                "filters": ["orders.region in ({regions})"],
                 "variables": {"regions": ["US", "CA"]},
             })
             resp = await engine.execute(q)
@@ -1482,7 +1482,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region in ({regions})"],
+                "filters": ["orders.region in ({regions})"],
                 "variables": {"regions": ["EU"]},
             })
             resp = await engine.execute(q)
@@ -1496,7 +1496,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region not in ({regions})"],
+                "filters": ["orders.region not in ({regions})"],
                 "variables": {"regions": ["US"]},
             })
             resp = await engine.execute(q)
@@ -1513,7 +1513,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.region in ({regions})"],
+                "filters": ["orders.region in ({regions})"],
                 "variables": {"regions": ["EU", "CA"]},
             })
             resp = await engine.execute(q, variables={"regions": ["US"]})
@@ -1529,7 +1529,7 @@ class TestListModeBEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "orders",
                 "metrics": [{"metric": "sum(orders.amount)"}],
-                "filter": ["orders.status in ({statuses})"],
+                "filters": ["orders.status in ({statuses})"],
                 "variables": {"statuses": ["O'Brien"]},
             })
             resp = await engine.execute(q)
@@ -1854,7 +1854,7 @@ class TestModeBControlCharsEndToEnd:
             q = SlayerQuery.model_validate({
                 "population": "t",
                 "metrics": [{"metric": "sum(t.amount)"}],
-                "filter": ["t.status = '{v}'"],
+                "filters": ["t.status = '{v}'"],
                 "variables": {"v": value},
             })
             resp = await engine.execute(q)

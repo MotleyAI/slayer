@@ -448,8 +448,6 @@ class TestProjectionPlannerTimeDimensions:
             metrics=[dm],
             filters=[],
             order=[],
-            source_field_names=frozenset(c.name for c in model.fields),
-            host_dataset_name=model.name,
         )
         assert len(plan.public_projection) == 1
         sid = plan.public_projection[0]

@@ -5,7 +5,7 @@
 The `query` tool takes one of:
 
 - a query object: `population`, `dimensions`, `time_dimensions`, `metrics`,
-  `filter`, `order`, `limit`, ... (the fields' descriptions hold the syntax);
+  `filters`, `order`, `limit`, ... (the fields' descriptions hold the syntax);
 - a list of query objects (stages), the last one returned;
 - the name of a saved query-backed dataset, with `refine` merging extra dimensions,
   metrics, filters, order or limit into its final stage:

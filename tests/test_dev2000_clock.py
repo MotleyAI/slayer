@@ -65,7 +65,7 @@ def _data(calls: list[str]) -> list[str]:
 
 
 async def _ids(engine, *filters: str, **extra: Any) -> set[int]:
-    resp = await engine.execute(q(dimensions=["orders.id"], filter=list(filters), **extra))
+    resp = await engine.execute(q(dimensions=["orders.id"], filters=list(filters), **extra))
     return {int(r["orders.id"]) for r in resp.data}
 
 
@@ -83,7 +83,7 @@ class TestZonedClock:
     async def test_now_current_date_and_tokens_agree(self, backend) -> None:
         async with tz_engine(backend, clock=PinnedClock(instant(NEW_YEAR))) as engine:
             resp = await engine.execute(q(time_zone=NY, dimensions=[
-                "orders.id", d("current_date()", "cd"), d("now()", "nw")], filter=["orders.ordered_at < 'tomorrow'"]))
+                "orders.id", d("current_date()", "cd"), d("now()", "nw")], filters=["orders.ordered_at < 'tomorrow'"]))
         assert {int(r["orders.id"]) for r in resp.data} == {1}
         [row] = resp.data
         assert day(row["cd"]) == date(2024, 12, 31)
@@ -146,7 +146,7 @@ class TestZoneLessClockUnchanged:
 class TestCache:
     async def test_zoned_current_date_is_cached(self, data_calls) -> None:
         query = q(time_zone="UTC", metrics=[m("count(orders.*)", "n")],
-                  filter=["orders.ordered_at >= date_add(current_date(), -30, 'day')"])
+                  filters=["orders.ordered_at >= date_add(current_date(), -30, 'day')"])
         async with tz_engine("sqlite", clock=PinnedClock(instant(NEW_YEAR))) as engine:
             first = await engine.execute(query, cache=True)
             second = await engine.execute(query, cache=True)
@@ -164,7 +164,7 @@ class TestCache:
 
     async def test_zone_less_current_date_still_bypasses(self, data_calls) -> None:
         query = SlayerQuery.model_validate({"population": "orders", "metrics": [m("count(orders.*)", "n")],
-                                            "filter": ["orders.ordered_at >= date_add(current_date(), -30, 'day')"]})
+                                            "filters": ["orders.ordered_at >= date_add(current_date(), -30, 'day')"]})
         async with tz_engine("sqlite", clock=PinnedClock(instant(NEW_YEAR))) as engine:
             await engine.execute(query, cache=True)
             await engine.execute(query, cache=True)

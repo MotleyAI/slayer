@@ -35,10 +35,11 @@ _NO_DATASOURCES = (
     "No datasources configured. Use create_datasource to add a database "
     "connection."
 )
+_NO_DATASOURCES_READ_ONLY = "No datasources configured."
 
 
 def _visible_field_count(dataset: SlayerDataset) -> int:
-    return sum(1 for c in dataset.fields if not c.hidden)
+    return len(dataset.listed_fields)
 
 
 def _relationship_targets(
@@ -123,13 +124,22 @@ def render_datasets_summary(
     descriptions_max_chars: int | None = None,
     inherited_errors: Mapping[str, str] | None = None,
     model_metrics: list[ModelScopedMetric] | None = None,
+    ignored: list[str] | None = None,
 ) -> str:
     """Render a datasource's (already hidden-filtered + name-sorted) datasets and its model-scoped metrics.
 
     Extracted from ``mcp/server.py::datasets_summary`` so both the tool and the
     ``inspect`` dataset collection (compact=False) render through one path. With
-    ``descriptions_max_chars=None`` the output is byte-identical to the tool.
+    ``descriptions_max_chars=None`` the output is byte-identical to the tool. ``ignored`` lists the stored entities
+    loaded inert.
     """
+    if ignored:
+        rendered = render_datasets_summary(datasource_name=datasource_name, datasets=datasets, fmt=fmt,
+                                           compact=compact, descriptions_max_chars=descriptions_max_chars,
+                                           inherited_errors=inherited_errors, model_metrics=model_metrics)
+        if fmt == "json":
+            return json.dumps({**json.loads(rendered), "ignored_entities": list(ignored)}, indent=2)
+        return rendered + "\n\n## Ignored stored entities\n" + "\n".join(f"- {line}" for line in ignored)
     if not datasets:
         # An empty datasource must still emit valid JSON under fmt="json"
         # (a plain-text sentinel would break json.loads for the caller).
@@ -190,7 +200,7 @@ def _datasets_summary_json(
                 "name": m.name,
                 "description": desc(m.description),
                 "field_count": _visible_field_count(m),
-                "metric_names": [mm.name for mm in m.metrics],
+                "metric_names": [mm.name for mm in m.listed_metrics],
                 "relationships_to": _relationship_targets(m, datasets),
                 **({"semantic_model": m.semantic_model} if m.semantic_model else {}),
                 **_inherited_payload(m, errors),
@@ -209,7 +219,7 @@ def _datasets_summary_json(
                         **({"element_type": str(c.element_type)} if c.element_type is not None else {}),
                         "description": desc(c.description),
                     }
-                    for c in m.fields if not c.hidden
+                    for c in m.listed_fields
                 ],
                 "metrics": [
                     {
@@ -217,7 +227,7 @@ def _datasets_summary_json(
                         "expression": mm.text,
                         "description": desc(mm.description),
                     }
-                    for mm in m.metrics
+                    for mm in m.listed_metrics
                 ],
                 "relationships_to": _relationship_targets(m, datasets),
                 **({"semantic_model": m.semantic_model} if m.semantic_model else {}),
@@ -265,7 +275,7 @@ def _append_compact_dataset_lines(
     all_datasets: list[SlayerDataset] | None = None,
 ) -> None:
     dataset_lines.append(f"Fields: {_visible_field_count(m)}")
-    metric_names = ", ".join(mm.name for mm in m.metrics if mm.name is not None)
+    metric_names = ", ".join(mm.name for mm in m.listed_metrics if mm.name is not None)
     dataset_lines.append(f"Metrics: {metric_names}")
     targets = _relationship_targets(m, all_datasets)
     if targets:
@@ -281,7 +291,7 @@ def _append_verbose_dataset_lines(
 ) -> None:
     col_rows = [
         {"name": c.name, "datatype": field_type_text(c), "description": desc(c.description)}
-        for c in m.fields if not c.hidden
+        for c in m.listed_fields
     ]
     dataset_lines.extend([
         f"**Fields ({len(col_rows)}):**",
@@ -292,7 +302,7 @@ def _append_verbose_dataset_lines(
 
     metric_rows = [
         {"name": mm.name, "expression": mm.text, "description": desc(mm.description)}
-        for mm in m.metrics
+        for mm in m.listed_metrics
     ]
     dataset_lines.extend([
         f"**Metrics ({len(metric_rows)}):**",
@@ -411,9 +421,10 @@ def render_datasource_list(
     pairs: list[DatasourcePair],
     fmt: str,
     warnings: list[str] | None = None,
+    read_only: bool = False,
 ) -> str:
     """The compact=True datasource collection. In markdown this is byte-identical
-    to the ``list_datasources`` tool (the tool delegates here)."""
+    to the ``list_datasources`` tool (the tool delegates here); ``read_only`` names no write tool."""
     if fmt == "json":
         entries: list[dict[str, Any]] = []
         for name, ds_type in pairs:
@@ -429,7 +440,7 @@ def render_datasource_list(
         }, indent=2)
 
     if not pairs:
-        return _NO_DATASOURCES
+        return _NO_DATASOURCES_READ_ONLY if read_only else _NO_DATASOURCES
     lines = [
         f"- {name} ({ds_type})" if ds_type is not None
         else f"- {name} (ERROR: invalid datasource config)"

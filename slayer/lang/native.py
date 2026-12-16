@@ -31,7 +31,7 @@ class Native(BaseModel):
         out: Dict[str, Any] = {"population": self.population} if self.population is not None else {}
         for key, value in (("name", name), ("extensions", self.all_extensions()), ("dimensions", self.dimensions),
                            ("time_dimensions", self.time_dimensions), ("metrics", self.metrics),
-                           ("filter", self.filters), ("order", self.order), ("limit", self.limit),
+                           ("filters", self.filters), ("order", self.order), ("limit", self.limit),
                            ("offset", self.offset)):
             if value or (key == "limit" and value is not None):
                 out[key] = value

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 from collections.abc import Generator
 from decimal import Decimal
@@ -270,6 +271,120 @@ def test_a_malformed_script_is_refused(tmp_path: Path, text: str, marker: str) -
 
 
 # --------------------------------------------------------------------------- #
+# executeJson: the JSON result binding
+# --------------------------------------------------------------------------- #
+JSON_QUERY = ('executeJson("retail_model", {\n  "dimensions": ["customers.region"],\n'
+              '  "metrics": ["orders.total_amount", "returns.total_amount"]\n});\n')
+COLUMNS = [{"name": "customers.region", "expression": "customers.region", "sql_name": "region"},
+           {"name": "orders.total_amount", "expression": "orders.total_amount", "sql_name": "total_amount"},
+           {"name": "returns.total_amount", "expression": "returns.total_amount", "sql_name": "total_amount"}]
+ROWS = [{"customers.region": "EAST", "orders.total_amount": 350, "returns.total_amount": 25},
+        {"customers.region": "NORTH", "orders.total_amount": None, "returns.total_amount": 10},
+        {"customers.region": "WEST", "orders.total_amount": 300, "returns.total_amount": None}]
+
+
+def _binding(columns: list[dict[str, str]], rows: list[dict[str, object]]) -> str:
+    """An expected JSON result binding as upstream writes it."""
+    lines = ",\n".join(f"    {json.dumps(c)}" for c in columns)
+    body = ",\n".join(f"    {json.dumps(r)}" for r in rows)
+    return f'> {{_|\n{{\n  "columns": [\n{lines}\n  ],\n  "rows": [\n{body}\n  ]\n}}\n|_}} : string\n'
+
+
+def _json_case(tmp_path: Path, output: str, name: str = "a01_case") -> suite.WideCase:
+    return suite.read_case(_script(tmp_path, PREAMBLE + JSON_QUERY + output, name=name))
+
+
+def test_a_json_row_case(tmp_path: Path) -> None:
+    case = _json_case(tmp_path, _binding(COLUMNS, ROWS))
+    assert case.binding == "json"
+    assert case.query == {"dimensions": ["customers.region"],
+                          "metrics": ["orders.total_amount", "returns.total_amount"]}
+    assert case.error is None
+    assert case.header == ["customers.region", "orders.total_amount", "returns.total_amount"]
+    assert case.rows == [["EAST", Decimal("350"), Decimal("25")], ["NORTH", None, Decimal("10")],
+                         ["WEST", Decimal("300"), None]]
+    assert [c.model_dump() for c in case.json_columns] == COLUMNS
+
+
+def test_a_json_row_is_read_in_column_order(tmp_path: Path) -> None:
+    columns = [{"name": "b", "expression": "b", "sql_name": "b"}, {"name": "a", "expression": "a", "sql_name": "a"}]
+    case = _json_case(tmp_path, _binding(columns, [{"a": "x", "b": 1}]))
+    assert case.header == ["b", "a"]
+    assert case.rows == [[Decimal("1"), "x"]]
+
+
+def test_json_numbers_keep_their_exact_value(tmp_path: Path) -> None:
+    columns = [{"name": "v", "expression": "v", "sql_name": "v"}]
+    raw = _binding(columns, [{"v": 0}]).replace('{"v": 0}', '{"v": 175.00}, {"v": -0.50}, {"v": 1e+16}, {"v": "350"}')
+    case = _json_case(tmp_path, raw)
+    assert [str(r[0]) for r in case.rows] == ["175.00", "-0.50", "1E+16", "350"]
+    assert [type(r[0]) for r in case.rows] == [Decimal, Decimal, Decimal, str]
+
+
+def test_json_aliases_name_their_columns(tmp_path: Path) -> None:
+    """As in a28: an alias names its column; other columns take their reference."""
+    columns = [{"name": "area", "expression": "customers.region", "sql_name": "area"},
+               {"name": "orders.total_amount", "expression": "orders.total_amount", "sql_name": "total_amount"},
+               {"name": "returned", "expression": "returns.total_amount", "sql_name": "returned"}]
+    case = _json_case(tmp_path, _binding(columns, [{"area": "EAST", "orders.total_amount": 350, "returned": 25}]))
+    assert case.header == ["area", "orders.total_amount", "returned"]
+    assert case.rows == [["EAST", Decimal("350"), Decimal("25")]]
+    assert [c.sql_name for c in case.json_columns] == ["area", "total_amount", "returned"]
+
+
+def test_a_json_error_case(tmp_path: Path) -> None:
+    """As in e30: a repeated entry raises its code."""
+    line = "> error: E_NAME_COLLISION: columns 2 and 3 are both named orders.total_amount in the JSON result binding\n"
+    case = _json_case(tmp_path, line, name="e30_case")
+    assert case.binding == "json"
+    assert case.error == "E_NAME_COLLISION"
+    assert case.header == []
+    assert case.rows == []
+    assert case.json_columns == []
+
+
+def test_an_execute_lower_case_is_the_sql_binding(tmp_path: Path) -> None:
+    case = suite.read_case(_script(tmp_path, PREAMBLE + QUERY + LOWERING + TABLE))
+    assert case.binding == "sql"
+    assert case.json_columns == []
+
+
+@pytest.mark.parametrize("raw", [
+    "> {_|\n{\"columns\": [\n|_} : string\n",
+    "> {_|\n[]\n|_} : string\n",
+    _binding(COLUMNS, ROWS).replace('"rows"', '"data"'),
+    _binding(COLUMNS, ROWS).replace(', "sql_name": "region"', ""),
+    _binding(COLUMNS, [{"customers.region": "EAST", "orders.total_amount": 350}]),
+    _binding(COLUMNS, [{**ROWS[0], "extra": 1}]),
+], ids=["malformed JSON", "not an object", "no rows", "a column without sql_name", "a row missing a column",
+        "a row with an extra key"])
+def test_a_malformed_json_result_is_refused(tmp_path: Path, raw: str) -> None:
+    text = PREAMBLE + JSON_QUERY + raw
+    script = _script(tmp_path, text)
+    with _refused(script, _line(text, "> {_|")):
+        suite.read_case(script)
+
+
+@pytest.mark.parametrize(("output", "marker"), [
+    ("", "executeJson"),
+    (_binding(COLUMNS, ROWS) + TABLE, "+--"),
+    (TABLE, "executeJson"),
+], ids=["no output", "a table after the result", "a table instead of the result"])
+def test_any_other_json_output_is_refused(tmp_path: Path, output: str, marker: str) -> None:
+    text = PREAMBLE + JSON_QUERY + output
+    script = _script(tmp_path, text)
+    with _refused(script, _line(text, marker)):
+        suite.read_case(script)
+
+
+def test_a_json_case_after_a_lower_case_is_refused(tmp_path: Path) -> None:
+    text = PREAMBLE + QUERY + LOWERING + TABLE + "\n" + JSON_QUERY + _binding(COLUMNS, ROWS)
+    script = _script(tmp_path, text)
+    with _refused(script, _line(text, "executeJson")):
+        suite.read_case(script)
+
+
+# --------------------------------------------------------------------------- #
 # The vendored (or $SLAYER_OSSIE_CORPUS) case scripts
 # --------------------------------------------------------------------------- #
 def test_the_cases_are_the_case_scripts() -> None:
@@ -297,4 +412,20 @@ def test_a_case_upstream_skips_reads_its_expected_rows() -> None:
     case = suite.read_case(script)
     assert case.model == "stores_ambiguous_model"
     assert case.header == ["year", "total_returns"]
-    assert case.rows == [[Decimal("2023"), Decimal("10")], [Decimal("2024"), Decimal("5")]]
+    assert case.rows == [[Decimal("2023"), Decimal("10")], [Decimal("2024"), Decimal("25")]]
+
+
+def test_the_json_binding_case_reads_its_expected_result() -> None:
+    """A JSON result binding case."""
+    case = suite.read_case(WIDE_TABLE / "a27_json_same_metric_name.ost")
+    assert case.binding == "json"
+    assert case.header == ["customers.region", "orders.total_amount", "returns.total_amount"]
+    assert case.rows == [["EAST", Decimal("350"), Decimal("25")], ["NORTH", None, Decimal("10")],
+                         ["WEST", Decimal("300"), None]]
+    assert "a27_json_same_metric_name" in [c.name for c in suite.row_cases()]
+
+
+def test_the_json_alias_case_reads_its_header() -> None:
+    case = suite.read_case(WIDE_TABLE / "a28_json_aliases.ost")
+    assert case.header == ["area", "orders.total_amount", "returned", "revenue_per_customer"]
+    assert case.rows[0] == ["EAST", Decimal("350"), Decimal("25"), Decimal("175.00")]

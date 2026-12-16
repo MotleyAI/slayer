@@ -156,7 +156,7 @@ class TestTypeShape:
 
 class TestDimensionOrderAggregate:
     async def test_a_field_and_a_literal_behave_alike(self, engine: SlayerQueryEngine) -> None:
-        resp = await engine.execute(q(dimensions=[START], filter=[f"{START} >= TIME '09:00:00'"]))
+        resp = await engine.execute(q(dimensions=[START], filters=[f"{START} >= TIME '09:00:00'"]))
         values = [r[START] for r in resp.data]
         assert all(type(v) is time for v in values), values
         assert sorted(values) == [time(9, 30), time(17, 0)]
@@ -192,7 +192,7 @@ class TestDimensionOrderAggregate:
 
     async def test_a_time_metric_filters_and_orders(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(dimensions=["shifts.is_paid"], metrics=[m(f"max({START})", "hi")],
-                                      filter=["hi > TIME '12:00'"]))
+                                      filters=["hi > TIME '12:00'"]))
         assert len(resp.data) == 1, resp.data
         assert is_time(resp.data[0]["hi"], time(17, 0)), resp.data
 
@@ -209,6 +209,8 @@ class TestConditionals:
         (f"ifnull({END}, {START})", {1: time(17, 0), 2: time(9, 30), 3: time(23, 0, 0, 250000)}),
         (f"greatest({START}, TIME '10:00')", {1: time(10, 0), 2: time(10, 0), 3: time(17, 0)}),
         (f"least({START}, TIME '10:00')", {1: time(9, 30), 2: time(9, 30), 3: time(10, 0)}),
+        (f"greatest({START}, {END})", {1: time(17, 0), 2: None, 3: time(23, 0, 0, 250000)}),
+        (f"least({START}, {END})", {1: time(9, 30), 2: None, 3: time(17, 0)}),
         (f"nullif({START}, TIME '09:30')", {1: None, 2: None, 3: time(17, 0)}),
         (f"iif(shifts.id = 1, TIME '08:00', {START})", {1: time(8, 0), 2: time(9, 30), 3: time(17, 0)}),
         (f"CASE WHEN {END} IS NULL THEN {START} ELSE {END} END",
@@ -322,15 +324,15 @@ class TestStringIsATimeLiteral:
     async def test_every_slot(self, engine: SlayerQueryEngine, text: str, typed: str, expected: set[int]) -> None:
         if text.startswith("min("):
             query = {"dimensions": ["shifts.id"], "metrics": [m(f"min({START})", "lo")]}
-            got = {int(r["shifts.id"]) for r in (await engine.execute(q(**query, filter=["lo >= '09:30'"]))).data}
+            got = {int(r["shifts.id"]) for r in (await engine.execute(q(**query, filters=["lo >= '09:30'"]))).data}
             assert got == expected == ALL_IDS
             return
         assert await filtered_ids(engine, text) == await filtered_ids(engine, typed) == expected
 
     @pytest.mark.parametrize(("text", "typed", "_expected"), STRING_SLOTS[:-1], ids=[s for s, _, _ in STRING_SLOTS[:-1]])
     async def test_renders_as_the_typed_literal(self, text: str, typed: str, _expected: set[int]) -> None:
-        assert await emit(q(dimensions=["shifts.id"], filter=[text]), dialect="postgres") == await emit(
-            q(dimensions=["shifts.id"], filter=[typed]), dialect="postgres")
+        assert await emit(q(dimensions=["shifts.id"], filters=[text]), dialect="postgres") == await emit(
+            q(dimensions=["shifts.id"], filters=[typed]), dialect="postgres")
 
     async def test_nullif_as_a_value(self, engine: SlayerQueryEngine) -> None:
         resp = await engine.execute(q(dimensions=["shifts.id", d(f"nullif({START}, '09:30')")]))

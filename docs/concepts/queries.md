@@ -13,7 +13,7 @@ A `SlayerQuery` specifies what data to retrieve from a dataset.
 | `dimensions` | list[str \| QueryDimension] | No | Fields to group by — dataset-qualified references (`"orders.status"`, `customers.name`), row-level expressions, or `{"field": …, "alias": …, "label": …}` for a result name or label (a [computed expression](#expression-dimensions)). |
 | `time_dimensions` | list[TimeDimension] | No | Time dimensions with granularity |
 | `main_time_dimension` | string | No | Explicit time dimension name for transforms (overrides auto-detection) |
-| `filter` | str \| list[str] | No | A condition, or a list of conditions all of which must hold. Supports `{variable}` placeholders. See [Filters](filters.md#filters). |
+| `filters` | str \| list[str] | No | A condition, or a list of conditions all of which must hold. Supports `{variable}` placeholders. See [Filters](filters.md#filters). |
 | `variables` | dict[str, Any] | No | Values for `{variable}` placeholders. See [Variables](filters.md#variables). |
 | `order` | list[OrderItem] | No | Sort specifications |
 | `limit` | int | No | Maximum rows to return |
@@ -166,7 +166,7 @@ Set `distinct_dimension_values: false` on a query to opt out of the auto-dedup a
 {
   "population": "orders",
   "dimensions": ["orders.status", "orders.amount"],
-  "filter": ["orders.amount > 100"],
+  "filters": ["orders.amount > 100"],
   "order": [{"field": "orders.amount", "direction": "desc"}],
   "limit": 100,
   "distinct_dimension_values": false
@@ -309,6 +309,7 @@ Query results are returned as a `SlayerResponse`:
 | `population` | string \| null | The population: the named one, else the dimension anchor (see [Population](#population)) |
 | `population_inferred` | bool | Whether the rows were inferred (no `population` given, or a saved stage's pinned anchor) |
 | `row_sources` | list[str] | The datasets whose rows supplied the result; `["unit"]` with no dimensions |
+| `time_zone` | string \| null | The query's [time zone](time.md#time-zones), or `null` when it has none |
 | `attributes` | ResponseAttributes | Field metadata split by type: `attributes.dimensions` and `attributes.metrics`, each a dict of column alias → FieldMetadata (label, format); see [Label](terminology.md) for where a column's label comes from |
 | `warnings` | list[SlayerWarning] | Advisories, discriminated by `kind`: input normalizations (`"normalization"`), a value repeated by the deprecated `broadcast` mode (`"broadcast"` — `metric`, `location`, per-dimension `dimensions[].reason`, and `partition_by`, the dimensions giving the same values without a warning), a distinct-entity attribution over an unattributable dimension (`"associated"` — `metric`, `location`, `dimensions`; cells overlap and are not additive), an aggregate over a dataset no relationship path reaches (`"unrelated_dataset"` — `dataset`, `population`, `metrics`, `location`), a semi-join-pushed filter (`"semi_join_pushed"` — `metric` (`null` for a population-level push), `location`, `filter_text`), a query run without its statement timeout (`"statement_timeout_skipped"` — `datasource`, `timeout_seconds`, `reason`: `readonly_user` or `timeout_rejected`), [`whole_periods_only`](time.md#whole_periods_only) over non-nesting granularities (`"whole_periods_non_nesting"` — `field`, `granularities`, `location`), a [list](filters.md#list-fields) read as its element set (`"whole_list"` — `operation`: `group` or `count_distinct`, `list`), a timestamp read as stored under a query zone because it has no source zone (`"time_zone_undeclared"` — `dataset`, `field`, `path`, `time_zone`; see [Time zones](time.md#time-zones)), and a deprecated input form that was converted (`"deprecated_input"` — `old`, `new`, `removal`; see [Upgrading to 2.0](../upgrading/2.0.md)) |
 
@@ -403,6 +404,9 @@ reads `s.m` for metric `m` of the stage's dataset, and `s.a.m` for alias `a` of 
 over the rows the stage returns: one reaching another dataset counts only the rows the stage's rows reach, while an
 aggregate written against the stage reads it like a stored table.
 
+A stage over a joined population names each column by its key without the alias (`e.ename` → `ename`), so two
+aliases' same field (`e.deptno`, `d.deptno`) need an `alias` there.
+
 Saving a query-backed dataset writes each inferred stage's dimension anchor, when it is one dataset, as its `population`, marked `population_inferred: true`: the anchor can no longer move, and the rows stay inferred. A product or linkage is inferred again at every run. `population_inferred` without `population` is refused.
 
 ---
@@ -451,7 +455,7 @@ Saving a query-backed dataset writes each inferred stage's dimension anchor, whe
 {
   "population": "orders",
   "metrics": ["count(orders.*)"],
-  "filter": ["orders.status = 'completed' or orders.status = 'pending'"]
+  "filters": ["orders.status = 'completed' or orders.status = 'pending'"]
 }
 ```
 

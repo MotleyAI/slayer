@@ -1,9 +1,0 @@
-document:
-  version: 0.3.0.dev0
-  name: o
-  ontology:
-  - concept: Order
-    type: EntityType
-  prefixes:
-    foaf: not a valid iri at all !!!
-files: {}

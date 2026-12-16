@@ -1,10 +1,10 @@
 # Filters
 
-Filter expressions define conditions for the query. `filter` is one condition string, or a list of them, all of which must hold; it is serialized in the shape written, and omitted, `null` and `[]` all mean no filter:
+Filter expressions define conditions for the query. `filters` is one condition string, or a list of them, all of which must hold; it is serialized in the shape written, and omitted, `null` and `[]` all mean no filter:
 
 ```json
-{"filter": "orders.status = 'active'"}
-{"filter": ["orders.status = 'active'", "orders.amount > 100"]}
+{"filters": "orders.status = 'active'"}
+{"filters": ["orders.status = 'active'", "orders.amount > 100"]}
 ```
 
 ## Comparison Operators
@@ -44,13 +44,13 @@ A DATE expression compared with a TIMESTAMP one reads as its midnight instant (`
 Use `and`, `or`, `not` within a single filter string:
 
 ```json
-"filter": [
+"filters": [
     "orders.status = 'completed' or orders.status = 'pending'",
     "orders.amount > 100 and orders.amount < 1000"
 ]
 ```
 
-Multiple entries in the `filter` list are combined with AND.
+Multiple entries in the `filters` list are combined with AND.
 
 ## Field vs metric filters
 
@@ -65,7 +65,7 @@ Each filter conjunct (a top-level `and` splits) types, in this order, as:
    the conjunct masks those rows;
 4. else it fails with an error naming why each typing failed, e.g. a row-level operand on an unrelated dataset.
 
-So `{"dimensions": ["orders.region"], "metrics": [{"metric": "sum(orders.amount)", "alias": "s"}], "filter":
+So `{"dimensions": ["orders.region"], "metrics": [{"metric": "sum(orders.amount)", "alias": "s"}], "filters":
 ["orders.amount > avg(orders.amount, partition_by=orders.region)"]}` keeps the orders above their region's average,
 exactly like a computed dimension `CASE WHEN … THEN 1 ELSE 0 END` filtered to `1`.
 
@@ -76,7 +76,7 @@ relationship keeps each row of the population once, by association. `order` targ
 
 ## Scalar Functions in Filters
 
-Filters in `SlayerQuery.filter` accept the
+Filters in `SlayerQuery.filters` accept the
 [portable function library](references.md#the-portable-function-library) — strings
 (`lower`, `left`, `split_part`, `concat_ws`, …), math (`round`, `div`, `atan2`, …), null
 handling, `greatest` / `least`, regex (`regexp_like`, `x ~ 'p'`), JSON (`json_value`,
@@ -86,7 +86,7 @@ one meaning on every database that translates it. The SQL `||` concat operator i
 automatically.
 
 ```json
-"filter": [
+"filters": [
   "lower(orders.status) = 'active'",
   "trim(customers.name) = 'Smith'",
   "replace(orders.category, ',', '') = 'books'",
@@ -106,7 +106,7 @@ functions outside the library (`initcap`, `to_date`, …) belong in a field's di
 
 Filters can reference names of computed metrics — transforms and arithmetic expressions defined in `metrics`. These are applied as post-filters on the outer query, after all transforms are computed. In a query with any transform, a plain aggregate filter such as `sum(orders.amount) > 200` is applied there too, so it never changes the series a transform reads.
 
-When a query metric is renamed via `{"metric": "agg(col)", "alias": "alias"}`, the filter in the same node may reference EITHER form — the raw aggregation expression `agg(col)` OR the user alias `alias`. Both resolve to the user alias, and an aggregation filter is classified as HAVING on the underlying aggregate. Renaming never changes the legal filter form. Two enrichment-time validations apply: (1) a query metric `alias` that collides with a source field on the population is rejected (alias-form filters would otherwise silently bind to the source field); (2) a rename whose canonical alias literally shadows a source field on the same dataset is also rejected (the aggregation filter would otherwise be ambiguous).
+When a query metric is renamed via `{"metric": "agg(col)", "alias": "alias"}`, the filter in the same node may reference EITHER form — the raw aggregation expression `agg(col)` OR the user alias `alias`. Both resolve to the user alias, and an aggregation filter is classified as HAVING on the underlying aggregate. Renaming never changes the legal filter form.
 
 Renaming also works for *cross-dataset* aggregated metrics (`{"metric": "sum(customers.revenue)", "alias": "cust_rev"}`). The result-column key is the bare alias (`cust_rev`), however many hops the metric crosses. In any *downstream* stage of a multi-stage query list, the column is exposed under the stage name and the bare user name — type `max(s1.cust_rev)` (or `max(s1.region_pop)`) in stage 2 to consume the value, not the dotted hop-path form. Filters referencing a renamed cross-dataset metric in the SAME stage resolve in both forms — the bare user alias (`filter=["cust_rev > 100"]`) and the raw aggregation form (`"sum(customers.revenue) > 100"`) — and restrict the result rows on the attached value, as does ORDER BY via the bare user alias (`order=[{"field": "cust_rev"}]`).
 
@@ -116,7 +116,7 @@ Renaming also works for *cross-dataset* aggregated metrics (`{"metric": "sum(cus
     "sum(orders.revenue)",
     {"metric": "change(sum(orders.revenue))", "alias": "rev_change"}
   ],
-  "filter": ["rev_change < 0"]
+  "filters": ["rev_change < 0"]
 }
 ```
 
@@ -124,7 +124,7 @@ Transform expressions can also be used **directly in filters** without defining 
 
 ```json
 {
-  "filter": ["last(change(sum(orders.revenue))) < 0"]
+  "filters": ["last(change(sum(orders.revenue))) < 0"]
 }
 ```
 
@@ -132,7 +132,7 @@ Post-filters can be combined with regular filters — base filters (on dimension
 
 ```json
 {
-  "filter": ["orders.status = 'completed'", "change(sum(orders.revenue)) > 0"]
+  "filters": ["orders.status = 'completed'", "change(sum(orders.revenue)) > 0"]
 }
 ```
 
@@ -201,7 +201,7 @@ The same placeholders work in metric expressions, computed- and time-dimension e
 {
   "population": "orders",
   "metrics": ["count(orders.*)"],
-  "filter": ["orders.status = '{status}' AND orders.amount > {min_amount}"],
+  "filters": ["orders.status = '{status}' AND orders.amount > {min_amount}"],
   "variables": {"status": "completed", "min_amount": 100}
 }
 ```
@@ -216,7 +216,7 @@ This produces the filter `orders.status = 'completed' AND orders.amount > 100`.
     {
       "population": "orders",
       "metrics": ["count(orders.*)"],
-      "filter": ["orders.region in ({regions})"],
+      "filters": ["orders.region in ({regions})"],
       "variables": {"regions": ["US", "CA"]}
     }
     ```

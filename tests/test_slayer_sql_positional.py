@@ -296,6 +296,58 @@ async def test_timestamp_trunc_is_date_trunc(scott: SlayerQueryEngine, backend: 
     assert_rows(await run(scott, statement.format(call), conformance=conformance), want, backend=backend)
 
 
+def _day(value: Any) -> datetime.date:
+    if isinstance(value, str):  # SQLite returns a date as its ISO text
+        return datetime.date.fromisoformat(value[:10])
+    return value.date() if isinstance(value, datetime.datetime) else value
+
+
+#: 1981's hiring months in the scott fixture → their salary sums.
+MONTHS_1981 = {datetime.date(1981, 1, 1): 2850, datetime.date(1981, 2, 1): 5825, datetime.date(1981, 6, 1): 2450,
+               datetime.date(1981, 9, 1): 2750, datetime.date(1981, 11, 1): 5000, datetime.date(1981, 12, 1): 3950}
+
+
+@MODULE_LOOP
+async def test_supersets_time_range(scott: SlayerQueryEngine) -> None:
+    text = ("SELECT DATE_TRUNC('MONTH', hiredate) AS hiredate, SUM(sal) AS \"SUM(sal)\" FROM scott_model.emp "
+            "WHERE hiredate >= TO_DATE('1981-01-01', 'YYYY-MM-DD') AND hiredate < TO_DATE('1982-01-01', 'YYYY-MM-DD') "
+            "GROUP BY DATE_TRUNC('MONTH', hiredate) ORDER BY \"SUM(sal)\" DESC")
+    response = await run(scott, text)
+    assert list(response.columns) == ["hiredate", "SUM(sal)"]
+    rows = result_rows(response)
+    assert {_day(month): float(total) for month, total in rows} == MONTHS_1981
+    sums = [float(total) for _, total in rows]
+    assert sums == sorted(sums, reverse=True)
+
+
+JOB_PAYROLL = [("ANALYST", 6000), ("CLERK", 4150), ("MANAGER", 8275), ("PRESIDENT", 5000), ("SALESMAN", 5600)]
+
+
+@MODULE_LOOP
+async def test_tableaus_names(scott: SlayerQueryEngine, backend: str) -> None:
+    measured = await run(scott, 'SELECT CAST("emp"."job" AS TEXT) AS "job", SUM("emp"."sal") AS "sum:sal:ok" '
+                                'FROM "scott_model"."emp" "emp" GROUP BY 1')
+    assert list(measured.columns) == ["job", "sum:sal:ok"]
+    assert_rows(measured, JOB_PAYROLL, backend=backend, ordered=False)
+    domain = await run(scott, 'SELECT "Custom SQL Query"."job" AS "TEMP(Domain)" FROM (SELECT job FROM scott_model.emp) '
+                              '"Custom SQL Query" GROUP BY 1')
+    assert list(domain.columns) == ["TEMP(Domain)"]
+    assert_rows(domain, [(job,) for job, _ in JOB_PAYROLL], backend=backend, ordered=False)
+
+
+@MODULE_LOOP
+async def test_tableaus_week_arithmetic(scott: SlayerQueryEngine) -> None:
+    text = ("SELECT CAST((DATE_TRUNC('day', CAST(hiredate AS DATE)) + (-EXTRACT(DOW FROM hiredate) * INTERVAL '1 DAY')) "
+            "AS DATE) AS wk, COUNT(*) AS n FROM scott_model.emp GROUP BY 1")
+    want: dict[datetime.date, int] = {}
+    for (hired,) in result_rows(await run(scott, "SELECT hiredate FROM scott_model.emp")):
+        sunday = _day(hired) - datetime.timedelta(days=(_day(hired).weekday() + 1) % 7)
+        want[sunday] = want.get(sunday, 0) + 1
+    got = {_day(week): int(n) for week, n in result_rows(await run(scott, text))}
+    assert got == want
+    assert all(week.weekday() == 6 for week in got)
+
+
 # --------------------------------------------------------------------------- #
 # An ordinary aggregate over a measure
 # --------------------------------------------------------------------------- #

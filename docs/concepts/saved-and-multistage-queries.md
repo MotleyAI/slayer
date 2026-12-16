@@ -77,7 +77,7 @@ A grouped stage is unique on its dimensions, so a relationship onto a sibling st
 ]
 ```
 
-An inherited edge keeps its name, its target and (for a stored relationship) its join type; its stage side is "one" exactly when the stage's grain is covered by the key, and its target side keeps the source edge's arity, so `per_customer` above is one-to-one with `customers`. An aggregate over a dataset reached through a stage that filters, limits or reads a filtered population counts only the rows tied to a stage row, as through a filtered stored dataset. A relationship the consuming query declares on the stage wins over an inherited one: an identical one is applied once, a same-named one on other keys replaces it, and differently named edges on the same keys stay parallel.
+An inherited edge keeps its name, its target and (for a stored relationship) its join type; its stage side is "one" exactly when the stage's grain is covered by the key, and its target side keeps the source edge's arity, so `per_customer` above is one-to-one with `customers`. An aggregate over a dataset reached through a stage that filters, limits or reads a filtered population counts only the rows tied to a stage row, as through a filtered stored dataset. A relationship the consuming query declares on the stage wins over an inherited one: an identical one is applied once, a same-named one on other keys replaces it, and differently named edges on the same keys stay parallel. Population inference reads a sibling stage or a stored query-backed dataset as this same dataset, its grain a key and its inherited edges included, so a query without `population` over `per_customer.customer_id` and `customers.region` is refused as a tie between the two, as any one-to-one pair is.
 
 **Order doesn't matter for runtime lists.** Stages can be submitted in any order — the engine auto-sorts them topologically so every stage appears after the siblings it references (a reference whose first segment names a relationship of the stage's population reads that relationship, not a same-named sibling). A hop that names a sibling, such as `orders.customer_scores.score_avg`, also references it when no relationship of the dataset the hop leaves has that spelling. The **last entry** of the input list is always the entry point / DAG root (its result is what's returned); only the non-final entries are reordered. Cycles and self-references are rejected with a clear error naming the offending stages. A non-final stage may not reference the root (the root must be the dependency sink). Stages that aren't reachable from the root are accepted as utility sub-queries — they're silently dropped from the emitted SQL.
 
@@ -86,8 +86,8 @@ An inherited edge keeps its name, its target and (for a stored relationship) its
 
 ```json
 [
-  {"name": "clerks", "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": "deptno"}], "filter": ["emp.job = 'CLERK'"]},
-  {"name": "analysts", "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": "deptno"}], "filter": ["emp.job = 'ANALYST'"]},
+  {"name": "clerks", "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": "deptno"}], "filters": ["emp.job = 'CLERK'"]},
+  {"name": "analysts", "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": "deptno"}], "filters": ["emp.job = 'ANALYST'"]},
   {"operation": "union", "inputs": ["clerks", "analysts"], "order": [{"field": "deptno"}]}
 ]
 ```
@@ -115,7 +115,7 @@ await engine.execute("monthly_revenue", variables={"region": "EU"})
 
 This loads the dataset, runs its `source_queries` stages with the merged variables, and returns the final-stage result. Calling `execute(str)` on a non-query-backed dataset raises a clear error directing the user to wrap it in a `SlayerQuery` instead.
 
-REST equivalent: `POST /query` with `{"name": "<dataset>", "variables": {...}}`. Run-by-name also accepts `dry_run`, `explain` and `refine`; query-defining fields (`population`, `metrics`, `dimensions`, `filter`, `time_dimensions`, `order`, `limit`, `offset`) are not allowed next to `name` — put them in `refine`.
+REST equivalent: `POST /query` with `{"name": "<dataset>", "variables": {...}}`. Run-by-name also accepts `dry_run`, `explain` and `refine`; query-defining fields (`population`, `metrics`, `dimensions`, `filters`, `time_dimensions`, `order`, `limit`, `offset`) are not allowed next to `name` — put them in `refine`.
 
 CLI equivalent: `slayer query <dataset_name> [--refine JSON|@file] [--variables k=v ...] [--dry-run] [--explain]` — when the positional argument doesn't look like JSON (doesn't start with `{` or `[`) and isn't a `@file` reference, it's interpreted as a dataset name.
 
@@ -127,13 +127,13 @@ MCP equivalent: `query(query="<dataset>", refine={...}, variables={...}, dry_run
 
 ```python
 await engine.execute("monthly_revenue", refine={"dimensions": ["orders.region"]})  # extra group-by
-await engine.execute("monthly_revenue", refine={"filter": "orders.amount >= 50"})  # ANDed with the saved filter
+await engine.execute("monthly_revenue", refine={"filters": "orders.amount >= 50"})  # ANDed with the saved filter
 await engine.execute("monthly_revenue", refine={"order": [{"field": "revenue", "direction": "desc"}], "limit": 1})
 ```
 
 - `dimensions` and `metrics` are appended; an entry identical to a saved one (`orders.region`, or its pre-2.0 spelling `region`) collapses, and a same-named entry that differs raises `RefinementConflictError`.
 - `time_dimensions` merge per (field, granularity): a refinement may add a `date_range` or `label` the saved one lacks, but a different value conflicts — narrow a saved window with a filter on the time field instead.
-- `filter` conditions are appended to the saved ones, skipping any the saved filter already has (the merged filter is then a list); `order`, `limit`, `offset`, `main_time_dimension`, `whole_periods_only`, `distinct_dimension_values`, `to_many_handling` and `time_zone` replace the saved value (`{"limit": null}` clears a saved limit, `{"time_zone": null}` a saved zone; a null `to_many_handling` keeps the saved mode).
+- `filters` conditions are appended to the saved ones, skipping any the saved filter already has (the merged filter is then a list); `order`, `limit`, `offset`, `main_time_dimension`, `whole_periods_only`, `distinct_dimension_values`, `to_many_handling` and `time_zone` replace the saved value (`{"limit": null}` clears a saved limit, `{"time_zone": null}` a saved zone; a null `to_many_handling` keeps the saved mode).
 - `population`, `name` and `variables` are not refinable; `refine` with a query object or list is an error.
 
 For a multi-stage saved query only the final stage is refined, so it can use only what the earlier stages project: refining `[{"name": "per_customer", ...}, {"population": "per_customer", "metrics": [{"metric": "avg(per_customer.revenue)", "alias": "avg_revenue"}]}]` with `{"dimensions": ["per_customer.region"]}` averages per region, provided `per_customer` projects `region`.

@@ -36,21 +36,21 @@ async def test_a_saved_ossie_shaped_query_runs_strictly(engine: SlayerQueryEngin
     """A saved Ossie-shaped query runs strictly."""
     await _save(engine, "by_region", BY_REGION)
     alone = await strict(engine, "by_region")
-    assert alone.columns == ["region", "total_revenue"]
+    assert alone.columns == ["customers.region", "orders.total_revenue"]
     assert rows(alone) == [("EAST", 350.0), ("WEST", 300.0)]
     refined = await strict(engine, "by_region", refine={"metrics": ["returns.total_returns"]})
-    assert refined.columns == ["region", "total_revenue", "total_returns"]
+    assert refined.columns == ["customers.region", "orders.total_revenue", "returns.total_returns"]
     assert rows(refined) == [("EAST", 350.0, 25.0), ("NORTH", None, 10.0), ("WEST", 300.0, None)]
 
 
 async def test_a_saved_query_with_a_pinned_inferred_population(engine: SlayerQueryEngine) -> None:
     await _save(engine, "pinned", {"population": "customers", "population_inferred": True, **BY_REGION})
-    assert (await strict(engine, "pinned")).columns == ["region", "total_revenue"]
+    assert (await strict(engine, "pinned")).columns == ["customers.region", "orders.total_revenue"]
 
 
 async def test_a_stored_one_condition_filter_is_the_filter(engine: SlayerQueryEngine) -> None:
-    await _save(engine, "east", {"metrics": ["orders.total_revenue"], "filter": "customers.region = 'EAST'"})
-    assert (await strict(engine, "east")).data == [{"total_revenue": 350}]
+    await _save(engine, "east", {"metrics": ["orders.total_revenue"], "filters": ["customers.region = 'EAST'"]})
+    assert (await strict(engine, "east")).data == [{"orders.total_revenue": 350}]
 
 
 async def test_a_saved_query_with_an_explicit_population_is_refused(engine: SlayerQueryEngine) -> None:
@@ -76,13 +76,13 @@ async def test_saved_parts_outside_ossies_shape_are_refused(engine: SlayerQueryE
 
 async def test_a_placeholder_bound_by_the_runs_variables(engine: SlayerQueryEngine) -> None:
     """A placeholder bound by the run's variables."""
-    response = await strict(engine, {"metrics": ["orders.total_revenue"], "filter": "customers.region = '{r}'"},
+    response = await strict(engine, {"metrics": ["orders.total_revenue"], "filters": ["customers.region = '{r}'"]},
                             variables={"r": "EAST"})
-    assert response.data == [{"total_revenue": 350}]
+    assert response.data == [{"orders.total_revenue": 350}]
 
 
 async def test_a_query_level_variables_part_is_refused(engine: SlayerQueryEngine) -> None:
-    await strict_error(engine, {"metrics": ["orders.total_revenue"], "filter": "customers.region = {r}",
+    await strict_error(engine, {"metrics": ["orders.total_revenue"], "filters": ["customers.region = {r}"],
                                 "variables": {"r": "EAST"}}, "E_INVALID_QUERY")
 
 
@@ -106,8 +106,8 @@ async def test_a_saved_query_is_judged_by_a_dry_run(engine: SlayerQueryEngine) -
 
 
 async def test_the_cache_answers_with_output_names(engine: SlayerQueryEngine) -> None:
-    first = await strict(engine, BY_REGION, cache=True)
-    second = await strict(engine, BY_REGION, cache=True)
+    first = await strict(engine, BY_REGION, cache=True, result_binding="sql")
+    second = await strict(engine, BY_REGION, cache=True, result_binding="sql")
     native = await engine.execute(BY_REGION, cache=True)
     assert first.columns == second.columns == ["region", "total_revenue"]
     assert native.columns == ["customers.region", "orders.total_revenue"]
@@ -117,9 +117,9 @@ async def test_dataset_variable_defaults_bind_the_saved_filter(engine: SlayerQue
     """A dataset's variable defaults bind its saved filter, under the run's variables; they are no query part."""
     await engine.storage.save_dataset(SlayerDataset(
         name="big", data_source=DS, query_variables={"minimum": 100}, source_queries=[SlayerQuery.model_validate(
-            {"metrics": ["orders.total_revenue"], "filter": "orders.amount >= {minimum}"})]))
-    assert (await strict(engine, "big")).data == [{"total_revenue": 600}]
-    assert (await strict(engine, "big", variables={"minimum": 300})).data == [{"total_revenue": 300}]
+            {"metrics": ["orders.total_revenue"], "filters": ["orders.amount >= {minimum}"]})]))
+    assert (await strict(engine, "big")).data == [{"orders.total_revenue": 600}]
+    assert (await strict(engine, "big", variables={"minimum": 300})).data == [{"orders.total_revenue": 300}]
 
 
 async def test_the_run_answers_the_stage_strict_judged(engine: SlayerQueryEngine,
@@ -135,5 +135,5 @@ async def test_the_run_answers_the_stage_strict_judged(engine: SlayerQueryEngine
 
     monkeypatch.setattr(engine, "saved_query_stages", judged_then_replaced)
     response = await strict(engine, "by_region")
-    assert response.columns == ["region", "total_revenue"]
+    assert response.columns == ["customers.region", "orders.total_revenue"]
     assert rows(response) == [("EAST", 350.0), ("WEST", 300.0)]

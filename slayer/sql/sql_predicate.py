@@ -55,7 +55,7 @@ def _reject_dsl_constructs(expression: str) -> None:
         raise ValueError(
             f"SQL-mode filter cannot contain a SLayer aggregation reference "
             f"({agg_match.group(0)!r}). Aggregations are a DSL construct — "
-            f"put them in a query filter (`SlayerQuery.filter`) or in a "
+            f"put them in a query filter (`SlayerQuery.filters`) or in a "
             f"`DatasetMetric.expression`. The filter was: {expression!r}"
         )
     tx_match = next((m for m in _DSL_TRANSFORM_CALL_RE.finditer(stripped) if not _windowed_call(stripped, m.end())),
@@ -64,7 +64,7 @@ def _reject_dsl_constructs(expression: str) -> None:
         raise ValueError(
             f"SQL-mode filter cannot contain SLayer transform calls "
             f"({tx_match.group(1)!r}). Transforms are a DSL construct — "
-            f"put them in a query filter (`SlayerQuery.filter`) or in a "
+            f"put them in a query filter (`SlayerQuery.filters`) or in a "
             f"`DatasetMetric.expression`. The filter was: {expression!r}"
         )
 

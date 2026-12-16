@@ -33,6 +33,28 @@ When ingestion or an importer stores the `sql_table` of a live table, each part 
 - **WHEN** a Postgres table `"OrderItems"` is ingested
 - **THEN** a query on its model reads the table named exactly `OrderItems`
 
+### Requirement: A document source reads by Ossie's identifier rule
+A stored document dataset's table-form `source` SHALL be read with the datasource dialect's identifier rule, as Ossie defines it: a quoted part denotes exactly its text, and an unquoted part is a regular identifier that denotes the name the database folds it to, whatever its case. Parts SHALL be separated only by a dot outside quotes.
+
+#### Scenario: An unquoted mixed-case part folds
+- **WHEN** on Postgres a document dataset has `source: public.Orders`, and the schema `public` holds the tables `orders` and `"Orders"`
+- **THEN** a query on the dataset reads the table `orders`
+
+#### Scenario: A quoted part is exact
+- **WHEN** on Postgres a document dataset has `source: public."Orders"`
+- **THEN** a query on the dataset reads the table `Orders`
+
+### Requirement: Every stored source names the table SLayer reads
+Every writer of a dataset's `source` (a save, the stored-format upgrade, ingestion and the importers) SHALL quote each part that SLayer's table-name rule reads as exactly its text (a quoted part, or an unquoted part holding an upper-case letter), escaping embedded quotes, and SHALL write every other part as it is, so that the source read by "A document source reads by Ossie's identifier rule" names the table the `sql_table` named.
+
+#### Scenario: A mixed-case table name is quoted
+- **WHEN** a dataset with `sql_table: ArtifactsCore` is stored
+- **THEN** its stored `source` is `"ArtifactsCore"` and a query on Postgres reads the table `ArtifactsCore`
+
+#### Scenario: Qualified names keep every part
+- **WHEN** datasets with `sql_table` `"sales.v2".orders`, `sales."order items"`, `"Sales"."we""ird"` and `public."select"` are stored, reloaded, saved unchanged and exported
+- **THEN** each stored `source` names the same table as its `sql_table`, and each step reproduces it
+
 ### Requirement: A typed or persisted schema spelling reads with SLayer's identifier rule
 
 Every schema spelling SLayer reads — the CLI `--schema`, the REST and MCP `schemas`, the persisted `datasource.schema_name` (connection setup included), and a dbt or import scope — SHALL read by SLayer's identifier rule: a single part names a schema of the connection's current catalog; two parts name a catalog and a schema, the catalog having to be one the connection reaches (on DuckDB, any attached catalog; elsewhere, the connection's current catalog). Unquoted spellings this rule cannot read as a reachable schema keep their old reading, deprecated (see `compatibility/legacy-call-forms`). The CLI `--schema` and the MCP `schemas` SHALL split their list only on commas outside quotes, a doubled quote inside quotes standing for one quote and an empty entry being ignored. Every schema spelling SLayer prints — the other-schemas hint, a skipped schema's reason entry, the available-schemas message of an empty ingest — SHALL be the spelling that reads back by this rule as the same schema.
@@ -106,11 +128,12 @@ Two live names — a catalog, schema or table name read from a stored `sql_table
 - SQLite and DuckDB: catalog, schema and table names compared ignoring the case of ASCII letters only
 - MySQL: with `lower_case_table_names` 0, exact; with 1 or 2, database and table names compared after Unicode lower-casing
 - Trino: catalog, schema and table names compared after Unicode lower-casing
+- Spark: database and table names compared after Unicode lower-casing
 - SQL Server: database names by the server's collation, schema and table names by the current database's catalog collation (a contained database's own catalog collation, else the database's collation) — by full case folding where the collation ignores case, and ignoring accents where it ignores accents; kana type and width compared exactly
 - BigQuery: exact, except that a dataset created with `is_case_insensitive=TRUE` has its own name and its tables' names compared by full case folding
 - every other database: exact
 
-Where the database's name equality cannot be read, names SHALL compare exactly. Every reader comparing live names — the ingest scope (requests, the other-schemas hint, the de-duplication of requested schemas), the system-schema and system-catalog checks, the schema-drift check and query-time drift attribution, re-ingest matching of stored datasets, foreign-key binding and schema existence checks — SHALL compare by this equality. When a requested or persisted schema spelling equals a listed schema by this equality, that schema SHALL be ingested under its listed name, and its tables' `sql_table`s SHALL name the listed spelling.
+Where the database's name equality cannot be read, names SHALL compare exactly. Every reader comparing live names — the ingest scope (requests, the other-schemas hint, the de-duplication of requested schemas), the system-schema and system-catalog checks, the schema-drift check and query-time drift attribution, re-ingest matching of stored datasets, foreign-key binding and schema and table existence checks — SHALL compare by this equality. When a requested or persisted schema spelling equals a listed schema by this equality, that schema SHALL be ingested under its listed name, and its tables' `sql_table`s SHALL name the listed spelling.
 
 #### Scenario: A request in another case on a case-insensitive MySQL server
 - **WHEN** a MySQL server with `lower_case_table_names=1` holds database `shop` (created as `Shop`) with a table `orders`, and a datasource on another database is ingested with `schemas=['Shop']`
@@ -147,3 +170,45 @@ Where the database's name equality cannot be read, names SHALL compare exactly. 
 #### Scenario: Foreign keys bind across a case-differing reflected name
 - **WHEN** on a database that compares names without case a reflected foreign key names its referred table or schema in a case different from the listing
 - **THEN** the foreign key binds to the ingested table it refers to, and a self-referencing one spelled in another case is still skipped as a self-reference
+
+#### Scenario: A request in another case on Spark
+- **WHEN** a Spark server holds database `slayer` with a table `orders`, and a datasource is ingested with `schemas=['SLAYER']`
+- **THEN** the table's dataset has `sql_table` `slayer.orders` and the result lists no skipped schema
+
+#### Scenario: A case-differing stored table name on Spark
+- **WHEN** on Spark a model's `sql_table` is `SLAYER.ORDERS` with the columns of table `orders` in database `slayer`
+- **THEN** `validate_datasets` reports no drift for it, and the table's existence check finds it
+
+### Requirement: A structured source names its table by its parts
+A dataset `source` of the form `{kind: table, identifier: [...]}` SHALL name the table whose name parts, outermost first, are exactly the `identifier` parts: each part one name as stored, matched exactly whatever its case, a `.` or a quote within a part literal. It SHALL name the same table as the string source whose parts are those names, each quoted, and every reader of a dataset's table (query generation, ingestion, schema-drift validation, import typing) SHALL read it so. The dataset's `sql_table` SHALL be shown in the spelling "A stored table name reads with SLayer's identifier rule" reads as that table, quoting only the parts that rule would not read exactly. A `source` object whose `kind` is not `table` SHALL make the document invalid with a typed error naming the dataset and the kind and stating that SLayer supports `table`.
+
+#### Scenario: A part holding a dot
+- **WHEN** on DuckDB a document dataset has `source: {kind: table, identifier: [main, eu.customers]}` and schema `main` holds a table `eu.customers`
+- **THEN** a query on the dataset returns that table's rows, and `validate_datasets` reports no drift for it
+
+#### Scenario: A part is exact whatever its case
+- **WHEN** on Postgres a document dataset has `source: {kind: table, identifier: [public, Orders]}`, and the schema `public` holds the tables `orders` and `"Orders"`
+- **THEN** a query on the dataset reads the table `Orders`
+
+#### Scenario: A structured and a string source name one table
+- **WHEN** two datasets have `source: {kind: table, identifier: [public, orders]}` and `source: public.orders` on Postgres
+- **THEN** both read the table `orders` of schema `public`
+
+#### Scenario: An unsupported kind is refused
+- **WHEN** a document dataset has `source: {kind: view, identifier: [v]}`
+- **THEN** the document is invalid with a typed error naming the dataset and `view`
+
+### Requirement: An edit keeps the shape of a dataset's source
+A save that changes a dataset's table SHALL write its `source` in the shape the stored source has: a structured source as `{kind: table, identifier: [...]}` whose parts are the names the new `sql_table` reads as on the datasource ("A stored table name reads with SLayer's identifier rule": a quoted part or an unquoted part holding an upper-case letter as written, any other unquoted part as the database folds it), and a string source per "Every stored source names the table SLayer reads". A save that does not change the dataset's table SHALL leave its `source` as written. A dataset changed to a query SHALL store its query as a string `source`. A new dataset SLayer writes (a save without a stored source, ingestion, an importer, the stored-format upgrade) SHALL store a string `source`.
+
+#### Scenario: Renaming the table of a structured source
+- **WHEN** on Postgres a document dataset with `source: {kind: table, identifier: [public, orders]}` has its `sql_table` edited to `sales."Order Items"`
+- **THEN** its stored `source` is `{kind: table, identifier: [sales, Order Items]}`, and a query reads that table
+
+#### Scenario: An unrelated edit keeps the source
+- **WHEN** the description of a dataset with a structured source is edited
+- **THEN** its stored `source` is unchanged
+
+#### Scenario: Ingestion writes strings
+- **WHEN** a datasource is ingested
+- **THEN** every new dataset's stored `source` is a string

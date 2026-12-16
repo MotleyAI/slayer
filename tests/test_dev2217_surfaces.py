@@ -79,7 +79,7 @@ async def test_embedded_client_async(tmp_path: Path) -> None:
         await client.query(PARTIAL, conformance=STRICT)
     _assert_partial(raised.value)
     response = await client.query(ADMITTED, conformance=STRICT)
-    assert response.columns == ["region", "total_revenue"]
+    assert response.columns == ["customers.region", "orders.total_revenue"]
     with pytest.raises(ossie_query_error()):
         await client.sql(LIMITED, conformance=STRICT)
     assert await client.sql(ADMITTED, conformance=STRICT)
@@ -94,14 +94,14 @@ def test_embedded_client_sync(tmp_path: Path) -> None:
     with pytest.raises(ossie_query_error()) as raised:
         client.query_sync(PARTIAL, conformance=STRICT)
     _assert_partial(raised.value)
-    assert client.query_sync(ADMITTED, conformance=STRICT).columns == ["region", "total_revenue"]
+    assert client.query_sync(ADMITTED, conformance=STRICT).columns == ["customers.region", "orders.total_revenue"]
     with pytest.raises(ossie_query_error()):
         client.sql_sync(LIMITED, conformance=STRICT)
     assert client.sql_sync(ADMITTED, conformance=STRICT)
     with pytest.raises(ossie_query_error()):
         client.explain_sync(LIMITED, conformance=STRICT)
     frame = pd.DataFrame(client.query_sync(ADMITTED, conformance=STRICT).data)
-    assert frame.columns.tolist() == ["region", "total_revenue"]
+    assert frame.columns.tolist() == ["customers.region", "orders.total_revenue"]
 
 
 CLIENT_METHODS = ["query", "sql", "explain"]
@@ -157,8 +157,8 @@ def test_rest_takes_the_conformance_in_the_url(rest: TestClient) -> None:
     """REST takes the conformance in the URL; the body is read as the query alone."""
     response = rest.post("/query", params={"conformance": STRICT}, json={"metrics": ["orders.total_revenue"]})
     assert response.status_code == 200, response.text
-    assert response.json()["data"] == [{"total_revenue": 650}]
-    assert response.json()["columns"] == ["total_revenue"]
+    assert response.json()["data"] == [{"orders.total_revenue": 650}]
+    assert response.json()["columns"] == ["orders.total_revenue"]
     limited = rest.post("/query", params={"conformance": STRICT}, json=LIMITED)
     assert limited.status_code == 400
     assert limited.json()["detail"]["code"] == "E_INVALID_QUERY"
@@ -181,7 +181,7 @@ def test_rest_strict_reads_execution_flags_as_validated(rest: TestClient) -> Non
     response = rest.post("/query", params={"conformance": STRICT},
                          json={"metrics": ["orders.total_revenue"], "dry_run": "false", "explain": "false"})
     assert response.status_code == 200, response.text
-    assert response.json()["data"] == [{"total_revenue": 650}]
+    assert response.json()["data"] == [{"orders.total_revenue": 650}]
     assert response.json().get("sql") is None
 
 
@@ -208,7 +208,7 @@ def test_remote_client_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     with pytest.raises(ossie_query_error()) as raised:
         client.query_sync(PARTIAL, conformance=STRICT)
     _assert_partial(raised.value)
-    assert client.query_sync(ADMITTED, conformance=STRICT).columns == ["region", "total_revenue"]
+    assert client.query_sync(ADMITTED, conformance=STRICT).columns == ["customers.region", "orders.total_revenue"]
     with pytest.raises(ossie_query_error()):
         client.sql_sync(LIMITED, conformance=STRICT)
     with pytest.raises(ossie_query_error()):
@@ -228,7 +228,7 @@ async def test_remote_client_sends_the_query_as_set(tmp_path: Path, monkeypatch:
         await client.query(query, conformance=STRICT)
     assert raised.value.code == "E_INVALID_QUERY"
     typed = await client.query(SlayerQuery.model_validate({"metrics": ["orders.total_revenue"]}), conformance=STRICT)
-    assert typed.data == [{"total_revenue": 650}]
+    assert typed.data == [{"orders.total_revenue": 650}]
 
 
 async def test_remote_client_async(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -240,7 +240,7 @@ async def test_remote_client_async(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     with pytest.raises(ossie_query_error()) as partial:
         await client.query(PARTIAL, conformance=STRICT)
     _assert_partial(partial.value)
-    assert (await client.query(ADMITTED, conformance=STRICT)).columns == ["region", "total_revenue"]
+    assert (await client.query(ADMITTED, conformance=STRICT)).columns == ["customers.region", "orders.total_revenue"]
     with pytest.raises(ossie_query_error()):
         await client.sql(LIMITED, conformance=STRICT)
     assert await client.sql(ADMITTED, conformance=STRICT)
@@ -327,7 +327,7 @@ async def test_mcp_reaches_the_same_binding(tmp_path: Path) -> None:
         await _mcp_text(server, query=PARTIAL, conformance=STRICT)
     out = json.loads(await _mcp_text(server, query=ADMITTED, conformance=STRICT, format="json"))
     data = out["data"] if isinstance(out, dict) else out
-    assert [list(row) for row in data] == [["region", "total_revenue"]] * len(data)
+    assert [list(row) for row in data] == [["customers.region", "orders.total_revenue"]] * len(data)
     with pytest.raises(ToolError):
         await _mcp_text(server, query=ADMITTED, conformance="ossie")
 
@@ -362,9 +362,9 @@ def test_output_names_through_the_cli(tmp_path: Path) -> None:
     result = _cli(tmp_path, ADMITTED, "--conformance", STRICT, "--format", "json")
     assert result.returncode == 0, result.stderr
     data = json.loads(result.stdout)
-    assert [list(row) for row in data] == [["region", "total_revenue"]] * len(data)
+    assert [list(row) for row in data] == [["customers.region", "orders.total_revenue"]] * len(data)
     table = _cli(tmp_path / "table", ADMITTED, "--conformance", STRICT)
-    assert table.stdout.splitlines()[0] == "region | total_revenue"
+    assert table.stdout.splitlines()[0] == "customers.region | orders.total_revenue"
 
 
 def test_cli_default_conformance_keeps_native_keys(tmp_path: Path) -> None:
