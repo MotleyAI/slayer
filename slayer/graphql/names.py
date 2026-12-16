@@ -27,7 +27,7 @@ from slayer.core.relationship_walker import OrientedRelationship, canonical_toke
 from slayer.core.spine_names import TIME_SPINE_DATASET
 from slayer.core.syntax import variable_names
 from slayer.core.warnings import GraphQLNameWarning, SlayerWarning
-from slayer.engine.definitions import running_field
+from slayer.engine.definitions import running_dialect, running_field
 from slayer.engine.field_dependency import definition_reads
 from slayer.engine.param_binding import aggregation_parameter_names
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -419,7 +419,7 @@ def fields_needing_variables(
     """By dataset, each field whose SQL or filter as a ``data_source_type`` datasource runs it, or the definition of a
     field it reads on any dataset of the ``universe``, needs a variable that field's dataset gives no default and a
     GraphQL client cannot name, with those variables."""
-    reachable = dict(universe)
+    reachable, dialect = dict(universe), running_dialect(data_source_type)
     needed: dict[tuple[str, str], set[str]] = {}
     reads: dict[tuple[str, str], set[tuple[str, str]]] = {}
     for host in universe.values():
@@ -428,7 +428,7 @@ def fields_needing_variables(
             bare = {name for text in (field.definition_sql, field.filter, *field.native_texts) if text
                     for name in extract_variable_refs(text)[0]}
             needed[key] = {v for v in bare - set(host.query_variables or {}) if not nameable_variable(v)}
-            reads[key] = set(definition_reads(field=field, host=host, reachable=reachable)) - {key}
+            reads[key] = set(definition_reads(field=field, host=host, reachable=reachable, dialect=dialect)) - {key}
     changed = True
     while changed:
         changed = False

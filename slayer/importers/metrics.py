@@ -14,7 +14,8 @@ from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.syntax import AggCall, DottedRef, Ref, metric_dependency_problems, parse_expr, walk_parsed
 from slayer.importers.aggregates import expression_refusal
 from slayer.importers.column_types import list_refusal, refused_over_list
-from slayer.sql.field_expansion import reference_sites, resolve_ref_target, root_scope_field_ids
+from slayer.sql.field_expansion import resolve_ref_target, root_scope_field_ids
+from slayer.sql.root_scope import reference_sites
 from slayer.sql.dialects import SqlDialect
 
 

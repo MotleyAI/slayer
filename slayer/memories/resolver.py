@@ -47,7 +47,7 @@ from slayer.core.relationship_walker import walk_miss, walk_terminal
 from slayer.core.models import SlayerDataset
 from slayer.core.query import JoinedRelation, SlayerQuery, extension_dataset_names, population_operands
 from slayer.core.time_spine import is_spine_query
-from slayer.engine.bundle_builder import stored_dataset
+from slayer.engine.bundle_builder import datasource_dialect, stored_dataset
 from slayer.engine.field_dependency import definition_reads
 from slayer.engine.extensions import FieldKind, QueryScope, declared_names, query_field_texts, query_scopes
 from slayer.engine.population.inference import infer_rows, infer_spine_population, provisional_host
@@ -574,7 +574,8 @@ class _ExtensionScope(BaseModel):
         if field is not None:
             reachable = {**self.scope.datasets, owner.name: owner}
             out: list[EntityResolution] = []
-            for dataset_name, leaf in definition_reads(field=field, host=owner, reachable=reachable):
+            dialect = await datasource_dialect(storage=self.storage, data_source=owner.data_source)
+            for dataset_name, leaf in definition_reads(field=field, host=owner, reachable=reachable, dialect=dialect):
                 target = reachable[dataset_name]
                 if leaf in target.query_local_names:
                     out.extend(await self._field_reads(owner=target, name=leaf))

@@ -455,7 +455,7 @@ BUILTIN_AGGREGATIONS: frozenset[str] = frozenset({
     "stddev_samp", "stddev_pop",
     "var_samp", "var_pop",
     "corr", "covar_samp", "covar_pop",
-    "collect",
+    "collect", "array_agg",
 })
 
 # One sentence per built-in aggregation, for surfaces that describe them.
@@ -484,10 +484,13 @@ BUILTIN_AGGREGATION_DESCRIPTIONS: dict[str, str] = {
     "covar_samp": "The sample covariance of the values with the field other.",
     "covar_pop": "The population covariance of the values with the field other.",
     "collect": "The distinct values in each group, sorted, as a list; needs a database with native lists.",
+    "array_agg": "SQL's ARRAY_AGG: every value in each group as a list, NULLs kept; NULL over no rows.",
 }
 
 # Aggregations whose result is a list of their input's type.
-LIST_AGGREGATIONS: frozenset[str] = frozenset({"collect"})
+LIST_AGGREGATIONS: frozenset[str] = frozenset({"collect", "array_agg"})
+# List aggregations whose value over no rows is the empty list (any other is NULL).
+EMPTY_LIST_AGGREGATIONS: frozenset[str] = frozenset({"collect"})
 
 # Named once so classifier, planner and renderer agree.
 RANKED_AGGREGATIONS = ("first", "last")
@@ -662,10 +665,11 @@ _NUMERIC_AGGREGATIONS: frozenset[str] = frozenset({
     "sum_distinct", "avg_distinct", "median", "weighted_avg", "percentile", "percentile_disc", "percentile_approx",
     "first", "last",
     "stddev_samp", "stddev_pop", "var_samp", "var_pop",
-    "corr", "covar_samp", "covar_pop", "collect",
+    "corr", "covar_samp", "covar_pop", "collect", "array_agg",
 })
 _ORDERED_AGGREGATIONS: frozenset[str] = frozenset({
     "count", "count_distinct", "count_distinct_approx", "first", "last", "min", "max", "percentile_disc", "collect",
+    "array_agg",
 })
 
 _AGGREGATIONS_BY_KIND: dict[TypeKind, frozenset[str]] = {
@@ -689,7 +693,7 @@ DEFAULT_AGGREGATIONS_BY_TYPE: dict[DataType, frozenset[str]] = {
     t: _AGGREGATIONS_BY_KIND[t.kind] for t in DataType if t.kind in _AGGREGATIONS_BY_KIND
 }
 
-# A sole primary key is restricted to counting, min/max and collect, regardless of data type.
+# A sole primary key is restricted to counting, min/max and the list aggregations, regardless of data type.
 PRIMARY_KEY_AGGREGATIONS: frozenset[str] = frozenset({
-    "count", "count_distinct", "count_distinct_approx", "min", "max", "collect",
+    "count", "count_distinct", "count_distinct_approx", "min", "max", "collect", "array_agg",
 })

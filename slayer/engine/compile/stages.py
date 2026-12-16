@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key
+from slayer.core.keys import EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, SourceMeasureKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, spelled_key_field, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -89,7 +89,7 @@ from slayer.sql.naming import (
     ROW_IDENTITY_FIELD, canonical_aggregate_alias, flat_name, identified_datasets, layer_window_column,
     producer_identity_name, producer_window_name, slot_result_key,
 )
-from slayer.sql.dialects.base import LIST_POSITION
+from slayer.sql.dialects.base import LIST_POSITION, SqlDialect
 from slayer.core.time_bounds import is_frame_bound, strip_frame_bounds
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.scope import DatasetScope, PassThrough, StageField, StageSchema, host_dataset_name
@@ -183,6 +183,7 @@ from slayer.engine.stage_edges import inherited_edges, pass_through
 from slayer.engine.key_metadata import (
     AttachedTyping,
     SlotTyping,
+    bundle_dialect,
     dimension_key_format_description,
     metric_key_format_description,
     metric_key_preserves_native_type,
@@ -298,7 +299,7 @@ def _stable_text(obj: Any) -> str:
     if isinstance(obj, BaseModel):
         fields = ",".join(
             _stable_text(getattr(obj, f)) for f in type(obj).model_fields
-            if f not in NON_IDENTITY_KEY_FIELDS and not (f in OPTIONAL_KEY_FIELDS and getattr(obj, f) is None)
+            if f not in NON_IDENTITY_KEY_FIELDS and spelled_key_field(f, getattr(obj, f))
         )
         return f"{legacy_class_name(type(obj))}({fields})"
     if isinstance(obj, (set, frozenset)):
@@ -2448,6 +2449,7 @@ class _HomeRooting(NamedTuple):
                           for a in k.args),
             "kwargs": tuple((n, self.interior(v)) for n, v in k.kwargs),
             "filter": None if k.filter is None else self.interior(k.filter),
+            "order": tuple(self.interior(o) for o in k.order),
             "partition_keys": None if k.partition_keys is None else Grain.of(self.grain(p) for p in k.partition_keys),
         })
 
@@ -2556,6 +2558,8 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     unreached: List[_UnattributableDim] = []
     # Attributable members mixing an untrusted to-one branch with other reads: associated, never warned.
     untrusted_mixed: List[_UnattributableDim] = []
+    # A source measure's engine counts each home row once in every group, so it is attributable wherever it is read.
+    measured = isinstance(agg, SourceMeasureKey)
     for g in requested:
         shared = shared_relationship_key_reroot(
             key=g, target_path=target_path, host_dataset=host_dataset,
@@ -2565,7 +2569,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         if shared is not None:
             # The join-key identity needs no join in the producer.
             safe_pairs.append((g, shared))
-        elif g_home is not None and not first_order:
+        elif g_home is not None and (not first_order or measured):
             safe_pairs.append((g, g_home))
         elif g_home is not None and attributable_at_home(g_home):
             check_axis_rebucket(host_key=g, rerooted=g_home, host=host_dataset, root=root_dataset, bundle=bundle)
@@ -6372,12 +6376,12 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
     stage_schema = _emit_stage_schema(
         stage_name=query.name, source_relation=source_relation, field_relation=field_relation,
         projection=projection, grain=grain,
-        root=render_source_dataset, datasets_by_name=bundle.datasets_by_name,
+        root=render_source_dataset,
         originals={sub.placeholder: sub.original_key
                    for attach in regroup_attach_plans for sub in attach.substitutions},
         upstream=_upstream_respellings(scope),
         restricted=_stage_restricts(prebound=typed_prebound, population=render_source_dataset, bundle=bundle),
-        zone=bundle.time_zone, datasource_zone=bundle.datasource_time_zone, stages=frozenset(bundle.stage_displays),
+        bundle=bundle,
     )
 
     frame_bound_fields = _frame_bound_fields(grain=grain, registry=projection.registry)
@@ -6777,12 +6781,12 @@ def _leaf_variants(
 def _public_field(
     *, slot: ValueSlot, column: ProjectionColumn, alias: str, flat: str, root: Optional[SlayerDataset], datasets_by_name: Dict[str, SlayerDataset],
     originals: Mapping[ValueKey, ValueKey], upstream: Mapping[str, Tuple[str, ...]], zone: Optional[str],
-    datasource_zone: Optional[str], stages: frozenset[str],
+    datasource_zone: Optional[str], stages: frozenset[str], dialect: SqlDialect,
 ) -> StageField:
     """A stage schema's public field ``alias`` (downstream name ``flat``) of projected ``slot``."""
     state = output_time_zone(
         originals.get(slot.key, slot.key), root=root, datasets_by_name=datasets_by_name, zone=zone,
-        datasource_zone=datasource_zone, stages=stages,
+        datasource_zone=datasource_zone, stages=stages, dialect=dialect,
     ) if slot.type in (DataType.DATETIME, DataType.DATETIME_TZ) else None
     return _stage_field(
         slot=slot, column=column, alias=alias, flat=flat, time_zone=state,
@@ -6804,16 +6808,14 @@ def _emit_stage_schema(
     projection,
     grain: Optional[List[SlotId]],
     root: Optional[SlayerDataset],
-    datasets_by_name: Dict[str, SlayerDataset],
     originals: Mapping[ValueKey, ValueKey],
     upstream: Mapping[str, Tuple[str, ...]],
     restricted: bool = False,
-    zone: Optional[str] = None,
-    datasource_zone: Optional[str] = None,
-    stages: frozenset[str] = frozenset(),
+    bundle: ResolvedSourceBundle,
 ) -> StageSchema:
-    """Each grain slot's first public field names the schema grain; ``None`` in raw-row mode. Under ``zone`` each
-    timestamp output carries its zone state."""
+    """Each grain slot's first public field names the schema grain; ``None`` in raw-row mode. Under ``bundle``'s zone
+    each timestamp output carries its zone state."""
+    datasets_by_name, dialect = bundle.datasets_by_name, bundle_dialect(bundle)
     fields: List[StageField] = []
     flat_by_sid: Dict[SlotId, str] = {}
     key_by_flat: Dict[str, str] = {}
@@ -6835,8 +6837,8 @@ def _emit_stage_schema(
         key_by_flat[flat] = rk
         fields.append(_public_field(
             slot=slot, column=column, alias=rk.removeprefix(f"{field_relation}."), flat=flat, root=root,
-            datasets_by_name=datasets_by_name, originals=originals, upstream=upstream, zone=zone,
-            datasource_zone=datasource_zone, stages=stages,
+            datasets_by_name=datasets_by_name, originals=originals, upstream=upstream, zone=bundle.time_zone,
+            datasource_zone=bundle.datasource_time_zone, stages=frozenset(bundle.stage_displays), dialect=dialect,
         ))
         flat_by_sid.setdefault(sid, flat)
     grain_names = None if grain is None else [flat_by_sid[sid] for sid in grain if sid in flat_by_sid]

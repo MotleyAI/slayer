@@ -15,7 +15,10 @@ from slayer.core.enums import DataType
 from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
+from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.sql.dialects.reflection import TableLocation
+from slayer.storage.yaml_storage import YAMLStorage
+from tests._array_agg_fixtures import check_array_agg, orders_dataset, orders_statements
 from tests.integration._tier2_smoke import ingest_and_aggregate
 
 pytest.importorskip("testcontainers.core.container")
@@ -36,6 +39,7 @@ _SEED = [
     "INSERT INTO memory.slayer.orders VALUES "
     "(1, 'paid', DECIMAL '100.25', ARRAY[1, 2]), (2, 'paid', DECIMAL '200.50', ARRAY[3]), "
     "(3, 'open', DECIMAL '50.00', ARRAY[])",
+    *orders_statements(dialect="trino", table="memory.slayer.array_agg_orders"),
 ]
 
 
@@ -119,3 +123,18 @@ async def test_a_table_in_another_catalog_keeps_its_types(presto_server: tuple[s
     assert columns["status"].narrowed_type is DataType.STRING
     assert columns["amount"].narrowed_type is DataType.DECIMAL
     assert (columns["tags"].type, columns["tags"].element_type) == (DataType.ARRAY, DataType.INTEGER)
+
+
+@pytest.mark.xfail(strict=True, reason="Presto returns list results as JSON text; DEV-2672 decodes them")
+async def test_array_agg_same_value(presto_server: tuple[str, int], tmp_path) -> None:
+    """Spec: Same value on every supporting database."""
+    ds = _datasource(presto_server)
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    await storage.save_datasource(ds)
+    await storage.save_dataset(orders_dataset(data_source=ds.name, sql_table="array_agg_orders"))
+    engine = SlayerQueryEngine(storage=storage)
+    try:
+        await check_array_agg(engine)
+    finally:
+        await engine.aclose()
+        engine.close()
