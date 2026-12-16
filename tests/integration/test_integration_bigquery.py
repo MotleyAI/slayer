@@ -767,7 +767,7 @@ async def _mr_engine(tmp_path: Path, dataset_id: str, *documents: str,
         for text in documents:
             await store_document(storage, text, data_source=ds.name)
         for dataset in datasets:
-            await storage.save_dataset(dataset, _validate=False)
+            await engine.save_dataset(dataset)
         yield engine
 
 

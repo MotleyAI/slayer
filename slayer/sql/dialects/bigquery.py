@@ -296,6 +296,8 @@ def _graph_expand_source(source: Expr) -> MeasureRelation | str:
         return f"reads {read.sql(dialect='bigquery')}, not a {_GRAPH_EXPAND} relation"
     if read.args.get("alias") is not None:
         return f"gives {_GRAPH_EXPAND} an alias"
+    if read.args.get("db") is not None or read.args.get("catalog") is not None:
+        return f"qualifies {_GRAPH_EXPAND} with a dataset or project"
     return _graph_expand_arguments(read.this)
 
 
@@ -614,11 +616,12 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         get it too."""
         if getattr(sa_dialect, _FORWARDS_JOB_CONFIG, False) is True:
             return
+        original = sa_dialect.do_execute_no_params
 
         def do_execute_no_params(cursor: Any, statement: str, context: Any = None) -> None:
             job_config = context.execution_options.get("job_config") if context is not None else None
             if job_config is None:
-                cursor.execute(statement)
+                original(cursor, statement, context)
             else:
                 cursor.execute(statement, job_config=job_config)
 

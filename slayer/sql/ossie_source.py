@@ -14,6 +14,8 @@ point for future per-database routing.
 from __future__ import annotations
 
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
 
@@ -43,10 +45,14 @@ class ParsedSource(BaseModel):
     is_query: bool = False
 
 
-def _outside_quotes(s: str, *, read: str | None) -> str:
-    """``s`` with its quoted identifier spans (``read``'s identifier quotes) removed."""
-    pairs = [q if isinstance(q, tuple) else (q, q) for q in Dialect.get_or_raise(read).tokenizer_class.IDENTIFIERS]
-    quotes = dict(pairs)
+def _outside_quotes(s: str, *, read: str | None, strings: bool = False) -> str:
+    """``s`` with its quoted identifier spans (``read``'s identifier quotes) removed, and its string literals too
+    when ``strings``."""
+    tokenizer = Dialect.get_or_raise(read).tokenizer_class
+    pairs = [q if isinstance(q, tuple) else (q, q) for q in tokenizer.IDENTIFIERS]
+    if strings:
+        pairs += [q if isinstance(q, tuple) else (q, q) for q in tokenizer.QUOTES]
+    quotes = {o: c for o, c in pairs if len(o) == 1}
     out: list[str] = []
     close: str | None = None
     i = 0
@@ -72,7 +78,7 @@ _VALUES_RE = re.compile(r"values\b", re.IGNORECASE)
 
 
 def _is_bare_call(s: str, *, read: str | None) -> bool:
-    unquoted = _outside_quotes(s, read=read)
+    unquoted = _outside_quotes(s, read=read, strings=True)
     return (bool(_BARE_CALL_RE.fullmatch(unquoted)) and not _VALUES_RE.match(unquoted)
             and not _SELECT_RE.search(unquoted))
 
@@ -231,24 +237,35 @@ def _exact(part: str) -> str:
     return inner if _PLAIN.fullmatch(inner) and any(c.isupper() for c in inner) else part
 
 
-#: Each source's verdict, by (table, query, dialect class): it depends on nothing else.
-_RELATIONS: dict[tuple[str | None, str | None, type], MeasureRelation | UnsupportedMeasureRelation] = {}
+#: The most recent sources' verdicts, by (table, query, dialect class): a verdict depends on nothing else.
+_RELATIONS_CACHE_SIZE = 256
+_RELATIONS: OrderedDict[tuple[str | None, str | None, type], MeasureRelation | UnsupportedMeasureRelation] = (
+    OrderedDict())
+_RELATIONS_LOCK = threading.Lock()
 
 
 def _source_relation(
     *, sql_table: str | None, sql: str | None, dialect: SqlDialect,
 ) -> MeasureRelation | UnsupportedMeasureRelation:
     key = (sql_table, sql, type(dialect))
-    if key not in _RELATIONS:
-        try:
-            tree = exp.to_table(sql_table, dialect=dialect.sqlglot_name) if sql_table else sqlglot.parse_one(
-                sql or "", dialect=dialect.sqlglot_name)
-        except SqlglotError:
-            _RELATIONS[key] = UnsupportedMeasureRelation(
-                reason="its source does not parse as a table name or a query")
-        else:
-            _RELATIONS[key] = dialect.measure_relation(tree)
-    return _RELATIONS[key]
+    with _RELATIONS_LOCK:
+        found = _RELATIONS.get(key)
+        if found is not None:
+            _RELATIONS.move_to_end(key)
+            return found
+    try:
+        tree = exp.to_table(sql_table, dialect=dialect.sqlglot_name) if sql_table else sqlglot.parse_one(
+            sql or "", dialect=dialect.sqlglot_name)
+    except SqlglotError:
+        verdict = UnsupportedMeasureRelation(reason="its source does not parse as a table name or a query")
+    else:
+        verdict = dialect.measure_relation(tree)
+    with _RELATIONS_LOCK:
+        found = _RELATIONS.setdefault(key, verdict)
+        _RELATIONS.move_to_end(key)
+        while len(_RELATIONS) > _RELATIONS_CACHE_SIZE:
+            _RELATIONS.popitem(last=False)
+    return found
 
 
 def measure_relation_of(dataset: SlayerDataset, *, dialect: SqlDialect) -> MeasureRelation | UnsupportedMeasureRelation:
