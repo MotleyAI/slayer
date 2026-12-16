@@ -3032,6 +3032,11 @@ class SQLGenerator:
                 key=key, expression=expression, resolved=picked_kwarg_exprs, scope=src_scope,
             ),
             input_type=value_type,
+            # An ARRAY_AGG (its window= form takes no DISTINCT or ORDER BY) reads only the interval's rows: an empty
+            # interval's unmatched row is no NULL element.
+            **({"argument": key_display(key.source),
+                "mask": exp.Not(this=exp.Is(this=_src_col("_w_time"), expression=exp.Null()))}
+               if filters_rows(key) else {}),
         )
         agg_expr, _ = self._build_agg(level2_spec)
         if definition is not None and definition.expression is not None:
@@ -3671,7 +3676,8 @@ class SQLGenerator:
 
         is_star = isinstance(agg_slot.key.source, StarKey)
         null_safe = getattr(kernel, "null_safe", False)
-        if agg_slot.key.filter is not None and not null_safe:
+        excludes_rows = filters_rows(agg_slot.key)
+        if agg_slot.key.filter is not None and not null_safe and not excludes_rows:
             raise RuntimeError(
                 f"{key_display(agg_slot.key)}: a key-carried FILTER reached an association producer; it renders "
                 f"only on a local star count, a ranked pick or an operand's cells, and restricts a non-built-in's "
@@ -3689,8 +3695,9 @@ class SQLGenerator:
         # A FILTER over an operand's cells masks a built-in's picked inputs; it restricts the cells a ranked pick or
         # a non-built-in reads.
         cell_filter = agg_slot.key.filter
-        masks = cell_filter is not None and agg_slot.key.builtin and ranking_key is None
-        restriction = None if cell_filter is None or masks else render_value_key(key=cell_filter, ctx=ctx)
+        masks = cell_filter is not None and agg_slot.key.builtin and ranking_key is None and not excludes_rows
+        restriction = None if cell_filter is None or masks or excludes_rows else render_value_key(key=cell_filter,
+                                                                                                  ctx=ctx)
 
         def masked(value: Expression) -> Expression:
             return self._passing_value(cell_filter, value=value, scope=scope) if masks else value
@@ -3774,6 +3781,11 @@ class SQLGenerator:
                 input_type=_picked_type,
             )
 
+        array_parts = self._picked_array_agg_parts(
+            agg_slot.key, ctx=ctx, field_type=scope.field_type, inner_cols=inner_cols, table="_base", prefix="_",
+            pick=lambda value, input_type: pick(value, input_type=input_type),
+        ) if excludes_rows else {}
+
         driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
         if driving is not None:
             # A re-aggregation reads its operand's cells as its own rows (semantics Axiom 2.4).
@@ -3844,6 +3856,8 @@ class SQLGenerator:
                 # explicit-kwarg / definition-default resolution.
                 agg_kwargs={**spec.agg_kwargs, **picked_kwarg_exprs},
                 expression=spec.expression,
+                element_type=spec.element_type,
+                **array_parts,
             )
         agg_expr, _ = self._build_agg(level2_spec)
         agg_expr = _wrap_cast_for_type(dialect=self._dialect, expr=agg_expr, dt=slot_cast_type(agg_slot, dialect=self._dialect))
@@ -7272,6 +7286,31 @@ class SQLGenerator:
         raise NotImplementedError(
             f"AggregateKey source {type(source).__name__} not supported.",
         )
+
+    def _picked_array_agg_parts(
+        self, key: AggregateKey, *, ctx: RenderContext, field_type: FieldTypeFn, inner_cols: List[Expr], table: str,
+        prefix: str, pick: Callable[[Expression, Optional[DataType]], Expression],
+    ) -> Dict[str, Any]:
+        """An ``ARRAY_AGG``'s order keys and ``FILTER`` condition picked once per row of ``table`` beside its value
+        (appended to ``inner_cols``), as the reducer over ``table`` reads them."""
+        def column(alias: str) -> exp.Column:
+            return exp.Column(this=exp.to_identifier(alias), table=exp.to_identifier(table))
+
+        order: List[ArrayAggOrder] = []
+        for i, (o, d, n) in enumerate(zip(key.order, key.descending, key.nulls_first)):
+            alias = f"{prefix}o{i}"
+            if not key.distinct:  # a DISTINCT orders by its argument
+                inner_cols.append(pick(render_value_key(key=o, ctx=ctx), aggregation_source_type(
+                    o, field_type=field_type)).as_(exp.to_identifier(alias)))
+            order.append(ArrayAggOrder(value=column(alias), descending=d, nulls_first=n))
+        mask = None
+        if key.filter is not None:
+            alias = f"{prefix}m"
+            passing = exp.Case(ifs=[exp.If(this=render_value_key(key=key.filter, ctx=ctx), true=exp.Literal.number(1))],
+                               default=exp.Literal.number(0))
+            inner_cols.append(pick(passing, DataType.INTEGER).as_(exp.to_identifier(alias)))
+            mask = exp.EQ(this=column(alias), expression=exp.Literal.number(1))
+        return {"distinct": key.distinct, "order": tuple(order), "mask": mask, "argument": key_display(key.source)}
 
     def _array_agg_parts(self, key: AggregateKey, *, scope: ScopeFrame) -> Dict[str, Any]:
         """An ``ARRAY_AGG``'s render-spec parts: its ``DISTINCT``, ``ORDER BY`` keys and row-excluding ``FILTER``."""

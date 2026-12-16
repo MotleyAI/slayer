@@ -1308,6 +1308,16 @@ Grain.EMPTY = Grain(keys=frozenset())
 VALUE_KEY_TYPES: Tuple[type, ...] = get_args(ValueKey)
 # Key fields spelled only when set, so a key without one keeps its historical spelling.
 OPTIONAL_KEY_FIELDS = frozenset({"filter", "anchor"})
+#: Key fields spelled only when not their default, for the same reason: ``ARRAY_AGG``'s.
+DEFAULTED_KEY_FIELDS: Mapping[str, Any] = MappingProxyType({"distinct": False, "order": (), "descending": (),
+                                                            "nulls_first": ()})
+
+
+def spelled_key_field(name: str, value: Any) -> bool:
+    """Whether key field ``name`` holding ``value`` is part of a key's spelling."""
+    if name in OPTIONAL_KEY_FIELDS and value is None:
+        return False
+    return not (name in DEFAULTED_KEY_FIELDS and DEFAULTED_KEY_FIELDS[name] == value)
 #: Key fields outside identity (never spelled into a name).
 NON_IDENTITY_KEY_FIELDS = frozenset({"builtin", "grain_defaulted"})
 

@@ -14,7 +14,7 @@ from slayer.core.keys import (
     AttachedKey,
     display_token,
     MIRRORED_TIME_POINT_OP,
-    OPTIONAL_KEY_FIELDS,
+    spelled_key_field,
     AggregateKey,
     ArithmeticKey,
     ArrayLiteralKey,
@@ -79,6 +79,8 @@ _LEGACY_KEY_SPELLINGS: dict[type, tuple[str, _LegacyFields]] = {
             None if k.partition_keys is None else k.partition_keys.keys
         )),
         ("filter", attrgetter("filter")),
+        ("distinct", attrgetter("distinct")), ("order", attrgetter("order")),
+        ("descending", attrgetter("descending")), ("nulls_first", attrgetter("nulls_first")),
     )),
     TransformKey: ("TransformKey", (
         ("op", attrgetter("op")), ("input", attrgetter("input")),
@@ -143,7 +145,7 @@ def _legacy_key_fields(key: Any) -> tuple[str, list[tuple[str, str]]]:
     spelled_cls, fields = _LEGACY_KEY_SPELLINGS[type(key)]
     return spelled_cls, [
         (name, _legacy_value_spelling(get(key))) for name, get in fields
-        if not (name in OPTIONAL_KEY_FIELDS and get(key) is None)
+        if spelled_key_field(name, get(key))
     ]
 
 

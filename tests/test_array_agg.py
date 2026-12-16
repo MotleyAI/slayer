@@ -3,8 +3,10 @@ aggregations/distinct-and-percentiles); data in ``tests/_array_agg_fixtures.py``
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,9 +14,9 @@ import sqlglot
 from mcp.types import TextContent
 from sqlglot import exp
 
-from slayer.core.enums import BUILTIN_AGGREGATIONS
+from slayer.core.enums import BUILTIN_AGGREGATIONS, DataType
 from slayer.core.errors import QueryTypeError, SlayerError, WindowFunctionError
-from slayer.core.models import Aggregation
+from slayer.core.models import Aggregation, DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.core.syntax import AggCall, canonical_metric_text, parse_expr
 from slayer.mcp.server import create_mcp_server
@@ -27,6 +29,8 @@ from tests._array_agg_fixtures import (
     TWO_KEYS_VALUE,
     Case,
     as_list,
+    imported_orders,
+    orders_document,
     body,
     check_array_agg,
     multiset,
@@ -36,7 +40,8 @@ from tests._array_agg_fixtures import (
     run,
 )
 from tests._dev2137_fixtures import list_engine, query
-from tests._engine_helpers import _engine_generate
+from tests._dev1737_fixtures import TableSpec, seed_backend
+from tests._engine_helpers import _engine_generate, seeded_exec_engine
 from tests._mcp_results import text_blocks
 
 N_ONLY = ("orders.region = 'N'",)
@@ -388,3 +393,65 @@ class TestFunctionalForm:
             "ARRAY_AGG(orders.status)", "ARRAY_AGG(DISTINCT orders.status)",
             "ARRAY_AGG(orders.status ORDER BY orders.placed)"]})
         assert len(set(resp.columns)) == 3, resp.columns
+
+
+# --------------------------------------------------------------------------- #
+# Every producer path keeps ORDER BY and the row-excluding FILTER
+# --------------------------------------------------------------------------- #
+#: ``regions`` → ``orders`` is to-many: N's orders are paid, paid, NULL, open (placed 1–4); W has none.
+_ORDERED_BY_PLACED = {"N": ["open", None, "paid", "paid"], "S": ["zzz"], "W": None}
+
+
+def _array_agg_calls(sql: str | None) -> list[exp.ArrayAgg]:
+    assert sql is not None
+    return list(sqlglot.parse_one(sql, read="duckdb").find_all(exp.ArrayAgg))
+
+
+async def test_a_joined_dataset_metric_orders_its_own_rows(tmp_path: Path) -> None:
+    text = orders_document({"name": "ordered", "expression": {"sql": "ARRAY_AGG(status ORDER BY placed DESC)"}},
+                           with_regions=True)
+    async with imported_orders(tmp_path, backend="duckdb", text=text) as (eng, _):
+        resp = await eng.execute({"population": "regions", "dimensions": [{"field": "regions.code", "alias": "r"}],
+                                  "metrics": [{"metric": "orders.ordered", "alias": "s"}]})
+    assert {r["r"]: as_list(r["s"]) for r in resp.data} == _ORDERED_BY_PLACED, resp.sql
+
+
+@pytest.mark.parametrize(("metric", "expected"), [
+    ("ARRAY_AGG(regions.code ORDER BY regions.code)", ["N", "W"]),
+    ("ARRAY_AGG(regions.code ORDER BY regions.code DESC)", ["W", "N"]),
+    ("ARRAY_AGG(DISTINCT regions.code ORDER BY regions.code DESC)", ["W", "N"]),
+    ("ARRAY_AGG(regions.code) FILTER (WHERE regions.code <> 'N')", ["W"]),
+])
+async def test_an_association_producer_keeps_order_and_filter(tmp_path: Path, metric: str,
+                                                             expected: list[Any]) -> None:
+    """A to-many dimension repeats a region per order status: each region is read once."""
+    async with imported_orders(tmp_path, backend="duckdb", text=orders_document(with_regions=True)) as (eng, _):
+        resp = await eng.execute({"population": "regions", "dimensions": [{"field": "orders.status", "alias": "st"}],
+                                  "metrics": [{"metric": metric, "alias": "s"}]})
+    by_status = {r["st"]: as_list(r["s"]) for r in resp.data}
+    assert by_status[None] == expected, resp.sql
+    if "ORDER BY" in metric:
+        assert all(c.find(exp.Order) for c in _array_agg_calls(resp.sql)), resp.sql
+    if "FILTER" in metric:
+        assert by_status["open"] is None, resp.sql
+
+
+_EVENTS = TableSpec(name="ev", columns=[("id", "INT"), ("d", "DATE"), ("status", "TEXT")],
+                    rows=[(1, dt.date(2024, 1, 1), "a"), (2, dt.date(2024, 1, 2), None), (3, dt.date(2024, 1, 5), "b")])
+_EVENTS_DATASET = SlayerDataset(name="ev", sql_table="ev", data_source="test", fields=[
+    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    DatasetField(name="d", datatype=DataType.DATE), DatasetField(name="status", datatype=DataType.STRING)])
+
+
+@pytest.mark.parametrize(("metric", "expected"), [
+    ("ARRAY_AGG(ev.status, window='2d')", {"2024-01-01": ["a"], "2024-01-02": ["a", None], "2024-01-05": ["b"]}),
+    ("ARRAY_AGG(ev.status, window='2d') FILTER (WHERE ev.id > 1)",
+     {"2024-01-01": None, "2024-01-02": [None], "2024-01-05": ["b"]}),
+])
+async def test_a_trailing_window_reads_only_its_interval_rows(metric: str, expected: dict[str, Any]) -> None:
+    """An interval with no passing row is NULL, never a NULL element."""
+    async with seeded_exec_engine(dialect="duckdb", seed=lambda p: seed_backend("duckdb", p, [_EVENTS]),
+                                  datasets=[_EVENTS_DATASET]) as (eng, _):
+        resp = await eng.execute({"population": "ev", "metrics": [{"metric": metric, "alias": "v"}],
+                                  "time_dimensions": [{"field": "ev.d", "granularity": "day", "alias": "t"}]})
+    assert {str(r["t"])[:10]: as_list(r["v"]) for r in resp.data} == expected, resp.sql

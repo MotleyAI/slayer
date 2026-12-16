@@ -2026,8 +2026,11 @@ class SqlDialect(BaseModel):
     def native_array_agg(
         self, value: Expression, *, distinct: bool, order: Sequence[ArrayAggOrder], mask: Optional[Expression],
     ) -> Expression:
-        """``ARRAY_AGG([DISTINCT] value [ORDER BY …]) [FILTER (WHERE mask)]``, each key's NULL placement explicit."""
+        """``ARRAY_AGG([DISTINCT] value [ORDER BY …]) [FILTER (WHERE mask)]``, each key's NULL placement explicit; a
+        DISTINCT orders by ``value`` itself, as SQL requires."""
         this: Expression = exp.Distinct(expressions=[value.copy()]) if distinct else value.copy()
+        if distinct:
+            order = [o.model_copy(update={"value": value}) for o in order]
         if order:
             this = exp.Order(this=this, expressions=[self.array_agg_ordered(o) for o in order])
         aggregate: Expression = exp.ArrayAgg(this=this)
