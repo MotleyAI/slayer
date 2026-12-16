@@ -541,6 +541,63 @@ def _token_problem(text: str) -> str | None:
     return None
 
 
+_NO_CHAIN = "comparisons do not chain; parenthesize each comparison, as in (a = b) = c"
+_PREDICATES = frozenset({TokenType.EQ, TokenType.NEQ, TokenType.LT, TokenType.LTE, TokenType.GT, TokenType.GTE,
+                         TokenType.LIKE, TokenType.ILIKE, TokenType.IN, TokenType.BETWEEN, TokenType.IS})
+_CLAUSE_ENDS = frozenset({TokenType.AND, TokenType.OR, TokenType.COMMA, TokenType.WHEN, TokenType.THEN,
+                          TokenType.ELSE})
+_GROUPS = {TokenType.L_PAREN: TokenType.R_PAREN, TokenType.CASE: TokenType.END}
+
+
+def _group_end(tokens: list[Any], start: int, end: int) -> int | None:
+    """The index of the token closing the group ``tokens[start]`` opens; None when it is unclosed."""
+    opened, closer, depth = tokens[start].token_type, _GROUPS[tokens[start].token_type], 0
+    for index in range(start, end):
+        kind = tokens[index].token_type
+        depth += (kind == opened) - (kind == closer)
+        if depth == 0:
+            return index
+    return None
+
+
+def _chains(tokens: list[Any], start: int, end: int) -> bool:
+    """Whether a clause of ``tokens[start:end]`` holds two predicates outside parentheses and CASE; a clause ends at
+    AND (not ``BETWEEN … AND``), OR, a comma, WHEN, THEN or ELSE (upstream's ``_tokens_chain_predicates``)."""
+    predicates, between, index = 0, False, start
+    while index < end:
+        kind = tokens[index].token_type
+        if kind in _GROUPS:
+            close = _group_end(tokens, index, end)
+            if close is None or _chains(tokens, index + 1, close):
+                return close is not None
+            index = close + 1
+            continue
+        predicates, between = _clause_step(kind, predicates=predicates, between=between)
+        if predicates > 1:
+            return True
+        index += 1
+    return False
+
+
+def _clause_step(kind: Any, *, predicates: int, between: bool) -> tuple[int, bool]:
+    """A clause's (predicate count, inside ``BETWEEN … AND``) after a token of ``kind``."""
+    if kind == TokenType.AND and between:
+        return predicates, False
+    if kind in _CLAUSE_ENDS:
+        return 0, False
+    if kind in _PREDICATES:
+        return predicates + 1, between or kind == TokenType.BETWEEN
+    return predicates, between
+
+
+def _chained_comparison(text: str) -> bool:
+    try:
+        tokens = sqlglot.tokenize(text)
+    except (TokenError, RecursionError):
+        return False
+    return _chains(tokens, 0, len(tokens))
+
+
 def _misplaced_star(tree: exp.Expr) -> bool:
     """Whether a ``*`` or ``t.*`` stands anywhere but as a function call's argument."""
     for star in tree.find_all(exp.Star):
@@ -569,6 +626,8 @@ def portable_construct_problem(tree: exp.Expr, text: str | None = None) -> str |
         return _ALIAS
     if any(node.args.get("this") is None and not node.args.get("expressions") for node in tree.find_all(exp.Distinct)):
         return "DISTINCT requires an argument"
+    if text is not None and _chained_comparison(text):
+        return _NO_CHAIN
     return None
 
 

@@ -18,10 +18,11 @@ from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.access_filtered import AccessFilteredStorage
 from slayer.storage.base import StorageBackend
-from tests._dev2243_fixtures import CORPUS, error, importer_module, make_storage
+from tests._dev2243_fixtures import error, importer_module, make_storage
+from tests._ossie_gate import corpus_root
 
-EXAMPLES = CORPUS / "examples"
-HARVESTED_CASES = CORPUS / "harvested" / "ontology"
+EXAMPLES = corpus_root() / "examples"
+HARVESTED_CASES = corpus_root() / "harvested" / "ontology"
 FLIGHTS_DS = "flights"
 SAP_DS = "sap"
 FLIGHTS = "Flights"

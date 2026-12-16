@@ -24,7 +24,15 @@ from tests._ossie_case_scripts import read_case as read_case
 from tests._ossie_case_scripts import read_query_cases as read_query_cases
 from tests._ossie_case_scripts import row_cases as row_cases
 from tests._ossie_gate import (
-    PASS, TIER1, Bracket, Declared, assert_logical, expand, multiset_problem, refused_by_default, utc_now,
+    PASS,
+    TIER1,
+    Bracket,
+    Declared,
+    assert_logical,
+    expand,
+    multiset_problem,
+    refused_by_default,
+    utc_now,
 )
 from tests._ossie_gate_fixtures import Provider, Table, gate_tables, select_statement
 
@@ -164,8 +172,9 @@ CASE_STATES: dict[str, tuple[Declared, ...]] = {
         "a13_filter_false_with_dimension", "a14_filter_false_without_dimension", "a15_unconnected_filter_false",
         "a16_shared_dimensions_stores", "a17_unmatched_home_null_group", "a18_anchor_with_metric",
         "a19_sales_by_year", "a20_filter_on_sale_year", "a21_single_path_on_ambiguous_model",
-        "a22_step_from_to_side", "a23_duplicate_output_names", "a23_unmatched_non_null_key", "a24_empty_filters",
-        "a25_duplicate_output_names", "a27_json_same_metric_name", "a28_json_aliases",
+        "a22_step_from_to_side", "a23_unmatched_non_null_key", "a24_empty_filters", "a25_duplicate_output_names",
+        "a27_json_same_metric_name", "a28_json_aliases", "a29_cardinality_violated_by_group",
+        "a30_cardinality_violated_by_filter", "a31_cardinality_violated_by_group_and_filter",
         "e01_invalid_query_unknown_key", "e02_invalid_query_null", "e03_empty_aggregation_query",
         "e04_name_not_found", "e05_metric_in_dimensions", "e06_field_in_metrics", "e07_aggregate_in_filter",
         "e08_window_in_filter", "e09_cross_dataset_filter", "e11_unaggregated_field_in_metric",
@@ -178,7 +187,7 @@ CASE_STATES: dict[str, tuple[Declared, ...]] = {
     )},
     # A native result keyed by name cannot hold two entries of one alias.
     **{name: (refused_by_default(DuplicateMetricNameError),) for name in (
-        "a24_duplicate_names_across_branches", "a26_duplicate_names_across_branches")},
+        "a26_duplicate_names_across_branches",)},
 }
 
 

@@ -12,8 +12,8 @@ import pytest
 
 from slayer.core.document_text import edit_list_items, edit_text, parse_document_text
 from slayer.core.errors import UnreadableDocumentError
-from tests._dev2243_fixtures import CORPUS
 from tests._dev2474_fixtures import component, example, load
+from tests._ossie_gate import corpus_root
 
 PACKAGED = Path(__file__).parent.parent / "slayer" / "ontology" / "schemas"
 
@@ -145,8 +145,8 @@ def test_a_document_too_deep_to_read_is_refused_as_unreadable() -> None:
 
 @pytest.mark.parametrize("name", ["ontology.json", "mapping.json"])
 def test_the_packaged_schemas_are_the_vendored_ones(name: str) -> None:
-    assert (PACKAGED / name).read_bytes() == (CORPUS / "ontology" / name).read_bytes()
+    assert (PACKAGED / name).read_bytes() == (corpus_root() / "ontology" / name).read_bytes()
 
 
 def test_the_packaged_core_schema_is_the_vendored_one() -> None:
-    assert (PACKAGED / "ossie-schema.json").read_bytes() == (CORPUS / "core-spec" / "ossie-schema.json").read_bytes()
+    assert (PACKAGED / "ossie-schema.json").read_bytes() == (corpus_root() / "core-spec" / "ossie-schema.json").read_bytes()
