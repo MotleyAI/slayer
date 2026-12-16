@@ -317,19 +317,18 @@ async def test_saving_a_query_backed_dataset_whose_stage_has_no_value_is_refused
             await eng.save_dataset(query_backed)
 
 
-# --- saved metrics keep their binding ---
+# --- saved metrics and portable fields ---
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("variables", NO_VARIABLES)
-async def test_an_unread_saved_metric_with_no_value_keeps_its_refusal(backend: str, variables: dict | None) -> None:
+async def test_an_unread_saved_metric_with_no_value_runs(backend: str, variables: dict | None) -> None:
     base = orders_dataset()
     orders = base.model_copy(update={"metrics": [*base.metrics, DatasetMetric(name="scaled_total",
                                                                                expression="sum(amount) * {k}")]})
     async with seed_engine(backend, datasets=seed_datasets(orders=orders)) as eng:
-        query = _query(population="orders", metrics=["sum(orders.amount)"], variables=variables)
-        with pytest.raises(VariableError, match="Undefined variable 'k'"):
-            await eng.execute(query)
+        resp = await eng.execute(_query(population="orders", metrics=["sum(orders.amount)"], variables=variables))
+    assert table(resp, "orders.amount_sum") == rows((650,))
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
