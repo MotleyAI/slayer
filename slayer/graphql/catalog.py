@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from slayer.core.aggregation_eligibility import AggregationParameter
 from slayer.core.granularity import CustomGranularity
 from slayer.core.query import extract_dataset_variables
+from slayer.core.syntax import variable_names
 from slayer.graphql.names import (
     TIME_VALUE_FIELD,
     AdjustedName,
@@ -80,36 +81,45 @@ def function_input(
 
 
 class Variable(BaseModel):
-    """A query variable of one dataset as a GraphQL client gives it: whether the dataset requires it, its default,
-    and whether the dataset's SQL or a filter reads it, which a query through a relationship reaches."""
+    """A query variable of one dataset as a GraphQL client gives it: whether every query on the dataset needs it
+    (its SQL, a filter or a field reads it with no default), its default, whether its SQL, a filter or a field reads
+    it, and the saved metrics that read it."""
 
     name: str
     required: bool
     default: Any = None
     in_sql: bool = False
+    metrics: list[str] = Field(default_factory=list)
 
 
 class RootVariable(BaseModel):
-    """A field of a root field's variables input: the datasets that read the variable, the root dataset first, and
-    those among them that give it no default."""
+    """A field of a root field's variables input: the datasets that read the variable, the root dataset first, those
+    among them that give it no default, and of those the ones only whose saved metrics read it, with those metrics."""
 
     name: str
     required: bool
     default: Any = None
     datasets: list[str]
     undefaulted: list[str] = Field(default_factory=list)
+    metrics: dict[str, list[str]] = Field(default_factory=dict)
 
 
 def dataset_variables(dataset: SlayerDataset) -> dict[str, Variable]:
     """The query variables of ``dataset`` a GraphQL client can name, declared ones first, then by name; one only its
-    fields use is required by no query that does not read them."""
+    fields or saved metrics use is required by no query that does not read them."""
     referenced = extract_dataset_variables(dataset)
-    required = extract_dataset_variables(dataset, fields=False).required
-    in_sql = extract_dataset_variables(dataset.model_copy(update={"metrics": []}))
+    surfaces = dataset.model_copy(update={"metrics": []})
+    required = extract_dataset_variables(surfaces, fields=False).required
+    in_sql = extract_dataset_variables(surfaces)
     read_by_sql = {*in_sql.required, *in_sql.optional}
+    metrics: dict[str, list[str]] = {}
+    for metric in dataset.metrics:
+        for name in dict.fromkeys(variable_names(metric.text)):
+            if metric.name is not None:
+                metrics.setdefault(name, []).append(metric.name)
     names = dict.fromkeys([*dataset.query_variables, *sorted({*referenced.required, *referenced.optional})])
-    return {name: Variable(name=name, required=name in required,
-                           default=dataset.query_variables.get(name), in_sql=name in read_by_sql)
+    return {name: Variable(name=name, required=name in required, default=dataset.query_variables.get(name),
+                           in_sql=name in read_by_sql, metrics=metrics.get(name, []))
             for name in names if nameable_variable(name)}
 
 
@@ -194,19 +204,21 @@ class DatasetEntry(BaseModel):
 
     def variables(self) -> list[RootVariable]:
         """The fields of the root field's variables input: each variable of the root dataset, then each variable
-        that the SQL or a filter of a dataset reached through relationship fields reads; one name is one field.
-        A field is required only when the root dataset gives its variable no default."""
+        that the SQL, a filter, a field or a saved metric of a dataset reached through relationship fields reads; one
+        name is one field. A field is required only when every query on the root dataset needs its variable."""
         found: dict[str, RootVariable] = {}
         for spec in self._reached():
             own = spec.name == self.dataset
             for variable in spec.variables.values():
-                if not own and not variable.in_sql:
+                if not own and not variable.in_sql and not variable.metrics:
                     continue
                 field = found.setdefault(variable.name, RootVariable(
                     name=variable.name, required=own and variable.required, default=variable.default, datasets=[]))
                 field.datasets.append(spec.name)
                 if variable.default is None:
                     field.undefaulted.append(spec.name)
+                    if not variable.in_sql:
+                        field.metrics[spec.name] = variable.metrics
         return list(found.values())
 
     def _reached(self) -> list[DatasetSpec]:

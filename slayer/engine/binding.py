@@ -110,8 +110,8 @@ from slayer.core.time_zones import check_bucketed_zones
 from slayer.engine.param_binding import QuotedArgumentRefused, bind_aggregation_params, check_percentile_fraction
 from slayer.core.query import TimeDimension
 from slayer.core.scope import (
-    DatasetScope, is_anchored, peek_dataset_field, peek_dataset_member, record_stale_spelling, resolve_dataset_member,
-    root_spelling,
+    DatasetScope, is_anchored, peek_dataset_field, peek_dataset_member, record_metric_read, record_stale_spelling,
+    resolve_dataset_member, root_spelling,
 )
 from slayer.core.time_points import TIME_OF_DAY_FORMS, is_time_point, parse_temporal_value, parse_time_of_day
 from slayer.core.time_zones import CIVIL
@@ -1716,6 +1716,8 @@ def _resolve_saved_metric(
     metric binds against the target, its aggregations read from it (semantics Axiom 2.6), any other reference
     through ``host_path``."""
     _check_evaluable(metric, dataset=terminal_dataset)
+    if metric.binding_error is not None:
+        raise metric.binding_error
     assert metric.name is not None  # a saved metric is named
     step = (terminal_dataset.name, metric.name)
     if step in metric_ctx.chain:
@@ -1730,6 +1732,7 @@ def _resolve_saved_metric(
     records = _bind_records.get()
     if records is not None:
         records.metrics[(terminal_dataset.name, metric.name)] = None
+    record_metric_read(metric)
     parsed = parse_bound_expr(metric.text, metric.bound_variables)
     _reject_placeholders(parsed, text=metric.text)
     presence = terminal_dataset.presence if terminal_dataset.counts_present_rows(metric.name) else None

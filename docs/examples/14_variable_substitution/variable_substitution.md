@@ -102,8 +102,8 @@ query or per call.
   the query reads must resolve, or execution raises before any SQL runs, with or
   without other variables in play. A parameterized dataset is meant to fail
   loudly without its value, not silently match nothing. A dataset or field whose
-  raw SQL the query does not read never raises; the population's saved metrics
-  and DSL field expressions still need every value. (A `{var}` **inside a `{? ... ?}` block** is
+  raw SQL, or a saved metric, the query does not read never raises; the
+  population's DSL field expressions still need every value. (A `{var}` **inside a `{? ... ?}` block** is
   the exception: when it's absent the whole block collapses to `(1=1)`.)
 - **Only `{identifier}` is a placeholder.** Other brace text, such as a Postgres
   array `'{1,2,3}'` or JSON `'{"a": 1}'`, is literal SQL. Write `{{` / `}}` for

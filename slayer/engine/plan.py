@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from slayer.core.errors import QueryBackedCycleError
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import observe_traversals
-from slayer.core.models import SlayerDataset
+from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.enums import DataType, TypeKind
 from slayer.core.keys import FieldKey, LiteralKey
 from slayer.core.errors import SetOperationError, UnknownReferenceError
@@ -27,7 +27,9 @@ from slayer.core.query import (
 from slayer.core.syntax import DottedRef, canonical_metric_text, text_paths
 from slayer.core.time_spine import is_spine_query, query_host
 from slayer.core.time_zones import wall_clock
-from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings, stale_spelling_stage
+from slayer.core.scope import (
+    StageDisplay, StageSchema, collect_metric_reads, collect_stale_spellings, stale_spelling_stage,
+)
 from slayer.engine.compile import compile_query, row_supply
 from slayer.engine.definitions import resolved_dataset
 from slayer.engine.elaborate import elaborate_query, typing_bind
@@ -59,6 +61,8 @@ from slayer.ir.source_bundle import (
 from slayer.ir.variables import (
     apply_variables_to_query,
     dataset_placeholder_names,
+    metric_placeholder_names,
+    bind_dataset_metrics,
     bind_extension_metrics,
     substitute_dataset_sql_surfaces,
 )
@@ -444,9 +448,10 @@ class _StagePlanner:
         for name in self._spine_demands(query):
             self.ensure(name, chain=chain, explicit=False)
         while True:
-            planned, failure, seen, stamped, hosted = self._attempt(
-                query, stage_dataset=stage_dataset, single=single and not self.state.schemas, rows=rows,
-            )
+            with collect_metric_reads() as metrics:
+                planned, failure, seen, stamped, hosted = self._attempt(
+                    query, stage_dataset=stage_dataset, single=single and not self.state.schemas, rows=rows,
+                )
             if self._splice_demand(seen, chain=chain):
                 continue
             on_chain = sorted(n for n, strict in seen.items() if strict and n in chain)
@@ -455,7 +460,7 @@ class _StagePlanner:
                 self._raise_failure(failure, on_chain=on_chain, unspliceable=unspliceable, chain=chain)
             assert planned is not None
             if owner in self.state.spliced:
-                self.state.spliced[owner].footprint |= self._read_placeholders(seen, planned=planned)
+                self.state.spliced[owner].footprint |= self._read_placeholders(seen, planned=planned, metrics=metrics)
             self._record(hosted, planned=planned, stamped=stamped, seen=seen, chain=chain,
                          raw=[*on_chain, *unspliceable], owner=owner)
             return
@@ -499,17 +504,19 @@ class _StagePlanner:
     def _with_placeholders(self, bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
         return bundle.model_copy(update={"referenced_datasets": [*bundle.referenced_datasets, *self._placeholders()]})
 
-    def _read_placeholders(self, seen: Dict[str, bool], *, planned: PlannedQuery) -> Set[str]:
-        """The ``{var}`` every stored dataset a stage reads (its joined datasets and cells' sources) depends on:
-        a splice reused under other values of them conflicts."""
+    def _read_placeholders(
+        self, seen: Dict[str, bool], *, planned: PlannedQuery, metrics: List[DatasetMetric],
+    ) -> Set[str]:
+        """The ``{var}`` a stage depends on: the Mode-A surfaces of every stored dataset it reads (its joined datasets
+        and cells' sources) and the saved metrics it reads. A splice reused under other values of them conflicts."""
         cells = {name for b in (planned.row_supply.branches if planned.row_supply else ())
                  for name in _cells_sources(b)}
         names = {n for n, strict in seen.items() if strict} | cells
-        out: Set[str] = set()
+        out: Set[str] = set().union(*(metric_placeholder_names(m) for m in metrics))
         for name in names:
             stored = None if name in self.bundle.query_backed else self.bundle.unbound_dataset(name)
             if stored is not None:
-                out |= dataset_placeholder_names(stored)
+                out |= dataset_placeholder_names(stored, metrics=False)
         return out
 
     def _splice_demand(self, seen: Dict[str, bool], *, chain: Tuple[str, ...]) -> bool:
@@ -764,7 +771,7 @@ class _StagePlanner:
         if source.name in self.bundle.unbound_datasets:
             # Rebuilt from its stored definition: resolved as the statement's datasets were, among this stage's peers.
             bound = resolve_rebound(bound, bundle=bind_read_datasets(self.bundle, layers=layers))
-        return stage, bound, dataset_placeholder_names(source), variables
+        return stage, bound, dataset_placeholder_names(source, metrics=False), variables
 
     def _stage_layers(self, stage: SlayerQuery, *, chain: Tuple[str, ...]) -> Dict[str, Any]:
         """A spliced stage's own variable layers, without any dataset's defaults."""
@@ -832,14 +839,18 @@ def bind_dataset(
     dataset: SlayerDataset, *, layers: Mapping[str, Any], bundle: ResolvedSourceBundle, strict_mode_b: bool = True,
 ) -> SlayerDataset:
     """``dataset``'s ``{var}`` bound under its own defaults and the query's ``layers`` (never another dataset's
-    defaults); rendered and query-backed datasets unchanged. A block-bearing dataset always runs, so its ``{? ?}``
-    collapse; without ``strict_mode_b`` Mode-B texts lacking a value stay unbound."""
-    if dataset.source_dataset_origin is not None or dataset.source_queries:
+    defaults): a query-backed dataset's saved metrics only, a rendered dataset unchanged. A block-bearing dataset
+    always runs, so its ``{? ?}`` collapse; without ``strict_mode_b`` portable field expressions lacking a value stay
+    unbound."""
+    if dataset.source_dataset_origin is not None:
         return dataset
+    variables = {**(dataset.query_variables or {}), **layers}
+    if dataset.source_queries:
+        return bind_dataset_metrics(dataset, variables=variables)
     dialect = dialect_for_ds_type(bundle.datasource_type) if bundle.datasource_type else get_dialect(bundle.dialect)
     return substitute_dataset_sql_surfaces(
-        dataset=dataset, variables={**(dataset.query_variables or {}), **layers},
-        bind_mode_a=partial(bind_mode_a, dialect=dialect), strict_mode_b=strict_mode_b, runs=dialect.sqlglot_name,
+        dataset=dataset, variables=variables, bind_mode_a=partial(bind_mode_a, dialect=dialect),
+        strict_mode_b=strict_mode_b, runs=dialect.sqlglot_name,
     )
 
 
@@ -854,33 +865,48 @@ def resolve_rebound(dataset: SlayerDataset, *, bundle: ResolvedSourceBundle) -> 
 
 
 def bind_read_datasets(bundle: ResolvedSourceBundle, *, layers: Mapping[str, Any]) -> ResolvedSourceBundle:
-    """``bundle`` with its population and every dataset it reads bound under ``layers`` from their unbound
-    definitions, which it keeps for a stage that rebinds under its own. A Mode-A surface lacking a value carries its
-    ``binding_error`` to where it is read; the population's own ``sql``, ``filters`` and Mode-B texts raise here,
-    another dataset's Mode-B texts stay unbound."""
+    """``bundle`` with its population and every dataset it reads, query-backed ones included, bound under ``layers``
+    from their unbound definitions, which it keeps for a stage that rebinds under its own. A Mode-A surface or saved
+    metric lacking a value carries its ``binding_error`` to where it is read; the population's own ``sql``,
+    ``filters`` and portable field expressions raise here, another dataset's portable field expressions stay
+    unbound."""
     unbound = dict(bundle.unbound_datasets)
     rebuilt: Dict[str, SlayerDataset] = {}
 
     def bound(dataset: SlayerDataset, *, population: bool = False) -> SlayerDataset:
-        stored = unbound.get(dataset.name)
-        base = dataset if stored is None else stored
-        out = bind_dataset(base, layers=layers, bundle=bundle, strict_mode_b=population)
-        if out is not base:
-            unbound.setdefault(dataset.name, base)
-        if stored is not None:
-            rebuilt[dataset.name] = out
-        return out
+        return _bound_read(dataset, layers=layers, bundle=bundle, unbound=unbound, rebuilt=rebuilt,
+                           population=population)
 
     population = None if bundle.population is None else bound(bundle.population, population=True)
     if population is not None and population.binding_error is not None:
         raise population.binding_error
-    referenced = [population if population is not None and m.name == population.name else bound(m)
-                  for m in bundle.referenced_datasets]
+
+    def read(dataset: SlayerDataset) -> SlayerDataset:
+        return population if population is not None and dataset.name == population.name else bound(dataset)
+
+    referenced = [read(m) for m in bundle.referenced_datasets]
+    query_backed = {n: read(d) for n, d in bundle.query_backed.items()}
     out = bundle.model_copy(update={
         "population": population, "referenced_datasets": referenced, "unbound_datasets": unbound,
+        "query_backed": query_backed,
         "unresolved_datasets": {**bundle.unresolved_datasets, **rebuilt},
     })
     return _resolve_rebuilt(out, rebuilt=rebuilt) if rebuilt else out
+
+
+def _bound_read(
+    dataset: SlayerDataset, *, layers: Mapping[str, Any], bundle: ResolvedSourceBundle,
+    unbound: Dict[str, SlayerDataset], rebuilt: Dict[str, SlayerDataset], population: bool,
+) -> SlayerDataset:
+    """``dataset`` bound under ``layers`` from its unbound definition, recorded in ``unbound`` and ``rebuilt``."""
+    stored = unbound.get(dataset.name)
+    base = dataset if stored is None else stored
+    out = bind_dataset(base, layers=layers, bundle=bundle, strict_mode_b=population)
+    if out is not base:
+        unbound.setdefault(dataset.name, base)
+    if stored is not None:
+        rebuilt[dataset.name] = out
+    return out
 
 
 def _resolve_rebuilt(bundle: ResolvedSourceBundle, *, rebuilt: Mapping[str, SlayerDataset]) -> ResolvedSourceBundle:

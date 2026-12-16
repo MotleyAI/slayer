@@ -188,19 +188,6 @@ def hop_field_name(edge: OrientedRelationship) -> str:
     return adjusted_name(token) if token == edge.to else token
 
 
-def _member_problem(
-    member: str, *, name: str, kind: MemberKind, needing: dict[str, list[str]], taken: dict[str, str],
-) -> tuple[SkipReason, str] | None:
-    """Why a member is left out: its name, a variable it needs that GraphQL cannot name, or a name already taken."""
-    problem = name_problem(name, member=True)
-    if problem is None and kind == "field" and member in needing:
-        problem = _NEEDS_A_VARIABLE, f"it needs the variable {', '.join(needing[member])}, which a GraphQL client " \
-                                     "cannot name"
-    if problem is None and name in taken:
-        problem = "collision", f"the {taken[name]} {name!r} has the name"
-    return problem
-
-
 def unexposed_members(
     dataset: SlayerDataset, *, datasource: str, universe: dict[str, SlayerDataset], exposed: Collection[str],
     needing: dict[str, list[str]],
@@ -216,8 +203,10 @@ def unexposed_members(
         *((canonical_token(e), hop_field_name(e), "relationship")
           for e in graphql_hops(dataset, universe=universe, exposed=exposed)),
     ]
+    needs = {**{("field", f): v for f, v in needing.items()},
+             **{("metric", m): v for m, v in metrics_needing_variables(dataset)}}
     for member, name, kind in named:
-        problem = _member_problem(member, name=name, kind=kind, needing=needing, taken=taken)
+        problem = _member_problem(member, name=name, kind=kind, needing=needs, taken=taken)
         if problem is None:
             taken[name] = kind
         else:
@@ -226,6 +215,27 @@ def unexposed_members(
     out.extend(SkippedName(datasource=datasource, dataset=dataset.name, member=r.name or r.to, kind="relationship",
                            reason="not a simple path", detail="it leads back to its own dataset")
                for r in dataset.relationships if r.to == dataset.name)
+    return [*out, *_aggregation_skips(dataset, datasource=datasource)]
+
+
+def _member_problem(
+    member: str, *, name: str, kind: MemberKind, needing: dict[tuple[str, str], list[str]], taken: dict[str, str],
+) -> tuple[SkipReason, str] | None:
+    """Why the member ``name`` is left out of its type: its name, a variable its field or metric needs that GraphQL
+    cannot name (``needing``, by kind and member), or a collision."""
+    problem = name_problem(name, member=True)
+    needed = needing.get((kind, member))
+    if problem is None and needed:
+        unset = ", and the dataset sets no default" if kind == "metric" else ""
+        problem = _NEEDS_A_VARIABLE, f"it needs the variable {', '.join(needed)}, which a GraphQL client cannot name{unset}"
+    if problem is None and name in taken:
+        problem = "collision", f"the {taken[name]} {name!r} has the name"
+    return problem
+
+
+def _aggregation_skips(dataset: SlayerDataset, *, datasource: str) -> list[SkippedName]:
+    """Each custom aggregation of ``dataset`` left out for its name."""
+    out: list[SkippedName] = []
     for aggregation in dataset.aggregations:
         if aggregation.name.lower() == ROW_COUNT:
             problem = _RESERVED_NAME, "count under aggregate is the row count"
@@ -377,18 +387,15 @@ def nameable_variable(name: str) -> bool:
 
 def _variable_problem(dataset: SlayerDataset) -> tuple[SkipReason, str] | None:
     """Why a GraphQL query cannot run on ``dataset``: a reserved query variable, or one with no default that a
-    GraphQL client cannot name."""
+    GraphQL client cannot name and that its SQL, a filter or a field reads (a saved metric's is a member skip)."""
     reserved = reserved_query_variable(dataset)
     if reserved is not None:
         return _RESERVED_NAME, f"its query variable {reserved!r} starts with the reserved '__slayer_'"
-    required = [name for name in extract_dataset_variables(dataset, fields=False).required
+    surfaces = dataset.model_copy(update={"metrics": []})
+    required = [name for name in extract_dataset_variables(surfaces, fields=False).required
                 if not nameable_variable(name)]
     if not required:
         return None
-    metrics = [name for name, _variables in metrics_needing_variables(dataset)]
-    if metrics:
-        return _NEEDS_A_VARIABLE, (f"the saved metrics {', '.join(metrics)} need the variable "
-                                   f"{', '.join(sorted(required))}, which a GraphQL client cannot name")
     return _NEEDS_A_VARIABLE, (f"its query needs the variable {', '.join(sorted(required))}, which a GraphQL client "
                                "cannot name")
 
@@ -682,15 +689,6 @@ def _unaddressable(
     return out
 
 
-def _warns(skip: SkippedName) -> bool:
-    """Whether a skip of a dataset or member gets a save warning for its reason."""
-    if skip.functions:
-        return False
-    if skip.kind == "dataset":
-        return skip.reason in ("collision", _COINCIDING_TYPE_NAMES)
-    return not (skip.kind == "field" and skip.reason == _NEEDS_A_VARIABLE)
-
-
 def graphql_name_warnings(
     *, before: dict[str, list[SlayerDataset]], after: dict[str, list[SlayerDataset]], saved: SlayerDataset,
     data_source_types: Mapping[str, str | None] | None = None, rules: MemberRules | None = None,
@@ -700,27 +698,45 @@ def graphql_name_warnings(
     configuration causes is no dataset's to warn about, nor a field that stays in the API."""
     rules = MemberRules() if rules is None else rules
     was = {_identity(s) for s in graphql_names(before, data_source_types=data_source_types, rules=rules).skipped}
-    warned: list[GraphQLNameWarning] = []
-    for skip in graphql_names(after, data_source_types=data_source_types, rules=rules).skipped:
-        own = (skip.datasource, skip.dataset) == (saved.data_source, saved.name)
-        kind = skip.kind
-        if skip.dataset is None or kind in ("datasource", "semantic_model", "granularity") or not _warns(skip) \
-                or not (own or _identity(skip) not in was):
-            continue
-        warned.append(GraphQLNameWarning(
-            data_source=skip.datasource, dataset=skip.dataset, member=skip.member, member_kind=kind,
-            reason=skip.reason, detail=skip.detail))
+    found = (_skip_warning(skip, saved=saved, was=was)
+             for skip in graphql_names(after, data_source_types=data_source_types, rules=rules).skipped)
+    warned = [w for w in found if w is not None]
+    metric_warning = _metric_variable_warning(saved)
+    return warned if metric_warning is None else [*warned, metric_warning]
+
+
+def _skip_warning(
+    skip: SkippedName, *, saved: SlayerDataset, was: Collection[tuple[object, ...]],
+) -> GraphQLNameWarning | None:
+    """The warning the save of ``saved`` gives for ``skip``: its own or a new one, of a dataset's member, or of a
+    dataset skipped for a collision; a field that needs a variable gets none, a metric one from
+    ``_metric_variable_warning``."""
+    kind, dataset = skip.kind, skip.dataset
+    if dataset is None or skip.functions or kind in ("datasource", "semantic_model", "granularity"):
+        return None
+    if (skip.datasource, dataset) != (saved.data_source, saved.name) and _identity(skip) in was:
+        return None
+    if kind == "dataset" and skip.reason not in ("collision", _COINCIDING_TYPE_NAMES):
+        return None
+    if kind in ("metric", "field") and skip.reason == _NEEDS_A_VARIABLE:
+        return None
+    return GraphQLNameWarning(data_source=skip.datasource, dataset=dataset, member=skip.member, member_kind=kind,
+                              reason=skip.reason, detail=skip.detail)
+
+
+def _metric_variable_warning(saved: SlayerDataset) -> GraphQLNameWarning | None:
+    """One warning naming every saved metric of ``saved`` that needs a variable GraphQL cannot pass."""
     needing = metrics_needing_variables(saved)
-    if needing and not saved.hidden:
-        variables = sorted({v for _name, needed in needing for v in needed})
-        named = "" if len(needing) == 1 else f" of the saved metrics {', '.join(n for n, _ in needing)}"
-        warned.append(GraphQLNameWarning(
-            data_source=saved.data_source, dataset=saved.name, member=needing[0][0], member_kind="metric",
-            reason=_NEEDS_A_VARIABLE,
-            detail=f"the GraphQL API cannot pass the variable{'s' if len(variables) > 1 else ''} "
-                   f"{', '.join(variables)}{named}: it is no GraphQL name a client can give, and the dataset sets no "
-                   "default, so it leaves the whole dataset out"))
-    return warned
+    if not needing or saved.hidden:
+        return None
+    variables = sorted({v for _name, needed in needing for v in needed})
+    named = "" if len(needing) == 1 else f" of the saved metrics {', '.join(n for n, _ in needing)}"
+    return GraphQLNameWarning(
+        data_source=saved.data_source, dataset=saved.name, member=needing[0][0], member_kind="metric",
+        reason=_NEEDS_A_VARIABLE,
+        detail=f"the GraphQL API cannot pass the variable{'s' if len(variables) > 1 else ''} "
+               f"{', '.join(variables)}{named}: it is no GraphQL name a client can give, and the dataset sets no "
+               f"default, so it leaves {'the metric' if len(needing) == 1 else 'those metrics'} out")
 
 
 class NameWarnings:

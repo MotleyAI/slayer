@@ -242,9 +242,14 @@ def dataset_needs_substitution_pass(dataset: SlayerDataset) -> bool:
     )
 
 
-def dataset_placeholder_names(dataset: SlayerDataset) -> set:
-    """Every ``{var}`` a dataset's Mode-A surfaces and saved metric expressions read."""
-    out: set = {name for m in dataset.metrics for name in variable_names(m.text)}
+def metric_placeholder_names(metric: DatasetMetric) -> set:
+    """Every ``{var}`` a saved metric's expression reads, bound or not."""
+    return set(variable_names(metric.template))
+
+
+def dataset_placeholder_names(dataset: SlayerDataset, *, metrics: bool = True) -> set:
+    """Every ``{var}`` a dataset's Mode-A surfaces read, and with ``metrics`` its saved metric expressions."""
+    out: set = {name for m in dataset.metrics for name in metric_placeholder_names(m)} if metrics else set()
     for text in _mode_a_surfaces(dataset):
         if text:
             bare, blocked = extract_variable_refs(text)
@@ -261,10 +266,10 @@ def substitute_dataset_sql_surfaces(
     runs: Optional[str] = None,
 ) -> SlayerDataset:
     """Copy of ``dataset`` with ``{var}`` bound as literals into its Mode-A surfaces by ``bind_mode_a`` and, when
-    needed, into its Mode-B texts (portable field expressions, saved metrics). A Mode-A surface lacking a value keeps
-    its template and records the error as ``binding_error`` (the dataset's for ``sql``/``filters``, else the
-    field's; a dialect entry's only when its dialect is ``runs``, or ``runs`` is ``None``); a Mode-B text lacking one
-    raises, or without ``strict_mode_b`` stays unbound."""
+    needed, into its Mode-B texts (portable field expressions, saved metrics). A Mode-A surface or a saved metric
+    lacking a value keeps its template and carries the error (``binding_error``: the dataset's for
+    ``sql``/``filters``, else the field's or metric's; a dialect entry's only when its dialect is ``runs``, or ``runs``
+    is ``None``); a portable field expression lacking one raises, or without ``strict_mode_b`` stays unbound."""
     mode_b = bool(variables) or dataset_needs_substitution_pass(dataset)
     if not mode_b and not any(s and binds_anything(s) for s in _mode_a_surfaces(dataset)):
         return dataset
@@ -285,11 +290,7 @@ def substitute_dataset_sql_surfaces(
     if dataset.filters:
         update["filters"] = [rows(f, f"Dataset {dataset.name!r} filters[{i}]") for i, f in enumerate(dataset.filters)]
     if dataset.metrics and mode_b:
-        try:
-            update["metrics"] = _substituted_metrics(dataset.metrics, variables)
-        except VariableError:
-            if strict_mode_b:
-                raise
+        update["metrics"] = _substituted_metrics(dataset.metrics, variables)
     return dataset.model_copy(update=update).with_binding_error(rows.error)
 
 
@@ -359,11 +360,26 @@ def _substituted_fields(
     return out
 
 
+def _substituted_metric_entry(metric: DatasetMetric, variables: Dict[str, Any]) -> DatasetMetric:
+    """``metric`` bound on its own; on a missing value its template, carrying the error for a read to raise."""
+    if not _metric_needs_pass(metric):
+        return metric
+    try:
+        return metric.substituted(bind_variables(metric.text, variables), variables=variables)
+    except VariableError as exc:
+        return metric.unbound(exc)
+
+
 def _substituted_metrics(metrics: List[DatasetMetric], variables: Dict[str, Any]) -> List[DatasetMetric]:
-    return [
-        m.substituted(bind_variables(m.text, variables), variables=variables) if _metric_needs_pass(m) else m
-        for m in metrics
-    ]
+    return [_substituted_metric_entry(m, variables) for m in metrics]
+
+
+def bind_dataset_metrics(dataset: SlayerDataset, *, variables: Dict[str, Any]) -> SlayerDataset:
+    """Copy of ``dataset`` with only its saved metric expressions bound, each on its own."""
+    if not any(_metric_needs_pass(m) for m in dataset.metrics):
+        return dataset
+    variables = coerce_declared_list_variables(variables, list_valued=list_valued_variable_names(dataset))
+    return dataset.model_copy(update={"metrics": _substituted_metrics(dataset.metrics, variables)})
 
 
 def bind_extension_metrics(*, query: SlayerQuery, variables: Dict[str, Any]) -> SlayerQuery:
@@ -381,6 +397,8 @@ __all__ = [
     "apply_variables_to_query",
     "dataset_needs_substitution_pass",
     "dataset_placeholder_names",
+    "metric_placeholder_names",
+    "bind_dataset_metrics",
     "bind_extension_metrics",
     "substitute_dataset_sql_surfaces",
     "extract_placeholder_names",
