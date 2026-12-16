@@ -28,4 +28,5 @@ and aliased, or explicitly — emits a statement-level `ORDER BY` that repeats a
 - `slayer/engine/compile/stages.py` (order-entry construction), `slayer/ir/planned.py` (`PlannedQuery` order
   validation).
 - Tests: a new unit module, the SQL Server integration suite, `tests/_ossie_gate_suite.py` `CASE_STATES`.
-- Docs: `docs/concepts/queries.md` (OrderItem section).
+- Docs: `docs/concepts/queries.md` (OrderItem section); `docs/interfaces/ossie-compliance.md` (Layer 3 certified on
+  SQL Server).
