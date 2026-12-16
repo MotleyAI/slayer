@@ -10,7 +10,7 @@ from slayer.storage.mode_b_texts import distinct_array_aggs_as_collect
 from slayer.storage.rank_direction_migration import rewrite_query_texts, stamp_memory_query
 from slayer.sql.ossie_dialects import ANSI_SQL, OSSIE_SQL
 
-_MODEL_VERSION, _QUERY_VERSION = 34, 23
+_DATASET_VERSION, _QUERY_VERSION = 34, 23
 #: Expression entries SLayer reads as Mode B.
 _MODE_B_DIALECTS = frozenset({ANSI_SQL, OSSIE_SQL})
 
@@ -43,7 +43,7 @@ def _member(member: Any, *, key: str) -> Any:
 
 def upgrade_dataset(data: dict) -> dict:
     """Rewrite every field, metric and filter text; mark nested stored queries as stored."""
-    keys = keys_for(entity="SlayerModel", version=_MODEL_VERSION)
+    keys = keys_for(entity="SlayerModel", version=_DATASET_VERSION)
     for kind in (keys.fields, keys.metrics):
         if isinstance(data.get(kind), list):
             data[kind] = [_member(m, key=keys.expression) for m in data[kind]]
@@ -60,6 +60,6 @@ def upgrade_query(data: dict) -> dict:
                                keys_for(entity="SlayerQuery", version=_QUERY_VERSION))
 
 
-register_migration(entity="SlayerModel", source_version=_MODEL_VERSION, stored_only=True)(upgrade_dataset)
+register_migration(entity="SlayerModel", source_version=_DATASET_VERSION, stored_only=True)(upgrade_dataset)
 register_migration(entity="SlayerQuery", source_version=_QUERY_VERSION, stored_only=True)(upgrade_query)
 register_migration(entity="Memory", source_version=17, stored_only=True)(stamp_memory_query)

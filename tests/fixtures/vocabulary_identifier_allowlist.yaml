@@ -710,6 +710,7 @@ carve_outs:
   - {name: list_semantic_models, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
   - {name: save_semantic_model_text, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_model_owner, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _model_home, file: slayer/storage/array_agg_documents.py, reason: "Ossie's semantic model (the document)"}
   - {name: _rewrite_legacy_join_aliases, file: slayer/storage/base.py, reason: "stored-document upgrade path"}
   - {name: builtin_models, file: slayer/storage/base.py, reason: "deprecated twin until 3.0"}
   - {name: delete_model, file: slayer/storage/base.py, reason: "deprecated twin until 3.0"}
@@ -748,6 +749,7 @@ carve_outs:
   - {name: columns, file: slayer/storage/extension_fields.py, reason: "stored-document upgrade path"}
   - {name: raw_columns, file: slayer/storage/extension_fields.py, reason: "stored-document upgrade path"}
   - {name: columns, file: slayer/storage/semantic_models.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: _in_model_scope, file: slayer/storage/semantic_models.py, reason: "Ossie's semantic model (the document)"}
   - {name: embedding_model_name, file: slayer/storage/sidecar_embedding_store.py, reason: "embedding model"}
   - {name: list_for_model, file: slayer/storage/sidecar_embedding_store.py, reason: "embedding model"}
   - {name: columns, file: slayer/storage/v2_migration.py, reason: "stored-document upgrade path"}
