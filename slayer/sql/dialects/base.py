@@ -40,6 +40,7 @@ from slayer.core.json_path import JsonPath
 from slayer.core.keys import CastTypeParts, ValueKey, WindowFrameSpec, WindowKey, cast_type_parts
 from slayer.core.like_pattern import LikePattern
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
+from slayer.core.source_measures import MeasureRelation, MeasureRelationColumn, UnsupportedMeasureRelation
 from slayer.sql.column_sources import ColumnSource
 from slayer.sql.dialects.connection import (
     CHECKED_WITH_URL,
@@ -788,6 +789,10 @@ class ListRelation(BaseModel):
 
     relation: Expression
     join_kind: Literal["CROSS", "ARRAY"] = "CROSS"
+
+
+#: The docs page recording which engines expose a measure relation.
+ENGINE_COMPLIANCE_PAGE = "engine-compliance"
 
 
 def unnest_elements(values: Expression, *, alias: exp.Identifier) -> exp.Unnest:
@@ -3009,6 +3014,40 @@ class SqlDialect(BaseModel):
     ) -> dict[str, ResultColumnType]:
         """Hook: ``result_census_select``'s row → the result's column types."""
         return dict.fromkeys(columns, ResultColumnType(type=DataType.STRING))
+
+    # Measure relations (spec: compatibility/measure-relation-sources).
+
+    def measure_relation(self, source: Expr) -> MeasureRelation | UnsupportedMeasureRelation:
+        """The measure relation a dataset's parsed ``source`` is, else why it is not one."""
+        return UnsupportedMeasureRelation(reason=(
+            f"{self.database_name} exposes no measure relation SLayer can evaluate "
+            f"(see the {ENGINE_COMPLIANCE_PAGE} documentation)"))
+
+    def build_source_measure(self, value: Expression) -> Expression:
+        """The engine's evaluation of source measure ``value`` in the query's context."""
+        raise self._no_measure_relations()
+
+    def measure_catalog_statement(self, relation: MeasureRelation) -> exp.Command:
+        """The statement returning the engine's description of ``relation``'s columns as one text cell."""
+        raise self._no_measure_relations()
+
+    def measure_catalog_columns(self, description: str) -> list[MeasureRelationColumn]:
+        """The columns ``measure_catalog_statement``'s cell describes."""
+        raise self._no_measure_relations()
+
+    def _no_measure_relations(self) -> UnsupportedServerFunctionError:
+        return UnsupportedServerFunctionError(
+            summary=f"Measure relations are not supported on {self.database_name}.",
+            suggestion=f"See the {ENGINE_COMPLIANCE_PAGE} documentation for the engines that expose one.",
+        )
+
+    def statement_execution_options(self, statement: Expr) -> dict[str, Any]:  # NOSONAR(S1172) — hook signature
+        """Driver execution options ``statement`` runs with, beyond verbatim execution."""
+        return {}
+
+    def forward_execution_options(self, sa_dialect: Any) -> None:  # NOSONAR(S1172) — no-op hook default
+        """Hook: make ``sa_dialect`` apply ``statement_execution_options`` to a statement run without parameters."""
+        return None
 
     # Structure reflection: the one reader of a live table's columns and keys.
 

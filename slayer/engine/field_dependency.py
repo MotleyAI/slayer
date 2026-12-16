@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import warnings
-from collections.abc import Iterator, Sequence, Set as AbstractSet
+from collections.abc import Iterable, Iterator, Sequence, Set as AbstractSet
 
 import sqlglot
 from sqlglot import exp
@@ -36,15 +36,19 @@ from slayer.core.errors import (
     DerivedFieldFanningError,
     DatasetFilterCycleError,
     FieldExpressionError,
+    MeasureReadError,
     UnevaluableEntityError,
     UnreachableDefinitionError,
     UnresolvableDimensionRelationshipError,
 )
 from slayer.core.field_expression import portable_text, running_form
-from slayer.core.ossie_validity import SOURCE_MEASURE_REASON, reads_source_measure
+from slayer.core.ossie_validity import distinct_source_agg, reads_source_measure
+from slayer.core.source_measures import MeasureRelation, MeasureRelationColumn, source_measure_reason
 from slayer.core.relationship_search import unreachable_target
 from slayer.core.relationship_walker import OrientedRelationship, provably_to_one, walk, walk_miss, walk_terminal
-from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
+from slayer.core.models import (
+    SOURCE_MEASURE_READER_PREFIX, DatasetField, DatasetMetric, SlayerDataset, is_source_qualifier, read_by_reader,
+)
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.enums import normalize_aggregation_name
 from slayer.core.models import aggregation_definition, builtin_semantics
@@ -62,6 +66,8 @@ from slayer.engine.model_scope_tree import ModelScope
 from slayer.engine.param_binding import check_percentile_fraction
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.definitions import qualified_siblings, sibling_names
+from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
+from slayer.sql.ossie_source import measure_relation_of
 from slayer.sql.field_expansion import (
     is_trivial_base,
     reads_source_column,
@@ -800,25 +806,108 @@ def _aggregation_owner(
 
 
 def check_evaluated_metrics(
-    *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], model_metrics: AbstractSet[str] = frozenset(),
-    stored: SlayerDataset | None = None,
+    *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect | None = None,
+    model_metrics: AbstractSet[str] = frozenset(), stored: SlayerDataset | None = None,
 ) -> None:
     """Refuse a metric of ``dataset`` whose ``AGG(…)`` is malformed or reads a field or one of the datasource's
-    ``model_metrics`` (``AggArgumentError``), or evaluates a source measure
-    (``UnevaluableEntityError``); an argument whose path misses is left to query time, and a metric unchanged from a
-    warned ``stored`` one passes."""
+    ``model_metrics`` (``AggArgumentError``), or evaluates a source measure where its source on ``dialect``'s engine
+    is no measure relation (``UnevaluableEntityError``); an argument whose path misses is left to query time, and a
+    metric unchanged from a warned ``stored`` one passes."""
     datasets = {**reachable, dataset.name: dataset}
     for metric in dataset.metrics:
         text = portable_text(metric.expression)
         if text is None or _unchanged_warned(metric, stored=stored):
             continue
+        distinct = distinct_source_agg(text)
+        if distinct is not None:
+            raise AggArgumentError(expression=f"Metric {metric.name!r}: AGG(DISTINCT source.{distinct})",
+                                   reason="AGG takes no DISTINCT; a measure is read only as AGG(source.<measure>)")
         if reads_source_measure(text):
-            raise UnevaluableEntityError(entity=f"Metric {metric.name!r}", reason=SOURCE_MEASURE_REASON)
+            found = measure_relation_of(dataset, dialect=dialect or dialect_for_ds_type(None))
+            if not isinstance(found, MeasureRelation):
+                raise UnevaluableEntityError(entity=f"Metric {metric.name!r}", reason=source_measure_reason(found.reason))
         for node in walk_parsed(parse_template(text)):
-            if not isinstance(node, (Ref, DottedRef)) or not node.evaluated:
+            if not isinstance(node, (Ref, DottedRef)) or not node.evaluated or _reads_source(node, dataset=dataset):
                 continue
             _check_agg_argument(node, metric_name=metric.name, dataset=dataset, datasets=datasets,
                                 model_metrics=model_metrics)
+
+
+def _measure_in(columns: Iterable[str], measures: AbstractSet[str]) -> str | None:
+    """The first of ``columns`` that is one of ``measures`` (compared ignoring case), as the catalog names it."""
+    folded = {m.casefold(): m for m in measures}
+    return next((folded[c.casefold()] for c in columns if c.casefold() in folded), None)
+
+
+def field_reads_measure(field: DatasetField, *, host: SlayerDataset, measures: AbstractSet[str]) -> str | None:
+    """The source measure ``field``'s value reads, if any; a measure reader reads its measure only inside ``AGG``."""
+    if field.name.startswith(SOURCE_MEASURE_READER_PREFIX):
+        return None
+    written = read_by_reader(field.name)
+    if written is not None:
+        return _measure_in([written[0]], measures)
+    if field.is_physical_reader:
+        return _measure_in([field.physical_name], measures)
+    return _measure_in([name for _, name, source in value_reads(field, host=host, reachable={}) if source],
+                       measures)
+
+
+def filter_reads_measure(text: str, *, host: SlayerDataset, measures: AbstractSet[str]) -> str | None:
+    """The source measure dataset filter ``text`` reads, if any."""
+    return _measure_in([leaf for quals, leaf, _ in _fragment_refs(text) or []
+                        if reads_source_column(tuple(quals), dataset=host)], measures)
+
+
+def _source_refs(text: str | None, *, dataset: SlayerDataset) -> Iterator[DottedRef]:
+    """Each ``source.<column>`` of metric ``text``."""
+    try:
+        parsed = parse_template(text) if text is not None else None
+    except Exception:  # noqa: BLE001 — binding reports an unparseable metric
+        parsed = None
+    yield from (n for n in walk_parsed(parsed) if isinstance(n, DottedRef) and _reads_source(n, dataset=dataset)) \
+        if parsed is not None else ()
+
+
+def measure_reads(dataset: SlayerDataset, *, measures: AbstractSet[str]) -> tuple[str, str] | None:
+    """``(entity, measure)`` for the first definition of ``dataset`` reading one of its source ``measures`` outside
+    ``AGG`` (Ossie Metric Scoping rule 9): a field, a dataset filter, a relationship key or a metric's text."""
+    for field in dataset.fields:
+        found = field_reads_measure(field, host=dataset, measures=measures)
+        if found is not None:
+            return f"Field {field.name!r}", found
+    for text in dataset.filters or []:
+        found = filter_reads_measure(text, host=dataset, measures=measures)
+        if found is not None:
+            return f"Filter {text!r}", found
+    for relationship in dataset.relationships:
+        found = _measure_in(relationship.from_columns, measures)
+        if found is not None:
+            return f"The relationship to {relationship.to!r}", found
+    for metric in dataset.metrics:
+        found = _measure_in([n.parts[1] for n in _source_refs(portable_text(metric.expression), dataset=dataset)
+                             if not n.evaluated], measures)
+        if found is not None:
+            return f"Metric {metric.name!r}", found
+    return None
+
+
+def check_source_measures(dataset: SlayerDataset, *, columns: Sequence[MeasureRelationColumn]) -> None:
+    """Refuse a metric of measure-relation ``dataset`` calling ``AGG`` on a column the catalog ``columns`` show is no
+    measure (``AggArgumentError``), and any read of a measure outside ``AGG`` (``MeasureReadError``)."""
+    measures = {c.name for c in columns if c.is_measure}
+    for metric in dataset.metrics:
+        for node in _source_refs(portable_text(metric.expression), dataset=dataset):
+            if node.evaluated and _measure_in([node.parts[1]], measures) is None:
+                raise AggArgumentError(expression=f"Metric {metric.name!r}: AGG(source.{node.parts[1]})",
+                                       reason=f"{node.parts[1]!r} is not a measure of its source")
+    found = measure_reads(dataset, measures=measures)
+    if found is not None:
+        raise MeasureReadError(entity=found[0], measure=found[1])
+
+
+def _reads_source(node: Ref | DottedRef, *, dataset: SlayerDataset) -> bool:
+    """Whether ``node`` is ``source.<column>``: checked against the source's catalog, not as a metric."""
+    return isinstance(node, DottedRef) and len(node.parts) == 2 and is_source_qualifier(node.parts[0], dataset=dataset)
 
 
 def check_metric_filters(*, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: str) -> None:

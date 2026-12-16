@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key
+from slayer.core.keys import EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, SourceMeasureKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -2556,6 +2556,8 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     unreached: List[_UnattributableDim] = []
     # Attributable members mixing an untrusted to-one branch with other reads: associated, never warned.
     untrusted_mixed: List[_UnattributableDim] = []
+    # A source measure's engine counts each home row once in every group, so it is attributable wherever it is read.
+    measured = isinstance(agg, SourceMeasureKey)
     for g in requested:
         shared = shared_relationship_key_reroot(
             key=g, target_path=target_path, host_dataset=host_dataset,
@@ -2565,7 +2567,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         if shared is not None:
             # The join-key identity needs no join in the producer.
             safe_pairs.append((g, shared))
-        elif g_home is not None and not first_order:
+        elif g_home is not None and (not first_order or measured):
             safe_pairs.append((g, g_home))
         elif g_home is not None and attributable_at_home(g_home):
             check_axis_rebucket(host_key=g, rerooted=g_home, host=host_dataset, root=root_dataset, bundle=bundle)

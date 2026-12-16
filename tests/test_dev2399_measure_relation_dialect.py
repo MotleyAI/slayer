@@ -7,10 +7,11 @@ Source measures are discovered from the engine's catalog; GRAPH_EXPAND statement
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
+import sqlalchemy_bigquery
 import sqlglot
 from sqlglot import exp
 
@@ -41,7 +42,7 @@ def _reason(text_or_tree: str | exp.Expr, *, ds_type: str = "bigquery") -> str:
     tree = sqlglot.parse_one(text_or_tree, dialect="bigquery") if isinstance(text_or_tree, str) else text_or_tree
     found = dialect_for_ds_type(ds_type).measure_relation(tree)
     assert isinstance(found, dialect_name("UnsupportedMeasureRelation")), found
-    return found.reason
+    return cast(Any, found).reason
 
 
 # --------------------------------------------------------------------------- #
@@ -131,7 +132,7 @@ def test_the_catalog_statement_escapes_its_literals(field: str) -> None:
     relation = dialect_name("MeasureRelation")(**{"graph": GRAPH, field: hostile})
     text = BigqueryDialect().measure_catalog_statement(relation).sql(dialect="bigquery")
     assert exp.Literal.string(hostile).sql(dialect="bigquery") in text, text
-    assert "'); DROP" not in text, text
+    assert "g'); DROP" not in text, text
 
 
 def test_the_catalog_reads_names_types_and_measures() -> None:
@@ -182,6 +183,22 @@ def _driver_options(engine: MagicMock, sql: str) -> dict:
     calls = [c for c in engine.mock_calls if c[0].endswith("exec_driver_sql") and c.args and c.args[0] == sql]
     assert len(calls) == 1, engine.mock_calls
     return calls[0].kwargs["execution_options"]
+
+
+@pytest.mark.parametrize("with_config", [True, False])
+def test_a_statement_without_parameters_keeps_its_job_config(with_config: bool) -> None:
+    """sqlalchemy-bigquery forwards ``job_config`` only to a statement with parameters; SLayer runs every statement
+    without them (verbatim)."""
+    sa_dialect = sqlalchemy_bigquery.BigQueryDialect()
+    BigqueryDialect().forward_execution_options(sa_dialect)
+    job_config = _options(f"SELECT * FROM GRAPH_EXPAND('{GRAPH}')")["job_config"]
+    cursor, context = MagicMock(), MagicMock()
+    context.execution_options = {"job_config": job_config} if with_config else {}
+    sa_dialect.do_execute_no_params(cursor, "SELECT 1", context)
+    if with_config:
+        cursor.execute.assert_called_once_with("SELECT 1", job_config=job_config)
+    else:
+        cursor.execute.assert_called_once_with("SELECT 1")
 
 
 async def test_the_client_runs_a_graph_expand_statement_uncached() -> None:

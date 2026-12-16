@@ -53,8 +53,9 @@ async def _warning(engine: Any, name: str = "revenue", *, dataset: str = "orders
 @pytest.mark.parametrize("ds_type", ALL_TYPES)
 @pytest.mark.parametrize("source", [BARE_CALL, "my_tvf(1, 2)", "  FLATTEN(input => x)  "])
 def test_parse_source_refuses_a_bare_call_on_every_dialect(ds_type: str, source: str) -> None:
+    dialect = dialect_for_ds_type(ds_type)
     with pytest.raises(_source_error()) as info:
-        parse_source(source, dialect=dialect_for_ds_type(ds_type))
+        parse_source(source, dialect=dialect)
     message = str(info.value)
     assert source.strip() in message
     assert f"SELECT * FROM {source.strip()}" in message
@@ -78,8 +79,9 @@ async def test_a_bare_table_function_source_is_refused_at_store(tmp_path: Path) 
     """Spec scenario: A bare table-function source is refused."""
     storage = YAMLStorage(base_dir=str(tmp_path / "store"))
     await storage.save_datasource(bq_datasource())
+    text = graph_document(source=BARE_CALL)
     with pytest.raises(_source_error()) as info:
-        await store_document(storage, graph_document(source=BARE_CALL), data_source=DS)
+        await store_document(storage, text, data_source=DS)
     message = str(info.value)
     assert "orders" in message
     assert BARE_CALL in message
@@ -104,7 +106,8 @@ async def test_names_and_queries_still_load() -> None:
         table = await engine.storage.get_dataset("orders", data_source=DS)
     async with catalog_engine(documents=(graph_document(),)) as (engine, _):
         query = await engine.storage.get_dataset("orders", data_source=DS)
-    assert table is not None and query is not None
+    assert table is not None
+    assert query is not None
     assert (table.sql_table, table.sql) == ("db.sales.orders", None)
     assert (query.sql_table, query.sql) == (None, SOURCE)
 
@@ -127,7 +130,8 @@ async def test_another_engine_refuses_with_its_name() -> None:
         warning = await _warning(engine, data_source="sf")
         with pytest.raises(UnevaluableEntityError) as info:
             await engine.execute({"population": "orders", "metrics": ["orders.revenue"]})
-    assert "Snowflake" in warning and COMPLIANCE_PAGE in warning, warning
+    assert "Snowflake" in warning, warning
+    assert COMPLIANCE_PAGE in warning, warning
     assert "revenue" in str(info.value)
     assert "Snowflake" in str(info.value)
     assert all(c.executed == [] for c in clients)
@@ -139,7 +143,8 @@ async def test_duckdb_names_itself_in_the_warning_and_the_error() -> None:
         warning = await _warning(engine, "revenue_total", data_source=DUCK_DS)
         with pytest.raises(UnevaluableEntityError) as info:
             await engine.execute({"population": "orders", "metrics": ["orders.revenue_total"]})
-    assert MEASURE_REASON in warning and "DuckDB" in warning, warning
+    assert MEASURE_REASON in warning, warning
+    assert "DuckDB" in warning, warning
     assert "DuckDB" in str(info.value)
 
 
@@ -156,8 +161,10 @@ async def test_a_bigquery_table_source_refuses() -> None:
         with pytest.raises(UnevaluableEntityError) as info:
             await engine.save_dataset(added)
         after = await engine.storage.get_semantic_model_text("graph", DS)
-    assert "GRAPH_EXPAND" in warning and ACCEPTED_FORM in warning, warning
-    assert "revenue2" in str(info.value) and "GRAPH_EXPAND" in str(info.value)
+    assert "GRAPH_EXPAND" in warning, warning
+    assert ACCEPTED_FORM in warning, warning
+    assert "revenue2" in str(info.value)
+    assert "GRAPH_EXPAND" in str(info.value)
     assert after == before
 
 
@@ -171,8 +178,10 @@ async def test_a_deviating_graph_expand_source_refuses(source: str, deviation: s
         warning = await _warning(engine)
         with pytest.raises(UnevaluableEntityError) as info:
             await engine.execute({"population": "orders", "metrics": ["orders.revenue"]})
-    assert deviation in warning and ACCEPTED_FORM in warning, warning
-    assert "revenue" in str(info.value) and deviation in str(info.value)
+    assert deviation in warning, warning
+    assert ACCEPTED_FORM in warning, warning
+    assert "revenue" in str(info.value)
+    assert deviation in str(info.value)
     assert all(c.executed == [] for c in clients)
 
 
@@ -228,7 +237,8 @@ async def test_a_failed_catalog_read_fails_the_query() -> None:
     async with catalog_engine(documents=(graph_document(),), fail=True) as (engine, clients):
         with pytest.raises(errors_name("MeasureCatalogError")) as info:
             await engine.execute(REVENUE_Q)
-    assert DS in str(info.value) and GRAPH in str(info.value)
+    assert DS in str(info.value)
+    assert GRAPH in str(info.value)
     assert all(c.executed == [] for c in clients)
 
 
@@ -253,15 +263,18 @@ async def test_agg_of_a_non_measure_is_refused_at_save() -> None:
         with pytest.raises(AggArgumentError) as info:
             await engine.save_dataset(bad)
         stored = await engine.storage.get_dataset("orders", data_source=DS)
-    assert "bad" in str(info.value) and "Orders_amount" in str(info.value)
-    assert stored is not None and "bad" not in {m.name for m in stored.metrics}
+    assert "bad" in str(info.value)
+    assert "Orders_amount" in str(info.value)
+    assert stored is not None
+    assert "bad" not in {m.name for m in stored.metrics}
 
 
 async def test_a_native_graph_expand_dataset_saves() -> None:
     async with catalog_engine() as (engine, clients):
         await engine.save_dataset(native_orders())
         stored = await engine.storage.get_dataset("orders", data_source=DS)
-    assert stored is not None and [m.name for m in stored.metrics] == ["revenue"]
+    assert stored is not None
+    assert [m.name for m in stored.metrics] == ["revenue"]
     assert [r for c in clients for r in c.described] == [_relation()]
 
 
@@ -271,12 +284,14 @@ async def test_an_unreachable_catalog_at_save_defers_the_check() -> None:
     async with catalog_engine(fail=True) as (engine, clients):
         await engine.save_dataset(bad)
         stored = await engine.storage.get_dataset("orders", data_source=DS)
-    assert stored is not None and [m.name for m in stored.metrics] == ["bad"]
+    assert stored is not None
+    assert [m.name for m in stored.metrics] == ["bad"]
     assert [r for c in clients for r in c.described] == [_relation()]
     async with catalog_engine(datasets=(bad,)) as (engine, _):
         with pytest.raises(AggArgumentError) as info:
             await engine.execute({"population": "orders", "metrics": ["orders.bad"]})
-    assert "bad" in str(info.value) and "Orders_amount" in str(info.value)
+    assert "bad" in str(info.value)
+    assert "Orders_amount" in str(info.value)
 
 
 async def test_a_save_without_a_client_skips_the_live_check(tmp_path: Path) -> None:
@@ -284,7 +299,8 @@ async def test_a_save_without_a_client_skips_the_live_check(tmp_path: Path) -> N
     await storage.save_datasource(bq_datasource())
     await storage.save_dataset(native_orders(metrics=[("bad", "AGG(source.Orders_amount)")]))
     stored = await storage.get_dataset("orders", data_source=DS)
-    assert stored is not None and [m.name for m in stored.metrics] == ["bad"]
+    assert stored is not None
+    assert [m.name for m in stored.metrics] == ["bad"]
 
 
 def _with_field(name: str, expression: str, **extra: Any) -> SlayerDataset:
@@ -301,7 +317,7 @@ SAVED_READERS: list[tuple[str, SlayerDataset, str]] = [
     ("field", _with_field("rev", MEASURE), "rev"),
     ("expression", _with_field("rev", f"{MEASURE} * 2"), "rev"),
     ("derived_field", _with_field("rev", MEASURE).model_copy(update={"fields": [
-        *_with_field("rev", MEASURE).fields, DatasetField(name="rev2", expression="rev * 2")]}), "rev"),
+        *_with_field("rev", MEASURE).fields, DatasetField(name="rev2", expression="orders.rev * 2")]}), "rev"),
     ("filter", native_orders(filters=[f"{MEASURE} > 100"]), f"{MEASURE} > 100"),
     ("metric", native_orders(metrics=[("s", f"SUM(source.{MEASURE})")]), "s"),
     ("metric_outside_agg", native_orders(metrics=[("t", f"{REVENUE} + MAX(source.{MEASURE})")]), "t"),
@@ -310,7 +326,7 @@ SAVED_READERS: list[tuple[str, SlayerDataset, str]] = [
     ("join_key", native_orders(fields=[*native_orders().fields, _measure_column()], relationships=[
         DatasetRelationship(to="teams", from_columns=[MEASURE], to_columns=["region"])]), MEASURE),
     ("default_time_dimension", native_orders(fields=[*native_orders().fields, DatasetField(
-        name="rev_day", expression=f"DATE({MEASURE})", datatype=DataType.DATE)],
+        name="rev_day", expression=f"CAST({MEASURE} AS DATE)", datatype=DataType.DATE)],
         default_time_dimension="rev_day"), "rev_day"),
 ]
 
@@ -324,7 +340,8 @@ async def test_a_read_of_a_measure_outside_agg_is_refused_at_save(dataset: Slaye
         with pytest.raises(_read_error()) as info:
             await engine.save_dataset(dataset)
         stored = await engine.storage.get_dataset("orders", data_source=DS)
-    assert entity in str(info.value) and MEASURE in str(info.value)
+    assert entity in str(info.value)
+    assert MEASURE in str(info.value)
     assert stored is None
 
 
@@ -336,20 +353,21 @@ async def test_a_document_field_reading_a_measure_is_refused() -> None:
         edited = stored.model_copy(update={"fields": [*stored.fields, DatasetField(name="rev", expression=MEASURE)]})
         with pytest.raises(_read_error()) as info:
             await engine.save_dataset(edited)
-    assert "rev" in str(info.value) and MEASURE in str(info.value)
+    assert "rev" in str(info.value)
+    assert MEASURE in str(info.value)
 
 
 #: Datasets stored unchecked, and a query reading through the reader each holds.
 QUERIED_READERS: list[tuple[str, SlayerDataset, dict[str, Any]]] = [
     ("field", _with_field("rev", MEASURE), {"population": "orders", "dimensions": ["orders.rev"]}),
     ("derived_field", _with_field("rev", MEASURE).model_copy(update={"fields": [
-        *_with_field("rev", MEASURE).fields, DatasetField(name="rev2", expression="rev * 2")]}),
+        *_with_field("rev", MEASURE).fields, DatasetField(name="rev2", expression="orders.rev * 2")]}),
      {"population": "orders", "dimensions": ["orders.rev2"]}),
     ("filter", native_orders(filters=[f"{MEASURE} > 100"]), REVENUE_Q),
     ("metric", native_orders(metrics=[("s", f"SUM(source.{MEASURE})")]),
      {"population": "orders", "metrics": ["orders.s"]}),
     ("default_time_dimension", native_orders(fields=[*native_orders().fields, DatasetField(
-        name="rev_day", expression=f"DATE({MEASURE})", datatype=DataType.DATE)], default_time_dimension="rev_day"),
+        name="rev_day", expression=f"CAST({MEASURE} AS DATE)", datatype=DataType.DATE)], default_time_dimension="rev_day"),
      {"population": "orders", "metrics": ["cumsum(orders.revenue)"],
       "time_dimensions": [{"field": "orders.rev_day", "granularity": "month"}]}),
 ]
@@ -390,12 +408,14 @@ async def test_agg_distinct_of_a_source_measure_is_refused_at_save() -> None:
     async with catalog_engine() as (engine, _):
         with pytest.raises((AggArgumentError, _read_error())) as info:
             await engine.save_dataset(DISTINCT_AGG)
-    assert "DISTINCT" in str(info.value) and MEASURE in str(info.value)
+    assert "DISTINCT" in str(info.value)
+    assert MEASURE in str(info.value)
 
 
 async def test_agg_distinct_of_a_source_measure_is_refused_at_query_time() -> None:
     async with catalog_engine(datasets=(DISTINCT_AGG,)) as (engine, clients):
         with pytest.raises((AggArgumentError, _read_error())) as info:
             await engine.execute({"population": "orders", "metrics": ["orders.d"]})
-    assert "DISTINCT" in str(info.value) and MEASURE in str(info.value)
+    assert "DISTINCT" in str(info.value)
+    assert MEASURE in str(info.value)
     assert all(c.executed == [] for c in clients)

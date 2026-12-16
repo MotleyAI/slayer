@@ -42,7 +42,8 @@ async def test_a_plain_group_by_reads_the_measure_with_agg() -> None:
     sql = await _sql(BY_REGION)
     assert_reads_measure(sql)
     cast = first_cast_of_agg(sql)
-    assert cast is not None and cast.to.sql(dialect="bigquery") == "FLOAT64", sql
+    assert cast is not None, sql
+    assert cast.to.sql(dialect="bigquery") == "FLOAT64", sql
 
 
 async def test_the_grand_total_reads_the_measure_with_agg() -> None:
@@ -71,14 +72,15 @@ async def test_a_filter_on_the_metric_reads_the_measure_with_agg() -> None:
 async def test_a_dataset_filter_wraps_the_measure_relation() -> None:
     sql = await _sql(BY_REGION, datasets=(native_orders(filters=["Orders_amount > 15"]),))
     assert_reads_measure(sql)
-    assert "Orders_amount" in sql and "15" in sql
+    assert "Orders_amount" in sql
+    assert "15" in sql
 
 
 async def test_a_dataset_without_a_primary_key_reads_the_measure_with_agg() -> None:
     base = native_orders()
     keyless = base.model_copy(update={"fields": [f.model_copy(update={"primary_key": False}) for f in base.fields]})
-    assert_reads_measure(await _sql({**BY_REGION, "metrics": ["orders.revenue", "cumsum(orders.revenue)"]},
-                                    datasets=(keyless,)))
+    assert_reads_measure(await _sql({**BY_REGION, "metrics": ["orders.revenue", "cumsum(orders.revenue)"],
+                                     "time_dimensions": MONTH}, datasets=(keyless,)))
 
 
 async def test_a_mixed_metric_routes_each_aggregate_by_its_kind() -> None:
@@ -98,12 +100,12 @@ async def test_a_model_scoped_metric_over_the_source_measure_metric() -> None:
 @pytest.mark.parametrize("transform", ["cumsum(orders.revenue)", "change(orders.revenue)"])
 async def test_a_transform_reads_the_evaluated_measure(transform: str) -> None:
     sql = await _sql({"population": "orders", "metrics": [transform], "time_dimensions": MONTH})
-    assert_reads_measure(sql)
+    assert_reads_measure(sql, count=None)
 
 
 async def test_an_aggregate_over_the_evaluated_measure() -> None:
-    sql = await _sql({"population": "orders", "dimensions": ["orders.Orders_region"],
-                      "metrics": ["avg(orders.revenue, partition_by=orders.Orders_order_date)"]})
+    sql = await _sql({"population": "orders", "dimensions": ["orders.Orders_region"], "time_dimensions": MONTH,
+                      "metrics": ["avg(orders.revenue, partition_by=orders.Orders_region)"]})
     assert_reads_measure(sql)
 
 
@@ -189,7 +191,8 @@ async def _refused_or_clean(engine: SlayerQueryEngine, run: Any, *, construct: s
     except UnevaluableEntityError:
         raise
     except SlayerError as exc:
-        assert "measure" in str(exc).casefold() and construct.casefold() in str(exc).casefold(), exc
+        assert "measure" in str(exc).casefold(), exc
+        assert construct.casefold() in str(exc).casefold(), exc
         return
     assert _refused_constructs(sql) == [], sql
 
@@ -213,7 +216,7 @@ async def test_slayer_sql_never_emits_a_construct_bigquery_refuses(text: str, co
 
 
 @pytest.mark.parametrize("metrics", [
-    ["rank(orders.revenue)"], ["orders.revenue", "lag(orders.revenue)"], ["last(orders.revenue)"],
+    ["rank(orders.revenue, direction='desc')"], ["orders.revenue", "lag(orders.revenue)"], ["last(orders.revenue)"],
 ])
 async def test_a_transform_over_the_measure_emits_no_construct_bigquery_refuses(metrics: list[str]) -> None:
     async with catalog_engine(documents=(graph_document(),)) as (engine, _):

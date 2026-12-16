@@ -670,6 +670,26 @@ def source_reader_name(column: str, *, quoted: bool) -> str:
     return f'{SOURCE_READER_PREFIX}"{column}"' if quoted else f"{SOURCE_READER_PREFIX}{column}"
 
 
+#: Runtime-only fields reading a source measure an ``AGG(source.x)`` names (never read outside that ``AGG``).
+SOURCE_MEASURE_READER_PREFIX = "__slayer_measure_"
+
+
+def measure_reader_name(reader: str) -> str:
+    """The measure reader paired with source reader ``reader``."""
+    return SOURCE_MEASURE_READER_PREFIX + reader.removeprefix(SOURCE_READER_PREFIX)
+
+
+def read_by_reader(reader: str) -> tuple[str, bool] | None:
+    """``(column, quoted)`` a source or measure reader named ``reader`` reads as written; ``None`` for another
+    field."""
+    prefix = next((p for p in (SOURCE_READER_PREFIX, SOURCE_MEASURE_READER_PREFIX) if reader.startswith(p)), None)
+    if prefix is None:
+        return None
+    written = reader[len(prefix):]
+    quoted = len(written) > 1 and written[0] == written[-1] == '"'
+    return (written[1:-1], True) if quoted else (written, False)
+
+
 def source_reader(dataset: "SlayerDataset", *, qualifier: str, column: str, quoted: bool) -> DatasetField | None:
     """The runtime reader ``qualifier.column`` names on ``dataset`` when ``qualifier`` is the source qualifier."""
     if not is_source_qualifier(qualifier, dataset=dataset):

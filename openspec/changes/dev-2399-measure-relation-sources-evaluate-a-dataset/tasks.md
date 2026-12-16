@@ -28,24 +28,24 @@
   - the redefined-graph cache scenario;
   - typed refusals for `AGG` of a non-measure and a field reading a measure;
   - a catalog-typed metric via `inspect` and via SLayer SQL discovery.
-- [ ] 2.7 Update the scenarios of `models/semantic-model-documents` and `queries/model-scoped-metrics` in existing tests (`tests/test_dev2394_source_measures.py`, `tests/test_dev2243_corpus.py`, `tests/test_saves_revalidate.py`) only after the user approves each test file's change. Verify: the approval is recorded on DEV-2399.
+- [x] 2.7 Update the scenarios of `models/semantic-model-documents` and `queries/model-scoped-metrics` in existing tests (`tests/test_dev2394_source_measures.py`, `tests/test_dev2243_corpus.py`, `tests/test_saves_revalidate.py`) only after the user approves each test file's change. Verify: the approval is recorded on DEV-2399.
 
 ## 3. Implementation (pr-implement)
 
-- [ ] 3.1 Dialect measure-relation hook in `slayer/sql/dialects/base.py` + `bigquery.py` (canonical-form check, catalog request as `exp.Command`, query-cache flag); verify 2.1 and 2.5 pass.
-- [ ] 3.2 `parse_source` refusal; verify 2.2 passes.
-- [ ] 3.3 Catalog read through `SqlClient` and its resolution into the source bundle, cached by (datasource, graph, `start_node`, flatten); verify the discovery tests of 2.3 pass.
-- [ ] 3.4 The new source-measure key kind, binding, and the rule-9 reader check (save via `CLIENT_SOURCE`, query-time backstop); load warnings and reasons per engine and source form; verify 2.3 passes.
-- [ ] 3.5 Rendering, wrappers, the single-level producer body across joins, and the fail-closed constructs; verify 2.4 passes.
-- [ ] 3.6 SLayer SQL measure-column types from the catalog; verify the SLayer SQL test of 2.6 passes.
-- [ ] 3.7 Raise the `sqlalchemy-bigquery` pin to `>=1.13` in `pyproject.toml` and update `poetry.lock`; verify `poetry check`.
-- [ ] 3.8 Run the live BigQuery suite locally (`GCP_PROJECT_ID=motley-test poetry run pytest tests/integration/test_integration_bigquery.py -m integration`); verify 2.6 passes.
+- [x] 3.1 Dialect measure-relation hook in `slayer/sql/dialects/base.py` + `bigquery.py` (canonical-form check, catalog request as `exp.Command`, query-cache flag); verify 2.1 and 2.5 pass.
+- [x] 3.2 `parse_source` refusal; verify 2.2 passes.
+- [x] 3.3 Catalog read through `SqlClient` and its resolution into the source bundle, cached by (datasource, graph, `start_node`, flatten); verify the discovery tests of 2.3 pass.
+- [x] 3.4 The new source-measure key kind, binding, and the rule-9 reader check (save via `CLIENT_SOURCE`, query-time backstop); load warnings and reasons per engine and source form; verify 2.3 passes.
+- [x] 3.5 Rendering, wrappers, the single-level producer body across joins, and the fail-closed constructs; verify 2.4 passes.
+- [x] 3.6 SLayer SQL measure-column types from the catalog; verify the SLayer SQL test of 2.6 passes.
+- [x] 3.7 Raise the `sqlalchemy-bigquery` pin to `>=1.13` in `pyproject.toml` and update `poetry.lock`; verify `poetry check`.
+- [x] 3.8 Run the live BigQuery suite locally (`GCP_PROJECT_ID=motley-test poetry run pytest tests/integration/test_integration_bigquery.py -m integration`); verify 2.6 passes.
 
 ## 4. Docs (pr-implement)
 
-- [ ] 4.1 New page `docs/interfaces/engine-compliance.md`: for each engine probed (BigQuery, Snowflake 10.44.101, DuckDB `yardstick` on DuckDB 1.5.2, Databricks from its docs, Spark 4.2.1/4.3.0, Oracle 26ai Free 23.26.4), give the object, its evaluator, a verdict on each Ossie condition 1–4 with the evidence and numbers (design.md Context), and the BigQuery caveats (edition, KEY uniqueness, cache). Add it to the `zensical.toml` nav. Verify: the docs nav check passes.
-- [ ] 4.2 Update `docs/concepts/semantic-models.md` (the source-measure paragraphs), the model-scoped metrics page, and the BigQuery section of `docs/database-support.md` to describe supported sources and link the new page. Verify: `tests/test_doc_examples.py` passes.
+- [x] 4.1 New page `docs/interfaces/engine-compliance.md`: for each engine probed (BigQuery, Snowflake 10.44.101, DuckDB `yardstick` on DuckDB 1.5.2, Databricks from its docs, Spark 4.2.1/4.3.0, Oracle 26ai Free 23.26.4), give the object, its evaluator, a verdict on each Ossie condition 1–4 with the evidence and numbers (design.md Context), and the BigQuery caveats (edition, KEY uniqueness, cache). Add it to the `zensical.toml` nav. Verify: the docs nav check passes.
+- [x] 4.2 Update `docs/concepts/semantic-models.md` (the source-measure paragraphs), the model-scoped metrics page, and the BigQuery section of `docs/database-support.md` to describe supported sources and link the new page. Verify: `tests/test_doc_examples.py` passes.
 
 ## 5. Gates
 
-- [ ] 5.1 Run the enforcement bundle (`poetry run la-arch-check`, LikeC4 validate, `la-typecheck`), `poetry run ruff check slayer/ tests/`, and the local test scope; verify all green.
+- [x] 5.1 Run the enforcement bundle (`poetry run la-arch-check`, LikeC4 validate, `la-typecheck`), `poetry run ruff check slayer/ tests/`, and the local test scope; verify all green.

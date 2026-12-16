@@ -22,8 +22,8 @@ from sqlglot.tokenizer_core import TokenType
 from slayer.core.errors import agg_in_field_text
 from slayer.core.syntax import filtered_spans
 
-__all__ = ["PORTABLE_DIALECT", "SOURCE_MEASURE_REASON", "SQLGLOT_DIALECTS", "agg_arguments", "agg_calls", "columns",
-           "is_agg_call", "parse_ossie_sql", "portable_construct_problem", "portable_problem", "reads_source_measure",
+__all__ = ["PORTABLE_DIALECT", "SQLGLOT_DIALECTS", "agg_arguments", "agg_calls", "columns",
+           "distinct_source_agg", "is_agg_call", "parse_ossie_sql", "portable_construct_problem", "portable_problem", "reads_source_measure",
            "foreign_qualifiers", "nonportable_qualifiers", "semantic_errors", "source_measure", "unwindowed_aggregates", "validity_warnings"]
 
 PORTABLE_DIALECT = "OSSIE_SQL_2026"
@@ -341,9 +341,15 @@ def source_measure(args: list[exp.Expr]) -> exp.Column | None:
     return arg
 
 
-#: Why SLayer cannot evaluate ``AGG(source.measure)`` (Ossie Metric Scoping, rule 9).
-SOURCE_MEASURE_REASON = ("evaluates a measure of its source with AGG(source.<measure>), which SLayer cannot evaluate yet: "
-                         "SLayer's sources expose no measure columns")
+def distinct_source_agg(text: str | None) -> str | None:
+    """The column of the first ``AGG(DISTINCT source.<column>)`` in portable ``text``, else ``None``."""
+    tree, _ = parse_ossie_sql(text, PORTABLE_DIALECT) if text else (None, None)
+    for _, args in agg_calls(tree) if tree is not None else ():
+        inner = args[0].expressions if len(args) == 1 and isinstance(args[0], exp.Distinct) else []
+        found = source_measure(list(inner))
+        if found is not None:
+            return found.name
+    return None
 
 
 def reads_source_measure(text: str | None) -> bool:

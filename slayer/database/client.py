@@ -13,7 +13,7 @@ import weakref
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
 
 import sqlalchemy as sa
 import sqlalchemy.exc
@@ -50,7 +50,9 @@ from slayer.database.errors import (
 )
 from slayer.sql import connection_policy
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
-from slayer.sql.dialects.base import ExplainStatements, ServerProfile, describe_type_name_code
+from slayer.sql.dialects.base import (
+    ExplainStatements, MeasureRelation, MeasureRelationColumn, ServerProfile, describe_type_name_code,
+)
 from slayer.sql.dialects.connection import DEFAULT_CONNECT_TIMEOUT
 from slayer.sql.dialects.drivers import load_driver, plugin_errors
 from slayer.sql.dialects.schema_names import location_of_legacy_token
@@ -130,27 +132,30 @@ def _is_read(statement: Expr, *, glot: SqlglotDialect) -> bool:
 
 def _non_read_refusal(
     sql: str, *, tokens: list[Token], leads: list[tuple[str, ...]], glot: SqlglotDialect,
-) -> str | None:
-    """Why ``sql`` is not reads only, or ``None`` when every statement parses as a read."""
+) -> tuple[str | None, list[Expr]]:
+    """Why ``sql`` is not reads only (``None`` when every statement parses as a read), and its parsed statements."""
     if any(comment.startswith(_EXECUTABLE_COMMENTS) for token in tokens for comment in token.comments):
-        return "it refuses executable comments (/*! … */), which MySQL runs"
+        return "it refuses executable comments (/*! … */), which MySQL runs", []
     try:
         statements = [statement for statement in glot.parse(sql) if statement is not None]
         refused = next((i for i, statement in enumerate(statements) if not _is_read(statement, glot=glot)), None)
     except SqlglotError as exc:
-        return f"it cannot classify this text as reads: {str(exc).splitlines()[0].rstrip('.')}"
+        return f"it cannot classify this text as reads: {str(exc).splitlines()[0].rstrip('.')}", []
     if not statements:
-        return "it holds no statement to classify as a read"
+        return "it holds no statement to classify as a read", []
     if refused is None:
-        return None
+        return None, statements
     if len(statements) != len(leads):
-        return "it cannot tell this text's statements apart to classify them as reads"
-    return f"it refuses this {leads[refused][0]} statement and sends only statements that read"
+        return "it cannot tell this text's statements apart to classify them as reads", statements
+    return f"it refuses this {leads[refused][0]} statement and sends only statements that read", statements
 
 
-def admit_statement(sql: str, *, dialect: SqlDialect, writes_allowed: bool = False) -> bool:
+def admit_statement(
+    sql: str, *, dialect: SqlDialect, writes_allowed: bool = False, options: dict[str, Any] | None = None,
+) -> bool:
     """Refuse session and transaction statements in ``sql``, and, unless ``writes_allowed``, any text that does
-    not parse as reads; return whether it does anything but read."""
+    not parse as reads; return whether it does anything but read. ``options`` receives the dialect's execution
+    options for its statements."""
     glot = SqlglotDialect.get_or_raise(dialect.sqlglot_name)
     try:
         tokens = glot.tokenize(sql)
@@ -166,9 +171,12 @@ def admit_statement(sql: str, *, dialect: SqlDialect, writes_allowed: bool = Fal
             )
     if any(lead[0] == "EXPLAIN" for lead in leads):  # MySQL parses EXPLAIN <table> as a DESCRIBE
         raise WriteStatementRefused("The SQL client refuses EXPLAIN statements: a plan goes through explain().")
-    refusal = _non_read_refusal(sql, tokens=tokens, leads=leads, glot=glot)
+    refusal, statements = _non_read_refusal(sql, tokens=tokens, leads=leads, glot=glot)
     if refusal is not None and not writes_allowed:
         raise WriteStatementRefused(f"The SQL client refuses this text: {refusal}.")
+    if options is not None:
+        for statement in statements:
+            options.update(dialect.statement_execution_options(statement))
     return refusal is not None
 
 
@@ -347,10 +355,12 @@ def _rows_as_dicts(result: Any) -> list[dict[str, Any]]:
     return [dict(zip(keys, row)) for row in result.fetchall()]
 
 
-def sql_dataset_trial_query(sql: str, *, dialect: SqlDialect) -> exp.Select:
-    """The zero-row trial of read-only dataset ``sql``; anything else raises."""
+def sql_dataset_trial_query(sql: str, *, dialect: SqlDialect, columns: bool = True) -> exp.Select:
+    """The zero-row trial of read-only dataset ``sql``, projecting its columns unless ``columns`` is false (a measure
+    relation, whose measures no statement may return); anything else raises."""
     inner = parse_query(sql=sql, target_dialect=dialect)
-    return exp.select("*").from_(inner.subquery("_sd_validate")).where(
+    projection = exp.Star() if columns else exp.alias_(exp.Literal.number(1), "_sd_row")
+    return exp.select(projection).from_(inner.subquery("_sd_validate")).where(
         exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(0)))
 
 
@@ -368,14 +378,14 @@ def classify_dataset_sql(sql: str, *, dialect: str | None = None) -> str:
     return "read_only" if is_read_only_query(tree) else "modifying"
 
 
-def _exec_verbatim(conn, sql: str) -> Any:
-    """Run rendered SQL verbatim: no bind-param or ``%`` reinterpretation."""
-    return conn.exec_driver_sql(sql, execution_options={"no_parameters": True})
+def _exec_verbatim(conn, sql: str, options: Mapping[str, Any] | None = None) -> Any:
+    """Run rendered SQL verbatim: no bind-param or ``%`` reinterpretation; ``options``: the dialect's own."""
+    return conn.exec_driver_sql(sql, execution_options={"no_parameters": True, **(options or {})})
 
 
-async def _exec_verbatim_async(conn, sql: str) -> Any:
+async def _exec_verbatim_async(conn, sql: str, options: Mapping[str, Any] | None = None) -> Any:
     """Async sibling: the one verbatim door for async execution paths."""
-    return await conn.exec_driver_sql(sql, execution_options={"no_parameters": True})
+    return await conn.exec_driver_sql(sql, execution_options={"no_parameters": True, **(options or {})})
 
 
 def _skip(datasource_name: str, timeout_seconds: int, reason: str) -> StatementTimeoutSkippedWarning:
@@ -727,6 +737,13 @@ class ExecutionResult(BaseModel):
 
 
 @runtime_checkable
+class MeasureCatalogClient(Protocol):
+    """A client that reads a measure relation's catalog: an optional capability beside ``SqlClient``."""
+
+    async def describe_measure_relation(self, relation: MeasureRelation) -> list[MeasureRelationColumn]: ...
+
+
+@runtime_checkable
 class SqlClient(Protocol):
     """Everything SLayer asks of one datasource's database: statements, live metadata, lifecycle.
 
@@ -1057,16 +1074,19 @@ class SlayerSQLClient:
         timeout_seconds: int = 120,
     ) -> ExecutionResult:
         """Execute SQL asynchronously; a statement other than a read is refused (writes only into memory)."""
-        writes = admit_statement(sql, dialect=self._dialect, writes_allowed=self._in_memory())
-        return await self._typed_execute(sql=sql, timeout_seconds=timeout_seconds, writes=writes)
+        options: dict[str, Any] = {}
+        writes = admit_statement(sql, dialect=self._dialect, writes_allowed=self._in_memory(), options=options)
+        return await self._typed_execute(sql=sql, timeout_seconds=timeout_seconds, writes=writes, options=options)
 
     @probes.probe(
         name="db.execute", extract=_db_probe_attributes,
         result=_returned_rows,
     )
-    async def _typed_execute(self, *, sql: str, timeout_seconds: int, writes: bool) -> ExecutionResult:
+    async def _typed_execute(
+        self, *, sql: str, timeout_seconds: int, writes: bool, options: Mapping[str, Any] | None = None,
+    ) -> ExecutionResult:
         try:
-            return await self._execute(sql=sql, timeout_seconds=timeout_seconds, writes=writes)
+            return await self._execute(sql=sql, timeout_seconds=timeout_seconds, writes=writes, options=options)
         except Exception as exc:
             await self._typed(exc)
             raise
@@ -1077,6 +1097,7 @@ class SlayerSQLClient:
         sql: str,
         timeout_seconds: int,
         writes: bool,
+        options: Mapping[str, Any] | None = None,
     ) -> ExecutionResult:
         async_engine = self._async_engine_here()
         db_type = self.datasource.type
@@ -1089,6 +1110,7 @@ class SlayerSQLClient:
                 datasource_name=self.datasource.name,
                 transaction_local=self.datasource.transaction_pooler,
                 writes=writes,
+                options=options,
             )
         return await _execute_with_retry_threaded(
             sql=sql,
@@ -1099,6 +1121,7 @@ class SlayerSQLClient:
             transaction_local=self.datasource.transaction_pooler,
             writes=writes,
             run=self._blocking,
+            options=options,
         )
 
     async def explain(self, statements: ExplainStatements, timeout_seconds: int = 120) -> ExecutionResult:
@@ -1129,6 +1152,17 @@ class SlayerSQLClient:
         return await _retry_with_backoff(
             sql=statements.statement, do_call=call, max_attempts=3, initial_delay=1.0, max_delay=10.0,
         )
+
+    async def describe_measure_relation(self, relation: MeasureRelation) -> list[MeasureRelationColumn]:
+        """The engine's description of ``relation``'s columns: the dialect's catalog statement, read as one cell."""
+        statement = self._dialect.measure_catalog_statement(relation).sql(dialect=self._dialect.sqlglot_name)
+        options: dict[str, Any] = {}
+        result = await self._typed_execute(sql=statement, timeout_seconds=_TYPE_PROBE_TIMEOUT_SECONDS, writes=False,
+                                           options=options)
+        cells = [value for row in result.rows[:1] for value in row.values()]
+        if not cells or not isinstance(cells[0], str):
+            raise ValueError(f"the catalog returned no description of graph {relation.graph!r}")
+        return self._dialect.measure_catalog_columns(cells[0])
 
     async def get_result_column_types(self, sql: str) -> dict[str, ResultColumnType]:
         """The SLayer type and database type name of each of ``sql``'s result columns."""
@@ -1345,16 +1379,20 @@ class SlayerSQLClient:
         runs here, discarding only the sync engine on auth failure. Either way, idle connections holding a
         local database file are released on return.
         """
-        writes = admit_statement(sql, dialect=self._dialect, writes_allowed=self._in_memory())
+        options: dict[str, Any] = {}
+        writes = admit_statement(sql, dialect=self._dialect, writes_allowed=self._in_memory(), options=options)
         if self._async_url() is not None:
-            return run_sync(self._execute_bridged(sql=sql, timeout_seconds=timeout_seconds, writes=writes))
-        return self._typed_execute_sync(sql=sql, timeout_seconds=timeout_seconds, writes=writes)
+            return run_sync(self._execute_bridged(sql=sql, timeout_seconds=timeout_seconds, writes=writes,
+                                                  options=options))
+        return self._typed_execute_sync(sql=sql, timeout_seconds=timeout_seconds, writes=writes, options=options)
 
     @probes.probe(
         name="db.execute", extract=_db_probe_attributes,
         result=_returned_rows,
     )
-    def _typed_execute_sync(self, *, sql: str, timeout_seconds: int, writes: bool) -> ExecutionResult:
+    def _typed_execute_sync(
+        self, *, sql: str, timeout_seconds: int, writes: bool, options: Mapping[str, Any] | None = None,
+    ) -> ExecutionResult:
         try:
             return _execute_with_retry_sync(
                 sql=sql,
@@ -1364,6 +1402,7 @@ class SlayerSQLClient:
                 datasource_name=self.datasource.name,
                 transaction_local=self.datasource.transaction_pooler,
                 writes=writes,
+                options=options,
             )
         except Exception as exc:
             self._discard_sync_engine_on_auth_failure(exc)
@@ -1372,9 +1411,11 @@ class SlayerSQLClient:
             if self._sync_engine is not None and self._sync_engine_owner == "factory":
                 engine_factory.release_idle(self._sync_engine)
 
-    async def _execute_bridged(self, *, sql: str, timeout_seconds: int, writes: bool) -> ExecutionResult:
+    async def _execute_bridged(
+        self, *, sql: str, timeout_seconds: int, writes: bool, options: Mapping[str, Any] | None = None,
+    ) -> ExecutionResult:
         try:
-            return await self._typed_execute(sql=sql, timeout_seconds=timeout_seconds, writes=writes)
+            return await self._typed_execute(sql=sql, timeout_seconds=timeout_seconds, writes=writes, options=options)
         finally:
             await asyncio.shield(self.release_local_connections())
 
@@ -1620,12 +1661,13 @@ async def _execute_with_retry_async(
     max_attempts: int = 3,
     initial_delay: float = 1.0,
     max_delay: float = 10.0,
+    options: Mapping[str, Any] | None = None,
 ) -> ExecutionResult:
     return await _retry_with_backoff(
         sql=sql,
         do_call=lambda: _execute_sql_async(
             sql=sql, engine=engine, db_type=db_type, timeout_seconds=timeout_seconds,
-            datasource_name=datasource_name, transaction_local=transaction_local, writes=writes,
+            datasource_name=datasource_name, transaction_local=transaction_local, writes=writes, options=options,
         ),
         writes=writes,
         max_attempts=max_attempts,
@@ -1642,6 +1684,7 @@ async def _execute_sql_async(
     datasource_name: str | None = None,
     transaction_local: bool = False,
     writes: bool = False,
+    options: Mapping[str, Any] | None = None,
 ) -> ExecutionResult:
     _t = timing.start()
     async with engine.connect() as conn:
@@ -1656,8 +1699,10 @@ async def _execute_sql_async(
             _t = timing.start()
             dialect = dialect_for_ds_type(db_type)
             json_text = connection_policy.keeps_json_text(conn.dialect)
+            if options:
+                dialect.forward_execution_options(conn.dialect)
             with _reading_results(dialect, json_text=json_text):
-                result = await _exec_verbatim_async(conn, sql)
+                result = await _exec_verbatim_async(conn, sql, options)
                 rows = _fetch_rows(result, dialect=dialect, json_text=json_text)
             if writes or not result.returns_rows:
                 await conn.commit()
@@ -1680,6 +1725,7 @@ async def _execute_with_retry_threaded(
     run: Callable[..., Awaitable[Any]] = _run_sync_in_thread,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] | None = None,
+    options: Mapping[str, Any] | None = None,
 ) -> ExecutionResult:
     return await _retry_with_backoff(
         sql=sql,
@@ -1692,6 +1738,7 @@ async def _execute_with_retry_threaded(
             datasource_name=datasource_name,
             transaction_local=transaction_local,
             writes=writes,
+            options=options,
         ),
         writes=writes,
         max_attempts=max_attempts,
@@ -1716,6 +1763,7 @@ def _execute_with_retry_sync(
     max_delay: float = 10.0,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] | None = None,
+    options: Mapping[str, Any] | None = None,
 ) -> ExecutionResult:
     _check_max_attempts(max_attempts)
 
@@ -1728,6 +1776,7 @@ def _execute_with_retry_sync(
             datasource_name=datasource_name,
             transaction_local=transaction_local,
             writes=writes,
+            options=options,
         )
 
     delay, started = initial_delay, clock()
@@ -1753,6 +1802,7 @@ def _execute_sql_sync(
     datasource_name: str | None = None,
     transaction_local: bool = False,
     writes: bool = False,
+    options: Mapping[str, Any] | None = None,
 ) -> ExecutionResult:
     dialect = dialect_for_ds_type(db_type)
     with engine.connect() as conn, _statement_timeout(
@@ -1761,8 +1811,10 @@ def _execute_sql_sync(
         transaction_local=transaction_local,
     ) as skipped:
         json_text = connection_policy.keeps_json_text(conn.dialect)
+        if options:
+            dialect.forward_execution_options(conn.dialect)
         with _reading_results(dialect, json_text=json_text):
-            result = _exec_verbatim(conn=conn, sql=sql)
+            result = _exec_verbatim(conn=conn, sql=sql, options=options)
             rows = _fetch_rows(result, dialect=dialect, json_text=json_text)
         if writes or not result.returns_rows:
             conn.commit()
@@ -1976,6 +2028,11 @@ class DelegatingSqlClient:
 
     async def get_result_column_types(self, sql: str) -> dict[str, ResultColumnType]:
         return await self.inner.get_result_column_types(sql)
+
+    async def describe_measure_relation(self, relation: MeasureRelation) -> list[MeasureRelationColumn]:
+        if not isinstance(self.inner, MeasureCatalogClient):
+            raise TypeError(f"the wrapped client {type(self.inner).__name__} does not describe measure relations")
+        return await self.inner.describe_measure_relation(relation)
 
     async def server_profile(self) -> ServerProfile:
         return await self.inner.server_profile()

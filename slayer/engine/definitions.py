@@ -23,9 +23,11 @@ from slayer.core.models import (
     DatasetField,
     SlayerDataset,
     is_source_qualifier as _is_source_qualifier,
+    measure_reader_name,
     source_reader,
     source_reader_name,
 )
+from slayer.core.source_measures import MeasureRelation
 from slayer.core.relationship_walker import dataset_field_element, dataset_field_type
 from slayer.core.scope import DatasetScope
 from slayer.core.syntax import DottedRef, Ref, parse_expr, walk_parsed
@@ -34,6 +36,7 @@ from slayer.engine.elaborate_env import check_numeric_arguments
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.definitions import check_metric_forms, with_converted_sql
 from slayer.sql.dialects import dialect_for_ds_type, ossie_token
+from slayer.sql.ossie_source import measure_relation_of
 from slayer.sql.render.row_expr import render_row_expression
 from slayer.sql.window_detect import holds_window
 
@@ -61,7 +64,9 @@ def _column_type(dataset: SlayerDataset, *, column: str, live: ColumnTypes) -> D
     return found if found is not None else DataType.OPAQUE
 
 
-def _reader(dataset: SlayerDataset, *, name: str, column: str, quoted: bool, live: ColumnTypes) -> DatasetField:
+def _reader(
+    dataset: SlayerDataset, *, name: str, column: str, quoted: bool, live: ColumnTypes, native: str | None = None,
+) -> DatasetField:
     spelled = f'"{column}"' if quoted else column
     datatype = _column_type(dataset, column=column, live=live)
     declared = next((c for c in dataset.fields if c.is_physical_reader and c.physical_name == column), None)
@@ -69,7 +74,7 @@ def _reader(dataset: SlayerDataset, *, name: str, column: str, quoted: bool, liv
     return DatasetField.model_construct(
         name=name, expression=spelled, hidden=True, datatype=datatype,
         element_type=element if datatype is DataType.ARRAY else None,
-    ).with_native(spelled)
+    ).with_native(native or spelled)
 
 
 def portable_columns(text: str, *, dataset: SlayerDataset) -> list[str]:
@@ -84,15 +89,15 @@ def portable_columns(text: str, *, dataset: SlayerDataset) -> list[str]:
     return out
 
 
-def _metric_source_columns(dataset: SlayerDataset) -> list[tuple[str, bool]]:
-    """``(column, quoted)`` for each ``source.column`` the dataset's metrics read."""
-    out: list[tuple[str, bool]] = []
+def _metric_source_columns(dataset: SlayerDataset) -> list[tuple[str, bool, bool]]:
+    """``(column, quoted, in AGG)`` for each ``source.column`` the dataset's metrics read."""
+    out: list[tuple[str, bool, bool]] = []
     for metric in dataset.metrics:
         try:
             parsed = parse_expr(metric.text)
         except Exception:  # noqa: BLE001 — binding reports it
             continue
-        out += [(n.parts[1], n.quoted_at(1)) for n in walk_parsed(parsed)
+        out += [(n.parts[1], n.quoted_at(1), n.evaluated) for n in walk_parsed(parsed)
                 if isinstance(n, DottedRef) and len(n.parts) == 2 and _is_source_qualifier(n.parts[0], dataset=dataset)]
     return out
 
@@ -101,7 +106,7 @@ def needs_live_types(dataset: SlayerDataset, *, ds_type: str | None) -> bool:
     """Whether a portable definition or a metric of ``dataset`` reads a source column no physical reader declares."""
     token = ossie_token(ds_type)
     declared = {c.physical_name for c in dataset.fields if c.is_physical_reader}
-    columns = [column for column, _ in _metric_source_columns(dataset)]
+    columns = [column for column, _, _ in _metric_source_columns(dataset)]
     for c in dataset.fields:
         if c.resolved or c.expression is None or dialect_entries(c.expression, token):
             continue
@@ -282,15 +287,20 @@ def _resolved_field(
 
 
 def _metric_readers(dataset: SlayerDataset, *, live: ColumnTypes, ds_type: str | None) -> list[DatasetField]:
-    """A reader per ``source.column``: a quoted leaf exactly, an unquoted one as the datasource folds it."""
-    fold = dialect_for_ds_type(ds_type).unquoted_identifier
+    """A reader per ``source.column``: a quoted leaf exactly, an unquoted one as the datasource folds it; on a measure
+    relation, a measure reader too per ``AGG(source.column)``."""
+    dialect = dialect_for_ds_type(ds_type)
+    measured = isinstance(measure_relation_of(dataset, dialect=dialect), MeasureRelation)
     taken = {c.name for c in dataset.fields}
     out: dict[str, DatasetField] = {}
-    for column, quoted in _metric_source_columns(dataset):
+    for column, quoted, in_agg in _metric_source_columns(dataset):
         name = source_reader_name(column, quoted=quoted)
-        if name not in taken and name not in out:
-            exact = column if quoted else fold(column)
-            out[name] = _reader(dataset, name=name, column=exact, quoted=True, live=live)
+        names = [name, measure_reader_name(name)] if in_agg and measured else [name]
+        exact = column if quoted else dialect.unquoted_identifier(column)
+        native = exp.column(exp.to_identifier(exact, quoted=True)).sql(dialect=dialect.sqlglot_name)
+        for reader in names:
+            if reader not in taken and reader not in out:
+                out[reader] = _reader(dataset, name=reader, column=exact, quoted=True, live=live, native=native)
     return list(out.values())
 
 

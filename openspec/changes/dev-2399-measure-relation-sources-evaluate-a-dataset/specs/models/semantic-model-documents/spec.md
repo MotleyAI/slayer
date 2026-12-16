@@ -3,8 +3,9 @@
 ### Requirement: Entities SLayer cannot evaluate yet still load
 A field or metric of a valid document whose expression SLayer cannot evaluate yet SHALL load with a structured load warning naming the entity and the reason. The warning SHALL be visible on `inspect`, `datasets_summary` and search results, and reported by `slayer import-osi`. These entities are:
 - a model-scoped metric reading a field unqualified or outside an aggregate;
-- an expression whose runnable form SLayer's expression reader cannot parse (for example a subquery);
+- an expression whose runnable form SLayer's expression reader cannot parse (for example parentheses nested past the reader's depth limit);
 - a dataset-scoped metric that evaluates a measure of its dataset's source with `AGG(source.measure)`, where the dataset's engine or source is not a supported measure relation (`compatibility/measure-relation-sources`). Its reason names the engine or the unsupported source form. Ossie requires a consumer to reject `AGG` on a column that is not a measure, and never to replace it with an ordinary aggregate;
+- a dataset-scoped metric whose only runnable form is a non-portable entry qualifying a name by another dataset or by a name the document does not declare (Ossie makes such an entry a warning, not an error);
 - any model-scoped metric that reaches such an entity, directly through `AGG(d.m)` or transitively through other model-scoped metrics. Its warning SHALL name the dependency chain.
 
 Every query reading the entity SHALL fail with a typed error naming it and the reason; no other entity SHALL be affected. A save SLayer authors that adds or changes a definition to one SLayer cannot evaluate SHALL be refused with that typed error. An unchanged entity that loaded with a warning SHALL survive saves of other parts of its document.
@@ -16,12 +17,16 @@ A window function SHALL NOT make an entity one SLayer cannot evaluate: a windowe
 - **THEN** the document loads with no warning on either, `slayer import-osi` reports neither as not evaluable, and queries reading `sales.running_total` and `running` return their values; neither fails
 
 #### Scenario: An expression SLayer cannot parse loads not evaluable
-- **WHEN** a document declares a field `flag` with expression `(SELECT 1)` beside a field `amount`
+- **WHEN** a document declares a field `flag` whose expression is `amount` inside 100 nested parentheses, beside a field `amount`
 - **THEN** the document loads, `inspect` shows a warning on `flag` naming the parse failure, `slayer import-osi` reports `flag` as not evaluable, a query of `sum(sales.amount)` succeeds, and a query reading `sales.flag` fails with a typed error naming `flag`
 
 #### Scenario: SQL keywords inside literals stay evaluable
 - **WHEN** a document declares a field `kind` with expression `CASE WHEN status IN ('select', 'from') THEN 'where' END`
 - **THEN** `kind` loads with no load warning and a query reading it succeeds
+
+#### Scenario: A vendor metric naming another dataset loads not evaluable
+- **WHEN** upstream's harvested document whose dataset `orders` declares the metric `total` with only the entry `{dialect: DATABRICKS, expression: "SUM(customers.id)"}`, and no relationship, is imported, stored, loaded, saved unchanged and exported
+- **THEN** each step succeeds and reproduces the text, `slayer import-osi` reports `orders.total` as not evaluable, and a query reading `orders.total` fails with a typed error naming it
 
 #### Scenario: A source-measure metric loads and fails only when read
 - **WHEN** a document on a DuckDB datasource declares, in dataset `orders`, the metrics `revenue_total` (`AGG(source.revenue)`) and `order_count` (`COUNT(*)`)

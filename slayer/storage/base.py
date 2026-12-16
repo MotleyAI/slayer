@@ -59,10 +59,11 @@ from slayer.core.errors import (
     TimeSpineError,
     UnknownGranularityError,
 )
+from slayer.core.source_measures import MeasureRelation
 from slayer.engine.definitions import check_portable_fields
 from slayer.engine.field_dependency import (
     check_dataset_filters, check_evaluated_metrics, check_field_agg, check_metric_filters, check_metric_fractions,
-    check_model_metric_filters, validate_derived_fields, warn_broken_dependents,
+    check_model_metric_filters, check_source_measures, validate_derived_fields, warn_broken_dependents,
 )
 from slayer.core.relationship_walker import edges_between, unique_key_sets
 from slayer.core.names import folded_collisions
@@ -145,9 +146,10 @@ from slayer.storage.legacy_alias_rewrite import (
     extract_dunder_chains,
     mode_a_surface_texts,
 )
-from slayer.database.client import SqlClient
+from slayer.database.client import MeasureCatalogClient, SqlClient
 from slayer.sql.definitions import check_forms, with_converted_sql
 from slayer.sql.dialects import dialect_for_ds_type, ossie_token
+from slayer.sql.ossie_source import measure_relation_of
 from slayer.sql.mode_a_variables import check_placeholders
 from slayer.storage.extension_fields import holds_removed_forms, inline_extension_fields, without_extension_fields
 from slayer.storage.qualified_references import qualified_stages, stage_readings
@@ -165,8 +167,8 @@ from slayer.storage.semantic_model_edits import UNSET, MetricSpec, edited_docume
 from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.portable_sql import portable_expression
 from slayer.storage.semantic_models import (
-    Decomposition, DocumentIndex, Ignored, build_index, checked_document, decompose, expression_datasets, metric_graph,
-    unevaluable_targets,
+    Decomposition, DocumentIndex, Ignored, build_index, check_document_sources, checked_document, decompose,
+    expression_datasets, metric_graph, unevaluable_targets,
 )
 from slayer.storage.folder_documents import (
     BATCH, Batch, FolderDocuments, Reading, StaleBatch, dataset_file_patch, document_text, merged_document, move_datasets, placed_split,
@@ -269,6 +271,25 @@ class LiveRefinementRequiredError(ValueError):
 
 # The loading query engine's client source, set by its storage view around each call it delegates.
 CLIENT_SOURCE: ContextVar[ClientSource | None] = ContextVar("CLIENT_SOURCE", default=None)
+
+
+async def _check_live_source_measures(dataset: SlayerDataset, *, datasource: DatasourceConfig | None) -> None:
+    """Ossie rule 9 against a measure relation's catalog, read through the loading engine's client
+    (``CLIENT_SOURCE``); skipped without a client or when the read fails, as every query checks it again."""
+    client_source = CLIENT_SOURCE.get()
+    if client_source is None or datasource is None or dataset.source_queries:
+        return
+    relation = measure_relation_of(dataset, dialect=dialect_for_ds_type(datasource.type))
+    if not isinstance(relation, MeasureRelation):
+        return
+    client = client_source(datasource)
+    if not isinstance(client, MeasureCatalogClient):
+        return
+    try:
+        catalog = await client.describe_measure_relation(relation)
+    except Exception:  # noqa: BLE001 — an unreachable catalog defers the check to query time
+        return
+    check_source_measures(dataset, columns=catalog)
 
 
 def _inverse_survivor(
@@ -1525,10 +1546,13 @@ class StorageBackend(ABC):
         validate_derived_fields(dataset=dataset, peers=peers, unloaded=frozenset(e.name for e in unloaded))
         check_dataset_filters(dataset=dataset, reachable=peers,
                               dialect=ossie_token(datasource.type) if datasource is not None else None)
-        check_evaluated_metrics(dataset=dataset, reachable=peers, stored=stored, model_metrics={
-            m.name for m in await self.list_model_scoped_metrics(dataset.data_source)})
+        check_evaluated_metrics(
+            dataset=dataset, reachable=peers, stored=stored,
+            dialect=dialect_for_ds_type(datasource.type if datasource is not None else None),
+            model_metrics={m.name for m in await self.list_model_scoped_metrics(dataset.data_source)})
         check_metric_filters(dataset=dataset, reachable=peers,
                              dialect=dialect_for_ds_type(datasource.type if datasource is not None else None).sqlglot_name)
+        await _check_live_source_measures(dataset, datasource=datasource)
         self._validate_relationship_edges(dataset, peers=peers)
         await self._validate_aggregations(dataset)
         await self._validate_field_granularities(dataset)
@@ -1980,6 +2004,8 @@ class StorageBackend(ABC):
         else:
             text_read = text
         doc = checked_document(text=text_read, name=name)
+        datasource = await self.get_datasource(data_source)
+        check_document_sources(doc, ds_type=datasource.type if datasource is not None else None)
         await self._check_document_namespace(
             name=name, data_source=data_source, datasets=[d.name for d in doc.datasets],
             metrics=[m.name for m in doc.metrics or []],

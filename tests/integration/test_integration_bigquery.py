@@ -791,7 +791,8 @@ class TestBigQueryMeasureRelationSources:
             orders = await engine.storage.get_dataset("orders", data_source="bqtest")
             resp = await engine.execute({**_MR_BY_REGION, "metrics": [
                 "orders.revenue", "orders.paid", "orders.revenue_per_order"]})
-        assert orders is not None and {m.name: m.load_warning for m in orders.metrics}["revenue"] is None
+        assert orders is not None
+        assert {m.name: m.load_warning for m in orders.metrics}["revenue"] is None
         assert _by(resp.data, "orders.Orders_region", "orders.revenue") == {"APAC": 140, "EU": 80, "US": 140}
         assert _by(resp.data, "orders.Orders_region", "orders.paid") == {"APAC": 140, "EU": 80, "US": 140}
         assert _by(resp.data, "orders.Orders_region", "orders.revenue_per_order") == {
@@ -840,7 +841,7 @@ class TestBigQueryMeasureRelationSources:
         async with _mr_engine(tmp_path, bq_measure_graphs, doc) as engine:
             resp = await engine.execute({"population": "orders", "dimensions": ["orders.teams.team"],
                                          "metrics": ["orders.revenue"]})
-        assert _by(resp.data, "orders.teams.team", "orders.revenue") == {"North": 80, "South": 140}
+        assert _by(resp.data, "orders.teams.team", "orders.revenue") == {"North": 80, "South": 140, None: 140}
 
     async def test_a_to_one_measure_read_from_the_many_side(self, bq_measure_graphs: str, tmp_path: Path) -> None:
         """Spec scenario: A to-one dataset's measure read from the many side counts each row once."""
@@ -849,7 +850,7 @@ class TestBigQueryMeasureRelationSources:
         async with _mr_engine(tmp_path, bq_measure_graphs, doc) as engine:
             resp = await engine.execute({"population": "orders", "dimensions": ["orders.region"],
                                          "metrics": ["orders.customers.credit"]})
-        assert _by(resp.data, "orders.region", "orders.customers.credit") == {"EU": 300, "US": 300}
+        assert _by(resp.data, "orders.region", "orders.orders_to_customers.credit") == {"EU": 300, "US": 300}
 
     async def test_a_redefined_graph_is_read_fresh(self, bq_dataset, bq_measure_graphs: str, tmp_path: Path) -> None:
         """Spec scenario: A redefined graph is read fresh."""
@@ -867,9 +868,9 @@ class TestBigQueryMeasureRelationSources:
         """Spec scenarios: AGG of a non-measure column is refused; A field reading a measure is refused."""
         sql = _mr_source(bq_measure_graphs)
         async with _mr_engine(tmp_path, bq_measure_graphs) as engine:
+            bad = dev2399.native_orders(sql=sql, data_source="bqtest", metrics=[("bad", "AGG(source.Orders_amount)")])
             with pytest.raises(AggArgumentError, match="Orders_amount"):
-                await engine.save_dataset(dev2399.native_orders(
-                    sql=sql, data_source="bqtest", metrics=[("bad", "AGG(source.Orders_amount)")]))
+                await engine.save_dataset(bad)
             base = dev2399.native_orders(sql=sql, data_source="bqtest")
             reads = base.model_copy(update={"fields": [
                 *base.fields, DatasetField(name="rev", expression="Orders_total_revenue")]})

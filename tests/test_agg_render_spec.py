@@ -186,6 +186,7 @@ class TestAggRenderSpecConstruction:
             "input_type",
             "value",
             "element_type",
+            "measure",
         }
 
     def test_minimal_count_star(self):

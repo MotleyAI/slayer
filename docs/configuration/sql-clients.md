@@ -31,6 +31,8 @@ A client implements `slayer.database.client.SqlClient`. Every method is `async` 
 | `aclose()` | `None` | Release resources bound to the current event loop; the client stays usable. |
 | `close()` | `None` | Release everything; idempotent. |
 
+A client may also implement `describe_measure_relation(relation)` (the `MeasureCatalogClient` protocol): the columns of a measure relation (a BigQuery `GRAPH_EXPAND` source) as the engine's catalog describes them, as `MeasureRelationColumn(name, datatype, is_measure)`. SLayer calls it only for such a source; a client without it, or one that raises, fails that query with `MeasureCatalogError`, and a save skips the check.
+
 A client's type probe is `get_result_column_types(sql)`; SLayer no longer calls the 1.6.0 `get_column_types(sql)`.
 
 A client serves `explain(statements)` itself; a `DelegatingSqlClient` subclass that overrides `execute` but not `explain` has its EXPLAIN served by the wrapped client.
