@@ -28,7 +28,7 @@ from slayer.core.granularity import (
     nests_into,
     resolve_granularity,
 )
-from slayer.graphql.names import ROW_COUNT, GraphQLNames, OfferedFunction, parameter_choices
+from slayer.graphql.names import ROW_COUNT, GraphQLNames, OfferedFunction
 from slayer.core.models import DatasetField, SlayerDataset, builtin_semantics
 from slayer.core.syntax import (
     AggCall,
@@ -117,9 +117,7 @@ def function_text(field: str, *, function: str, arguments: tuple[tuple[str, Any]
     return canonical_metric_text(AggCall(source=Ref(name=field), agg=function, kwargs=arguments))
 
 
-def _stand_ins(
-    dataset: SlayerDataset, *, function: str, offered: OfferedFunction, left_out: set[tuple[str, str]],
-) -> tuple[tuple[str, Any], ...]:
+def _stand_ins(function: str, *, offered: OfferedFunction) -> tuple[tuple[str, Any], ...]:
     """A value for each parameter of ``function`` that has no default, so that its call plans: ``0.5`` for a
     percentile's fraction, ``0`` for any other number, and the first field a field parameter takes."""
     out: list[tuple[str, Any]] = []
@@ -130,7 +128,7 @@ def _stand_ins(
             fraction = function in PERCENTILE_AGGREGATIONS
             out.append((parameter.name, SyntaxLiteral(value=Decimal("0.5") if fraction else Decimal(0))))
         else:
-            out.append((parameter.name, Ref(name=parameter_choices(dataset, kind=parameter.kind, left_out=left_out)[0])))
+            out.append((parameter.name, Ref(name=offered.choices[parameter.name][0])))
     return tuple(out)
 
 
@@ -366,8 +364,7 @@ async def returned_types(
                 continue
             left_out = names.left_out(datasource=datasource, dataset=dataset.name)
             metrics = [m.name for m in dataset.listed_metrics if m.name is not None and ("metric", m.name) not in left_out]
-            stands_for = _representatives(dataset, functions=names.offered(datasource=datasource, dataset=dataset.name),
-                                          left_out=left_out)
+            stands_for = _representatives(dataset, functions=names.offered(datasource=datasource, dataset=dataset.name))
             calls = list(dict.fromkeys(stands_for.values()))
             key = (database_types.get(datasource) or "", dataset.name, *metrics, "|", *calls, "|",
                    components[dataset.name])
@@ -382,9 +379,7 @@ async def returned_types(
     return out
 
 
-def _representatives(
-    dataset: SlayerDataset, *, functions: dict[str, OfferedFunction], left_out: set[tuple[str, str]],
-) -> dict[str, str]:
+def _representatives(dataset: SlayerDataset, *, functions: dict[str, OfferedFunction]) -> dict[str, str]:
     """Each function call to type, with the call typed in its place: the first call of the same function over a
     field of the same declared type, since the planned type follows the declared type; a field with no declared
     type, or that cannot run, stands for itself. The call typed gives each parameter without a default a stand-in
@@ -396,7 +391,7 @@ def _representatives(
     for fn, offered in functions.items():
         if fn in LIST_AGGREGATIONS:
             continue
-        arguments = _stand_ins(dataset, function=fn, offered=offered, left_out=left_out)
+        arguments = _stand_ins(fn, offered=offered)
         for field in offered.fields:
             key = (fn, declared.get(field, field))
             out[function_text(field, function=fn)] = first.setdefault(

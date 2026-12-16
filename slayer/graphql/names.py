@@ -92,13 +92,14 @@ class AdjustedName(BaseModel):
 
 
 class OfferedFunction(BaseModel):
-    """A function under ``aggregate``: the exposed fields it takes, and the parameters a caller sets, in argument
-    order."""
+    """A function under ``aggregate``: the exposed fields it takes, the parameters a caller sets, in argument order,
+    and the exposed fields each field parameter takes, by parameter name."""
 
     model_config = ConfigDict(frozen=True)
 
     fields: list[str]
     parameters: list[AggregationParameter] = Field(default_factory=list)
+    choices: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class GraphQLNames(BaseModel):
@@ -230,28 +231,33 @@ def parameter_choices(dataset: SlayerDataset, *, kind: ParameterKind, left_out: 
 
 
 def _caller_parameters(
-    dataset: SlayerDataset, *, function: str, left_out: set[tuple[str, str]], data_source_type: str | None,
-) -> list[AggregationParameter] | tuple[SkipReason, str] | None:
-    """The parameters of ``function`` a caller sets, or why it is skipped, or ``None`` when a required field
-    parameter has no field to take. A defaulted parameter that GraphQL cannot name, or with no field to take, is no
-    argument."""
+    dataset: SlayerDataset, *, function: str, fields: list[str], left_out: set[tuple[str, str]],
+    data_source_type: str | None,
+) -> OfferedFunction | tuple[SkipReason, str] | None:
+    """``function`` with the parameters a caller sets and their choices, or why it is skipped, or ``None`` when a
+    required field parameter has no field to take. A defaulted parameter that GraphQL cannot name, or with no field
+    to take, is no argument."""
     try:
         names = aggregation_parameter_names(dataset, agg=function, data_source_type=data_source_type)
     except SlayerError as e:  # the engine cannot read the expression on this dialect
         return "failed to build", str(e)
+    parameters = aggregation_parameters(dataset, agg=function, names=names)
+    choices = {p.name: parameter_choices(dataset, kind=p.kind, left_out=left_out)
+               for p in parameters if p.kind != "number"}
     usable: list[AggregationParameter] = []
-    for parameter in aggregation_parameters(dataset, agg=function, names=names):
+    for parameter in parameters:
         problem = name_problem(parameter.name, member=False)
         if problem is not None:
             if parameter.required:
                 return _INVALID_NAME, f"its parameter {parameter.name!r} has no default, and {problem[1]}"
             continue
-        if parameter.kind != "number" and not parameter_choices(dataset, kind=parameter.kind, left_out=left_out):
+        if choices.get(parameter.name) == []:
             if parameter.required:
                 return None
             continue
         usable.append(parameter)
-    return usable
+    return OfferedFunction(fields=fields, parameters=usable,
+                           choices={p.name: choices[p.name] for p in usable if p.name in choices})
 
 
 def exposed_functions(
@@ -272,9 +278,10 @@ def exposed_functions(
     offered: dict[str, OfferedFunction] = {}
     skipped: list[SkippedName] = []
     for function in order:
-        found = _caller_parameters(dataset, function=function, left_out=left_out, data_source_type=data_source_type)
-        if isinstance(found, list):
-            offered[function] = OfferedFunction(fields=by_function[function], parameters=found)
+        found = _caller_parameters(dataset, function=function, fields=by_function[function], left_out=left_out,
+                                   data_source_type=data_source_type)
+        if isinstance(found, OfferedFunction):
+            offered[function] = found
         elif found is not None:
             skipped.append(SkippedName(datasource=datasource, dataset=dataset.name, member=function,
                                        kind="aggregation", reason=found[0], detail=found[1]))

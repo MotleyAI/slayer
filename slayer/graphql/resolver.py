@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import slayer.core.probes as probes
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.graphql.catalog import DatasetEntry
+from slayer.graphql.catalog import Call, DatasetEntry
 from slayer.graphql.errors import field_error
 from slayer.graphql.selection import Fragments, Path, RootField
 from slayer.graphql.settings import GraphQLSettings
@@ -133,7 +133,9 @@ async def _run_field(
     outcome.rows = list(result.data or [])
 
 
-def resolve_field(entry: DatasetEntry, *, info: GraphQLResolveInfo, arguments: dict[str, Any]) -> list[dict[str, Any]]:
+def resolve_field(
+    entry: DatasetEntry, *, info: GraphQLResolveInfo, arguments: dict[str, Any],
+) -> list[dict[str | Call, Any]]:
     """A dataset root field answered from its kept run: its error raised, or its rows shaped."""
     del entry, arguments  # the kept run already reflects both
     request: RequestRun = info.context
