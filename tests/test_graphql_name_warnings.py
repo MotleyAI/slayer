@@ -225,7 +225,7 @@ def test_a_metric_that_needs_a_variable_at_save(tmp_path: Path) -> None:
     found = _put(client, orders_dataset().model_copy(update={"metrics": [*orders_dataset().metrics, above]}))
     assert [(w["member"], w["member_kind"], w["reason"]) for w in found] == [("above", "metric", "needs a variable")]
     assert "cannot pass the variable __threshold" in found[0]["detail"]
-    assert "leaves the whole dataset out" in found[0]["detail"]
+    assert "whole dataset" not in found[0]["detail"]
 
 
 def test_a_field_with_the_name_of_a_parameter_at_save(tmp_path: Path) -> None:

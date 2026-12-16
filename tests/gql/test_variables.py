@@ -29,6 +29,8 @@ from tests._graphql_fixtures import (
 )
 
 _GIVEN = 'max_amount: 1000, wanted: "paid"'
+#: The variables input fields that only ``orders``' saved metrics use: all nullable.
+_METRIC_ONLY = {"floor": "Value", "min_amount": "Value", "max_amount": "Value", "wanted": "Value"}
 
 
 def _client(base: Path, **datasets: Any) -> TestClient:
@@ -103,11 +105,16 @@ def _skipped(client: TestClient) -> list[dict[str, Any]]:
 
 def test_required_and_optional_variables(client: TestClient) -> None:
     argument = _root_arguments(client, "orders")["variables"]
-    assert _sdl(argument["type"]) == "shop_orders_Variables!"
+    assert _sdl(argument["type"]) == "shop_orders_Variables"
     assert argument["description"]
-    assert _input(client, "orders") == {"floor": "Value", "min_amount": "Value", "max_amount": "Value!",
-                                         "wanted": "Value!"}
+    assert _input(client, "orders") == _METRIC_ONLY
     assert _skipped(client) == []
+
+
+def test_a_variable_of_the_root_datasets_sql_with_no_default(tmp_path: Path) -> None:
+    client = _client(tmp_path, orders=variable_orders(filters=["status <> '{excluded}'"]))
+    assert _sdl(_root_arguments(client, "orders")["variables"]["type"]) == "shop_orders_Variables!"
+    assert _input(client, "orders") == {**_METRIC_ONLY, "excluded": "Value!"}
 
 
 def test_all_variables_have_defaults(tmp_path: Path) -> None:
@@ -127,7 +134,7 @@ def test_no_variables_no_argument(tmp_path: Path) -> None:
 
 def test_a_reached_datasets_variable_is_optional(regional: TestClient) -> None:
     assert (_input(regional, "orders") or {})["region"] == "Value"
-    assert _input(regional, "customers") == {"region": "Value!"}
+    assert _input(regional, "customers") == {"region": "Value!", **_METRIC_ONLY}
     assert _sdl(_root_arguments(regional, "customers")["variables"]["type"]) == "shop_customers_Variables!"
 
 
@@ -174,8 +181,7 @@ def test_a_declared_variable_graphql_cannot_name(tmp_path: Path, declared: dict[
     if "__lim" in declared:
         metrics.append(DatasetMetric(name="limited", expression="count(*) FILTER (WHERE id <= {__lim})"))
     client = _client(tmp_path, orders=variable_orders(metrics=metrics, query_variables={**VARIABLE_DEFAULTS, **declared}))
-    assert _input(client, "orders") == {"floor": "Value", "min_amount": "Value", "max_amount": "Value!",
-                                         "wanted": "Value!"}
+    assert _input(client, "orders") == _METRIC_ONLY
     assert _skipped(client) == []
     if "__lim" in declared:
         assert _rows(client, "orders(variables: {%s}) { limited }" % _GIVEN) == [{"limited": 3}]
@@ -201,7 +207,22 @@ def test_a_variable_names_its_default_and_its_dataset(regional: TestClient) -> N
     assert "default applies: 25." in described["floor"]
     assert "customers" in described["region"]
     assert "a query that reads it needs the value" in described["region"]
-    assert "required" in described["max_amount"]
+    assert "band_orders" in described["max_amount"]
+    assert "needs the value" in described["max_amount"]
+
+
+def _described(client: TestClient, type_name: str) -> dict[str, str]:
+    found = gql(client, _INPUT, {"name": type_name}).json()["data"]["__type"]["inputFields"]
+    return {f["name"]: f["description"] for f in found}
+
+
+def test_a_metric_variable_names_its_metrics(regional: TestClient) -> None:
+    root, reached = _described(regional, "shop_orders_Variables")["wanted"], \
+        _described(regional, "shop_customers_Variables")["wanted"]
+    for text in (root, reached):
+        assert "status_revenue" in text, text
+        assert "needs the value" in text, text
+    assert "orders" in reached, reached
 
 
 # --- requests ---
@@ -223,9 +244,23 @@ def test_several_variables_and_several_metrics(client: TestClient, runs: list[di
     assert _ran(runs)["variables"] == {"floor": 100, "max_amount": 100, "wanted": "paid"}
 
 
-def test_a_required_variable_is_missing(client: TestClient, runs: list[dict[str, Any]]) -> None:
-    assert "variables" in _refused(client, "orders { status }", runs)
-    assert "max_amount" in _refused(client, 'orders(variables: {wanted: "paid"}) { status }', runs)
+def _bad_query(client: TestClient, selection: str, *, field: str, **rest: Any) -> str:
+    """The ``BAD_QUERY`` message of a ``null`` root field, which carries the 400 text ``POST /query`` gives ``rest``."""
+    body = gql(client, "{ shop { %s } }" % selection).json()
+    assert body["data"]["shop"][field] is None
+    [error] = body["errors"]
+    assert (error["extensions"]["code"], error["path"]) == ("BAD_QUERY", ["shop", field])
+    response = client.post("/query", json=rest)
+    assert response.status_code == 400
+    assert response.json()["detail"] in error["message"]
+    return error["message"]
+
+
+def test_a_required_variable_is_missing(client: TestClient) -> None:
+    assert len(_rows(client, "orders { status }")) == 2
+    message = _bad_query(client, "orders { status status_revenue }", field="orders", population="orders",
+                         dimensions=["orders.status"], metrics=["orders.status_revenue"])
+    assert "Undefined variable 'wanted'" in message
 
 
 def test_a_metric_with_a_variable_in_where_and_order_by(client: TestClient) -> None:
@@ -321,19 +356,25 @@ def test_the_related_dataset_is_not_read(regional: TestClient, runs: list[dict[s
 
 
 def test_a_metric_with_a_variable_through_a_relationship(regional: TestClient) -> None:
-    body = gql(regional, '{ shop { customers(variables: {region: "EU"}) { region orders { big_orders } } } }').json()
-    assert body["data"]["shop"]["customers"] is None
-    [error] = body["errors"]
-    assert (error["extensions"]["code"], error["path"]) == ("BAD_QUERY", ["shop", "customers"])
-    rest = regional.post("/query", json={"population": "customers", "dimensions": ["customers.region"],
-                                         "metrics": ["customers.orders.big_orders"], "variables": {"region": "EU"}})
-    assert rest.status_code == 400
-    assert "floor" in rest.text
-    assert "floor" in error["message"]
+    # EU orders 10 20 150 200
+    for floor, expected in ((None, 2), (100, 2), (15, 3)):
+        given = "" if floor is None else f", floor: {floor}"
+        rows = _rows(regional, 'customers(variables: {region: "EU"%s}) { region orders { big_orders } }' % given,
+                     field="customers")
+        variables = {"region": "EU", **({} if floor is None else {"floor": floor})}
+        response = regional.post("/query", json={"population": "customers", "dimensions": ["customers.region"],
+                                                 "metrics": ["customers.orders.big_orders"], "variables": variables})
+        assert response.status_code == 200, response.text
+        want = [list(row.values()) for row in response.json()["data"]]
+        assert [[r["region"], r["orders"]["big_orders"]] for r in rows] == want == [["EU", expected]]
+    message = _bad_query(regional, 'customers(variables: {region: "EU"}) { region orders { status_revenue } }',
+                         field="customers", population="customers", dimensions=["customers.region"],
+                         metrics=["customers.orders.status_revenue"], variables={"region": "EU"})
+    assert "Undefined variable 'wanted'" in message
 
 
 def test_a_reached_datasets_metric_variables_are_not_fields(regional: TestClient) -> None:
-    assert _input(regional, "customers") == {"region": "Value!"}
+    assert _input(regional, "customers") == {"region": "Value!", **_METRIC_ONLY}
 
 
 def test_aggregating_a_related_dataset_needs_none_of_its_metric_variables(regional: TestClient) -> None:

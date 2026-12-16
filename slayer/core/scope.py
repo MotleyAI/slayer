@@ -422,3 +422,23 @@ def record_stale_spelling(
         stage = _stale_stage.get()
         location = f"{stage}.{position}" if stage else position
     sink[StaleSpelling(location=location, original=original, normalized=normalized, rule_id=rule_id)] = None
+
+
+_metric_reads: ContextVar[Optional[List[DatasetMetric]]] = ContextVar("slayer_metric_reads", default=None)
+
+
+@contextmanager
+def collect_metric_reads() -> Generator[List[DatasetMetric], None, None]:
+    """Collect every saved metric binding reads in the block (the innermost block only)."""
+    sink: List[DatasetMetric] = []
+    token = _metric_reads.set(sink)
+    try:
+        yield sink
+    finally:
+        _metric_reads.reset(token)
+
+
+def record_metric_read(metric: DatasetMetric) -> None:
+    sink = _metric_reads.get()
+    if sink is not None:
+        sink.append(metric)

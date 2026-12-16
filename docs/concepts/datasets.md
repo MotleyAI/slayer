@@ -508,7 +508,7 @@ await engine.create_dataset_from_query(
 )
 ```
 
-This saves the query structure in `dataset.source_queries`, saves any defaults in `dataset.query_variables`, runs save-time validation (rendered exactly as execution with no runtime variables, so a `{var}` without a default refuses the save), and caches the resulting `fields` on the dataset for fast inspection; a `dry_run` query on the dataset returns its SQL.
+This saves the query structure in `dataset.source_queries`, saves any defaults in `dataset.query_variables`, runs save-time validation (rendered exactly as execution with no runtime variables, so a `{var}` the stages read without a default refuses the save, while a source metric the stages do not read never does), and caches the resulting `fields` on the dataset for fast inspection; a `dry_run` query on the dataset returns its SQL.
 
 `create_dataset_from_query` accepts a single `SlayerQuery` or a list of stages; for multi-stage queries, every non-final stage must have a `name` so it can be referenced. Stages form a DAG: any stage may use a *prior* named sibling as `population` or as `relationships.to`. Forward and self references are rejected.
 
@@ -593,7 +593,7 @@ Rules:
 
 **Scope:** every dataset a query reads (its population, a joined dataset, an aggregate's own dataset, each stage of a query-backed source) binds its `{var}` with its own `query_variables` defaults, overridden by the query's variables and runtime variables; another dataset's defaults never reach it.
 
-**Saved metric expressions** (`DatasetMetric.expression`) on those same datasets take variables too, bound as literals like any Mode-B expression and with no optional blocks, and inspection lists their placeholders as required unless defaulted.
+**Saved metric expressions** (`DatasetMetric.expression`) on those same datasets, a query-backed dataset's own included, take variables too, bound as literals like any Mode-B expression and with no optional blocks, and inspection lists their placeholders as required unless defaulted. Each metric binds on its own, wherever its dataset is read (through a relationship too): a metric missing a value is refused with `Undefined variable` only when the query reads it, and never stops the dataset's other metrics or a query that does not read it.
 
 **Literals only.** No value a query, a stage or a `query_variables` default supplies can change the structure of the SQL it binds into. The backslash-dialect escaping assumes the server's **default** string mode — a MySQL server running with `sql_mode=NO_BACKSLASH_ESCAPES` treats backslash as an ordinary char, which the whole sqlglot dialect layer (not just this feature) assumes is off.
 
