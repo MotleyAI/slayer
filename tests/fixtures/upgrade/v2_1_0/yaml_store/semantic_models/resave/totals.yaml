@@ -1,0 +1,56 @@
+version: 0.3.0.dev0
+name: totals
+datasets:
+- name: orders
+  source: orders
+  primary_key:
+  - order_id
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: String
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: String
+  - name: amount
+    expression:
+      sql: amount
+    datatype: Integer
+  - name: status
+    expression:
+      sql: status
+    datatype: String
+  - name: doubled
+    expression:
+      dialects:
+      - dialect: DUCKDB
+        expression: amount * 2
+    datatype: Integer
+  metrics:
+  - name: lower_total
+    expression:
+      sql: sum(amount)
+  - name: tripled_total
+    expression:
+      sql: triple(amount)
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 3
+      entity: orders
+      fingerprint: deb202b67c29ed79a9ce4fa4f303064f7f6e1d9664625d518402de2db9fb9a44
+      kind: dataset
+      source:
+        query_variables: {}
+      hidden: false
+      access_tags: []
+      aggregations:
+      - name: triple
+        expression: SUM({value}) * 3
+        params: []
+      fields: []
+      metrics: []
+      relationships: []
+      enforced_keys: []

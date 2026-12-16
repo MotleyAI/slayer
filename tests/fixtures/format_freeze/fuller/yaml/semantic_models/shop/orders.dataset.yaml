@@ -1,0 +1,70 @@
+version: 0.3.0.dev0
+dataset:
+  name: orders
+  source: orders
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+    datatype: String
+  - name: customer_id
+    expression:
+      sql: customer_id
+    datatype: String
+  - name: status
+    expression:
+      sql: status
+    datatype: String
+  - name: amount
+    expression:
+      sql: amount
+    datatype: Integer
+  - name: created_at
+    expression:
+      sql: created_at
+    datatype: DateTime
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: created_at
+        fingerprint: 1fc5825b21525ad4fb0b9ec5e8207bbc766e5e24d6921ed208131eea90e32284
+        kind: field
+        field:
+          time_zone: Europe/Berlin
+  primary_key:
+  - order_id
+  metrics:
+  - name: total
+    expression:
+      sql: SUM(amount)
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: total
+        fingerprint: 4b26239849fb6310215a8d44f1459b21a93eaed800d0b7f640e8eaa890484306
+        kind: metric
+        dataset: orders
+        metric:
+          expression: SUM(amount)
+          name: total
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: orders
+      fingerprint: 959a6f37c9328e41098bb5669624d07d189909a68c94cd1b102e38237b5f2ab0
+      kind: dataset
+      source:
+        sql_table: orders
+        filters:
+        - status <> 'test'
+        query_variables: {}
+      hidden: false
+      access_tags: []
+      aggregations: []
+      fields: []
+      metrics: []
+      relationships: []
+      enforced_keys: []

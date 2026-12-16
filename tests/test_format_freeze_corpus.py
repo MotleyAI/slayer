@@ -6,6 +6,7 @@ a SQLite store, each written in the stored format, with its datasources register
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 from collections.abc import Iterator
@@ -15,13 +16,16 @@ from typing import Any
 import pytest
 import yaml
 
+from slayer.core.enums import JoinType, RelationshipCardinality
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_conn import open_connection
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
+from tests import _release_stores as rs
 from tests._stored_format_fixtures import (
     STORAGES, dataset_documents, model_documents, recorded, refs, slayer_entry, snapshot, texts,
-    holds_key, parse, upgrade_warning_names, validate_dataset_document, validate_split_model, writes_no_dataset_refs,
+    holds_key, parse, upgrade_warning_names, validate_dataset_document, validate_document, validate_split_model,
+    writes_no_dataset_refs,
 )
 
 CORPUS = Path(__file__).parent / "fixtures" / "format_freeze"
@@ -38,17 +42,40 @@ REQUIRED = {
     "datatype Decimal", "datatype Time", "datatype DateTimeTz", "list type as Opaque",
     "field label", "metric display_name", "structured source", "extended_metadata on field",
     "extended_metadata on metric", "OSSIE_SQL_2026 entry",
-    "datasource model", "split named model", "flat named model", "name that is not a file name",
+    "datasource model split", "datasource model flat", "split named model", "flat named model", "mixed named model",
+    "switched named model", "name that is not a file name", "name cut and hash-suffixed", "case-twin names",
+    "relationship OneToMany", "relationship OneToOne", "relationship ManyToOne spelled",
+    "relationship ManyToOne unspelled", "many-to-many relationship in SLAYER",
+    "unset-cardinality relationship in SLAYER", "relationship between two models", "hidden dataset metric",
+    "ontology document", "mapping document",
 }
+#: Every key of every payload kind (models/stored-format); ``source.*`` are the dataset payload's source keys.
+FROZEN_KEYS = {
+    "field": {"expression", "filter", "datatype", "format", "granularity", "time_zone", "allowed_aggregations",
+              "meta", "element_type", "db_type", "sampled", "sampled_values", "distinct_count"},
+    "dataset": {"source.sql_table", "source.source_kind", "source.sql", "source.filters", "source.source_queries",
+                "source.query_variables", "hidden", "access_tags", "default_time_dimension", "meta", "aggregations",
+                "fields", "metrics", "relationships", "enforced_keys"},
+    "metric": {"dataset", "metric"},
+    "relationship": {"declarations"},
+    "semantic_model": {"metrics", "relationships", "documents"},
+}
+REQUIRED |= {f"{kind} payload key {key}" for kind, keys in FROZEN_KEYS.items() for key in keys}
+COMMON = {"version", "kind", "entity", "fingerprint"}
+#: The named model the corpus switches from flat to split after creating it.
+SWITCHED = "switched"
+#: The file-name rule's cut: a readable stem longer than this is hash-suffixed.
+STEM_BYTES = 120
+FULLER = CORPUS / "fuller"
 
 
-def corpus_store(kind: str, tmp: Path) -> tuple[StorageBackend, Path]:
-    """A copy of the committed ``kind`` store, opened; and the base ``texts`` reads it under."""
-    assert CORPUS.is_dir(), f"the format-freeze corpus is missing: {CORPUS}"
+def corpus_store(kind: str, tmp: Path, *, root: Path = CORPUS) -> tuple[StorageBackend, Path]:
+    """A copy of the committed ``kind`` store under ``root``, opened; and the base ``texts`` reads it under."""
+    assert root.is_dir(), f"the format-freeze corpus is missing: {root}"
     if kind == "yaml":
-        shutil.copytree(CORPUS / "yaml", tmp / "store")
+        shutil.copytree(root / "yaml", tmp / "store")
         return YAMLStorage(base_dir=str(tmp / "store")), tmp
-    shutil.copyfile(CORPUS / "store.db", tmp / "store.db")
+    shutil.copyfile(root / "store.db", tmp / "store.db")
     return SQLiteStorage(db_path=str(tmp / "store.db")), tmp
 
 
@@ -63,10 +90,13 @@ async def load_everything(storage: StorageBackend) -> list[Any]:
         assert await storage.get_datasource(ds) is not None
         for _, name in await storage.list_semantic_models(ds):
             assert await storage.get_semantic_model_text(name, data_source=ds) is not None
+            assert await storage.semantic_model_document(name, ds) is not None
         for name in await storage.list_datasets(data_source=ds):
             assert await storage.get_dataset(name, data_source=ds) is not None
         _, errs = await storage.load_datasets(data_source=ds)
         failures += errs
+    failures += (await storage.load_ontologies())[1]
+    failures += (await storage.load_ontology_mappings())[1]
     return failures
 
 
@@ -129,7 +159,57 @@ def _dataset_features(entry: dict[str, Any], *, runnable: set[str]) -> set[str]:
         out |= _field_features(item, runnable=runnable)
     for item in entry.get("metrics") or []:
         out |= _metric_features(item)
+        if (item.get("extended_metadata") or {}).get("hidden") is True:
+            out.add("hidden dataset metric")
+    for item in (payload or {}).get("relationships") or []:
+        out.add("many-to-many relationship in SLAYER" if item.get("cardinality") == "many_to_many"
+                else "unset-cardinality relationship in SLAYER" if item.get("cardinality") is None else "")
+    return out - {""}
+
+
+def _payload_keys(entity: Any) -> set[str]:
+    """``<kind> payload key <key>`` for every non-default key of every ``SLAYER`` payload at any depth of ``entity``."""
+    out: set[str] = set()
+    for data in _payloads(entity):
+        kind = data.get("kind")
+        content = data.get("field") if kind == "field" else data
+        for key, value in (content or {}).items():
+            if key in COMMON or value in (None, False, [], {}):
+                continue
+            if kind == "dataset" and key == "source":
+                out |= {f"dataset payload key source.{k}" for k, v in value.items() if v not in (None, False, [], {})}
+            else:
+                out.add(f"{kind} payload key {key}")
     return out
+
+
+def _payloads(node: Any) -> Iterator[dict[str, Any]]:
+    if isinstance(node, dict):
+        for entry in node.get("nonportable_extensions") or []:
+            if isinstance(entry, dict) and entry.get("vendor_name") == "SLAYER":
+                yield entry["data"]
+        for value in node.values():
+            yield from _payloads(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _payloads(value)
+
+
+def _relationship_features(entry: dict[str, Any]) -> set[str]:
+    out = _entity_features(entry, level="relationship")
+    cardinality = entry.get("cardinality")
+    out.add(f"relationship {cardinality} spelled" if cardinality == "ManyToOne"
+            else f"relationship {cardinality}" if cardinality else "relationship ManyToOne unspelled")
+    return out
+
+
+def _hashed_file_name(file_name: str, name: str) -> bool:
+    suffix = "-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+    return suffix in file_name and len(name.encode("utf-8")) > STEM_BYTES
+
+
+def _case_twins(names: list[str]) -> bool:
+    return len({n.casefold() for n in names}) < len(set(names))
 
 
 def _metric_features(entry: dict[str, Any]) -> set[str]:
@@ -144,25 +224,51 @@ async def covered(storage: StorageBackend, *, kind: str, base: Path) -> set[str]
         config = await storage.get_datasource(ds)
         runnable = PORTABLE_DIALECTS | {(config.type or "").upper() if config else ""}
         datasets = dataset_documents(kind, base, data_source=ds)
+        names: list[str] = []
         for file_name, doc in datasets.items():
-            out |= _dataset_features(doc["dataset"], runnable=runnable)
+            out |= _dataset_features(doc["dataset"], runnable=runnable) | _payload_keys(doc)
+            names.append(doc["dataset"]["name"])
             if not FILE_SAFE.match(doc["dataset"]["name"]) and "%" in file_name:
                 out.add("name that is not a file name")
+            if _hashed_file_name(file_name, doc["dataset"]["name"]):
+                out.add("name cut and hash-suffixed")
         for name, doc in model_documents(kind, base, data_source=ds).items():
-            out |= _entity_features(doc, level="model")
+            out |= _entity_features(doc, level="model") | _payload_keys(doc)
+            names += [e["name"] for e in doc.get("datasets") or [] if "iri" not in e]
             for entry in doc.get("datasets") or []:
-                out |= _dataset_features(entry, runnable=runnable)
+                if "iri" not in entry:
+                    out |= _dataset_features(entry, runnable=runnable)
             for entry in doc.get("relationships") or []:
-                out |= _entity_features(entry, level="relationship")
+                out |= _relationship_features(entry)
             for entry in doc.get("metrics") or []:
                 out |= _metric_features(entry)
-            if name == ds and refs(doc):
-                out.add("datasource model")
-            elif name != ds:
-                out.add("split named model" if refs(doc) else "flat named model")
+            if (slayer_entry(doc) or {}).get("relationships"):
+                out.add("relationship between two models")
+            inline = [e for e in doc.get("datasets") or [] if "iri" not in e]
+            layout = "mixed" if refs(doc) and inline else "split" if refs(doc) else "flat"
+            if name == ds:
+                out.add(f"datasource model {layout}")
+            else:
+                out.add(f"{layout} named model")
+                if name == SWITCHED and layout == "split":
+                    out.add("switched named model")
             if not FILE_SAFE.match(name):
                 out.add("name that is not a file name")
+            if _hashed_file_name(model_file_name(kind, base, ds, name), name):
+                out.add("name cut and hash-suffixed")
+        if _case_twins(names) or _case_twins([n for _, n in await storage.list_semantic_models(ds)]):
+            out.add("case-twin names")
+    if await storage.list_ontologies():
+        out.add("ontology document")
+    if await storage.list_ontology_mappings():
+        out.add("mapping document")
     return out
+
+
+def model_file_name(kind: str, base: Path, data_source: str, name: str) -> str:
+    [hit] = [f for f, t in texts(kind, base, data_source=data_source).items()
+             if isinstance(d := parse(t), dict) and "dataset" not in d and d.get("name") == name]
+    return hit
 
 
 @pytest.mark.parametrize("kind", STORAGES)
@@ -191,7 +297,15 @@ async def test_the_corpus_is_current(tmp_path: Path, kind: str) -> None:
             text = await storage.get_semantic_model_text(name, data_source=ds)
             assert text is not None
             await storage.save_semantic_model_text(data_source=ds, name=name, text=text)
+    ontologies = {n: await storage.get_ontology_text(n) for n in await storage.list_ontologies()}
+    mappings = {(ds, n): await storage.get_ontology_mapping_text(n, ds) for ds, n in await storage.list_ontology_mappings()}
+    for name, text in ontologies.items():
+        await storage.save_ontology_text(name=name, text=text or "")
+    for (ds, name), text in mappings.items():
+        await storage.save_ontology_mapping_text(data_source=ds, name=name, text=text or "")
     assert await all_texts(storage, kind=kind, base=base) == before
+    assert {n: await storage.get_ontology_text(n) for n in ontologies} == ontologies
+    assert {k: await storage.get_ontology_mapping_text(k[1], k[0]) for k in mappings} == mappings
     if kind == "yaml":
         after = snapshot(tmp_path)
         assert {k: v for k, v in after.items() if "semantic_models" in k} == {
@@ -223,3 +337,92 @@ def test_no_corpus_file_holds_dataset_refs() -> None:
         hits += [f"store.db:{ds}/{name}" for ds, name, text in con.execute(
             "SELECT data_source, file_name, text FROM documents") if holds_key(parse(text), "dataset_refs")]
     assert hits == []
+
+
+# --------------------------------------------------------------------------- #
+# Minimal and valid
+# --------------------------------------------------------------------------- #
+def _defaults(node: Any, *, path: str = "") -> Iterator[str]:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if value is None or value is False or value in ([], {}):
+                yield f"{path}.{key}"
+            yield from _defaults(value, path=f"{path}.{key}")
+    elif isinstance(node, list):
+        for n, value in enumerate(node):
+            yield from _defaults(value, path=f"{path}[{n}]")
+
+
+def _repeats_core(data: dict[str, Any], entity: dict[str, Any]) -> bool:
+    """Whether a payload holds nothing core does not: an empty field entry, a default relationship, a plain metric."""
+    kind = data.get("kind")
+    if kind == "field":
+        return not data.get("field")
+    if kind == "relationship":
+        return all(set(d.get("relationship") or {}) <= {"to", "from_columns", "to_columns", "join_type", "trusted"}
+                   and (d["relationship"].get("join_type") in (None, "left"))
+                   and not d["relationship"].get("trusted") for d in data.get("declarations") or [])
+    if kind == "metric":
+        metric = data.get("metric") or {}
+        core = entity.get("expression") or {}
+        return set(metric) <= {"name", "expression"} and metric.get("expression") == core.get("sql")
+    return not set(data) - COMMON
+
+
+def _entities(node: Any) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    """``(payload, entity holding it)`` for every ``SLAYER`` payload at any depth of ``node``."""
+    if isinstance(node, dict):
+        for entry in node.get("nonportable_extensions") or []:
+            if isinstance(entry, dict) and entry.get("vendor_name") == "SLAYER":
+                yield entry["data"], node
+        for value in node.values():
+            yield from _entities(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _entities(value)
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_the_corpus_is_minimal_and_valid(tmp_path: Path, kind: str) -> None:
+    """Spec scenario: The corpus is minimal and valid."""
+    storage, base = corpus_store(kind, tmp_path)
+    found: list[str] = []
+    for ds in await storage.list_datasources():
+        for text in texts(kind, base, data_source=ds).values():
+            for data, entity in _entities(parse(text)):
+                found += [f"{ds}: {data.get('kind')} {data.get('entity')}: default at {p}" for p in _defaults(data)]
+                if _repeats_core(data, entity):
+                    found.append(f"{ds}: {data.get('kind')} {data.get('entity')}: repeats core")
+    assert found == []
+    items = await rs.stored_documents(storage, tmp=tmp_path / "upstream")
+    assert {i.kind for i in items} == {"model", "ontology", "mapping"}
+    for item in items:
+        if item.kind == "model":
+            validate_document(item.document)
+    errors = rs.upstream_errors(items, tmp=tmp_path)
+    assert {k: v for k, v in errors.items() if v} == {}
+
+
+# --------------------------------------------------------------------------- #
+# The fuller-payload compatibility corpus
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_the_fuller_payload_corpus_reads_as_minimal_and_resaves_unchanged(tmp_path: Path, kind: str) -> None:
+    storage, base = corpus_store(kind, tmp_path, root=FULLER)
+    before = await all_texts(storage, kind=kind, base=base)
+    assert "hidden: false" in "".join(before["shop"].values()) or '"hidden": false' in "".join(before["shop"].values())
+    with recorded() as record:
+        assert await load_everything(storage) == []
+        orders = await storage.get_dataset("orders", data_source="shop")
+        customers = await storage.get_dataset("customers", data_source="shop")
+    assert upgrade_warning_names(record) == []
+    assert orders is not None
+    assert customers is not None
+    assert (orders.extension_notes, customers.extension_notes) == ([], [])
+    assert orders.filters == ["status <> 'test'"]
+    [link] = customers.relationships
+    assert (link.join_type, link.trusted, link.cardinality) == (JoinType.LEFT, False,
+                                                                 RelationshipCardinality.ONE_TO_MANY)
+    for dataset in (orders, customers):
+        await storage.save_dataset(dataset)
+    assert await all_texts(storage, kind=kind, base=base) == before
