@@ -28,7 +28,7 @@
 
 - [x] 4.1 `docs/upgrading/stored-format.md`: replace "This is the stored format later releases keep, so a store needs this one migration" with the promise, its horizon (until SLayer follows Ossie 0.4.0) and its scope. Add the 2.1–2.3 ontology upgrade, minimal payloads, and the optional re-stamp rule; check `docs/configuration/storage.md` and `docs/concepts/semantic-models.md` for the same overstatement. Verify: `grep -rn -i "never need\|later releases keep\|final" docs/upgrading docs/configuration docs/concepts` shows no overstated sentence.
 - [x] 4.2 Post on DEV-2452 one comment with the rulings (items 1–9: decisions 1–5 and 13, plus the item 1–7 references) and the key inventory table (design Context, plus the probe summary). Verify: the comment exists, and the issue body is unchanged.
-- [ ] 4.3 Release dependency: put "DEV-2499 ships in the same release" in the PR description. Verify: the PR body states it.
+- [x] 4.3 Release dependency: put "DEV-2499 ships in the same release" in the PR description. Verify: the PR body states it.
 
 ## 5. Gates
 
