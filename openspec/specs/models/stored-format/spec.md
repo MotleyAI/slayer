@@ -1,7 +1,7 @@
 # models/stored-format Specification
 
 ## Purpose
-Defines what the YAML and SQLite stores write for datasets, relationships and models: Ossie model and dataset documents laid out as Ossie multi-file models, one datasource model per datasource, and the stored form of every Ossie construct, fixed so that a store never needs another format migration.
+Defines what the YAML and SQLite stores write for datasets, relationships and models: Ossie model and dataset documents laid out as Ossie multi-file models, one datasource model per datasource, and the stored form of every Ossie construct, fixed so that a store needs no further format migration before SLayer follows Ossie 0.4.0.
 
 ## Requirements
 
