@@ -20,18 +20,9 @@ from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2243_fixtures import make_storage, store_document
 from tests._engine_helpers import owned_query_engine
-from tests._ossie_gate import corpus_root
+from tests._ossie_case_scripts import model_entry
 
-WIDE_TABLE = corpus_root() / "compliance" / "wide_table"
 DS = "wide_table"
-#: A case script's ``connect`` name → upstream's SQL for that built-in ``ost`` fixture.
-DATA = {"retail": "retail/retail.sql", "stores": "stores/stores.sql"}
-#: Fixture name → (SQL, model), per upstream's wide_table README.
-FIXTURES = {
-    "retail": (DATA["retail"], "retail/retail_model.ossie.yaml"),
-    "stores": (DATA["stores"], "stores/stores_model.ossie.yaml"),
-    "stores_ambiguous": (DATA["stores"], "stores/stores_ambiguous_model.ossie.yaml"),
-}
 STRICT = "ossie-l3"
 NATIVE = "slayer"
 #: Ossie §8, in precedence order, then the JSON result binding's code.
@@ -75,9 +66,9 @@ async def sql_engine(base: Path, *, sql: str, documents: Sequence[str] = (), dat
 
 
 def fixture_texts(name: str) -> tuple[str, str]:
-    """The fixture's SQL and model text."""
-    sql, model = FIXTURES[name]
-    return (WIDE_TABLE / sql).read_text(encoding="utf-8"), (WIDE_TABLE / model).read_text(encoding="utf-8")
+    """Fixture ``name``'s model (``<name>_model``, as upstream names them) and its data's SQL: (SQL, model) text."""
+    entry = model_entry(f"{name}_model")
+    return entry.sql_path.read_text(encoding="utf-8"), entry.model_path.read_text(encoding="utf-8")
 
 
 @contextlib.asynccontextmanager

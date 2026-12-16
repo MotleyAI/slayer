@@ -394,6 +394,7 @@ SLayer's validity check SHALL report a document invalid exactly when the vendore
 - In `OSSIE_SQL_2026` (the top-level `sql`), each of these SHALL be an error naming the construct: `INTERVAL`, an `IN` list with no value, an alias nested in the expression, `DISTINCT` without an argument, a `::` cast, a `[...]` array or subscript, a `{...}` literal, a `?`, `:name` or `@name` parameter, `LIKE ... ESCAPE`, and a `*` or `t.*` outside a function call. Other dialects SHALL be unaffected by these.
 - An `OSSIE_SQL_2026` field or metric expression that is a query SHALL be an error with upstream's message stating what made it one: a `SELECT` the text writes, a set operation, a `VALUES` list, a projection list, a clause (`FROM`, `WHERE`, `GROUP BY`, …), or a subquery anywhere in the expression (`EXISTS (SELECT …)` and `x IN (SELECT …)` included). An aggregate's `FILTER (WHERE …)` and a window's `PARTITION BY`, `ORDER BY` and frame SHALL NOT count as clauses. Other dialects SHALL be unaffected.
 - In an `OSSIE_SQL_2026` field expression, an aggregate call without an `OVER` clause SHALL be an error naming each such function once, in order, and stating that a field expression is scalar. An aggregate in a window's `PARTITION BY` or `ORDER BY`, or in the windowed call's argument, counts as having no `OVER` clause. `AGG` stays with the `AGG` rule, and a call inside a subquery is not checked. Other dialects SHALL be unaffected.
+- In `OSSIE_SQL_2026`, comparisons SHALL NOT chain: a comparison (`=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`), an `IS` test, an `IN` test, a `BETWEEN` test or a `LIKE` / `ILIKE` test whose operand is itself one of these, unparenthesised, SHALL be an error with upstream's message stating that comparisons do not chain and to parenthesize each comparison. Comparisons that are separate arguments, list elements or partition keys (`COALESCE(x > 0, y > 0)`, `PARTITION BY a > 0, b > 0`), or that are joined by `AND` / `OR`, SHALL NOT count as chained. Other dialects SHALL be unaffected.
 - Every line of the vendored `compliance/expressions/valid.txt` SHALL pass the syntax check of an `OSSIE_SQL_2026` expression, and every line of `invalid.txt` SHALL fail it.
 
 A stored document that a tightened rule makes invalid SHALL be unloadable with that error, per `models/document-isolation`; SLayer SHALL NOT rewrite the expression.
@@ -457,6 +458,18 @@ A stored document that a tightened rule makes invalid SHALL be unloadable with t
 #### Scenario: A vendor metric qualifier is a warning
 - **WHEN** dataset `orders` declares a metric `total` with only the entry `{dialect: DATABRICKS, expression: "SUM(custmers.id)"}`, and separately one with only `{dialect: DATABRICKS, expression: "SUM(customers.id)"}` where `customers` is a declared dataset
 - **THEN** both documents are valid, each with a warning naming `orders.total` and the qualifier, and the same expressions as the top-level `sql` are errors
+
+#### Scenario: Chained comparisons in portable sql are refused
+- **WHEN** a field has `sql` `a = b = c`, `FALSE = NULL IS NULL`, `x NOT IN (1, 2) = TRUE`, `x NOT BETWEEN 1 AND 2 = TRUE`, `x IS NOT NULL = TRUE` or `x = y NOT IN (1, 2)`
+- **THEN** each document is invalid with an error stating that comparisons do not chain, and SLayer's verdict on each agrees with upstream's
+
+#### Scenario: Parenthesised and separate comparisons are accepted
+- **WHEN** a field has `sql` `(a = b) = c`, `FALSE = (NULL IS NULL)`, `(x IS NOT NULL) = TRUE`, `COALESCE(x > 0, y > 0)` or `IF(x IS NULL, y IS NULL, FALSE)`, and a metric's `sql` is `SUM(x) OVER (PARTITION BY a > 0, b > 0)`
+- **THEN** each document is valid
+
+#### Scenario: A chained comparison in a dialect entry is accepted
+- **WHEN** a field has only the entry `{dialect: DUCKDB, expression: "a = b = c"}`
+- **THEN** the document is valid
 
 ### Requirement: Portable SQL SLayer writes is valid OSSIE_SQL_2026
 Every `OSSIE_SQL_2026` text SLayer writes — a field or metric expression saved through the dataset tools or `edit_semantic_model`, a model-scoped metric saved through SLayer, a document `slayer import-osi` upgrades from an earlier shape, and every portable `sql` the exporter emits — SHALL pass the native validity check. `INTERVAL` arithmetic SHALL be written as `DATEADD(<unit>, <n>, <expr>)`, a subtraction as a negative `<n>`, and a chain as nested calls, with the same meaning; queries SHALL keep accepting `INTERVAL`. Document text SLayer does not rewrite SHALL be kept byte for byte.
