@@ -1,0 +1,10 @@
+document:
+  version: 0.3.0.dev0
+  name: o
+  concepts:
+  - name: Order
+    type: EntityType
+    requires:
+    - -- todo
+    - Order.nr > 0
+files: {}

@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
+import sqlglot
 from pydantic import BaseModel
 
 from slayer.ontology.names import identifier_key
@@ -259,7 +260,41 @@ def _role_problems(component: dict[str, Any], relationship: dict[str, Any], *, d
         effective.append(str(role.get("name") or played))
     out += [f"Relationship '{label}' repeats the role name '{name}'; name the roles apart"
             for name in _duplicates(effective)]
-    return out + _verbalization_problems(concept, relationship, label=label)
+    return out + _arity_problems(relationship, label=label) + _verbalization_problems(concept, relationship,
+                                                                                         label=label)
+
+
+def _arity_problems(relationship: dict[str, Any], *, label: str) -> list[str]:
+    """A declared ``multiplicity`` that does not fit the relationship's arity, as upstream's validator checks it."""
+    multiplicity, arity = relationship.get("multiplicity"), len(_items(relationship.get("roles"))) + 1
+    if multiplicity == "ManyToOne" and arity < 2:
+        return [f"Relationship '{label}' has arity {arity}; multiplicity 'ManyToOne' needs at least one entry in roles"]
+    if multiplicity == "OneToOne" and arity != 2:
+        return [f"Relationship '{label}' has arity {arity}; multiplicity 'OneToOne' is only valid for binary "
+                "relationships"]
+    return []
+
+
+def _expression_is_empty(expression: str) -> bool:
+    """Upstream's ``expression_is_empty``: the text parses to no statement (a parse error is not empty)."""
+    try:
+        return all(statement is None for statement in sqlglot.parse(expression))
+    except Exception:  # noqa: BLE001 — upstream reads any parse failure as not empty
+        return False
+
+
+def _empty_rule_problems(data: dict[str, Any], components: list[dict[str, Any]]) -> list[str]:
+    """One problem per ``requires`` or ``derived_by`` entry that holds nothing, at document, concept and relationship
+    level."""
+    owners: list[tuple[str, dict[str, Any], tuple[str, ...]]] = [(f"Ontology '{data.get('name')}'", data, ("requires",))]
+    for component in components:
+        concept = component.get(CONCEPT_NAME)
+        owners.append((f"Concept '{concept}'", component, ("derived_by", "requires")))
+        owners += [(f"Relationship '{concept}.{r.get('name')}'", r, ("derived_by", "requires"))
+                   for r in _dicts(component.get("relationships"))]
+    return [f"{owner} {key} -> {position}: expression is empty" for owner, declaration, keys in owners for key in keys
+            for position, entry in enumerate(_items(declaration.get(key)))
+            if isinstance(entry, str) and _expression_is_empty(entry)]
 
 
 def _placeholder(concept: str, name: Any) -> str:
@@ -357,4 +392,5 @@ def ontology_problems(data: dict[str, Any]) -> list[str]:
     for concept in ontology.kinds:
         out += _type_problems(ontology, concept, cyclic=cyclic)
     out += [f"Concept '{cycle[0]}' extends itself: {' -> '.join(cycle)}" for cycle in cycles]
+    out += _empty_rule_problems(data, components)
     return list(dict.fromkeys(out))
