@@ -4,11 +4,13 @@
 Each Ossie construct `slayer import-osi` converted in 1.x SHALL evaluate natively, from the stored expression, with the meaning the 1.x conversion gave it. These constructs are:
 - `agg(x) FILTER (WHERE p)` for every supported aggregation (including `COUNT(*)`, `COUNT(DISTINCT x)` and percentiles), as the aggregation over the rows where `p` holds, never removing result groups;
 - `STDDEV_SAMP`, `STDDEV_POP`, `VAR_SAMP`, `VAR_POP`, `CORR`, `COVAR_SAMP`, `COVAR_POP` and `APPROX_COUNT_DISTINCT`;
-- `ARRAY_AGG(DISTINCT x)` as `collect(x)`, `ARRAY_CONTAINS(a, v)` and `v = ANY(a)` as `contains(a, v)`, `ARRAY_LENGTH(a)` and `CARDINALITY(a)` as `length(a)`, all with SLayer's NULL conventions. So `ARRAY_AGG(DISTINCT x)` drops NULL inputs, returns an empty list for a cell with no input, and sorts its elements. On a database without lists it is refused with the typed list error;
+- `ARRAY_CONTAINS(a, v)` and `v = ANY(a)` as `contains(a, v)`, `ARRAY_LENGTH(a)` and `CARDINALITY(a)` as `length(a)`, all with SLayer's NULL conventions;
 - non-bare aggregate operands;
 - `COUNT(list_field)` counting non-NULL lists;
 - date literals compared with temporal fields as instants (a date-only literal at its midnight);
 - `source.column` in dataset-scoped metrics.
+
+`ARRAY_AGG` in a document SHALL have SQL's meaning (`aggregations/array-agg`); a document stored before that meaning SHALL keep the reading it had, per `models/stored-upgrade` › Stored ARRAY_AGG(DISTINCT) keeps collect's meaning.
 
 A field or metric expression with no form SLayer can run on the datasource SHALL be translated in memory at load from the first candidate that is not skipped, and SHALL NOT be written back. A field's candidates are tried in this order: top-level `sql`, an `ANSI_SQL` entry, then any readable SQL dialect entry, in document order within each step. A metric's candidates are tried in this order: top-level `sql`, an `ANSI_SQL` entry, the entry for the datasource's own dialect, then any other readable SQL dialect entry, in document order within each step. An `OSSIE_SQL_2026` entry is a dialect entry like any other: it is a candidate of the last step only, read with SLayer's reading of Ossie SQL, and it is never the expression's portable form. A field's candidate SHALL be skipped when it does not parse in its dialect, or when it is read in a dialect other than the datasource's own and calls a function that dialect's reader does not recognise. A metric's candidate, `ANSI_SQL` included, SHALL be skipped when it does not parse in its dialect, or when its translated text does not parse as an expression SLayer reads or calls a function SLayer does not know; whether a metric's candidate is skipped thus never depends on the datasource. An expression with no candidate left SHALL load as an entity SLayer cannot evaluate yet.
 
@@ -63,11 +65,25 @@ A construct the 1.x importer reported as unconverted SHALL load per "Entities SL
 - **THEN** on SQLite and DuckDB `w` loads with one load warning naming both entries, each with its unrecognised function, and a query reading `w` fails with a typed error carrying the same reasons
 
 #### Scenario: ARRAY_AGG DISTINCT follows collect's NULL conventions
-- **WHEN** an imported dataset metric `statuses` has expression `ARRAY_AGG(DISTINCT status)` over the statuses `paid`, `paid`, NULL and `open`, and a query reads it once with no dimension and once grouped by a field that gives one group no rows with a non-NULL status
-- **THEN** on DuckDB it returns `['open', 'paid']` with no NULL element, and the empty group gets `[]`; on SQLite the query fails with the typed list error
+- **WHEN** a dataset metric `statuses` of a document stored by 2.3.0 has expression `ARRAY_AGG(DISTINCT status)` over the statuses `paid`, `paid`, NULL and `open`, and a query reads it once with no dimension and once grouped by a field that gives one group no rows with a non-NULL status
+- **THEN** on DuckDB it returns `['open', 'paid']` with no NULL element, and the empty group gets `[]`, before and after `slayer storage upgrade` (`models/stored-upgrade` › Stored ARRAY_AGG(DISTINCT) keeps collect's meaning)
+
+#### Scenario: ARRAY_AGG DISTINCT keeps SQL's meaning
+- **WHEN** a dataset metric `statuses` of a document imported after this change has expression `ARRAY_AGG(DISTINCT status)` over the statuses `paid`, `paid`, NULL and `open`, and a query reads it once with no dimension and once grouped by a field that gives one group no input rows
+- **THEN** on DuckDB the first returns a list holding `'open'`, `'paid'` and one NULL, and the empty group gets NULL; on SQLite the query fails at plan time naming `ARRAY_AGG`, SQLite and `collect(status)`
 
 ### Requirement: Entities SLayer cannot evaluate yet still load
-A field or metric of a valid document whose expression SLayer cannot evaluate yet SHALL load with a structured load warning naming the entity and the reason, visible on `inspect`, `datasets_summary` and search results, and reported by `slayer import-osi`. These are: a model-scoped metric reading a field unqualified or outside an aggregate; an expression whose runnable form SLayer's expression reader cannot parse (for example parentheses nested past the reader's depth limit); a dataset-scoped metric that evaluates a measure of its dataset's source with `AGG(source.measure)` (SLayer's sources expose no measure columns, and Ossie requires a consumer to reject `AGG` on a column that is not a measure and never to replace it with an ordinary aggregate); a dataset-scoped metric whose only runnable form is a non-portable entry qualifying a name by another dataset or by a name the document does not declare (Ossie makes such an entry a warning, not an error); an expression with no form it runs on the datasource and no candidate left after the load translation's skips (written only in dialects SLayer cannot read, such as `DAX` or `MDX`, or only in entries whose translation is skipped), whose warning SHALL name each dialect the expression carries, the datasource's dialect and why each candidate was skipped; and any model-scoped metric that reaches such an entity, directly through `AGG(d.m)` or transitively through other model-scoped metrics, whose warning SHALL name the dependency chain. Every query reading the entity SHALL fail with a typed error naming it and the reason; no other entity SHALL be affected. A save SLayer authors that adds or changes a definition to one SLayer cannot evaluate SHALL be refused with that typed error; an unchanged entity that loaded with a warning SHALL survive saves of other parts of its document. A window function SHALL NOT make an entity one SLayer cannot evaluate: a windowed field, a windowed metric and a metric reading either SHALL load without a warning and SHALL be evaluated (`queries/window-functions`).
+A field or metric of a valid document whose expression SLayer cannot evaluate yet SHALL load with a structured load warning naming the entity and the reason. The warning SHALL be visible on `inspect`, `datasets_summary` and search results, and reported by `slayer import-osi`. These entities are:
+- a model-scoped metric reading a field unqualified or outside an aggregate;
+- an expression whose runnable form SLayer's expression reader cannot parse (for example parentheses nested past the reader's depth limit);
+- a dataset-scoped metric that evaluates a measure of its dataset's source with `AGG(source.measure)`, where the dataset's engine or source is not a supported measure relation (`compatibility/measure-relation-sources`). Its reason names the engine or the unsupported source form. Ossie requires a consumer to reject `AGG` on a column that is not a measure, and never to replace it with an ordinary aggregate;
+- a dataset-scoped metric whose only runnable form is a non-portable entry qualifying a name by another dataset or by a name the document does not declare (Ossie makes such an entry a warning, not an error);
+- an expression with no form it runs on the datasource and no candidate left after the load translation's skips (written only in dialects SLayer cannot read, such as `DAX` or `MDX`, or only in entries whose translation is skipped). Its warning SHALL name each dialect the expression carries, the datasource's dialect and why each candidate was skipped;
+- any model-scoped metric that reaches such an entity, directly through `AGG(d.m)` or transitively through other model-scoped metrics. Its warning SHALL name the dependency chain.
+
+Every query reading the entity SHALL fail with a typed error naming it and the reason; no other entity SHALL be affected. A save SLayer authors that adds or changes a definition to one SLayer cannot evaluate SHALL be refused with that typed error. An unchanged entity that loaded with a warning SHALL survive saves of other parts of its document.
+
+A window function SHALL NOT make an entity one SLayer cannot evaluate: a windowed field, a windowed metric and a metric reading either SHALL load without a warning and SHALL be evaluated (`queries/window-functions`).
 
 #### Scenario: A windowed field and metric load and evaluate
 - **WHEN** a document declares a field `running_total` with expression `SUM(amount) OVER (ORDER BY order_date)` beside a field `amount`, and a model-scoped metric `running` with expression `SUM(SUM(sales.amount)) OVER ()`
@@ -86,19 +102,19 @@ A field or metric of a valid document whose expression SLayer cannot evaluate ye
 - **THEN** each step succeeds and reproduces the text, `slayer import-osi` reports `orders.total` as not evaluable, and a query reading `orders.total` fails with a typed error naming it
 
 #### Scenario: A source-measure metric loads and fails only when read
-- **WHEN** a document's dataset `orders` declares the metrics `revenue_total` (`AGG(source.revenue)`) and `order_count` (`COUNT(*)`)
-- **THEN** the document loads, `inspect` shows on `orders.revenue_total` a warning that it evaluates a measure of its source, which SLayer cannot evaluate yet, a query of `orders.order_count` succeeds, and a query reading `orders.revenue_total` fails with a typed error naming `revenue_total` and that reason
+- **WHEN** a document on a DuckDB datasource declares, in dataset `orders`, the metrics `revenue_total` (`AGG(source.revenue)`) and `order_count` (`COUNT(*)`)
+- **THEN** the document loads, `inspect` shows on `orders.revenue_total` a warning that it evaluates a measure of its source, which DuckDB does not expose as a measure relation, a query of `orders.order_count` succeeds, and a query reading `orders.revenue_total` fails with a typed error naming `revenue_total` and that reason
 
 #### Scenario: A model-scoped metric over a source-measure metric fails with its chain
 - **WHEN** the same document declares the model-scoped metrics `revenue_per_customer` (`AGG(orders.revenue_total) / COUNT(DISTINCT customers.id)`) and `doubled` (`revenue_per_customer * 2`, stored in the `SLAYER` extension)
 - **THEN** both load with warnings, and a query naming `doubled` fails with a typed error naming `doubled`, the chain through `revenue_per_customer` to `orders.revenue_total`, and the reason
 
 #### Scenario: Authoring a source-measure metric is refused
-- **WHEN** a dataset tool adds the dataset metric `revenue` with expression `AGG(source.revenue)` to dataset `orders`
+- **WHEN** a dataset tool adds the dataset metric `revenue` with expression `AGG(source.revenue)` to dataset `orders` of a DuckDB datasource
 - **THEN** the save fails with the typed error naming `revenue` and the reason, and nothing is stored
 
 #### Scenario: An unrelated edit keeps a warned metric
-- **WHEN** a dataset tool edits the description of field `orders.order_id` in a document whose `orders.revenue_total` is `AGG(source.revenue)`
+- **WHEN** a dataset tool edits the description of field `orders.order_id` in a document whose `orders.revenue_total` is `AGG(source.revenue)` on a DuckDB datasource
 - **THEN** the save succeeds, and the document text keeps `revenue_total` unchanged
 
 #### Scenario: A metric written only in unreadable dialects loads not evaluable
