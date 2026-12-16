@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -142,6 +143,20 @@ def test_a_reached_datasets_variable_is_optional(regional: TestClient) -> None:
     assert _sdl(_root_arguments(regional, "customers")["variables"]["type"]) == "shop_customers_Variables!"
 
 
+@pytest.mark.parametrize("database", ["duckdb", "sqlite"])
+def test_saved_metrics_that_read_a_variable_with_no_default_are_typed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, database: str,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="slayer.graphql"):
+        client = serving(create_app(storage=build_parameter_shop(tmp_path, database=database,
+                                                                 orders=variable_orders())))
+        fields = gql(client, '{ __type(name: "shop_orders") { fields { name type { name } } } }').json()
+    types = {f["name"]: f["type"]["name"] for f in fields["data"]["__type"]["fields"]}
+    assert {m: types[m] for m in ("revenue", "big_orders", "status_revenue", "band_orders")} == {
+        "revenue": "Float", "big_orders": "Long", "status_revenue": "Float", "band_orders": "Long"}
+    assert [r for r in caplog.records if "has no returned type" in r.getMessage()] == []
+
+
 def test_metric_fields_take_no_arguments(client: TestClient) -> None:
     fields = gql(client, _INPUT, {"name": "shop_orders"}).json()["data"]["__type"]["fields"]
     assert next(f for f in fields if f["name"] == "big_orders")["args"] == []
@@ -264,6 +279,12 @@ def test_a_required_variable_is_missing(client: TestClient) -> None:
     assert len(_rows(client, "orders { status }")) == 2
     message = _bad_query(client, "orders { status status_revenue }", field="orders", population="orders",
                          dimensions=["orders.status"], metrics=["orders.status_revenue"])
+    assert "Undefined variable 'wanted'" in message
+
+
+def test_stand_ins_never_reach_a_request(client: TestClient) -> None:
+    message = _bad_query(client, "orders { status_revenue }", field="orders", population="orders",
+                         metrics=["orders.status_revenue"])
     assert "Undefined variable 'wanted'" in message
 
 
