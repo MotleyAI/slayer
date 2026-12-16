@@ -24,4 +24,4 @@
 ## 4. Finish (pr-implement)
 
 - [x] 4.1 Run the local test scope (`la-affected-tests --base main` plus the grammar test files), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline) and the enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`). Verify: all green.
-- [ ] 4.2 PR description records the cross-version timing from 2.6 as evidence for the issue's first acceptance criterion.
+- [x] 4.2 PR description records the cross-version timing from 2.6 as evidence for the issue's first acceptance criterion.
