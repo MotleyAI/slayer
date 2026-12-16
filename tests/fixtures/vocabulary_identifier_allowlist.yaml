@@ -40,6 +40,8 @@ carve_outs:
   - {name: SemanticModelsUnsupportedError, file: slayer/core/errors.py, reason: "Ossie's semantic model (the document)"}
   - {name: _join, file: slayer/core/format.py, reason: "string join, not a relationship"}
   - {name: join_conditional_branch_types, file: slayer/core/keys.py, reason: "type-lattice join, not a relationship"}
+  - {name: SOURCE_MEASURE_AGG, file: slayer/core/keys.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: SourceMeasureKey, file: slayer/core/keys.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: Column, file: slayer/core/models.py, reason: "deprecated twin until 3.0"}
   - {name: ModelJoin, file: slayer/core/models.py, reason: "deprecated twin until 3.0"}
   - {name: ModelMeasure, file: slayer/core/models.py, reason: "deprecated twin until 3.0"}
@@ -74,8 +76,9 @@ carve_outs:
   - {name: joined_column_owner, file: slayer/core/models.py, reason: "physical database or result-set column"}
   - {name: joined_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
   - {name: with_joined_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: SOURCE_MEASURE_READER_PREFIX, file: slayer/core/models.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measure_reader_name, file: slayer/core/models.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: measures, file: slayer/core/ossie_conformance.py, reason: "Ossie Layer 2's measure column"}
-  - {name: SOURCE_MEASURE_REASON, file: slayer/core/ossie_validity.py, reason: "Ossie's source measure (AGG(source.measure))"}
   - {name: column, file: slayer/core/ossie_validity.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: columns, file: slayer/core/ossie_validity.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: model, file: slayer/core/ossie_validity.py, reason: "Ossie's semantic model (the document)"}
@@ -203,6 +206,8 @@ carve_outs:
   - {name: get_result_column_types, file: slayer/database/client.py, reason: "physical database or result-set column"}
   - {name: get_result_column_types_sync, file: slayer/database/client.py, reason: "physical database or result-set column"}
   - {name: reflect_columns, file: slayer/database/client.py, reason: "physical database or result-set column"}
+  - {name: describe_measure_relation, file: slayer/database/client.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: MeasureCatalogClient, file: slayer/database/client.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: _EXPECTED_ORDER_COLUMNS, file: slayer/database/conformance.py, reason: "physical database or result-set column"}
   - {name: column_comments, file: slayer/database/conformance.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/database/conformance.py, reason: "physical database or result-set column"}
@@ -305,6 +310,7 @@ carve_outs:
   - {name: truncate_text_for_model, file: slayer/embeddings/client.py, reason: "embedding model"}
   - {name: embedding_model_name, file: slayer/embeddings/models.py, reason: "embedding model"}
   - {name: _source_column_key, file: slayer/engine/binding.py, reason: "physical database or result-set column"}
+  - {name: _source_measure, file: slayer/engine/binding.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: column_pairs, file: slayer/engine/cardinality/inference.py, reason: "Ossie's own wire name"}
   - {name: _local_regroup_join_pairs, file: slayer/engine/compile/stages.py, reason: "SQL JOIN as an operation"}
   - {name: _semi_join_attach_edges, file: slayer/engine/compile/stages.py, reason: "SQL JOIN as an operation"}
@@ -378,6 +384,12 @@ carve_outs:
   - {name: returned_column_types, file: slayer/engine/query_engine.py, reason: "result-set column"}
   - {name: column_formats, file: slayer/engine/query_engine.py, reason: "result-set column"}
   - {name: result_columns, file: slayer/engine/query_engine.py, reason: "result-set column"}
+  - {name: _cached_measure_columns, file: slayer/engine/query_engine.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: _measure_catalogs, file: slayer/engine/query_engine.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: _measure_planned, file: slayer/engine/query_engine.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: _measure_relation, file: slayer/engine/query_engine.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: _read_measure_catalog, file: slayer/engine/query_engine.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: _refuse_view_source_measures, file: slayer/engine/query_engine.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: column, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: expected_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: measures, file: slayer/engine/response_meta.py, reason: "deprecated twin until 3.0"}
@@ -580,12 +592,21 @@ carve_outs:
   - {name: reflect_columns, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
   - {name: emulates_full_join, file: slayer/sql/dialects/base.py, reason: "SQL JOIN as an operation"}
   - {name: joined_operand_column, file: slayer/sql/dialects/base.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: _no_measure_relations, file: slayer/sql/dialects/base.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: build_source_measure, file: slayer/sql/dialects/base.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measure_catalog_columns, file: slayer/sql/dialects/base.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measure_catalog_statement, file: slayer/sql/dialects/base.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measure_relation, file: slayer/sql/dialects/base.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: _percentile_columns, file: slayer/sql/dialects/bigquery.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column, file: slayer/sql/dialects/bigquery.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/sql/dialects/bigquery.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: columns_query, file: slayer/sql/dialects/bigquery.py, reason: "physical database or result-set column"}
   - {name: read_column, file: slayer/sql/dialects/bigquery.py, reason: "physical database or result-set column"}
   - {name: emulates_full_join, file: slayer/sql/dialects/bigquery.py, reason: "SQL JOIN as an operation"}
+  - {name: build_source_measure, file: slayer/sql/dialects/bigquery.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measure_catalog_columns, file: slayer/sql/dialects/bigquery.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measure_catalog_statement, file: slayer/sql/dialects/bigquery.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measure_relation, file: slayer/sql/dialects/bigquery.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: _exists_beside_array_join, file: slayer/sql/dialects/clickhouse.py, reason: "SQL JOIN as an operation"}
   - {name: _system_columns, file: slayer/sql/dialects/clickhouse.py, reason: "physical database or result-set column"}
   - {name: column_comments_query, file: slayer/sql/dialects/clickhouse.py, reason: "physical database or result-set column"}
@@ -661,6 +682,7 @@ carve_outs:
   - {name: semi_join_only, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: src_joins, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _semi_join_exists, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
+  - {name: measure, file: slayer/sql/generator.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: _join_alias_memo, file: slayer/sql/naming.py, reason: "SQL JOIN as an operation"}
   - {name: _join_alias_used, file: slayer/sql/naming.py, reason: "SQL JOIN as an operation"}
   - {name: _WINDOWED_COLUMN_BYTES, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
@@ -710,6 +732,7 @@ carve_outs:
   - {name: list_semantic_models, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
   - {name: save_semantic_model_text, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_model_owner, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _model_home, file: slayer/storage/array_agg_documents.py, reason: "Ossie's semantic model (the document)"}
   - {name: _rewrite_legacy_join_aliases, file: slayer/storage/base.py, reason: "stored-document upgrade path"}
   - {name: builtin_models, file: slayer/storage/base.py, reason: "deprecated twin until 3.0"}
   - {name: delete_model, file: slayer/storage/base.py, reason: "deprecated twin until 3.0"}
@@ -748,6 +771,7 @@ carve_outs:
   - {name: columns, file: slayer/storage/extension_fields.py, reason: "stored-document upgrade path"}
   - {name: raw_columns, file: slayer/storage/extension_fields.py, reason: "stored-document upgrade path"}
   - {name: columns, file: slayer/storage/semantic_models.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: _in_model_scope, file: slayer/storage/semantic_models.py, reason: "Ossie's semantic model (the document)"}
   - {name: embedding_model_name, file: slayer/storage/sidecar_embedding_store.py, reason: "embedding model"}
   - {name: list_for_model, file: slayer/storage/sidecar_embedding_store.py, reason: "embedding model"}
   - {name: columns, file: slayer/storage/v2_migration.py, reason: "stored-document upgrade path"}
@@ -800,6 +824,9 @@ carve_outs:
   - {name: SlayerSqlColumnError, file: slayer/core/errors.py, reason: "Ossie Layer 2's relation column"}
   - {name: UnsupportedJoinError, file: slayer/core/errors.py, reason: "SQL JOIN as an operation"}
   - {name: SemanticModelNotFoundError, file: slayer/core/errors.py, reason: "Ossie's semantic model (the document)"}
+  - {name: MeasureCatalogError, file: slayer/core/errors.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: MeasureReadError, file: slayer/core/errors.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measure, file: slayer/core/errors.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: _AggregatedMeasureRef, file: slayer/core/formula.py, reason: "deprecated twin until 3.0"}
   - {name: _parse_formula, file: slayer/core/formula.py, reason: "deprecated twin until 3.0"}
   - {name: formula, file: slayer/core/formula.py, reason: "deprecated twin until 3.0"}
@@ -808,6 +835,15 @@ carve_outs:
   - {name: named_measures, file: slayer/core/formula.py, reason: "deprecated twin until 3.0"}
   - {name: ModelMetricContent, file: slayer/core/slayer_extension.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_metrics, file: slayer/engine/field_dependency.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _measure_in, file: slayer/engine/field_dependency.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: check_source_measures, file: slayer/engine/field_dependency.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: field_reads_measure, file: slayer/engine/field_dependency.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: filter_reads_measure, file: slayer/engine/field_dependency.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measure_reads, file: slayer/engine/field_dependency.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measures, file: slayer/engine/field_dependency.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: _check_source_measure_read, file: slayer/engine/field_dependency.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: catalog_measure, file: slayer/core/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measures, file: slayer/core/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: column, file: slayer/engine/unknown_types.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/unknown_types.py, reason: "physical database or result-set column"}
   - {name: _column_reader, file: slayer/engine/zone_state.py, reason: "physical database or result-set column"}
@@ -817,6 +853,7 @@ carve_outs:
   - {name: model_metrics, file: slayer/inspect/collection_render.py, reason: "Ossie's semantic model (the document)"}
   - {name: _inspect_model_scoped, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
   - {name: _inspect_semantic_model, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _source_measure_type, file: slayer/inspect/service.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: semantic_model, file: slayer/live_schema/schema_drift.py, reason: "Ossie's semantic model (the document)"}
   - {name: _JoinEdge, file: slayer/live_schema/schema_drift.py, reason: "deprecated twin until 3.0"}
   - {name: join_edges, file: slayer/live_schema/schema_drift.py, reason: "deprecated twin until 3.0"}
@@ -837,6 +874,11 @@ carve_outs:
   - {name: model, file: slayer/ontology/scope.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_name, file: slayer/ontology/scope.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_of, file: slayer/core/datasource_scope.py, reason: "Ossie's semantic model (the document)"}
+  - {name: MeasureRelation, file: slayer/core/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: MeasureRelationColumn, file: slayer/core/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: UnsupportedMeasureRelation, file: slayer/core/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: is_measure, file: slayer/core/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: source_measure_reason, file: slayer/core/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: from_columns, file: slayer/ontology/use.py, reason: "Ossie's own wire name"}
   - {name: model_findings, file: slayer/ontology/use.py, reason: "Ossie's semantic model (the document)"}
   - {name: to_columns, file: slayer/ontology/use.py, reason: "Ossie's own wire name"}
@@ -898,6 +940,7 @@ carve_outs:
   - {name: broken_model_metrics, file: slayer/storage/dependents.py, reason: "Ossie's semantic model (the document)"}
   - {name: column, file: slayer/storage/semantic_models.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: analyse_model_scoped, file: slayer/storage/semantic_models.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _source_measures_warned, file: slayer/storage/semantic_models.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: MODEL_SUFFIX, file: slayer/storage/stored_layout.py, reason: "Ossie's semantic model (the document)"}
   - {name: ModelEdit, file: slayer/storage/stored_layout.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_document, file: slayer/storage/stored_layout.py, reason: "Ossie's semantic model (the document)"}
@@ -919,6 +962,7 @@ carve_outs:
   - {name: _model_being_edited, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
   - {name: _model_in, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
   - {name: _edit_stored_model, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _check_live_source_measures, file: slayer/storage/base.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: _source_models, file: slayer/storage/folder_documents.py, reason: "Ossie's semantic model (the document)"}
   - {name: _target_model, file: slayer/storage/folder_documents.py, reason: "Ossie's semantic model (the document)"}
   - {name: model, file: slayer/storage/folder_documents.py, reason: "Ossie's semantic model (the document)"}
@@ -930,3 +974,8 @@ carve_outs:
   - {name: column_reads, file: slayer/engine/bind_inputs.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/bind_inputs.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/compile/projection.py, reason: "physical database or result-set column"}
+  - {name: check_measure_reads, file: slayer/engine/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: read_measure_relations, file: slayer/engine/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measure_columns, file: slayer/ir/source_bundle.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measure_relation_of, file: slayer/sql/ossie_source.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measure, file: slayer/sql/render/aggregates.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}

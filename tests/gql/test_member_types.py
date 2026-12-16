@@ -109,7 +109,7 @@ def test_geomean_is_not_offered_on_a_primary_key(tmp_path: Path) -> None:
     offered = {f["name"]: _field_types(client, f"shop_customers_Aggregate_{f['name']}")
                for f in _type(client, "shop_customers_AggregateFunctions")["fields"] if f["name"] != "count"}
     assert {fn for fn, fields in offered.items() if "id" in fields} == {
-        "count_distinct", "count_distinct_approx", "min", "max", "collect"} & set(offered)
+        "count_distinct", "count_distinct_approx", "min", "max", "collect", "array_agg"} & set(offered)
     response = gql(client, "{ shop { customers { aggregate { geomean { id } } } } }")
     assert response.status_code == 400
     assert response.json()["errors"][0]["extensions"]["code"] == "INVALID_QUERY"
