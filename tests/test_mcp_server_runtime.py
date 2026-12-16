@@ -1,4 +1,4 @@
-"""The MCP server's SDK runtime: identity and metadata, tool-failure text, and the SSE mount's Host check."""
+"""The MCP server's SDK runtime: identity and metadata, tool-failure text, and the MCP mount's Host check."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from slayer.core.errors import QueryExtensionError
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.mcp.server import SERVER_INSTRUCTIONS, create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._mcp_http_helpers import INITIALIZE, POST_HEADERS
 
 MESSAGE = "zqxj failure text"
 _QUERY = {"population": "orders", "metrics": ["count(orders.*)"]}
@@ -194,3 +195,26 @@ class TestSseHost:
     def test_loopback_bind_admits_a_loopback_host(self, tmp_path: Path) -> None:
         app = create_app(storage=YAMLStorage(base_dir=str(tmp_path)), host="127.0.0.1")
         assert _post_message(app, host="127.0.0.1:5143") != 421
+
+
+def _post_initialize(app: Any, *, path: str, host: str) -> int:
+    with TestClient(app, follow_redirects=False) as client:
+        response = client.post(path, json=INITIALIZE, headers={**POST_HEADERS, "Host": host})
+    return response.status_code
+
+
+class TestStreamableHttpHost:
+    @pytest.mark.parametrize("bind", ["0.0.0.0", "10.1.2.3"])  # NOSONAR(S1313) — bind addresses under test
+    def test_non_loopback_bind_does_not_check_host(self, tmp_path: Path, bind: str) -> None:
+        app = create_app(storage=YAMLStorage(base_dir=str(tmp_path)), host=bind)
+        assert _post_initialize(app, path="/mcp", host="slayer.example.com:5143") == 200
+
+    @pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
+    @pytest.mark.parametrize("bind", ["127.0.0.1", "localhost", "::1"])
+    def test_loopback_bind_refuses_a_foreign_host(self, tmp_path: Path, bind: str, path: str) -> None:
+        app = create_app(storage=YAMLStorage(base_dir=str(tmp_path)), host=bind)
+        assert _post_initialize(app, path=path, host="evil.example:5143") == 421
+
+    def test_loopback_bind_admits_a_loopback_host(self, tmp_path: Path) -> None:
+        app = create_app(storage=YAMLStorage(base_dir=str(tmp_path)), host="127.0.0.1")
+        assert _post_initialize(app, path="/mcp", host="127.0.0.1:5143") == 200

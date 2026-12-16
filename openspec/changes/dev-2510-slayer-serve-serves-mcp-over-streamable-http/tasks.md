@@ -1,17 +1,17 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 End-to-end Streamable HTTP test with the SDK's own client against an in-process app (uvicorn on a free port or an httpx ASGI transport that streams): initialize, list tools (assert `query` is among them — never the exact list, DEV-2695/2698 change it), call `query` on `orders` with `count(*)`, get the row count; verify it fails before the implementation
-- [ ] 1.2 Same end-to-end flow over SSE (`/mcp/sse`) still returns rows; same tool list as over Streamable HTTP
-- [ ] 1.3 `POST /mcp` and `POST /mcp/` each answer `initialize` directly with an `mcp-session-id` (no 3xx); `DELETE` with the session id ends it and a later request with that id is refused
-- [ ] 1.4 `Deprecation: true` on `/mcp/sse` and `/mcp/messages/` responses; absent on `/mcp` responses
-- [ ] 1.5 One `FutureWarning` per `GET /mcp/sse` connection naming SSE, `/mcp` and SLayer 3.0; under the CLI's `deprecations_on_one_line`, two SSE connections give exactly one `Deprecated:` stderr line
-- [ ] 1.6 Tripwire: pin the SSE marker site in `tests/test_law_removal_tripwire.py` `PINNED` at `"3.0"`; patched-to-3.0.0 run names it
-- [ ] 1.7 Bind host: loopback bind refuses `Host: evil.example:5143` with 421 on exact `/mcp`, `/mcp/` and `/mcp/messages/`; `0.0.0.0` bind does not refuse `Host: slayer.example.com:5143` on `/mcp`
-- [ ] 1.8 Counting: with usage reporting active, a `query` call over each transport counts once under `mcp:query`, no `rest:*` count for any request of the session, and the client is counted once per Streamable HTTP session (extend `tests/test_usage_reporting_counting.py`)
-- [ ] 1.9 OTel: a `query` call over Streamable HTTP opens one `slayer.request` span with `slayer.surface=mcp`, `slayer.operation=query`, and no `rest` span (extend `tests/test_otel_scope.py`)
-- [ ] 1.10 Read-only server: tools listed over Streamable HTTP are exactly the read-only rows of `mcp/tool-surface`
-- [ ] 1.11 Lifecycle: shutdown with an initialized Streamable HTTP session open ends its stream and closes both engines (`aclose` before `close`); restart of the same app object serves a new session whose `query` returns rows, and the first run's session id is refused; a Streamable HTTP request with no run active gets 503
-- [ ] 1.12 Readiness: a tool call over Streamable HTTP under `slayer serve`'s embedded server is not held by `StartupPreparation`
+- [x] 1.1 End-to-end Streamable HTTP test with the SDK's own client against an in-process app (uvicorn on a free port or an httpx ASGI transport that streams): initialize, list tools (assert `query` is among them — never the exact list, DEV-2695/2698 change it), call `query` on `orders` with `count(*)`, get the row count; verify it fails before the implementation
+- [x] 1.2 Same end-to-end flow over SSE (`/mcp/sse`) still returns rows; same tool list as over Streamable HTTP
+- [x] 1.3 `POST /mcp` and `POST /mcp/` each answer `initialize` directly with an `mcp-session-id` (no 3xx); `DELETE` with the session id ends it and a later request with that id is refused
+- [x] 1.4 `Deprecation: true` on `/mcp/sse` and `/mcp/messages/` responses; absent on `/mcp` responses
+- [x] 1.5 One `FutureWarning` per `GET /mcp/sse` connection naming SSE, `/mcp` and SLayer 3.0; under the CLI's `deprecations_on_one_line`, two SSE connections give exactly one `Deprecated:` stderr line
+- [x] 1.6 Tripwire: pin the SSE marker site in `tests/test_law_removal_tripwire.py` `PINNED` at `"3.0"`; patched-to-3.0.0 run names it
+- [x] 1.7 Bind host: loopback bind refuses `Host: evil.example:5143` with 421 on exact `/mcp`, `/mcp/` and `/mcp/messages/`; `0.0.0.0` bind does not refuse `Host: slayer.example.com:5143` on `/mcp`
+- [x] 1.8 Counting: with usage reporting active, a `query` call over each transport counts once under `mcp:query`, no `rest:*` count for any request of the session, and the client is counted once per Streamable HTTP session (extend `tests/test_usage_reporting_counting.py`)
+- [x] 1.9 OTel: a `query` call over Streamable HTTP opens one `slayer.request` span with `slayer.surface=mcp`, `slayer.operation=query`, and no `rest` span (extend `tests/test_otel_scope.py`)
+- [x] 1.10 Read-only server: tools listed over Streamable HTTP are exactly the read-only rows of `mcp/tool-surface`
+- [x] 1.11 Lifecycle: shutdown with an initialized Streamable HTTP session open ends its stream and closes both engines (`aclose` before `close`); restart of the same app object serves a new session whose `query` returns rows, and the first run's session id is refused; a Streamable HTTP request with no run active gets 503
+- [x] 1.12 Readiness: a tool call over Streamable HTTP under `slayer serve`'s embedded server is not held by `StartupPreparation`
 
 ## 2. Implementation (pr-implement)
 
