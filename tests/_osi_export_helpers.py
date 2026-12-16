@@ -286,12 +286,12 @@ class _Shape(BaseModel):
             name = ds["name"]
             own = shape.fields.setdefault(name, {})
             extra = slayer_entries(ds)
-            columns = [(c["name"], (payload(c) if slayer_entries(c) else {}).get("field") or {})
-                       for c in ds.get("fields") or []]
-            columns += [(c["name"], c) for c in (extra[0]["data"].get("fields") or [] if extra else [])]
-            for column, spec in columns:
+            columns = [(c["name"], (payload(c) if slayer_entries(c) else {}).get("field") or {},
+                        (c.get("extended_metadata") or {}).get("hidden")) for c in ds.get("fields") or []]
+            columns += [(c["name"], c, None) for c in (extra[0]["data"].get("fields") or [] if extra else [])]
+            for column, spec, core_hidden in columns:
                 own[column] = spec.get("expression")
-                if not spec.get("hidden"):
+                if not (core_hidden or spec.get("hidden")):
                     shape.visible.add((name, column))
             for m in ds.get("metrics") or []:
                 shape._add_metric(m, default=name)

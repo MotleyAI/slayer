@@ -127,9 +127,10 @@ SLayer supports Ossie Layer 4 ontologies and mappings: it imports, checks, store
 SLayer stores Ossie semantic-model documents natively. What passes, against the vendored revision:
 
 - every document of the vendored corpus passes upstream's validator, stores and loads, binds and compiles every
-  metric, and exports back to the same document (`tests/test_dev2243_corpus.py`), except the documents using a
-  structured table source (`{kind: table, identifier: [...]}`) or reading another dataset in a non-portable dialect
-  entry, which SLayer refuses today;
+  metric, and exports back to the same document (`tests/test_dev2243_corpus.py`); a dataset-scoped metric whose only
+  form is a non-portable entry reading another dataset loads with a warning and is not evaluable;
+- a model is stored flat or split (Ossie's multi-file models), imports and exports in either layout, and round-trips
+  between them with no change in any Ossie-defined key;
 - upstream's portability grader grades `slayer ossie-roundtrip <in> <out>` portable on every rung of its ladder
   (`tests/test_dev2243_portability_grader.py`).
 

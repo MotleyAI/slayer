@@ -137,7 +137,7 @@ async def test_label_and_description(env) -> None:
     result = await export_datasets(env, customers(), rich_orders())
     amount = field(dataset(result.document, "orders"), "amount")
     assert amount is not None
-    assert amount["label"] == "Order amount"
+    assert amount["display_name"] == "Order amount"
     assert amount["description"] == "Gross order value"
 
 

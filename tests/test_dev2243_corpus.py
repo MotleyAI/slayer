@@ -23,7 +23,6 @@ from filelock import FileLock
 from sqlglot import exp
 from sqlglot.errors import ParseError
 
-from slayer.core.errors import OssieDocumentInvalidError
 from slayer.core.models import DatasourceConfig
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.osi.exporter import export_osi
@@ -48,20 +47,6 @@ def _is_semantic_model(path: Path) -> bool:
 
 DOCUMENTS = sorted({p for pattern in SOURCES for p in ROOT.glob(pattern) if _is_semantic_model(p)})
 IDS = [p.relative_to(ROOT).as_posix() for p in DOCUMENTS]
-_STRUCTURED_SOURCE = "DEV-2663: a structured table source"
-_OPAQUE_DIALECT = "DEV-2663: a non-portable dialect entry is opaque to the scope rules"
-#: Corpus document → the issue and construct SLayer does not meet yet; every SLayer check of it is a strict expected
-#: failure.
-GAPS: dict[str, str] = {
-    "examples/dataset_sources.yaml": _STRUCTURED_SOURCE, "harvested/faf02042c9b6.yaml": _STRUCTURED_SOURCE,
-    "harvested/84cb40a0fc81.yaml": _OPAQUE_DIALECT, "harvested/c5158d8027e8.yaml": _OPAQUE_DIALECT,
-}
-
-
-def checked(raises: type[BaseException] = AssertionError) -> list[Any]:
-    """``DOCUMENTS``, each gap a strict expected failure raising ``raises``."""
-    return [pytest.param(path, id=doc_id, marks=[pytest.mark.xfail(strict=True, raises=raises, reason=GAPS[doc_id])]
-                         if doc_id in GAPS else []) for path, doc_id in zip(DOCUMENTS, IDS, strict=True)]
 
 
 def _load(path: Path) -> tuple[str, dict[str, Any]]:
@@ -105,16 +90,17 @@ def _validate_upstream(uv: str, *, copy: Path) -> dict[str, str]:
 # --------------------------------------------------------------------------- #
 # Which metrics SLayer cannot evaluate yet (model-scoped metrics Ossie rejects at query time)
 # --------------------------------------------------------------------------- #
+def _readable(dialect: str) -> bool:
+    return dialect.upper() == "OSSIE_SQL_2026" or reader_for(dialect) is not None
+
+
 def _expression_text(expression: dict[str, Any]) -> str | None:
-    """The first readable candidate: top-level ``sql``, then OSSIE_SQL_2026, ANSI_SQL, any SQL entry; else None."""
+    """The first readable candidate: top-level ``sql``, then ANSI_SQL, then any readable entry; else None."""
     if expression.get("sql"):
         return expression["sql"]
     entries = expression.get("nonportable_dialects") or []
-    for wanted in ("OSSIE_SQL_2026", "ANSI_SQL"):
-        for entry in entries:
-            if entry.get("dialect") == wanted:
-                return entry["expression"]
-    return next((e["expression"] for e in entries if reader_for(e.get("dialect") or "") is not None), None)
+    ansi = next((e["expression"] for e in entries if (e.get("dialect") or "").upper() == "ANSI_SQL"), None)
+    return ansi or next((e["expression"] for e in entries if _readable(e.get("dialect") or "")), None)
 
 
 def _parse(sql: str | None) -> exp.Expr | None:
@@ -150,6 +136,13 @@ def _agg_columns(tree: exp.Expr) -> list[exp.Column]:
 def _evaluates_source_measure(tree: exp.Expr) -> bool:
     """Calls ``AGG(source.measure)``, which no SLayer source can evaluate (Ossie rule 9)."""
     return any(c.table.casefold() == "source" for c in _agg_columns(tree))
+
+
+def _foreign_qualifier(tree: exp.Expr, *, dataset: dict[str, Any]) -> bool:
+    """Qualifies a name by another dataset or an undeclared name: neither ``source``, its own name nor a field."""
+    accepted = {"source", dataset["name"].casefold(), *(f["name"].casefold() for f in dataset.get("fields") or [])}
+    return any((c.parts[0].name if c.parts else c.table).casefold() not in accepted
+               for c in tree.find_all(exp.Column) if c.table)
 
 
 #: Ranking and offset functions: legal only under ``OVER``, never an aggregate (sqlglot types them ``AggFunc``).
@@ -248,7 +241,9 @@ def expected_outcomes(data: dict[str, Any]) -> dict[str, str]:
         for metric in dataset.get("metrics") or []:
             text = _expression_text(metric["expression"])
             tree = _parse(text)
-            unevaluable = text is None or tree is not None and _evaluates_source_measure(tree)
+            nonportable = not metric["expression"].get("sql")
+            unevaluable = text is None or tree is not None and (_evaluates_source_measure(tree) or nonportable and (
+                _foreign_qualifier(tree, dataset=dataset)))
             outcomes[f"{dataset['name']}.{metric['name']}"] = "unevaluable" if unevaluable else "compiled"
     metric_names = {m["name"].casefold() for m in data.get("metrics") or []}
     trees: dict[str, exp.Expr | None] = {}
@@ -332,7 +327,7 @@ def test_upstream_validate_passes(path: Path, upstream_reports: dict[str, str]) 
     assert "Validation PASSED" in upstream_reports.get(str(path), ""), upstream_reports.get(str(path))
 
 
-@pytest.mark.parametrize("path", checked())
+@pytest.mark.parametrize("path", DOCUMENTS, ids=IDS)
 def test_the_native_validity_check_agrees(path: Path) -> None:
     _, data = _load(path)
     assert semantic_model_module().ossie_validity_errors(data) == []
@@ -368,7 +363,7 @@ async def _compiles_in(dialect: str, *, text: str, data: dict[str, Any], expecte
         assert actual == expected
 
 
-@pytest.mark.parametrize("path", checked())
+@pytest.mark.parametrize("path", DOCUMENTS, ids=IDS)
 async def test_every_metric_binds_and_compiles(path: Path, tmp_path: Path) -> None:
     """Every metric compiles to SQL in every Tier-1 dialect; an unevaluable one raises a typed error naming it, a
     ``REFUSED`` one its error, identically in every dialect."""
@@ -386,7 +381,7 @@ async def test_every_metric_binds_and_compiles(path: Path, tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-@pytest.mark.parametrize("path", checked(OssieDocumentInvalidError))
+@pytest.mark.parametrize("path", DOCUMENTS, ids=IDS)
 async def test_store_load_save_unchanged_and_export_reproduce_the_text(path: Path, kind: str, tmp_path: Path) -> None:
     """YAML storage also loads the stored document natively."""
     text, data = _load(path)
@@ -421,6 +416,7 @@ REASON_CATEGORIES: list[tuple[str, str]] = [
     ("over no dataset", "aggregate over no dataset"),
     ("has no readable SQL expression", "no readable SQL"),
     ("is not an expression SLayer can parse", "unparseable"),
+    ("qualifies a name by", "foreign qualifier"),
 ]
 
 _UNQUALIFIED = "unqualified field"
@@ -435,6 +431,8 @@ NOT_EVALUABLE: set[tuple[str, str, str]] = {
     ("harvested/d487d9238326.yaml", "total_amount", _UNQUALIFIED),
     ("harvested/b5acc1610458.yaml", "revenue", "unparseable"),
     ("harvested/0d953c32cf7a.yaml", "order_count", "no readable SQL"),
+    ("harvested/84cb40a0fc81.yaml", "total", "foreign qualifier"),
+    ("harvested/c5158d8027e8.yaml", "total", "foreign qualifier"),
     ("harvested/c1e71971c4ef.yaml", "order_count", "no readable SQL"),
     *((f"harvested/{doc}.yaml", "revenue", "unparseable") for doc in (
         "9899247a0a77", "d73907c70f5d", "19c13d899302", "acc7a45ea12d", "fbd2c1ccc056", "1bcbbc65593d")),
@@ -464,10 +462,10 @@ def _category(message: str) -> str:
 
 
 def test_the_not_evaluable_manifest_names_corpus_documents() -> None:
-    assert {d for d, _, _ in NOT_EVALUABLE} | set(GAPS) <= set(IDS)
+    assert {d for d, _, _ in NOT_EVALUABLE} <= set(IDS)
 
 
-@pytest.mark.parametrize("path", checked())
+@pytest.mark.parametrize("path", DOCUMENTS, ids=IDS)
 async def test_the_import_reports_only_known_unevaluable_entities_and_round_trips(path: Path, tmp_path: Path) -> None:
     """Spec: A new not-evaluable entity fails the corpus test; every corpus document round-trips."""
     text, data = _load(path)
