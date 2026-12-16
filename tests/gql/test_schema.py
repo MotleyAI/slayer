@@ -22,6 +22,7 @@ import slayer.graphql.schema as schema_module
 from slayer.api.server import create_app
 from slayer.async_utils import run_sync
 from slayer.core.enums import DataType, RelationshipCardinality
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import (
     Aggregation,
@@ -30,6 +31,7 @@ from slayer.core.models import (
     DatasetMetric,
     DatasetRelationship,
     DatasourceConfig,
+    SlayerDataset,
 )
 from slayer.facade.catalog import build_catalog
 from slayer.graphql.members import TIME_NOTE
@@ -52,6 +54,7 @@ from tests._graphql_fixtures import (
     rebuilt,
     serving,
 )
+from tests._field_builders import native
 
 _TYPE = ("query($name: String!) { __type(name: $name) { fields { name type { name kind "
          "ofType { name kind ofType { name kind ofType { name kind } } } } } } }")
@@ -934,6 +937,80 @@ def test_a_metric_with_a_variable_graphql_cannot_name(tmp_path: Path) -> None:
         assert "above" not in _inputs(client, f"shop_orders_{kind}"), kind
     [skip] = [s for s in _skipped(client) if s["dataset"] == "orders"]
     assert (skip["member"], skip["kind"], skip["reason"]) == ("above", "metric", "needs a variable")
+
+
+def test_a_field_that_needs_a_variable_graphql_cannot_name(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    fields = [*orders_dataset().fields,
+              DatasetField(name="scaled", datatype=DataType.FLOAT, expression=native("amount * {__k}", ("SQLITE", "DUCKDB"))),
+              DatasetField(name="scaled_plus", datatype=DataType.FLOAT, expression="orders.scaled + 1")]
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={"fields": fields})))
+    client = serving(create_app(storage=storage))
+    assert "orders" in _fields(client, "Namespace_shop")
+    assert not {"scaled", "scaled_plus"} & set(_fields(client, _row(client, "orders")))
+    for kind in ("Where", "Order"):
+        assert not {"scaled", "scaled_plus"} & _inputs(client, f"shop_orders_{kind}"), kind
+    skipped = {(s["member"], s["kind"], s["reason"]) for s in _skipped(client) if s["dataset"] == "orders"}
+    assert skipped == {("scaled", "field", "needs a variable"), ("scaled_plus", "field", "needs a variable")}
+    assert "errors" not in gql(client, "{ shop { orders { status } } }").json()
+
+
+def test_another_dialects_entry_that_needs_a_variable_keeps_its_field(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    expression = ExpressionObject(nonportable_dialects=[DialectEntry(dialect="SQLITE", expression="amount"),
+                                                       DialectEntry(dialect="DUCKDB", expression="amount * {__k}")])
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={"fields": [
+        *orders_dataset().fields, DatasetField(name="scaled", datatype=DataType.FLOAT, expression=expression)]})))
+    client = serving(create_app(storage=storage))
+    assert "scaled" in _fields(client, _row(client, "orders"))
+    assert [s for s in _skipped(client) if s["dataset"] == "orders"] == []
+
+
+def test_another_dialects_entry_reading_a_field_that_needs_a_variable_keeps_its_field(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    tagged = DatasetField(name="tagged", datatype=DataType.STRING,
+                          expression=native("region || '{__k}'", ("SQLITE", "DUCKDB")))
+    asyncio.run(storage.save_dataset(customers_dataset().model_copy(update={
+        "fields": [*customers_dataset().fields, tagged]})))
+    expression = ExpressionObject(sql="status", nonportable_dialects=[
+        DialectEntry(dialect="DUCKDB", expression="customers.tagged")])
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={"fields": [
+        *orders_dataset().fields, DatasetField(name="label", datatype=DataType.STRING, expression=expression)]})))
+    client = serving(create_app(storage=storage))
+    assert "label" in _fields(client, _row(client, "orders"))
+
+
+def test_a_field_reading_another_datasets_field_that_needs_a_variable(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    tagged = DatasetField(name="tagged", datatype=DataType.STRING,
+                          expression=native("region || '{__k}'", ("SQLITE", "DUCKDB")))
+    asyncio.run(storage.save_dataset(customers_dataset().model_copy(update={
+        "fields": [*customers_dataset().fields, tagged]})))
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={"fields": [
+        *orders_dataset().fields, DatasetField(name="customer_tag", datatype=DataType.STRING,
+                                               expression="customers.tagged")]})))
+    client = serving(create_app(storage=storage))
+    assert "customer_tag" not in _fields(client, _row(client, "orders"))
+    skipped = {(s["member"], s["kind"], s["reason"]) for s in _skipped(client) if s["dataset"] == "orders"}
+    assert skipped == {("customer_tag", "field", "needs a variable")}
+
+
+def test_a_field_reading_a_field_two_hops_away_that_needs_a_variable(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+    regions = SlayerDataset(name="regions", data_source="shop", sql="SELECT 'EU' AS code", fields=[
+        DatasetField(name="code", datatype=DataType.STRING, primary_key=True),
+        DatasetField(name="tagged", datatype=DataType.STRING,
+                     expression=native("code || '{__k}'", ("SQLITE", "DUCKDB")))])
+    asyncio.run(storage.save_dataset(regions))
+    asyncio.run(storage.save_dataset(customers_dataset().model_copy(update={"relationships": [
+        DatasetRelationship(to="regions", from_columns=["region"], to_columns=["code"])]})))
+    asyncio.run(storage.save_dataset(orders_dataset().model_copy(update={"fields": [
+        *orders_dataset().fields, DatasetField(name="region_tag", datatype=DataType.STRING,
+                                               expression="customers.regions.tagged")]})))
+    client = serving(create_app(storage=storage))
+    assert "region_tag" not in _fields(client, _row(client, "orders"))
+    assert ("region_tag", "field", "needs a variable") in {
+        (s["member"], s["kind"], s["reason"]) for s in _skipped(client) if s["dataset"] == "orders"}
 
 
 def _metric_description(client: TestClient, name: str) -> str | None:
