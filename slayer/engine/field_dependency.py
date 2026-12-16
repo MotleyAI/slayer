@@ -41,7 +41,9 @@ from slayer.core.errors import (
 )
 from slayer.core.field_expression import portable_text, running_form
 from slayer.core.ossie_validity import distinct_source_agg, reads_source_measure
-from slayer.core.source_measures import MeasureRelation, MeasureRelationColumn, source_measure_reason
+from slayer.core.source_measures import (
+    MeasureRelation, MeasureRelationColumn, catalog_measure, source_measure_reason,
+)
 from slayer.core.relationship_search import unreachable_target
 from slayer.core.relationship_walker import OrientedRelationship, provably_to_one, walk, walk_miss, walk_terminal
 from slayer.core.models import (
@@ -826,9 +828,8 @@ def _check_source_measure_read(
 
 
 def _measure_in(columns: Iterable[str], measures: AbstractSet[str]) -> str | None:
-    """The first of ``columns`` that is one of ``measures`` (compared ignoring case), as the catalog names it."""
-    folded = {m.casefold(): m for m in measures}
-    return next((folded[c.casefold()] for c in columns if c.casefold() in folded), None)
+    """The first of ``columns`` that is one of ``measures``, as the catalog names it."""
+    return next((m for c in columns if (m := catalog_measure(measures, c)) is not None), None)
 
 
 def field_reads_measure(

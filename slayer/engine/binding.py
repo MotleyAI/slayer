@@ -68,6 +68,7 @@ from slayer.core.refs import EXPRESSION_SOURCE_KINDS, key_display
 from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
 from slayer.core.field_expression import portable_text
 from slayer.core.ossie_validity import distinct_source_agg
+from slayer.core.source_measures import catalog_measure
 from slayer.core.keys import FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey
 from slayer.core.relationship_walker import (
     canonical_token,
@@ -839,7 +840,7 @@ def _source_measure(
         return None
     read = written[0] if written[1] else bundle_dialect(bundle).unquoted_identifier(written[0])
     catalog = bundle.measure_columns.get(host.name)
-    if catalog is not None and not any(c.is_measure and c.name == read for c in catalog):
+    if catalog is not None and catalog_measure([c.name for c in catalog if c.is_measure], read) is None:
         owner = f"Metric {metric_ctx.chain[-1][1]!r}: " if metric_ctx.chain else ""
         raise AggArgumentError(expression=f"{owner}{canonical_metric_text(parsed)}",
                                reason=f"{read!r} is not a measure of its source")

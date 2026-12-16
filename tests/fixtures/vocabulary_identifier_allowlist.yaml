@@ -839,6 +839,9 @@ carve_outs:
   - {name: filter_reads_measure, file: slayer/engine/field_dependency.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: measure_reads, file: slayer/engine/field_dependency.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: measures, file: slayer/engine/field_dependency.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: _check_source_measure_read, file: slayer/engine/field_dependency.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: catalog_measure, file: slayer/core/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: measures, file: slayer/core/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: column, file: slayer/engine/unknown_types.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/unknown_types.py, reason: "physical database or result-set column"}
   - {name: _column_reader, file: slayer/engine/zone_state.py, reason: "physical database or result-set column"}

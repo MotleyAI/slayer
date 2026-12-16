@@ -3,11 +3,14 @@ Metric Scoping rules 7–9; spec: compatibility/measure-relation-sources)."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import DataType
 
-__all__ = ["MeasureRelation", "MeasureRelationColumn", "UnsupportedMeasureRelation", "source_measure_reason"]
+__all__ = ["MeasureRelation", "MeasureRelationColumn", "UnsupportedMeasureRelation", "catalog_measure",
+           "source_measure_reason"]
 
 
 class MeasureRelation(BaseModel):
@@ -36,6 +39,12 @@ class MeasureRelationColumn(BaseModel):
     name: str
     datatype: DataType
     is_measure: bool = False
+
+
+def catalog_measure(measures: Iterable[str], name: str) -> str | None:
+    """The catalog's spelling of ``name`` among ``measures``, matched ignoring case (as BigQuery resolves it)."""
+    folded = name.casefold()
+    return next((m for m in measures if m.casefold() == folded), None)
 
 
 def source_measure_reason(why: str) -> str:

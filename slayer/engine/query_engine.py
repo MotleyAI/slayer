@@ -1353,23 +1353,29 @@ class SlayerQueryEngine:
         datasource: DatasourceConfig,
     ) -> "tuple[List[PlannedQuery], ResolvedSourceBundle]":
         """``queries`` planned over the catalog of every measure relation they read: a missing one is read, then they
-        are planned again over it (every unread one of ``bundle``'s when a plan without them fails); refused where they
-        read a source measure outside ``AGG``."""
+        are planned again over it (every unread one of ``bundle``'s when a plan without them fails, whose error stands
+        when such a read fails); refused where they read a source measure outside ``AGG``."""
         dialect = dialect_for_ds_type(datasource.type)
+        unplanned: Exception | None = None
         try:
             planned_list = plan_stages(queries=queries, bundle=bundle)
-        except Exception:
-            unread = [r for d in bundle.datasets_by_name.values() if d.name not in bundle.measure_columns
-                      and (r := self._measure_relation(d, datasource=datasource)) is not None]
-            if not unread:
+        except Exception as exc:
+            missing = [r for d in bundle.datasets_by_name.values() if d.name not in bundle.measure_columns
+                       and (r := self._measure_relation(d, datasource=datasource)) is not None]
+            if not missing:
                 raise
-            missing = unread
+            unplanned = exc
         else:
             needed = read_measure_relations(planned_list, bundle=bundle, dialect=dialect)
             missing = [r for name, r in needed.items() if name not in bundle.measure_columns]
         if missing:
-            for relation in dict.fromkeys(missing):
-                await self._read_measure_catalog(relation, datasource=datasource)
+            try:
+                for relation in dict.fromkeys(missing):
+                    await self._read_measure_catalog(relation, datasource=datasource)
+            except MeasureCatalogError:
+                if unplanned is not None:
+                    raise unplanned  # the catalog was never shown to be needed
+                raise
             bundle = await self._resolved_bundle(unresolved, datasource=datasource)
             planned_list = plan_stages(queries=queries, bundle=bundle)
         check_measure_reads(planned_list, bundle=bundle)

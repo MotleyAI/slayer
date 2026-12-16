@@ -271,6 +271,15 @@ async def test_a_failed_catalog_read_fails_the_query() -> None:
     assert all(c.executed == [] for c in clients)
 
 
+async def test_a_failed_catalog_read_keeps_an_unrelated_planning_error() -> None:
+    query = {**REVENUE_Q, "dimensions": ["orders.nope"]}
+    async with catalog_engine(documents=(graph_document(),), fail=True) as (engine, clients):
+        with pytest.raises(errors_name("UnknownReferenceError")) as info:
+            await engine.execute(query)
+    assert "orders.nope" in str(info.value)
+    assert all(c.executed == [] for c in clients)
+
+
 async def test_the_metric_type_comes_from_the_catalog() -> None:
     """Spec scenario: The metric's type comes from the catalog (planning and SLayer SQL discovery)."""
     query = {"population": "orders", "metrics": ["orders.revenue", "orders.order_count"]}
@@ -285,6 +294,17 @@ async def test_the_metric_type_comes_from_the_catalog() -> None:
 # --------------------------------------------------------------------------- #
 # Binding and Ossie rule 9
 # --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("spelling", [MEASURE.lower(), MEASURE.upper(), f'"{MEASURE.lower()}"'])
+async def test_a_measure_spelled_in_another_case_evaluates(spelling: str) -> None:
+    """BigQuery resolves a measure's name ignoring case, quoted or not (probed live)."""
+    dataset = native_orders(metrics=[("revenue", f"AGG(source.{spelling})")])
+    async with catalog_engine() as (engine, clients):
+        await engine.save_dataset(dataset)
+        await engine.execute({"population": "orders", "metrics": ["orders.revenue"]})
+    [sql] = [q for c in clients for q in c.executed if "AGG(" in q]
+    assert MEASURE.casefold() in sql.casefold()
+
+
 async def test_agg_of_a_non_measure_is_refused_at_save() -> None:
     """Spec scenario: AGG of a non-measure column is refused."""
     async with catalog_engine(datasets=(native_orders(),)) as (engine, _):
