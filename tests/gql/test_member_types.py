@@ -382,6 +382,17 @@ def test_a_connected_datasets_own_default_gets_no_stand_in(tmp_path: Path) -> No
     assert typed["shop"]["orders"]["regions"].data_type == DataType.INTEGER
 
 
+def test_a_variable_of_a_fields_portable_expression(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    scaled = DatasetField(name="scaled", expression="amount * {factor}", datatype=DataType.FLOAT)
+    storage = build_parameter_shop(tmp_path, orders=variable_orders(fields=[*variable_orders().fields, scaled]))
+    with caplog.at_level(logging.WARNING, logger="slayer.graphql"):
+        typed, queries = _typing(storage)
+    for variables in _variables(queries, population="orders"):
+        assert variables == {"factor": 0, "max_amount": 0, "wanted": 0}
+    assert typed["shop"]["orders"]["sum(scaled)"].data_type == DataType.FLOAT
+    assert _untyped(caplog, "orders", "customers") == []
+
+
 def test_a_variable_only_inside_a_block_gets_no_stand_in(tmp_path: Path) -> None:
     storage = build_parameter_shop(tmp_path, orders=variable_orders(filters=["{? status = '{chosen}' ?}"]))
     _, queries = _typing(storage)

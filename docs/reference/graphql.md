@@ -424,8 +424,9 @@ or a list of those. To send two values of one variable in one request, select th
   saved metric read through a relationship takes your value, else its own dataset's default. If that dataset gives the
   variable no default and you read it without a value, the field fails with `BAD_QUERY` and the undefined-variable
   error of `POST /query`.
-- The schema types each saved metric and each function under `aggregate` with every variable at the dataset's
-  default, else `0`; these values never reach a request.
+- The schema types each saved metric and each function under `aggregate` with a stand-in for each variable that the
+  dataset or a related one uses outside a `{? ?}` block without a default: the dataset's own default, else `0`. A
+  stand-in never reaches a request.
 - One value in `variables` holds at most `SLAYER_GRAPHQL_MAX_LIST_VALUES` list elements, counted through every level
   of nesting.
 
