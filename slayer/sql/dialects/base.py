@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, Optional, Se
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
 import sqlalchemy as sa
+import sqlglot
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError
@@ -40,6 +41,7 @@ from slayer.core.json_path import JsonPath
 from slayer.core.keys import CastTypeParts, ValueKey, WindowFrameSpec, WindowKey, cast_type_parts
 from slayer.core.like_pattern import LikePattern
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
+from slayer.core.source_measures import MeasureRelation, MeasureRelationColumn, UnsupportedMeasureRelation
 from slayer.sql.column_sources import ColumnSource
 from slayer.sql.dialects.connection import (
     CHECKED_WITH_URL,
@@ -94,6 +96,8 @@ from slayer.sql.dialects.reflection import (
     result_column_type_of_name,
 )
 from slayer.sql.naming_bijection import decode_alias, encode_alias
+from slayer.sql.reserved_keywords import prequote_reserved_identifiers
+from slayer.sql.root_scope import FragmentReference, fragment_references
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -790,6 +794,10 @@ class ListRelation(BaseModel):
     join_kind: Literal["CROSS", "ARRAY"] = "CROSS"
 
 
+#: The docs page recording which engines expose a measure relation.
+ENGINE_COMPLIANCE_PAGE = "engine-compliance"
+
+
 def unnest_elements(values: Expression, *, alias: exp.Identifier) -> exp.Unnest:
     """``UNNEST(values) AS alias(value)``."""
     return exp.Unnest(expressions=[values.copy()], alias=exp.TableAlias(
@@ -1123,6 +1131,11 @@ class SqlDialect(BaseModel):
         if self.identifier_folding == "upper":
             return str(name).upper()  # SQLAlchemy's ``quoted_name.upper()`` returns a quoted name unchanged
         return ascii_lower(name) if self.identifier_folding == "lower" else name
+
+    @property
+    def ossie_token(self) -> str:
+        """The Ossie dialect token of this dialect's SQL: its sqlglot name, upper-cased."""
+        return self.sqlglot_name.upper()
 
     @property
     def default_driver(self) -> str | None:
@@ -3009,6 +3022,49 @@ class SqlDialect(BaseModel):
     ) -> dict[str, ResultColumnType]:
         """Hook: ``result_census_select``'s row → the result's column types."""
         return dict.fromkeys(columns, ResultColumnType(type=DataType.STRING))
+
+    def fragment_references(self, text: str) -> list[FragmentReference] | None:
+        """The root-scope references of native SQL ``text`` read in this dialect; ``None`` when it does not parse."""
+        try:
+            parsed = sqlglot.parse_one(prequote_reserved_identifiers(text, dialect=self.sqlglot_name),
+                                       dialect=self.sqlglot_name)
+        except Exception:  # noqa: BLE001 — the surface reading ``text`` reports it
+            return None
+        return fragment_references(parsed) if isinstance(parsed, Expression) else None
+
+    # Measure relations (spec: compatibility/measure-relation-sources).
+
+    def measure_relation(self, source: Expr) -> MeasureRelation | UnsupportedMeasureRelation:  # NOSONAR(S1172) — hook default
+        """The measure relation a dataset's parsed ``source`` is, else why it is not one."""
+        return UnsupportedMeasureRelation(reason=(
+            f"{self.database_name} exposes no measure relation SLayer can evaluate "
+            f"(see the {ENGINE_COMPLIANCE_PAGE} documentation)"))
+
+    def build_source_measure(self, value: Expression) -> Expression:
+        """The engine's evaluation of source measure ``value`` in the query's context."""
+        raise self._no_measure_relations()
+
+    def measure_catalog_statement(self, relation: MeasureRelation) -> exp.Command:
+        """The statement returning the engine's description of ``relation``'s columns as one text cell."""
+        raise self._no_measure_relations()
+
+    def measure_catalog_columns(self, description: str) -> list[MeasureRelationColumn]:
+        """The columns ``measure_catalog_statement``'s cell describes."""
+        raise self._no_measure_relations()
+
+    def _no_measure_relations(self) -> UnsupportedServerFunctionError:
+        return UnsupportedServerFunctionError(
+            summary=f"Measure relations are not supported on {self.database_name}.",
+            suggestion=f"See the {ENGINE_COMPLIANCE_PAGE} documentation for the engines that expose one.",
+        )
+
+    def statement_execution_options(self, statement: Expr) -> dict[str, Any]:  # NOSONAR(S1172) — hook signature
+        """Driver execution options ``statement`` runs with, beyond verbatim execution."""
+        return {}
+
+    def forward_execution_options(self, sa_dialect: Any) -> None:  # NOSONAR(S1172) — no-op hook default
+        """Hook: make ``sa_dialect`` apply ``statement_execution_options`` to a statement run without parameters."""
+        return None
 
     # Structure reflection: the one reader of a live table's columns and keys.
 
