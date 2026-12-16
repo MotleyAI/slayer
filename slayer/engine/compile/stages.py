@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, SourceMeasureKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, OPTIONAL_KEY_FIELDS, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key
+from slayer.core.keys import EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, SourceMeasureKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, spelled_key_field, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -299,7 +299,7 @@ def _stable_text(obj: Any) -> str:
     if isinstance(obj, BaseModel):
         fields = ",".join(
             _stable_text(getattr(obj, f)) for f in type(obj).model_fields
-            if f not in NON_IDENTITY_KEY_FIELDS and not (f in OPTIONAL_KEY_FIELDS and getattr(obj, f) is None)
+            if f not in NON_IDENTITY_KEY_FIELDS and spelled_key_field(f, getattr(obj, f))
         )
         return f"{legacy_class_name(type(obj))}({fields})"
     if isinstance(obj, (set, frozenset)):
@@ -2449,6 +2449,7 @@ class _HomeRooting(NamedTuple):
                           for a in k.args),
             "kwargs": tuple((n, self.interior(v)) for n, v in k.kwargs),
             "filter": None if k.filter is None else self.interior(k.filter),
+            "order": tuple(self.interior(o) for o in k.order),
             "partition_keys": None if k.partition_keys is None else Grain.of(self.grain(p) for p in k.partition_keys),
         })
 

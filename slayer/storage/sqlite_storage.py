@@ -506,7 +506,9 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                 for name in legacy:
                     row = conn.execute(_SELECT_DATASET, (data_source, name)).fetchone()
                     raws[name] = _decoded_row(row[0]) if row else None
-                write = plan(folder.model_copy(update={"legacy": raws})).against(folder)
+                config = conn.execute(_SELECT_DATASOURCE, (data_source,)).fetchone()
+                write = plan(folder.model_copy(update={
+                    "legacy": raws, "datasource": _decoded_row(config[0]) if config else None})).against(folder)
                 for file, text in write.ordered_writes():
                     conn.execute("INSERT OR REPLACE INTO documents (data_source, file_name, text) VALUES (?, ?, ?)",
                                  (data_source, file, text))

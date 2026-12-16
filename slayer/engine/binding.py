@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.errors import (
     AmbiguousReferenceError,
+    ArrayAggOrderError,
     NameCollisionError,
     AggArgumentError,
     AmbiguousRelationshipPathError,
@@ -69,7 +70,7 @@ from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
 from slayer.core.field_expression import portable_text
 from slayer.core.ossie_validity import distinct_source_agg
 from slayer.core.source_measures import catalog_measure
-from slayer.core.keys import FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey
+from slayer.core.keys import FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey
 from slayer.core.relationship_walker import (
     canonical_token,
     observe_read,
@@ -124,6 +125,7 @@ from slayer.core.time_zones import CIVIL
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.core.syntax import (
+    sql_array_agg,
     map_partition_keys,
     AggCall,
     Filtered,
@@ -2279,7 +2281,7 @@ def _conditioned(key: AggregateKey, *, condition: ValueKey) -> AggregateKey:
         return carried
     masked = input_masked(key, condition=condition)
     if source_anchor_path(masked.source) == home:
-        return masked if key.builtin else carried
+        return masked if key.builtin and not filters_rows(key) else carried
     if isinstance(key.source, StarKey) and not home:
         # The condition reads a joined dataset: the star keeps the count's home.
         return carried
@@ -2519,14 +2521,35 @@ def _bind_agg(
                                                   metric_ctx=metric_ctx),
     )
     owner, _leaf = _resolve_agg_owner(source, bundle)
+    order = tuple(_order_key(item.value, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)
+                  for item in parsed.order)
+    if parsed.distinct and any(o != source for o in order):
+        raise ArrayAggOrderError(expression=canonical_metric_text(parsed))
     return AggregateKey(
         source=source,
         agg=effective_agg,
         args=args,
         kwargs=kwargs,
         partition_keys=partition_keys,
-        builtin=builtin_semantics(aggregation_definition(owner=owner, agg=effective_agg)),
+        distinct=parsed.distinct,
+        order=order,
+        descending=tuple(item.descending for item in parsed.order),
+        nulls_first=tuple(item.nulls == "first" for item in parsed.order),
+        builtin=sql_array_agg(parsed) or builtin_semantics(aggregation_definition(owner=owner, agg=effective_agg)),
     )
+
+
+def _order_key(
+    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx,
+    names: Optional[QueryNames],
+) -> ValueKey:
+    """An ``ARRAY_AGG`` ``ORDER BY`` key bound; one reading an aggregate is refused."""
+    key = _bind(parsed, scope=scope, bundle=bundle, in_filter=False, names=names, metric_ctx=metric_ctx)
+    if _carries_aggregate(key):
+        raise AggregationArgumentError(
+            f"ARRAY_AGG's ORDER BY `{canonical_metric_text(parsed)}` needs a row-level value; it cannot read an "
+            f"aggregate, a transform or a metric.")
+    return key
 
 
 def _owner_definition(

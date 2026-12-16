@@ -6,12 +6,11 @@ Pure: the storage gates it on the stored config version and applies the planned 
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
 
-from slayer.storage.stored_layout import Folder, FolderWrite, applied, classify, parsed_shared, rewritten
+from slayer.storage.stored_layout import Folder, FolderWrite, classify, parsed_shared, rewritten
 
-__all__ = ["LABEL_COPY_VERSION", "copied_document", "label_copy_write", "with_copied_labels"]
+__all__ = ["LABEL_COPY_VERSION", "copied_document", "label_copy_write"]
 
 #: The first datasource config version whose documents' ``label`` is Ossie's categorization only.
 LABEL_COPY_VERSION = 5
@@ -60,22 +59,3 @@ def label_copy_write(folder: Folder) -> FolderWrite:
         if wanted != held:
             target[file] = rewritten(folder.texts[file], held=held, wanted=wanted)
     return write
-
-
-def with_copied_labels(plan: Callable[[Folder], FolderWrite], *,
-                       datasource: dict[str, Any]) -> Callable[[Folder], FolderWrite]:
-    """``plan`` run on the folder as the copy leaves it, the copy's own writes merged before its, and the datasource's
-    config ``datasource`` (stamped) written last, in the same write."""
-
-    def planned(folder: Folder) -> FolderWrite:
-        copy = label_copy_write(folder)
-        write = plan(applied(folder, copy))
-        gone = set(write.deletes)
-        return FolderWrite(
-            writes={**{f: t for f, t in copy.writes.items() if f not in gone and f not in write.model_writes},
-                    **write.writes},
-            model_writes={**{f: t for f, t in copy.model_writes.items() if f not in gone and f not in write.writes},
-                          **write.model_writes},
-            deletes=write.deletes, retired=write.retired, datasource=datasource)
-
-    return planned

@@ -179,6 +179,8 @@ Element access composes like any relationship hop: through a to-one relationship
 
 `collect(x)` goes the other way: the distinct non-NULL values of `x` in each cell, sorted, and `[]` for a cell with none. `x` is a field, a list's elements or an expression, of the query's dataset or a joined one (`collect(orders.status)` by customer is each customer's order statuses), and a collected list stays a list in a later stage, with the same functions and elements.
 
+`ARRAY_AGG([DISTINCT] x [ORDER BY k [ASC|DESC] [NULLS FIRST|LAST], …])` is SQL's list aggregate: unlike `collect`, it keeps duplicates (unless `DISTINCT`) and NULL inputs as elements, returns NULL for a cell with no rows, and orders its elements only as its `ORDER BY` says (a key without `NULLS` puts NULLs last ascending, first descending). With `DISTINCT` it orders only by `x`; `FILTER (WHERE …)` drops rows, so a NULL input of a kept row stays an element. It runs on DuckDB, Postgres, Trino, Presto and Snowflake; ClickHouse and BigQuery, whose lists cannot hold a NULL element or be NULL, refuse it at plan time, as does every database without lists, naming `collect(x)` instead.
+
 The [list functions](references.md#lists) test a whole list, and [Database support](../database-support.md) names the databases that run lists.
 
 ## Window functions in filters
