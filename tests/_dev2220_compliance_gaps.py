@@ -7,7 +7,6 @@ are the gap rows of ``tests/_dev2446_required_manifest.py``.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -149,16 +148,6 @@ async def quoted_column_expression(base: Path) -> None:
     assert response.data == [{"s": 4.0}]
 
 
-async def decimal_exact(base: Path) -> None:
-    sql = ("CREATE TABLE big (id VARCHAR, amount DECIMAL(38,2));"
-           "INSERT INTO big VALUES ('A', 12345678901234567.89), ('B', 0.01);")
-    doc = document_text(name="m", datasets=[dataset("big", primary_key=["id"], fields=[
-        field("id"), field("amount", datatype="Decimal")], metrics=[metric("total", "SUM(amount)")])])
-    async with sql_engine(base, sql=sql, documents=[doc]) as engine:
-        response = await engine.execute({"population": "big", "metrics": ["big.total"]})
-    assert response.data == [{"big.total": Decimal("12345678901234567.90")}]
-
-
 async def datetimetz_truncation(base: Path) -> None:
     async with sql_engine(base, sql=TYPES_SQL, documents=[TYPES_DOC]) as engine:
         response = await engine.execute({"population": "t", "time_dimensions": [{"field": "t.ts", "granularity": "day"}],
@@ -189,7 +178,6 @@ FORMAT_GAPS: tuple[Gap, ...] = (
     _format("format-quoted-names-distinct", quoted_names_distinct, DuplicateMetricNameError),
     _format("format-delimited-dataset-name", delimited_dataset_name, UnknownReferenceError),
     _format("format-quoted-column-expression", quoted_column_expression, RelationshipKeyError),
-    _format("format-decimal-exact", decimal_exact, AssertionError),
     _format("format-datetimetz-truncation", datetimetz_truncation, AssertionError),
     _format("format-datetimetz-offset-literal", datetimetz_offset_literal, TimeLiteralError),
 )

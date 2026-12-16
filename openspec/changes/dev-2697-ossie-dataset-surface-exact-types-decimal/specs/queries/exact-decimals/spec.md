@@ -60,7 +60,7 @@ A value's type SHALL be derived as follows, the same on every dialect:
 - **THEN** each is typed `Decimal`; for row `B` they are `3.33`, `3.3`, `3.3`, `4`, `3` and `0.33`
 
 #### Scenario: Conditionals and lists
-- **WHEN** dimensions are `coalesce(big.small, 0)`, `iif(big.qty > 3, big.small, big.qty)` and `greatest(big.small, big.ratio)`, and a metric is `collect(big.small)`
+- **WHEN** dimensions are `coalesce(big.small, 0)`, `iif(big.qty > 3, big.small, big.qty)` and `greatest(big.small, big.ratio)`, and a metric is `collect(big.small)` (on DuckDB and Postgres; SQLite has no lists)
 - **THEN** the first two are `Decimal`, the third is `Float`, and the list is typed a list of `Decimal` holding `1.01`, `3.33`, `10.00` in that order
 
 ### Requirement: A fractional literal is a Decimal
@@ -141,7 +141,7 @@ A `Decimal` result SHALL be exact as long as it fits the database's decimal type
 
 ### Requirement: SQLite computes decimals in decimal arithmetic
 
-On SQLite, which has no decimal type, a `Decimal` value SHALL be carried as decimal text and computed exactly by functions SLayer provides on the connection. This SHALL hold at every position a number can reach: arithmetic and unary minus; `abs`, `ceil`, `floor`, `round`, `trunc` and `mod`; `sum`, `min` and `max` as aggregates, partitioned, and under a window frame; comparisons, `IN`, `BETWEEN` and null-safe equality, in filters, `HAVING`, join conditions and grain join-backs; `ORDER BY`, `GROUP BY`, `DISTINCT`, `count_distinct`, `collect` and the ranking of `first` / `last`; and the casts and rounded quotient of this capability. Two decimals of equal value SHALL be one group, one distinct value and equal join keys, whatever their trailing zeros, and a `Decimal` SHALL equal an `Integer` of the same value. A `Decimal` entering an operation typed `Float` SHALL be read as a floating-point number there. A `Decimal` column SHALL be returned as a decimal value, never as text or a float. A field over a `TEXT` column SHALL be exact from the stored text; a field over a column of numeric affinity SHALL be exact from the value SQLite stored. Text that is not a number SHALL read as NULL.
+On SQLite, which has no decimal type, a `Decimal` value SHALL be carried as decimal text and computed exactly by functions SLayer provides on the connection. This SHALL hold at every position a number can reach: arithmetic and unary minus; `abs`, `ceil`, `floor`, `round`, `trunc` and `mod`; `sum`, `min` and `max` as aggregates, partitioned, and under a window frame; comparisons, `IN`, `BETWEEN` and null-safe equality, in filters, `HAVING`, join conditions and grain join-backs; `ORDER BY`, `GROUP BY`, `DISTINCT`, `count_distinct` and the ranking of `first` / `last`; and the casts and rounded quotient of this capability. Two decimals of equal value SHALL be one group, one distinct value and equal join keys, whatever their trailing zeros, and a `Decimal` SHALL equal an `Integer` of the same value. A `Decimal` entering an operation typed `Float` SHALL be read as a floating-point number there. A `Decimal` column SHALL be returned as a decimal value, never as text or a float. A field over a `TEXT` column SHALL be exact from the stored text; a field over a column of numeric affinity SHALL be exact from the value SQLite stored. Text that is not a number SHALL read as NULL.
 
 #### Scenario: A TEXT column is exact end to end
 - **WHEN** `sum(big.amount)` runs on SQLite
@@ -156,8 +156,8 @@ On SQLite, which has no decimal type, a `Decimal` value SHALL be carried as deci
 - **THEN** they keep rows `A` and `B`; `A`; `B` and `C`; `A` and `B`; and the one group whose sum is `14.34`
 
 #### Scenario: Ordering is numeric
-- **WHEN** a query on SQLite lists `big.small` ordered ascending, and `collect(big.small)`
-- **THEN** the order is `1.01`, `3.33`, `10.00` in both, not the text order
+- **WHEN** a query on SQLite lists `big.small` ordered ascending
+- **THEN** the order is `1.01`, `3.33`, `10.00`, not the text order
 
 #### Scenario: Equal values are one group and one key
 - **WHEN** a SQLite `TEXT` column holds `1.0`, `1.00` and `2`, a query groups by its `Decimal` field, counts its distinct values, and joins it to an integer key holding `1` and `2`

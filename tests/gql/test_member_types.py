@@ -64,7 +64,7 @@ def test_a_saved_metric_is_typed_from_the_value_the_query_returns(tmp_path: Path
     storage = _save(build_shop(tmp_path), _orders(metrics=[
         *orders_dataset().metrics, DatasetMetric(name="n", expression="count(*)")]))
     types = _field_types(serving(create_app(storage=storage)), "shop_orders")
-    assert types["revenue"] == "Float"
+    assert types["revenue"] == "Decimal"
     assert types["n"] == "Long"
 
 
@@ -73,16 +73,39 @@ def test_a_metric_declared_decimal_and_computed_as_a_float(duckdb_storage: YAMLS
         *orders_dataset().metrics, DatasetMetric(name="exact_rev", expression="sum(amount)",
                                                  datatype=DataType.DECIMAL)]))
     client = serving(create_app(storage=storage))
-    assert _field_types(client, "shop_orders")["exact_rev"] == "Float"
+    assert _field_types(client, "shop_orders")["exact_rev"] == "Decimal"
     graphql = gql(client, "{ shop { orders { exact_rev } } }").json()["data"]["shop"]["orders"][0]["exact_rev"]
     rest = client.post("/query", json={"population": "orders", "metrics": ["orders.exact_rev"]}).json()["data"][0]
     assert graphql == rest["orders.exact_rev"]
 
 
+def test_a_float_average_declared_decimal_is_a_decimal(duckdb_storage: YAMLStorage) -> None:
+    storage = _save(duckdb_storage, _orders(metrics=[*orders_dataset().metrics, *(
+        DatasetMetric(name=name, expression=expression, datatype=DataType.DECIMAL)
+        for name, expression in (("exact_rev", "sum(amount)"), ("mean_rev", "avg(amount)")))]))
+    client = serving(create_app(storage=storage))
+    types = _field_types(client, "shop_orders")
+    assert (types["exact_rev"], types["mean_rev"]) == ("Decimal", "Decimal")
+    row = gql(client, "{ shop { orders { exact_rev mean_rev } } }").json()["data"]["shop"]["orders"][0]
+    rest = client.post("/query", json={"population": "orders", "metrics": ["orders.exact_rev", "orders.mean_rev"]})
+    expected = rest.json()["data"][0]
+    assert (row["exact_rev"], row["mean_rev"]) == (expected["orders.exact_rev"], expected["orders.mean_rev"])
+
+
+def test_an_average_of_a_decimal_is_a_float_and_values_match_post_query(tmp_path: Path) -> None:
+    client = serving(create_app(storage=build_shop(tmp_path)))
+    assert _field_types(client, "shop_orders_Aggregate_avg")["amount"] == "Float"
+    for function in ("sum", "max", "avg"):
+        graphql = gql(client, "{ shop { orders { aggregate { %s { amount } } } } }" % function).json()
+        rest = client.post("/query", json={"population": "orders", "metrics": [f"{function}(orders.amount)"]})
+        got = graphql["data"]["shop"]["orders"][0]["aggregate"][function]["amount"]
+        assert got == rest.json()["data"][0][f"orders.amount_{function}"], function
+
+
 def test_functions_are_typed_from_the_value_the_query_returns(tmp_path: Path) -> None:
     client = serving(create_app(storage=build_shop(tmp_path)))
-    assert _field_types(client, "shop_orders_Aggregate_sum")["amount"] == "Float"
-    assert _field_types(client, "shop_orders_Aggregate_max")["amount"] == "Float"
+    assert _field_types(client, "shop_orders_Aggregate_sum")["amount"] == "Decimal"
+    assert _field_types(client, "shop_orders_Aggregate_max")["amount"] == "Decimal"
     assert _field_types(client, "shop_orders_Aggregate_count_distinct")["status"] == "Long"
     graphql = gql(client, "{ shop { orders { aggregate { max { amount } } } } }").json()
     rest = client.post("/query", json={"population": "orders", "metrics": ["max(orders.amount)"]}).json()["data"][0]

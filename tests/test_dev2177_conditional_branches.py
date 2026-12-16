@@ -169,7 +169,7 @@ class TestScenarios:
         await assert_branch_mismatch(engine, dimension_query(expression), *types, call=call)
 
     @pytest.mark.parametrize(("expression", "joined"), [
-        ("CASE WHEN orders.amount > 1 THEN orders.amount ELSE 0.5 END", DataType.FLOAT),
+        ("CASE WHEN orders.amount > 1 THEN orders.amount ELSE 0.5 END", DataType.DECIMAL),
         (f"coalesce(orders.order_date, {TS})", DataType.DATETIME),
         ("iif(orders.amount > 15, orders.status = 'paid', 2)", DataType.INTEGER),
         ("CASE WHEN orders.amount > 1 THEN orders.status END", DataType.STRING),
