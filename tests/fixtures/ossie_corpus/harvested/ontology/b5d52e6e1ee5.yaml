@@ -1,0 +1,9 @@
+document:
+  concepts:
+  - name: Employee
+    type: EntityType
+    extends:
+    - Person
+    derived_by:
+    - EXISTS ( Person.earns )
+files: {}
