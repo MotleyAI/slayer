@@ -88,6 +88,12 @@ claude mcp add slayer -- slayer mcp --ingest-on-startup
 
 Now SLayer MCP will be visible in Claude Code next time you start it. Make sure to launch Claude Code from a shell where `DB_PASSWORD` is exported — the MCP subprocess inherits its environment from the launching process.
 
+To share one server between agents, run `slayer serve` and connect over Streamable HTTP:
+
+```bash
+claude mcp add --transport http slayer-remote http://localhost:5143/mcp
+```
+
 Read more on how to get started with [MCP](https://docs.motley.ai/slayer/getting-started/mcp/), [CLI](https://docs.motley.ai/slayer/getting-started/cli/), [REST API](https://docs.motley.ai/slayer/getting-started/rest-api/), [Python](https://docs.motley.ai/slayer/getting-started/python/) in the docs.
 
 ## Interfaces and integrations

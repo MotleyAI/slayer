@@ -62,11 +62,20 @@ def served(app: Any) -> Generator[str]:
         assert not thread.is_alive(), "uvicorn did not stop"
 
 
+class _NoSignalsServer(uvicorn.Server):
+    """Installs no signal handlers: sse-starlette reads the SIGTERM handler's server, and its exit, as the
+    process's, ending every later SSE response in the process."""
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Generator[None]:
+        yield
+
+
 @contextlib.asynccontextmanager
 async def served_here(app: Any) -> AsyncGenerator[str]:
     """``app`` under uvicorn on this loop with its lifespan off, for the caller to drive; yields its URL."""
     port = free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", lifespan="off"))
+    server = _NoSignalsServer(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", lifespan="off"))
     task = asyncio.create_task(server.serve())
     async with asyncio.timeout(30):
         while not server.started:

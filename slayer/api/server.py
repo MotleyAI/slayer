@@ -17,14 +17,20 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from mcp.server.lowlevel.server import Server
+from mcp.server.streamable_http_manager import StreamableHTTPASGIApp, StreamableHTTPSessionManager
+from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import (
     BaseModel, ConfigDict, Field, model_validator,
 )
+from starlette.applications import Starlette
+from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from slayer import usage_reporting
 from slayer import otel
 from slayer.mcp.server import check_opened_read_only, create_mcp_server
+from slayer.core.deprecation import warn_deprecated
 from slayer.core.enums import Conformance, ResultBinding
 from slayer.core.errors import (
     AmbiguousDatasetError,
@@ -73,6 +79,7 @@ logger = logging.getLogger(__name__)
 __all__ = ["QueryListRequest", "QueryRequest", "create_app"]
 
 _MCP_MOUNT = "/mcp"
+_RESPONSE_START = "http.response.start"
 
 
 def _dumped(warnings: list[SlayerWarning]) -> list[dict[str, Any]]:
@@ -299,7 +306,7 @@ class _UsageMiddleware:
         status: list[int] = []
 
         async def capture(message: Message) -> None:
-            if message["type"] == "http.response.start":
+            if message["type"] == _RESPONSE_START:
                 status.append(message["status"])
             await send(message)
 
@@ -331,6 +338,16 @@ _OLD_ROUTES = {
 _REPLACEMENT_ROUTES = {old: new for new, old in _OLD_ROUTES.items()}
 
 
+def _deprecation_marked(send: Send, *, applies: Callable[[], bool]) -> Send:
+    """``send``, adding a ``Deprecation`` header to the response start when ``applies()``."""
+    async def marked(message: Message) -> None:
+        if message["type"] == _RESPONSE_START and applies():
+            message = {**message, "headers": [*message.get("headers", []), (b"deprecation", b"true")]}
+        await send(message)
+
+    return marked
+
+
 class _DeprecationHeaderMiddleware:
     """Marks every response of a pre-2.0 route with a ``Deprecation`` header."""
 
@@ -342,13 +359,67 @@ class _DeprecationHeaderMiddleware:
             await self.app(scope, receive, send)
             return
 
-        async def marked(message: Message) -> None:
+        def deprecated_route() -> bool:
             route = scope.get("route")
-            if message["type"] == "http.response.start" and isinstance(route, APIRoute) and route.deprecated:
-                message = {**message, "headers": [*message.get("headers", []), (b"deprecation", b"true")]}
-            await send(message)
+            return isinstance(route, APIRoute) and bool(route.deprecated)
 
-        await self.app(scope, receive, marked)
+        await self.app(scope, receive, _deprecation_marked(send, applies=deprecated_route))
+
+
+def _transport_security(host: str) -> TransportSecuritySettings | None:
+    """The DNS-rebinding check the MCP SDK builds for a loopback ``host``; none for any other bind."""
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        return None
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
+        allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
+    )
+
+
+class _StreamableHttp:
+    """MCP over Streamable HTTP through the session manager of the running app; 503 while none runs."""
+
+    def __init__(self, server: Server[Any], *, security: TransportSecuritySettings | None) -> None:
+        self.server = server
+        self.security = security
+        self.handler: ASGIApp | None = None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        handler = self.handler
+        if handler is None:
+            await JSONResponse(status_code=503, content={"detail": "The MCP server is not running."})(
+                scope, receive, send)
+            return
+        await handler(scope, receive, send)
+
+    @contextlib.asynccontextmanager
+    async def running(self) -> AsyncGenerator[None, None]:
+        """Serve sessions through a fresh manager (one runs only once) until exit, which ends them."""
+        manager = StreamableHTTPSessionManager(app=self.server, security_settings=self.security)
+        async with manager.run():
+            self.handler = StreamableHTTPASGIApp(manager)
+            try:
+                yield
+            finally:
+                self.handler = None
+
+
+class _DeprecatedSse:
+    """The SSE transport, a deprecated alias: its responses carry ``Deprecation``, each connection warns."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope.get("path", "").removeprefix(scope.get("root_path", ""))
+        if scope["type"] != "http" or not (path == "/sse" or path.startswith("/messages/")):
+            await self.app(scope, receive, send)
+            return
+        if path == "/sse" and scope.get("method") == "GET":
+            warn_deprecated("MCP over SSE at /mcp/sse is deprecated and is removed in SLayer 3.0; connect over "
+                            "Streamable HTTP at /mcp.", removal="3.0")
+        await self.app(scope, receive, _deprecation_marked(send, applies=lambda: True))
 
 
 def _route_twin(endpoint: Callable[..., Awaitable[Any]], *, old: str, new: str) -> Callable[..., Awaitable[Any]]:
@@ -412,8 +483,9 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     graphiql: bool = False,
     read_only_storage: bool = False,
 ) -> FastAPI:
-    """The REST app with the MCP server mounted at ``/mcp``; a loopback ``host`` keeps its DNS-rebinding check.
-    ``read_only_storage`` serves no write route and reads the bundled help topics."""
+    """The REST app with the MCP server at ``/mcp`` over Streamable HTTP, and over SSE at ``/mcp/sse`` (deprecated);
+    a loopback ``host`` keeps its DNS-rebinding check. ``read_only_storage`` serves no write route and reads the
+    bundled help topics."""
     if read_only_storage and ingest_on_startup:
         raise ValueError("read_only_storage cannot be combined with ingest_on_startup, which writes to the store.")
     if read_only_storage:
@@ -448,6 +520,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             # The first GraphQL schema builds in the background; a failed build fails no startup.
             live_schema.start()
             stack.push_async_callback(live_schema.stop)
+            await stack.enter_async_context(streamable.running())
             yield
 
     app = FastAPI(title="SLayer", version=_slayer_version(), lifespan=lifespan)
@@ -472,17 +545,20 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     async def _read_only_refusal(_request: Request, exc: ReadOnlyStorageError) -> JSONResponse:
         return JSONResponse(status_code=403, content={"detail": str(exc)})
 
-    # Mount MCP server over SSE at /mcp. The embedded server intentionally
-    # does NOT receive `ingest_on_startup` — orchestration happens once,
-    # above, so calling `create_app(ingest_on_startup=True)` doesn't fire
-    # the orchestrator twice.
+    # No `ingest_on_startup` here: it ran once, above.
     mcp = create_mcp_server(
         storage=storage, always_load_query=always_load_query, client_factory=client_factory,
         save_warning_providers=list(engine.save_warning_providers), _seed_help=False,
         read_only_storage=read_only_storage,
     )
-    mcp_app = mcp.sse_app(host=host)
-    app.mount(_MCP_MOUNT, mcp_app)
+    security = _transport_security(host)
+    streamable = _StreamableHttp(mcp._lowlevel_server, security=security)
+    # Exact `/mcp` is its own route, so a POST there is not redirected to `/mcp/`.
+    app.router.routes.append(Route(_MCP_MOUNT, endpoint=streamable))
+    app.mount(_MCP_MOUNT, Starlette(routes=[
+        Route("/", endpoint=streamable),
+        Mount("", app=_DeprecatedSse(mcp.sse_app(host=host, transport_security=security))),
+    ]))
     live_schema = add_graphql_route(app, engine=engine, settings=graphql_settings, graphiql=graphiql, run=run_query)
     # GraphQL serves queries only.
     declared.update({(method, r.path): False for r in app.routes

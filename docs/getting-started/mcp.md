@@ -50,7 +50,14 @@ Replace `postgres` with your database driver, or use `motley-slayer[all]` for al
 
 ### Remote / shared server
 
-SLayer also supports HTTP/SSE transport for running on a different machine, in Docker, or sharing between multiple agents. See the [MCP Reference](../reference/mcp.md#sse-remote) for details.
+To run SLayer on a different machine, in Docker, or shared between several agents, start `slayer serve` and connect over Streamable HTTP at `/mcp`:
+
+```bash
+slayer serve --ingest-on-startup
+claude mcp add --transport http slayer-remote http://localhost:5143/mcp
+```
+
+Other agents take `{"mcpServers": {"slayer-remote": {"type": "http", "url": "http://localhost:5143/mcp"}}}`. See the [MCP Reference](../reference/mcp.md#streamable-http-remote) for details.
 
 ### Verify
 

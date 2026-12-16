@@ -41,6 +41,8 @@ from tests._read_only_storage_fixtures import READ_ONLY_TOOLS, read_only, seed_s
 from tests._usage_reporting_helpers import build_storage, free_port, is_posix, quiet_config, wait_for_port
 from tests.test_server_shutdown import _Watched
 
+# A Host the default loopback bind's DNS-rebinding check admits.
+LOOPBACK = "http://127.0.0.1:5143"
 
 @pytest.fixture
 def store(tmp_path: Path) -> str:
@@ -77,7 +79,7 @@ class TestStreamableHttp:
 
     @pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
     def test_initialize_is_answered_directly(self, store: str, path: str) -> None:
-        with TestClient(_app(store), follow_redirects=False) as client:
+        with TestClient(_app(store), base_url=LOOPBACK, follow_redirects=False) as client:
             response = client.post(path, json=INITIALIZE, headers=POST_HEADERS)
         assert response.status_code == 200, response.text
         assert response.headers[SESSION_HEADER]
@@ -125,16 +127,17 @@ class TestOneServer:
         assert names == READ_ONLY_TOOLS
 
     async def test_a_tool_call_is_not_held_by_startup_preparation(self, store: str) -> None:
-        progress: list[tuple[float, str | None]] = []
+        reported: list[tuple[float, str | None]] = []
 
-        async def on_progress(value: float, _total: float | None, message: str | None) -> None:
-            progress.append((value, message))
+        async def on_progress(progress: float, total: float | None, message: str | None) -> None:
+            del total
+            reported.append((progress, message))
 
         with served(_app(store)) as url:
             async with Client(f"{url}/mcp", mode="legacy") as client:
                 result = await client.call_tool("query", COUNT_ORDERS, read_timeout_seconds=30, progress_callback=on_progress)
         assert row_count(result) == ORDERS_ROWS
-        assert progress == []
+        assert reported == []
 
 
 # --- SSE is a deprecated alias --------------------------------------------------------------------
@@ -162,7 +165,7 @@ class TestSseDeprecation:
 
     @pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
     def test_streamable_http_carries_no_deprecation_header(self, store: str, path: str) -> None:
-        with TestClient(_app(store), follow_redirects=False) as client:
+        with TestClient(_app(store), base_url=LOOPBACK, follow_redirects=False) as client:
             response = client.post(path, json=INITIALIZE, headers=POST_HEADERS)
             listed = client.post(path, json=LIST_TOOLS, headers=session_headers(response.headers[SESSION_HEADER]))
         assert response.status_code == 200, response.text

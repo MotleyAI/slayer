@@ -15,19 +15,19 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 In `slayer/api/server.py`: a Streamable HTTP dispatcher ASGI app (503 when no handler installed) served at exact `/mcp` (outer route, all methods) and as `/` of the `/mcp` mount; verify 1.1, 1.3
-- [ ] 2.2 Build per lifespan a `StreamableHTTPSessionManager` (stateful, streamed responses, the `TransportSecuritySettings` the SDK builds for a loopback `host`, none otherwise) and a `StreamableHTTPASGIApp`; enter `run()` on the lifespan's `AsyncExitStack` beside engine cleanup and `live_schema`; never build the SDK's `streamable_http_app()` sub-app; verify 1.7, 1.11, 1.12
-- [ ] 2.3 Mount SSE (`mcp.sse_app(host=host)`) under the same `/mcp` sub-app at `/sse` + `/messages/` behind an ASGI wrapper adding `deprecation: true` at response start and calling `warn_deprecated(…, removal="3.0")` per `GET /mcp/sse`; verify 1.2, 1.4, 1.5, 1.6
-- [ ] 2.4 Keep `_UsageMiddleware` / `otel.RequestMiddleware` `mounted=_MCP_MOUNT` covering exact `/mcp` and everything under it; verify 1.8, 1.9, 1.10
-- [ ] 2.5 Update the `create_app` docstring and the mount comment (concise)
+- [x] 2.1 In `slayer/api/server.py`: a Streamable HTTP dispatcher ASGI app (503 when no handler installed) served at exact `/mcp` (outer route, all methods) and as `/` of the `/mcp` mount; verify 1.1, 1.3
+- [x] 2.2 Build per lifespan a `StreamableHTTPSessionManager` (stateful, streamed responses, the `TransportSecuritySettings` the SDK builds for a loopback `host`, none otherwise) and a `StreamableHTTPASGIApp`; enter `run()` on the lifespan's `AsyncExitStack` beside engine cleanup and `live_schema`; never build the SDK's `streamable_http_app()` sub-app; verify 1.7, 1.11, 1.12
+- [x] 2.3 Mount SSE (`mcp.sse_app(host=host)`) under the same `/mcp` sub-app at `/sse` + `/messages/` behind an ASGI wrapper adding `deprecation: true` at response start and calling `warn_deprecated(…, removal="3.0")` per `GET /mcp/sse`; verify 1.2, 1.4, 1.5, 1.6
+- [x] 2.4 Keep `_UsageMiddleware` / `otel.RequestMiddleware` `mounted=_MCP_MOUNT` covering exact `/mcp` and everything under it; verify 1.8, 1.9, 1.10
+- [x] 2.5 Update the `create_app` docstring and the mount comment (concise)
 
 ## 3. Docs
 
-- [ ] 3.1 `docs/reference/mcp.md` Transports section only: Streamable HTTP (remote) subsection with `http://localhost:5143/mcp`, `mcpServers` JSON (`"type": "http"`, `"url"`), `claude mcp add --transport http slayer-remote http://localhost:5143/mcp`, bind-host note for `/mcp`; SSE as a "Deprecated" subsection (URL, `Deprecation` header, removal in 3.0); fix the "SSE/remote" pointer at the top
-- [ ] 3.2 `docs/getting-started/mcp.md` "Remote / shared server": Streamable HTTP URL and snippets; anchor to the new reference subsection
-- [ ] 3.3 README: Streamable HTTP URL and a `claude mcp add --transport http` snippet
-- [ ] 3.4 `docs/getting-started/rest-api.md` and `docs/reference/cli.md`: `/mcp` (Streamable HTTP), `/mcp/sse` deprecated
-- [ ] 3.5 Grep docs and README for `/mcp/sse`, `--transport sse` and "SSE" and update every remaining user-facing mention; `tests/test_doc_examples.py` stays green
+- [x] 3.1 `docs/reference/mcp.md` Transports section only: Streamable HTTP (remote) subsection with `http://localhost:5143/mcp`, `mcpServers` JSON (`"type": "http"`, `"url"`), `claude mcp add --transport http slayer-remote http://localhost:5143/mcp`, bind-host note for `/mcp`; SSE as a "Deprecated" subsection (URL, `Deprecation` header, removal in 3.0); fix the "SSE/remote" pointer at the top
+- [x] 3.2 `docs/getting-started/mcp.md` "Remote / shared server": Streamable HTTP URL and snippets; anchor to the new reference subsection
+- [x] 3.3 README: Streamable HTTP URL and a `claude mcp add --transport http` snippet
+- [x] 3.4 `docs/getting-started/rest-api.md` and `docs/reference/cli.md`: `/mcp` (Streamable HTTP), `/mcp/sse` deprecated
+- [x] 3.5 Grep docs and README for `/mcp/sse`, `--transport sse` and "SSE" and update every remaining user-facing mention; `tests/test_doc_examples.py` stays green
 
 ## 4. Gates
 
