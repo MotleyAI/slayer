@@ -25,5 +25,5 @@ The Ossie harvest recognises an ontology case by the root `ontology`, which Ossi
 
 - `scripts/ossie_harvest_plugin.py`; `tests/fixtures/ossie_corpus/harvested/ontology/` (re-harvested).
 - `slayer/ontology/ontology.py` (`ontology_problems`): two new save-time checks; documents that hold an n-ary `OneToOne`, a unary `ManyToOne` or an empty rule entry are now refused on save and import.
-- Tests: `tests/test_ossie_schema_drift.py`, new `tests/test_dev2685_ontology_floor_checks.py`; `tests/test_dev2474_upstream_oracle.py` now covers 0.3.0 ontology cases.
+- Tests: `tests/test_ossie_schema_drift.py`, new `tests/test_ontology_floor_checks.py`; `tests/test_dev2474_upstream_oracle.py` now covers 0.3.0 ontology cases.
 - Docs: `docs/concepts/ontologies.md`.

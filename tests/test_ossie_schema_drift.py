@@ -516,13 +516,43 @@ def test_wrap_captures_ontology_and_mapping_cases_with_their_referenced_files(tm
     sink: list[dict[str, Any]] = []
     cases: list[dict[str, Any]] = []
     assert plugin.wrap(module, sink, cases) is True
-    module.validate_document({"version": "0.3.0.dev0", "name": "o", "ontology": []}, {})
+    module.validate_document({"version": "0.3.0.dev0", "name": "o", "concepts": []}, {})
     module.validate_document(MAPPING, {}, tmp_path)
     module.validate_document({**MAPPING, "ontology_ref": {"name": "o", "iri": str(tmp_path / "o.yaml")}}, {})
     module.validate_document(ORDERS, {})
     assert sink == [ORDERS]
-    assert cases == [{"document": {"version": "0.3.0.dev0", "name": "o", "ontology": []}, "files": {}},
+    assert cases == [{"document": {"version": "0.3.0.dev0", "name": "o", "concepts": []}, "files": {}},
                      {"document": MAPPING, "files": {"./o.yaml": "name: o\n"}}]
+
+
+def _required_roots(schema: str) -> dict[str, Any]:
+    """A document of exactly the vendored ``schema``'s required root keys, each a placeholder of its type."""
+    loaded = json.loads((CORPUS / schema).read_text(encoding="utf-8"))
+    placeholders = {"string": "x", "array": []}
+    out: dict[str, Any] = {}
+    for key in loaded["required"]:
+        prop = loaded["properties"][key]
+        out[key] = prop["const"] if "const" in prop else placeholders.get(prop.get("type"), {})
+    return out
+
+
+@pytest.mark.parametrize("schema", plugin.ONTOLOGY_SCHEMA_IDS)
+def test_wrap_captures_a_document_of_each_ontology_schemas_required_roots(tmp_path: Path, schema: str) -> None:
+    document = _required_roots(schema)
+    assert document["version"] == "0.3.0.dev0"
+    module = _fake_validate(findings=lambda data: [], schema=tmp_path / "s.json")
+    cases: list[dict[str, Any]] = []
+    assert plugin.wrap(module, [], cases) is True
+    module.validate_document(document, {})
+    assert cases == [{"document": document, "files": {}}]
+
+
+def test_wrap_does_not_capture_a_pre_030_ontology_document(tmp_path: Path) -> None:
+    module = _fake_validate(findings=lambda data: [], schema=tmp_path / "s.json")
+    cases: list[dict[str, Any]] = []
+    plugin.wrap(module, [], cases)
+    module.validate_document({"version": "0.3.0.dev0", "name": "o", "ontology": [{"name": "A"}]}, {})
+    assert cases == []
 
 
 def test_schema_validation_outside_validate_document_captures_ontology_cases(tmp_path: Path) -> None:
@@ -537,13 +567,13 @@ def test_schema_validation_outside_validate_document_captures_ontology_cases(tmp
     assert plugin.wrap_schema_validator(FakeValidator, cases) is True
     assert plugin.wrap_schema_validator(FakeValidator, cases) is False
     ontology_root = FakeValidator({"$id": "https://github.com/apache/ossie/ontology/ontology.json"})
-    ontology_root.iter_errors({"name": "o", "ontology": []})
+    ontology_root.iter_errors({"name": "o", "concepts": []})
     FakeValidator({"$ref": "https://github.com/apache/ossie/ontology/ontology.json#/$defs/X"}).iter_errors(
-        {"name": "sub", "ontology": []})
+        {"name": "sub", "concepts": []})
     module = _fake_validate(findings=lambda data: ontology_root.iter_errors(data), schema=tmp_path / "s.json")
     plugin.wrap(module, [], [])
-    module.validate_document({"name": "inside", "ontology": []}, {})
-    assert cases == [{"document": {"name": "o", "ontology": []}, "files": {}}]
+    module.validate_document({"name": "inside", "concepts": []}, {})
+    assert cases == [{"document": {"name": "o", "concepts": []}, "files": {}}]
 
 
 def test_harvested_ontology_cases_are_named_by_their_canonical_hash() -> None:
@@ -555,6 +585,18 @@ def test_harvested_ontology_cases_are_named_by_their_canonical_hash() -> None:
         key = plugin.canonical_json(case)
         assert key is not None
         assert path.stem == hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+
+
+def test_the_harvest_holds_ontology_and_mapping_cases_of_the_vendored_version() -> None:
+    """Spec scenario: The harvest holds 0.3.0 ontology and mapping cases."""
+    documents = [yaml.safe_load(path.read_text(encoding="utf-8"))["document"] for path in HARVESTED_CASES]
+    for root, schema in (("concepts", "ontology/ontology.json"), ("concept_mappings", "ontology/mapping.json")):
+        version = json.loads((CORPUS / schema).read_text(encoding="utf-8"))["properties"]["version"]["const"]
+        assert version == "0.3.0.dev0"
+        assert any(root in d and d.get("version") == version for d in documents), root
+    strays = [p.name for p, d in zip(HARVESTED_CASES, documents, strict=True)
+              if not ("concepts" in d or "concept_mappings" in d)]
+    assert strays == []
 
 
 def test_the_corpus_vendors_the_ontology_schemas() -> None:
