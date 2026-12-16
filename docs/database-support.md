@@ -433,8 +433,9 @@ plus `$GCP_PROJECT_ID` for billing). The `bigquery://` driver requires the
   `PERCENTILE_CONT(x, p) OVER (PARTITION BY <grouping keys>)` in a subquery and regroups it.
 - **SLayer timestamps are `DATETIME`.** `now()`, timestamp literals, `TRY_CAST(… AS TIMESTAMP)`, `json_value(… RETURNING TIMESTAMP)` and the date functions produce naive `DATETIME` values (UTC wall clock), and a `TIMESTAMP` column, which ingestion types `DateTimeTz` (a stored `DateTime` field with `db_type: TIMESTAMP` loads as one), reads as its UTC wall clock without a query `time_zone` everywhere except as a direct comparison operand, where it stays bare (keeping partition pruning) and the other side is cast to `TIMESTAMP`.
 - **A NULL list is an empty list.** BigQuery stores a `NULL` `REPEATED` value as `[]`, so `length` returns 0, `IS NULL` is false and `count(list)` counts it where other databases see `NULL`.
-- **Graph measures.** A dataset whose source is exactly `SELECT * FROM GRAPH_EXPAND('<graph>')` evaluates
-  `AGG(source.measure)` metrics with BigQuery's own `AGG`, exact under joins; statements reading `GRAPH_EXPAND` run
+- **Graph measures.** A dataset whose source is exactly `SELECT * FROM GRAPH_EXPAND('<graph>')`, optionally with the
+  arguments `start_node => '<label>'` and `flatten_results => TRUE`, evaluates `AGG(source.measure)` metrics with
+  BigQuery's own `AGG`, exact under joins; statements reading `GRAPH_EXPAND` run
   with cached results disabled. See [engine compliance](interfaces/engine-compliance.md).
 - **No native EXPLAIN.** BigQuery has no SQL-level `EXPLAIN`, so `engine.execute(..., explain=True)` raises
   `ExplainUnsupportedError` (a `ValueError`); use `dry_run=True` to see the SQL.

@@ -413,17 +413,21 @@ The values are the `variables` of the `POST /query` body, and a value keeps its 
 or a list of those. To send two values of one variable in one request, select the dataset field twice under aliases.
 
 - A variable with a default is optional. If you leave it out, or pass `null`, the default applies.
-- A variable with no default that the dataset's SQL, a filter or a field uses is required, and then `variables`
-  itself is required. SLayer refuses a request without the value with `INVALID_QUERY`. `POST /query` does not refuse
-  that query: it compares the placeholder as text and returns no rows, or a database error.
+- A variable with no default that the dataset's SQL or a filter uses is required, and then `variables` itself is
+  required. SLayer refuses a request without the value with `INVALID_QUERY`, as `POST /query` refuses the same body.
+- A variable with no default that only the dataset's fields use is optional. Selecting a field that reads it without
+  the value fails with `BAD_QUERY`, as `POST /query` refuses the same body; selecting other fields runs.
 - A variable with no default that only saved metrics use is optional, and its description names those metrics. A
   dataset field that reads one of them without the value fails with `BAD_QUERY` and the undefined-variable error of
   `POST /query`; one that reads none of them runs.
 - The object also has a key for each variable in the SQL, a filter, a field or a saved metric of a dataset that you
   can reach through relationship fields. Such a key is always optional, and its description names the dataset. A
   saved metric read through a relationship takes your value, else its own dataset's default. If that dataset gives the
-  variable no default and you read it without a value, you get the answer of `POST /query` for the same body: the
-  undefined-variable error for a metric, or rows that can hold `null` where you expect values for its SQL or a filter.
+  variable no default and you read it without a value, the field fails with `BAD_QUERY` and the undefined-variable
+  error of `POST /query`.
+- The schema types each saved metric and each function under `aggregate` with a stand-in for each variable that the
+  dataset or a related one uses outside a `{? ?}` block without a default: the dataset's own default, else `0`. A
+  stand-in never reaches a request.
 - One value in `variables` holds at most `SLAYER_GRAPHQL_MAX_LIST_VALUES` list elements, counted through every level
   of nesting.
 

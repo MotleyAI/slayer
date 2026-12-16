@@ -835,9 +835,14 @@ def _measure_in(columns: Iterable[str], measures: AbstractSet[str]) -> str | Non
 def field_reads_measure(
     field: DatasetField, *, host: SlayerDataset, measures: AbstractSet[str], dialect: SqlDialect,
 ) -> str | None:
-    """The source measure ``field``'s value reads, if any; a measure reader reads its measure only inside ``AGG``."""
+    """The source measure ``field``'s value or its ``filter`` reads, if any; a measure reader reads its measure only
+    inside ``AGG``."""
     if field.name.startswith(SOURCE_MEASURE_READER_PREFIX):
         return None
+    if field.filter is not None:
+        found = filter_reads_measure(field.filter, host=host, measures=measures, dialect=dialect)
+        if found is not None:
+            return found
     written = read_by_reader(field.name)
     if written is not None:
         return _measure_in([written[0]], measures)
