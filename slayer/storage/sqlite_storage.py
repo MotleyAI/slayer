@@ -519,6 +519,8 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                     conn.execute("DELETE FROM documents WHERE data_source = ? AND file_name = ?", (data_source, file))
                 for name in write.retired:
                     conn.execute("DELETE FROM models WHERE data_source = ? AND name = ?", (data_source, name))
+                if write.datasource is not None:
+                    conn.execute(_UPDATE_DATASOURCE, (json.dumps(write.datasource), data_source))
                 after = self._swept(conn, data_source, held=before, generation=0,
                                     written=dict(write.ordered_writes())) if not write.empty() else None
             except BaseException:

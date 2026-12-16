@@ -62,6 +62,27 @@ class OSIDimension(BaseModel):
     is_time: Optional[bool] = None
 
 
+class OSIFieldExtendedMetadata(BaseModel):
+    """A field's presentation metadata, which never changes a result."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    default_aggregation: Optional[str] = None
+    default_time_granularity: Optional[str] = None
+    hidden: Optional[bool] = None
+    group_labels: Optional[list[str]] = None
+
+
+class OSIMetricExtendedMetadata(BaseModel):
+    """A metric's presentation metadata, which never changes a result."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    desired_direction: Optional[str] = None
+    hidden: Optional[bool] = None
+    group_labels: Optional[list[str]] = None
+
+
 class OSIField(_Extensible):
     """Row-level attribute for grouping, filtering, and metric expressions."""
 
@@ -71,9 +92,11 @@ class OSIField(_Extensible):
     expression: OSIExpression
     dimension: Optional[OSIDimension] = None
     label: Optional[str] = None
+    display_name: Optional[str] = None
     description: Optional[str] = None
     datatype: Optional[str] = None
     ai_context: Optional[OSIAIContext] = None
+    extended_metadata: Optional[OSIFieldExtendedMetadata] = None
 
 
 class OSIMetric(_Extensible):
@@ -83,9 +106,20 @@ class OSIMetric(_Extensible):
 
     name: str
     expression: OSIExpression
+    display_name: Optional[str] = None
     description: Optional[str] = None
     datatype: Optional[str] = None
     ai_context: Optional[OSIAIContext] = None
+    extended_metadata: Optional[OSIMetricExtendedMetadata] = None
+
+
+class OSITableSource(BaseModel):
+    """A structured table source: name parts, outermost first."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    kind: str
+    identifier: list[str]
 
 
 class OSIDataset(_Extensible):
@@ -94,7 +128,7 @@ class OSIDataset(_Extensible):
     model_config = ConfigDict(extra="ignore")
 
     name: str
-    source: str
+    source: str | OSITableSource
     primary_key: Optional[list[str]] = None
     unique_keys: Optional[list[list[str]]] = None
     description: Optional[str] = None

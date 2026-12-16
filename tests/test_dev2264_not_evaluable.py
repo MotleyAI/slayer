@@ -134,13 +134,14 @@ async def test_import_osi_reports_an_unparseable_field(tmp_path: Path, monkeypat
     assert flag.load_warning in entry.message
 
 
-# Which form runs on DuckDB: its own entry, else the portable form (``sql``, else an OSSIE_SQL_2026 entry); an entry in
-# another dialect is translated into a DuckDB entry. Only a portable form goes through SLayer's expression reader.
+# Which form runs on DuckDB: its own entry, else the portable ``sql``; else an ANSI_SQL entry, then any other entry
+# (OSSIE_SQL_2026 included) in document order, translated into a DuckDB entry. Only ``sql`` goes through SLayer's
+# expression reader.
 @pytest.mark.parametrize(("x", "runs"), [
     pytest.param(form("x", sql=NESTED), None, id="sql-alone"),
-    pytest.param(form("x", entries=(("OSSIE_SQL_2026", NESTED),)), None, id="portable-entry-alone"),
-    pytest.param(form("x", entries=(("OSSIE_SQL_2026", NESTED), ("SNOWFLAKE", "amount"))), None,
-                 id="portable-entry-beside-another-vendor"),
+    pytest.param(form("x", entries=(("OSSIE_SQL_2026", SUBQUERY),)), "subquery", id="ossie-entry-alone"),
+    pytest.param(form("x", entries=(("OSSIE_SQL_2026", SUBQUERY), ("SNOWFLAKE", "amount"))), "subquery",
+                 id="ossie-entry-before-another-vendor"),
     pytest.param(form("x", sql=NESTED, entries=(("DUCKDB", "amount"),)), "amount", id="sql-beside-native-entry"),
     pytest.param(form("x", sql="amount", entries=(("DUCKDB", SUBQUERY),)), "subquery",
                  id="native-entry-runs-verbatim"),

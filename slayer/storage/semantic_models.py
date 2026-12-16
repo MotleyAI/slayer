@@ -12,7 +12,6 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 from sqlglot import exp
-from sqlglot.errors import SqlglotError
 
 from slayer.core.document_text import parse_document_text
 from slayer.core.enums import DataType
@@ -20,22 +19,23 @@ from slayer.core.errors import (
     FieldExpressionError, OssieDocumentInvalidError, OssieErrorCode, StoredDocumentLoadError, UnreadableDocumentError,
 )
 from slayer.core.field_expression import (
-    DialectEntry, Expression, ExpressionObject, portable_text, running_form, token,
+    DialectEntry, Expression, ExpressionObject, portable_text, running_form,
 )
 from slayer.core.granularity import CustomGranularity, granularity_key
 from slayer.core.syntax import parse_expr
 from slayer.core import slayer_extension as ext
 from slayer.core.models import DatasetField, DatasetMetric, ExtensionNote, SlayerDataset, name_problem
 from slayer.core.ossie_validity import (
-    MISSING, SOURCE_MEASURE_REASON, Memo, columns, is_agg_call, parse_slayer_reading, reads_source_measure,
+    MISSING, SOURCE_MEASURE_REASON, Memo, columns, foreign_qualifiers, is_agg_call, parse_slayer_reading,
+    reads_source_measure,
 )
 from slayer.core.semantic_model import (
     FilteredMetric, MetricProblem, ModelScopedAnalysis, ModelScopedMetric, OssieDataset, OssieExpression,
-    SemanticModelDocument, ossie_validity_errors, validated_document,
+    SemanticModelDocument, metadata_attributes, ossie_validity_errors, validated_document,
 )
 from slayer.sql.dialects import dialect_for_ds_type, ossie_token
 from slayer.sql.ossie_dialects import (
-    ANSI_SQL, OSSIE_SQL, PORTABLE_READER, Candidate, read, reader_for, render, source_digest,
+    OSSIE_SQL, source_digest, translated_portable,
 )
 from slayer.storage.document_mapping import (
     core_field_expression, core_source, named_as_unset, portable_form, validity_errors,
@@ -141,26 +141,16 @@ _portable = portable_form
 
 
 def _runnable_metric(expression: OssieExpression, *, target: str) -> tuple[Expression, str | None]:
-    """A metric runs its portable ``sql``: one without it gets an in-memory one from its ANSI_SQL entry, else its
-    target-native entry, else its first readable entry translated."""
+    """A metric runs its portable ``sql``: one without it gets an in-memory one (``translated_portable``)."""
     entries = [DialectEntry(dialect=d.dialect, expression=d.expression) for d in expression.nonportable_dialects or []]
     if expression.sql is not None and not entries:
         return expression.sql, None
     obj = ExpressionObject(sql=expression.sql, nonportable_dialects=entries or None)
     if _portable(expression) is not None:
         return obj, None
-    ansi = [e for e in entries if token(e.dialect) == ANSI_SQL]
-    native = [e for e in entries if token(e.dialect) == target]
-    if ansi or native:
-        return obj.model_copy(update={"sql": (ansi or native)[0].expression}), None
-    for entry in entries:
-        if reader_for(entry.dialect) is None:
-            continue
-        candidate = Candidate(dialect=entry.dialect, text=entry.expression)
-        try:
-            return obj.model_copy(update={"sql": render(candidate, read(candidate), target=PORTABLE_READER)}), None
-        except SqlglotError:
-            continue
+    text = translated_portable(entries, target=target)
+    if text is not None:
+        return obj.model_copy(update={"sql": text}), None
     found = ", ".join(dict.fromkeys(e.dialect for e in entries)) or "none"
     return obj, f"has no readable SQL expression (dialects: {found})"
 
@@ -186,8 +176,8 @@ def _field(field: Any, *, keys: tuple[set[str], set[str]], target: str, notes: l
     built = DatasetField(
         name=field.name, expression=expression,
         datatype=_OSSIE_TYPES[field.datatype] if field.datatype else None,
-        primary_key=field.name in primary, unique=field.name in unique,
-        label=field.label, description=field.description,
+        primary_key=field.name in primary, unique=field.name in unique, description=field.description,
+        **metadata_attributes(field),
     )
     label = f"field {field.name!r} of {dataset!r}"
     entry = read_entry(field.nonportable_extensions, kind="field", entity=field.name,
@@ -206,6 +196,8 @@ def with_ossie_meta(meta: dict[str, Any] | None, entity: Any) -> dict[str, Any] 
     if entity.ai_context is not None:
         ai = entity.ai_context
         out["osi_ai_context"] = ai.model_dump(exclude_none=True) if isinstance(ai, BaseModel) else ai
+    if getattr(entity, "label", None) is not None:
+        out["osi_label"] = entity.label
     foreign = [e.model_dump(exclude_none=True) for e in entity.nonportable_extensions or [] if not ext.is_slayer(e)]
     kept = out.pop("osi_nonportable_extensions", None)  # stashed ones core rejected, from the SLAYER entry
     foreign += [e for e in (kept if isinstance(kept, list) else []) if e not in foreign]
@@ -214,13 +206,24 @@ def with_ossie_meta(meta: dict[str, Any] | None, entity: Any) -> dict[str, Any] 
     return out or None
 
 
-def _metric(metric: Any, *, target: str) -> DatasetMetric:
+def _foreign_reason(metric: Any, expression: Expression, *, names: set[str]) -> str | None:
+    """Why a dataset metric whose only runnable form is a non-portable entry reads outside its dataset, if it does."""
+    text = portable_text(expression)
+    if metric.expression.sql is not None or text is None:
+        return None
+    found = foreign_qualifiers(text, names=names)
+    return (f"qualifies a name by {', '.join(map(repr, found))} in a non-portable entry, which is neither a field of "
+            "its dataset nor `source`; a metric reading another dataset belongs in the model metrics") if found else None
+
+
+def _metric(metric: Any, *, target: str, names: set[str]) -> DatasetMetric:
     expression, problem = _runnable_metric(metric.expression, target=target)
-    warning = problem or _unparseable(portable_text(expression))
+    warning = problem or _foreign_reason(metric, expression, names=names) or _unparseable(portable_text(expression))
     if reads_source_measure(_portable(metric.expression)):
         warning = SOURCE_MEASURE_REASON
     return DatasetMetric(name=metric.name, expression=expression, description=metric.description,
-                         datatype=_OSSIE_TYPES[metric.datatype] if metric.datatype else None, load_warning=warning)
+                         datatype=_OSSIE_TYPES[metric.datatype] if metric.datatype else None, load_warning=warning,
+                         **metadata_attributes(metric))
 
 
 def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: str, document: str,
@@ -242,7 +245,7 @@ def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: st
         label = f"metric {raw.name!r} of {dataset.name!r}"
         entry = read_entry(raw.nonportable_extensions, kind="metric", entity=raw.name,
                            ossie=entry_digest(raw.expression), label=label, notes=notes)
-        core = _metric(raw, target=target)
+        core = _metric(raw, target=target, names={f.name.casefold() for f in dataset.fields or []})
         metric, restoration = metric_entry(core, entry, home=dataset.name, members=members, notes=notes,
                                            label=label)
         if restoration is not None:
@@ -404,13 +407,14 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
             name=m.name, semantic_model=doc.name, data_source=data_source, expression=expression,
             description=m.description, ai_context=m.ai_context,
             datatype=_OSSIE_TYPES[m.datatype] if m.datatype else None,
-            load_warning=problem or _unparseable(portable_text(expression)),
+            load_warning=problem or _unparseable(portable_text(expression)), **metadata_attributes(m),
         ))
     documented = len(metrics)
     if entry is not None:
         metrics += [ModelScopedMetric(name=m.name, semantic_model=doc.name, data_source=data_source,
                                       expression=m.expression, description=m.description, datatype=m.datatype,
-                                      slayer_held=True)
+                                      slayer_held=True, label=m.label, hidden=bool(m.hidden),
+                                      group_labels=m.group_labels, desired_direction=m.desired_direction)
                     for m in entry.payload.metrics]
     names = {m.name.casefold() for m in metrics}
     for i, metric in enumerate(metrics):

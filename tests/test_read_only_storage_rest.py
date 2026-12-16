@@ -38,6 +38,7 @@ WRITE_ROUTES: list[tuple[str, str, str, int]] = [
     ("DELETE", "/models/{name}", "/models/orders", 405),
     ("POST", "/semantic-models", "/semantic-models", 405),
     ("PUT", "/semantic-models/{data_source}/{name}", f"/semantic-models/{DS}/catalog", 405),
+    ("PATCH", "/semantic-models/{data_source}/{name}", f"/semantic-models/{DS}/catalog", 405),
     ("DELETE", "/semantic-models/{data_source}/{name}", f"/semantic-models/{DS}/catalog", 405),
     ("POST", "/ontologies", "/ontologies", 405),
     ("PUT", "/ontologies/{name}", "/ontologies/spare", 405),

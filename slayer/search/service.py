@@ -20,7 +20,7 @@ from slayer.core.document_text import parse_document_text
 from slayer.core.errors import (
     AmbiguousDatasetError, EntityResolutionError, OssieDocumentInvalidError, UnreadableDocumentError,
 )
-from slayer.core.models import SlayerDataset
+from slayer.core.models import SlayerDataset, listed
 from slayer.core.query import SlayerQuery
 from slayer.engine.profiling import ensure_samples_fresh, refresh_table_backed_dataset_sampled
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -1279,7 +1279,7 @@ class SearchService:
                 out.append((f"{ds}.{name}", "semantic_model",
                             render_semantic_model_text(data_source=ds, name=name, document=document),
                             document.get("description")))
-            for metric in await self._storage.list_model_scoped_metrics(ds):
+            for metric in filter(listed, await self._storage.list_model_scoped_metrics(ds)):
                 out.append((f"{ds}.{metric.name}", "metric", render_model_scoped_metric_text(metric=metric),
                             metric.description))
         return out

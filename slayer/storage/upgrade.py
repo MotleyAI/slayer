@@ -30,6 +30,7 @@ from slayer.storage.instant_field_migration import awaits_datasource_type
 from slayer.storage.document_upgrade import expression_key_conflicts, upgraded_document
 from slayer.storage.semantic_model_edits import with_datasets
 from slayer.storage.semantic_models import checked_document
+from slayer.storage.label_copy import label_copy_write
 from slayer.storage.stored_layout import Folder, FolderWrite, Workspace, classify
 
 DocumentKind = Literal["dataset", "semantic model", "memory", "datasource"]
@@ -186,9 +187,37 @@ class _Conflict(Exception):
 _CHANGED = "changed in the store since the upgrade read it; the datasource's 2.0 form is left as it is"
 
 
-async def _baselines(storage: StorageBackend, *, data_source: str | None) -> list[_Baseline]:
+async def _label_outcomes(storage: StorageBackend, *, data_source: str | None,
+                          dry_run: bool) -> list[DocumentOutcome]:
+    """Each in-scope datasource's documents with their field labels copied into ``display_name`` and its config
+    stamped (``label_copy``), before anything else reads the store; a dry run shows the copy."""
+    out: list[DocumentOutcome] = []
+    for ds in await storage._folder_data_sources():
+        if data_source not in (None, ds) or not await storage._labels_pending(ds):
+            continue
+        if not dry_run:  # a dry run reads a pending journal in memory, as every read does
+            await storage._complete_pending(ds)
+        folder = await storage._read_folder(ds)
+        layout = classify(folder)
+        names = {file: name for name, file in layout.models.items()}
+        write = label_copy_write(folder)
+        changed = [*write.writes.items(), *write.model_writes.items()]
+        if dry_run:
+            out += [DocumentOutcome(kind=SEMANTIC_MODEL, name=f"{ds}.{names.get(file, file)}", status=WOULD_UPGRADE,
+                                    detail="\n" + "".join(difflib.unified_diff(
+                                        folder.texts[file].splitlines(keepends=True), text.splitlines(keepends=True),
+                                        fromfile=f"{file} (stored)", tofile=f"{file} (labels copied)")))
+                    for file, text in changed]
+            continue
+        await storage._write_documents(ds, lambda _folder: FolderWrite())
+        out += [DocumentOutcome(kind=SEMANTIC_MODEL, name=f"{ds}.{names.get(file, file)}", status="upgraded",
+                                detail="field labels copied into display_name") for file, _ in changed]
+    return out
+
+
+async def _baselines(storage: StorageBackend, *, data_source: str | None, dry_run: bool) -> list[_Baseline]:
     """Each in-scope datasource's stored-format upgrade baseline, read before anything else reads it; a write a crash
-    left pending is completed first."""
+    left pending is completed first, but for a dry run, which writes nothing."""
     if not storage._supports_stored_format():
         return []
     legacy: dict[str, list[str]] = {}
@@ -196,7 +225,7 @@ async def _baselines(storage: StorageBackend, *, data_source: str | None) -> lis
         if data_source in (None, ds):
             legacy.setdefault(ds, []).append(name)
     folders = [ds for ds in await storage._folder_data_sources() if data_source in (None, ds)]
-    for ds in folders:
+    for ds in folders if not dry_run else []:
         await storage._complete_pending(ds)
     out = []
     for ds in sorted({*legacy, *folders}):
@@ -276,7 +305,7 @@ async def _into_documents(storage: StorageBackend, baseline: _Baseline, *, dry_r
         return outcomes
     reader = (await storage._reading(ds)).reader
     try:
-        await storage._write_folder(ds, lambda folder: _stored_form(folder, baseline=baseline, members=members,
+        await storage._write_documents(ds, lambda folder: _stored_form(folder, baseline=baseline, members=members,
                                                                     reader=reader), legacy=list(members))
     except _Conflict as exc:
         return outcomes + exc.outcomes
@@ -374,8 +403,10 @@ async def upgrade_store(
     try:
         with warnings.catch_warnings(), one_upgrade_pass():
             warnings.simplefilter("ignore", SlayerStoredUpgradeNeededWarning)
-            baselines = await _baselines(storage, data_source=data_source)
+            copied = await _label_outcomes(storage, data_source=data_source, dry_run=dry_run)
+            baselines = await _baselines(storage, data_source=data_source, dry_run=dry_run)
             plans, outcomes = await _plans(storage, data_source=data_source)
+            outcomes = copied + outcomes
             outcomes += [await _outcome(storage, plan, dry_run=dry_run) for plan in plans]
             for baseline in baselines:
                 outcomes += await _into_documents(storage, baseline, dry_run=dry_run)
