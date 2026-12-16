@@ -37,7 +37,7 @@ from slayer.engine.binding import bind_expr
 from slayer.engine.elaborate_env import check_numeric_arguments
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.definitions import check_metric_forms, with_converted_sql
-from slayer.sql.dialects import dialect_for_ds_type, ossie_token
+from slayer.sql.dialects import SqlDialect, dialect_for_ds_type, ossie_token
 from slayer.sql.ossie_source import measure_relation_of
 from slayer.sql.render.row_expr import render_row_expression
 from slayer.sql.window_detect import holds_window
@@ -102,6 +102,11 @@ def _metric_source_columns(dataset: SlayerDataset) -> list[tuple[str, bool, bool
         out += [(n.parts[1], n.quoted_at(1), n.evaluated) for n in walk_parsed(parsed)
                 if isinstance(n, DottedRef) and len(n.parts) == 2 and _is_source_qualifier(n.parts[0], dataset=dataset)]
     return out
+
+
+def running_dialect(ds_type: str | None) -> SqlDialect:
+    """The dialect a ``ds_type`` datasource runs its native SQL in."""
+    return dialect_for_ds_type(ds_type)
 
 
 def running_field(field: DatasetField, *, ds_type: str | None) -> DatasetField:
