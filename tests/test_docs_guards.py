@@ -192,7 +192,7 @@ NAV_SECTIONS: dict[str, set[str]] = {
         "reference/mcp.md", "reference/rest-api.md", "reference/graphql.md", "reference/python-client.md",
         "reference/cli.md",
         "concepts/terminology.md", "interfaces/ossie-layer-3.md", "interfaces/slayer-sql.md",
-        "interfaces/ossie-compliance.md",
+        "interfaces/ossie-compliance.md", "interfaces/engine-compliance.md",
     },
     "Contributing": {"development.md"},
 }

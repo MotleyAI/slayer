@@ -23,6 +23,7 @@ from slayer.core.models import (
 )
 from slayer.core.query import DatasetExtension, JoinedRelation, SlayerQuery, SourceSpec
 from slayer.core.scope import CarriedAlias, DatasetScope, StageDisplay, StageField, StageSchema
+from slayer.core.source_measures import MeasureRelationColumn
 
 __all__ = [
     "InnerRestriction",
@@ -154,6 +155,8 @@ class ResolvedSourceBundle(BaseModel):
     # before resolution, so a dataset rebound from its stored definition resolves the same way, among bound peers.
     live_source_types: Optional[Dict[str, Dict[str, DataType]]] = None
     unresolved_datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
+    # Each measure-relation dataset's columns, as its engine's catalog describes them, by dataset name.
+    measure_columns: Dict[str, Tuple[MeasureRelationColumn, ...]] = Field(default_factory=dict)
     datasource_hint: Optional[str] = None
     dialect: str  # sqlglot dialect the query renders in
     # The datasource's type: picks its own dialect where several share a sqlglot name (MariaDB / MySQL).

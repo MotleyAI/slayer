@@ -11,10 +11,11 @@ A uniquely-named temporary dataset (with a description) is created, populated
 with commented tables, ingested, and deleted on teardown.
 """
 
+import contextlib
 import json
 import os
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ import pytest
 
 from slayer.async_utils import run_sync
 from slayer.core.enums import DataType
-from slayer.core.errors import SchemaDriftError
+from slayer.core.errors import AggArgumentError, SchemaDriftError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.live_schema import ingestion
@@ -62,6 +63,11 @@ from tests.integration._json_cells import check_json_cells
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
 from tests.integration import _dev2458_matrix as dev2458
 from tests import _dev2530_fixtures as dev2530
+from tests import _dev2399_fixtures as dev2399
+from tests._dev2243_fixtures import metric as dev2243_metric
+from tests._dev2243_fixtures import store_document
+from tests._dataset_access_fixtures import mcp_text
+from tests._engine_helpers import owned_query_engine
 from tests._reserved_alias_probe import (
     BIGQUERY_KEYWORDS,
     keyword_universe,
@@ -705,6 +711,192 @@ class TestBigQueryCaseInsensitiveDatasets:
         monkeypatch.setattr(BigqueryDialect, "reflect_name_equality", unreadable)
         ds = _ds_config(bq_case_datasets["cs"])
         assert await _bq_deletes(ds, [_lower_orders(bq_case_datasets["ci"])]) == ["orders"]
+
+
+# ---------------------------------------------------------------------------
+# Measure-relation sources: GRAPH_EXPAND (spec: compatibility/measure-relation-sources)
+# ---------------------------------------------------------------------------
+_MR_ORDERS = ("(1, 'EU', DATE '2024-01-05', 10.0), (2, 'EU', DATE '2024-02-05', 20.0), "
+              "(3, 'EU', DATE '2024-02-07', 50.0), (4, 'US', DATE '2024-01-09', 30.0), "
+              "(5, 'US', DATE '2024-02-03', 40.0), (6, 'US', DATE '2024-03-03', 70.0), "
+              "(7, 'APAC', DATE '2024-03-01', 60.0), (8, 'APAC', DATE '2024-03-02', 80.0)")
+_MR_BY_REGION = {"population": "orders", "dimensions": ["orders.Orders_region"], "metrics": ["orders.revenue"]}
+_MR_MONTH = [{"field": "orders.Orders_order_date", "granularity": "month"}]
+
+
+def _mr_graph(dataset_id: str, name: str, *, factor: str = "") -> str:
+    return (f"CREATE OR REPLACE PROPERTY GRAPH {dataset_id}.{name} NODE TABLES ({dataset_id}.mr_orders AS Orders "
+            f"KEY (order_id) PROPERTIES (order_id, region, order_date, amount, "
+            f"MEASURE(SUM(amount){factor}) AS total_revenue, MEASURE(COUNT(order_id)) AS order_count))")
+
+
+@pytest.fixture(scope="module")
+def bq_measure_graphs(bq_dataset) -> str:
+    """The spec's orders graph ``mr_g``, teams, and a customers graph ``mr_cg`` beside an ordinary orders table."""
+    client, dataset_id = bq_dataset
+    for stmt in [
+        f"CREATE TABLE {dataset_id}.mr_orders (order_id INT64 PRIMARY KEY NOT ENFORCED, region STRING, "
+        f"order_date DATE, amount FLOAT64)",
+        f"INSERT INTO {dataset_id}.mr_orders VALUES {_MR_ORDERS}",
+        _mr_graph(dataset_id, "mr_g"),
+        f"CREATE TABLE {dataset_id}.mr_teams (region STRING, member STRING, team STRING)",
+        f"INSERT INTO {dataset_id}.mr_teams VALUES ('EU', 'Alice', 'North'), ('EU', 'Bob', 'North'), "
+        f"('US', 'Carol', 'South')",
+        f"CREATE TABLE {dataset_id}.mr_customers (customer_id INT64 PRIMARY KEY NOT ENFORCED, credit_limit FLOAT64)",
+        f"INSERT INTO {dataset_id}.mr_customers VALUES (1, 100.0), (2, 200.0), (3, 300.0)",
+        f"CREATE PROPERTY GRAPH {dataset_id}.mr_cg NODE TABLES ({dataset_id}.mr_customers AS Customers "
+        f"KEY (customer_id) PROPERTIES (customer_id, credit_limit, MEASURE(SUM(credit_limit)) AS total_credit))",
+        f"CREATE TABLE {dataset_id}.mr_plain_orders (order_id INT64, customer_id INT64, region STRING)",
+        f"INSERT INTO {dataset_id}.mr_plain_orders VALUES (1, 1, 'EU'), (2, 1, 'EU'), (3, 2, 'EU'), (4, 3, 'US'), "
+        f"(5, 3, 'US')",
+    ]:
+        client.query(stmt).result()
+    return dataset_id
+
+
+def _mr_source(dataset_id: str, graph: str = "mr_g") -> str:
+    return f"SELECT * FROM GRAPH_EXPAND('{dataset_id}.{graph}')"
+
+
+@contextlib.asynccontextmanager
+async def _mr_engine(tmp_path: Path, dataset_id: str, *documents: str,
+                     datasets: tuple[SlayerDataset, ...] = ()) -> AsyncGenerator[SlayerQueryEngine]:
+    ds = _ds_config(dataset_id)
+    storage = YAMLStorage(base_dir=str(tmp_path / "mr_store"))
+    async with owned_query_engine(storage=storage, datasources=[ds]) as engine:
+        for text in documents:
+            await store_document(storage, text, data_source=ds.name)
+        for dataset in datasets:
+            await storage.save_dataset(dataset, _validate=False)
+        yield engine
+
+
+def _by(rows: list[dict[str, Any]], key: str, value: str) -> dict[Any, float]:
+    return {r[key]: round(float(r[value]), 3) for r in rows}
+
+
+_MR_METRICS = [dev2243_metric("revenue", "AGG(source.Orders_total_revenue)"),
+               dev2243_metric("paid", "SUM(source.Orders_amount)"),
+               dev2243_metric("revenue_per_order",
+                              "AGG(source.Orders_total_revenue) / COUNT(DISTINCT Orders_order_id)"),
+               dev2243_metric("order_count", "AGG(source.Orders_order_count)")]
+
+
+class TestBigQueryMeasureRelationSources:
+    async def test_the_source_measure_evaluates(self, bq_measure_graphs: str, tmp_path: Path) -> None:
+        """Spec scenarios: A GRAPH_EXPAND source evaluates its source measure; An ordinary source column keeps its
+        meaning; A mixed metric combines the measure with the dataset's rows."""
+        doc = dev2399.graph_document(source=_mr_source(bq_measure_graphs), metrics=_MR_METRICS)
+        async with _mr_engine(tmp_path, bq_measure_graphs, doc) as engine:
+            orders = await engine.storage.get_dataset("orders", data_source="bqtest")
+            resp = await engine.execute({**_MR_BY_REGION, "metrics": [
+                "orders.revenue", "orders.paid", "orders.revenue_per_order"]})
+        assert orders is not None
+        assert {m.name: m.load_warning for m in orders.metrics}["revenue"] is None
+        assert _by(resp.data, "orders.Orders_region", "orders.revenue") == {"APAC": 140, "EU": 80, "US": 140}
+        assert _by(resp.data, "orders.Orders_region", "orders.paid") == {"APAC": 140, "EU": 80, "US": 140}
+        assert _by(resp.data, "orders.Orders_region", "orders.revenue_per_order") == {
+            "APAC": 70, "EU": 26.667, "US": 46.667}
+
+    async def test_filters_and_time_grains_reach_the_measure(self, bq_measure_graphs: str, tmp_path: Path) -> None:
+        """Spec scenario: Filters and time grains reach the measure."""
+        doc = dev2399.graph_document(source=_mr_source(bq_measure_graphs))
+        async with _mr_engine(tmp_path, bq_measure_graphs, doc) as engine:
+            filtered = await engine.execute({**_MR_BY_REGION, "filters": ["orders.Orders_order_date >= '2024-02-01'"]})
+            monthly = await engine.execute({"population": "orders", "metrics": ["orders.revenue"],
+                                            "time_dimensions": _MR_MONTH})
+        assert _by(filtered.data, "orders.Orders_region", "orders.revenue") == {"APAC": 140, "EU": 70, "US": 110}
+        assert [float(r["orders.revenue"]) for r in monthly.data] == [40, 110, 210]
+
+    async def test_a_dataset_filter_and_a_having_reach_the_measure(self, bq_measure_graphs: str,
+                                                                   tmp_path: Path) -> None:
+        native = dev2399.native_orders(sql=_mr_source(bq_measure_graphs), data_source="bqtest",
+                                       filters=["Orders_amount > 15"])
+        async with _mr_engine(tmp_path, bq_measure_graphs, datasets=(native,)) as engine:
+            resp = await engine.execute({**_MR_BY_REGION, "filters": ["orders.revenue > 100"]})
+        assert _by(resp.data, "orders.Orders_region", "orders.revenue") == {"APAC": 140, "US": 140}
+
+    async def test_a_model_scoped_metric_over_the_source_measure(self, bq_measure_graphs: str,
+                                                                 tmp_path: Path) -> None:
+        """Spec scenario: A model-scoped metric over the source-measure metric."""
+        doc = dev2399.graph_document(source=_mr_source(bq_measure_graphs),
+                                     model_metrics=[dev2243_metric("share", "AGG(orders.revenue) / 360")])
+        async with _mr_engine(tmp_path, bq_measure_graphs, doc) as engine:
+            resp = await engine.execute({"population": "orders", "dimensions": ["orders.Orders_region"],
+                                         "metrics": ["share"]})
+        assert _by(resp.data, "orders.Orders_region", "share") == {"APAC": 0.389, "EU": 0.222, "US": 0.389}
+
+    async def test_a_transform_over_the_source_measure(self, bq_measure_graphs: str, tmp_path: Path) -> None:
+        """Spec scenario: A transform over the source-measure metric."""
+        doc = dev2399.graph_document(source=_mr_source(bq_measure_graphs))
+        async with _mr_engine(tmp_path, bq_measure_graphs, doc) as engine:
+            resp = await engine.execute({"population": "orders", "metrics": ["cumsum(orders.revenue)"],
+                                         "time_dimensions": _MR_MONTH})
+        [key] = [k for k in resp.data[0] if "cumsum" in k or "revenue" in k]
+        assert [float(r[key]) for r in resp.data] == [40, 150, 360]
+
+    async def test_a_join_that_repeats_rows_does_not_duplicate(self, bq_measure_graphs: str, tmp_path: Path) -> None:
+        """Spec scenario: A join that repeats rows does not duplicate the measure."""
+        doc = dev2399.team_document(source=_mr_source(bq_measure_graphs), teams_table=f"{bq_measure_graphs}.mr_teams")
+        async with _mr_engine(tmp_path, bq_measure_graphs, doc) as engine:
+            resp = await engine.execute({"population": "orders", "dimensions": ["orders.teams.team"],
+                                         "metrics": ["orders.revenue"]})
+        assert _by(resp.data, "orders.teams.team", "orders.revenue") == {"North": 80, "South": 140, None: 140}
+
+    async def test_a_to_one_measure_read_from_the_many_side(self, bq_measure_graphs: str, tmp_path: Path) -> None:
+        """Spec scenario: A to-one dataset's measure read from the many side counts each row once."""
+        doc = dev2399.credit_document(customers_source=_mr_source(bq_measure_graphs, "mr_cg"),
+                                      orders_table=f"{bq_measure_graphs}.mr_plain_orders")
+        async with _mr_engine(tmp_path, bq_measure_graphs, doc) as engine:
+            resp = await engine.execute({"population": "orders", "dimensions": ["orders.region"],
+                                         "metrics": ["orders.customers.credit"]})
+        assert _by(resp.data, "orders.region", "orders.orders_to_customers.credit") == {"EU": 300, "US": 300}
+
+    async def test_a_redefined_graph_is_read_fresh(self, bq_dataset, bq_measure_graphs: str, tmp_path: Path) -> None:
+        """Spec scenario: A redefined graph is read fresh."""
+        client, _ = bq_dataset
+        client.query(_mr_graph(bq_measure_graphs, "mr_g2")).result()
+        doc = dev2399.graph_document(source=_mr_source(bq_measure_graphs, "mr_g2"))
+        async with _mr_engine(tmp_path, bq_measure_graphs, doc) as engine:
+            first = await engine.execute(_MR_BY_REGION)
+            client.query(_mr_graph(bq_measure_graphs, "mr_g2", factor=" * 2")).result()
+            second = await engine.execute(_MR_BY_REGION)
+        assert _by(first.data, "orders.Orders_region", "orders.revenue") == {"APAC": 140, "EU": 80, "US": 140}
+        assert _by(second.data, "orders.Orders_region", "orders.revenue") == {"APAC": 280, "EU": 160, "US": 280}
+
+    async def test_typed_refusals(self, bq_measure_graphs: str, tmp_path: Path) -> None:
+        """Spec scenarios: AGG of a non-measure column is refused; A field reading a measure is refused."""
+        sql = _mr_source(bq_measure_graphs)
+        async with _mr_engine(tmp_path, bq_measure_graphs) as engine:
+            bad = dev2399.native_orders(sql=sql, data_source="bqtest", metrics=[("bad", "AGG(source.Orders_amount)")])
+            with pytest.raises(AggArgumentError, match="Orders_amount"):
+                await engine.save_dataset(bad)
+            base = dev2399.native_orders(sql=sql, data_source="bqtest")
+            reads = base.model_copy(update={"fields": [
+                *base.fields, DatasetField(name="rev", expression="Orders_total_revenue")]})
+            with pytest.raises(dev2399.errors_name("MeasureReadError"), match="Orders_total_revenue"):
+                await engine.save_dataset(reads)
+
+    async def test_a_native_dataset_saves_and_types_from_the_catalog(self, bq_measure_graphs: str,
+                                                                     tmp_path: Path) -> None:
+        """Spec scenario: The metric's type comes from the catalog (planned types and SLayer SQL discovery)."""
+        doc = dev2399.graph_document(source=_mr_source(bq_measure_graphs), metrics=_MR_METRICS)
+        native = dev2399.native_orders(sql=_mr_source(bq_measure_graphs), data_source="bqtest",
+                                       metrics=[("revenue", "AGG(source.Orders_total_revenue)")]).model_copy(
+            update={"name": "native_orders"})
+        async with _mr_engine(tmp_path, bq_measure_graphs, doc) as engine:
+            await engine.save_dataset(native)
+            native_resp = await engine.execute({"population": "native_orders", "metrics": ["native_orders.revenue"]})
+            planned = await engine.planned_column_types(
+                {"population": "orders", "metrics": ["orders.revenue", "orders.order_count"]}, data_source="bqtest")
+            described = await engine.describe_slayer_sql(
+                "SELECT AGG(revenue) AS r, AGG(order_count) AS c FROM graph.orders", data_source="bqtest")
+            inspected = await mcp_text(engine.storage, "inspect", reference="bqtest.orders.order_count",
+                                       entity_type="metric")
+        assert DataType.INTEGER.value in inspected, inspected
+        assert [float(r["native_orders.revenue"]) for r in native_resp.data] == [360]
+        assert planned == [DataType.FLOAT, DataType.INTEGER]
+        assert [c.datatype for c in described] == [DataType.FLOAT, DataType.INTEGER]
 
 
 def test_json_column_cells_are_the_servers_json_text(bq_dataset) -> None:

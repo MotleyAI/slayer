@@ -51,7 +51,7 @@ from slayer.core.granularity import bucket_type as granularity_bucket_type
 from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine, spine_field
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_zones import CIVIL
-from slayer.core.keys import split_top_level_and, filters_rows, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, is_query_window, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
+from slayer.core.keys import split_top_level_and, filters_rows, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, is_query_window, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, SourceMeasureKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
 from slayer.core.relationship_walker import (
     OrientedRelationship,
     aggregation_owner,
@@ -272,6 +272,9 @@ class AggRenderSpec(BaseModel):
 
     #: An expression source's rendered value, never re-parsed from text.
     value: Optional[Expression] = None
+
+    #: The engine's ``AGG`` of a source measure (``SourceMeasureKey``).
+    measure: bool = False
 
     #: A list aggregation's element type (the input's type).
     element_type: Optional[DataType] = None
@@ -1563,6 +1566,7 @@ class SQLGenerator:
             order=spec.order,
             mask=spec.mask,
             argument=spec.argument,
+            measure=spec.measure,
         )
 
     def _build_median(self, inner: Expression) -> Expression:
@@ -7000,6 +7004,8 @@ class SQLGenerator:
         src_leaf: str,
     ):
         """Look up the dataset-level ``Aggregation`` definition for ``key.agg``,"""
+        if isinstance(key, SourceMeasureKey):
+            return None
         if key.distinct or key.order:
             return None  # SQL's ARRAY_AGG, whatever the owner defines
         agg_def = aggregation_definition(owner=source_dataset, agg=key.agg)
@@ -7236,6 +7242,7 @@ class SQLGenerator:
             return AggRenderSpec(
                 name=col.name,
                 sql=sql_text,
+                measure=isinstance(key, SourceMeasureKey),
                 aggregation=key.agg,
                 alias=full_alias,
                 dataset_name=source_relation,

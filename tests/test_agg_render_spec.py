@@ -168,10 +168,9 @@ class TestAggRenderSpecConstruction:
     """The new typed record's field surface and frozen contract."""
 
     def test_exact_field_set(self):
-        # Decision #4: exactly these 16 fields, no more, no less (an ARRAY_AGG's
-        # DISTINCT, order, mask and argument included). Extra fields (agg_args /
-        # source_measure_name / window / user_declared / etc.) are deliberately NOT carried. A DatasetField.filter
-        # rides its source FieldSqlKey now, so there is no ``filter_sql`` field.
+        # Decision #4: exactly these fields, no more, no less (an ARRAY_AGG's DISTINCT, order, mask and argument
+        # included). ``measure`` marks a source measure, which renders as the engine's AGG. A DatasetField.filter
+        # rides its source FieldSqlKey, so there is no ``filter_sql`` field.
         assert set(AggRenderSpec.model_fields) == {
             "sql",
             "name",
@@ -190,6 +189,7 @@ class TestAggRenderSpecConstruction:
             "order",
             "mask",
             "argument",
+            "measure",
         }
 
     def test_minimal_count_star(self):

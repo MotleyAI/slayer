@@ -294,7 +294,7 @@ Field and metric names share a namespace within a dataset — you can't have a f
 
 A saved expression produces the same SQL as writing it out longhand. Cycles (`a → b → a`) are rejected during binding. Names shadowing built-in transforms are rejected at dataset construction.
 
-`AGG(m)` evaluates a metric as one aggregate, with the same values as `m`: inside a metric's expression `AGG(aov)` or `AGG(customers.aov)`, in a query `AGG(orders.aov)`. Its argument must be a single metric; `AGG` of a field or any other expression is refused.
+`AGG(m)` evaluates a metric as one aggregate, with the same values as `m`: inside a metric's expression `AGG(aov)` or `AGG(customers.aov)`, in a query `AGG(orders.aov)`. Its argument must be a single metric; `AGG` of a field or any other expression is refused. In a metric of a dataset whose source is a measure relation, `AGG(source.m)` evaluates the source's measure `m` instead ([engine compliance](../interfaces/engine-compliance.md)).
 
 A metric takes a `FILTER (WHERE c)` clause like an aggregation does: `orders.aov FILTER (WHERE orders.status = 'paid')` and `AGG(orders.aov) FILTER (WHERE …)` return the values of the metric's expression with `FILTER (WHERE c)` on every aggregation it reads (see [filtered aggregation](expressions.md#filtered-aggregation-filter-where)). Metrics of a [semantic model](semantic-models.md#model-scoped-metrics) as a whole, queried by bare name, are model-scoped metrics.
 
