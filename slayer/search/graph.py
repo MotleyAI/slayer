@@ -191,9 +191,7 @@ def _create_schema(conn: Any) -> None:
 
 def _insert_dataset_child_nodes(conn: Any, canonical_dataset: str, dataset: SlayerDataset) -> None:
     """Insert DatasetField, Metric, and Aggregation nodes for one dataset."""
-    for col in dataset.fields:
-        if col.hidden:
-            continue
+    for col in dataset.listed_fields:
         conn.execute(
             "CREATE (:DatasetField {"
             "id: $id, name: $name, data_type: $dt, description: $descr"
@@ -205,7 +203,7 @@ def _insert_dataset_child_nodes(conn: Any, canonical_dataset: str, dataset: Slay
                 "descr": col.description or "",
             },
         )
-    for metric in dataset.metrics:
+    for metric in dataset.listed_metrics:
         if not metric.name:
             continue
         conn.execute(
@@ -291,15 +289,13 @@ def _insert_contains_edges(
                 "CREATE (d)-[:CONTAINS]->(m)",
                 {"ds": ds, "dataset": canonical_dataset},
             )
-        for col in dataset.fields:
-            if col.hidden:
-                continue
+        for col in dataset.listed_fields:
             conn.execute(
                 "MATCH (m:Dataset {id: $dataset}), (c:DatasetField {id: $field}) "
                 "CREATE (m)-[:CONTAINS]->(c)",
                 {"dataset": canonical_dataset, "field": f"{canonical_dataset}.{col.name}"},
             )
-        for metric in dataset.metrics:
+        for metric in dataset.listed_metrics:
             if not metric.name:
                 continue
             conn.execute(
@@ -393,10 +389,9 @@ def _build_valid_entity_sets(
     valid_metrics: set[str] = set()
     valid_aggs: set[str] = set()
     for canonical_dataset, dataset in visible_datasets.items():
-        for col in dataset.fields:
-            if not col.hidden:
-                valid_fields.add(f"{canonical_dataset}.{col.name}")
-        for metric in dataset.metrics:
+        for col in dataset.listed_fields:
+            valid_fields.add(f"{canonical_dataset}.{col.name}")
+        for metric in dataset.listed_metrics:
             if metric.name:
                 valid_metrics.add(f"{canonical_dataset}.{metric.name}")
         for agg in dataset.aggregations:

@@ -50,6 +50,7 @@ from slayer.core.errors import (
     RelationshipTargetCaseError,
     UndeterminedDatasourceError,
     UnreadableDocumentError,
+    SemanticModelNotFoundError,
     SemanticModelsUnsupportedError,
     MemoryNotFoundError,
     ReservedFunctionNameError,
@@ -159,6 +160,7 @@ from slayer.storage.document_upgrade import (
     expression_key_conflicts, fresh_document_text, fresh_expression, upgraded_document, uses_earlier_expression_key,
 )
 from slayer.storage.model_metric_rules import DocumentScope, check_model_metric, metric_cycle
+from slayer.storage.label_copy import LABEL_COPY_VERSION, copied_document, with_copied_labels
 from slayer.storage.semantic_model_edits import UNSET, MetricSpec, edited_document, metric_spec, with_datasets
 from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.portable_sql import portable_expression
@@ -167,12 +169,13 @@ from slayer.storage.semantic_models import (
     unevaluable_targets,
 )
 from slayer.storage.folder_documents import (
-    BATCH, Batch, FolderDocuments, Reading, StaleBatch, dataset_file_patch, document_text, merged_document, move_datasets, replaced_model, replacement,
+    BATCH, Batch, FolderDocuments, Reading, StaleBatch, dataset_file_patch, document_text, merged_document, move_datasets, placed_split,
+    replaced_model, replacement,
     settle_crossing, stored_entities, strip_relationships,
 )
 from slayer.storage.ossie_render import Admission, admission
 from slayer.storage.stored_layout import (
-    Folder, FolderWrite, Layout, Workspace, applied, classify, files_datasets, held_dataset_names, resolve,
+    LAYOUTS, Folder, FolderWrite, Layout, Workspace, applied, classify, files_datasets, held_dataset_names, resolve,
     shared_model,
 )
 from slayer.sql.sql_template import check_aggregation_definition
@@ -231,8 +234,10 @@ DATASOURCE_TYPES: ContextVar[Mapping[str, str]] = ContextVar("DATASOURCE_TYPES",
 # and whether the upgrade changes it.
 _UPGRADE_PASS: ContextVar[dict[tuple[object, str, str], tuple[Any, Any, bool]] | None] = ContextVar(
     "_UPGRADE_PASS", default=None)
-# The granularity rename table of the enclosing top-level load, by backend.
-_RENAME_PASS: ContextVar[dict[object, Mapping[str, Renames]] | None] = ContextVar("_RENAME_PASS", default=None)
+# The granularity rename table of the enclosing top-level load and the datasources whose labels await their copy, by
+# backend.
+_RENAME_PASS: ContextVar[dict[object, tuple[Mapping[str, Renames], frozenset[str]]] | None] = ContextVar(
+    "_RENAME_PASS", default=None)
 # The stored datasets whose extension fields are being inlined (their own loads must not recurse into them).
 _INLINING: ContextVar[frozenset[tuple[str, str]]] = ContextVar("_INLINING", default=frozenset())
 #: The versions whose saves wrote qualified references.
@@ -1305,7 +1310,7 @@ class StorageBackend(ABC):
             write = batch.combined()
             try:
                 if not write.empty():
-                    await self._write_folder(data_source, batch.checked)
+                    await self._write_documents(data_source, batch.checked)
             except StaleBatch:
                 self._unmark(marks)
                 continue
@@ -1383,7 +1388,8 @@ class StorageBackend(ABC):
         return (await self._document_index(data_source)).owners.get(name)
 
     async def save_dataset_extensions(self, dataset: SlayerDataset) -> None:
-        """Write a document dataset's SLayer content as ``SLAYER`` entries, leaving its document's Ossie core as it is."""
+        """Write a document dataset's SLayer content as ``SLAYER`` entries, leaving its document's Ossie core as it is
+        but for a field's label and extended metadata, which only core holds."""
         check_whole(dataset)
         dataset = await self._without_repointed_enforced_keys(dataset)
         check_enforced_keys(dataset)
@@ -1424,7 +1430,7 @@ class StorageBackend(ABC):
             return edit_text(text, lambda doc: written(doc, current.datasets))
 
         if self._supports_semantic_models() and await self.get_semantic_model_text(document, data_source=data_source) is None:
-            raise ValueError(f"Semantic model {document!r} not found in datasource {data_source!r}")
+            raise SemanticModelNotFoundError(document, data_source=data_source)
         await self._patch_semantic_model_text(data_source=data_source, name=document, patch=patch)
 
     async def _write_folder_dataset(self, reading: Reading, *, document: str, name: str, written: _DatasetPatch) -> None:
@@ -1436,7 +1442,7 @@ class StorageBackend(ABC):
             model = ws.model(document)
             if model is None:
                 if document != data_source:
-                    raise ValueError(f"Semantic model {document!r} not found in datasource {data_source!r}")
+                    raise SemanticModelNotFoundError(document, data_source=data_source)
                 model = ws.create(document, version=OSSIE_VERSION, split=True)
             written.known = ws.dataset_names()
             model.document = written(model.document, list(reading.datasets(model).values()))
@@ -1466,8 +1472,8 @@ class StorageBackend(ABC):
         if self._supports_stored_format():
             stored = stored_entities(await self._read_folder(data_source))
         reader = dialect_for_ds_type(config.type).sqlglot_name
-        return lambda dataset: admission(dataset, config=config, source=stored_source(dataset, reader=reader),
-                                         peers=peers, stored=stored)
+        return lambda dataset: admission(dataset, config=config, source=stored_source(
+            dataset, reader=reader, held=(stored.get(dataset.name) or {}).get("source")), peers=peers, stored=stored)
 
     async def _edit_folder(self, data_source: str, edit: Callable[[Workspace], Any], *, retired: Sequence[str] = (),
                            patch: Callable[[Folder], FolderWrite | None] | None = None) -> Any:
@@ -1487,7 +1493,7 @@ class StorageBackend(ABC):
         if batch is not None and batch.holds(self, data_source):
             batch.apply(plan)
         else:
-            await self._write_folder(data_source, plan)
+            await self._write_documents(data_source, plan)
         for name in retired:
             self._forget_raw(data_source=data_source, name=name)
         return result[0] if result else None
@@ -1502,7 +1508,7 @@ class StorageBackend(ABC):
         datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
         stored = await self.get_dataset(dataset.name, data_source=dataset.data_source)
         if datasource is not None and not dataset.source_queries:
-            check_forms(dataset, ds_type=datasource.type)
+            check_forms(dataset, ds_type=datasource.type, opaque_kept=True)
         if self._ids_collide_as_filenames:
             await self._check_dataset_identity_collision(dataset)
         await self._check_case_collisions(dataset)
@@ -1657,6 +1663,31 @@ class StorageBackend(ABC):
                             legacy: Sequence[str] = ()) -> None:
         raise self._unsupported()
 
+    async def _write_documents(self, data_source: str, plan: Callable[[Folder], FolderWrite], *,
+                               legacy: Sequence[str] = ()) -> None:
+        """:meth:`_write_folder`; on a datasource whose labels await their copy, the same write persists it in every
+        document and stores the datasource config stamped, last."""
+        stamped = await self._labels_stamped(data_source)
+        if stamped is None:
+            await self._write_folder(data_source, plan, legacy=legacy)
+            return
+        await self._write_folder(data_source, with_copied_labels(plan, datasource=stamped), legacy=legacy)
+
+    async def _labels_pending(self, data_source: str) -> bool:
+        """Whether ``data_source``'s stored config predates the label copy (``label_copy``)."""
+        if not self._supports_stored_format():
+            return False
+        return data_source in (await self._stored_datasource_facts())[1]
+
+    async def _labels_stamped(self, data_source: str) -> dict[str, Any] | None:
+        """``data_source``'s stored config upgraded (recording that its labels are copied) when its labels await their
+        copy; ``None`` otherwise."""
+        if not await self._labels_pending(data_source):
+            return None
+        raw = (await self._raw_datasource_dicts())[data_source]
+        datasource, _ = await self._upgraded_datasource(name=data_source, data=copy.deepcopy(raw))
+        return without_none(datasource.model_dump(mode="json"))
+
     async def _complete_pending(self, data_source: str) -> None:
         """Complete a write a crash left pending in ``data_source``'s documents; a no-op when none is."""
         await asyncio.sleep(0)
@@ -1679,7 +1710,8 @@ class StorageBackend(ABC):
         standalone = [n for ds, n in await self._standalone_identities()
                       if ds == data_source and n.casefold() not in retired]
         datasource = await self.get_datasource(data_source)
-        key = (tuple(standalone), datasource.model_dump_json() if datasource else None)
+        copying = await self._labels_pending(data_source)
+        key = (tuple(standalone), datasource.model_dump_json() if datasource else None, copying)
         cache: dict[str, tuple[Folder, Any, tuple[tuple[str, str], ...], DocumentIndex]] | None = getattr(
             self, "_folder_indexes", None)
         if cache is None:
@@ -1692,9 +1724,12 @@ class StorageBackend(ABC):
             return cached[3]
         layout = classify(folder)
         documents, failures = _resolved_documents(folder, layout)
-        index = build_index(data_source=data_source, documents=documents, standalone=standalone,
+        copied = [(name, copied_document(document)) for name, document in documents] if copying else documents
+        index = build_index(data_source=data_source, documents=copied, standalone=standalone,
                             ds_type=datasource.type if datasource is not None else None,
                             granularities=datasource.granularities if datasource is not None else [])
+        index.upgraded += [name for (name, read), (_, held) in zip(copied, documents)
+                           if read is not held and name not in index.upgraded]
         index.failures.extend(failures)
         _adopt_standalone(index, standalone=standalone, data_source=data_source)
         index.ignored += [Ignored(kind="dataset_document", name=file, reason="no semantic model references it from "
@@ -1965,12 +2000,18 @@ class StorageBackend(ABC):
             name, None) if decomposed is None else scope.with_document(name, decomposed.datasets, decomposed.metrics))
 
     async def adopt_semantic_model(self, *, data_source: str, name: str, text: str, replacing: list[str],
+                                   datasets: Mapping[str, str] | None = None, file: str | None = None,
                                    warnings_out: list[SlayerWarning] | None = None) -> None:
         """Store document ``name`` in place of the standalone datasets ``replacing`` (same names, so references keep
-        resolving); the standalone datasets are restored when the document is refused."""
+        resolving); the standalone datasets are restored when the document is refused. A split ``text`` comes with its
+        dataset documents ``datasets`` (texts by file name) and keeps the file names ``file`` and theirs where free."""
+        if datasets and not self._supports_stored_format():
+            source = file or "model"
+            text = yaml.safe_dump(resolve(Folder(data_source=data_source, texts={**datasets, source: text}),
+                                          source).document, sort_keys=False, allow_unicode=True)
         if self._supports_stored_format():
             stored_names = await self._adopt_into_folder(data_source=data_source, name=name, text=text,
-                                                         replacing=replacing)
+                                                         replacing=replacing, datasets=datasets or {}, file=file)
             report_save_warnings(warnings_out, await self.ontology_mismatches(data_source=data_source,
                                                                               datasets=stored_names))
             return
@@ -1983,12 +2024,17 @@ class StorageBackend(ABC):
         await self._moving_standalone(data_source=data_source, datasets=replaced, write=write)
         report_save_warnings(warnings_out, await self.ontology_mismatches(data_source=data_source, datasets=stored))
 
-    async def _adopt_into_folder(self, *, data_source: str, name: str, text: str, replacing: list[str]) -> list[str]:
+    async def _adopt_into_folder(self, *, data_source: str, name: str, text: str, replacing: list[str],
+                                 datasets: Mapping[str, str], file: str | None) -> list[str]:
         """:meth:`adopt_semantic_model` on the stored format: the replaced datasets leave their models in the write
         that stores the document; the document's dataset names."""
         self._check_model_name(name)
         await self._refuse_datasource_model_name(name, data_source=data_source)
-        _, resolved = replacement(await self._read_folder(data_source), name=name, text=text)
+        if datasets:
+            text, datasets = placed_split(await self._read_folder(data_source), name=name, text=text,
+                                          datasets=datasets)
+        _, resolved = replacement(await self._read_folder(data_source), name=name, text=text, file=file,
+                                  datasets=datasets)
         doc = checked_document(text=document_text(resolved.document), name=name)
         moving = {n.casefold() for n in replacing}
         await self._check_document_namespace(name=name, data_source=data_source, datasets=[d.name for d in doc.datasets],
@@ -2007,11 +2053,14 @@ class StorageBackend(ABC):
                         model.take(member)
                         strip_relationships(model, {member.casefold()})
             first = ws.plan(retired=[d.name for d in legacy.values()])
-            second = replaced_model(applied(folder, first), name=name, text=text)
-            return FolderWrite(writes=first.writes, model_writes={**first.model_writes, **second.model_writes},
+            placed, own = placed_split(applied(folder, first), name=name, text=text, datasets=datasets) \
+                if datasets else (text, {})
+            second = replaced_model(applied(folder, first), name=name, text=placed, file=file, datasets=own)
+            return FolderWrite(writes={**first.writes, **second.writes},
+                               model_writes={**first.model_writes, **second.model_writes},
                                deletes=[*first.deletes, *second.deletes], retired=first.retired)
 
-        await self._write_folder(data_source, plan)
+        await self._write_documents(data_source, plan)
         return [d.name for d in doc.datasets]
 
     async def store_split_model(self, *, data_source: str, document: dict[str, Any], merge: bool = False) -> None:
@@ -2153,29 +2202,43 @@ class StorageBackend(ABC):
         return out
 
     async def create_semantic_model(self, *, data_source: str, name: str | None = None, content: str | dict[str, Any] | None = None,
-                                    datasets: list[str] | None = None,
+                                    datasets: list[str] | None = None, layout: str | None = None,
                                     warnings_out: list[SlayerWarning] | None = None) -> None:
         """Create document ``name`` (default: the content's own ``name``) from Ossie ``content`` (text or mapping), or
-        from the standalone ``datasets``, which move into it under the same names."""
+        from the standalone ``datasets``, which move into it under the same names; ``layout`` (``flat`` or ``split``)
+        stores it so, else content keeps its layout and datasets are split."""
         if (content is None) == (datasets is None):
             raise ValueError("Give a semantic model either its Ossie content or the standalone datasets it takes")
+        self._check_layout(layout)
         if content is not None:
-            text = content if isinstance(content, str) else yaml.safe_dump(content, sort_keys=False, allow_unicode=True)
-            text, deprecations = fresh_document_text(text)
-            name = name or _document_name(text)
-            await self._refuse_datasource_model_name(name, data_source=data_source)
-            await self.save_semantic_model_text(data_source=data_source, name=name, text=text,
-                                                warnings_out=warnings_out)
-            report_save_warnings(warnings_out, deprecations)
+            await self._create_from_content(data_source=data_source, name=name, content=content, layout=layout,
+                                            warnings_out=warnings_out)
             return
         if name is None:
             raise ValueError("A semantic model made from standalone datasets needs a name")
+        await self._create_from_datasets(data_source=data_source, name=name, datasets=datasets or [], layout=layout,
+                                         warnings_out=warnings_out)
+
+    async def _create_from_content(self, *, data_source: str, name: str | None, content: str | dict[str, Any],
+                                   layout: str | None, warnings_out: list[SlayerWarning] | None) -> None:
+        text = content if isinstance(content, str) else yaml.safe_dump(content, sort_keys=False, allow_unicode=True)
+        text, deprecations = fresh_document_text(text)
+        name = name or _document_name(text)
+        await self._refuse_datasource_model_name(name, data_source=data_source)
+        await self.save_semantic_model_text(data_source=data_source, name=name, text=text, warnings_out=warnings_out)
+        report_save_warnings(warnings_out, deprecations)
+        if layout is not None:
+            await self.edit_semantic_model(name, data_source=data_source, layout=layout)
+
+    async def _create_from_datasets(self, *, data_source: str, name: str, datasets: list[str], layout: str | None,
+                                    warnings_out: list[SlayerWarning] | None) -> None:
         if self._supports_stored_format():
             self._check_model_name(name)
             if (data_source, name) in await self.list_semantic_models(data_source):
                 raise NamespaceCollisionError(name=name, owner=f"semantic model {name!r}",
                                               existing=f"semantic model {name!r}", data_source=data_source)
-            await self._move_into(name, data_source=data_source, names=datasets or [], create=True)
+            await self._move_into(name, data_source=data_source, names=datasets or [], create=True,
+                                  then=(lambda model: model.set_layout(layout)) if layout is not None else None)
             report_save_warnings(warnings_out, await self.ontology_mismatches(data_source=data_source,
                                                                               datasets=list(datasets or [])))
             return
@@ -2188,6 +2251,14 @@ class StorageBackend(ABC):
         await self.adopt_semantic_model(data_source=data_source, name=name, replacing=[d.name for d in moved],
                                         text=yaml.safe_dump(doc, sort_keys=False, allow_unicode=True),
                                         warnings_out=warnings_out)
+
+    def _check_layout(self, layout: str | None) -> None:
+        if layout is None:
+            return
+        if layout not in LAYOUTS:
+            raise ValueError(f"layout {layout!r} is not one of {', '.join(LAYOUTS)}")
+        if not self._supports_stored_format():
+            raise ValueError(f"layout {layout!r}: this storage backend keeps no model layout")
 
     async def _refuse_datasource_model_name(self, name: str, *, data_source: str) -> None:
         """A new document may not take the name of the datasource's existing datasource model."""
@@ -2247,11 +2318,12 @@ class StorageBackend(ABC):
                                   remove_metrics: list[str] | None = None,
                                   relationships: list[dict[str, Any]] | None = None,
                                   remove_relationships: list[str] | None = None,
-                                  add_datasets: list[str] | None = None,
+                                  add_datasets: list[str] | None = None, layout: str | None = None,
                                   warnings_out: list[SlayerWarning] | None = None) -> None:
         """Edit document ``name`` in place: its description and AI context, upserted or removed model-scoped metrics and
-        relationships, and datasets moved into it (standalone ones; on the stored format, of any model). Every
-        model-scoped metric written is checked first."""
+        relationships, datasets moved into it (standalone ones; on the stored format, of any model), and its
+        ``layout`` (``flat`` or ``split``). Every model-scoped metric written is checked first."""
+        self._check_layout(layout)
         stored = self._supports_stored_format()
         text = await self._resolved_text(data_source=data_source, name=name)
         datasource = await self.get_datasource(data_source)
@@ -2300,14 +2372,8 @@ class StorageBackend(ABC):
                          metrics=written, remove_metrics=remove_metrics or [], relationships=relationships or [],
                          remove_relationships=remove_relationships or [])
         if stored:
-            def then(model: Any) -> None:
-                model.document = edited(model.document)
-
-            found = await self.semantic_model_document(name, data_source=data_source)
-            before = found[1] if found is not None else {"version": OSSIE_VERSION, "name": name, "datasets": []}
-            await self._guard_document(change=f"Editing semantic model {name!r}", data_source=data_source, name=name,
-                                       text=document_text(edited(with_datasets(before, moved, reader=reader))))
-            await self._move_into(name, data_source=data_source, names=adding, create=text is None, then=then)
+            await self._edit_stored_model(name, data_source=data_source, edited=edited, moved=moved, adding=adding,
+                                          create=text is None, layout=layout, reader=reader)
             report_save_warnings(warnings_out, [*spellings.report(), *await self.ontology_mismatches(
                 data_source=data_source, datasets=[d.name for d in members])])
             return
@@ -2323,6 +2389,21 @@ class StorageBackend(ABC):
         report_save_warnings(warnings_out, [*spellings.report(), *await self.ontology_mismatches(
             data_source=data_source, datasets=[d.name for d in members])])
 
+    async def _edit_stored_model(self, name: str, *, data_source: str, edited: Callable[[dict[str, Any]], dict[str, Any]],
+                                 moved: list[SlayerDataset], adding: list[str], create: bool, layout: str | None,
+                                 reader: str) -> None:
+        """Stored-format half of ``edit_semantic_model``: guard the edited document, then write it in one edit."""
+        def then(model: Any) -> None:
+            model.document = edited(model.document)
+            if layout is not None:
+                model.set_layout(layout)
+
+        found = await self.semantic_model_document(name, data_source=data_source)
+        before = found[1] if found is not None else {"version": OSSIE_VERSION, "name": name, "datasets": []}
+        await self._guard_document(change=f"Editing semantic model {name!r}", data_source=data_source, name=name,
+                                   text=document_text(edited(with_datasets(before, moved, reader=reader))))
+        await self._move_into(name, data_source=data_source, names=adding, create=create, then=then)
+
     async def _model_being_edited(self, name: str, *, data_source: str, text: str | None,
                                   datasource: DatasourceConfig | None,
                                   adding: list[str]) -> tuple[Decomposition, list[str]]:
@@ -2333,7 +2414,7 @@ class StorageBackend(ABC):
                              ds_type=datasource.type if datasource is not None else None,
                              granularities=datasource.granularities if datasource is not None else []), adding
         if not self._supports_stored_format() or name != data_source:
-            raise ValueError(f"Semantic model {name!r} not found in datasource {data_source!r}")
+            raise SemanticModelNotFoundError(name, data_source=data_source)
         index = await self._document_index(data_source)
         adding = adding + [n for ds, n in await self._standalone_identities()
                            if ds == data_source and n in index.legacy and n not in adding]
@@ -2799,28 +2880,41 @@ class StorageBackend(ABC):
     async def _granularity_renames(self) -> Mapping[str, Renames]:
         """Each stored datasource's library-name granularity renames (storage P3.2), a function of the stored
         datasources alone, read once per top-level load; every load applies them in memory."""
-        memo = _RENAME_PASS.get()
-        if memo is not None and self in memo:
-            return memo[self]
-        table: dict[str, Renames] = {}
+        return (await self._stored_datasource_facts())[0]
+
+    def _warn_pending_renames(self, name: str, data: Any) -> None:
+        """Warn once per backend for each custom granularity of datasource ``name`` a library name now reserves."""
         logged: set[tuple[str, str]] | None = getattr(self, "_logged_granularity_renames", None)
         if logged is None:
             logged = set()
             setattr(self, "_logged_granularity_renames", logged)
+        for old, new in pending_renames(data).items():
+            if (name, old) not in logged:
+                logged.add((name, old))
+                logging.getLogger(__name__).warning(
+                    "datasource %r: custom granularity %r is now a reserved library name; read as %r with every "
+                    "reference to it (`slayer storage upgrade` stores the rename)", name, old, new,
+                )
+
+    async def _stored_datasource_facts(self) -> tuple[Mapping[str, Renames], frozenset[str]]:
+        """The granularity rename table and the datasources whose stored config predates the label copy, from one
+        read of the stored datasources per top-level load."""
+        memo = _RENAME_PASS.get()
+        if memo is not None and self in memo:
+            return memo[self]
+        table: dict[str, Renames] = {}
+        pending: set[str] = set()
         for name, data in (await self._raw_datasource_dicts()).items():
+            if isinstance(data, dict) and not (isinstance(v := data.get("version"), int) and v >= LABEL_COPY_VERSION):
+                pending.add(name)
             renames = datasource_renames(data)
             if renames:
                 table[name] = renames
-            for old, new in pending_renames(data).items():
-                if (name, old) not in logged:
-                    logged.add((name, old))
-                    logging.getLogger(__name__).warning(
-                        "datasource %r: custom granularity %r is now a reserved library name; read as %r with every "
-                        "reference to it (`slayer storage upgrade` stores the rename)", name, old, new,
-                    )
+            self._warn_pending_renames(name, data)
+        facts = (table, frozenset(pending))
         if memo is not None:
-            memo[self] = table
-        return table
+            memo[self] = facts
+        return facts
 
     def _forget_granularity_renames(self) -> None:
         memo = _RENAME_PASS.get()

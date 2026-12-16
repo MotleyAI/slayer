@@ -14,6 +14,8 @@ from slayer.core import vocabulary
 from slayer.core.document_text import edit_text, parse_document_text
 from slayer.core.enums import to_ossie_cardinality
 from slayer.core.errors import UnreadableDocumentError
+from slayer.core.models import DatasetMetric
+from slayer.core.semantic_model import METRIC_METADATA
 from slayer.core.warnings import DeprecatedInputWarning
 from slayer.core.ossie_expression import OSIExpression
 from slayer.sql.ossie_dialects import expression_digest, source_digest
@@ -111,9 +113,22 @@ def _entry(kind: str, entity: dict[str, Any], *, reader: str) -> None:
     except (ValueError, KeyError):
         payload, matched = None, False
     if payload is not None and matched:
+        if isinstance(payload, ext.MetricPayload):
+            _lift_metric_metadata(entity, payload.metric)
         set_slayer(entity, ext.encode(payload, ossie=_entity_digest(kind, entity, reader=reader)))
     else:
         set_slayer(entity, {"vendor_name": ext.VENDOR, "data": ext.renamed_expression_keys(data)})
+
+
+def _lift_metric_metadata(entity: dict[str, Any], metric: DatasetMetric) -> None:
+    """Move a payload's metric label and extended metadata (an earlier writer kept them there) into core ``entity``
+    where core holds none, since re-encoding leaves them out of the payload."""
+    if metric.label and not entity.get("display_name"):
+        entity["display_name"] = metric.label
+    held = dict(entity.get("extended_metadata") or {})
+    held.update({k: v for k in METRIC_METADATA if k not in held and (v := getattr(metric, k)) not in (None, False, [])})
+    if held:
+        entity["extended_metadata"] = held
 
 
 def _entries(doc: dict[str, Any], *, reader: str) -> None:

@@ -514,8 +514,11 @@ class TestPortableWindowedField:
         await engine.storage.save_semantic_model_text(data_source="test", name="m_doc", text=DOC_WINDOW)
         dataset = await engine.storage.get_dataset("doc_orders", data_source="test")
         assert dataset is not None
-        added = DatasetField(name="rn2", datatype=DataType.INTEGER, expression=ExpressionObject(
-            nonportable_dialects=[DialectEntry(dialect="OSSIE_SQL_2026", expression="RANK() OVER (ORDER BY id DESC)")]))
+        rank = "RANK() OVER (ORDER BY id DESC)"
+        # The dataset tools refuse an OSSIE_SQL_2026-only field; storage keeps it.
+        expression = ExpressionObject(sql=rank) if door == "engine" else ExpressionObject(
+            nonportable_dialects=[DialectEntry(dialect="OSSIE_SQL_2026", expression=rank)])
+        added = DatasetField(name="rn2", datatype=DataType.INTEGER, expression=expression)
         changed = dataset.model_copy(update={"fields": [*dataset.fields, added]})
         save = engine.save_dataset if door == "engine" else engine.storage.save_dataset
         await save(changed)

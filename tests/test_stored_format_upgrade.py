@@ -30,7 +30,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests import _stored_upgrade_fixtures as su
 from tests._storage_upgrade_cli import store_path, upgrade
 from tests._stored_format_fixtures import (
-    DS, STORAGES, Interrupted, dataset_documents, dataset_file, file_ops, folder, legacy_folder, legacy_rows,
+    DS, STORAGES, Interrupted, dataset_documents, dataset_file, file_ops, folder, inline, legacy_folder, legacy_rows,
     model_documents, model_file, parse, recorded, refs, reopen, slayer_entry, sqlite_path, stored_dataset, texts,
     upgrade_warning_names,
 )
@@ -314,7 +314,8 @@ async def test_a_same_named_document_is_adopted(tmp_path: Path, kind: str) -> No
     assert model_file(kind, tmp_path, DS) == "shop.yaml"
     text = texts(kind, tmp_path)["shop.yaml"]
     doc = parse(text)
-    assert doc["datasets"][-1] == {"name": "returns", "iri": "returns.dataset.yaml"}
+    assert doc["datasets"][-1]["name"] == "returns"
+    assert "iri" not in doc["datasets"][-1]
     without_reference = {**doc, "datasets": doc["datasets"][:-1]}
     assert without_reference == yaml.safe_load(DOCUMENT_SHOP)
     assert "dataset_refs" not in doc
@@ -436,7 +437,7 @@ async def test_a_concurrent_edit_of_the_model_document_is_not_overwritten(
     assert (legacy_folder(tmp_path) / "returns.yaml").exists()
     again = await asyncio.to_thread(upgrade, store_path(storage))
     assert again.code == 0, again
-    assert refs(parse(path.read_text(encoding="utf-8"))) == ["returns.dataset.yaml"]
+    assert inline(parse(path.read_text(encoding="utf-8")))[-1] == "returns"
 
 
 async def test_a_concurrent_edit_of_the_model_document_row_is_not_overwritten(
@@ -469,7 +470,7 @@ async def test_a_concurrent_edit_of_the_model_document_row_is_not_overwritten(
     assert kept == edited
     again = await asyncio.to_thread(upgrade, store_path(storage))
     assert again.code == 0, again
-    assert refs(model_documents("sqlite", tmp_path)[DS]) == ["returns.dataset.yaml"]
+    assert inline(model_documents("sqlite", tmp_path)[DS])[-1] == "returns"
     assert model_documents("sqlite", tmp_path)[DS]["description"] == "edited meanwhile"
 
 

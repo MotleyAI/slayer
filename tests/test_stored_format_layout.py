@@ -312,8 +312,8 @@ async def test_a_document_named_like_the_datasource_creates_its_datasource_model
                    fields=[{"name": "order_id", "datatype": "String"}])
     assert await storage.semantic_model_owner("orders", data_source=DS) == DS
     doc = model_documents(kind, tmp_path)[DS]
-    assert inline(doc) == ["customers"]
-    assert refs(doc) == [dataset_file(kind, tmp_path, "orders")]
+    assert inline(doc) == ["customers", "orders"]
+    assert refs(doc) == []
 
 
 async def test_a_same_named_2_0_document_is_the_datasource_model(tmp_path: Path) -> None:
@@ -325,8 +325,8 @@ async def test_a_same_named_2_0_document_is_the_datasource_model(tmp_path: Path)
     assert await storage.list_semantic_models(data_source=DS) == [(DS, DS)]
     assert model_file("yaml", tmp_path, DS) == f"{DS}.yaml"
     doc = model_documents("yaml", tmp_path)[DS]
-    assert inline(doc) == ["customers"]
-    assert refs(doc) == ["orders.dataset.yaml"]
+    assert inline(doc) == ["customers", "orders"]
+    assert refs(doc) == []
 
 
 # --------------------------------------------------------------------------- #

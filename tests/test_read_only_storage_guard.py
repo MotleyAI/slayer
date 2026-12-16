@@ -140,14 +140,15 @@ NOT_PRIMITIVES = frozenset({
     # composites of the public writes, reaching storage only through a primitive
     "_save_dataset", "_save_in_turn", "_save_run", "_write_document_dataset", "_write_folder_dataset", "_edit_folder",
     "_adopt_into_folder", "_store_semantic_model_text", "_drop_document", "_drop_inbound_relationships",
-    "_delete_document_dataset", "_move_into",
+    "_delete_document_dataset", "_move_into", "_create_from_content", "_create_from_datasets", "_edit_stored_model",
+    "_write_documents",
     # deprecated twins of public writes
     "save_model", "delete_model", "update_column_sampled",
     # validation, load-time upgrades and in-memory bookkeeping
     "validate_for_save", "_validated_for_save", "_apply_refinement_or_raise", "_migrate_and_refine_on_load",
     "_forget_granularity_renames", "_forget_raw", "_unmark", "_with_stored_rename_records", "_write_pending",
     # backend bodies below a primitive, or run by a writable open
-    "_ensure_folder", "_perform", "_record", "_remove", "_init_db", "_migrate_memories_to_text_pk",
+    "_ensure_folder", "_perform", "_complete_journal", "_record", "_remove", "_init_db", "_migrate_memories_to_text_pk",
     "_save_dataset_sync", "_delete_dataset_sync", "_save_datasource_sync", "_delete_datasource_sync",
     "_set_priority_sync", "_save_memory_sync", "_save_memory_atomic_sync", "_delete_memory_sync",
     "_next_memory_seq_sync", "_next_memory_seq_sync_from_conn", "_update_field_sampled_sync", "_update_sync",

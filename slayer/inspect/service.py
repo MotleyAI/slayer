@@ -44,6 +44,7 @@ from slayer.memories.resolver import resolve_entity
 from slayer.core.names import match_name
 from slayer.search.render import (
     collect_dataset_entity_pairs,
+    label_lines,
     compact_description_from_learning,
     render_memory_text,
     ai_context_text,
@@ -880,6 +881,16 @@ class InspectService:
             return f"{ident[0]}.{ident[1]}"
         return None
 
+    async def _leaf_annotations(self, *, dataset: SlayerDataset, entity_type: str, leaf: str,
+                                descriptions_max_chars: int | None) -> tuple[list[FieldAnnotation], list[str]]:
+        """A leaf's concept annotations (fields only) and its label lines."""
+        if entity_type == "field":
+            held = await self._dataset_concepts(dataset, max_chars=descriptions_max_chars)
+            member = dataset.get_field(leaf)
+            return held.of_field(leaf), label_lines(member) if member is not None else []
+        member = dataset.get_metric(leaf) if entity_type == "metric" else None
+        return [], label_lines(member) if member is not None else []
+
     async def _inspect_leaf(
         self,
         *,
@@ -890,7 +901,7 @@ class InspectService:
         descriptions_max_chars: int | None,
         warnings: list[str],
     ) -> _OneResult:
-        if entity_type == "metric" and "." not in reference:
+        if entity_type == "metric" and reference.count(".") <= 1:
             scoped = await self._inspect_model_scoped(reference=reference, fmt=fmt, warnings=warnings)
             if scoped is not None:
                 return scoped
@@ -924,13 +935,13 @@ class InspectService:
             if p.canonical_id == canonical and p.kind == entity_type
         ]
         if len(matches) == 1:
-            concepts = (await self._dataset_concepts(dataset, max_chars=descriptions_max_chars)).of_field(leaf) \
-                if entity_type == "field" else []
+            concepts, labels = await self._leaf_annotations(
+                dataset=dataset, entity_type=entity_type, leaf=leaf, descriptions_max_chars=descriptions_max_chars)
             body = self._render_leaf_entry(
                 entry=matches[0], canonical=canonical, entity_type=entity_type,
                 compact=compact, fmt=fmt,
                 descriptions_max_chars=descriptions_max_chars,
-                warnings=warnings, concepts=concepts,
+                warnings=warnings, concepts=concepts, labels=labels,
             )
             return _OneResult(canonical, False, body)
         return _OneResult(canonical, True, self._leaf_lookup_error(
@@ -1018,11 +1029,15 @@ class InspectService:
         return {concept: sorted(ids) for concept, ids in out.items()}
 
     async def _inspect_model_scoped(self, *, reference: str, fmt: str, warnings: list[str]) -> _OneResult | None:
-        """A bare model-scoped metric name, rendered as such; ``None`` when no datasource declares one."""
+        """A model-scoped metric named bare or as ``<datasource>.<name>``, rendered as such; ``None`` when no datasource
+        declares one."""
+        hint, _, bare = reference.rpartition(".")
         found = []
         for ds in await self._storage.list_datasources():
+            if hint and ds != hint:
+                continue
             metrics = await self._storage.list_model_scoped_metrics(ds)
-            name = match_name(name=reference, declared=[m.name for m in metrics], quoted=False)
+            name = match_name(name=bare, declared=[m.name for m in metrics], quoted=False)
             found.extend(m for m in metrics if m.name == name)
         if not found:
             return None
@@ -1081,6 +1096,7 @@ class InspectService:
         descriptions_max_chars: int | None,
         warnings: list[str],
         concepts: list[FieldAnnotation] | None = None,
+        labels: list[str] | None = None,
     ) -> str:
         trunc_desc = _truncate_description(
             text=entry.description, max_chars=descriptions_max_chars,
@@ -1105,6 +1121,7 @@ class InspectService:
             payload["warnings"] = warnings
             return json.dumps(payload)
         body = "\n".join(p for p in [full_text if show_full else (trunc_desc or ""),
+                                     *([] if show_full else labels or []),
                                      *field_concept_lines(concepts or [])] if p)
         return self._markdown_with_warnings(body, warnings)
 

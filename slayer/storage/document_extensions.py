@@ -176,6 +176,16 @@ class Restored(BaseModel):
     core: DatasetMetric
 
 
+_METRIC_METADATA = ("label", "hidden", "group_labels", "desired_direction")
+
+
+def _core_metadata(restored: DatasetMetric, *, core: DatasetMetric) -> DatasetMetric:
+    """``restored`` with core ``display_name`` and ``extended_metadata``; a payload's own (an earlier writer kept the
+    label and hidden flag there) only where core sets none."""
+    update = {k: v for k in _METRIC_METADATA if (v := getattr(core, k)) not in (None, False)}
+    return restored.model_copy(update=update) if update else restored
+
+
 def metric_entry(metric: DatasetMetric, entry: Entry | None, *, home: str, members: set[str],
                  notes: list[ExtensionNote], label: str) -> tuple[DatasetMetric, Restored | None]:
     """``metric`` restored from its matching entry, and the restoration (its binding is checked once every dataset is
@@ -185,8 +195,8 @@ def metric_entry(metric: DatasetMetric, entry: Entry | None, *, home: str, membe
     payload: ext.MetricPayload = entry.payload
     if payload.dataset.casefold() != home.casefold():
         if entry.matched and payload.dataset.casefold() in members:
-            restored = payload.metric.model_copy(update={"description": metric.description
-                                                          or payload.metric.description})
+            restored = _core_metadata(payload.metric.model_copy(update={
+                "description": metric.description or payload.metric.description}), core=metric)
             return restored, Restored(origin=home, home=payload.dataset, name=restored.name, core=metric)
         reason = "which the document does not hold" if payload.dataset.casefold() not in members else STALE
         notes.append(ExtensionNote(kind="metric", entity=metric.name, message=(
@@ -196,9 +206,10 @@ def metric_entry(metric: DatasetMetric, entry: Entry | None, *, home: str, membe
         if payload.metric.expression != metric.expression:
             notes.append(ExtensionNote(kind="metric", entity=metric.name, message=f"{label}: {STALE}; its formula "
                                        "is read from the document"))
-        return metric.model_copy(update={"label": payload.metric.label, "meta": payload.metric.meta}), None
-    restored = payload.metric.model_copy(update={"name": metric.name,
-                                                 "description": metric.description or payload.metric.description})
+        legacy = {k: getattr(payload.metric, k) for k in ("label", "hidden")}
+        return _core_metadata(metric.model_copy(update={**legacy, "meta": payload.metric.meta}), core=metric), None
+    restored = _core_metadata(payload.metric.model_copy(update={
+        "name": metric.name, "description": metric.description or payload.metric.description}), core=metric)
     return restored, Restored(origin=home, home=home, name=metric.name, core=metric)
 
 
