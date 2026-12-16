@@ -56,6 +56,15 @@ def _pytest(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
                           check=False, timeout=300)
 
 
+def test_a_relative_override_is_absolute(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fixture symlinks into the corpus resolve from their own directory, not the repo."""
+    monkeypatch.chdir(REPO)
+    monkeypatch.delenv(CORPUS_ENV, raising=False)
+    vendored = corpus_root()
+    monkeypatch.setenv(CORPUS_ENV, str(vendored.relative_to(REPO)))
+    assert corpus_root() == vendored
+
+
 @pytest.mark.parametrize(("module", "sentinel"), [
     ("tests/test_dev2446_required_constructs.py", "Sentinel Functions (REQUIRED)"),
     ("tests/test_ossie_gate.py", "a99_sentinel"),
