@@ -15,7 +15,8 @@ from slayer.engine.extensions import QueryScope, extension_of, query_reference_p
 from slayer.engine.param_binding import default_reference_sites
 from slayer.engine.stage_ordering import set_stand_ins
 from slayer.engine.reference_closure import parse_fragment_any_dialect
-from slayer.sql.field_expansion import is_trivial_base, reference_sites, root_scope_field_ids
+from slayer.sql.field_expansion import is_trivial_base, root_scope_field_ids
+from slayer.sql.root_scope import reference_sites
 
 Identity = tuple[str, str]
 

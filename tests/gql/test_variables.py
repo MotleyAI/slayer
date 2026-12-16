@@ -15,9 +15,9 @@ from graphql import GraphQLInputObjectType
 
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, DatasetMetric
+from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.database.client import SlayerSQLClient
-from slayer.graphql.names import graphql_names
+from slayer.graphql.names import fields_needing_variables, graphql_names
 from slayer.graphql.types import build_schema
 from tests._graphql_fixtures import (
     VARIABLE_DEFAULTS,
@@ -476,3 +476,12 @@ def test_a_variable_that_only_a_field_uses_is_optional(tmp_path: Path) -> None:
     assert rest.status_code == 400, rest.text
     assert "Undefined variable 'k'" in rest.text
     assert "Undefined variable 'k'" in message
+
+
+def test_a_field_reading_a_backtick_path_inherits_its_variable() -> None:
+    """A BigQuery field's native SQL is read in BigQuery: backticks quote the path to the field it reads."""
+    fields = [DatasetField(name="b", datatype=DataType.STRING, expression=native("region || {__tag}", ("BIGQUERY",))),
+              DatasetField(name="a", datatype=DataType.STRING, expression=native("`orders`.`b`", ("BIGQUERY",)))]
+    orders = SlayerDataset(name="orders", sql_table="ds.orders", data_source="bq", fields=fields)
+    assert fields_needing_variables({"orders": orders}, data_source_type="bigquery") == {
+        "orders": {"a": ["__tag"], "b": ["__tag"]}}

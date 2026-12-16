@@ -18,6 +18,7 @@ from slayer.core.refs import key_display
 from slayer.core.scope import DatasetScope, StageSchema, root_spelling
 from slayer.engine.bind_inputs import bind_query_inputs
 from slayer.engine.field_dependency import check_dataset_filters
+from slayer.engine.key_metadata import bundle_dialect
 from slayer.engine.elaborate_env import (
     build_environment,
     check_combined_partition_keys,
@@ -65,7 +66,7 @@ def elaborate_query(
         datasets = bundle.datasets_by_name
         with unobserved():
             for dataset in datasets_read_closure(query, host=scope.population, datasets=list(datasets.values())):
-                check_dataset_filters(dataset=dataset, reachable=datasets)
+                check_dataset_filters(dataset=dataset, reachable=datasets, dialect=bundle_dialect(bundle))
     sides = ProductSides(host=scope.population, bundle=bundle) if scope.population is not None else None
     prebound, filter_typings, homes = _typed_filters(prebound, bundle=bundle, scope=scope, sides=sides)
     if sides is not None:

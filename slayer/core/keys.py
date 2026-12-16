@@ -705,6 +705,27 @@ class AggregateKey(_FrozenKey, frozen=True):
         )
 
 
+#: The aggregation name of a ``SourceMeasureKey``: the engine's own ``AGG``.
+SOURCE_MEASURE_AGG = "agg"
+
+
+class SourceMeasureKey(AggregateKey, frozen=True):
+    """The engine's ``AGG`` of a measure of its dataset's source (Ossie Metric Scoping rule 9): evaluated by the
+    engine in the query's context, never re-aggregated nor split into a per-row pick; ``source`` is its measure
+    reader."""
+
+    agg: str = SOURCE_MEASURE_AGG
+
+    def __hash__(self) -> int:
+        return hash(("SourceMeasureKey", self.source, self.locus, self.partition_keys, self.filter))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, AggregateKey):
+            return NotImplemented
+        return (isinstance(other, SourceMeasureKey) and self.source == other.source and self.locus == other.locus
+                and self.partition_keys == other.partition_keys and self.filter == other.filter)
+
+
 # Rerooting is type-preserving — a FieldKey in, a FieldKey out.
 _RerootableT = TypeVar("_RerootableT")
 

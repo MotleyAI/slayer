@@ -39,7 +39,10 @@ from slayer.sql.dialects.base import (
     LIST_POSITION,
     LIST_VALUE,
     ListRelation,
+    MeasureRelation,
+    MeasureRelationColumn,
     PORTABLE_LIBRARY,
+    UnsupportedMeasureRelation,
     DottedAliasManglingMixin,
     MathFn,
     SqlDialect,
@@ -72,6 +75,7 @@ from slayer.sql.dialects.reflection import (
     all_of,
     clean_comment,
     col,
+    column_from_type_string,
     eq_literal,
     fetch,
     relation,
@@ -215,6 +219,88 @@ def _json_as_text() -> Generator[None, None, None]:
         yield
     finally:
         _JSON_AS_TEXT.reset(token)
+
+
+_GRAPH_EXPAND = "GRAPH_EXPAND"
+#: The one source form whose measures SLayer evaluates.
+_ACCEPTED_SOURCE = "SELECT * FROM GRAPH_EXPAND('<graph>'[, start_node => '<label>'][, flatten_results => TRUE])"
+_START_NODE, _FLATTEN = "start_node", "flatten_results"
+_SCHEMA_VAR = "slayer_graph_schema"
+_FORWARDS_JOB_CONFIG = "_slayer_forwards_job_config"
+#: A ``Select``'s parts the accepted form has.
+_ACCEPTED_PARTS = frozenset({"expressions", "from_"})
+_PART_NAMES = {"with_": "WITH", "joins": "JOIN", "group": "GROUP BY", "order": "ORDER BY", "distinct": "DISTINCT"}
+
+
+def _is_graph_expand(node: Expression) -> bool:
+    return isinstance(node, exp.Anonymous) and node.name.upper() == _GRAPH_EXPAND
+
+
+def _string(node: Expression) -> str | None:
+    return node.this if isinstance(node, exp.Literal) and node.is_string else None
+
+
+def _named_arguments(args: list[Expression]) -> dict[str, Expression] | str:
+    """``GRAPH_EXPAND``'s arguments after the graph by name, else how they deviate from the accepted form."""
+    named: dict[str, Expression] = {}
+    for arg in args:
+        if not isinstance(arg, exp.Kwarg):
+            return f"passes {arg.sql(dialect='bigquery')} positionally; {_START_NODE} is passed by name"
+        name = arg.this.name.casefold()
+        if name not in (_START_NODE, _FLATTEN):
+            return f"passes the argument {arg.this.name}"
+        if name in named:
+            return f"passes {name} twice"
+        named[name] = arg.expression
+    return named
+
+
+def _graph_expand_arguments(call: exp.Anonymous) -> MeasureRelation | str:
+    """The relation ``call``'s arguments name, else how they deviate from the accepted form."""
+    graph, *rest = call.expressions or [exp.Null()]
+    if _string(graph) is None:
+        return "passes the graph as other than a string literal"
+    named = _named_arguments(rest)
+    if isinstance(named, str):
+        return named
+    start = named.get(_START_NODE)
+    if start is not None and _string(start) is None:
+        return f"passes {_START_NODE} as other than a string literal"
+    flatten = named.get(_FLATTEN)
+    if flatten is not None and not (isinstance(flatten, exp.Boolean) and flatten.this is True):
+        return f"passes {_FLATTEN} => {flatten.sql(dialect='bigquery')}"
+    return MeasureRelation(graph=_string(graph) or "", start_node=_string(start) if start is not None else None)
+
+
+def _graph_expand_source(source: Expr) -> MeasureRelation | str:
+    """The relation ``source`` is when it is the accepted form, else how it deviates."""
+    if isinstance(source, exp.Table):
+        return f"is the table {source.sql(dialect='bigquery')}, not a {_GRAPH_EXPAND} relation"
+    if isinstance(source, exp.SetOperation):
+        return f"has a {type(source).__name__.upper()}"
+    if not isinstance(source, exp.Select):
+        return f"is not a query over a {_GRAPH_EXPAND} relation"
+    extra = next((k for k, v in source.args.items() if k not in _ACCEPTED_PARTS and v not in (None, [], False)), None)
+    if extra is not None:
+        return f"has a {_PART_NAMES.get(extra, extra.upper())} clause"
+    if len(source.expressions) != 1 or not isinstance(source.expressions[0], exp.Star) or any(
+            v not in (None, []) for v in source.expressions[0].args.values()):
+        return "has a projection other than *"
+    from_ = source.args.get("from_")
+    if from_ is None:
+        return "has no FROM clause"
+    read = from_.this
+    if isinstance(read, exp.Subquery):
+        return "reads a subquery"
+    if not isinstance(read, exp.Table) or not _is_graph_expand(read.this):
+        return f"reads {read.sql(dialect='bigquery')}, not a {_GRAPH_EXPAND} relation"
+    if read.args.get("alias") is not None:
+        return f"gives {_GRAPH_EXPAND} an alias"
+    return _graph_expand_arguments(read.this)
+
+
+def _reads_graph_expand(statement: Expr) -> bool:
+    return any(_is_graph_expand(node) for node in statement.find_all(exp.Anonymous))
 
 
 #: Ranking (but ``ROW_NUMBER``), offset and value functions: BigQuery refuses them with no ``ORDER BY``.
@@ -483,6 +569,61 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         found = anon("JSON_QUERY", _json_document(value, native=native), lit(path.text))
         return exp.TryCast(this=anon("TO_JSON_STRING", found) if native else found,
                            to=exp.DataType.build("DOUBLE"), safe=True)
+
+    def measure_relation(self, source: Expr) -> MeasureRelation | UnsupportedMeasureRelation:
+        """Only ``SELECT * FROM GRAPH_EXPAND(...)`` exactly: graph measures stay exact under any join."""
+        found = _graph_expand_source(source)
+        if isinstance(found, MeasureRelation):
+            return found
+        return UnsupportedMeasureRelation(reason=(
+            f"its source {found}; BigQuery measures are evaluated only from a source written exactly as "
+            f"{_ACCEPTED_SOURCE}"))
+
+    def build_source_measure(self, value: Expression) -> Expression:
+        return anon("AGG", value)
+
+    def measure_catalog_statement(self, relation: MeasureRelation) -> exp.Command:
+        """``BQ.SHOW_GRAPH_EXPAND_SCHEMA`` into a variable, then that variable."""
+        args: list[Expression] = [exp.Literal.string(relation.graph)]
+        if relation.start_node is not None:
+            args.append(exp.Literal.string(relation.start_node))
+            args.append(exp.true() if relation.flatten else exp.false())
+        call = ", ".join(a.sql(dialect=self.sqlglot_name) for a in args)
+        return exp.Command(this="DECLARE", expression=(
+            f"{_SCHEMA_VAR} STRING; CALL BQ.SHOW_GRAPH_EXPAND_SCHEMA({call}, {_SCHEMA_VAR}); SELECT {_SCHEMA_VAR}"))
+
+    def measure_catalog_columns(self, description: str) -> list[MeasureRelationColumn]:
+        """The schema JSON's top-level fields; a measure carries ``is_measure``."""
+        fields = json.loads(description).get("fields", [])
+        return [MeasureRelationColumn(
+            name=f["name"], is_measure=bool(f.get("is_measure")),
+            datatype=column_from_type_string(
+                name=f["name"], data_type=f.get("type"), zoned_types=self.zoned_timestamp_db_types,
+                json_types=self.json_db_types, instant=self.is_instant_db_type).narrowed_type,
+        ) for f in fields]
+
+    def statement_execution_options(self, statement: Expr) -> dict[str, Any]:
+        """A statement reading ``GRAPH_EXPAND`` bypasses the query cache: graph changes do not invalidate it."""
+        if not _reads_graph_expand(statement):
+            return {}
+        job_config = importlib.import_module("google.cloud.bigquery").QueryJobConfig(use_query_cache=False)
+        return {"job_config": job_config}
+
+    def forward_execution_options(self, sa_dialect: Any) -> None:
+        """sqlalchemy-bigquery passes ``job_config`` only to a statement with parameters; SLayer's verbatim statements
+        get it too."""
+        if getattr(sa_dialect, _FORWARDS_JOB_CONFIG, False) is True:
+            return
+
+        def do_execute_no_params(cursor: Any, statement: str, context: Any = None) -> None:
+            job_config = context.execution_options.get("job_config") if context is not None else None
+            if job_config is None:
+                cursor.execute(statement)
+            else:
+                cursor.execute(statement, job_config=job_config)
+
+        sa_dialect.do_execute_no_params = do_execute_no_params
+        setattr(sa_dialect, _FORWARDS_JOB_CONFIG, True)
 
     def catalog_types_query(self, location: TableLocation) -> Optional[exp.Select]:
         """INFORMATION_SCHEMA types (sqlalchemy-bigquery cannot type ``JSON``)."""
