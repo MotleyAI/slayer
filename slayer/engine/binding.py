@@ -84,7 +84,7 @@ from slayer.core.relationship_walker import (
     walk_miss,
     walk_terminal,
 )
-from slayer.core.names import match_name, match_path, spelled_name
+from slayer.core.names import match_name, match_path, qualified_reference, spelled_name
 from slayer.core.models import (
     SOURCE_READER_PREFIX,
     VALUE_PLACEHOLDER,
@@ -203,13 +203,15 @@ class QueryNames(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    #: ``(name, entry, value)`` per declaration; ``entry`` describes the declaring entry.
-    declared: Tuple[Tuple[str, str, ValueKey], ...] = ()
+    #: ``(name, entry, value)`` per declaration, the name as its segments; ``entry`` describes the declaring entry.
+    declared: Tuple[Tuple[Tuple[str, ...], str, ValueKey], ...] = ()
     #: The dataset the values are keyed from; a reader framed on another dataset reads them through it.
     frame: Optional[str] = None
 
-    def with_entry(self, names: Sequence[str], *, entry: str, value: ValueKey) -> "QueryNames":
-        return self.model_copy(update={"declared": (*self.declared, *((n, entry, value) for n in names))})
+    def with_entry(self, names: Sequence[Tuple[str, ...] | str], *, entry: str, value: ValueKey) -> "QueryNames":
+        """These names with ``names`` (each its segments, a string one name) declared by ``entry``."""
+        segments = [n if isinstance(n, tuple) else (n,) for n in names]
+        return self.model_copy(update={"declared": (*self.declared, *((n, entry, value) for n in segments))})
 
     def read(self, parts: Sequence[str], *, quoted: Sequence[bool]) -> Optional[ValueKey]:
         """The value the name ``parts`` reads, else ``None``; a name two entries with different values declare is
@@ -223,7 +225,8 @@ class QueryNames(BaseModel):
                 values.setdefault(value, entry)
         if len(values) > 1:
             raise NameCollisionError(
-                summary=f"{found!r} names more than one entry of the query: {', '.join(values.values())}.",
+                summary=f"{qualified_reference(*found)!r} names more than one entry of the query: "
+                        f"{', '.join(values.values())}.",
                 suggestion="Give each entry its own alias and read it by that alias.",
             )
         return next(iter(values))
@@ -430,7 +433,7 @@ def _resolve_field_ref(
     parsed: Ref | DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
 ) -> ValueKey:
     """A time dimension's reference against ``scope``, walking relationships; a saved metric binds as its formula."""
-    full = parsed.name if isinstance(parsed, Ref) else ".".join(parsed.parts)
+    full = parsed.name if isinstance(parsed, Ref) else qualified_reference(*parsed.parts)
     if scope.population is None:
         raise UnknownReferenceError(
             name=full,
@@ -452,7 +455,7 @@ def _field_facts(
     terminal = _terminal_dataset_for_path(path=field_path(col), scope=scope, bundle=bundle)
     if terminal is None:
         # Defensive: _resolve_ref / _resolve_dotted would already have raised.
-        name = ".".join((*field_path(col), field_leaf(col)))
+        name = qualified_reference(*(*field_path(col), field_leaf(col)))
         raise UnknownReferenceError(
             name=name,
             scope_kind="DatasetScope",
@@ -489,7 +492,7 @@ def _bucketed_leaves(
     for leaf in _provenance_fields(source):
         field_type, upstream = _field_facts(leaf, scope=scope, bundle=bundle)
         if upstream is not None and field_type in TEMPORAL_DATATYPES:
-            out.setdefault(".".join((*field_path(leaf), field_leaf(leaf))), upstream)
+            out.setdefault(qualified_reference(*(*field_path(leaf), field_leaf(leaf))), upstream)
     return tuple(out.items())
 
 
@@ -515,7 +518,7 @@ def _bucketed_zones(
         if _field_facts(leaf, scope=scope, bundle=bundle)[1] is not None:
             zone = _bucket_zone(leaf, scope=scope, bundle=bundle)
             if zone is not None:
-                out.setdefault(".".join((*field_path(leaf), field_leaf(leaf))), zone)
+                out.setdefault(qualified_reference(*(*field_path(leaf), field_leaf(leaf))), zone)
     return tuple(out.items())
 
 
@@ -537,7 +540,7 @@ def _canonical_if_routed(
     if not isinstance(parsed, DottedRef):
         return None
     canonical = (*field_path(key), field_leaf(key))
-    return None if tuple(parsed.parts) == canonical else ".".join(canonical)
+    return None if tuple(parsed.parts) == canonical else qualified_reference(*canonical)
 
 
 def _terminal_dataset_for_path(

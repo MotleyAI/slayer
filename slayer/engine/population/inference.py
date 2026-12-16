@@ -26,7 +26,7 @@ from slayer.core.errors import (
     SlayerError,
     UnresolvableDimensionRelationshipError,
 )
-from slayer.core.names import match_name
+from slayer.core.names import match_name, qualified_reference, spelled_name
 from slayer.core.relationship_search import (
     HopFilter, UnaddressablePair, blocking_pairs, reachable, routes, shortest_route, unaddressable_pairs,
 )
@@ -52,6 +52,7 @@ from slayer.engine.extensions import declared_names, respelled, stage_view
 from slayer.engine.population.dimension_routing import safe_route_reachable
 from slayer.engine.population.stage_reading import SiblingStage, sibling_stand_in, with_query_backed
 from slayer.core.syntax import (
+    name_segments,
     AggCall,
     DottedRef,
     Ref,
@@ -155,7 +156,7 @@ class InferredRows(BaseModel):
 # Determination-item extraction (design §3).
 # --------------------------------------------------------------------------- #
 def _ref_str(node: Ref | DottedRef) -> str:
-    return ".".join(node.parts) if isinstance(node, DottedRef) else node.name
+    return qualified_reference(*node.parts) if isinstance(node, DottedRef) else spelled_name(node.name)
 
 
 def _parse(text: str, *, root: str | None) -> Any:
@@ -209,7 +210,7 @@ def _is_saved_metric_ref(ref: str, *, datasets_by_name: dict[str, SlayerDataset]
     segment name — so a metric reached through a named relationship is recognised too.
     Fields and saved metrics resolve as binding does; a field wins over a same-named aggregation.
     """
-    parts = ref.split(".")
+    parts = list(name_segments(ref))
     owner = _walk_terminal_dataset(parts[:-1], datasets_by_name=datasets_by_name)
     if owner is None:
         return False
@@ -272,7 +273,7 @@ def _dimension_refs(query: SlayerQuery) -> list[list[str]]:
         if dim.is_computed or ref is None:
             refs.append(_computed_dimension_refs(dim.field, root=root))
         else:
-            refs.append([".".join(drop_root_qualifier(ref.parts, root, quoted=ref.quoted_parts))])
+            refs.append([qualified_reference(*drop_root_qualifier(ref.parts, root, quoted=ref.quoted_parts))])
     for td in query.time_dimensions or []:
         refs.append(_computed_dimension_refs(td.field, root=root))
     return refs
@@ -304,7 +305,7 @@ def determination_items(
     seen: set[str] = set()
 
     def _add(ref: str) -> None:
-        if ref and "." not in ref and query.population_name is None:
+        if ref and len(name_segments(ref)) == 1 and query.population_name is None:
             return  # an alias, or refused before inference
         if ref and ref not in seen:
             seen.add(ref)
@@ -380,7 +381,7 @@ def probe_item(
     terminal dataset. Verdict is ``_OK`` then, ``_AMBIGUOUS`` when two to-one paths reach the anchor or a hop spans
     parallel edges, else ``_UNREACHABLE``.
     """
-    parts = item.split(".")
+    parts = list(name_segments(item))
     leaf = parts[-1]
     start = datasets_by_name.get(root)
     if start is None or len(parts) < 2:
@@ -410,7 +411,7 @@ def ambiguity_resolved_path(*, root: str, item: str, datasets_by_name: dict[str,
     """For a ``dataset.leaf`` item whose probe fails only on ambiguity, its tie-break-best fan-out-free canonical path."""
     if probe_item(root=root, item=item, datasets_by_name=datasets_by_name)[0] != _AMBIGUOUS:
         return None
-    *path, leaf = item.split(".")
+    *path, leaf = list(name_segments(item))
     target = datasets_by_name.get(path[0]) if len(path) == 1 else None
     if target is None or target.get_field(leaf) is None:
         return None
@@ -422,7 +423,7 @@ def ambiguity_resolved_path(*, root: str, item: str, datasets_by_name: dict[str,
 def item_blockers(*, root: str, item: str, datasets_by_name: dict[str, SlayerDataset]) -> list[UnaddressablePair]:
     """The unaddressable pairs that keep ``item``'s path from resolving from ``root``."""
     start = datasets_by_name.get(root)
-    parts = item.split(".")
+    parts = list(name_segments(item))
     if start is None:
         return []
     anchored, _verdict = _anchored_tokens(start=start, parts=parts, datasets_by_name=datasets_by_name)
@@ -551,7 +552,7 @@ def _saved_metric_in_every_scope(
 
     A scope where the anchor dataset is absent abstains; a field in any scope keeps the reference.
     """
-    scopes = [s for s in dataset_scopes if ref.split(".")[0] in s]
+    scopes = [s for s in dataset_scopes if name_segments(ref)[0] in s]
     return bool(scopes) and all(
         _is_saved_metric_ref(ref, datasets_by_name=s) for s in scopes
     )
@@ -574,8 +575,8 @@ def _anchor_names(
     refs.extend(_restriction_refs(query))
     root = query.population_name
     # A bare name in a root-less query is an alias (or refused): it anchors nothing.
-    heads = {ref.split(".")[0] for ref in refs if "." in ref}
-    return heads | ({root} if root is not None and any(r and "." not in r for r in refs) else set())
+    heads = {name_segments(ref)[0] for ref in refs if len(name_segments(ref)) > 1}
+    return heads | ({root} if root is not None and any(r and len(name_segments(r)) == 1 for r in refs) else set())
 
 
 async def _classification_scopes(
@@ -699,7 +700,7 @@ def metric_anchor_names(query: SlayerQuery) -> set[str]:
             parsed = _parse(m.metric, root=query.population_name)
         except Exception:
             continue
-        names.update(ref.split(".")[0] for ref in _qualified_refs(parsed))
+        names.update(name_segments(ref)[0] for ref in _qualified_refs(parsed))
     return names - {TIME_SPINE_DATASET}
 
 
@@ -760,7 +761,7 @@ def _spelled_paths(verdict: CandidateVerdict, *, datasets_by_name: dict[str, Sla
     reader = datasets_by_name.get(verdict.dataset_name)
     if item is None or reader is None:
         return ""
-    parts = item.split(".")
+    parts = list(name_segments(item))
     anchor = find_anchor(parts[0], quoted=False, reader=reader, datasets_by_name=datasets_by_name)
     if anchor is None:
         return ""
@@ -981,7 +982,7 @@ def items_anchor(
     component = {n: c for n, c in _components(datasets_by_name).items() if n not in stages}
     groups: dict[str, list[str]] = {}
     for item in items:
-        head = item.split(".")[0]
+        head = name_segments(item)[0]
         found = find_anchor(head, quoted=False, reader=None, datasets_by_name=datasets_by_name)
         name = found.name if found is not None else head
         groups.setdefault(component.get(name, name), []).append(item)
@@ -1052,7 +1053,7 @@ def _linkage(items: list[str], *, datasets_by_name: dict[str, SlayerDataset]) ->
     linkage."""
     members: list[tuple[str, list[str]]] = []
     for item in items:
-        parts = item.split(".")
+        parts = list(name_segments(item))
         anchor = find_anchor(parts[0], quoted=False, reader=None, datasets_by_name=datasets_by_name)
         if anchor is None or len(parts) < 2:
             return None
@@ -1078,8 +1079,8 @@ def _linkage(items: list[str], *, datasets_by_name: dict[str, SlayerDataset]) ->
         if [_occurrence(e) for e in chain] != [*reversed(occ[a][shared:]), *occ[b][shared:]]:
             through_reader = [*(reverse_token(e) for e in reversed(branch[a][shared:])),
                               *canonical_path(branch[b][shared:])]
-            raise _ambiguous_linkage(items, paths=[".".join((a, *canonical_path(chain))),
-                                                   ".".join((a, *through_reader))])
+            raise _ambiguous_linkage(items, paths=[qualified_reference(*(a, *canonical_path(chain))),
+                                                   qualified_reference(*(a, *through_reader))])
     return _linkage_of(reader=reader, members=members, branch=branch, datasets_by_name=datasets_by_name)
 
 
@@ -1204,7 +1205,7 @@ def _filter_anchor_names(query: SlayerQuery) -> set[str]:
             parsed = _parse(f, root=None)
         except Exception:  # noqa: BLE001 — an unparseable filter is refused where it binds
             continue
-        names.update(ref.split(".")[0] for ref in _qualified_refs(parsed))
+        names.update(name_segments(ref)[0] for ref in _qualified_refs(parsed))
     return names
 
 
@@ -1216,8 +1217,8 @@ def _filter_source_anchors(query: SlayerQuery, *, dataset_scopes: list[dict[str,
             parsed = _parse(f, root=None)
         except Exception:  # noqa: BLE001 — an unparseable filter is refused where it binds
             continue
-        names.update(r.split(".")[0] for r in _qualified_refs(parsed)
-                     if "." in r and not _saved_metric_in_every_scope(r, dataset_scopes=dataset_scopes))
+        names.update(name_segments(r)[0] for r in _qualified_refs(parsed)
+                     if len(name_segments(r)) > 1 and not _saved_metric_in_every_scope(r, dataset_scopes=dataset_scopes))
     return names
 
 

@@ -162,7 +162,7 @@ _ODBC_SQL_TYPES: dict[int, tuple[str, DataType]] = {
 
 
 # Caveat: a single-bracketed word-only path like ``[schema.tbl]`` as the last part (not a qualifier) false-positive mangles.
-_TSQL_DOTTED_ALIAS_RE = re.compile(r"\[(\w+(?:\.\w+)+)\]", re.ASCII)
+_TSQL_DOTTED_ALIAS_RE = re.compile(r"\[([^\]]*[.\"%][^\]]*)\]")
 
 
 _DATEPART_UNITS = {

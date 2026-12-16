@@ -29,7 +29,6 @@ Two public entry points:
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable
 
 from pydantic import BaseModel, ConfigDict
@@ -52,6 +51,7 @@ from slayer.engine.field_dependency import definition_reads
 from slayer.engine.extensions import FieldKind, QueryScope, declared_names, query_field_texts, query_scopes
 from slayer.engine.population.inference import infer_rows, infer_spine_population, provisional_host
 from slayer.core.syntax import (
+    entity_segments,
     AggCall,
     DottedRef,
     ParsedExpr,
@@ -63,6 +63,7 @@ from slayer.core.syntax import (
     split_entity_agg_ref,
     walk_parsed_refs,
 )
+from slayer.core.names import entity_reference
 from slayer.memories.models import (
     MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX,
     _validate_memory_id_charset,
@@ -186,7 +187,7 @@ def _dotted_canonical(
     """Apply the leaf rule to a path ``[hop, hop, ..., leaf?]`` rooted at
     ``starting_dataset``. Returns the canonical form."""
     if not rest:
-        return f"{starting_dataset.data_source}.{starting_dataset.name}"
+        return entity_reference(starting_dataset.data_source, starting_dataset.name)
     # Try interpreting the last segment as a leaf attribute on the
     # dataset reached by walking the rest.
     leaf_segment = rest[-1]
@@ -198,17 +199,17 @@ def _dotted_canonical(
         # below.
         leaf_dataset = None
     if leaf_dataset is not None and _dataset_has_leaf(leaf_dataset, leaf_segment):
-        return f"{leaf_dataset.data_source}.{leaf_dataset.name}.{leaf_segment}"
+        return entity_reference(leaf_dataset.data_source, leaf_dataset.name, leaf_segment)
     # No leaf attribute — every segment must be a relationship target, with
     # the path terminating at the joined dataset itself (§3.2 step 3).
     final_dataset = _walk_relationship_path(starting_dataset, rest, datasets_by_name=datasets_by_name)
-    return f"{final_dataset.data_source}.{final_dataset.name}"
+    return entity_reference(final_dataset.data_source, final_dataset.name)
 
 
 async def _resolve_dotted_against_dataset(storage: StorageBackend, starting_dataset: SlayerDataset, rest: list[str]) -> str:
     """``_dotted_canonical`` over ``starting_dataset``'s stored datasource peers."""
     if not rest:
-        return f"{starting_dataset.data_source}.{starting_dataset.name}"
+        return entity_reference(starting_dataset.data_source, starting_dataset.name)
     return _dotted_canonical(starting_dataset, rest, datasets_by_name=await _datasource_datasets(storage, starting_dataset))
 
 
@@ -283,7 +284,7 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
             )
         return EntityResolution(
             canonical_forms=[
-                f"{source_dataset.data_source}.{source_dataset.name}"
+                entity_reference(source_dataset.data_source, source_dataset.name)
             ]
         )
 
@@ -300,15 +301,12 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
             dataset_part, storage=storage, source_dataset=source_dataset
         )
 
-    segments = prefix.split(".")
-    # Hyphens are permitted in a segment: a datasource name may embed a UUID
-    # (e.g. ``source_019f4323-cb59-77c3-...``), so the datasource segment can
-    # contain hyphens. Dataset/leaf segments that don't match a stored entity
-    # simply resolve to not-found below, so allowing the character is safe.
-    if not all(re.match(r"^[a-zA-Z_][\w-]*$", s) for s in segments):
+    read = entity_segments(prefix)
+    if read is None:
         raise EntityResolutionError(
             f"'{raw}' contains an invalid identifier segment."
         )
+    segments = list(read)
 
     warnings: list[str] = []
     known_dses = set(await storage.list_datasources())
@@ -355,7 +353,7 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
         if source_dataset is not None and _dataset_has_leaf(source_dataset, leaf):
             return EntityResolution(
                 canonical_forms=[
-                    f"{source_dataset.data_source}.{source_dataset.name}.{leaf}"
+                    entity_reference(source_dataset.data_source, source_dataset.name, leaf)
                 ]
             )
 
@@ -378,7 +376,7 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
                     f"<dataset>.{leaf} to refer to the field."
                 )
             return EntityResolution(
-                canonical_forms=[f"{ds_winner}.{dataset_name}"],
+                canonical_forms=[entity_reference(ds_winner, dataset_name)],
                 warnings=warnings,
             )
 
@@ -401,7 +399,7 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
             )
         owner = matches[0]
         return EntityResolution(
-            canonical_forms=[f"{ds_match}.{owner.name}.{leaf}"],
+            canonical_forms=[entity_reference(ds_match, owner.name, leaf)],
             warnings=warnings,
         )
 
@@ -550,7 +548,7 @@ class _ExtensionScope(BaseModel):
             return None
         if star:
             dataset = self._dataset(segments, host=host)
-            return f"{dataset.data_source}.{dataset.name}" if dataset is not None else None
+            return entity_reference(dataset.data_source, dataset.name) if dataset is not None else None
         heads = [(host, list(drop_root_qualifier(segments, host.spelling, quoted=())))]
         routed = self.scope.resolve(segments[:-1], root=host)
         if routed is not None and routed[1]:
@@ -580,7 +578,7 @@ class _ExtensionScope(BaseModel):
                 if leaf in target.query_local_names:
                     out.extend(await self._field_reads(owner=target, name=leaf))
                 else:
-                    out.append(EntityResolution(canonical_forms=[f"{target.data_source}.{target.name}.{leaf}"]))
+                    out.append(EntityResolution(canonical_forms=[entity_reference(target.data_source, target.name, leaf)]))
             return out
         metric = owner.get_metric(name)
         if metric is None or not metric.text:
@@ -643,11 +641,11 @@ async def extract_entities_from_query(  # NOSONAR(S3776) — straight-line walk 
     stored = await _datasource_datasets(storage, source_dataset)
     query_scope = query_scopes([query], datasets_by_ds={ds: stored}, data_source=ds)[0][0]
     query = query_scope.query or query
-    _add([f"{source_dataset.data_source}.{source_dataset.name}"])
+    _add([entity_reference(source_dataset.data_source, source_dataset.name)])
     for name in extension_dataset_names(query):
         extended = await storage.get_dataset(name, data_source=source_dataset.data_source or None)
         if extended is not None:
-            _add([f"{extended.data_source}.{extended.name}"])
+            _add([entity_reference(extended.data_source, extended.name)])
 
     # 2. every field the reads walk enumerates; aggregation arguments and the query's own names are not entities.
     local_names = set(declared_names(query, datasets=stored))

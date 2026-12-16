@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from slayer.core.models import SlayerDataset
+from slayer.core.names import entity_reference, spelled_name
 from slayer.ontology.ontology import Ontology
 from slayer.ontology.use import Annotations, ConceptRef, FieldAnnotation, annotate
 from slayer.storage.base import StorageBackend
@@ -94,7 +95,7 @@ def _dataset_matches(concepts: Annotations, *, dataset: SlayerDataset,
                    for name, wanted in candidates)
 
     held = concepts.of(dataset.name)
-    qualifier = f"{dataset.data_source}.{dataset.name}"
+    qualifier = entity_reference(dataset.data_source, dataset.name)
     out = [qualifier] if any(hit(r.ontology, r.concept) for r in [*held.own, *held.also]) else []
-    return out + [f"{qualifier}.{field.name}" for field in dataset.fields if not field.hidden and any(
+    return out + [f"{qualifier}.{spelled_name(field.name)}" for field in dataset.fields if not field.hidden and any(
         hit(a.ontology, a.concept) or hit(a.ontology, a.entity) for a in held.of_field(field.name))]

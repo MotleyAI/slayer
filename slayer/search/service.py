@@ -22,6 +22,8 @@ from slayer.core.errors import (
 )
 from slayer.core.models import SlayerDataset, listed
 from slayer.core.query import SlayerQuery
+from slayer.core.syntax import entity_segments
+from slayer.core.names import entity_reference
 from slayer.engine.profiling import ensure_samples_fresh, refresh_table_backed_dataset_sampled
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.memories.models import MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX
@@ -477,18 +479,18 @@ async def _lookup_named_entity(
                 kind=kind, text=text,
                 description=corpus.canonical_to_description.get(canonical),
             )
-    segments = canonical.split(".")
-    if len(segments) == 1:
+    ds, *rest = entity_segments(canonical) or (canonical,)
+    if not rest:
         return await _lookup_bare_datasource_canonical(
-            ds=segments[0], storage=storage, failures=failures or DocumentLoadFailures(),
+            ds=ds, storage=storage, failures=failures or DocumentLoadFailures(),
         )
     return await _lookup_dataset_or_leaf_canonical(
         canonical=canonical,
-        ds=segments[0],
-        dataset_name=segments[1],
-        leaf=segments[2] if len(segments) >= 3 else None,
+        ds=ds,
+        dataset_name=rest[0],
+        leaf=rest[1] if len(rest) >= 2 else None,
         storage=storage,
-        concepts=(concepts or {}).get(segments[0]),
+        concepts=(concepts or {}).get(ds),
     )
 
 
@@ -503,7 +505,7 @@ def _group_field_hits(
     for idx, hit in enumerate(results):
         if hit.kind != "field":
             continue
-        segments = hit.id.split(".")
+        segments = entity_segments(hit.id) or ()
         if len(segments) != 3:
             continue
         data_source, dataset_name, field_name = segments
@@ -1195,19 +1197,19 @@ class SearchService:
         self, *, datasource: str | None, failures: DocumentLoadFailures,
     ) -> set:
         out: set = {
-            f"{ds}.{name}" for ds, name in await self._storage._list_all_dataset_identities()
+            entity_reference(ds, name) for ds, name in await self._storage._list_all_dataset_identities()
             if datasource is None or ds == datasource
         }
         for dataset in failures.skip(await self._storage.load_datasets(data_source=datasource)):
             ds, name = dataset.data_source, dataset.name
             for field in dataset.fields:
-                out.add(f"{ds}.{name}.{field.name}")
+                out.add(entity_reference(ds, name, field.name))
             for metric in dataset.metrics:
                 if metric.name is None:
                     continue
-                out.add(f"{ds}.{name}.{metric.name}")
+                out.add(entity_reference(ds, name, metric.name))
             for agg in dataset.aggregations:
-                out.add(f"{ds}.{name}.{agg.name}")
+                out.add(entity_reference(ds, name, agg.name))
         return out
 
     async def _stale_query_warnings(
@@ -1276,11 +1278,11 @@ class SearchService:
                 except (UnreadableDocumentError, OssieDocumentInvalidError):  # unloadable: indexed by name alone
                     document = {}
                 document = document if isinstance(document, dict) else {}
-                out.append((f"{ds}.{name}", "semantic_model",
+                out.append((entity_reference(ds, name), "semantic_model",
                             render_semantic_model_text(data_source=ds, name=name, document=document),
                             document.get("description")))
             for metric in filter(listed, await self._storage.list_model_scoped_metrics(ds)):
-                out.append((f"{ds}.{metric.name}", "metric", render_model_scoped_metric_text(metric=metric),
+                out.append((entity_reference(ds, metric.name), "metric", render_model_scoped_metric_text(metric=metric),
                             metric.description))
         return out
 

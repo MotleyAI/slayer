@@ -20,7 +20,12 @@ from __future__ import annotations
 
 import re
 
+import sqlglot
 from pydantic import BaseModel, Field
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
+
+from slayer.core.names import qualified_reference
 
 import slayer.core.enums
 
@@ -83,35 +88,13 @@ def _windowed_call(text: str, opened: int) -> bool:
 
 
 def _bare_field_refs(expression: str) -> list[str]:
-    """Best-effort extraction of field-like identifiers from a SQL-mode
-    predicate. The render-time relationship-path detection use was superseded by structured
-    extraction (``reference_closure``) and the Mode-A door; this now serves
-    only VALIDATION — the dataset-filter metric rejection in
-    ``stage_planner`` and the ``schema_drift`` check. Skips string literals,
-    then walks tokens that look like identifiers
-    (``customers__regions.name`` → ``customers__regions.name``,
-    ``status`` → ``status``) and excludes function-call heads.
-    """
-    stripped = _strip_string_literals(expression)
-    refs: list[str] = []
-    for match in re.finditer(r"\b[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*\b", stripped):
-        token = match.group(0)
-        # Skip if immediately followed by `(` (function call)
-        end = match.end()
-        if end < len(stripped) and stripped[end] == "(":
-            continue
-        # Skip SQL keywords that aren't field references
-        if token.upper() in _SQL_KEYWORDS:
-            continue
-        refs.append(token)
-    return refs
-
-
-_SQL_KEYWORDS = frozenset({
-    "AND", "OR", "NOT", "IS", "NULL", "IN", "LIKE", "ILIKE",
-    "BETWEEN", "CASE", "WHEN", "THEN", "ELSE", "END", "AS", "ANY", "ALL",
-    "TRUE", "FALSE", "ARRAY",
-})
+    """Best-effort extraction of the column references of a SQL-mode predicate, each spelled as a Mode-B reference;
+    none when generic SQL does not parse it. Serves validation only (the ``schema_drift`` check)."""
+    try:
+        parsed = sqlglot.parse_one(expression)
+    except (SqlglotError, ValueError):
+        return []
+    return [qualified_reference(*(p.name for p in col.parts)) for col in parsed.find_all(exp.Column)]
 
 
 def parse_sql_predicate(expression: str) -> ParsedFilter:
@@ -121,8 +104,8 @@ def parse_sql_predicate(expression: str) -> ParsedFilter:
     full dialect-aware SQL parsing happens at generation time.
 
     The ``ParsedFilter.sql`` field is the original ``expression`` unchanged;
-    ``fields`` is a best-effort regex extraction of field-shaped
-    identifiers, used only for validation (see :func:`_bare_field_refs`).
+    ``fields`` is a best-effort extraction of its column references, used only for validation (see
+    :func:`_bare_field_refs`).
     """
     _reject_dsl_constructs(expression)
     return ParsedFilter(sql=expression, fields=_bare_field_refs(expression))

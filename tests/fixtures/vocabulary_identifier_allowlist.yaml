@@ -11,6 +11,7 @@ carve_outs:
   - {name: recommend_root_model, file: slayer/client/slayer_client.py, reason: "deprecated twin until 3.0"}
   - {name: recommend_root_model_sync, file: slayer/client/slayer_client.py, reason: "deprecated twin until 3.0"}
   - {name: JoinType, file: slayer/core/enums.py, reason: "SQL JOIN as an operation"}
+  - {name: column_reading, file: slayer/core/field_expression.py, reason: "physical database or result-set column"}
   - {name: AmbiguousJoinPathError, file: slayer/core/errors.py, reason: "deprecated twin until 3.0"}
   - {name: AmbiguousModelError, file: slayer/core/errors.py, reason: "deprecated twin until 3.0"}
   - {name: CanonicalAliasShadowsColumnError, file: slayer/core/errors.py, reason: "deprecated twin until 3.0"}

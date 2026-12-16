@@ -60,8 +60,9 @@ class TestExecuted:
     @pytest.mark.parametrize("column", [c for c, _ in OTHER_KEYS])
     async def test_object_with_other_keys_is_an_unknown_reference(self, engine: SlayerQueryEngine,
                                                                   column: dict[str, Any]) -> None:
+        query = by_region([{"column": column}])
         with pytest.raises(UnknownReferenceError):
-            await engine.execute(by_region([{"column": column}]))
+            await engine.execute(query)
 
     async def test_stored_raw_formula_round_trips(self, engine: SlayerQueryEngine) -> None:
         stored = SlayerQuery.model_validate(by_region([SUM_DESC_STRING])).model_dump(mode="json")

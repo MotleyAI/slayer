@@ -116,7 +116,8 @@ async def test_a_relationship_keyed_on_a_quoted_column(backend: str) -> None:
         sql = (await eng.execute({"population": "keyed", "dimensions": ["customers.region"],
                                   "metrics": [{"metric": "sum(keyed.amount)", "alias": "s"}]}, dry_run=True)).sql
     assert rows(response) == [("EAST", 350.0), ("WEST", 300.0)]
-    assert sql is not None and '"Customer Id"' in sql
+    assert sql is not None
+    assert '"Customer Id"' in sql
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -220,8 +221,8 @@ async def test_a_related_dataset_still_queries(backend: str) -> None:
 
 async def test_saving_an_unresolvable_field_is_still_refused() -> None:
     async with names_engine() as eng:
+        unresolvable = _table("u", DatasetField(name="bad", expression="nosuch_fn(amount)", datatype=DataType.FLOAT))
         with pytest.raises(SlayerError) as raised:
-            await eng.save_dataset(_table("u", DatasetField(name="bad", expression="nosuch_fn(amount)",
-                                                            datatype=DataType.FLOAT)))
+            await eng.save_dataset(unresolvable)
         assert "nosuch_fn" in str(raised.value)
         assert await eng.storage.get_dataset("u", data_source=DS) is None

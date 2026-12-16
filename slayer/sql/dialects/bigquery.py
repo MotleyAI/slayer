@@ -86,7 +86,7 @@ if TYPE_CHECKING:
 
 
 # Caveat: a single-backticked word-only path like `ds.tbl` false-positive mangles; quote segments singly.
-_DOTTED_ALIAS_RE = re.compile(r"`(\w+(?:\.\w+)+)`", re.ASCII)
+_DOTTED_ALIAS_RE = re.compile(r"`([^`]*[.\"%][^`]*)`")
 _WEEK_ANCHORS = {TimeGranularity.WEEK: "MONDAY", TimeGranularity.WEEK_SUNDAY: "SUNDAY"}
 _DATETIME = exp.DataType.build("DATETIME")
 _NUMERIC_INTEGER_DIGITS, _NUMERIC_SCALE = 29, 9

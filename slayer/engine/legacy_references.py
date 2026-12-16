@@ -18,7 +18,7 @@ from slayer.core.deprecation import deprecated_input
 from slayer.core.direction import normalize_direction
 from slayer.core.enums import BUILTIN_AGGREGATION_PARAM_ORDER, BUILTIN_AGGREGATIONS, normalize_aggregation_name
 from slayer.core.errors import AmbiguousReferenceError, NameCollisionError
-from slayer.core.names import match_name, quoted_name, spelled_name
+from slayer.core.names import match_name, qualified_reference, quoted_name, spelled_name
 from slayer.core.query import (
     BarePosition, BareReading, QueryDimension, QueryMetric, QueryRefinement, SlayerQuery, TimeDimension,
     broadcast_already_warned, declared_aliases, field_ref_of, pre_qualified_reading,
@@ -887,7 +887,40 @@ def entry_renames(
             old = f"{old}__{td.granularity}"
         if old != new:
             out.setdefault(old, new)
+    for new in current_names:
+        old = pre_quoting_name(new)
+        if old != new:
+            out.setdefault(old, new)
     return out
+
+
+def _entry_references(query: SlayerQuery) -> List[Optional[str]]:
+    """Each unaliased reference entry's reference (dimensions, time dimensions, metrics; ``None``: other), aligned
+    with ``stage_entry_names``."""
+    dims = [d.ref.full_name if d.ref is not None and not d.is_computed else None for d in query.dimensions or []]
+    tds = [td.field_ref.full_name if td.alias is None and td.field_ref is not None else None
+           for td in query.time_dimensions or []]
+    metrics = [ref.full_name if m.alias is None and (ref := field_ref_of(m.metric)) is not None else None
+               for m in query.metrics or []]
+    return [*dims, *tds, *metrics]
+
+
+def entry_references(
+    stored: SlayerQuery, *, current: Optional[SlayerQuery] = None, among: Sequence[Any] = (),
+    datasets: Optional[Mapping[str, SlayerDataset]] = None,
+) -> Dict[str, str]:
+    """Each reference entry's pre-quoting field name → the reference reading that entry, read from ``current``."""
+    read = current or stored
+    names = read_stage_names(read, among=among, datasets=datasets or {}, data_source=None).entries
+    return {old: ref for new, ref in zip(names, _entry_references(read))
+            if ref is not None and (old := pre_quoting_name(new)) != new}
+
+
+def pre_quoting_name(name: str) -> str:
+    """The name SLayer emitted for ``name`` before quoted names: each run of characters a regular identifier cannot
+    hold as ``_``, a leading digit guarded with ``e_``."""
+    old = _OLD_NON_IDENT_RE.sub("_", name)
+    return f"e_{old}" if old[:1].isdigit() else old
 
 
 class StageRenames(BaseModel):
@@ -897,16 +930,23 @@ class StageRenames(BaseModel):
 
     renames: Dict[str, str]
     current: frozenset[str]
+    #: Old names of reference entries → the reference reading the entry, in the stage's own texts.
+    references: Dict[str, str] = {}
 
 
-def _renamed_to(name: str, *, renames: StageRenames, quoted: bool) -> Optional[str]:
-    """The current name of the old name ``name`` reaches (matched as an identifier), unless it reads a current name."""
+def _old_reached(name: str, *, renames: StageRenames, quoted: bool) -> Optional[str]:
+    """The old name ``name`` reaches (matched as an identifier), unless it reads a current name."""
     if _is_alias(name, declared=renames.current, quoted=quoted):
         return None
     try:
-        old = match_name(name=name, declared=renames.renames, quoted=quoted)
+        return match_name(name=name, declared=renames.renames, quoted=quoted)
     except AmbiguousReferenceError:
         return None
+
+
+def _renamed_to(name: str, *, renames: StageRenames, quoted: bool) -> Optional[str]:
+    """The current name of the old name ``name`` reaches, unless it reads a current name."""
+    old = _old_reached(name, renames=renames, quoted=quoted)
     return renames.renames[old] if old is not None else None
 
 
@@ -914,10 +954,13 @@ def _renamed_reference(node: Any, *, written: str, own: StageRenames, stages: Ma
                        note: Callable[[str, str], None]) -> Optional[str]:
     """``written`` (the reference ``node``) renamed when it names an old name and nothing by its current meaning."""
     if isinstance(node, Ref):
-        new = _renamed_to(node.name, renames=own, quoted=node.quoted)
-        if new is not None:
-            note(node.name, new)
-        return new
+        old = _old_reached(node.name, renames=own, quoted=node.quoted)
+        if old is None:
+            return None
+        new = own.renames[old]
+        written_new = own.references.get(old) or (quoted_name(new) if node.quoted else spelled_name(new))
+        note(node.name, written_new)
+        return written_new
     if not (isinstance(node, DottedRef) and len(node.parts) == 2):
         return None
     try:
@@ -932,9 +975,9 @@ def _renamed_reference(node: Any, *, written: str, own: StageRenames, stages: Ma
     new = _renamed_to(leaf, renames=stage, quoted=quoted)
     if new is None:
         return None
-    note(f"{node.parts[0]}.{leaf}", f"{node.parts[0]}.{new}")
+    note(f"{node.parts[0]}.{leaf}", qualified_reference(node.parts[0], new))
     written_leaf = quoted_name(leaf) if quoted else leaf
-    return f"{written[:len(written) - len(written_leaf)]}{quoted_name(new) if quoted else new}"
+    return f"{written[:len(written) - len(written_leaf)]}{quoted_name(new) if quoted else spelled_name(new)}"
 
 
 def renamed_text(text: str, *, own: StageRenames, stages: Mapping[str, StageRenames], note: Callable[[str, str], None]) -> str:
@@ -965,7 +1008,8 @@ def stage_renames(
     read = current or stored
     names = read_stage_names(read, among=among, datasets=datasets or {}, data_source=None).outputs
     return StageRenames(renames=entry_renames(stored, current=current, among=among, datasets=datasets),
-                        current=frozenset([*names, *declared_aliases(read), *known]))
+                        current=frozenset([*names, *declared_aliases(read), *known]),
+                        references=entry_references(stored, current=current, among=among, datasets=datasets))
 
 
 _NO_RENAMES = StageRenames(renames={}, current=frozenset())

@@ -57,6 +57,7 @@ from slayer.core.errors import (
     PopulationInferenceError,
     QueryBackedCycleError,
     ReservedQueryVariableError,
+    VariableError,
     SchemaDriftError,
     SlayerError,
     StoredDocumentLoadError,
@@ -186,7 +187,7 @@ from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_pa
 from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
 from slayer.engine.population.home_reading import collect_read_notices
-from slayer.core.names import qualified_reference
+from slayer.core.names import qualified_reference, spelled_name
 from slayer.core.keys import AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, TimeTruncKey, ValueKey
 from slayer.ir.planned import (
     PlannedQuery,
@@ -739,7 +740,7 @@ def _with_default_order(query: SlayerQuery) -> SlayerQuery:
     if query.order or query.distinct_dimension_values is False:
         return query
     dimensions = [
-        ref.spelling if (ref := d.ref) is not None and not d.is_computed else d.name or d.field
+        ref.spelling if (ref := d.ref) is not None and not d.is_computed else spelled_name(d.name) if d.name else d.field
         for d in query.dimensions or []
     ]
     time_dimensions = [
@@ -4269,6 +4270,10 @@ class SlayerQueryEngine:
             dataset = with_converted_sql(dataset, ds_type=ds.type)
             resolved = await self._resolved(dataset, datasource=ds,
                                             datasets=[d for d in loaded.values() if d is not None])
+            unresolved = next((f.binding_error for f in resolved.fields
+                               if f.binding_error is not None and not isinstance(f.binding_error, VariableError)), None)
+            if unresolved is not None:
+                raise unresolved
         notices.extend(saved_date_only_notices(dataset, datasets_by_name=loaded))
         _validate_relationship_keys(dataset=resolved, loaded=loaded)
         check_placeholders(mode_a_texts(dataset), dialect=dialect_for_ds_type(ds.type if ds else None))

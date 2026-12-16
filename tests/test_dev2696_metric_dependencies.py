@@ -51,9 +51,9 @@ async def test_a_quoted_exact_name_is_its_own_metric(backend: str) -> None:
 async def test_a_real_cycle_is_still_refused() -> None:
     """Spec scenario: A real cycle is still refused."""
     async with names_engine() as eng:
+        cycle = (DatasetMetric(name="a", expression="B + 1"), DatasetMetric(name="b", expression="A + 1"))
         with pytest.raises(MetricCycleError) as raised:
-            await _with_metrics(eng, DatasetMetric(name="a", expression="B + 1"),
-                                DatasetMetric(name="b", expression="A + 1"))
+            await _with_metrics(eng, *cycle)
         stored = await eng.storage.get_dataset("orders", data_source=DS)
     assert {"a", "b"} <= {n.lower() for n in raised.value.chain}
     assert stored is not None
@@ -62,9 +62,10 @@ async def test_a_real_cycle_is_still_refused() -> None:
 
 async def test_a_quoted_non_regular_cycle_is_refused() -> None:
     async with names_engine() as eng:
+        cycle = (DatasetMetric(name="Net Rev", expression='"Gross Rev" - 1'),
+                 DatasetMetric(name="Gross Rev", expression='"Net Rev" + 1'))
         with pytest.raises(MetricCycleError):
-            await _with_metrics(eng, DatasetMetric(name="Net Rev", expression='"Gross Rev" - 1'),
-                                DatasetMetric(name="Gross Rev", expression='"Net Rev" + 1'))
+            await _with_metrics(eng, *cycle)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

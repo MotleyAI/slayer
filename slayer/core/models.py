@@ -45,9 +45,12 @@ from slayer.core.enums import (
     builtin_empty_value,
     type_display,
 )
-from slayer.core.errors import AmbiguousAggregationError, AmbiguousReferenceError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
+from slayer.core.errors import AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
 from slayer.core.time_zones import check_zone
-from slayer.core.names import NAME_PATTERN, folded_collisions, match_name
+from slayer.core.names import (
+    NAME_PATTERN, check_name, folded_collisions, match_name, name_rule_problem,
+    qualified_reference,
+)
 from slayer.core import vocabulary
 from slayer.core.stored_rewrites import stored_input_rewritten
 from slayer.core.vocabulary import SOURCE_ORIGIN_KEYS, Spellings, attribute_used, converted_document, converted_input, method_twin, name_twins, old_keywords, renamed_input, same_ignoring_deprecations
@@ -64,6 +67,7 @@ from slayer.core.keys import RESERVED_SCALAR_NAMES
 from slayer.core.field_expression import (
     Expression,
     ExpressionObject,
+    column_reading,
     dialect_tokens,
     portable_text,
     unquoted_identifier,
@@ -106,20 +110,6 @@ class _SubstringRule:
             )
 
 
-# ``__`` is allowed in names; only the internal ``__slayer_`` prefix
-# is reserved, so user input cannot spoof the parser's placeholder identifiers.
-RESERVED_NAME_PREFIX = "__slayer_"
-
-
-def _reject_reserved_prefix(name: str, label: str) -> None:
-    """Reject the SLayer-internal ``__slayer_`` name prefix (P3)."""
-    if name.startswith(RESERVED_NAME_PREFIX):
-        raise ValueError(
-            f"{label} '{name}' must not start with {RESERVED_NAME_PREFIX!r}; "
-            f"that prefix is reserved for SLayer-internal identifiers."
-        )
-
-
 _NO_DOT = _SubstringRule(
     substring=".",
     reason="dots are the canonical-id namespace delimiter "
@@ -158,15 +148,6 @@ def _require_non_empty_trimmed(v: str, context: str) -> None:
         )
 
 
-def _validate_dataset_name(name: str, context: str) -> str:
-    """Reject dataset/query names containing ``.``/``:`` or the ``__slayer_`` prefix."""
-    label = f"{context} name"
-    _NO_DOT.check(name=name, context=label)
-    _NO_COLON.check(name=name, context=label)
-    _reject_reserved_prefix(name, label)
-    return name
-
-
 _DUNDER_RUN_RE = re.compile(r"_{2,}")
 
 
@@ -175,26 +156,9 @@ def sanitize_dataset_name(name: str) -> str:
     return _DUNDER_RUN_RE.sub("_", name)
 
 
-def _validate_field_name(name: str, context: str) -> str:
-    """Reject dimension/metric names containing ``.`` or ``:`` (``__`` allowed for flattened relationship paths)."""
-    label = f"{context} name"
-    _NO_DOT.check(name=name, context=label)
-    _NO_COLON.check(name=name, context=label)
-    _reject_reserved_prefix(name, label)
-    return name
-
-
 def name_problem(kind: str, name: str) -> str | None:
     """Why SLayer cannot reference a ``kind`` (dataset, field, metric, relationship) named ``name``; ``None`` if it can."""
-    checks = {"dataset": lambda: _validate_dataset_name(name, "Dataset"),
-              "field": lambda: _validate_field_name(name, "Field"),
-              "metric": lambda: check_metric_name(name, what="DatasetMetric name"),
-              "relationship": lambda: _validate_dataset_name(name, "Relationship")}
-    try:
-        checks[kind]()
-    except ValueError as exc:
-        return str(exc).strip().splitlines()[0]
-    return None
+    return name_rule_problem(name, label=f"{kind.capitalize()} name")
 
 
 def is_base_field_sql(sql: str | None) -> bool:
@@ -417,8 +381,8 @@ class DatasetField(DatasetPart):
     # Runtime-only: every window order item of the native SQL states its NULL placement (Mode B: Ossie's), which
     # emission keeps written whatever the database's default.
     _states_nulls: bool = PrivateAttr(default=False)
-    # Runtime-only: why a Mode-A surface of this field could not bind; reading the field raises it.
-    _binding_error: VariableError | None = PrivateAttr(default=None)
+    # Runtime-only: why this field's definition could not bind or resolve; reading the field raises it.
+    _binding_error: SlayerError | None = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -451,7 +415,7 @@ class DatasetField(DatasetPart):
     @field_validator("name")
     @classmethod
     def _validate_name(cls, v: str) -> str:
-        return _validate_field_name(v, "Field")
+        return check_name(v, label="Field name")
 
     @field_validator("default_aggregation", "default_time_granularity", mode="before")
     @classmethod
@@ -510,11 +474,11 @@ class DatasetField(DatasetPart):
         return self._states_nulls
 
     @property
-    def binding_error(self) -> VariableError | None:
-        """Why a Mode-A surface could not bind (kept as its template), else ``None``."""
+    def binding_error(self) -> SlayerError | None:
+        """Why the definition could not bind or resolve, else ``None``."""
         return self._binding_error
 
-    def with_binding_error(self, error: VariableError | None) -> "DatasetField":
+    def with_binding_error(self, error: SlayerError | None) -> "DatasetField":
         """A copy recording ``error`` as its ``binding_error``."""
         out = self.model_copy()
         out._binding_error = error
@@ -632,8 +596,8 @@ class DatasetField(DatasetPart):
     @property
     def physical_quoted(self) -> bool:
         """Whether this base field quotes its physical name (an exact-case name)."""
-        text = (self.definition_sql or "").strip()
-        return self.is_base and (self._exact or (len(text) > 1 and text[0] == text[-1] == '"'))
+        reading = column_reading(self.definition_sql) if self.definition_sql is not None else None
+        return self.is_base and (self._exact or (reading is not None and reading[1]))
 
     def exactly_spelled(self) -> "DatasetField":
         """A copy reading its column by its exact spelling, as SLayer declares its own relations' columns."""
@@ -780,17 +744,6 @@ def _check_allowed_aggregation(
         )
 
 
-def check_metric_name(name: str, *, what: str) -> str:
-    """A metric's name or a query metric's alias: an identifier, without the reserved prefix."""
-    if not NAME_PATTERN.match(name):
-        raise ValueError(
-            f"Invalid name '{name}': must contain only letters, digits, "
-            f"and underscores, and start with a letter or underscore"
-        )
-    _reject_reserved_prefix(name, what)
-    return name
-
-
 class MetricBase(BaseModel):
     """A metric's substitution state: its text as written and the variables its binding reads."""
 
@@ -867,7 +820,7 @@ class DatasetMetric(MetricBase, DatasetPart):
     @field_validator("name")
     @classmethod
     def _validate_name(cls, v: str) -> str:
-        return check_metric_name(v, what="DatasetMetric name")
+        return check_name(v, label="DatasetMetric name")
 
     @field_validator("desired_direction", mode="before")
     @classmethod
@@ -1209,7 +1162,7 @@ def check_relationship_key_lists(*, to: str, from_columns: Sequence[str], to_col
     for key in (*from_columns, *to_columns):
         if not key:
             raise RelationshipKeyError(summary=f"relationship to {to!r} has an empty key field name")
-        _validate_field_name(key, "Relationship key")
+        check_name(key, label="Relationship key name")
 
 
 class RelationshipOrigin(BaseModel):
@@ -1289,7 +1242,7 @@ class DatasetRelationship(DatasetPart):
     @classmethod
     def _validate_name(cls, v: str | None) -> str | None:
         if v is not None:
-            _validate_dataset_name(v, "Relationship")
+            check_name(v, label="Relationship name")
         return v
 
     @model_validator(mode="after")
@@ -1456,7 +1409,7 @@ class SlayerDataset(DatasetPart):
     @field_validator("name")
     @classmethod
     def _validate_name(cls, v: str) -> str:
-        return _validate_dataset_name(v, "Dataset")
+        return check_name(v, label="Dataset name")
 
     @field_validator("data_source")
     @classmethod
@@ -1603,7 +1556,7 @@ class SlayerDataset(DatasetPart):
         for i, c in enumerate(self.fields):
             target = unquoted_identifier(c.expression) if c.from_sql and isinstance(c.expression, str) else None
             if target is not None and target != c.name and target in expanding:
-                self.fields[i] = c.model_copy(update={"expression": f"{self.name}.{target}"})
+                self.fields[i] = c.model_copy(update={"expression": qualified_reference(self.name, target)})
         return self
 
     @model_validator(mode="after")

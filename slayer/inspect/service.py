@@ -44,7 +44,8 @@ from slayer.inspect.dataset_render import (
 )
 from slayer.memories.help_seed import HELP_ID_PREFIX, RENAMED_HELP_IDS
 from slayer.memories.resolver import resolve_entity
-from slayer.core.names import match_name
+from slayer.core.syntax import entity_segments
+from slayer.core.names import entity_reference, match_name, qualified_reference
 from slayer.search.render import (
     collect_dataset_entity_pairs,
     label_lines,
@@ -751,18 +752,19 @@ class InspectService:
             canonical = await self._resolve_dataset_canonical(reference)
         except AmbiguousDatasetError as exc:
             return _OneResult(None, True, str(exc))
-        if canonical is None and reference.split(".")[-1] == TIME_SPINE_DATASET:
+        read = entity_segments(reference) or (reference,)
+        if canonical is None and read[-1] == TIME_SPINE_DATASET:
             spine = await self._storage.get_dataset_or_builtin(
-                TIME_SPINE_DATASET, data_source=reference.split(".")[0] if "." in reference else None,
+                TIME_SPINE_DATASET, data_source=read[0] if len(read) > 1 else None,
             )
-            canonical = f"{spine.data_source}.{TIME_SPINE_DATASET}" if spine is not None else None
+            canonical = entity_reference(spine.data_source, TIME_SPINE_DATASET) if spine is not None else None
         if canonical is None:
             return _OneResult(None, True, (
                 f"'{reference}' does not resolve to a dataset. Pass a "
                 f"datasource-qualified dataset id (e.g. '<ds>.<dataset>') or a "
                 f"bare dataset name."
             ))
-        ds_name, dataset_name = canonical.split(".", 1)
+        ds_name, dataset_name, *_ = entity_segments(canonical) or (canonical, "")
         dataset = await self._storage.get_dataset_or_builtin(dataset_name, data_source=ds_name)
         if dataset is None:
             return _OneResult(None, True, (
@@ -871,7 +873,7 @@ class InspectService:
             res = None
         if res is not None and len(res.canonical_forms) == 1:
             canonical = res.canonical_forms[0]
-            if canonical.count(".") == 1:
+            if len(entity_segments(canonical) or ()) == 2:
                 return canonical
         # Only the whole reference is a dataset candidate, never a dotted ref's last segment.
         try:
@@ -881,7 +883,7 @@ class InspectService:
         except Exception:
             ident = None
         if ident is not None:
-            return f"{ident[0]}.{ident[1]}"
+            return entity_reference(ident[0], ident[1])
         return None
 
     async def _leaf_annotations(self, *, dataset: SlayerDataset, entity_type: str, leaf: str,
@@ -904,7 +906,7 @@ class InspectService:
         descriptions_max_chars: int | None,
         warnings: list[str],
     ) -> _OneResult:
-        if entity_type == "metric" and reference.count(".") <= 1:
+        if entity_type == "metric" and len(entity_segments(reference) or (reference,)) <= 2:
             scoped = await self._inspect_model_scoped(reference=reference, fmt=fmt, warnings=warnings)
             if scoped is not None:
                 return scoped
@@ -914,12 +916,13 @@ class InspectService:
         if isinstance(resolved, _OneResult):
             return resolved
         canonical, warnings = resolved
-        if canonical.count(".") != 2:
+        segments = entity_segments(canonical) or ()
+        if len(segments) != 3:
             return _OneResult(canonical, True, (
                 f"'{reference}' resolved to '{canonical}', which is not a "
                 f"{entity_type} (expected a '<ds>.<dataset>.<leaf>' id)."
             ))
-        ds_name, dataset_name, leaf = canonical.split(".", 2)
+        ds_name, dataset_name, leaf = segments
         dataset = await self._storage.get_dataset(dataset_name, data_source=ds_name)
         if dataset is None:
             return _OneResult(None, True, (
@@ -965,7 +968,7 @@ class InspectService:
             return None
         try:
             found = await self._engine.planned_column_types(
-                {"population": dataset.name, "metrics": [f"{dataset.name}.{metric.name}"]},
+                {"population": dataset.name, "metrics": [qualified_reference(dataset.name, metric.name)]},
                 data_source=dataset.data_source)
         except Exception:  # noqa: BLE001 — an untyped metric is reported without a type
             return None
@@ -991,7 +994,7 @@ class InspectService:
         members = [d for d in loaded if d.semantic_model == name]
         metrics = [m for m in await self._storage.list_model_scoped_metrics(ds) if m.semantic_model == name]
         relationships = [f"{d.name}.{r.name or r.to} → {r.to}" for d in members for r in d.relationships]
-        canonical = f"{ds}.{name}"
+        canonical = entity_reference(ds, name)
         payload = {
             "canonical_id": canonical, "entity_type": "semantic_model", "description": doc.get("description"),
             "ai_context": ai_context_text(doc.get("ai_context")) or None, "datasets": [d.name for d in members],
@@ -1026,7 +1029,7 @@ class InspectService:
         fields = await self._concept_fields(name) if ds is None else None
         rendered = ontology_document_view(kind=kind, name=name, data_source=ds, text=text, problems=problems,
                                           compact=compact, fmt=fmt, fields=fields)
-        canonical = name if ds is None else f"{ds}.{name}"
+        canonical = name if ds is None else entity_reference(ds, name)
         return _OneResult(canonical, False, rendered if fmt == "json" else self._markdown_with_warnings(rendered,
                                                                                                        warnings))
 
@@ -1046,7 +1049,7 @@ class InspectService:
                 continue
             for dataset in (await self._storage.load_datasets(data_source=data_source))[0]:
                 for concept, field_name in _field_concepts(held.of(dataset.name), dataset=dataset, ontology=ontology):
-                    out.setdefault(concept, set()).add(f"{data_source}.{dataset.name}.{field_name}")
+                    out.setdefault(concept, set()).add(entity_reference(data_source, dataset.name, field_name))
         return {concept: sorted(ids) for concept, ids in out.items()}
 
     async def _inspect_model_scoped(self, *, reference: str, fmt: str, warnings: list[str]) -> _OneResult | None:
@@ -1063,11 +1066,11 @@ class InspectService:
         if not found:
             return None
         if len(found) > 1:
-            places = sorted(f"{m.data_source}.{m.semantic_model}" for m in found)
+            places = sorted(entity_reference(m.data_source, m.semantic_model) for m in found)
             return _OneResult(None, True, f"Model-scoped metric '{reference}' is declared in several datasources: "
                                           f"{places}.")
         metric = found[0]
-        canonical = f"{metric.data_source}.{metric.name}"
+        canonical = entity_reference(metric.data_source, metric.name)
         text = render_model_scoped_metric_text(metric=metric)
         if fmt == "json":
             return _OneResult(canonical, False, json.dumps({

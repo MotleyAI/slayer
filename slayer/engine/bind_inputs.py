@@ -25,7 +25,7 @@ from slayer.core.errors import (
     UnknownReferenceError,
 )
 from slayer.core.format import NumberFormat
-from slayer.core.names import match_name, match_path
+from slayer.core.names import match_name, match_path, qualified_reference
 from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, is_spine, is_spine_query
 from slayer.core.relationship_walker import follow, reaches_spine, resolve_hop, resolved_terminal, walk_terminal
 from slayer.core.keys import (
@@ -154,6 +154,7 @@ from slayer.engine.key_metadata import (
     value_field,
 )
 from slayer.core.syntax import (
+    name_segments,
     AggCall,
     Filtered,
     Cmp,
@@ -247,7 +248,7 @@ def _expr_has_metric_ref(
         return _binds_to_aggregate(node, scope=scope, bundle=bundle)
     # A dotted leaf resolving to a saved metric on the terminal dataset is a metric ref too.
     if isinstance(node, DottedRef) and _resolve_saved_metric_ref(
-        scope=scope, bundle=bundle, expression=".".join(node.parts),
+        scope=scope, bundle=bundle, expression=qualified_reference(*node.parts),
     ) is not None:
         return _binds_to_aggregate(node, scope=scope, bundle=bundle)
     return any(
@@ -483,7 +484,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         bf = _bind_inner_restriction(restriction, scope=scope, bundle=bundle)
         if not any(existing.value_key == bf.value_key for existing in bound_filters):
             bound_filters.append(bf)
-            bound_filter_texts.append(".".join(restriction.parts) + " is not null")
+            bound_filter_texts.append(qualified_reference(*restriction.parts) + " is not null")
 
     order_specs = []
     _td_buckets = [(td, dm.bound) for td, dm in zip(query.time_dimensions or [], _td_alias_dms)]
@@ -1241,11 +1242,12 @@ def _result_key_read(
     the population is a member of the population first."""
     if ref is None:
         return None
-    spellings: Dict[str, List[DeclaredMetric]] = {}
+    spellings: Dict[Tuple[str, ...], List[DeclaredMetric]] = {}
     for dm in declared_metrics:
         qualified = not _is_member(dm.declared_name, members=members)
-        flat = [dm.declared_name, *(f"{root}.{dm.declared_name}" for root in roots if root and qualified)]
-        for spelling in dict.fromkeys(s for s in (dm.public_name, *flat) if s):
+        flat = [(dm.declared_name,), *((root, dm.declared_name) for root in roots if root and qualified)]
+        public = [name_segments(dm.public_name)] if dm.public_name else []
+        for spelling in dict.fromkeys(s for s in (*public, *flat) if all(s)):
             spellings.setdefault(spelling, []).append(dm)
     try:
         hit = match_path(parts=ref.parts, declared=spellings, quoted=ref.quoted or [False] * len(ref.parts))
@@ -1304,7 +1306,7 @@ def _route_short_form_saved_metric(
     if walked is None:
         return None
     terminal, canonical = walked
-    return terminal, ".".join([*canonical, leaf])
+    return terminal, qualified_reference(*[*canonical, leaf])
 
 
 def _resolve_saved_metric_ref(
@@ -1331,7 +1333,7 @@ def _resolve_saved_metric_ref(
     parts = drop_root_qualifier(
         (node.name,) if isinstance(node, Ref) else node.parts, host.spelling, quoted=dotted_quoting(node),
     )
-    text = ".".join(parts)
+    text = qualified_reference(*parts)
     *hops, leaf = parts
     located = (
         _locate_dotted_saved_metric(
@@ -1380,10 +1382,10 @@ def _reader_spelling(
     try:
         reached = anchor_route(reader=host, anchor=anchor, datasets_by_name=bundle.datasets_by_name, rest=parts[1:])
     except UnresolvableDimensionRelationshipError:
-        return ".".join(parts)
+        return qualified_reference(*parts)
     via = tuple(reached.route)
     walked = _walk_dotted(source_dataset=host, hops=rest, bundle=bundle, via=via) if via or rest else (host, ())
-    return ".".join(parts) if walked is None else ".".join((*walked[1], leaf))
+    return qualified_reference(*parts) if walked is None else qualified_reference(*(*walked[1], leaf))
 
 
 def _locate_dotted_saved_metric(
@@ -1402,7 +1404,7 @@ def _locate_dotted_saved_metric(
         )
     terminal, canonical = walked
     return terminal, (
-        text if canonical == tuple(hops) else ".".join((*canonical, leaf))
+        text if canonical == tuple(hops) else qualified_reference(*(*canonical, leaf))
     )
 
 
@@ -1709,7 +1711,7 @@ def _entry_reads(entries: List[EntryNames]) -> List[List[int]]:
     spellings = [_reference_spellings(e.text) for e in entries]
     return [
         [j for j, other in enumerate(entries) if j != i and other.names and any(
-            _reads_name(parts, quoted=quoted, names=other.names) for parts, quoted in spellings[i])]
+            _reads_name(parts, quoted=quoted, names=other.segments) for parts, quoted in spellings[i])]
         for i in range(len(entries))
     ]
 
@@ -1732,7 +1734,7 @@ def _reference_spellings(text: str) -> List[Tuple[Tuple[str, ...], Tuple[bool, .
     return [*spellings, *(s for arg in quoted_args for s in _reference_spellings(cast(str, arg.value)))]
 
 
-def _reads_name(parts: Tuple[str, ...], *, quoted: Tuple[bool, ...], names: Tuple[str, ...]) -> bool:
+def _reads_name(parts: Tuple[str, ...], *, quoted: Tuple[bool, ...], names: Tuple[Tuple[str, ...], ...]) -> bool:
     try:
         return match_path(parts=parts, declared=names, quoted=quoted) is not None
     except AmbiguousReferenceError:
@@ -1808,18 +1810,19 @@ def _declared_metrics_from_query(
                                              bundle=bundle, names=names, aliases=aliases)
             value = metrics[e.index].declared.bound.value_key
         label = _entry_label(e, query=query)
-        names = names.with_entry(e.names, entry=label, value=value)
+        names = names.with_entry(e.segments, entry=label, value=value)
         declarations[k] = (e, label, value)
     # Two distinct projected names can flatten to one downstream name; detect it before interning.
-    seen_flat: Dict[str, str] = {}
+    seen_flat: Dict[str, Tuple[str, str]] = {}
 
-    def guard(*, flat_name: str, origin: str) -> None:
+    def guard(*, flat_name: str, origin: str, written: Optional[str] = None) -> None:
         prior = seen_flat.get(flat_name)
-        check_stage_flatten_collision(flat_name=flat_name, collides=prior is not None and prior != origin)
-        seen_flat[flat_name] = origin
+        check_stage_flatten_collision(flat_name=flat_name, collides=prior is not None and prior[0] != origin,
+                                      entries=(prior[1], written or origin) if prior is not None else ())
+        seen_flat[flat_name] = (origin, written or origin)
 
     for i in sorted(dims):
-        guard(flat_name=dims[i][1], origin=dims[i][2])
+        guard(flat_name=dims[i][1], origin=dims[i][2], written=(query.dimensions or [])[i].field)
     _claim_result_names([
         *(dims[i][3] for i in sorted(dims)), *(tds[i].claim for i in sorted(tds)),
         *(metrics[i].claim for i in sorted(metrics)),
@@ -1835,7 +1838,7 @@ def _declared_metrics_from_query(
         e, label, value = declarations[k]
         read = (_column_read(metrics[e.index].declared, column_reads).value_key if e.kind == "metric"
                 else _home_reading(value, scope=scope, bundle=bundle))
-        positions = positions.with_entry(e.names, entry=label, value=read)
+        positions = positions.with_entry(e.segments, entry=label, value=read)
     return declared, positions
 
 
@@ -1976,12 +1979,12 @@ def _reference_key(parsed: ParsedExpr, *, value_key: ValueKey, scope: DatasetSco
         return None
     key = value_key.source if isinstance(value_key, TimeTruncKey) else value_key
     saved = None if written_root is not None else _resolve_saved_metric_ref(
-        scope=scope, bundle=bundle, expression=".".join(parsed.parts))
+        scope=scope, bundle=bundle, expression=qualified_reference(*parsed.parts))
     if isinstance(key, (FieldKey, FieldSqlKey)) and saved is None:
         leaf = _operand_leaf(key, scope=scope) or field_leaf(key)
     else:
         leaf = saved[1].name if saved is not None else parsed.parts[-1]
-    return ".".join((*found[0][1].parts, leaf))
+    return qualified_reference(*(*found[0][1].parts, leaf))
 
 
 def _operand_leaf(key: FieldKey | FieldSqlKey, *, scope: DatasetScope) -> Optional[str]:
