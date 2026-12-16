@@ -17,11 +17,15 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+import sqlglot
 from pydantic import BaseModel
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
 
+from slayer.core.errors import DatasetSourceError
+from slayer.core.models import SlayerDataset
+from slayer.core.source_measures import MeasureRelation, UnsupportedMeasureRelation
 from slayer.sql.dialects import SqlDialect
 
 _SELECT_RE = re.compile(r"\bselect\b", re.IGNORECASE)
@@ -61,6 +65,18 @@ def _outside_quotes(s: str, *, read: str | None) -> str:
     return "".join(out)
 
 
+#: A function call written alone: ``name(…)``, the name possibly qualified.
+_BARE_CALL_RE = re.compile(r"[A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)*\s*\(.*\)", re.DOTALL)
+#: ``VALUES (…)``: a query, not a call.
+_VALUES_RE = re.compile(r"values\b", re.IGNORECASE)
+
+
+def _is_bare_call(s: str, *, read: str | None) -> bool:
+    unquoted = _outside_quotes(s, read=read)
+    return (bool(_BARE_CALL_RE.fullmatch(unquoted)) and not _VALUES_RE.match(unquoted)
+            and not _SELECT_RE.search(unquoted))
+
+
 def _looks_like_query(s: str, *, read: str | None) -> bool:
     stripped = s.strip()
     # A quoted identifier segment like "My Select" or `Order Items` is not a query.
@@ -87,11 +103,13 @@ def _structured(parts: list[str]) -> ParsedSource:
 
 def parse_source(source: Any, *, dialect: SqlDialect | None = None) -> ParsedSource:
     """Parse an OSI ``Dataset.source``: a string, an identifier read with ``dialect`` (default: Postgres), or a
-    structured table source."""
+    structured table source; a bare function call raises ``DatasetSourceError``."""
     parts_of = table_identifier(source)
     if parts_of is not None:
         return _structured(parts_of)
     read = dialect.sqlglot_name if dialect else None
+    if _is_bare_call(source.strip(), read=read):
+        raise DatasetSourceError(source=source.strip())
     if _looks_like_query(source, read=read):
         return ParsedSource(is_query=True, query=source.strip())
     try:
@@ -211,6 +229,34 @@ def _exact(part: str) -> str:
     holding an upper-case letter), else as written."""
     inner = part[1:-1]
     return inner if _PLAIN.fullmatch(inner) and any(c.isupper() for c in inner) else part
+
+
+#: Each source's verdict, by (table, query, dialect class): it depends on nothing else.
+_RELATIONS: dict[tuple[str | None, str | None, type], MeasureRelation | UnsupportedMeasureRelation] = {}
+
+
+def _source_relation(
+    *, sql_table: str | None, sql: str | None, dialect: SqlDialect,
+) -> MeasureRelation | UnsupportedMeasureRelation:
+    key = (sql_table, sql, type(dialect))
+    if key not in _RELATIONS:
+        try:
+            tree = exp.to_table(sql_table, dialect=dialect.sqlglot_name) if sql_table else sqlglot.parse_one(
+                sql or "", dialect=dialect.sqlglot_name)
+        except SqlglotError:
+            _RELATIONS[key] = UnsupportedMeasureRelation(
+                reason="its source does not parse as a table name or a query")
+        else:
+            _RELATIONS[key] = dialect.measure_relation(tree)
+    return _RELATIONS[key]
+
+
+def measure_relation_of(dataset: SlayerDataset, *, dialect: SqlDialect) -> MeasureRelation | UnsupportedMeasureRelation:
+    """The measure relation ``dataset``'s source is on ``dialect``'s engine, else why it is not one."""
+    if dataset.source_queries or not (dataset.sql_table or dataset.sql):
+        return UnsupportedMeasureRelation(
+            reason="its source is a query over other datasets, whose values are already evaluated")
+    return _source_relation(sql_table=dataset.sql_table, sql=dataset.sql, dialect=dialect)
 
 
 def resolve_datasource(database: str | None, default: str) -> str:
