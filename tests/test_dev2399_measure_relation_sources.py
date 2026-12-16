@@ -7,20 +7,24 @@ still load, A source that is neither a name nor a query is refused.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from sqlglot.dialects.dialect import Dialect
 
 from slayer.core.enums import DataType
 from slayer.core.errors import AggArgumentError, StoredDocumentLoadError, UnevaluableEntityError
 from slayer.core.errors import DatasetFilterCycleError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, DatasourceConfig, SlayerDataset
+from slayer.inspect.service import InspectService
 from slayer.sql.dialects import dialect_for_ds_type
-from slayer.sql.ossie_source import parse_source
+from slayer.sql import ossie_source
+from slayer.sql.ossie_source import measure_relation_of, parse_source
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import DS as DUCK_DS
 from tests._dev2243_fixtures import document_engine, metric, place_document, store_document
@@ -55,7 +59,8 @@ async def _warning(engine: Any, name: str = "revenue", *, dataset: str = "orders
 # A source that is neither a name nor a query
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("ds_type", ALL_TYPES)
-@pytest.mark.parametrize("source", [BARE_CALL, "my_tvf(1, 2)", "  FLATTEN(input => x)  "])
+@pytest.mark.parametrize("source", [BARE_CALL, "my_tvf(1, 2)", "  FLATTEN(input => x)  ", "my_tvf('select')",
+                                    "my_tvf('a', 'it''s select * from x')"])
 def test_parse_source_refuses_a_bare_call_on_every_dialect(ds_type: str, source: str) -> None:
     dialect = dialect_for_ds_type(ds_type)
     with pytest.raises(_source_error()) as info:
@@ -63,6 +68,25 @@ def test_parse_source_refuses_a_bare_call_on_every_dialect(ds_type: str, source:
     message = str(info.value)
     assert source.strip() in message
     assert f"SELECT * FROM {source.strip()}" in message
+
+
+#: The datasource types whose string literals take a backslash escape.
+BACKSLASH_TYPES = tuple(t for t in ALL_TYPES if "\\" in Dialect.get_or_raise(
+    dialect_for_ds_type(t).sqlglot_name).tokenizer_class.STRING_ESCAPES)
+
+
+@pytest.mark.parametrize("ds_type", BACKSLASH_TYPES)
+def test_a_backslash_escaped_quote_stays_inside_its_literal(ds_type: str) -> None:
+    dialect = dialect_for_ds_type(ds_type)
+    with pytest.raises(_source_error()):
+        parse_source(r"my_tvf('it\'s select * from x')", dialect=dialect)
+
+
+@pytest.mark.parametrize("source", ["my_tvf('''it's select''')", 'my_tvf("""a "b" select""")'])
+def test_a_bigquery_triple_quoted_literal_is_one_literal(source: str) -> None:
+    dialect = dialect_for_ds_type("bigquery")
+    with pytest.raises(_source_error()):
+        parse_source(source, dialect=dialect)
 
 
 @pytest.mark.parametrize("ds_type", ALL_TYPES)
@@ -84,6 +108,16 @@ def test_a_values_source_is_a_query_not_a_bare_call(ds_type: str, source: str) -
 def test_a_quoted_name_holding_parentheses_is_still_a_name() -> None:
     parsed = parse_source('sales."orders(2024)"', dialect=dialect_for_ds_type("postgres"))
     assert (parsed.is_query, parsed.table) == (False, "orders(2024)")
+
+
+def test_the_source_verdicts_kept_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ossie_source, "_RELATIONS", OrderedDict())
+    monkeypatch.setattr(ossie_source, "_RELATIONS_CACHE_SIZE", 2)
+    dialect = dialect_for_ds_type("bigquery")
+    sources = [f"SELECT * FROM GRAPH_EXPAND('ds.g{i}')" for i in range(3)]
+    for source in sources:
+        measure_relation_of(native_orders(sql=source), dialect=dialect)
+    assert [key[1] for key in ossie_source._RELATIONS] == sources[1:]
 
 
 async def test_a_bare_table_function_source_is_refused_at_store(tmp_path: Path) -> None:
@@ -277,6 +311,7 @@ async def test_a_failed_catalog_read_keeps_an_unrelated_planning_error() -> None
         with pytest.raises(errors_name("UnknownReferenceError")) as info:
             await engine.execute(query)
     assert "orders.nope" in str(info.value)
+    assert [r for c in clients for r in c.described] == [_relation()]
     assert all(c.executed == [] for c in clients)
 
 
@@ -289,6 +324,26 @@ async def test_the_metric_type_comes_from_the_catalog() -> None:
         described = await engine.describe_slayer_sql(text, data_source=DS)
     assert planned == [DataType.FLOAT, DataType.INTEGER]
     assert [c.datatype for c in described] == [DataType.FLOAT, DataType.INTEGER]
+
+
+async def _inspected_revenue(*, fail: bool) -> str:
+    async with catalog_engine(documents=(graph_document(),), fail=fail) as (engine, _):
+        service = InspectService(storage=engine.storage, engine=engine)
+        return await service.inspect(reference=f"{DS}.orders.revenue", entity_type="metric", compact=False)
+
+
+async def test_inspect_shows_the_catalog_type_of_a_source_measure_metric() -> None:
+    """Spec scenario: The metric's type comes from the catalog (inspect)."""
+    shown = await _inspected_revenue(fail=False)
+    assert f"Type: {DataType.FLOAT.value}" in shown
+    assert "Warning" not in shown
+
+
+async def test_inspect_warns_when_the_catalog_cannot_be_read() -> None:
+    shown = await _inspected_revenue(fail=True)
+    assert "Type: " not in shown
+    assert "> Warning: Metric 'revenue' is shown without its type" in shown
+    assert GRAPH in shown
 
 
 # --------------------------------------------------------------------------- #
@@ -333,12 +388,13 @@ async def test_an_unreachable_catalog_at_save_defers_the_check() -> None:
     async with catalog_engine(fail=True) as (engine, clients):
         await engine.save_dataset(bad)
         stored = await engine.storage.get_dataset("orders", data_source=DS)
-    assert stored is not None
-    assert [m.name for m in stored.metrics] == ["bad"]
-    assert [r for c in clients for r in c.described] == [_relation()]
-    async with catalog_engine(datasets=(bad,)) as (engine, _):
+        assert [r for c in clients for r in c.described] == [_relation()]
+        for client in clients:
+            client.fail = False
         with pytest.raises(AggArgumentError) as info:
             await engine.execute({"population": "orders", "metrics": ["orders.bad"]})
+    assert stored is not None
+    assert [m.name for m in stored.metrics] == ["bad"]
     assert "bad" in str(info.value)
     assert "Orders_amount" in str(info.value)
 
@@ -355,6 +411,11 @@ async def test_a_save_without_a_client_skips_the_live_check(tmp_path: Path) -> N
 def _with_field(name: str, expression: str, **extra: Any) -> SlayerDataset:
     base = native_orders()
     return base.model_copy(update={"fields": [*base.fields, DatasetField(name=name, expression=expression, **extra)]})
+
+
+def _with_filtered(name: str, expression: str) -> SlayerDataset:
+    """``orders`` with field ``name`` over ``expression`` whose own ``filter`` reads the measure."""
+    return _with_field(name, expression, datatype=DataType.FLOAT, filter=f"{MEASURE} > 0")
 
 
 def _measure_column(**extra: Any) -> DatasetField:
@@ -375,6 +436,8 @@ SAVED_READERS: list[tuple[str, SlayerDataset, str]] = [
     ("derived_field", _with_field("rev", MEASURE).model_copy(update={"fields": [
         *_with_field("rev", MEASURE).fields, DatasetField(name="rev2", expression="orders.rev * 2")]}), "rev"),
     ("filter", native_orders(filters=[f"{MEASURE} > 100"]), f"{MEASURE} > 100"),
+    ("physical_field_filter", _with_filtered("paid", "Orders_amount"), "paid"),
+    ("derived_field_filter", _with_filtered("paid", "Orders_amount * 2"), "paid"),
     # Native text is read in the datasource's dialect: BigQuery's backticks quote an identifier.
     ("backtick_filter", native_orders(filters=[f"`{MEASURE}` > 100"]), f"`{MEASURE}` > 100"),
     ("backtick_field", _bigquery_native("rev", f"`{MEASURE}` * 2"), "rev"),
@@ -436,6 +499,10 @@ QUERIED_READERS: list[tuple[str, SlayerDataset, dict[str, Any]]] = [
         *_with_field("rev", MEASURE).fields, DatasetField(name="rev2", expression="orders.rev * 2")]}),
      {"population": "orders", "dimensions": ["orders.rev2"]}),
     ("filter", native_orders(filters=[f"{MEASURE} > 100"]), REVENUE_Q),
+    ("physical_field_filter", _with_filtered("paid", "Orders_amount"),
+     {"population": "orders", "metrics": ["sum(orders.paid)"]}),
+    ("derived_field_filter", _with_filtered("paid", "Orders_amount * 2"),
+     {"population": "orders", "metrics": ["sum(orders.paid)"]}),
     ("backtick_filter", native_orders(filters=[f"`{MEASURE}` > 100"]), REVENUE_Q),
     ("backtick_field", _bigquery_native("rev", f"`{MEASURE}` * 2"), {"population": "orders", "dimensions": ["orders.rev"]}),
     ("metric", native_orders(metrics=[("s", f"SUM(source.{MEASURE})")]),

@@ -64,8 +64,8 @@ async def test_a_filter_on_the_metric_reads_the_measure_with_agg() -> None:
     sql = await _sql({**BY_REGION, "filters": ["orders.revenue > 100"]})
     assert any(lit.this == "100" for lit in parsed(sql).find_all(exp.Literal)), sql
     assert_reads_measure(sql, count=None)
-    for where in parsed(sql).find_all(exp.Where):
-        bare = [c for c in where.find_all(exp.Column) if c.name == MEASURE and not c.find_ancestor(*_agg_types())]
+    for clause in parsed(sql).find_all(exp.Where, exp.Having):
+        bare = [c for c in clause.find_all(exp.Column) if c.name == MEASURE and not c.find_ancestor(*_agg_types())]
         assert bare == [], sql
 
 
