@@ -1,6 +1,6 @@
 [project]
 name = "motley-slayer"
-version = "2.3.0"
+version = "2.3.1"
 description = "An expressive, embeddable semantic layer for AI agents and humans"
 requires-python = ">=3.11"
 license = "MIT"
@@ -36,7 +36,8 @@ sqlglot = {version = ">=30.17,<30.18", extras = ["c"]}
 sqlalchemy = ">=2.0.43,<2.1"
 greenlet = ">=1"
 pydantic = ">=2.12"
-pyparsing = ">=3.1"
+# The Mode-B grammar is fast only on 3.3.3: every other release has a recursive infix_notation (DEV-2689 lifts this).
+pyparsing = ">=3.3.3,<3.3.4"
 python-dateutil = ">=2.8"
 typing-extensions = ">=4.5"
 pyyaml = ">=6.0"
