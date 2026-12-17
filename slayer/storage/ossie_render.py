@@ -644,7 +644,7 @@ class OssieRenderer:
             osi_field["description"] = description
         if datatype:
             osi_field["datatype"] = datatype
-        if stored.ai_context:
+        if stored.ai_context is not None:
             osi_field["ai_context"] = ai_context_json(stored.ai_context)
         payload = ext.FieldPayload(entity=field.name, field=ext.FieldContent(
             expression=field.expression, filter=field.filter, datatype=stored.datatype, hidden=stored.hidden,
@@ -1074,7 +1074,7 @@ class OssieRenderer:
             entity["description"] = description
         if slayer_metric.datatype is not None and slayer_metric.datatype.value in OSSIE_DATATYPES:
             entity["datatype"] = slayer_metric.datatype.value
-        if slayer_metric.ai_context:
+        if slayer_metric.ai_context is not None:
             entity["ai_context"] = ai_context_json(slayer_metric.ai_context)
         payload = ext.MetricPayload(entity=metric.name, dataset=metric.home, metric=slayer_metric.model_copy(
             update={"meta": slayer_meta(slayer_metric.meta)}))
@@ -1104,7 +1104,7 @@ class OssieRenderer:
         description = explicit_description(dataset.description, ai_context_json(dataset.ai_context))
         if description:
             entity["description"] = description
-        if dataset.ai_context:
+        if dataset.ai_context is not None:
             entity["ai_context"] = ai_context_json(dataset.ai_context)
         if ds.osi_fields:
             entity["fields"] = list(ds.osi_fields.values())
@@ -1129,7 +1129,7 @@ class OssieRenderer:
         if rel.cardinality is not None:
             entity["cardinality"] = rel.cardinality
         declared = rel.declaration.relationship
-        if declared.ai_context:
+        if declared.ai_context is not None:
             entity["ai_context"] = ai_context_json(declared.ai_context)
         declaration = rel.declaration.model_copy(
             update={"relationship": declared.model_copy(update={"meta": slayer_meta(declared.meta)})})
