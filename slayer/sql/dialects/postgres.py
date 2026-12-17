@@ -120,7 +120,7 @@ _PROFILED_FUNCTIONS = frozenset({"json_value", "regexp_count"})
 #: The element-set subquery's one relation: a fixed name, so every copy of the expression reads alike.
 _SET_RELATION = "__slayer_s"
 _CANONICAL_ARRAYS_BY_KIND = {
-    TypeKind.TEXT: "TEXT[]", TypeKind.INT: "BIGINT[]", TypeKind.DOUBLE: "DOUBLE PRECISION[]",
+    TypeKind.TEXT: "TEXT[]", TypeKind.INT: "BIGINT[]", TypeKind.DECIMAL: "NUMERIC[]", TypeKind.DOUBLE: "DOUBLE PRECISION[]",
     TypeKind.BOOLEAN: "BOOLEAN[]", TypeKind.DATE: "DATE[]", TypeKind.TIMESTAMP: "TIMESTAMP[]",
 }
 _CANONICAL_ARRAYS = {t: _CANONICAL_ARRAYS_BY_KIND[t.kind] for t in DataType if t.kind in _CANONICAL_ARRAYS_BY_KIND}

@@ -159,10 +159,10 @@ def test_no_schema_yet_on_the_request_span(otel_env: OtelCapture, shop: YAMLStor
 def test_a_value_its_type_cannot_represent(otel_env: OtelCapture, tmp_path: Path) -> None:
     storage = build_shop(tmp_path)
     with transaction(str(tmp_path / "shop.db")) as con:
-        con.execute("UPDATE orders SET amount = 'secret-text' WHERE id = 1")
+        con.execute("UPDATE orders SET status = 'secret-text' WHERE id = 1")
     dataset = orders_dataset()
     asyncio.run(storage.save_dataset(dataset.model_copy(update={
-        "fields": [*dataset.fields, DatasetField(name="ratio", datatype=DataType.FLOAT, expression="amount")]})))
+        "fields": [*dataset.fields, DatasetField(name="ratio", datatype=DataType.FLOAT, expression="status")]})))
     body = gql(serving(create_app(storage=storage)), "{ shop { orders(where: {id: {eq: 1}}) { id ratio } } }").json()
     assert body["data"]["shop"]["orders"] == [{"id": 1, "ratio": None}]
     assert otel_env.attributes("slayer.request")["error.type"] == "INTERNAL"

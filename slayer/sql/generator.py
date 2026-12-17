@@ -1556,7 +1556,8 @@ class SQLGenerator:
             value=None if is_star else self._resolve_value_ast(spec),
             # A parameter is read like the aggregated value (a boolean as its integer).
             bindings={
-                name: aggregate_input(value=kwarg.value, aggregation=spec.aggregation, input_type=kwarg.input_type)
+                name: aggregate_input(value=kwarg.value, aggregation=spec.aggregation, input_type=kwarg.input_type,
+                                      dialect=self._dialect)
                 for name, kwarg in spec.agg_kwargs.items()
             },
             input_type=spec.input_type,
@@ -5879,7 +5880,7 @@ class SQLGenerator:
             )
 
         if op == "cumsum":
-            return _over(exp.Sum(this=metric), order=time_order)
+            return _over(self._dialect.build_sum(metric, data_type=slot.type), order=time_order)
         if op == "lag":
             n = abs(_normalise_periods(kwarg_map.get("periods", 1)))
             return _over(

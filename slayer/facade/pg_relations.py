@@ -210,6 +210,8 @@ PG14_TYPES: tuple[tuple[int, str, int, bool, str, str, str, str, int, int], ...]
     (1115, '_timestamp', -1, False, 'b', 'A', 'd', 'x', 1114, 0),
     (1184, 'timestamptz', 8, True, 'b', 'D', 'd', 'p', 0, 1185),
     (1185, '_timestamptz', -1, False, 'b', 'A', 'd', 'x', 1184, 0),
+    (1700, 'numeric', -1, False, 'b', 'N', 'i', 'm', 0, 1231),
+    (1231, '_numeric', -1, False, 'b', 'A', 'i', 'x', 1700, 0),
     (2277, 'anyarray', -1, False, 'p', 'P', 'd', 'x', 0, 0),
 )
 #: ``format_type``'s name for each type OID it names; an array is its element's name and ``[]``.

@@ -85,6 +85,7 @@ from tests._dev2018_fixtures import (
     with_granularities as logical_type_granularities,
 )
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
+from tests._exact_decimal_fixtures import big_dataset, check_decimal_scenarios, decimal_statements
 
 pytest.importorskip("testcontainers.trino")
 pytest.importorskip("trino.sqlalchemy")
@@ -1596,3 +1597,18 @@ def test_json_column_cells_are_the_servers_json_text(trino_container) -> None:
             _ds_config(trino_container, schema),
             "SELECT JSON '{\"a\":1}' AS o, JSON 'null' AS jn, CAST(NULL AS JSON) AS sn",
         )
+
+
+# ---------------------------------------------------------------------------
+# Exact decimals (spec: queries/exact-decimals)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def trino_decimals_env(trino_container, tmp_path):
+    with _seeded_schema(trino_container, decimal_statements("trino")) as schema:
+        storage = _storage(str(tmp_path), _ds_config(trino_container, schema), [big_dataset(data_source=_DS)])
+        yield SlayerQueryEngine(storage=storage)
+
+
+@pytest.mark.integration
+async def test_decimals_are_exact_trino(trino_decimals_env: SlayerQueryEngine) -> None:
+    await check_decimal_scenarios(trino_decimals_env, dialect="trino")

@@ -381,6 +381,7 @@ def _nth_value(key: WindowKey) -> ValueKey:
 
 class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     enforces_unique_keys: ClassVar[bool] = True
+    round_keeps_scale: ClassVar[bool] = True
     sqlglot_name: str = "tsql"
     decimal_text_exponent: ClassVar[bool] = False
     native_lists: ClassVar[bool] = False

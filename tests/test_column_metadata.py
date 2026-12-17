@@ -159,6 +159,13 @@ async def test_two_coercions_of_one_sum(engine: SlayerQueryEngine, dialect: str)
     assert row["as_dec"] == AMOUNT_SUM
     assert resp.sql is not None
     casts = _sum_casts(resp.sql, dialect=dialect)
+    if dialect == "sqlite":  # the Decimal coercion is the registered fixed-decimal cast
+        calls = [f for f in sqlglot.parse_one(resp.sql, dialect=dialect).find_all(exp.Anonymous)
+                 if f.name.lower() == "slayer_cast_decimal" and f.find(exp.Sum)]
+        assert (len(casts), len(calls)) == (1, 1)
+        assert casts[0].find_ancestor(exp.Anonymous) is None
+        assert calls[0].find_ancestor(exp.Cast) is None
+        return
     assert len(casts) == 2
     assert casts[0].to != casts[1].to
     assert not any(c.find_ancestor(exp.Cast) and c.find_ancestor(exp.Cast) in casts for c in casts)

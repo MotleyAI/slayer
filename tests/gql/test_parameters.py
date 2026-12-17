@@ -250,10 +250,10 @@ def test_a_builtin_with_an_argument(client: TestClient) -> None:
     [row] = _orders(client, "orders { aggregate { percentile { amount } median: percentile(p: 0.5) { amount } "
                             "percentile_disc(p: 0.5) { amount } } }")
     got = [row["aggregate"][k]["amount"] for k in ("percentile", "median", "percentile_disc")]
-    assert got == [175.0, 35.0, 30.0]
+    assert [float(v) for v in got] == [175.0, 35.0, 30.0]
     [want] = _rest(client, "percentile(orders.amount)", "percentile(orders.amount, p=0.5)",
                    "percentile_disc(orders.amount, p=0.5)")
-    assert got == [float(v) for v in want]
+    assert [float(v) for v in got] == [float(v) for v in want]
 
 
 def test_a_field_argument(client: TestClient, runs: list[dict[str, Any]]) -> None:
@@ -266,7 +266,7 @@ def test_a_field_argument(client: TestClient, runs: list[dict[str, Any]]) -> Non
     assert run["variables"] == {}
     [want] = _rest(client, *metrics)
     got = [row["aggregate"][k]["amount"] for k in ("weighted_avg", "per_unit", "by_id")]
-    assert got == pytest.approx([float(v) for v in want])
+    assert [float(v) for v in got] == pytest.approx([float(v) for v in want])
 
 
 def test_a_field_argument_through_a_relationship(client: TestClient, runs: list[dict[str, Any]]) -> None:
@@ -435,7 +435,7 @@ def _value(client: TestClient, function: str, *, call: str, arguments: str = "")
     """The ``amount`` of ``function`` under ``aggregate`` equals ``POST /query`` for ``call``."""
     [row] = _orders(client, "orders { aggregate { %s%s { amount } } }" % (function, arguments))
     [[want]] = _rest(client, call)
-    assert row["aggregate"][function]["amount"] == pytest.approx(float(want))
+    assert float(row["aggregate"][function]["amount"]) == pytest.approx(float(want))
 
 
 @_DATABASES

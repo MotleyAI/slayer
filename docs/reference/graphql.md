@@ -116,8 +116,8 @@ Field types follow the model's data types:
 | other, or a field or metric with no data type | `Value` | the value's JSON form |
 
 A saved metric or a function under `aggregate` is typed from the value its query returns, not from the field's data
-type. On the demo, `sum { order_total }` is `Decimal` and `avg { order_total }` is `Float`, because the engine computes
-an average as a floating-point number.
+type. Over a `Decimal` field, `sum` and `max` are `Decimal` and `avg` is `Float`, because the engine computes an average
+as a floating-point number; a metric declared `Decimal` is `Decimal`.
 
 A `Value` field is filtered with `ValueFilter`. Its operand keeps its JSON type: `note: {eq: "007"}` compares with the
 text `007`, and `note: {eq: 7}` with the number 7. A value that a field's type cannot represent, such as text in a
