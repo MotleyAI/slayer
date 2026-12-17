@@ -13,9 +13,11 @@ import pytest_asyncio
 from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
+from slayer.core.errors import DimensionTypeError
+from slayer.core.query import FieldRef, field_ref_of
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dataset_access_fixtures import mcp_text
-from tests._dev2243_fixtures import DS, SALES, document_engine
+from tests._dev2243_fixtures import DS, SALES, dataset, document_engine, document_text, field
 from tests._dev2696_fixtures import (
     AMOUNTS, BACKENDS, CLASSES, CUSTOMER_OF, DOTTED, FULL_NAME_OF, ORDER_IDS, class_field, class_ref, names_engine,
     non_null, ordered_rows, quoted, rows,
@@ -68,6 +70,12 @@ async def _dimension(engine: SlayerQueryEngine, cls: str) -> None:
     assert _values(response, response.columns[0]) == _expected(CLASSES[cls][1])
 
 
+async def _bare_dimension(engine: SlayerQueryEngine, cls: str) -> None:
+    response = await engine.execute({"population": "My Orders", "dimensions": [
+        {"field": quoted(class_field(cls)), "alias": "v"}], "metrics": [{"metric": 'count("My Orders".*)', "alias": "n"}]})
+    assert _values(response, "v") == _expected(CLASSES[cls][1])
+
+
 async def _metric(engine: SlayerQueryEngine, cls: str) -> None:
     assert await _first(engine, {"metrics": [{"metric": f"count({class_ref(cls)})", "alias": "n"}]}) == len(
         non_null(cls))
@@ -117,7 +125,7 @@ async def _slayer_sql(engine: SlayerQueryEngine, cls: str) -> None:
 
 
 POSITIONS: dict[str, Callable[[SlayerQueryEngine, str], Any]] = {
-    "dimension": _dimension, "metric": _metric, "filter": _filter, "order": _order, "partition_by": _partition_by,
+    "dimension": _dimension, "bare_dimension": _bare_dimension, "metric": _metric, "filter": _filter, "order": _order, "partition_by": _partition_by,
     "relationship_path": _relationship_path, "dataset_metric": _dataset_metric, "model_metric": _model_metric,
     "slayer_sql": _slayer_sql,
 }
@@ -151,6 +159,30 @@ async def test_a_dotted_name_and_a_path_stay_apart(backend: str) -> None:
                                                      {"field": "orders.amount.usd", "alias": "path"}]})
     assert sorted((r["id"], _plain(r["field"]), _plain(r["path"])) for r in response.data) == [
         ("O1", 110.0, 90.0), ("O2", 220.0, 180.0), ("O3", 55.0, 45.0), ("O4", 330.0, 270.0)]
+
+
+def test_a_dotted_field_reference_round_trips() -> None:
+    ref = field_ref_of('"x.y"')
+    assert ref is not None
+    assert FieldRef.model_validate(ref.model_dump()).parts == ("x.y",)
+
+
+@MODULE_LOOP
+async def test_a_dotted_alias_never_reads_as_a_path(engine: SlayerQueryEngine) -> None:
+    """An order key ``orders.total_revenue`` reads the saved metric, not a column aliased ``orders.total_revenue``."""
+    response = await engine.execute({
+        "population": "orders", "dimensions": [{"field": "orders.customer_id", "alias": "c"}],
+        "metrics": [{"metric": "-sum(orders.amount)", "alias": "orders.total_revenue"}],
+        "order": [{"field": "orders.total_revenue", "direction": "asc"}]})
+    assert response.data[0]["c"] == "C2"
+
+
+async def test_an_opaque_dotted_field_is_refused_as_a_dimension() -> None:
+    blobs = document_text(name="blobs", datasets=[dataset("t", source="my_orders", primary_key=["order_id"], fields=[
+        field("order_id"), field("p.q", quoted("x.y"), datatype="Opaque")])])
+    async with names_engine(documents=(blobs,)) as eng:
+        with pytest.raises(DimensionTypeError):
+            await eng.execute({"population": "t", "dimensions": ['t."p.q"'], "metrics": ["count(t.*)"]})
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

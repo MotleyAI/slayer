@@ -27,7 +27,7 @@ from slayer.core.models import SlayerDataset
 from slayer.core.syntax import (
     AggCall, DottedRef, Literal, NamedArg, Ref, ScalarCall, StarSource, TransformCall, WindowCall, _BaseNode, drop_root_hop,
     dotted_quoting, keyword_spelling, map_refs, parse_expr, parse_template, quote_blind_metric_text, reference_spans,
-    root_relative, walk_parsed, walk_references,
+    rebased_ref, root_relative, walk_parsed, walk_references,
 )
 from slayer.core.time_spine import TIME_SPINE_DATASET, TIME_SPINE_FIELD, is_spine_spelling
 from slayer.core.warnings import DeprecatedInputWarning
@@ -818,13 +818,7 @@ def _old_metric_field_name(text: str, *, root: Optional[str], aliases: Sequence[
     head = _old_common_prefix(paths)
 
     def rebased(ref: Ref | DottedRef) -> Any:
-        if not isinstance(ref, DottedRef):
-            return ref
-        rest = ref.parts[len(head):]
-        if rest == ("*",):
-            return StarSource()
-        return Ref(name=rest[0], evaluated=ref.evaluated) if len(rest) == 1 else DottedRef(
-            parts=rest, evaluated=ref.evaluated)
+        return rebased_ref(ref, ref.parts[len(head):]) if isinstance(ref, DottedRef) else ref
 
     name = _old_expression_alias(_old_over_leaf(map_refs(parsed, rebased) if head else parsed))
     return _old_flat((*head, *name.split(".")), root=root)

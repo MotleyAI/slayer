@@ -10,12 +10,15 @@ from datetime import UTC, datetime
 
 import pytest
 
+from slayer.live_schema.ingestion import _entity_ref_exists
 from slayer.memories.models import Memory
 from slayer.memories.service import MemoryService
 from slayer.search.service import SearchService
+from slayer.storage.access_filtered import entity_dataset
+from slayer.storage.stored_datasource import raw_memory_datasource
 from tests._dataset_access_fixtures import mcp_text
-from tests._dev2243_fixtures import DS, STORAGES
-from tests._dev2696_fixtures import CLASSES, DOTTED, names_engine, quoted
+from tests._dev2243_fixtures import DS, STORAGES, dataset, document_text, field
+from tests._dev2696_fixtures import CLASSES, DOTTED, NAMES, names_engine, quoted
 
 #: The stored Memory version every memory written before this change carries.
 PRE_MEMORY_VERSION = 17
@@ -80,6 +83,67 @@ async def test_a_memory_on_a_non_regular_name_links_its_printed_reference() -> N
                                                  linked_entities=[f'{DS}."My Orders"."x.y"'])
     assert by_query.resolved_entities == [ORDER_TOTAL]
     assert by_reference.resolved_entities == [f'{DS}."My Orders"."x.y"']
+
+
+async def test_a_memory_query_aggregating_a_dotted_name_links_it() -> None:
+    async with names_engine() as eng:
+        saved = await MemoryService(storage=eng.storage).save_memory(
+            learning="x.y is a ratio.", linked_entities={"population": "My Orders",
+                                                         "metrics": ['sum("My Orders"."x.y")']})
+    assert f'{DS}."My Orders"."x.y"' in saved.resolved_entities
+
+
+def test_an_entity_id_reads_a_dotted_dataset_name_as_one_segment() -> None:
+    entity = f'{DS}."orders.v1".amount'
+    assert entity_dataset(entity) == (DS, "orders.v1")
+    assert raw_memory_datasource({"entities": [entity]}, identities=[(DS, "orders.v1"), ("other", "z")]) == DS
+
+
+async def test_an_entity_id_of_a_dotted_field_still_exists() -> None:
+    async with names_engine() as eng:
+        assert await _entity_ref_exists(entity=f'{DS}."My Orders"."x.y"', storage=eng.storage) is True
+
+
+#: ``stars`` declares a field named ``*`` reading ``amount``.
+STARS = document_text(name="stars", datasets=[dataset("stars", source="my_orders", primary_key=["order_id"], fields=[
+    field("order_id"), field("*", "amount", datatype="Float")])])
+
+
+async def test_a_field_named_star_is_a_name_not_a_wildcard() -> None:
+    async with names_engine(documents=(NAMES, STARS)) as eng:
+        response = await eng.execute({"metrics": [{"metric": 'sum(stars."*")', "alias": "s"}]})
+        saved = await MemoryService(storage=eng.storage).save_memory(
+            learning="Star is the amount.", linked_entities={"population": "stars", "metrics": ['sum(stars."*")']})
+        inspected = await mcp_text(eng.storage, "inspect", reference=f'{DS}.stars."*"', entity_type="field",
+                                   compact=False)
+    assert [r["s"] for r in response.data] == [650.0]
+    assert f'{DS}.stars."*"' in saved.resolved_entities
+    assert "not found" not in inspected.lower()
+
+
+# --------------------------------------------------------------------------- #
+# Readers of the references SLayer prints
+# --------------------------------------------------------------------------- #
+async def test_inspect_reads_a_quoted_semantic_model_and_model_metric_id() -> None:
+    odd_model = document_text(name="Sales Model", datasets=[dataset("Odd", source="my_orders",
+                                                                    primary_key=["order_id"], fields=[field("order_id")])])
+    async with names_engine(documents=(NAMES, odd_model)) as eng:
+        model = await mcp_text(eng.storage, "inspect", reference=f'{DS}."Sales Model"', entity_type="semantic_model")
+        metric = await mcp_text(eng.storage, "inspect", reference=f'{DS}."Rev / Customer"', entity_type="metric")
+    assert "names no semantic model" not in model
+    assert "Odd" in model
+    assert "Rev / Customer" in metric
+    assert "not found" not in metric.lower()
+
+
+async def test_recommend_reads_non_regular_names() -> None:
+    async with names_engine() as eng:
+        by_field = await eng.recommend_population(['customers."Full Name"'], data_source=DS)
+        hinted = await eng.recommend_population(['"My Orders"."Order Total"'], data_source=DS, root_hint='"My Orders"')
+        row_count = await eng.recommend_population([f"count({DS}.orders.*)"], data_source=DS)
+    assert by_field.population == "customers"
+    assert hinted.population == "My Orders"
+    assert [p.path for p in row_count.item_paths] == ["count(orders.*)"]
 
 
 @pytest.mark.parametrize("kind", STORAGES)

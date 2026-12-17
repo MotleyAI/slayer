@@ -11,6 +11,7 @@ import re
 import warnings
 from collections.abc import AsyncGenerator, Generator, Sequence
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 import pydantic
@@ -18,12 +19,14 @@ import pytest
 import pytest_asyncio
 
 from slayer.core.errors import NameCollisionError, OssieQueryError
+from slayer.core.models import DatasourceConfig
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, TimeDimension
 from slayer.core.warnings import SlayerWarning
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.sql.naming import fold_name
+from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2217_fixtures import STRICT
-from tests._dev2243_fixtures import DS, dataset, document_text, field, relationship
+from tests._dev2243_fixtures import DS, dataset, document_text, field, relationship, store_document
 from tests._dev2696_fixtures import BACKENDS, DOTTED, FULL_NAME_OF, names_engine, ordered_rows, quoted, reader, rows
 from tests._module_engines import MODULE_LOOP, checked
 
@@ -396,3 +399,34 @@ async def test_a_stored_query_is_migrated_silently(engine: SlayerQueryEngine) ->
     assert [r["id"] for r in response.data] == ["O3", "O1", "O2", "O4"]
     assert [str(w.message) for w in caught if issubclass(w.category, FutureWarning)] == []
     assert [w for w in response.warnings if "3.0" in w.human_message()] == []
+
+
+def _odd_source(*, dotted: bool) -> str:
+    """``t`` reads table ``t%1``, whose columns hold ``%``, ``"`` and, with ``dotted``, ``.``."""
+    fields = [field("id"), field("d", quoted("Discount %"), datatype="Integer"), field("q", quoted('say "hi"')),
+              *([field("xy", quoted("x.y"), datatype="Integer")] if dotted else [])]
+    return document_text(name="odd", datasets=[dataset("t", source="t%1", primary_key=["id"], fields=fields)])
+
+
+# A BigQuery column name holds no dot.
+@pytest.mark.parametrize(("ds_type", "physical", "encoded"), [
+    ("mssql", ["[t%1]", "t.[Discount %]", "t.[x.y]", 't.[say "hi"]'], ["[t___d]", "[t___xy]", "[a___b%25]"]),
+    ("bigquery", ["`t%1`", "t.`Discount %`", 't.`say "hi"`'], ["`t___d`", "`a___b%25`"]),
+])
+async def test_an_encoding_dialect_keeps_physical_names(
+    tmp_path: Path, ds_type: str, physical: list[str], encoded: list[str],
+) -> None:
+    """Only the names SLayer introduces are encoded; a source table or column is read as named."""
+    dotted = ds_type == "mssql"
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    await storage.save_datasource(DatasourceConfig(name=DS, type=ds_type, host="h", database="p.ds"))
+    await store_document(storage, _odd_source(dotted=dotted), data_source=DS)
+    engine = SlayerQueryEngine(storage=storage)
+    try:
+        response = await engine.execute({"population": "t", "dimensions": ["t.d", "t.q", *(["t.xy"] if dotted else [])],
+                                         "metrics": [{"metric": "count(t.*)", "alias": "a.b%"}]}, dry_run=True)
+    finally:
+        await engine.aclose()
+    assert response.sql is not None
+    assert [s for s in physical if s not in response.sql] == [], response.sql
+    assert [s for s in encoded if s not in response.sql] == [], response.sql

@@ -36,6 +36,7 @@ from tests._dev1965_fixtures import (
     q,
 )
 from tests._engine_helpers import _engine_generate
+from tests._name_encoding import encoded_sql
 
 
 def test_tsql_sqlglot_name() -> None:
@@ -280,7 +281,7 @@ async def test_tsql_hoisted_ctes_keep_dependency_order() -> None:
 def test_tsql_rewrite_emitted_sql_mangles_single_dot_alias() -> None:
     """``[a.b]`` becomes ``[a___b]``."""
     sql = "SELECT 1 AS [orders.id] FROM t ORDER BY [orders.id] ASC"
-    out = TsqlDialect().rewrite_emitted_sql(sql)
+    out = encoded_sql(TsqlDialect(), sql)
     assert "[orders___id]" in out
     assert "[orders.id]" not in out
 
@@ -288,7 +289,7 @@ def test_tsql_rewrite_emitted_sql_mangles_single_dot_alias() -> None:
 def test_tsql_rewrite_emitted_sql_multi_hop_alias() -> None:
     """Multi-hop dotted aliases like ``[a.b.c]`` become ``[a___b___c]``."""
     sql = "SELECT 1 AS [orders.products.category]"
-    out = TsqlDialect().rewrite_emitted_sql(sql)
+    out = encoded_sql(TsqlDialect(), sql)
     assert "[orders___products___category]" in out
 
 
@@ -306,7 +307,7 @@ def test_tsql_rewrite_emitted_sql_leaves_brackets_with_spaces_untouched() -> Non
 
 def test_tsql_rewrite_emitted_sql_mangles_any_dotted_alias() -> None:
     """A dotted alias is mangled whatever characters its names hold."""
-    assert TsqlDialect().rewrite_emitted_sql("SELECT 1 AS [café.metric]") == "SELECT 1 AS [café___metric]"
+    assert encoded_sql(TsqlDialect(), "SELECT 1 AS [café.metric]") == "SELECT 1 AS [café___metric]"
 
 
 def test_tsql_rewrite_emitted_sql_idempotent_on_already_mangled() -> None:
@@ -316,13 +317,9 @@ def test_tsql_rewrite_emitted_sql_idempotent_on_already_mangled() -> None:
 
 
 def test_tsql_rewrite_emitted_sql_false_positive_on_user_bracketed_dotted_path() -> None:
-    """Characterisation: a user-authored ``[my_schema.my_table]`` does get mangled."""
+    """A user-authored ``[my_schema.my_table]`` names a physical table: it is read as written."""
     sql = "SELECT col FROM [my_schema.my_table]"
-    out = TsqlDialect().rewrite_emitted_sql(sql)
-    # Documented constraint: word-only bracketed dotted paths get mangled.
-    assert out == "SELECT col FROM [my_schema___my_table]", (
-        f"Documented constraint changed: {out}"
-    )
+    assert encoded_sql(TsqlDialect(), sql) == sql
 
 
 # decode_result_keys reverses the mangling
@@ -363,7 +360,7 @@ def test_tsql_round_trip_preserves_legitimate_underscores(original: str) -> None
     """The round-trip is a bijection on SLayer's dotted alias space."""
     d = TsqlDialect()
     sql = f"SELECT 1 AS [{original}]"
-    mangled = d.rewrite_emitted_sql(sql)
+    mangled = encoded_sql(d, sql)
     m = re.search(r"AS \[([^\]]+)\]", mangled)
     assert m is not None, f"could not find alias in mangled SQL: {mangled}"
     decoded = d.decode_result_keys([{m.group(1): 1}])

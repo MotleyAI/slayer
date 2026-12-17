@@ -17,6 +17,7 @@ from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.core.relationship_search import HopFilter, blocking_pairs, count_routes, routes, shortest_route
 from slayer.core.relationship_walker import reverse_token
 from slayer.core.models import SlayerDataset
+from slayer.core.names import qualified_reference
 from slayer.core.time_spine import is_spine
 from slayer.engine.cardinality.relationship_safety import spine_route_error, spine_routes
 
@@ -103,13 +104,13 @@ def route_dotted_target(
                                hop_filter=HopFilter.TO_ONE)
                 or shortest_route(root=root, target=target_dataset, datasets_by_name=datasets_by_name))
         if base is not None:
-            suggested = ".".join([*base.tokens, leaf])
+            suggested = qualified_reference(*base.tokens, leaf)
     reason = "ambiguous route" if status == "ambiguous" else "no route to target"
     if suggested is None:
         pairs = blocking_pairs(root=root, target=target_dataset, datasets_by_name=datasets_by_name)
         reason = "; ".join([reason, *(p.describe() for p in pairs)])
     raise UnresolvableDimensionRelationshipError(
-        reference=f"{target_dataset}.{leaf}",
+        reference=qualified_reference(target_dataset, leaf),
         root_dataset=root.spelling,
         reason=reason,
         suggested_path=suggested,

@@ -49,6 +49,7 @@ from slayer.memories.resolver import resolve_entity
 from slayer.core.syntax import entity_segments
 from slayer.core.names import entity_reference, match_name, qualified_reference
 from slayer.search.render import (
+    RenderedEntity,
     collect_dataset_entity_pairs,
     label_lines,
     compact_description_from_learning,
@@ -124,6 +125,17 @@ def _field_concepts(held: DatasetAnnotations, *, dataset: SlayerDataset, ontolog
     """Each ``(concept, field name)`` of ``dataset`` annotated from ``ontology``, entity concepts included."""
     return [(concept, field.name) for field in dataset.fields for a in held.of_field(field.name)
             if a.ontology == ontology for concept in (a.concept, a.entity) if concept is not None]
+
+
+def _hinted_name(reference: str) -> tuple[str, str, bool]:
+    """``(datasource hint, name, quoted)`` of ``[<datasource>.]<name>``, the name bare or double-quoted."""
+    parts = entity_segments(reference)
+    if parts is not None:
+        *hint, name = parts
+        if len(hint) <= 1:
+            return (hint[0] if hint else ""), name, reference.rstrip().endswith('"')
+    hint_text, _, name = reference.rpartition(".")
+    return hint_text, name, False
 
 
 def _warn_line(*, arg: str, entity_type: str) -> str:
@@ -943,26 +955,32 @@ class InspectService:
             if p.canonical_id == canonical and p.kind == entity_type
         ]
         if len(matches) == 1:
-            concepts, labels = await self._leaf_annotations(
-                dataset=dataset, entity_type=entity_type, leaf=leaf, descriptions_max_chars=descriptions_max_chars)
-            typed, unread = (await self._source_measure_type(dataset=dataset, leaf=leaf) if entity_type == "metric"
-                             else (None, None))
-            if unread is not None:
-                warnings = [*warnings, unread]
-            entry = matches[0] if typed is None else matches[0].model_copy(
-                update={"text": f"{matches[0].text}\nType: {typed.value}"})
-            body = self._render_leaf_entry(
-                entry=entry, canonical=canonical, entity_type=entity_type,
-                compact=compact, fmt=fmt,
-                descriptions_max_chars=descriptions_max_chars,
-                warnings=warnings, concepts=concepts, labels=labels,
-            )
-            return _OneResult(canonical, False, body)
+            return await self._matched_leaf(
+                match=matches[0], dataset=dataset, canonical=canonical, entity_type=entity_type, leaf=leaf,
+                compact=compact, fmt=fmt, descriptions_max_chars=descriptions_max_chars, warnings=warnings)
         return _OneResult(canonical, True, self._leaf_lookup_error(
             canonical=canonical, entity_type=entity_type, leaf=leaf,
             ds_name=ds_name, dataset_name=dataset_name, pairs=pairs,
             match_count=len(matches),
         ))
+
+    async def _matched_leaf(
+        self, *, match: RenderedEntity, dataset: SlayerDataset, canonical: str, entity_type: str, leaf: str, compact: bool,
+        fmt: str, descriptions_max_chars: int | None, warnings: list[str],
+    ) -> _OneResult:
+        """The one entity ``canonical`` names, rendered with its annotations and, for a metric, its planned type."""
+        concepts, labels = await self._leaf_annotations(
+            dataset=dataset, entity_type=entity_type, leaf=leaf, descriptions_max_chars=descriptions_max_chars)
+        typed, unread = (await self._source_measure_type(dataset=dataset, leaf=leaf) if entity_type == "metric"
+                         else (None, None))
+        if unread is not None:
+            warnings = [*warnings, unread]
+        entry = match if typed is None else match.model_copy(update={"text": f"{match.text}\nType: {typed.value}"})
+        body = self._render_leaf_entry(
+            entry=entry, canonical=canonical, entity_type=entity_type, compact=compact, fmt=fmt,
+            descriptions_max_chars=descriptions_max_chars, warnings=warnings, concepts=concepts, labels=labels,
+        )
+        return _OneResult(canonical, False, body)
 
     async def _source_measure_type(self, *, dataset: SlayerDataset, leaf: str) -> tuple[DataType | None, str | None]:
         """The type of metric ``leaf`` when it evaluates a source measure, as the engine plans it from the measure
@@ -983,7 +1001,7 @@ class InspectService:
 
     async def _inspect_semantic_model(self, *, reference: str, fmt: str, warnings: list[str]) -> _OneResult:
         """A document: its description, the datasets, relationships and model-scoped metrics the caller sees."""
-        ds_hint, _, name = reference.rpartition(".")
+        ds_hint, name, _ = _hinted_name(reference)
         found = [(ds, n) for ds, n in await self._storage.list_semantic_models(data_source=ds_hint or None)
                  if n.casefold() == name.casefold()]
         if len(found) != 1:
@@ -1044,7 +1062,7 @@ class InspectService:
         """The ``(datasource, name)`` of each ontology (datasource ``None``) or mapping ``reference`` names."""
         if kind == "ontology":
             return [(None, n) for n in await self._storage.list_ontologies() if n == reference]
-        ds_hint, _, name = reference.partition(".") if "." in reference else ("", "", reference)
+        ds_hint, name, _ = _hinted_name(reference)
         return [(ds, n) for ds, n in await self._storage.list_ontology_mappings(ds_hint or None) if n == name]
 
     async def _concept_fields(self, ontology: str) -> dict[str, list[str]]:
@@ -1062,13 +1080,13 @@ class InspectService:
     async def _inspect_model_scoped(self, *, reference: str, fmt: str, warnings: list[str]) -> _OneResult | None:
         """A model-scoped metric named bare or as ``<datasource>.<name>``, rendered as such; ``None`` when no datasource
         declares one."""
-        hint, _, bare = reference.rpartition(".")
+        hint, bare, quoted = _hinted_name(reference)
         found = []
         for ds in await self._storage.list_datasources():
             if hint and ds != hint:
                 continue
             metrics = await self._storage.list_model_scoped_metrics(ds)
-            name = match_name(name=bare, declared=[m.name for m in metrics], quoted=False)
+            name = match_name(name=bare, declared=[m.name for m in metrics], quoted=quoted)
             found.extend(m for m in metrics if m.name == name)
         if not found:
             return None

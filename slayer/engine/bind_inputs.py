@@ -489,6 +489,8 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     order_specs = []
     _td_buckets = [(td, dm.bound) for td, dm in zip(query.time_dimensions or [], _td_alias_dms)]
     written_population = _written_population(query, scope=scope)
+    query_aliases = frozenset(e.alias for e in [*(query.dimensions or []), *(query.time_dimensions or []),
+                                                *(query.metrics or [])] if e.alias)
     host = scope.population
     members = [] if host is None else [*(f.name for f in host.fields), *(m.name for m in host.metrics or [] if m.name)]
     for i, o in enumerate(query.order or []):
@@ -527,7 +529,8 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                 order_specs.append(OrderSpec(bound=matching_td, direction=o.direction, nulls=o.nulls or "default"))
                 continue
             entry_read = _result_key_read(order_ref, declared_metrics=declared_metrics, column_reads=column_reads,
-                                          roots=(query.population_name, written_population), members=members)
+                                          roots=(query.population_name, written_population), members=members,
+                                          aliases=query_aliases)
             if entry_read is not None:
                 order_specs.append(OrderSpec(bound=entry_read, direction=o.direction, nulls=o.nulls or "default"))
                 continue
@@ -1039,9 +1042,10 @@ def _follow_homed(key: ValueKey, *, homed: Dict[ValueKey, ValueKey]) -> ValueKey
 
 
 def _format_for_dimension(*, scope: DatasetScope, full_name: str) -> Optional[NumberFormat]:
-    if scope.population is None or "." in full_name:
+    *path, leaf = name_segments(full_name)
+    if scope.population is None or path:
         return None
-    col = scope.population.get_field(full_name)
+    col = scope.population.get_field(leaf)
     return col.format if col is not None else None
 
 
@@ -1203,7 +1207,7 @@ def _retyped_after_coercion(
 def _joined_field_type(
     *, source_dataset: SlayerDataset, full_name: str, bundle: ResolvedSourceBundle,
 ) -> Optional[DataType]:
-    *hops, leaf = drop_root_qualifier(full_name.split("."), source_dataset.spelling, quoted=())
+    *hops, leaf = drop_root_qualifier(name_segments(full_name), source_dataset.spelling, quoted=())
     current = resolved_terminal(
         root=source_dataset, path=tuple(hops),
         datasets_by_name=bundle.datasets_by_name,
@@ -1222,11 +1226,12 @@ def _type_for_dimension(
 ) -> Optional[DataType]:
     if scope.population is None:
         return None
-    if "." in full_name:
+    *path, leaf = name_segments(full_name)
+    if path:
         return _joined_field_type(
             source_dataset=scope.population, full_name=full_name, bundle=bundle,
         )
-    col = scope.population.get_field(full_name)
+    col = scope.population.get_field(leaf)
     return col.datatype if col is not None else None
 
 
@@ -1236,17 +1241,18 @@ def _result_key_read(
     column_reads: Dict[ValueKey, ValueKey],
     roots: Tuple[Optional[str], ...],
     members: Sequence[str],
+    aliases: FrozenSet[str],
 ) -> Optional[BoundExpr]:
     """The column an order key spelling an entry's result key, or its flattened column name, sorts by; ``None`` when
     it spells none, or several entries' (queries/references › A bare name is a metric). A column name qualified by
-    the population is a member of the population first."""
+    the population is a member of the population first; an alias is one name."""
     if ref is None:
         return None
     spellings: Dict[Tuple[str, ...], List[DeclaredMetric]] = {}
     for dm in declared_metrics:
         qualified = not _is_member(dm.declared_name, members=members)
         flat = [(dm.declared_name,), *((root, dm.declared_name) for root in roots if root and qualified)]
-        public = [name_segments(dm.public_name)] if dm.public_name else []
+        public = [_public_spelling(dm.public_name, aliases=aliases)] if dm.public_name else []
         for spelling in dict.fromkeys(s for s in (*public, *flat) if all(s)):
             spellings.setdefault(spelling, []).append(dm)
     try:
@@ -1256,6 +1262,11 @@ def _result_key_read(
     entries = spellings.get(hit, []) if hit is not None else []
     reads = {_column_read(dm, column_reads).value_key: dm for dm in entries}
     return _column_read(entries[0], column_reads) if len(reads) == 1 else None
+
+
+def _public_spelling(public_name: str, *, aliases: FrozenSet[str]) -> Tuple[str, ...]:
+    """The segments an order key spells ``public_name`` with: an alias is one name, a result key a reference."""
+    return (public_name,) if public_name in aliases else name_segments(public_name)
 
 
 def _is_member(name: str, *, members: Sequence[str]) -> bool:
@@ -1777,6 +1788,25 @@ def _entry_label(entry: EntryNames, *, query: SlayerQuery) -> str:
     return f"the {entry.kind} {entry.text!r}"
 
 
+def _bind_entry(
+    e: EntryNames, *, query: SlayerQuery, scope: DatasetScope, bundle: ResolvedSourceBundle, names: QueryNames,
+    aliases: Mapping[str, ParsedExpr], dims: Dict[int, Any], tds: Dict[int, "_BoundTimeDimension"],
+    metrics: Dict[int, "_BoundMetric"],
+) -> ValueKey:
+    """Entry ``e`` bound into its kind's table; the value it reads."""
+    if e.kind == "dimension":
+        dims[e.index] = _declared_dimension(e.index, (query.dimensions or [])[e.index], query=query, scope=scope,
+                                            bundle=bundle, names=names, aliases=aliases)
+        return dims[e.index][0].bound.value_key
+    if e.kind == "time_dimension":
+        tds[e.index] = _bound_time_dimension(e.index, (query.time_dimensions or [])[e.index], query=query,
+                                             scope=scope, bundle=bundle, names=names, aliases=aliases)
+        return tds[e.index].bound.value_key
+    metrics[e.index] = _bound_metric(e.index, (query.metrics or [])[e.index], query=query, scope=scope,
+                                     bundle=bundle, names=names, aliases=aliases)
+    return metrics[e.index].declared.bound.value_key
+
+
 def _declared_metrics_from_query(
     *,
     query: SlayerQuery,
@@ -1797,18 +1827,8 @@ def _declared_metrics_from_query(
     for k in _binding_order(entries, _entry_reads(entries)):
         e = entries[k]
         aliases = cast(Mapping[str, ParsedExpr], naming.get((e.kind, e.index), {}))
-        if e.kind == "dimension":
-            dims[e.index] = _declared_dimension(e.index, (query.dimensions or [])[e.index], query=query, scope=scope,
-                                                bundle=bundle, names=names, aliases=aliases)
-            value = dims[e.index][0].bound.value_key
-        elif e.kind == "time_dimension":
-            tds[e.index] = _bound_time_dimension(e.index, (query.time_dimensions or [])[e.index], query=query,
-                                                 scope=scope, bundle=bundle, names=names, aliases=aliases)
-            value = tds[e.index].bound.value_key
-        else:
-            metrics[e.index] = _bound_metric(e.index, (query.metrics or [])[e.index], query=query, scope=scope,
-                                             bundle=bundle, names=names, aliases=aliases)
-            value = metrics[e.index].declared.bound.value_key
+        value = _bind_entry(e, query=query, scope=scope, bundle=bundle, names=names, aliases=aliases, dims=dims,
+                            tds=tds, metrics=metrics)
         label = _entry_label(e, query=query)
         names = names.with_entry(e.segments, entry=label, value=value)
         declarations[k] = (e, label, value)

@@ -59,7 +59,9 @@ from slayer.core.syntax import (
     StarSource,
     drop_root_hop,
     drop_root_qualifier,
+    name_segments,
     parse_expr,
+    ref_text,
     split_entity_agg_ref,
     walk_parsed_refs,
 )
@@ -429,7 +431,7 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
 
 def _ref_token(node: Ref | DottedRef) -> str:
     """Textual form of a bare or dotted ref."""
-    return node.name if isinstance(node, Ref) else ".".join(node.parts)
+    return ref_text(node)
 
 
 #: An entity token: a reference's text, or an aggregation's ``(source, agg)``.
@@ -512,7 +514,7 @@ class _ExtensionScope(BaseModel):
 
     def _extension_field(self, source: str, *, host: SlayerDataset) -> tuple[SlayerDataset, str] | None:
         """``(extended dataset, field)`` when ``source`` names a field the query's extensions add."""
-        *prefix, leaf = source.split(".")
+        *prefix, leaf = name_segments(source)
         if not any(leaf in m.query_local_names for m in self.scope.datasets.values()):
             return None
         owner = self._dataset(prefix, host=host)
@@ -543,7 +545,7 @@ class _ExtensionScope(BaseModel):
         """Canonical form of a dotted ``source`` over the scope — its head an edge token from ``host`` or short-form
         routed from it, else a dataset the query extends — or ``None``."""
         star = source.endswith(".*")
-        segments = source.removesuffix(".*").split(".")
+        segments = list(name_segments(source.removesuffix(".*")))
         if (star and agg != "count") or (not star and len(segments) < 2):
             return None
         if star:

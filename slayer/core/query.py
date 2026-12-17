@@ -670,6 +670,8 @@ class FieldRef(BaseModel):
         for key in ("quoted", "path"):
             if data.get(key) is None:
                 data.pop(key, None)
+        if "path" not in data and "." in self.name:
+            data["path"] = []  # one dotted name, never re-read as an old dotted payload
         return data
 
     @property
@@ -693,7 +695,8 @@ class FieldRef(BaseModel):
     @classmethod
     def of_parts(cls, parts: Sequence[str], *, quoted: Sequence[bool] = (), label: str | None = None) -> "FieldRef":
         """The reference of ``parts``, each one name."""
-        return cls(name=parts[-1], path=list(parts[:-1]) or None, label=label, quoted=list(quoted) or None)
+        # An empty path, not None: ``name`` is one name, never an old dotted payload.
+        return cls(name=parts[-1], path=list(parts[:-1]), label=label, quoted=list(quoted) or None)
 
     @classmethod
     def from_string(cls, s: str) -> FieldRef:
@@ -717,9 +720,7 @@ class FieldRef(BaseModel):
 def field_ref_of(text: str) -> FieldRef | None:
     """``text`` as a field reference when it is one reference, bare or double-quoted per segment, else ``None``."""
     reading = reference_reading(text)
-    if reading is None or "*" in reading.parts:
-        return None
-    return FieldRef.of_parts(reading.parts, quoted=reading.quoted)
+    return None if reading is None else FieldRef.of_parts(reading.parts, quoted=reading.quoted)
 
 
 @functools.cache

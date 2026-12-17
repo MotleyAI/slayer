@@ -126,6 +126,7 @@ from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.core.syntax import (
     sql_array_agg,
+    wildcard_ref,
     map_partition_keys,
     AggCall,
     Filtered,
@@ -695,7 +696,7 @@ def _window_function(
     source = node.source
     if isinstance(source, StarSource):
         value: ValueKey = _bare_star(scope=scope)
-    elif isinstance(source, DottedRef) and source.parts[-1] == "*":
+    elif wildcard_ref(source):
         value = _resolve_dotted_star(source.parts, scope=scope, bundle=bundle, quoted=dotted_quoting(source))
     else:
         value = sub(source)
@@ -717,7 +718,7 @@ def _window_anchor(
     routes = [route for leaf in walk_value_keys(key)
               if isinstance(leaf, (FieldKey, FieldSqlKey)) or (isinstance(leaf, StarKey) and not leaf.path)
               for route in (_anchor_route(leaf),) if route is not None]
-    routes += [route for node in walk_parsed(parsed) if isinstance(node, DottedRef) and node.parts[-1] == "*"
+    routes += [route for node in walk_parsed(parsed) if wildcard_ref(node)
                for route in (_star_anchor_route(node, reader=reader, scope=scope, bundle=bundle),) if route is not None]
     if not routes:
         return None
@@ -1918,7 +1919,7 @@ def _partition_key(
     metric_ctx: MetricResolutionCtx,
 ) -> List[ValueKey]:
     """One ``partition_by`` key bound: a dataset's rows as its primary-key fields."""
-    if isinstance(elem, DottedRef) and elem.parts[-1] == "*":
+    if wildcard_ref(elem):
         return _dataset_partition_keys(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     try:
         return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx, names=names)]
@@ -2441,7 +2442,7 @@ def _bind_agg_source(
     carrying an attached aggregate or transform (a re-aggregation, axiom 6), or a row-level expression."""
     if isinstance(parsed.source, StarSource):
         return _bare_star(scope=scope)
-    if isinstance(parsed.source, DottedRef) and parsed.source.parts and parsed.source.parts[-1] == "*":
+    if wildcard_ref(parsed.source):
         # ``count(customers.*)``: a StarKey carrying the relationship path the planner routes COUNT(*) through.
         return _resolve_dotted_star(
             parsed.source.parts, scope=scope, bundle=bundle, quoted=dotted_quoting(parsed.source),
