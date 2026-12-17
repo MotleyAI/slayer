@@ -16,6 +16,6 @@
 
 ## 3. Gates
 
-- [ ] 3.1 Run the local test scope (`la-affected-tests --base main` plus the SQL goldens); verify no golden SQL changed
+- [x] 3.1 Run the local test scope (`la-affected-tests --base main` plus the SQL goldens); verify no golden SQL changed
 - [x] 3.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check`; verify all pass
 - [x] 3.3 Run `openspec validate dev-2703-slayer-sql-two-output-columns-with-the-same --strict`; verify it passes
