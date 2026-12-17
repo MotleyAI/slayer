@@ -82,8 +82,8 @@ counted by its own date field: orders by `ordered_at`, tweets by `tweeted_at`.
 
 ### Group by a fiscal year
 
-A datasource can define its own granularities. This one is a year that starts on 1 April. A time dimension then
-takes `"granularity": "fiscal_year"`.
+A datasource can define its own granularities. This one is a year that starts on 1 April. Add it to the datasource
+definition; a time dimension then takes `"granularity": "fiscal_year"`. The demo defines no custom granularities.
 
 ```yaml
 granularities:
@@ -189,7 +189,8 @@ A date is its whole day here, so `["2025-01-01", "2025-12-31"]` includes all of 
 `date_trunc('<unit>', expr)` is the bucket of a date or timestamp expression. `<unit>` is any
 [granularity](#granularities), in upper or lower case. It works in `dimensions`, `time_dimensions`, `filters`,
 `order` and inside metrics: `count_distinct(date_trunc('month', orders.ordered_at))` counts the months that have
-orders. In `dimensions`, it is the same as a time dimension at that granularity.
+orders. In `dimensions`, it is the same as a time dimension at that granularity. In `order`, it sorts by a bucket
+the query also returns.
 
 A bucket of a date at `day` or coarser is a date. Any other bucket is a timestamp.
 
@@ -200,8 +201,8 @@ bucket: `month(orders.ordered_at)` is 1 to 12.
 
 A query key. Boolean, default `false`.
 
-With `true`, each end of a time dimension's range moves back to the start of its bucket, and the range never ends
-after now. Every returned bucket is then complete, and the current bucket is left out. A monthly query with
+With `true`, the start of a time dimension's range moves back to the start of its bucket. The end moves back to the
+end of the last complete bucket, and never past now. Every returned bucket is then complete, and the current bucket is left out. A monthly query with
 `"date_range": ["2025-01-15", "2025-03-10"]` returns January and February, both in full.
 
 ### Time spine
@@ -212,7 +213,7 @@ after now. Every returned bucket is then complete, and the current bucket is lef
   date or timestamp field. `slayer inspect <datasource>.time_spine --type dataset` lists these fields.
 - The spine needs a start: a `date_range`, or a filter such as `time_spine.timestamp >= 'last year'`. Without an end,
   it stops at the current bucket.
-- A bucket without rows returns 0 for a count and NULL for other aggregations. Use `coalesce(..., 0)` to return 0.
+- A bucket without rows returns 0 for `count` and `count_distinct`, and NULL for other aggregations. Use `coalesce(..., 0)` to return 0.
 - With other dimensions and no `population`, a group appears only when it has data in the range. Name a
   [`population`](queries.md#population) to return every group in every bucket.
 - You cannot aggregate over `time_spine` itself or list its rows.
@@ -252,7 +253,7 @@ zone's current time.
 | `Date`, and `DateTime` with `civil` | Not converted. |
 
 A query without `time_zone` converts nothing, whatever zones its datasets declare. A
-[Tier 2 database](../database-support.md) refuses a query that needs a conversion.
+[Tier 2 database](../database-support.md) other than MotherDuck refuses a query that needs a conversion.
 
 ## Worth knowing
 
