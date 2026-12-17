@@ -208,7 +208,8 @@ class TestSqliteAllowsCaseVariants:
         await save_in_own_model(sqlite_storage, _dataset("Orders", table="upper"), model="upper")
         low = await sqlite_storage.get_dataset("orders", data_source="db")
         up = await sqlite_storage.get_dataset("Orders", data_source="db")
-        assert low is not None and up is not None
+        assert low is not None
+        assert up is not None
         assert low.source_table() == "lower"
         assert up.source_table() == "upper"
 

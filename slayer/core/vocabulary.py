@@ -56,8 +56,9 @@ EXPRESSION_KEYS = {"dialects": "nonportable_dialects"}
 RESPONSE_ATTRIBUTE_KEYS = {"measures": "metrics"}
 RECOMMENDATION_KEYS = {"root_model": "population"}
 COVERAGE_KEYS = {"model_name": "dataset_name"}
+_DEPRECATED = "deprecated spelling"
 #: The rename tables' keys deprecated after 2.0, by what a spelling conflict calls them.
-_SPELLINGS = {"filter": "deprecated spelling"}
+_SPELLINGS = {"filter": _DEPRECATED}
 #: Entity kinds as ``inspect`` and search name them.
 ENTITY_KINDS = {"model": "dataset", "column": "field", "measure": "metric"}
 #: A warning payload's pre-2.0 keys, by its ``kind``.
@@ -392,7 +393,7 @@ def expression_object(expression: Any, spellings: Spellings) -> Any:
     for old, new in EXPRESSION_KEYS.items():
         if old in expression:
             if new in expression:
-                raise SpellingConflictError(old=old, new=new, spelling="deprecated spelling")
+                raise SpellingConflictError(old=old, new=new, spelling=_DEPRECATED)
             spellings.note(old, new)
             expression = {(new if k == old else k): v for k, v in expression.items()}
     return expression
@@ -422,7 +423,7 @@ def _meta_keys(data: dict[str, Any], spellings: Spellings, table: Mapping[str, s
         if old not in meta:
             continue
         if data.get(new) not in (None, []):
-            raise SpellingConflictError(old=f"meta.{old}", new=new, spelling="deprecated spelling")
+            raise SpellingConflictError(old=f"meta.{old}", new=new, spelling=_DEPRECATED)
         spellings.note(f"meta.{old}", new)
         out[new] = meta[old]
     rest = {k: v for k, v in meta.items() if k not in table}
@@ -461,7 +462,7 @@ def _source(data: dict[str, Any], spellings: Spellings) -> dict[str, Any]:
     if not olds:
         return rest if len(rest) != len(data) else data
     if data.get("source") is not None:
-        raise SpellingConflictError(old=olds[0], new="source", spelling="deprecated spelling")
+        raise SpellingConflictError(old=olds[0], new="source", spelling=_DEPRECATED)
     if len(olds) > 1:
         raise ValueError(f"Dataset {data.get('name')!r} gives both sql_table and sql: give exactly one source.")
     old = olds[0]
@@ -497,12 +498,12 @@ def taken_key_flags(data: dict[str, Any], fields: list[tuple[Any, tuple[bool, bo
     out = dict(data)
     if primary:
         if "primary_key" in given:
-            raise SpellingConflictError(old=f"{PRIMARY_KEY_FLAG[0]}", new="primary_key", spelling="deprecated spelling")
+            raise SpellingConflictError(old=f"{PRIMARY_KEY_FLAG[0]}", new="primary_key", spelling=_DEPRECATED)
         spellings.note(*PRIMARY_KEY_FLAG)
         out["primary_key"] = primary
     if singles:
         if "unique_keys" in given:
-            raise SpellingConflictError(old="unique", new="unique_keys", spelling="deprecated spelling")
+            raise SpellingConflictError(old="unique", new="unique_keys", spelling=_DEPRECATED)
         spellings.note(*UNIQUE_FLAG)
         out["unique_keys"] = [*singles, *(k for k in data.get("unique_keys") or [] if k not in singles)]
     return out

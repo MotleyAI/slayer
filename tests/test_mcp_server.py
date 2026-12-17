@@ -2039,7 +2039,8 @@ class TestEditModel:
             "sql_table": "new_t",
             "sql": "SELECT 1",
         }))
-        assert "`sql_table`" in result and "`sql`" in result
+        assert "`sql_table`" in result
+        assert "`sql`" in result
 
     # --- meta round-trip pins ---
 

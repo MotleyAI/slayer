@@ -354,7 +354,8 @@ class TestReportedRegression:
         )
         in_default = await storage.get_dataset("in_default", data_source="ds")
         reports = await storage.get_dataset("reports", data_source="ds")
-        assert in_default is not None and reports is not None
+        assert in_default is not None
+        assert reports is not None
         assert in_default.source_table() == "in_default"
         assert reports.source_table() == "openfda_rest.reports"
         assert await _query_count(storage, "in_default") == 1

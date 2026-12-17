@@ -466,12 +466,12 @@ def _respelled(
 
 #: The dataset tools' deprecated source arguments, converted by the tool once it knows its datasource.
 _OLD_SOURCE_ARGUMENTS = ("sql_table", "sql")
-_OLD_SOURCE: ContextVar[dict[str, Any]] = ContextVar("slayer_mcp_old_source", default={})
+_OLD_SOURCE: ContextVar[dict[str, Any] | None] = ContextVar("slayer_mcp_old_source", default=None)
 
 
 def old_source() -> dict[str, Any]:
     """The deprecated ``sql_table`` or ``sql`` the current dataset tool call was given."""
-    return _OLD_SOURCE.get()
+    return _OLD_SOURCE.get() or {}
 
 
 def _converted_arguments(
@@ -1081,7 +1081,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     @tool(title="Create dataset", hints=writes_db)
     async def create_dataset(
-        name: Annotated[str, Field(description="Unique dataset name (lowercase, underscores).")],
+        name: Annotated[str, Field(description="Unique dataset name (lowercase, underscores).")],  # NOSONAR(S107) — each parameter is a field of the agent-facing MCP tool schema
         source: Annotated[str | None, Field(description=_SOURCE_DOC)] = None,
         data_source: Annotated[str | None, Field(description="Datasource name (from list_datasources).")] = None,
         description: Annotated[str | None, Field(description="What one row of this dataset represents.")] = None,
