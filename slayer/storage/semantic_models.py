@@ -38,9 +38,7 @@ from slayer.sql.dialects import dialect_for_ds_type, ossie_token
 from slayer.sql.naming import as_sql_dialect
 from slayer.sql.ossie_source import measure_relation_of
 from slayer.sql.root_scope import qualified_siblings
-from slayer.sql.ossie_dialects import (
-    OSSIE_SQL, source_digest, translated_portable,
-)
+from slayer.sql.ossie_dialects import OSSIE_SQL, metric_translation, source_digest
 from slayer.storage.document_mapping import (
     core_field_expression, core_source, named_as_unset, portable_form, validity_errors,
 )
@@ -144,19 +142,19 @@ def _unparseable_field(expression: Expression | None, *, target: str, owner: str
 _portable = portable_form
 
 
-def runnable_metric(expression: OssieExpression, *, target: str) -> tuple[Expression, str | None]:
-    """A metric runs its portable ``sql``: one without it gets an in-memory one (``translated_portable``)."""
+def runnable_metric(expression: OssieExpression, *, target: str,
+                    aggregations: Sequence[str] = ()) -> tuple[Expression, str | None]:
+    """A metric runs its portable ``sql``: one without it gets an in-memory one (``metric_translation``)."""
     entries = [DialectEntry(dialect=d.dialect, expression=d.expression) for d in expression.nonportable_dialects or []]
     if expression.sql is not None and not entries:
         return expression.sql, None
     obj = ExpressionObject(sql=expression.sql, nonportable_dialects=entries or None)
     if _portable(expression) is not None:
         return obj, None
-    text = translated_portable(entries, target=target)
-    if text is not None:
-        return obj.model_copy(update={"sql": text}), None
-    found = ", ".join(dict.fromkeys(e.dialect for e in entries)) or "none"
-    return obj, f"has no readable SQL expression (dialects: {found})"
+    translation = metric_translation(entries, target=target, aggregations=aggregations)
+    if translation.text is None:
+        return obj, translation.reason
+    return obj.model_copy(update={"sql": translation.text}), None
 
 
 def _source(dataset: OssieDataset, *, reader: str) -> dict[str, Any]:
@@ -228,8 +226,8 @@ def _foreign_reason(metric: Any, expression: Expression, *, names: set[str]) -> 
             "its dataset nor `source`; a metric reading another dataset belongs in the model metrics") if found else None
 
 
-def _metric(metric: Any, *, target: str, names: set[str]) -> DatasetMetric:
-    expression, problem = runnable_metric(metric.expression, target=target)
+def _metric(metric: Any, *, target: str, names: set[str], aggregations: Sequence[str]) -> DatasetMetric:
+    expression, problem = runnable_metric(metric.expression, target=target, aggregations=aggregations)
     warning = problem or _foreign_reason(metric, expression, names=names) or _unparseable(portable_text(expression))
     return DatasetMetric(name=metric.name, expression=expression, description=metric.description,
                          datatype=_OSSIE_TYPES[metric.datatype] if metric.datatype else None, load_warning=warning,
@@ -247,6 +245,11 @@ def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: st
                            kind="field", name=f.name, dataset=dataset.name, ignored=own)
                     for f in dataset.fields or []]
     fields = [f for f in built_fields if f is not None]
+    dataset_notes: list[ExtensionNote] = []
+    dataset_entry = read_entry(dataset.nonportable_extensions, kind="dataset", entity=dataset.name,
+                               ossie=source_digest(dataset.source, reader=reader), label=f"dataset {dataset.name!r}",
+                               notes=dataset_notes)
+    aggregations = [a.name for a in dataset_entry.payload.aggregations] if dataset_entry is not None else []
     metrics = []
     for raw in dataset.metrics or []:
         if name_problem("metric", raw.name) is not None:
@@ -255,7 +258,8 @@ def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: st
         label = f"metric {raw.name!r} of {dataset.name!r}"
         entry = read_entry(raw.nonportable_extensions, kind="metric", entity=raw.name,
                            ossie=entry_digest(raw.expression), label=label, notes=notes)
-        core = _metric(raw, target=target, names={f.name.casefold() for f in dataset.fields or []})
+        core = _metric(raw, target=target, names={f.name.casefold() for f in dataset.fields or []},
+                       aggregations=aggregations)
         metric, restoration = metric_entry(core, entry, home=dataset.name, members=members, notes=notes,
                                            label=label)
         if restoration is not None:
@@ -263,10 +267,8 @@ def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: st
         metrics.append(metric.model_copy(update={"meta": with_ossie_meta(metric.meta, raw), "ai_context": raw.ai_context}))
     core = {"name": dataset.name, "data_source": data_source, "description": dataset.description, "fields": fields,
             "semantic_model": document, "metrics": metrics, **_source(dataset, reader=reader)}
-    entry = read_entry(dataset.nonportable_extensions, kind="dataset", entity=dataset.name,
-                       ossie=source_digest(dataset.source, reader=reader), label=f"dataset {dataset.name!r}",
-                       notes=notes)
-    values, written = dataset_values(core, entry, notes=notes, target=target)
+    notes.extend(dataset_notes)
+    values, written = dataset_values(core, dataset_entry, notes=notes, target=target)
     values["meta"] = with_ossie_meta(values.get("meta"), dataset)
     values["ai_context"] = dataset.ai_context
     values["extension_notes"] = [*notes, *(i.note() for i in own)]
@@ -446,8 +448,9 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
     restore_metrics(datasets, restored=restored, dialect=reader, granularities=defined)
     metrics = []
     restored_names: set[str] = set()  # SLayer's own text, read as SLAYER-held metrics are
+    declared = [a.name for d in datasets.values() for a in d.aggregations]
     for m in doc.metrics or []:
-        expression, problem = runnable_metric(m.expression, target=target)
+        expression, problem = runnable_metric(m.expression, target=target, aggregations=declared)
         held = read_entry(m.nonportable_extensions, kind="metric", entity=m.name, ossie=entry_digest(m.expression),
                           label=f"metric {m.name!r} of semantic model {doc.name!r}", notes=notes)
         if held is not None and held.matched:

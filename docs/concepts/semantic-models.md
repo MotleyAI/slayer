@@ -149,6 +149,9 @@ A valid document can hold entities SLayer cannot evaluate yet:
   relation SLayer evaluates ([engine compliance](../interfaces/engine-compliance.md));
 - a dataset-scoped metric whose only runnable form is a non-portable entry qualifying a name by another dataset or by
   a name the document does not declare (Ossie makes that a warning, not an error);
+- an expression with no form that runs on the datasource and no entry that [translates](datasets.md), such as one
+  written only in `DAX` or `MDX`; its warning names each dialect, the datasource's dialect and why each entry was
+  skipped;
 - a model-scoped metric reaching any of these, directly or through other model-scoped metrics, whose warning names the chain.
 
 Such an entity loads with a warning shown by `inspect`, `datasets_summary`, search and the import report.
