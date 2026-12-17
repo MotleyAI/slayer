@@ -235,7 +235,7 @@ Combining aggregates at **different** grains in one expression is well-defined:
 `sum(orders.amount, partition_by=orders.region) - sum(orders.amount, partition_by=orders.city)` (as a metric,
 a computed dimension, a filter, or wrapped in a transform such as
 `rank(...)`) unions the two grains and broadcasts each aggregate to the union —
-never an error. See [grain-union broadcasting](queries.md#grouping-by-an-expression-over-an-aggregate).
+never an error.
 
 ### Re-aggregation (aggregate over an attached value)
 
