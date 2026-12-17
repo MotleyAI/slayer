@@ -178,9 +178,13 @@ def _normalized(text: str, reader: str | None) -> str:
     if reader is None:
         return text.strip()
     try:
-        return sqlglot.parse_one(text, read=reader).sql(dialect=reader)
+        tree = sqlglot.parse_one(text, read=reader)
     except SqlglotError:
         return text.strip()
+    try:
+        return tree.sql(dialect=reader)
+    except Exception:  # noqa: BLE001 — the reader's generator fails on some trees it parses; print them dialect-neutrally
+        return tree.sql()
 
 
 def expression_digest(expression: OSIExpression) -> list[Any]:

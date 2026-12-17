@@ -24,7 +24,7 @@ from slayer.core.field_expression import (
     DialectEntry, Expression, ExpressionObject, portable_text, running_form,
 )
 from slayer.core.granularity import CustomGranularity, granularity_key
-from slayer.core.syntax import parse_expr
+from slayer.core.syntax import WindowCall, parse_expr, unwindowable_function, unwindowable_reason, walk_parsed
 from slayer.core import slayer_extension as ext
 from slayer.core.models import DatasetField, DatasetMetric, ExtensionNote, SlayerDataset, name_problem
 from slayer.core.ossie_validity import (
@@ -49,9 +49,11 @@ from slayer.storage.document_extensions import (
     relocate_metrics, restore_metrics, restored_relationship, settle_restored,
 )
 from slayer.storage.stored_layout import listed_datasets
+from slayer.storage.declared_aggregations import (
+    AggregateCalls, keyword_argument, undeclared_dataset_metric_call,
+)
 from slayer.storage.model_metric_rules import (
-    aggregate_call, aggregate_window_key, chain_warning, document_names, unevaluable_chain, unresolved_metrics,
-    unresolved_references,
+    aggregate_window_key, chain_warning, document_names, unevaluable_chain, unresolved_metrics, unresolved_references,
 )
 
 __all__ = ["Decomposition", "DocumentIndex", "analyse_model_scoped", "build_index", "check_document_sources",
@@ -187,6 +189,7 @@ def given_dataset(raw: dict[str, Any], *, ds_type: str | None) -> SlayerDataset:
     dialect = dialect_for_ds_type(ds_type)
     built = _dataset(ossie, data_source=str(raw.get("data_source") or ""), target=ossie_token(ds_type),
                      reader=dialect.sqlglot_name, document=raw.get("semantic_model"), members={name.casefold()},
+                     declared=tuple(sorted(_entry_aggregations(ossie, reader=dialect.sqlglot_name))),
                      restored=[], ignored=[])
     if built.extension_notes:
         raise GivenEntryError(dataset=name, reason="does not verify against the entity: " + "; ".join(
@@ -277,7 +280,8 @@ def _metric(metric: Any, *, target: str, names: set[str], aggregations: Sequence
 
 
 def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: str, document: str | None,
-             members: set[str], restored: list[Restored], ignored: list[Ignored]) -> SlayerDataset:
+             members: set[str], declared: tuple[str, ...], restored: list[Restored],
+             ignored: list[Ignored]) -> SlayerDataset:
     notes: list[ExtensionNote] = []
     own: list[Ignored] = []
     built_fields = [_built(lambda f=f: _field(f, target=target, notes=notes, dataset=dataset.name),
@@ -288,7 +292,6 @@ def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: st
     dataset_entry = read_entry(dataset.nonportable_extensions, kind="dataset", entity=dataset.name,
                                ossie=source_digest(dataset.source, reader=reader), label=f"dataset {dataset.name!r}",
                                notes=dataset_notes)
-    aggregations = [a.name for a in dataset_entry.payload.aggregations] if dataset_entry is not None else []
     metrics = []
     for raw in dataset.metrics or []:
         if name_problem("metric", raw.name) is not None:
@@ -298,7 +301,7 @@ def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: st
         entry = read_entry(raw.nonportable_extensions, kind="metric", entity=raw.name,
                            ossie=entry_digest(raw.expression), label=label, notes=notes)
         core = _metric(raw, target=target, names={f.name.casefold() for f in dataset.fields or []},
-                       aggregations=aggregations)
+                       aggregations=declared)
         metric, restoration = metric_entry(core, entry, home=dataset.name, members=members, notes=notes,
                                            label=label)
         if restoration is not None:
@@ -388,9 +391,10 @@ def _working(found: tuple[SlayerDataset | None, tuple[Restored, ...], tuple[Igno
 
 
 def _built_dataset(d: OssieDataset, *, key: str, data_source: str, target: str, reader: str, document: str,
-                   members: set[str], restored: list[Restored], ignored: list[Ignored]) -> SlayerDataset | None:
+                   members: set[str], declared: tuple[str, ...], restored: list[Restored],
+                   ignored: list[Ignored]) -> SlayerDataset | None:
     """:func:`_dataset` of entry ``d`` (content ``key``), kept while the context it read is unchanged."""
-    memo_key = (key, data_source, target, reader, document)
+    memo_key = (key, data_source, target, reader, document, declared)
     found = _BUILT.get(memo_key)
     if found is not MISSING and all((name in members) == held for name, held in found[0].items()):
         return _working(found[1], restored=restored, ignored=ignored)
@@ -398,7 +402,8 @@ def _built_dataset(d: OssieDataset, *, key: str, data_source: str, target: str, 
     own_restored: list[Restored] = []
     own_ignored: list[Ignored] = []
     built = _built(lambda: _dataset(d, data_source=data_source, target=target, reader=reader, document=document,
-                                    members=consulted, restored=own_restored, ignored=own_ignored),
+                                    members=consulted, declared=declared, restored=own_restored,
+                                    ignored=own_ignored),
                    kind="dataset", name=d.name, dataset=None, ignored=own_ignored)
     held = (built, tuple(own_restored), tuple(own_ignored))
     _BUILT.put(memo_key, (dict(consulted.asked), held))
@@ -432,18 +437,40 @@ def _built_datasets(doc: SemanticModelDocument, *, keys: list[str], data_source:
                     ) -> tuple[dict[str, SlayerDataset], list[tuple[str, Any]]]:
     """``doc``'s loadable datasets by name, and each unloadable one's name and error."""
     members = {d.name.casefold() for d in doc.datasets}
+    declared = tuple(sorted({a for d in doc.datasets for a in _entry_aggregations(d, reader=reader)}))
     datasets: dict[str, SlayerDataset] = {}
     failed: list[tuple[str, Any]] = []
     for d, key in zip(doc.datasets, keys):
         try:
             found = _built_dataset(d, key=key, data_source=data_source, target=target, reader=reader,
-                                   document=doc.name, members=members, restored=restored, ignored=ignored)
+                                   document=doc.name, members=members, declared=declared, restored=restored,
+                                   ignored=ignored)
         except Exception as exc:  # noqa: BLE001 — one unloadable dataset never hides its model's others
             failed.append((d.name, exc))
             continue
         if found is not None:
             datasets[d.name] = found
     return datasets, failed
+
+
+def _entry_aggregations(dataset: OssieDataset, *, reader: str) -> list[str]:
+    """The aggregation names ``dataset``'s ``SLAYER`` entry declares, case-folded; ``[]`` when the load ignores it."""
+    try:
+        entry = read_entry(dataset.nonportable_extensions, kind="dataset", entity=dataset.name,
+                           ossie=source_digest(dataset.source, reader=reader), label="", notes=[])
+    except Exception:  # noqa: BLE001 — the dataset's own build reports it
+        return []
+    return [a.name.casefold() for a in entry.payload.aggregations] if entry is not None else []
+
+
+def _dataset_metrics_owned(datasets: dict[str, SlayerDataset]) -> None:
+    """Warn each dataset metric calling an aggregation its value's owner does not declare."""
+    for dataset in datasets.values():
+        for i, metric in enumerate(dataset.metrics):
+            warning = None if metric.load_warning is not None else undeclared_dataset_metric_call(
+                portable_text(metric.expression), home=dataset, datasets=datasets)
+            if warning is not None:
+                dataset.metrics[i] = metric.model_copy(update={"load_warning": warning})
 
 
 def _in_model_scope(expression: Expression, *, home: SlayerDataset | None) -> Expression:
@@ -486,6 +513,7 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
                        label=f"semantic model {doc.name!r}", notes=notes)
     _crossing_relationships(datasets, entry)
     restore_metrics(datasets, restored=restored, dialect=reader, granularities=defined)
+    _dataset_metrics_owned(datasets)
     metrics = []
     restored_names: set[str] = set()  # SLayer's own text, read as SLAYER-held metrics are
     declared = [a.name for d in datasets.values() for a in d.aggregations]
@@ -510,14 +538,21 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
                                       ai_context=m.ai_context, slayer_held=True, label=m.label, hidden=bool(m.hidden),
                                       group_labels=m.group_labels, desired_direction=m.desired_direction)
                     for m in entry.payload.metrics]
-    names = {m.name.casefold() for m in metrics}
-    for i, metric in enumerate(metrics):
-        metric.analysis = analyse_model_scoped(metric.expression, metric_names=names)
-        if i < documented and metric.load_warning is None and metric.name not in restored_names:
-            metric.load_warning = load_problem(metric.analysis)
+    _analyse(metrics, ossie={m.name for m in metrics[:documented]} - restored_names, datasets=list(datasets.values()))
     chained = warn_unevaluable_dependents(metrics, datasets=list(datasets.values()))
     return Decomposition(name=doc.name, data_source=data_source, datasets=list(datasets.values()), metrics=metrics,
                          notes=notes, chained=chained, ignored=ignored, failed=failed, upgraded=upgraded is not data)
+
+
+def _analyse(metrics: list[ModelScopedMetric], *, ossie: set[str], datasets: list[SlayerDataset]) -> None:
+    """Analyse each metric and warn it: by Ossie's rules if named in ``ossie`` (its core text), else (SLAYER-held or
+    restored text) only by its declared-aggregation calls."""
+    names = {m.name.casefold() for m in metrics}
+    for metric in metrics:
+        metric.analysis = analyse_model_scoped(metric.expression, metric_names=names, datasets=datasets)
+        if metric.load_warning is None:
+            metric.load_warning = load_problem(metric.analysis) if metric.name in ossie else declared_call_problem(
+                metric.expression, datasets=datasets)
 
 
 def decompose(*, text: str, name: str, data_source: str, ds_type: str | None,
@@ -554,11 +589,11 @@ def document_decomposition(*, document: dict[str, Any], name: str, data_source: 
     return decomposed
 
 
-def _aggregated(node: exp.Expr) -> bool:
+def _aggregated(node: exp.Expr, *, calls: AggregateCalls) -> bool:
     """Inside an aggregate call, an ``AGG(d.m)`` call or a ``FILTER``'s condition."""
     child, parent = node, node.parent
     while parent is not None:
-        if aggregate_call(parent) or (isinstance(parent, exp.Filter) and child is parent.expression
+        if calls.aggregate(parent) or (isinstance(parent, exp.Filter) and child is parent.expression
                                       and not isinstance(parent.parent, exp.Window)):
             return True
         child, parent = parent, parent.parent
@@ -582,23 +617,63 @@ def _condition_datasets(node: exp.Expr) -> list[str]:
                               for c in columns(condition, OSSIE_SQL) if c.table))
 
 
-def _parsed(expression: Expression) -> exp.Expr | None:
-    """A model-scoped metric's portable text (else its first dialect's) parsed; ``None`` when it does not parse."""
-    text = expression if isinstance(expression, str) else (
+def _analysed_text(expression: Expression) -> str | None:
+    """A model-scoped metric's portable text, else its first dialect's."""
+    return expression if isinstance(expression, str) else (
         expression.sql or next((d.expression for d in expression.nonportable_dialects or []), None))
+
+
+def _parsed(expression: Expression) -> exp.Expr | None:
+    """:func:`_analysed_text` parsed; ``None`` when it does not parse."""
+    text = _analysed_text(expression)
     tree, _ = parse_slayer_reading(text, OSSIE_SQL) if text else (None, None)
     return tree
 
 
-def analyse_model_scoped(expression: Expression, *, metric_names: set[str]) -> ModelScopedAnalysis:
-    """A model-scoped metric's components, bare metric names and problems (``wide_table_semantics.md`` §5.2)."""
+def _window_problems(text: str, *, calls: AggregateCalls) -> list[MetricProblem]:
+    """Why a window cannot apply each declared aggregation it applies, as a query reading it says."""
+    try:
+        parsed = parse_expr(text)
+    except ValueError:
+        return []
+    refused = [unwindowable_function(n) for n in walk_parsed(parsed) if isinstance(n, WindowCall)]
+    return [MetricProblem(code=OssieErrorCode.E_UNSUPPORTED_QUERY, reason=unwindowable_reason(f))
+            for f in refused if f is not None and f.casefold() in calls.declared]
+
+
+def _ownership_problems(tree: exp.Expr, *, calls: AggregateCalls,
+                        datasets: Sequence[SlayerDataset]) -> list[MetricProblem]:
+    by_name = {d.name.casefold(): d for d in datasets}
+    return [MetricProblem(code=OssieErrorCode.E_NAME_NOT_FOUND, reason=r)
+            for r in calls.ownership_problems(tree, datasets=by_name)]
+
+
+def declared_call_problem(expression: Expression, *, datasets: Sequence[SlayerDataset]) -> str | None:
+    """Why SLayer cannot evaluate a model-scoped metric's call to a declared aggregation (``datasets``: its
+    document's): one under ``OVER``, or one its value's dataset does not declare."""
+    text = _analysed_text(expression)
     tree = _parsed(expression)
-    if tree is None:
+    if tree is None or text is None:
+        return None
+    calls = AggregateCalls.of(datasets, text=text)
+    problems = [*_window_problems(text, calls=calls), *_ownership_problems(tree, calls=calls, datasets=datasets)]
+    return problems[0].reason if problems else None
+
+
+def analyse_model_scoped(expression: Expression, *, metric_names: set[str],
+                         datasets: Sequence[SlayerDataset] = ()) -> ModelScopedAnalysis:
+    """A model-scoped metric's components, bare metric names and problems (``wide_table_semantics.md`` §5.2);
+    ``datasets``: its document's, for the aggregations they declare."""
+    text = _analysed_text(expression)
+    tree = _parsed(expression)
+    if tree is None or text is None:
         return ModelScopedAnalysis()
-    analysis = _references(tree, metric_names=metric_names)
-    problems = analysis.problems
+    calls = AggregateCalls.of(datasets, text=text)
+    analysis = _references(tree, metric_names=metric_names, calls=calls)
+    problems = [*_window_problems(text, calls=calls), *analysis.problems, *_ownership_problems(tree, calls=calls,
+                                                                                               datasets=datasets)]
     homes: dict[str, None] = {}
-    for aggregate in _components(tree):
+    for aggregate in _components(tree, calls=calls):
         home, problem = _component(aggregate)
         if problem is not None:
             problems.append(problem)
@@ -609,7 +684,7 @@ def analyse_model_scoped(expression: Expression, *, metric_names: set[str]) -> M
     return analysis.model_copy(update={"homes": list(homes), "problems": problems})
 
 
-def _references(tree: exp.Expr, *, metric_names: set[str]) -> ModelScopedAnalysis:
+def _references(tree: exp.Expr, *, metric_names: set[str], calls: AggregateCalls) -> ModelScopedAnalysis:
     """The metric names ``tree`` reads (with the datasets their enclosing ``FILTER``s read) and its field references'
     problems."""
     problems: list[MetricProblem] = []
@@ -617,19 +692,21 @@ def _references(tree: exp.Expr, *, metric_names: set[str]) -> ModelScopedAnalysi
     filtered: dict[str, dict[str, None]] = {}
     for column in columns(tree, OSSIE_SQL):
         name = column.name.casefold()
-        if not _aggregated(column) and not column.table and name in metric_names:
+        if keyword_argument(column):
+            continue
+        if not _aggregated(column, calls=calls) and not column.table and name in metric_names:
             names[name] = None
             filtered.setdefault(name, {}).update(dict.fromkeys(_condition_datasets(column)))
-        elif not aggregate_window_key(column):  # a window's grain member is judged when queried
-            problems += [p for p in [_reference_problem(column)] if p is not None]
+        elif not aggregate_window_key(column, calls=calls):  # a window's grain member is judged when queried
+            problems += [p for p in [_reference_problem(column, calls=calls)] if p is not None]
     return ModelScopedAnalysis(metrics=list(names), problems=problems, filtered=[
         FilteredMetric(name=n, datasets=list(d)) for n, d in filtered.items() if d])
 
 
-def _reference_problem(column: exp.Column) -> MetricProblem | None:
+def _reference_problem(column: exp.Column, *, calls: AggregateCalls) -> MetricProblem | None:
     """Why Ossie rejects a field reference that names no metric."""
     unqualified = f"reads the unqualified field {column.name!r}; qualify it by its dataset"
-    if _aggregated(column):
+    if _aggregated(column, calls=calls):
         return None if column.table else MetricProblem(code=OssieErrorCode.E_AMBIGUOUS_MEASURE_GRAIN,
                                                        reason=unqualified)
     if column.table:
@@ -638,16 +715,16 @@ def _reference_problem(column: exp.Column) -> MetricProblem | None:
     return MetricProblem(code=OssieErrorCode.E_UNAGGREGATED_FINER_GRAIN_REFERENCE, reason=unqualified)
 
 
-def _components(tree: exp.Expr) -> list[exp.Expr]:
+def _components(tree: exp.Expr, *, calls: AggregateCalls) -> list[exp.Expr]:
     """The aggregate calls no other aggregate call contains, ``AGG(d.m)`` included; a call's own ``FILTER`` does not
     contain it, and the function a window applies is no aggregate call."""
-    return [n for n in tree.walk() if aggregate_call(n) and not _enclosed(n)]
+    return [n for n in tree.walk() if calls.aggregate(n) and not _enclosed(n, calls=calls)]
 
 
-def _enclosed(node: exp.Expr) -> bool:
+def _enclosed(node: exp.Expr, *, calls: AggregateCalls) -> bool:
     parent = node.parent
     while parent is not None:
-        if aggregate_call(parent):
+        if calls.aggregate(parent):
             return True
         parent = parent.parent
     return False
@@ -699,7 +776,7 @@ def _metric_reads(expression: Expression) -> set[str]:
     """The ``d.m`` and bare names a model-scoped metric reads, case-folded."""
     tree = _parsed(expression)
     return {(f"{c.table}.{c.name}" if c.table else c.name).casefold()
-            for c in (tree.find_all(exp.Column) if tree is not None else [])}
+            for c in (tree.find_all(exp.Column) if tree is not None else []) if not keyword_argument(c)}
 
 
 def metric_graph(metrics: list[ModelScopedMetric]) -> dict[str, tuple[str, set[str]]]:
@@ -729,7 +806,7 @@ def expression_datasets(expression: Expression) -> tuple[set[str], set[str]]:
     tree = _parsed(expression)
     if tree is None:
         return set(), set()
-    columns = list(tree.find_all(exp.Column))
+    columns = [c for c in tree.find_all(exp.Column) if not keyword_argument(c)]
     return {c.table.casefold() for c in columns if c.table}, {c.name.casefold() for c in columns if not c.table}
 
 
