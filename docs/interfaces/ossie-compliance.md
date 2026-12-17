@@ -1,13 +1,11 @@
 # Ossie compliance
 
-This page states how far SLayer 2.0 complies with [Ossie](https://github.com/apache/ossie), layer by layer. Every
-claim is measured against Ossie 0.3.0, the frozen specification vendored in SLayer's test suite: apache/ossie commit
-`225f0d1b666db3e32137b899aff8777097f5d960` (15 December 2026, no release tag yet). Each claim names the tests that back
-it.
-The Tier-1 databases are SQLite, DuckDB, PostgreSQL, MySQL, ClickHouse, SQL Server, Trino, Snowflake and BigQuery. The
-compliance gate runs on SQLite and DuckDB on every pull request (`tests/test_ossie_gate.py`), and on all nine nightly
-on the vendored corpus (`tests/integration/test_integration_ossie_gate.py` for the server databases). The corpus moves
-only when SLayer re-vendors at a new Ossie release. ClickHouse is measured on server 25.12.
+This page reports how much of [Ossie](https://github.com/apache/ossie), the open standard for semantic models, SLayer
+passes. It covers each of Ossie's four layers and its semantic-model format, on each Tier-1 database.
+Read it before you bring Ossie models or Ossie tools to SLayer.
+
+In short: SLayer passes all of Layer 3 on nine databases, and its expressions keep Ossie's meaning. Ossie's test
+models load and export unchanged. Layer 2 is not claimed yet, and Ossie has no test suite for Layer 4.
 
 | Layer | Claim | Certified on |
 |---|---|---|
@@ -17,20 +15,33 @@ only when SLayer re-vendors at a new Ossie release. ClickHouse is measured on se
 | 4. Ontologies and mappings | not claimed: Ossie defines no Layer 4 compliance suite | — |
 | Semantic-model format | the vendored corpus loads, round-trips and grades portable, except the documents listed below | DuckDB |
 
-Rows marked `planned` below are constructs SLayer does not support yet. Each is a test asserting Ossie's result,
-expected to fail today; the test starts passing, and the row leaves this page, when SLayer supports it. Rows marked
-`refused` are constructs SLayer rejects with a typed error and does not plan to add on the databases named.
+## How it is measured
+
+Every claim is measured against Ossie 0.3.0, as vendored in SLayer's test suite: apache/ossie commit
+`225f0d1b666db3e32137b899aff8777097f5d960`. That commit is from 15 December 2026 and has no release tag yet. The
+tests change only when SLayer vendors a new Ossie release.
+
+- **Databases.** The nine Tier-1 databases above. ClickHouse is measured on server 25.12.
+- **When.** SQLite and DuckDB on every pull request (`tests/test_ossie_gate.py`). All nine every night
+  (`tests/integration/test_integration_ossie_gate.py`).
+- **Counts.** Per database, how many cases pass, are refused, or are gaps. A gap is a `planned` case.
+
+The tables below list every case that does not pass:
+
+| Status | Meaning |
+|---|---|
+| `planned` | SLayer does not support it yet. Its test expects Ossie's result and fails today. The row goes when it passes. |
+| `refused` | SLayer rejects it with an error, and does not plan to add it on the databases named. |
 
 ## Layer 1: expression language
 
-SLayer's expressions are a superset of `OSSIE_SQL_2026`. Where SLayer accepts an Ossie construct, it evaluates it
-with Ossie's meaning on every Tier-1 database. The gate holds one case for every REQUIRED and RECOMMENDED construct of
-`expression_language.md` (`tests/_dev2446_required_manifest.py`), checks that the specification lists no construct the
-gate misses (`tests/test_dev2446_required_constructs.py`), and runs each case on every database. Every library function
-also has executed cases with one meaning (`tests/test_dev2120_library_matrix.py`).
+SLayer's expressions are a superset of Ossie's (`OSSIE_SQL_2026`). Every expression SLayer accepts has Ossie's meaning
+on every Tier-1 database. A few constructs are refused on some databases, so full Layer 1 is not claimed.
 
-SLayer does not claim full Layer 1 compliance: it refuses or plans the constructs below. Per database, the gate's
-cases are:
+The tests have one case per REQUIRED and RECOMMENDED construct of Ossie's `expression_language.md`
+(`tests/_dev2446_required_manifest.py`). A second test checks that the list misses none
+(`tests/test_dev2446_required_constructs.py`). Library functions have their own cases
+(`tests/test_dev2120_library_matrix.py`).
 
 | Database | Pass | Refused | Gap |
 |---|---|---|---|
@@ -51,32 +62,31 @@ cases are:
 | `REGEXP_EXTRACT` | `REGEXP_EXTRACT(orders.status, 'e.d')`, on SQL Server before 2025 | refused |
 | `REGEXP_REPLACE` | `REGEXP_REPLACE(orders.status, 'n', 'N')`, on SQL Server before 2025 | refused |
 
-Ossie's window functions run in every position (see
-[SQL window functions](../concepts/expressions.md#sql-window-functions-over)); `COUNT(DISTINCT …)`, `MEDIAN` and
-`PERCENTILE_CONT` under `OVER` run only where the database windows them (see
-[Database support](../database-support.md#window-functions)). `EXTRACT(DAYOFWEEK FROM x)` is ISO (Monday 1,
-Sunday 7), as Ossie fixes it and as `date_part('day_of_week', x)` is; Ossie does not fix `MILLISECOND`'s meaning, so
-SLayer rules it: `EXTRACT(MILLISECOND FROM x)` is the millisecond component (0 to 999, truncated).
-Both are parts only: `DAYOFWEEK(x)` and `MILLISECOND(x)` are refused, as those function names mean other numberings
-on several databases.
+Notes:
+
+- **Window functions** run in every position. See [SQL window functions](../concepts/expressions.md#sql-window-functions-over).
+  `COUNT(DISTINCT …)`, `MEDIAN` and `PERCENTILE_CONT` with `OVER` run only where the
+  [database can window them](../database-support.md#window-functions).
+- **`EXTRACT(DAYOFWEEK FROM x)`** counts Monday as 1 and Sunday as 7, as Ossie says.
+- **`EXTRACT(MILLISECOND FROM x)`** returns the millisecond part, 0 to 999. Ossie leaves this open, so SLayer chose.
+- **`DAYOFWEEK(x)` and `MILLISECOND(x)` are refused.** These function names count differently on different databases.
 
 ## Layer 2: SQL queries
 
-[SLayer SQL](slayer-sql.md) is SLayer's Layer 2 front end. The gate runs, on every Tier-1 database, under both
-`conformance="slayer"` and `conformance="ossie-l2"`:
+Layer 2 is Ossie's SQL query. [SLayer SQL](slayer-sql.md) is SLayer's Layer 2 front end. Layer 2 is not claimed:
+one case below is still planned.
 
-- every query case of upstream's `compliance/query` (62 cases over the scott model), verbatim, each result compared
-  with the case's expected table by upstream's rules (`tests/test_ossie_gate.py`,
-  `tests/integration/test_integration_ossie_gate.py`);
-- generated queries over the scott model, one relation and joined, each compared with Layer 2's reference evaluation
-  strategy run on DuckDB, and each grouping checked against the field-only grouping domain
-  (`tests/test_ossie_l2_differential.py`);
-- the worked examples of Layer 2's Appendix A, with exact rows (`tests/test_ossie_l2_appendix.py`).
+On every Tier-1 database, under both `conformance="slayer"` and `conformance="ossie-l2"`, the tests run:
 
-Layer 2 is not claimed: the condition below is planned. Measures are discoverable through standard metadata on the
-[SQL API](pg-facade.md#discovery) and [Flight SQL](flight-sql.md#discovery), which read SLayer SQL: `DESCRIBE`,
-`information_schema.columns` and Flight field metadata mark each measure column. Per database, upstream's query cases
-are:
+- Every query case of Ossie's `compliance/query` suite, 62 cases over the scott model, each result compared with
+  Ossie's expected table (`tests/test_ossie_gate.py`, `tests/integration/test_integration_ossie_gate.py`).
+- Generated queries over the scott model, compared with Ossie's reference evaluation on DuckDB
+  (`tests/test_ossie_l2_differential.py`).
+- The worked examples of Layer 2's Appendix A, with exact rows (`tests/test_ossie_l2_appendix.py`).
+
+Measures are discoverable through standard metadata on the [SQL API](pg-facade.md#discovery) and
+[Flight SQL](flight-sql.md#discovery). `DESCRIBE`, `information_schema.columns` and Flight field metadata mark each
+measure column.
 
 | Database | Pass | Refused | Gap |
 |---|---|---|---|
@@ -96,41 +106,41 @@ are:
 
 ## Layer 3: wide-table queries
 
-Under `conformance="ossie-l3"`, SLayer answers Ossie's wide-table queries with Ossie's rows, result bindings and error
-codes: see [Ossie Layer 3](ossie-layer-3.md). Every case script of upstream's `compliance/wide_table` runs verbatim
-under the strict binding on its data and model, seeded into each database, each answer and each error code compared
-with the script's expected result: a JSON case's columns by name, expression and SQL name, a SQL case's header and
-positional rows. Expressions inside a query are subject to the listed Layer 1 gaps.
+Layer 3 is Ossie's wide-table query: dimensions, metrics and one filter. In strict mode, `conformance="ossie-l3"`,
+SLayer answers it with Ossie's rows, column names and error codes. See [Ossie Layer 3](ossie-layer-3.md).
 
-Under the default binding (`conformance="slayer"`), SLayer's own query language is a superset: every Ossie query
-answers with Ossie's rows (each row case of upstream's corpus runs under the default too), and SLayer also answers
-queries Ossie refuses, with warnings. By default result columns keep SLayer's dotted names, keyed by name, so a query
-giving two entries one alias is refused there with `DuplicateMetricNameError`; the strict binding answers it:
+Every case of Ossie's `compliance/wide_table` suite runs as written in strict mode, on each database. Each answer and
+each error code must match Ossie's expected result. Expressions inside a query are subject to the listed Layer 1 gaps.
+
+The default mode, `conformance="slayer"`, answers every Ossie query with Ossie's rows too. It also answers queries Ossie
+refuses, with warnings. One case differs, because default results are keyed by column name:
 
 | Case | Behaviour | Status |
 |---|---|---|
 | `a26_duplicate_names_across_branches` | under the default binding, two entries of one alias are refused | refused |
 
-A model-scoped metric is referenced by its bare name.
-
 ## Layer 4: ontologies and mappings
 
-SLayer supports Ossie Layer 4 ontologies and mappings: it imports, checks, stores and exports them, shows their concepts to agents, checks the semantic model and its data against them, and answers queries written in their concepts and relationships. Ossie defines no Layer 4 compliance suite, so SLayer claims no Layer 4 compliance. `requires` and `derived_by` rules are read in the Ontology Working Group's formula language, which is not yet part of the Ossie specification; SLayer evaluates a stated subset and reports every rule it does not evaluate, with the reason.
+SLayer supports Ossie [ontologies](../concepts/ontologies.md) and mappings. It imports, checks, stores and exports
+them, and answers queries written in their concepts. Ossie defines no Layer 4 test suite, so SLayer claims no Layer 4
+compliance.
+
+`requires` and `derived_by` rules use the Ontology Working Group's formula language, which is not yet part of Ossie.
+SLayer evaluates part of it, and reports each rule it skips, with the reason.
 
 ## Semantic-model format
 
-SLayer stores Ossie semantic-model documents natively. What passes, against the vendored revision:
+SLayer stores Ossie [semantic models](../concepts/semantic-models.md) as they are. Against the vendored release:
 
-- every document of the vendored corpus passes upstream's validator, stores and loads, binds and compiles every
-  metric, and exports back to the same document (`tests/test_dev2243_corpus.py`); a dataset-scoped metric whose only
-  form is a non-portable entry reading another dataset loads with a warning and is not evaluable;
-- a model is stored flat or split (Ossie's multi-file models), imports and exports in either layout, and round-trips
-  between them with no change in any Ossie-defined key;
-- upstream's portability grader grades `slayer ossie-roundtrip <in> <out>` portable on every rung of its ladder
+- **Every test document loads and exports unchanged.** Each passes Ossie's validator, loads, compiles every metric and
+  exports back to the same text (`tests/test_dev2243_corpus.py`).
+- **Flat and split layouts both work.** A model converts between one file and Ossie's multi-file layout with no change.
+- **Ossie's portability grader passes.** `slayer ossie-roundtrip <in> <out>` grades portable on every level
   (`tests/test_dev2243_portability_grader.py`).
 
-SLayer intends to accept any valid Ossie document; beyond the corpus that is not proven. The behaviours below are
-known not to follow Ossie yet:
+One exception: a dataset metric whose only form is a non-portable entry reading another dataset loads with a warning,
+and cannot be queried. SLayer aims to accept any valid Ossie document, but only the test documents are proven. These
+cases do not follow Ossie yet:
 
 | Case | Behaviour | Status |
 |---|---|---|
@@ -147,3 +157,9 @@ known not to follow Ossie yet:
 | `format-decimal-exact` | `Decimal` aggregates are not exact | planned |
 | `format-datetimetz-truncation` | truncating a `DateTimeTz` field drops its time zone | planned |
 | `format-datetimetz-offset-literal` | a timestamp literal with a UTC offset cannot be compared with a `DateTimeTz` field | planned |
+
+## See also
+
+- [Ossie Layer 3](ossie-layer-3.md): how to run queries in strict mode.
+- [Engine compliance](engine-compliance.md): which databases can evaluate Ossie measure-relation sources.
+- [Database support](../database-support.md): what each database supports.

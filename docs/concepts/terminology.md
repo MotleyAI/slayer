@@ -1,64 +1,63 @@
 # Glossary
 
-Key terms used throughout SLayer documentation and code.
+These are the words SLayer's docs use, each explained in one plain sentence.
 
-## Data Structure
+Look a word up here when a page or a tool result uses it. Your agent meets the same words in the MCP tools, such as
+dataset, field, metric and memory. Each entry links to the page that explains it.
 
-**Dataset** — A semantic layer definition that maps a database table, SQL subquery, or saved query to queryable fields. Defined as YAML files or auto-generated via ingestion.
-
-**Field** — The unified row-level building block of a dataset (`SlayerDataset.fields`). Each field has a `name`, `sql` expression, and `datatype` (one of Ossie's datatype names — `String`, `Integer`, `Decimal`, `Float`, `Boolean`, `Date`, `Time`, `DateTime`, `DateTimeTz`, `Opaque` — or `Array` with an `element_type`). At query time a field can be used as a group-by key (a dimension), as the input to an aggregation (a metric), or both; a list field has rules of its own, see [List fields](filters.md#list-fields). Fields can also carry `primary_key`, `allowed_aggregations` (whitelist), `filter` (a `CASE WHEN` value mask that fires in every position), `granularity` (the time bucket a temporal field is already truncated to), `format`, `label`, and `meta`. `DatasetMetric` (named expression) and `Aggregation` carry the same `meta` field with identical semantics — opaque JSON metadata for caller bookkeeping, persisted with the entity.
-
-**Dimension** — How a field is *used* in a query when it's a GROUP BY key. The field itself isn't a dimension or metric intrinsically — that role is decided per query. In SLayer's query DSL, the `dimensions` list names the fields to group/filter by.
-
-**Metric (in a query)** — An expression entry in `SlayerQuery.metrics`. Examples: `"sum(orders.revenue)"`, `"count(orders.*)"`, `{"metric": "sum(orders.revenue) / count(orders.*)", "alias": "aov"}`, `"cumsum(sum(orders.revenue))"`. Each entry compiles to one output column.
-
-**Metric (named expression)** — A saved expression stored on a dataset (`SlayerDataset.metrics: List[DatasetMetric]`). Shape `{name, expression, label, description, datatype, meta}`; a query's inline `metrics` entry is `{metric, alias, label, description, datatype, meta}`. Queries reference saved metrics by their dataset-qualified name in any expression context (`"orders.aov"`).
-
-**Aggregation** — How a field is rolled up. Built-in aggregations: `sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `count_distinct_approx`, `first`, `last`, `weighted_avg`, `median`, `percentile`, `stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`, `corr`, `covar_samp`, `covar_pop`, `collect`. Custom aggregations can be defined at dataset level. Applied at query time as a function call: `sum(orders.revenue)`, `count(orders.*)`, `weighted_avg(orders.price, weight=orders.quantity)`, `corr(orders.price, other=orders.quantity)`.
-
-**Relationship** — A LEFT JOIN edge between two datasets. Defined by a target dataset name (`to`) and join key pairs (from the dataset's own foreign keys). Each dataset only stores direct relationships — multi-hop paths like `customers.regions.name` are resolved at query time by walking each intermediate dataset's own relationships.
-
-**Cross-dataset metric** — An aggregation over a joined dataset's field, referenced with a dotted path inside the aggregation (`avg(customers.score)`, or multi-hop: `sum(customers.regions.population)`). Computed as a sub-query to avoid row multiplication. Transforms work on cross-dataset metrics: `cumsum(avg(customers.score))`.
-
-**Query extension** (an `extensions` entry, a `DatasetExtension`) — Adds `metrics` (named expressions) and `relationships` to any dataset a query object reads, visible only in that query object, without modifying the stored dataset. Used for derived buckets or one-off relationships; a per-query field is an expression in the position that uses it.
-
-**Dataset filter** — A WHERE filter defined on a dataset, applied wherever the dataset's rows are read, including as a relationship target (e.g., `"deleted_at IS NULL"`).
-
-**Query-as-dataset** — Using a query's result as the source for another query, or saving it as a permanent dataset. Useful for materializing complex aggregations.
-
-**Datasource** — A database connection configuration: host, port, credentials, database type. SLayer supports Postgres, MySQL/MariaDB, ClickHouse, SQLite, BigQuery, and Snowflake.
-
-## Queries
-
-**Metric entry** — An expression entry in `SlayerQuery.metrics`. Defined by an expression string. Examples: aggregated field reference (`"sum(orders.revenue)"`), `*`-count (`"count(orders.*)"`), arithmetic on aggregated metrics (`"sum(orders.revenue) / count(orders.*)"`), transform function (`"cumsum(sum(orders.revenue))"`), or named-expression reference (`"orders.aov"`). Supports an optional `label` for human-readable display. See [Expressions](expressions.md).
-
-**Label** — An optional human-readable display name for a metric entry, dimension, or time dimension. Separate from the technical `alias`, which is used as the result column key. Example: `{"metric": "sum(orders.revenue) / count(orders.*)", "alias": "aov", "label": "Average Order Value"}`. Each result column has its own label, even when it computes the same value as another column. A metric column takes its entry's `label`, else the saved metric's, else, when its aggregation returns one of a field's own values (`min`, `max`, `first`, `last`, `percentile_disc`), that field's label; any other metric column has none. A dimension column takes its entry's `label`, else its field's. A column's description follows the same order.
-
-**Filter** — A condition that restricts which rows are included. Defined as an expression string: `"orders.status = 'completed'"`, `"orders.amount > 100"`. See [Filters](filters.md#filters).
-
-**Time dimension** — A dimension of type `time` or `date`, used for time-based grouping. When specified in `time_dimensions`, SLayer truncates it to the given granularity (e.g., monthly buckets). The same field can also be used as a regular dimension (without truncation).
-
-**Granularity** — The level of time truncation applied to a time dimension, to determine the size of each time bucket (one row's time span) in the result, or as an argument in time related functions. Available granularities: `second`, `minute`, `hour`, `day`, `week`, `week_sunday`, `month`, `quarter`, `year`. (`week` is Monday-anchored; `week_sunday` is Sunday-anchored.)
-
-**Time bucket** — A single unit of the granularity. If granularity is `month`, each time bucket is one calendar month (e.g., January 2024, February 2024). Each time bucket becomes one row in the query result.
-
-**Date range** — The start and end bounds for a time dimension filter. Specified as `["2024-01-01", "2024-12-31"]` in the `time_dimensions` parameter. Limits which time buckets are included.
-
-**Period** — Refers to either **time bucket** of a single row or **date range** of the whole query. Due to this ambiguity, we tend to avoid using this term.
-
-## Expressions
-
-**Transform function** — A function applied to a metric, computing values across time buckets or partitions. Examples: `cumsum` (running total), `time_shift`/`change`/`change_pct` (self-join-based), `lag`/`lead` (window-function-based), and the rank family `rank`/`percent_rank`/`dense_rank`/`ntile` (timeless ranking; optional `partition_by=`).
-
-**Self-join vs window-function transforms:**
-
-- `time_shift`, `change`, and `change_pct` use self-join CTEs — they can reach outside the current result set (no NULLs at the frame's edge when the database has the data) and handle gaps in data correctly. The join matches on all non-time dimensions as well as the shifted time column, so grouped comparisons are partition-safe and reset per group. `time_shift(orders.revenue, -1, 'year')` (with granularity) joins on calendar date arithmetic for comparisons like year-over-year.
-- `lag(orders.revenue, 1)` / `lead(orders.revenue, 1)` use SQL `LAG`/`LEAD` window functions directly — more efficient, but produce NULLs at the edges and are sensitive to gaps in data.
-
-**Nesting** — Expressions can be nested: `change(cumsum(orders.revenue))` applies `change` to the result of `cumsum`. Each level of nesting generates an additional CTE layer in the SQL.
-
-## Ingestion
-
-**Rollup** — During auto-ingestion, SLayer follows foreign key relationships and creates datasets with direct relationships (one per FK on the source table). Fields from transitively reachable tables appear as dotted references (e.g., `customers.name`, `customers.regions.name`) usable as dimensions or in expressions. Multi-hop JOINs are resolved dynamically at query time by walking each intermediate dataset's own relationships.
-
-**Default time dimension** — An optional dataset-level setting (`default_time_dimension`) that specifies which dimension to use for time ordering in transform functions, when no time dimension is explicitly provided in the query.
+| Term | Meaning | Page |
+|------|---------|------|
+| `AGG` | The SLayer SQL function that computes a measure for each group. | [SLayer SQL](../interfaces/slayer-sql.md) |
+| Aggregation | A function that turns many rows into one value, such as `sum` or `count`. | [Expressions](expressions.md#aggregations) |
+| Alias | The name you give a result column, such as `revenue`. | [Queries](queries.md) |
+| Associated metric | A metric split by a dimension it has many values of, so its rows overlap. | [Cross-dataset queries](cross-dataset-queries.md) |
+| Cardinality | How many rows match on each side of a relationship, such as many orders to one customer. | [Datasets](datasets.md#relationship-cardinality) |
+| Concept | A thing your business talks about in an ontology, such as `Order` or `Money`. | [Ontologies](ontologies.md) |
+| Conformance | The set of SQL rules a SLayer SQL statement follows: `slayer` or `ossie-l2`. | [SLayer SQL](../interfaces/slayer-sql.md#conformances) |
+| Cross-dataset query | A query that uses fields and metrics from several related datasets. SLayer adds the joins. | [Cross-dataset queries](cross-dataset-queries.md) |
+| Dataset | A description of one table: the columns you can query, saved metrics and how it joins to others. | [Datasets](datasets.md) |
+| Dataset filter | A condition on a dataset that every query reading it applies. | [Datasets](datasets.md#dataset-filters) |
+| Datasource | A connection to one database. | [Datasources](../configuration/datasources.md) |
+| Date range | The dates a time dimension returns, such as `"last 6 months"`. | [Time](time.md#date_range) |
+| Description | Text on a dataset, field or metric that says what it means. Your agent reads it to choose. | [Datasets](datasets.md) |
+| Dimension | What a query groups by. You get one row per value. | [Queries](queries.md#dimensions) |
+| Expression | A formula for a value, such as `sum(orders.order_total) / count(orders.*)`. | [Expressions](expressions.md) |
+| Field | A column you can query, as it is in the table or computed with SQL. | [Datasets](datasets.md#fields) |
+| Filter | A condition that chooses which rows a query counts, or which result rows it keeps. | [Filters](filters.md) |
+| Flight SQL | A server that takes SLayer SQL over Arrow Flight SQL and returns Arrow tables. | [Flight SQL](../interfaces/flight-sql.md) |
+| Granularity | The period a time dimension groups by, such as `month`. | [Time](time.md) |
+| Ingestion | Reading your database to write a first draft of your datasets. | [Ingestion](ingestion.md) |
+| `inspect` | The MCP tool that shows a dataset, field, metric or other entry in full, with its description. | [MCP](../reference/mcp.md) |
+| Label | A display name for a column, returned with the result. | [Queries](queries.md) |
+| Mapping | A document that says which dataset fields hold each concept of an ontology. | [Ontologies](ontologies.md) |
+| MCP | The protocol your agent uses to call SLayer's tools. | [MCP](../reference/mcp.md) |
+| Measure | A metric used as a column in SLayer SQL. | [SLayer SQL](../interfaces/slayer-sql.md) |
+| Memory | A note about your data, linked to the datasets, fields or metrics it is about. | [Memories](memories.md) |
+| Metric | A number a query returns, such as `count(orders.*)`. A saved metric has a name on its dataset. | [Queries](queries.md#metrics) |
+| Model-scoped metric | A metric over several datasets of a semantic model. Queries name it bare. | [Semantic models](semantic-models.md#model-scoped-metrics) |
+| Ontology | A description of your business in its own words: its concepts and how they relate. | [Ontologies](ontologies.md) |
+| Ossie | An open standard for semantic models. SLayer reads and writes it. | [Ossie compliance](../interfaces/ossie-compliance.md) |
+| Path | A dotted name that follows relationships, such as `stores.regions.name`. | [Cross-dataset queries](cross-dataset-queries.md) |
+| Period | The span of time one row covers, such as one month. | [Time](time.md) |
+| Population | The dataset you count. Each result row is a group of its rows. | [Queries](queries.md#population) |
+| Portable function | A function SLayer writes correctly for every database, such as `date_diff`. | [SQL and query expressions](references.md) |
+| Query | A request for data. SLayer writes the SQL, runs it and returns the rows. | [Queries](queries.md) |
+| Query cache | A store in memory that returns a query's earlier result without reading the database. | [Query cache](query-cache.md) |
+| Query extension | Metrics or relationships added to a dataset for one query only. | [Queries](queries.md#query-extensions) |
+| Query list | Several queries run as one. A later query reads the rows of an earlier one. | [Saved and multistage queries](saved-and-multistage-queries.md#query-lists) |
+| Refinement | Filters, columns or a sort you add to a saved query when you run it. | [Saved and multistage queries](saved-and-multistage-queries.md) |
+| Relationship | How a dataset joins to another, on key columns. | [Datasets](datasets.md#relationships) |
+| Row-level security | A policy that limits every query to one tenant's rows. | [Row-level security](row-level-security.md) |
+| Saved query | A query stored as a dataset, so you can run it by name. | [Saved and multistage queries](saved-and-multistage-queries.md) |
+| Schema drift | A change in your database that your datasets do not know about yet. | [Schema drift](schema-drift.md) |
+| Search | The MCP tool that finds the datasets, fields, metrics and memories that match a question. | [Semantic search](search.md) |
+| Semantic model | A group of datasets in one Ossie document, with their relationships and shared metrics. | [Semantic models](semantic-models.md) |
+| SLayer SQL | The SQL that SLayer reads: a `SELECT` over your datasets, as if they were tables. | [SLayer SQL](../interfaces/slayer-sql.md) |
+| SQL API | A server that makes SLayer look like a Postgres database to BI tools and SQL clients. | [SQL API](../interfaces/pg-facade.md) |
+| Stage | One query in a query list. | [Saved and multistage queries](saved-and-multistage-queries.md) |
+| Storage | Where SLayer keeps your datasources, datasets, semantic models, ontologies and memories. | [Storage](../configuration/storage.md) |
+| Time dimension | A date that a query groups by, cut to a period such as a month. | [Queries](queries.md#time-dimensions) |
+| Time spine | Every period in a date range, so that periods with no rows still get a row. | [Time](time.md#time-spine) |
+| Time zone | The clock a query reads timestamps on, such as `Europe/Berlin`. | [Time](time.md#time-zones) |
+| Transform | A function that reads a metric's values in other result rows, such as `change` or `cumsum`. | [Expressions](expressions.md) |
+| Variable | A `{name}` in a query or dataset, filled with a value when the query runs. | [Filters](filters.md#variables) |
