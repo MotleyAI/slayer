@@ -202,7 +202,7 @@ source_queries:
 | `relationships` | list | See [Relationships](#relationships). |
 | `enforced_keys` | list of lists | The keys the database enforces as unique. Ingestion sets it. See [Trusted relationships](#trusted-relationships). |
 | `filters` | list of strings | SQL conditions that always apply. See [Dataset filters](#dataset-filters). |
-| `default_time_dimension` | string | The date or timestamp field that transforms, `first`, `last` and the [time spine](time.md#time-spine) use when a query names none. Default: the dataset's only date or timestamp field. |
+| `default_time_dimension` | string | The date or timestamp field that `first`, `last` and the [time spine](time.md#time-spine) use when a query names none, and that transforms follow when a query has several time dimensions. Default: the dataset's only date or timestamp field. |
 | `query_variables` | object | Default values for `{variable}` placeholders. See [Variables in dataset SQL](#variables-in-dataset-sql). |
 | `description` | string | What one row is. |
 | `hidden` | bool | Leaves the dataset out of listings; it stays queryable. Ingestion sets it on [tool-internal tables](../reference/cli.md#recognised-internals). |

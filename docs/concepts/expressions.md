@@ -232,7 +232,7 @@ returns as `orders.order_total_sum_count`.
 [its own aggregations](datasets.md), which are called the same way. A field can limit the aggregations it accepts;
 see [Aggregation eligibility](datasets.md#aggregation-eligibility).
 
-An aggregation over no rows returns 0 for the `count` aggregations, `[]` for `collect`, and NULL for the others.
+A built-in aggregation over no rows returns 0 for the `count` aggregations, `[]` for `collect`, and NULL for the others.
 
 ### Aggregation arguments
 
@@ -335,7 +335,7 @@ A transform computes a value from a metric's values in other rows of the result.
 | `time_shift(x, periods, granularity)` | `x` from the bucket that is `periods` of `granularity` away, such as `-1, 'year'`. |
 | `lag(x, periods)` | `x` from `periods` rows back. `periods` defaults to 1. |
 | `lead(x, periods)` | `x` from `periods` rows ahead. `periods` defaults to 1. |
-| `consecutive_periods(condition)` | The number of buckets in a row, ending with this one, where `condition` holds. 0 when it does not. A bucket missing from the result ends the run. |
+| `consecutive_periods(condition)` | The number of buckets in a row, ending with this one, where `condition` holds. 0 when it does not. A bucket with no rows ends the run. |
 | `rank(x, direction=…)` | Position of the row by `x`. Ties share a position and the next one is skipped: 1, 1, 3. |
 | `dense_rank(x, direction=…)` | The same, without gaps after ties: 1, 1, 2. |
 | `percent_rank(x)` | Relative position from 0 to 1. The lowest value is 0. |
@@ -428,23 +428,10 @@ result is NULL when no branch matches. The branches must return compatible types
 ### Scalar functions
 
 A scalar function can wrap an aggregation or any other part of an expression:
-`round(sum(orders.order_total) / count(orders.*), 2)`. The math functions:
+`round(sum(orders.order_total) / count(orders.*), 2)`. An argument outside a function's domain, such as `ln(0)`,
+gives NULL; written as a literal, it is refused.
 
-| Function | What it returns |
-|----------|-----------------|
-| `ln(x)`, `log10(x)`, `log2(x)` | Natural, base-10 and base-2 logarithm. |
-| `log(b, x)` | Logarithm of `x` to the base `b`. The base comes first. |
-| `exp(x)` | `e` to the power `x`. |
-| `sqrt(x)` | Square root. |
-| `pow(x, n)`, `power(x, n)` | `x` to the power `n`. |
-| `round(x[, digits])` | `x` rounded to `digits` decimal places. Default 0. A negative `digits` rounds left of the point. |
-| `trunc(x[, digits])` | `x` cut toward zero to `digits` decimal places. Default 0. `truncate` is the same. |
-| `abs(x)` | Absolute value. |
-| `floor(x)`, `ceil(x)` | `x` rounded down or up to a whole number. `ceiling` is `ceil`. |
-| `sign(x)` | -1, 0 or 1. |
-| `mod(a, b)` | Remainder, as `a % b`. |
-
-The other functions (text, dates, `coalesce`, `div`, `pi`, trigonometry and more) are in the
+Math, text and date functions, `coalesce`, `div`, trigonometry and more are in the
 [portable function library](references.md#the-portable-function-library). A scalar function outside the library is
 not accepted.
 
@@ -452,9 +439,10 @@ not accepted.
 
 - **A date range does not limit what `time_shift`, `change`, `change_pct` and `window=` read.** They reach data
   before the first returned bucket. See [Time](time.md#time-bounds-do-not-clip-the-window).
-- **`lag` and `lead` step by row, not by calendar.** They see only the returned rows, so the first row's `lag` is
-  NULL. Where a period has no rows, the previous row is an earlier period. `time_shift` steps by calendar.
+- **`lag` and `lead` step by row, not by calendar.** They see only the buckets inside the date range, so the first
+  row's `lag` is NULL. Where a period has no rows, the previous row is an earlier period. `time_shift` steps by calendar.
 - **Time transforms restart for each group; ranks do not.** `rank` ranks across the whole result unless it has
   `partition_by=`.
-- **A filter on a rank drops rows whose value is NULL**, because their rank is NULL.
+- **Transforms are computed before filters on metrics.** Such a filter removes rows without renumbering ranks, and
+  `lag` can still read a removed row. A filter on a rank drops rows whose value is NULL, because their rank is NULL.
 - **Division by zero is NULL**, not an error.
