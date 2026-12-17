@@ -149,10 +149,8 @@ def test_collect_render_pairs_uses_unified_helper() -> None:
     model_canonicals = {
         re.canonical_id for re in collect_dataset_entity_pairs(dataset=model)
     }
-    # _collect_render_pairs yields 4-tuples
-    # (canonical, kind, text, description). Strip description for parity.
     corpus_subset = [
-        (c, k, t) for c, k, t, _d in corpus_pairs if c in model_canonicals
+        (re.canonical_id, re.kind, re.text) for re in corpus_pairs if re.canonical_id in model_canonicals
     ]
     unified = [
         (re.canonical_id, re.kind, re.text)
@@ -241,7 +239,7 @@ async def test_render_datasource_pair_used_by_index_and_embedding_paths(
         datasources=["warehouse"],
     )
     corpus_ws_text = next(
-        t for c, k, t, _d in corpus_pairs if c == "warehouse"
+        re.text for re in corpus_pairs if re.canonical_id == "warehouse"
     )
     assert pair_ws.text == corpus_ws_text
 
@@ -314,10 +312,9 @@ def test_index_corpus_path_actually_calls_collect_model_entity_pairs(
         visible_datasets=[_dataset_with_full_subtree()],
         datasources=[],
     )
-    # 4-tuples (canonical, kind, text, description).
     assert any(
-        c == "SENTINEL.x" and t == "SENTINEL_TEXT"
-        for c, k, t, _d in pairs
+        re.canonical_id == "SENTINEL.x" and re.text == "SENTINEL_TEXT"
+        for re in pairs
     )
 
 
@@ -377,10 +374,9 @@ def test_index_corpus_path_actually_calls_render_datasource_pair(
     pairs = index_mod._collect_render_pairs(
         memories=[], visible_datasets=[], datasources=["anything"],
     )
-    # 4-tuples.
     assert any(
-        c == "SENTINEL_DS" and t == "SENTINEL_DS_TEXT"
-        for c, k, t, _d in pairs
+        re.canonical_id == "SENTINEL_DS" and re.text == "SENTINEL_DS_TEXT"
+        for re in pairs
     )
 
 

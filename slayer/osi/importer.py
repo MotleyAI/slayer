@@ -246,8 +246,8 @@ def _place(rel: dict[str, Any], *, docs: dict[str, dict[str, Any]], holders: dic
     core = OssieRelationship.model_validate(rel)
     owner, relationship = restored_relationship(
         core, datasets=[d["name"] for doc in docs.values() for d in doc["datasets"]], notes=[])
-    relationship = relationship.model_copy(update={"meta": with_ossie_meta(
-        relationship.meta, core)})  # core has no place for its own Ossie content
+    relationship = relationship.model_copy(update={"meta": with_ossie_meta(relationship.meta, core),
+                                                   "ai_context": core.ai_context})
     holder = holders.get(owner.casefold())
     if holder is None:
         return

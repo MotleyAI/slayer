@@ -2465,6 +2465,7 @@ def _check_time_dimension(
         is_expression=btd.is_expression,
         zone=bundle.time_zone,
         bucketed_zones=btd.bucketed_zones,
+        time_role=btd.time_role,
     )
     assert field_type is not None  # the checker refuses a non-temporal one
     return field_type

@@ -134,9 +134,6 @@ known not to follow Ossie yet:
 
 | Case | Behaviour | Status |
 |---|---|---|
-| `format-relationship-ai-context` | a relationship's `ai_context` is not shown when inspecting the dataset | planned |
-| `format-is-time-role` | a field's `dimension.is_time` does not set whether it is a time dimension | planned |
-| `format-is-time-axis` | a temporal field marked `is_time: false` is still taken as a time axis | planned |
 | `format-metric-dialect` | a metric's dialect-specific expression is not used on that dialect | planned |
 | `format-delimited-dataset-name` | a delimited dataset name (`"Order Lines"`) cannot be referenced | planned |
 | `format-decimal-exact` | `Decimal` aggregates are not exact | planned |

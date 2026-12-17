@@ -33,15 +33,18 @@ from pydantic import BaseModel
 from typing_extensions import deprecated
 
 from slayer.core.field_expression import Expression, ExpressionObject, portable_text
+from slayer.core.enums import TIME_ROLE_DATATYPES
 from slayer.core.models import (
     Aggregation,
     DatasetField,
     DatasetMetric,
     SlayerDataset,
+    checked_ai_context,
     field_type_text,
     listed,
 )
-from slayer.core.semantic_model import AIContext, AIContextObject, ModelScopedMetric
+from slayer.core.ossie_content import AIContext, AIContextObject, ai_instructions
+from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.vocabulary import name_twins
 from slayer.core.names import entity_reference, spelled_name
 from slayer.memories.models import Memory
@@ -67,6 +70,10 @@ class RenderedEntity(BaseModel):
     kind: str
     text: str
     description: str | None = None
+    #: The entity's ``ai_context`` synonyms, indexed with their own weight.
+    synonyms: list[str] = []
+    #: The entity's ``ai_context`` instructions, carried on its search hit.
+    instructions: str | None = None
 
 
 def _named_children_csv(items: list[tuple[str, str]]) -> str:
@@ -147,8 +154,7 @@ def render_dataset_text(*, dataset: SlayerDataset, concepts: Annotations | None 
     ]
     if dataset.description:
         lines.append(f"Description: {dataset.description}")
-    if ai := meta_ai_context_text(dataset.meta):
-        lines.append(f"AI context: {ai}")
+    lines.extend(ai_context_lines(dataset.ai_context))
     if dataset.sql_table:
         lines.append(f"sql_table: {dataset.sql_table}")
     if dataset.sql:
@@ -199,6 +205,7 @@ def render_dataset_text(*, dataset: SlayerDataset, concepts: Annotations | None 
         for j in dataset.relationships:
             pairs = "; ".join(f"{src}={tgt}" for src, tgt in j.column_pairs)
             lines.append(f"Relationship keys to {j.to}: {pairs}")
+            lines.extend(f"Relationship {j.name or j.to} {line}" for line in ai_context_lines(j.ai_context))
     lines.extend(dataset_concept_lines(concepts, dataset=dataset))
     return "\n".join(lines)
 
@@ -245,8 +252,9 @@ def render_field_text(*, dataset: SlayerDataset, field: DatasetField, concepts: 
     ]
     if field.description:
         lines.append(f"Description: {field.description}")
-    if ai := meta_ai_context_text(field.meta):
-        lines.append(f"AI context: {ai}")
+    lines.extend(ai_context_lines(field.ai_context))
+    if role := time_role_text(field):
+        lines.append(f"Time role: {role}")
     lines.extend(label_lines(field))
     lines.extend(presentation_lines(field))
     if field.format:
@@ -272,7 +280,8 @@ def render_field_text(*, dataset: SlayerDataset, field: DatasetField, concepts: 
 # ---------------------------------------------------------------------------
 
 
-def render_metric_text(*, dataset: SlayerDataset, metric: DatasetMetric) -> str:
+def render_metric_text(*, dataset: SlayerDataset, metric: DatasetMetric, compact: bool = False) -> str:
+    """Metric doc; ``compact`` shows only the instructions of its ``ai_context``."""
     name = metric.name or ""
     lines: list[str] = [
         f"Metric: {dataset.data_source}.{dataset.name}.{name}",
@@ -280,8 +289,7 @@ def render_metric_text(*, dataset: SlayerDataset, metric: DatasetMetric) -> str:
     ]
     if metric.description:
         lines.append(f"Description: {metric.description}")
-    if ai := meta_ai_context_text(metric.meta):
-        lines.append(f"AI context: {ai}")
+    lines.extend(instruction_lines(metric.ai_context) if compact else ai_context_lines(metric.ai_context))
     if metric.label:
         lines.append(f"Label: {metric.label}")
     lines.extend(presentation_lines(metric))
@@ -298,37 +306,62 @@ def expression_text(expression: Expression | None) -> str:
     return "; ".join(f"{e.dialect}: {e.expression}" for e in expression.nonportable_dialects or [])
 
 
-def ai_context_text(ai_context: AIContext | dict[str, Any] | None) -> str:
-    """An Ossie ``ai_context`` (or its raw mapping) as one line."""
-    if isinstance(ai_context, dict):
-        ai_context = AIContextObject.model_validate(ai_context)
-    if ai_context is None or isinstance(ai_context, str):
-        return ai_context or ""
-    parts = [ai_context.instructions or "",
-             *(f"{label}: {', '.join(items)}" for label, items in
-               (("synonyms", ai_context.synonyms), ("examples", ai_context.examples)) if items)]
-    return "; ".join(p for p in parts if p)
-
-
-def meta_ai_context_text(meta: dict[str, Any] | None) -> str:
-    """The Ossie ``ai_context`` a load recorded in ``meta`` as one line; empty when none or malformed."""
+def document_ai_context(document: dict[str, Any]) -> AIContext | None:
+    """A semantic-model document's root ``ai_context``; ``None`` when unset or malformed."""
     try:
-        return ai_context_text((meta or {}).get("osi_ai_context"))
+        return checked_ai_context(document.get("ai_context"), owner="semantic model")
     except ValueError:
-        return ""
+        return None
+
+
+def document_description(document: dict[str, Any]) -> str | None:
+    """A semantic-model document's ``description``; ``None`` when unset or not a string."""
+    description = document.get("description")
+    return description if isinstance(description, str) else None
+
+
+def ai_context_lines(ai_context: AIContext | None) -> list[str]:
+    """An ``ai_context`` on labelled lines: ``AI context`` for the string form, else ``Instructions``, ``Synonyms``
+    and ``Examples``, each when set."""
+    if ai_context is None or isinstance(ai_context, str):
+        return [f"AI context: {ai_context}"] if ai_context else []
+    out = [f"Instructions: {ai_context.instructions}"] if ai_context.instructions else []
+    if ai_context.synonyms:
+        out.append("Synonyms: " + ", ".join(ai_context.synonyms))
+    if ai_context.examples:
+        out.append("Examples: " + "; ".join(ai_context.examples))
+    return out
+
+
+def instruction_lines(ai_context: AIContext | None) -> list[str]:
+    """The ``Instructions`` line of an ``ai_context`` (its string form whole), when it has instructions."""
+    instructions = ai_instructions(ai_context)
+    return [f"Instructions: {instructions}"] if instructions else []
+
+
+def ai_synonyms(ai_context: AIContext | None) -> list[str]:
+    return list(ai_context.synonyms or []) if isinstance(ai_context, AIContextObject) else []
+
+
+def time_role_text(field: DatasetField) -> str | None:
+    """The field's time role, when it differs from Ossie's default for its datatype."""
+    if field.time_role == (field.datatype in TIME_ROLE_DATATYPES):
+        return None
+    return "time dimension" if field.time_role else "not a time dimension"
 
 
 def render_semantic_model_text(*, data_source: str, name: str, document: dict[str, Any]) -> str:
     """A semantic-model document: its name, description and ``ai_context``."""
     lines = [f"Semantic model: {data_source}.{name}"]
-    if document.get("description"):
-        lines.append(f"Description: {document['description']}")
-    if ai := ai_context_text(document.get("ai_context")):
-        lines.append(f"AI context: {ai}")
+    description = document_description(document)
+    if description:
+        lines.append(f"Description: {description}")
+    lines.extend(ai_context_lines(document_ai_context(document)))
     return "\n".join(lines)
 
 
-def render_model_scoped_metric_text(*, metric: ModelScopedMetric) -> str:
+def render_model_scoped_metric_text(*, metric: ModelScopedMetric, compact: bool = False) -> str:
+    """Model-scoped metric doc; ``compact`` shows only the instructions of its ``ai_context``."""
     lines: list[str] = [
         f"Metric: {metric.name} (model-scoped, semantic model {metric.semantic_model!r} "
         f"of datasource {metric.data_source!r})",
@@ -339,8 +372,7 @@ def render_model_scoped_metric_text(*, metric: ModelScopedMetric) -> str:
     if metric.label:
         lines.append(f"Label: {metric.label}")
     lines.extend(presentation_lines(metric))
-    if ai := ai_context_text(metric.ai_context):
-        lines.append(f"AI context: {ai}")
+    lines.extend(instruction_lines(metric.ai_context) if compact else ai_context_lines(metric.ai_context))
     if metric.load_warning:
         lines.append(f"Load warning: {metric.load_warning}")
     return "\n".join(lines)
@@ -483,6 +515,8 @@ def collect_dataset_entity_pairs(
         kind="dataset",
         text=render_dataset_text(dataset=dataset, concepts=concepts),
         description=dataset.description,
+        synonyms=ai_synonyms(dataset.ai_context),
+        instructions=ai_instructions(dataset.ai_context),
     )]
     for field in dataset.fields:
         if not listed(field) and not include_hidden:
@@ -492,6 +526,8 @@ def collect_dataset_entity_pairs(
             kind="field",
             text=render_field_text(dataset=dataset, field=field, concepts=concepts),
             description=field.description,
+            synonyms=ai_synonyms(field.ai_context),
+            instructions=ai_instructions(field.ai_context),
         ))
     for metric in dataset.metrics:
         if metric.name is None or (not listed(metric) and not include_hidden):
@@ -501,6 +537,8 @@ def collect_dataset_entity_pairs(
             kind="metric",
             text=render_metric_text(dataset=dataset, metric=metric),
             description=metric.description,
+            synonyms=ai_synonyms(metric.ai_context),
+            instructions=ai_instructions(metric.ai_context),
         ))
     for aggregation in dataset.aggregations:
         out.append(RenderedEntity(

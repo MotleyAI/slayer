@@ -16,9 +16,8 @@ from pydantic import BaseModel, ConfigDict
 from slayer.core.errors import (
     TimeLiteralError, UnknownReferenceError,
 )
-from slayer.inspect.service import InspectService
-from tests._dev2217_fixtures import DS, sql_engine, strict
-from tests._dev2243_fixtures import dataset, document_text, field, metric, relationship
+from tests._dev2217_fixtures import sql_engine, strict
+from tests._dev2243_fixtures import dataset, document_text, field, metric
 
 #: The vendored Ossie revision the compliance page and these cases are measured against.
 REVISION = "225f0d1b"
@@ -50,9 +49,6 @@ class Gap(BaseModel):
 # --------------------------------------------------------------------------- #
 ORDERS_SQL = ("CREATE TABLE orders (id VARCHAR, amount DOUBLE, unit_price INTEGER, \"Order Amount\" DOUBLE);"
               "INSERT INTO orders VALUES ('O1', 10, 1, 1.5), ('O2', 20, 2, 2.5);")
-SALES_SQL = ("CREATE TABLE sales (id VARCHAR, amount DOUBLE, order_date DATE, created_at TIMESTAMP, d_year INTEGER);"
-             "INSERT INTO sales VALUES ('S1', 10, '2026-01-05', '2026-03-09 10:00:00', 2026),"
-             "('S2', 20, '2026-01-20', '2026-03-01 11:00:00', 2026), ('S3', 5, '2026-02-03', '2026-03-02 10:00:00', 2026);")
 TYPES_SQL = ("CREATE TABLE t (id VARCHAR, tod TIME, ts TIMESTAMPTZ);"
              "INSERT INTO t VALUES ('A', '09:30:00', '2026-01-01 23:30:00+00'), ('B', '09:30:00', '2026-01-02 01:30:00+05'),"
              "('C', '17:00:00', '2026-01-02 12:00:00+00');")
@@ -63,39 +59,6 @@ TYPES_DOC = document_text(name="m", datasets=[dataset("t", primary_key=["id"], f
 def orders_doc(*fields: dict[str, Any], metrics: list[dict[str, Any]] | None = None, name: str = "orders") -> str:
     return document_text(name="m", datasets=[dataset(name, source="orders", primary_key=["id"],
                                                      fields=[field("id"), *fields], metrics=metrics)])
-
-
-async def relationship_ai_context(base: Path) -> None:
-    sql = ("CREATE TABLE customers (id VARCHAR, region VARCHAR); INSERT INTO customers VALUES ('C1', 'EAST');"
-           "CREATE TABLE orders (id VARCHAR, customer_id VARCHAR); INSERT INTO orders VALUES ('O1', 'C1');")
-    rel = {**relationship("orders_to_customers", src="orders", to="customers", from_columns=["customer_id"],
-                          to_columns=["id"]), "ai_context": {"synonyms": ["buyer"]}}
-    doc = document_text(name="m", relationships=[rel], datasets=[
-        dataset("customers", primary_key=["id"], fields=[field("id"), field("region")]),
-        dataset("orders", primary_key=["id"], fields=[field("id"), field("customer_id")])])
-    async with sql_engine(base, sql=sql, documents=[doc]) as engine:
-        text = await InspectService(storage=engine.storage, engine=engine).inspect(
-            reference="orders", entity_type="dataset", compact=False)
-    assert "buyer" in text
-
-
-async def is_time_role(base: Path) -> None:
-    doc = document_text(name="m", datasets=[dataset("sales", primary_key=["id"], fields=[
-        field("id"), field("order_date", datatype="Date"),
-        field("created_at", datatype="DateTime", dimension={"is_time": False})])])
-    async with sql_engine(base, sql=SALES_SQL, documents=[doc]) as engine:
-        sales = await engine.storage.get_dataset("sales", data_source=DS)
-    assert sales is not None
-    assert sales.effective_default_time_dimension == "order_date"  # the only field with the time role
-
-
-async def is_time_false_axis(base: Path) -> None:
-    doc = document_text(name="m", datasets=[dataset("sales", primary_key=["id"], fields=[
-        field("id"), field("amount", datatype="Float"), field("order_date", datatype="Date"),
-        field("created_at", datatype="DateTime", dimension={"is_time": False})])])
-    async with sql_engine(base, sql=SALES_SQL, documents=[doc]) as engine:
-        response = await engine.execute({"population": "sales", "metrics": [{"metric": "last(sales.amount)", "alias": "v"}]})
-    assert response.data == [{"v": 5.0}]
 
 
 async def metric_dialect_entry(base: Path) -> None:
@@ -179,9 +142,6 @@ def _format(case: str, probe: Probe, raises: type[BaseException]) -> Gap:
 
 
 FORMAT_GAPS: tuple[Gap, ...] = (
-    _format("format-relationship-ai-context", relationship_ai_context, AssertionError),
-    _format("format-is-time-role", is_time_role, AssertionError),
-    _format("format-is-time-axis", is_time_false_axis, ValueError),
     _format("format-metric-dialect", metric_dialect_entry, AssertionError),
     _format("format-delimited-dataset-name", delimited_dataset_name, UnknownReferenceError),
     _format("format-decimal-exact", decimal_exact, AssertionError),

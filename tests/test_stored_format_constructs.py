@@ -31,6 +31,7 @@ from slayer.osi.importer import import_osi
 from slayer.storage import document_mapping
 from slayer.sql.ossie_dialects import expression_digest, source_digest
 from slayer.storage.semantic_models import decompose, with_ossie_meta
+from tests._dev2698_fixtures import ai
 from tests._engine_helpers import owned_query_engine
 from tests._stored_format_fixtures import (
     DS, STORAGES, dataset_documents, link, make_storage, model_documents, recorded, reopen, slayer_entry, snapshot,
@@ -714,8 +715,10 @@ async def test_slayer_only_members_keep_their_ossie_content(tmp_path: Path, kind
     assert loaded is not None
     seg = loaded.get_field("seg")
     assert seg is not None
-    assert seg.meta == context
-    assert [m.meta for m in loaded.metrics] == [{"osi_ai_context": "Running count."}]
+    assert ai(seg) == {"synonyms": ["tier"]}
+    assert "osi_ai_context" not in (seg.meta or {})
+    assert [ai(m) for m in loaded.metrics] == ["Running count."]
+    assert all("osi_ai_context" not in (m.meta or {}) for m in loaded.metrics)
 
 
 @pytest.mark.parametrize("kind", STORAGES)
