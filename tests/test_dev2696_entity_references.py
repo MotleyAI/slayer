@@ -6,6 +6,7 @@ Spec: queries/identifier-case › Entity references spell names as query referen
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -158,3 +159,10 @@ async def test_a_memory_stored_with_an_unquoted_non_regular_name_still_resolves(
         hits = await SearchService(storage=eng.storage).search(entities=[ORDER_TOTAL], max_results=50)
     assert loaded.entities == [ORDER_TOTAL]
     assert "old-1" in [h.id for h in hits.results if h.kind == "memory"]
+
+
+async def test_semantic_model_inspect_spells_relationship_paths_as_references() -> None:
+    async with names_engine() as eng:
+        inspected = json.loads(await mcp_text(eng.storage, "inspect", reference=f"{DS}.sales",
+                                              entity_type="semantic_model", format="json"))
+    assert '"My Orders"."order customer" → customers' in inspected["relationships"]

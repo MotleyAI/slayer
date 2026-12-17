@@ -1088,7 +1088,8 @@ class InspectService:
         loaded, _ = await self._storage.load_datasets(data_source=ds)
         members = [d for d in loaded if d.semantic_model == name]
         metrics = [m for m in await self._storage.list_model_scoped_metrics(ds) if m.semantic_model == name]
-        relationships = [f"{d.name}.{r.name or r.to} → {r.to}" for d in members for r in d.relationships]
+        relationships = [f"{qualified_reference(d.name, r.name or r.to)} → {qualified_reference(r.to)}"
+                         for d in members for r in d.relationships]
         canonical = entity_reference(ds, name)
         ai_context = document_ai_context(doc)
         payload: dict[str, Any] = {
