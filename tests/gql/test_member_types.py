@@ -26,12 +26,25 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.graphql.members import TypeCache, _representatives, returned_types
+from slayer.graphql.members import ReturnedTypes, TypeCache, _representatives, returned_types
 from slayer.graphql.names import OfferedFunction, graphql_names
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.storage.base import StorageBackend
 from tests._dev2476_fixtures import concept_query, dim, flights_engine
-from tests._graphql_fixtures import build_shop, build_shop_duckdb, customers_dataset, gql, orders_dataset, serving
+from tests._graphql_fixtures import (
+    VARIABLE_DEFAULTS,
+    build_parameter_shop,
+    build_shop,
+    build_shop_duckdb,
+    customers_dataset,
+    gql,
+    orders_dataset,
+    parameter_customers,
+    region_customers,
+    serving,
+    variable_orders,
+)
+from tests._ossie_gate import TIER1
 
 
 def _save(storage: YAMLStorage, dataset: SlayerDataset) -> YAMLStorage:
@@ -132,7 +145,7 @@ def test_geomean_is_not_offered_on_a_primary_key(tmp_path: Path) -> None:
     offered = {f["name"]: _field_types(client, f"shop_customers_Aggregate_{f['name']}")
                for f in _type(client, "shop_customers_AggregateFunctions")["fields"] if f["name"] != "count"}
     assert {fn for fn, fields in offered.items() if "id" in fields} == {
-        "count_distinct", "count_distinct_approx", "min", "max", "collect"} & set(offered)
+        "count_distinct", "count_distinct_approx", "min", "max", "collect", "array_agg"} & set(offered)
     response = gql(client, "{ shop { customers { aggregate { geomean { id } } } } }")
     assert response.status_code == 400
     assert response.json()["errors"][0]["extensions"]["code"] == "INVALID_QUERY"
@@ -265,3 +278,182 @@ def test_related_datasets_share_one_digest_in_their_type_keys(tmp_path: Path) ->
     assert len(kept._kept) == 2
     assert len(digests) == 1
     assert re.fullmatch(r"[0-9a-f]{64}", digests.pop())
+
+
+# --- a stand-in for each query variable with no default ---
+
+
+_REGIONS = DatasetMetric(name="regions", expression="count_distinct(customers.region)")
+_UNTYPED = "has no returned type"
+
+
+def _with_regions(**update: Any) -> SlayerDataset:
+    return variable_orders(metrics=[*variable_orders().metrics, _REGIONS], **update)
+
+
+def _placeholder(storage: YAMLStorage, *, database: str) -> YAMLStorage:
+    """``storage`` with datasource ``shop`` of type ``database``; typing reads no database, so it connects nowhere."""
+    if database not in ("sqlite", "duckdb"):
+        asyncio.run(storage.save_datasource(DatasourceConfig.model_validate({
+            "name": "shop", "type": database, "host": "h", "database": "d", "username": "u", "password": "p",
+            "account": "a", "project": "p"})))
+    return storage
+
+
+def _typing(storage: YAMLStorage) -> tuple[ReturnedTypes, list[dict[str, Any]]]:
+    """The returned types of ``shop``'s ``orders`` and ``customers``, and every typing query planned for them."""
+    queries: list[dict[str, Any]] = []
+    real = SlayerQueryEngine.returned_column_types
+
+    async def spy(self: SlayerQueryEngine, query: Any, **kwargs: Any) -> Any:
+        queries.append(query)
+        return await real(self, query, **kwargs)
+
+    async def typed() -> ReturnedTypes:
+        datasets = [await storage.get_dataset(name) for name in ("orders", "customers")]
+        by_datasource = {"shop": [d for d in datasets if d is not None]}
+        engine = SlayerQueryEngine(storage=storage)
+        try:
+            return await returned_types(engine, datasets_by_datasource=by_datasource,
+                                        names=graphql_names(by_datasource), database_types={}, kept=TypeCache())
+        finally:
+            await engine.aclose()
+            engine.close()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SlayerQueryEngine, "returned_column_types", spy)
+        return asyncio.run(typed()), queries
+
+
+def _untyped(caplog: pytest.LogCaptureFixture, *datasets: str) -> list[str]:
+    return [r.getMessage() for r in caplog.records
+            if _UNTYPED in r.getMessage() and any(f"dataset {d!r}" in r.getMessage() for d in datasets)]
+
+
+def _variables(queries: list[dict[str, Any]], *, population: str) -> list[dict[str, Any]]:
+    found = [q.get("variables", {}) for q in queries if q["population"] == population]
+    assert found, population
+    return found
+
+
+@pytest.mark.parametrize("database", ["duckdb", "sqlite"])
+def test_saved_metrics_that_read_a_variable_with_no_default(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, database: str,
+) -> None:
+    storage = build_parameter_shop(tmp_path, database=database, orders=variable_orders())
+    with caplog.at_level(logging.WARNING, logger="slayer.graphql"):
+        typed, _ = _typing(storage)
+    orders = typed["shop"]["orders"]
+    assert {m: orders[m].data_type for m in ("revenue", "big_orders", "status_revenue", "band_orders") if m in orders} \
+        == {"revenue": DataType.FLOAT, "big_orders": DataType.INTEGER, "status_revenue": DataType.FLOAT,
+            "band_orders": DataType.INTEGER}
+    assert _untyped(caplog, "orders") == []
+
+
+def _filtered_and_plain(
+    tmp_path: Path, *, database: str = "duckdb", orders: SlayerDataset | None = None,
+    customers: SlayerDataset | None = None,
+) -> tuple[ReturnedTypes, ReturnedTypes]:
+    """The types with ``orders`` and ``customers`` and with their filters dropped, on ``database``."""
+    def plain(d: SlayerDataset | None) -> SlayerDataset | None:
+        return None if d is None else d.model_copy(update={"filters": []})
+
+    typed = []
+    for label, (o, c) in (("filtered", (orders, customers)), ("plain", (plain(orders), plain(customers)))):
+        local = database if database in ("sqlite", "duckdb") else "duckdb"
+        storage = _placeholder(build_parameter_shop(tmp_path / label, database=local, orders=o, customers=c),
+                               database=database)
+        typed.append(_typing(storage)[0])
+    return typed[0], typed[1]
+
+
+def test_a_variable_of_the_datasets_filter(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="slayer.graphql"):
+        filtered, plain = _filtered_and_plain(
+            tmp_path, orders=variable_orders(filters=["status <> '{excluded}'"]))
+    assert filtered["shop"]["orders"] == plain["shop"]["orders"]
+    assert plain["shop"]["orders"]["status_revenue"].data_type == DataType.FLOAT
+    assert _untyped(caplog, "orders") == []
+
+
+def test_a_variable_that_only_a_connected_dataset_uses(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="slayer.graphql"):
+        filtered, plain = _filtered_and_plain(tmp_path, orders=_with_regions(),
+                                              customers=region_customers())
+    assert filtered["shop"]["orders"]["regions"].data_type == DataType.INTEGER
+    assert filtered["shop"]["customers"] == plain["shop"]["customers"]
+    assert plain["shop"]["customers"]
+    assert _untyped(caplog, "orders", "customers") == []
+
+
+def test_the_typed_datasets_default_is_the_stand_in(tmp_path: Path) -> None:
+    storage = build_parameter_shop(tmp_path, orders=_with_regions(
+        query_variables={**VARIABLE_DEFAULTS, "region": "EU"}), customers=region_customers())
+    _, queries = _typing(storage)
+    for variables in _variables(queries, population="orders"):
+        assert variables == {"max_amount": 0, "wanted": 0, "region": "EU"}
+
+
+def test_a_connected_datasets_own_default_gets_no_stand_in(tmp_path: Path) -> None:
+    storage = build_parameter_shop(tmp_path, orders=_with_regions(),
+                                   customers=region_customers(query_variables={"region": "EU"}))
+    typed, queries = _typing(storage)
+    for variables in _variables(queries, population="orders"):
+        assert variables == {"max_amount": 0, "wanted": 0}
+    assert typed["shop"]["orders"]["regions"].data_type == DataType.INTEGER
+
+
+def test_the_stand_in_is_the_typed_datasets_default_not_a_connected_ones(tmp_path: Path) -> None:
+    storage = build_parameter_shop(tmp_path, orders=variable_orders(filters=["status <> '{region}'"]),
+                                   customers=region_customers(query_variables={"region": "EU"}))
+    _, queries = _typing(storage)
+    for variables in _variables(queries, population="orders"):
+        assert variables == {"max_amount": 0, "wanted": 0, "region": 0}
+    for variables in _variables(queries, population="customers"):
+        assert variables == {"max_amount": 0, "wanted": 0, "region": "EU"}
+
+
+def test_a_variable_of_a_fields_portable_expression(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    scaled = DatasetField(name="scaled", expression="amount * {factor}", datatype=DataType.FLOAT)
+    storage = build_parameter_shop(tmp_path, orders=variable_orders(fields=[*variable_orders().fields, scaled]))
+    with caplog.at_level(logging.WARNING, logger="slayer.graphql"):
+        typed, queries = _typing(storage)
+    for variables in _variables(queries, population="orders"):
+        assert variables == {"factor": 0, "max_amount": 0, "wanted": 0}
+    assert typed["shop"]["orders"]["sum(scaled)"].data_type == DataType.FLOAT
+    assert _untyped(caplog, "orders", "customers") == []
+
+
+def test_a_variable_only_inside_a_block_gets_no_stand_in(tmp_path: Path) -> None:
+    storage = build_parameter_shop(tmp_path, orders=variable_orders(filters=["{? status = '{chosen}' ?}"]))
+    _, queries = _typing(storage)
+    for variables in _variables(queries, population="orders"):
+        assert variables == {"max_amount": 0, "wanted": 0}
+
+
+def test_a_reserved_variable_gets_no_stand_in(tmp_path: Path) -> None:
+    storage = build_parameter_shop(tmp_path, orders=variable_orders(),
+                                   customers=parameter_customers(filters=["region = '{__slayer_region}'"]))
+    _, queries = _typing(storage)
+    for variables in _variables(queries, population="orders"):
+        assert variables == {"max_amount": 0, "wanted": 0}
+
+
+@pytest.mark.parametrize("database", TIER1)
+def test_every_tier1_database(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, database: str,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="slayer.graphql"):
+        own, own_plain = _filtered_and_plain(tmp_path / "own", database=database,
+                                             orders=variable_orders(filters=["status <> '{excluded}'"]))
+        connected, connected_plain = _filtered_and_plain(tmp_path / "connected", database=database,
+                                                         orders=_with_regions(), customers=region_customers())
+    assert own["shop"]["orders"] == own_plain["shop"]["orders"]
+    assert own_plain["shop"]["orders"]["status_revenue"].data_type == DataType.FLOAT
+    assert connected["shop"]["orders"]["regions"].data_type == DataType.INTEGER
+    assert connected["shop"]["customers"] == connected_plain["shop"]["customers"]
+    assert _untyped(caplog, "orders", "customers") == []

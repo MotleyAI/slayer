@@ -45,6 +45,7 @@ from slayer.core.enums import (
 )
 from slayer.core.errors import (
     AggArgumentError,
+    ArrayAggOrderError,
     CallArgumentError,
     ColonSpellingError,
     GranularityCallError,
@@ -172,6 +173,9 @@ class AggCall(_BaseNode):
     filter: Any = None
     # A library-named call ill-formed as the library function: its error, raised unless the owner defines ``agg``.
     library_error: Optional[str] = None
+    # ``ARRAY_AGG``'s leading ``DISTINCT`` and in-call ``ORDER BY``.
+    distinct: bool = False
+    order: Tuple["OrderItem", ...] = ()
 
 
 class TransformCall(_BaseNode):
@@ -263,7 +267,7 @@ class BoolOp(_BaseNode):
 
 
 class OrderItem(_BaseNode):
-    """One ``ORDER BY`` item of a window: ``value [ASC|DESC] [NULLS FIRST|LAST]``."""
+    """One ``ORDER BY`` item of a window or an ``ARRAY_AGG``: ``value [ASC|DESC] [NULLS FIRST|LAST]``."""
 
     value: Any
     descending: bool = False
@@ -349,11 +353,13 @@ _OPTIONAL_BLOCKS = (
     "Optional blocks '{? ... ?}' are supported only on raw-SQL dataset surfaces, not in Mode-B expressions."
 )
 _DISTINCT_ONLY = ("DISTINCT is supported only over one value other than *, as count(distinct x), sum(distinct x), "
-                  "avg(distinct x), min(distinct x), max(distinct x) and array_agg(distinct x), i.e. count_distinct(x), "
-                  "sum_distinct(x), avg_distinct(x), min(x), max(x) and collect(x)")
+                  "avg(distinct x), min(distinct x) and max(distinct x), i.e. count_distinct(x), sum_distinct(x), "
+                  "avg_distinct(x), min(x) and max(x), and as array_agg(distinct x)")
 #: Calls taking a leading DISTINCT, and the aggregation each spells.
-_DISTINCT_CALLS = {"count": "count_distinct", "sum": "sum_distinct", "avg": "avg_distinct", "min": "min", "max": "max",
-                   "array_agg": "collect"}
+_DISTINCT_CALLS = {"count": "count_distinct", "sum": "sum_distinct", "avg": "avg_distinct", "min": "min", "max": "max"}
+#: SQL's list aggregate: it keeps its DISTINCT and takes an in-call ORDER BY.
+ARRAY_AGG = "array_agg"
+_CALL_ORDER_ONLY = "ORDER BY inside a call's parentheses is supported only in ARRAY_AGG(x ORDER BY …)"
 #: The DISTINCT calls Ossie Layer 1 defines.
 _OSSIE_DISTINCT_CALLS = frozenset({"count", "sum"})
 #: Ordered-set aggregates (``F(p) WITHIN GROUP (ORDER BY x)``), and the aggregation each spells.
@@ -441,6 +447,27 @@ def _regions(text: str) -> List[_Region]:
     return out
 
 
+_NON_NEWLINE = re.compile(r"[^\n]")
+
+
+def _blank(chunk: str) -> str:
+    return _NON_NEWLINE.sub(" ", chunk)
+
+
+def _blanked(text: str, regions: List[_Region]) -> str:
+    return "".join(_blank(text[r.start:r.end]) if r.kind == "comment" else text[r.start:r.end] for r in regions)
+
+
+def comments_blanked(text: str) -> str:
+    """``text`` with each SQL comment as spaces (newlines kept), every offset unchanged; ``text`` itself when a
+    comment does not end."""
+    try:
+        regions = _regions(text)
+    except _Problem:
+        return text
+    return _blanked(text, regions)
+
+
 class StringLiteralSpan(BaseModel):
     """A ``'…'`` literal at ``text[start:end]`` (quotes included) and its ``value``."""
 
@@ -482,7 +509,7 @@ def _mask_placeholders(text: str) -> str:
     for region in _regions(text):
         chunk = text[region.start:region.end]
         if region.kind == "comment":
-            chunk = re.sub(r"[^\n]", " ", chunk)
+            chunk = _blank(chunk)
         elif region.kind == "code":
             chunk = _mask_code(chunk)
         elif region.kind == "ident" and re.search(r"\{" + _VAR_NAME + r"\}", chunk):
@@ -798,8 +825,27 @@ def _callee_is_scalar(toks: pp.ParseResults) -> bool:
     return name in SCALAR_FUNCTIONS or name in DATE_PART_ALIASES
 
 
+def _order_item(toks: List[Any]) -> OrderItem:
+    words = [t.lower() for t in toks[1:]]
+    descending = "desc" in words
+    # Omitted, NULL sorts as the largest value (Ossie): last ascending, first descending.
+    nulls = next((w for w in words if w in ("first", "last")), "first" if descending else "last")
+    return OrderItem(value=toks[0], descending=descending, nulls=nulls)
+
+
+_ORDER_ITEM = _on(
+    expr + pp.Optional(_kw("asc", "desc"))
+    + pp.Optional(pp.Suppress(_kw("nulls")) + _need(_kw("first", "last"), "NULLS needs FIRST or LAST.")),
+    _order_item,
+)
+_ORDER = _on(
+    pp.Suppress(_kw("order")) + _need(pp.Suppress(_kw("by")), "ORDER needs BY.")
+    + _need(pp.Group(pp.DelimitedList(_ORDER_ITEM)), "ORDER BY needs a value."),
+    lambda toks: ("order", tuple(toks[0])),
+)
+
 _SCALAR_CALL = _PATH.copy().add_condition(_callee_is_scalar) + LPAR + _arg_list(_POSITIONAL_ARG, _POSITIONAL_ARG) + RPAR
-_OTHER_CALL = _PATH + LPAR + _arg_list(_ANY_ARG, _ANY_ARG) + RPAR
+_OTHER_CALL = _PATH + LPAR + _arg_list(_ANY_ARG, _ANY_ARG) + pp.Optional(_ORDER) + RPAR
 _CALL = _SCALAR_CALL | _OTHER_CALL
 
 
@@ -828,13 +874,16 @@ class _PendingCall:
     """A parsed call at ``text[start:end]``, dispatched once its postfix is known (a trailing ``OVER (`` rejects
     first, or picks a window function's reading)."""
 
-    __slots__ = ("words", "items", "start", "end")
+    __slots__ = ("words", "items", "start", "end", "order")
 
-    def __init__(self, words: List[_Word], items: List[Any], start: int, end: int) -> None:
+    def __init__(self, words: List[_Word], items: List[Any], start: int, end: int,
+                 order: Optional[Tuple[OrderItem, ...]] = None) -> None:
         self.words = words
         self.items = items
         self.start = start
         self.end = end
+        #: An in-call ``ORDER BY``, read only by ``ARRAY_AGG``.
+        self.order = order
 
 
 def _resolve(node: Any) -> Any:
@@ -850,29 +899,74 @@ def _record_call(call: _PendingCall) -> None:
     )
 
 
+def _is_array_agg(words: List[_Word]) -> bool:
+    return len(words) == 1 and words[0].name.lower() == ARRAY_AGG
+
+
 def _dispatch_pending(call: _PendingCall) -> Any:
     words = call.words
     name = words[-1].name
     args, kwargs, distinct = _split_args(call.items, call=name)
+    if call.order is not None and not _is_array_agg(words):
+        raise _Problem(f"{_CALL_ORDER_ONLY}.")
     if distinct:
         values = [a for a in args if not isinstance(a, NamedArg)]
-        if (name.lower() not in _DISTINCT_CALLS or len(words) > 1 or len(values) != 1
-                or isinstance(args[0], (StarSource, NamedArg))):
+        known = name.lower() in _DISTINCT_CALLS or name.lower() == ARRAY_AGG
+        if not known or len(words) > 1 or len(values) != 1 or isinstance(args[0], (StarSource, NamedArg)):
             raise _Problem(f"{_DISTINCT_ONLY}.")
-        if name.lower() not in _OSSIE_DISTINCT_CALLS:
+        if name.lower() not in _OSSIE_DISTINCT_CALLS and name.lower() != ARRAY_AGG:
             _spelled(f"{name.upper()}(DISTINCT …)")
-        name = _DISTINCT_CALLS[name.lower()]
+        name = _DISTINCT_CALLS.get(name.lower(), name)
     if len(words) > 1:
         return _method_call(
             path=tuple(w.name for w in words[:-1]), name=name, args=args, kwargs=kwargs, span=(call.start, call.end),
         )
     _record_call(call)
-    return _dispatch_call(name, args=args, kwargs=kwargs, original=_STATE.text)
+    node = _dispatch_call(name, args=args, kwargs=kwargs, original=_STATE.text)
+    if _is_array_agg(words) and (distinct or call.order):
+        node = _array_agg_node(node, distinct=distinct, order=call.order or ())
+    return node
 
 
-_CALL_ATOM = _on(pp.Located(_CALL), lambda toks: _PendingCall(
-    words=list(toks[1][0]), items=list(toks[1][1]), start=toks[0], end=toks[2],
-))
+def sql_array_agg(call: AggCall) -> bool:
+    """Whether ``call`` is SQL's ``ARRAY_AGG`` whatever its owner defines: it writes ``DISTINCT`` or ``ORDER BY``."""
+    return call.distinct or bool(call.order)
+
+
+def _array_agg_node(node: Any, *, distinct: bool, order: Tuple[OrderItem, ...]) -> AggCall:
+    """``node`` (an ``array_agg`` call) with its ``DISTINCT`` and in-call ``ORDER BY``."""
+    if not isinstance(node, AggCall) or node.args or node.kwargs:
+        raise _Problem("ARRAY_AGG takes one value: ARRAY_AGG([DISTINCT] x [ORDER BY …]).")
+    if distinct and any(_differs_unrooted(item.value, node.source) for item in order):
+        raise ArrayAggOrderError(expression=_STATE.text)
+    return node.model_copy(update={"agg": ARRAY_AGG, "distinct": distinct, "order": order})
+
+
+def _ref_path(node: Any) -> Tuple[str, ...] | None:
+    if isinstance(node, Ref):
+        return (node.name,)
+    return tuple(node.parts) if isinstance(node, DottedRef) else None
+
+
+def _differs_unrooted(key: Any, source: Any) -> bool:
+    """Whether order ``key`` differs from ``source`` whatever the root: a reference one root-qualifies of the other
+    is left to binding."""
+    if key == source:
+        return False
+    a, b = _ref_path(key), _ref_path(source)
+    if a is None or b is None:
+        return True
+    shorter, longer = sorted((a, b), key=len)
+    return longer[len(longer) - len(shorter):] != shorter
+
+
+def _pending_call(toks: List[Any]) -> _PendingCall:
+    words, items, *rest = toks[1]
+    return _PendingCall(words=list(words), items=list(items), start=toks[0], end=toks[2],
+                        order=rest[0][1] if rest else None)
+
+
+_CALL_ATOM = _on(pp.Located(_CALL), _pending_call)
 
 _COLON_SOURCE = (_on(pp.Suppress(STAR), lambda _toks: StarSource())
                  | _on(_PATH_STAR.copy(), lambda toks: _star_path_node(toks[0][0]))
@@ -1144,26 +1238,6 @@ _PARTITION = _on(
 )
 
 
-def _order_item(toks: List[Any]) -> OrderItem:
-    words = [t.lower() for t in toks[1:]]
-    descending = "desc" in words
-    # Omitted, NULL sorts as the largest value (Ossie): last ascending, first descending.
-    nulls = next((w for w in words if w in ("first", "last")), "first" if descending else "last")
-    return OrderItem(value=toks[0], descending=descending, nulls=nulls)
-
-
-_ORDER_ITEM = _on(
-    expr + pp.Optional(_kw("asc", "desc"))
-    + pp.Optional(pp.Suppress(_kw("nulls")) + _need(_kw("first", "last"), "NULLS needs FIRST or LAST.")),
-    _order_item,
-)
-_ORDER = _on(
-    pp.Suppress(_kw("order")) + _need(pp.Suppress(_kw("by")), "ORDER needs BY.")
-    + _need(pp.Group(pp.DelimitedList(_ORDER_ITEM)), "ORDER BY needs a value."),
-    lambda toks: ("order", tuple(toks[0])),
-)
-
-
 def _frame_bound(toks: List[Any]) -> Tuple[str, Optional[Decimal]]:
     head, side = toks[0], toks[-1].lower()
     if not isinstance(head, Literal):
@@ -1232,7 +1306,7 @@ _PRIMARY = pp.Located(
 def _ordered_set(call: Any, within: _WithinGroup) -> AggCall:
     """SQL ``PERCENTILE_CONT|DISC(p) WITHIN GROUP (ORDER BY x)`` as ``percentile|percentile_disc(x, p=p)``."""
     name = call.words[0].name.lower() if isinstance(call, _PendingCall) and len(call.words) == 1 else None
-    if name not in _ORDERED_SET_CALLS:
+    if name not in _ORDERED_SET_CALLS or call.order is not None:
         raise _Problem(f"{_ORDERED_SET_ONLY}.")
     try:
         args, _, distinct = _split_args(call.items, call=name)
@@ -1252,6 +1326,8 @@ def _window_function(call: _PendingCall) -> ScalarCall:
     """An Ossie ranking or offset call under ``OVER``, undispatched."""
     word = call.words[0]
     name = word.name.lower()
+    if call.order is not None:
+        raise _Problem(f"{_CALL_ORDER_ONLY}.")
     args, _, distinct = _split_args(call.items, call=word.name)
     if distinct:
         raise _Problem(f"{_DISTINCT_ONLY}.")
@@ -1359,7 +1435,7 @@ def _trimmed(start: int, end: int) -> Tuple[int, int]:
 _on(_PRIMARY, _primary_node)
 
 
-def _fold_casts(toks: pp.ParseResults) -> Any:
+def _fold_casts(toks: Sequence[Sequence[Any]]) -> Any:
     items = list(toks[0])
     _spelled("::")
     node = items[0]
@@ -1368,18 +1444,18 @@ def _fold_casts(toks: pp.ParseResults) -> Any:
     return node
 
 
-def _signed(toks: pp.ParseResults) -> Any:
+def _signed(toks: Sequence[Sequence[Any]]) -> Any:
     sign, node = toks[0]
     return UnaryOp(op="-", operand=node) if sign == "-" else node
 
 
-def _pow(toks: pp.ParseResults) -> Any:
+def _pow(toks: Sequence[Sequence[Any]]) -> Any:
     _spelled("**")
     left, right = toks[0]
     return ScalarCall(name="pow", args=(left, right))
 
 
-def _fold_arith(toks: pp.ParseResults) -> Any:
+def _fold_arith(toks: Sequence[Sequence[Any]]) -> Any:
     items = list(toks[0])
     node = items[0]
     for op, right in zip(items[1::2], items[2::2]):
@@ -1409,7 +1485,7 @@ def _arrow_steps(operand: Any) -> Tuple[Any, ...]:
     )
 
 
-def _fold_concat(toks: pp.ParseResults) -> Any:
+def _fold_concat(toks: Sequence[Sequence[Any]]) -> Any:
     """``||`` concatenation and ``->`` / ``->>`` JSON reads share one left-associative level, as in Postgres."""
     items = list(toks[0])
     node = items[0]
@@ -1432,17 +1508,96 @@ def _fold_concat(toks: pp.ParseResults) -> Any:
     return node
 
 
+class _Op(str):
+    """An operator token in a flat operand/operator sequence."""
+
+
+class _CastTo(str):
+    """A ``::`` cast's type, trailing its operand in a flat sequence."""
+
+
+def _op(element: pp.ParserElement) -> pp.ParserElement:
+    return element.add_parse_action(lambda toks: _Op(str(toks[0]).lower()))
+
+
+#: ``(kind, operators, fold)``; an ``operand`` level's "operators" is the marker type of its trailing tokens.
+_Level = Tuple[str, Any, Callable[..., Any]]
+
+
+class _SequenceFold:
+    """Folds a flat ``prefix* operand tail* (op prefix* operand tail*)*`` run by a level table, loosest first."""
+
+    def __init__(self, items: List[Any], levels: Sequence[_Level]) -> None:
+        self.items, self.pos = items, 0
+        kinds: Dict[str, Callable[..., Any]] = {
+            "left": partial(self._infix, keep_ops=True), "nary": partial(self._infix, keep_ops=False),
+            "prefix": self._prefix, "right": self._right, "operand": self._operand,
+        }
+        # partial adds no Python frame, so each level costs one frame of recursion.
+        self.levels = [partial(kinds[kind], k, ops, fold) for k, (kind, ops, fold) in enumerate(levels)]
+
+    def _at(self, ops: Set[str]) -> bool:
+        return self.pos < len(self.items) and isinstance(self.items[self.pos], _Op) and self.items[self.pos] in ops
+
+    def _take(self) -> Any:
+        self.pos += 1
+        return self.items[self.pos - 1]
+
+    def _operand(self, _k: int, marker: type, fold: Callable[..., Any]) -> Any:
+        node = self._take()
+        tail = []
+        while self.pos < len(self.items) and isinstance(self.items[self.pos], marker):
+            tail.append(self._take())
+        return fold(node, tail) if tail else node
+
+    def _prefix(self, k: int, ops: Set[str], fold: Callable[..., Any]) -> Any:
+        prefixes = []
+        while self._at(ops):
+            prefixes.append(self._take())
+        node = self.levels[k + 1]()
+        for prefix in reversed(prefixes):
+            node = fold([[prefix, node]])
+        return node
+
+    def _right(self, k: int, ops: Set[str], fold: Callable[..., Any]) -> Any:
+        left = self.levels[k + 1]()
+        if not self._at(ops):
+            return left
+        self._take()
+        return fold([[left, self.levels[k - 1]()]])  # the prefix level above: 2 ** -1
+
+    def _infix(self, k: int, ops: Set[str], fold: Callable[..., Any], *, keep_ops: bool) -> Any:
+        run = [self.levels[k + 1]()]
+        while self._at(ops):
+            op = str(self._take())
+            run.extend((op, self.levels[k + 1]()) if keep_ops else (self.levels[k + 1](),))
+        return run[0] if len(run) == 1 else fold([run])
+
+
+def _fold_levels(items: List[Any], levels: Sequence[_Level]) -> Any:
+    return _SequenceFold(items, levels).levels[0]()
+
+
+def _sequence(element: pp.ParserElement, levels: Sequence[_Level]) -> pp.ParserElement:
+    return element.set_parse_action(lambda toks: _fold_levels(list(toks), levels))
+
+
 _FLOORDIV = _sym("//", "'//'") + _fail("'//' is not an operator; use div(a, b) or floor(a / b).")
 _PIPE = _sym(r"\|(?!\|)", "'|'") + _fail("'|' is not an operator; use || to concatenate strings.")
-# Parentheses are atoms (_PAREN), so infix_notation's own grouping is disabled.
-_concat_level <<= pp.infix_notation(_PRIMARY, [
-    (DCOLON + _need(_TYPE_SPEC, "'::' needs a type."), 1, pp.OpAssoc.LEFT, _fold_casts),
-    (pp.Suppress(_sym(r"\*\*", "'**'")), 2, pp.OpAssoc.RIGHT, _pow),
-    (_sym(r"\+|-(?!>)", "'-' or '+'"), 1, pp.OpAssoc.RIGHT, _signed),
-    (_FLOORDIV | _sym(r"\*(?!\*)|/(?!/)|%", "'*', '/' or '%'"), 2, pp.OpAssoc.LEFT, _fold_arith),
-    (_sym(r"\+|-(?!>)", "'+' or '-'"), 2, pp.OpAssoc.LEFT, _fold_arith),
-    (_PIPE | _sym(r"\|\||->>|->", "'||', '->' or '->>'"), 2, pp.OpAssoc.LEFT, _fold_concat),
-], lpar=pp.NoMatch(), rpar=pp.NoMatch())  # pyright: ignore[reportArgumentType] — unannotated; documented to accept a ParserElement
+_SIGN = _op(_sym(r"\+|-(?!>)", "'-' or '+'"))
+_CAST = (DCOLON + _need(_TYPE_SPEC, "'::' needs a type.")).add_parse_action(lambda toks: _CastTo(toks[0]))
+_ARITH_OP = _op(_FLOORDIV | _sym(r"\*\*|\*(?!\*)|/(?!/)|%|\+|-(?!>)|\|\||->>|->", "operator") | _PIPE)
+_ARITH_LEVELS: Tuple[_Level, ...] = (
+    ("left", {"||", "->", "->>"}, _fold_concat),
+    ("left", {"+", "-"}, _fold_arith),
+    ("left", {"*", "/", "%"}, _fold_arith),
+    ("prefix", {"+", "-"}, _signed),
+    ("right", {"**"}, _pow),
+    ("operand", _CastTo, lambda node, tail: _fold_casts([[node, *(str(t) for t in tail)]])),
+)
+_ARITH_OPERAND = pp.ZeroOrMore(_SIGN) + _PRIMARY + pp.ZeroOrMore(_CAST)
+# ``~_ARITH_OP``: an operator with no operand after it fails the level instead of ending it.
+_concat_level <<= _sequence(_ARITH_OPERAND + pp.ZeroOrMore(_ARITH_OP + _ARITH_OPERAND) + ~_ARITH_OP, _ARITH_LEVELS)
 
 # -- comparison level ----------------------------------------------------------
 
@@ -1620,7 +1775,7 @@ _CMP_SUFFIX = (
 )
 
 
-def _comparison_node(toks: pp.ParseResults) -> Any:
+def _comparison_node(toks: Sequence[Sequence[Any]]) -> Any:
     left, *suffixes = toks[0]
     if len(suffixes) > 1:
         raise _Problem(
@@ -1630,22 +1785,25 @@ def _comparison_node(toks: pp.ParseResults) -> Any:
     return suffixes[0].build(left) if suffixes else left
 
 
-
-
-def _not(toks: pp.ParseResults) -> Any:
+def _not(toks: Sequence[Sequence[Any]]) -> Any:
     return UnaryOp(op="not", operand=toks[0][1])
 
 
-def _bool(word: str):
+def _bool(word: str) -> Callable[[Sequence[Sequence[Any]]], Any]:
     return lambda toks: BoolOp(op=word, operands=tuple(toks[0]))
 
 
-_PREDICATE = pp.infix_notation(_concat_level, [
-    (_CMP_SUFFIX, 1, pp.OpAssoc.LEFT, _comparison_node),
-    (_kw("not"), 1, pp.OpAssoc.RIGHT, _not),
-    (pp.Suppress(_kw("and")), 2, pp.OpAssoc.LEFT, _bool("and")),
-    (pp.Suppress(_kw("or")), 2, pp.OpAssoc.LEFT, _bool("or")),
-], lpar=pp.NoMatch(), rpar=pp.NoMatch())  # pyright: ignore[reportArgumentType] — unannotated; documented to accept a ParserElement
+_NOT = _op(_kw("not"))
+_BOOL_OP = _op(_kw("and", "or"))
+_PREDICATE_LEVELS: Tuple[_Level, ...] = (
+    ("nary", {"or"}, _bool("or")),
+    ("nary", {"and"}, _bool("and")),
+    ("prefix", {"not"}, _not),
+    ("operand", _Suffix, lambda node, tail: _comparison_node([[node, *tail]])),
+)
+_PREDICATE_OPERAND = pp.ZeroOrMore(_NOT) + _concat_level + pp.ZeroOrMore(_CMP_SUFFIX)
+_PREDICATE = _sequence(_PREDICATE_OPERAND + pp.ZeroOrMore(_BOOL_OP + _PREDICATE_OPERAND) + ~_BOOL_OP,
+                       _PREDICATE_LEVELS)
 _TERNARY = _kw("if") + _fail(
     "the Python conditional 'x if cond else y' is not supported; use CASE WHEN cond THEN x ELSE y END or iif(cond, x, y).",
 )
@@ -2371,7 +2529,7 @@ def _metric_children(node: Any) -> List[Any]:
 
 def _aggregation_input_problem(node: AggCall, *, scope: _MetricScope) -> Optional[str]:
     """The first name an aggregation reads that is neither a field nor a relationship path; unchecked without fields."""
-    inputs = [node.source, node.filter, *node.args, *(v for _, v in node.kwargs)]
+    inputs = [node.source, node.filter, *node.args, *(v for _, v in node.kwargs), *(i.value for i in node.order)]
     return _inputs_problem(inputs, reader=f"aggregation {node.agg!r}", scope=scope)
 
 
@@ -2551,7 +2709,7 @@ class _OntoPath:
         if isinstance(node, AggCall):
             return node.model_copy(update={
                 "source": self.node(node.source), "args": self.node(node.args), "filter": self.node(node.filter),
-                "kwargs": self._keywords(node.kwargs, keep=_is_word_argument),
+                "kwargs": self._keywords(node.kwargs, keep=_is_word_argument), "order": self.node(node.order),
             })
         return node.model_copy(update={f: self.node(getattr(node, f)) for f in type(node).model_fields})
 
@@ -2600,6 +2758,7 @@ def _aggregation_children(node: AggCall) -> Iterator[Tuple[Any, Optional[str]]]:
     yield node.args, None
     yield from ((value, None) for name, value in node.kwargs if not _is_word_argument(name))
     yield node.filter, None
+    yield node.order, None
 
 
 def map_partition_keys(node: Any, *, spell: Callable[[Any], Any]) -> Any:
@@ -3390,9 +3549,7 @@ def _head_respellings(
 ) -> Iterator[Tuple[int, int, str]]:
     """``(start, end, new spelling)`` of each path head of ``text`` to replace, in order."""
     regions = _regions(text)
-    blanked = "".join(
-        re.sub(r"[^\n]", " ", text[r.start:r.end]) if r.kind == "comment" else text[r.start:r.end] for r in regions
-    )
+    blanked = _blanked(text, regions)
     renames = {"code": respell, "ident": respell_quoted}
     for region in regions:
         rename = renames.get(region.kind)
@@ -3695,12 +3852,16 @@ def _window_text(parsed: WindowCall, *, style: _Style) -> str:
     if parsed.partition:
         spec.append("PARTITION BY " + ", ".join(_render(v, style=style) for v in parsed.partition))
     if parsed.order:
-        spec.append("ORDER BY " + ", ".join(
-            f"{_render(i.value, style=style)}{' DESC' if i.descending else ''} NULLS {i.nulls.upper()}"
-            for i in parsed.order))
+        spec.append("ORDER BY " + _order_items_text(parsed.order, style=style))
     if parsed.frame is not None:
         spec.append(_frame_text(parsed.frame))
     return f"{head} OVER ({' '.join(spec)})"
+
+
+def _order_items_text(items: Tuple[OrderItem, ...], *, style: _Style) -> str:
+    """``ORDER BY`` items, each one's NULL placement stated."""
+    return ", ".join(f"{_render(i.value, style=style)}{' DESC' if i.descending else ''} NULLS {i.nulls.upper()}"
+                     for i in items)
 
 
 def _window_head_text(call: ParsedExpr, *, style: _Style) -> str:
@@ -3731,7 +3892,9 @@ def _canonical_agg_text(parsed: AggCall, *, style: _Style) -> str:
     parts = [_argument_text(parsed.source, style=style)]
     parts += [_argument_text(a, style=style) for a in parsed.args]
     parts += [f"{k}={_canonical_kwarg_text(v, style=style)}" for k, v in parsed.kwargs]
-    text = f"{parsed.agg}({', '.join(parts)})"
+    head = "DISTINCT " if parsed.distinct else ""
+    order = f" ORDER BY {_order_items_text(parsed.order, style=style)}" if parsed.order else ""
+    text = f"{parsed.agg}({head}{', '.join(parts)}{order})"
     if parsed.filter is not None:
         text += f" FILTER (WHERE {_render(parsed.filter, style=style)})"
     return text
@@ -3773,7 +3936,7 @@ def split_entity_agg_ref(raw: str) -> Tuple[str, Optional[str]]:
     if "(" not in raw and ":" not in raw:
         return raw, None
     parsed = parse_expr(raw)
-    if not isinstance(parsed, AggCall) or parsed.filter is not None or not isinstance(
+    if not isinstance(parsed, AggCall) or parsed.filter is not None or sql_array_agg(parsed) or not isinstance(
         parsed.source, (Ref, DottedRef, StarSource)
     ):
         raise ValueError(
@@ -5927,6 +6090,7 @@ __all__ = [
     "Extend", "ExtendMetric", "ExtendRelationship", "ITEM_OPTION_KEYS", "SETTING_KEYS", "SqlOption", "SqlOptions",
     "binds_in_strings", "option_key", "render_statement", "sql_name_text", "sql_value_text", "written_conjuncts",
     "written_date_trunc",
+    "ARRAY_AGG", "sql_array_agg", "OrderItem",
     "AggCall", "ArrayLit", "Arith", "BoolOp", "CallSource", "Cast", "Cmp", "DottedRef", "Literal", "ParsedExpr",
     "BoundVariable", "Placeholder", "Ref", "ScalarCall", "StarSource", "TemporalLiteral", "TransformCall", "TupleLit", "UnaryOp",
     "CallSpan", "DateTrunc", "MappingExpression", "NamedArg", "DATE_TRUNC_FORM", "call_spans", "legacy_spans",

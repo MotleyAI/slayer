@@ -14,14 +14,20 @@ point for future per-database routing.
 from __future__ import annotations
 
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
 
+import sqlglot
 from pydantic import BaseModel
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
 
+from slayer.core.errors import DatasetSourceError
+from slayer.core.models import SlayerDataset
+from slayer.core.source_measures import MeasureRelation, UnsupportedMeasureRelation
 from slayer.sql.dialects import SqlDialect
 
 _SELECT_RE = re.compile(r"\bselect\b", re.IGNORECASE)
@@ -39,26 +45,61 @@ class ParsedSource(BaseModel):
     is_query: bool = False
 
 
-def _outside_quotes(s: str, *, read: str | None) -> str:
-    """``s`` with its quoted identifier spans (``read``'s identifier quotes) removed."""
-    pairs = [q if isinstance(q, tuple) else (q, q) for q in Dialect.get_or_raise(read).tokenizer_class.IDENTIFIERS]
-    quotes = dict(pairs)
+def _quote_pairs(quotes: Any) -> dict[str, str]:
+    """A tokenizer quote table as opener → closer."""
+    out: dict[str, str] = {}
+    for quote in quotes:
+        opener, closer = quote if isinstance(quote, tuple) else (quote, quote)
+        out[opener] = closer
+    return out
+
+
+def _span_end(s: str, i: int, *, close: str, backslash: bool) -> int:
+    """Where the quoted span whose body starts at ``i`` ends: just past ``close``, or the end of ``s``."""
+    while i < len(s):
+        if backslash and s[i] == "\\":
+            i += 2  # the escaped character stays inside the literal
+        elif not s.startswith(close, i):
+            i += 1
+        elif len(close) == 1 and s[i + 1:i + 2] == close:  # a doubled closing quote escapes it
+            i += 2
+        else:
+            return i + len(close)
+    return len(s)
+
+
+def _outside_quotes(s: str, *, read: str | None, strings: bool = False) -> str:
+    """``s`` with its quoted identifier spans (``read``'s identifier quotes) removed, and its string literals too
+    when ``strings``."""
+    tokenizer = Dialect.get_or_raise(read).tokenizer_class
+    identifiers = _quote_pairs(tokenizer.IDENTIFIERS)
+    literals = _quote_pairs(tokenizer.QUOTES) if strings else {}
+    # Longest opener first, so a triple-quoted literal is not read as three; an identifier quote wins a tie.
+    opens = sorted({**literals, **identifiers}.items(), key=lambda pair: -len(pair[0]))
+    backslash = "\\" in tokenizer.STRING_ESCAPES
     out: list[str] = []
-    close: str | None = None
     i = 0
     while i < len(s):
-        ch = s[i]
-        if close is not None and ch == close:
-            if s[i + 1:i + 2] == close:  # a doubled closing quote escapes it
-                i += 1
-            else:
-                close = None
-        elif close is None and ch in quotes:
-            close = quotes[ch]
-        elif close is None:
-            out.append(ch)
-        i += 1
+        opener = next(((o, c) for o, c in opens if s.startswith(o, i)), None)
+        if opener is None:
+            out.append(s[i])
+            i += 1
+        else:
+            i = _span_end(s, i + len(opener[0]), close=opener[1],
+                          backslash=backslash and opener[0] not in identifiers)
     return "".join(out)
+
+
+#: A function call written alone: ``name(…)``, the name possibly qualified.
+_BARE_CALL_RE = re.compile(r"[A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)*\s*\(.*\)", re.DOTALL)
+#: ``VALUES (…)``: a query, not a call.
+_VALUES_RE = re.compile(r"values\b", re.IGNORECASE)
+
+
+def _is_bare_call(s: str, *, read: str | None) -> bool:
+    unquoted = _outside_quotes(s, read=read, strings=True)
+    return (bool(_BARE_CALL_RE.fullmatch(unquoted)) and not _VALUES_RE.match(unquoted)
+            and not _SELECT_RE.search(unquoted))
 
 
 def _looks_like_query(s: str, *, read: str | None) -> bool:
@@ -87,11 +128,13 @@ def _structured(parts: list[str]) -> ParsedSource:
 
 def parse_source(source: Any, *, dialect: SqlDialect | None = None) -> ParsedSource:
     """Parse an OSI ``Dataset.source``: a string, an identifier read with ``dialect`` (default: Postgres), or a
-    structured table source."""
+    structured table source; a bare function call raises ``DatasetSourceError``."""
     parts_of = table_identifier(source)
     if parts_of is not None:
         return _structured(parts_of)
     read = dialect.sqlglot_name if dialect else None
+    if _is_bare_call(source.strip(), read=read):
+        raise DatasetSourceError(source=source.strip())
     if _looks_like_query(source, read=read):
         return ParsedSource(is_query=True, query=source.strip())
     try:
@@ -211,6 +254,45 @@ def _exact(part: str) -> str:
     holding an upper-case letter), else as written."""
     inner = part[1:-1]
     return inner if _PLAIN.fullmatch(inner) and any(c.isupper() for c in inner) else part
+
+
+#: The most recent sources' verdicts, by (table, query, dialect class): a verdict depends on nothing else.
+_RELATIONS_CACHE_SIZE = 256
+_RELATIONS: OrderedDict[tuple[str | None, str | None, type], MeasureRelation | UnsupportedMeasureRelation] = (
+    OrderedDict())
+_RELATIONS_LOCK = threading.Lock()
+
+
+def _source_relation(
+    *, sql_table: str | None, sql: str | None, dialect: SqlDialect,
+) -> MeasureRelation | UnsupportedMeasureRelation:
+    key = (sql_table, sql, type(dialect))
+    with _RELATIONS_LOCK:
+        found = _RELATIONS.get(key)
+        if found is not None:
+            _RELATIONS.move_to_end(key)
+            return found
+    try:
+        tree = exp.to_table(sql_table, dialect=dialect.sqlglot_name) if sql_table else sqlglot.parse_one(
+            sql or "", dialect=dialect.sqlglot_name)
+    except SqlglotError:
+        verdict = UnsupportedMeasureRelation(reason="its source does not parse as a table name or a query")
+    else:
+        verdict = dialect.measure_relation(tree)
+    with _RELATIONS_LOCK:
+        found = _RELATIONS.setdefault(key, verdict)
+        _RELATIONS.move_to_end(key)
+        while len(_RELATIONS) > _RELATIONS_CACHE_SIZE:
+            _RELATIONS.popitem(last=False)
+    return found
+
+
+def measure_relation_of(dataset: SlayerDataset, *, dialect: SqlDialect) -> MeasureRelation | UnsupportedMeasureRelation:
+    """The measure relation ``dataset``'s source is on ``dialect``'s engine, else why it is not one."""
+    if dataset.source_queries or not (dataset.sql_table or dataset.sql):
+        return UnsupportedMeasureRelation(
+            reason="its source is a query over other datasets, whose values are already evaluated")
+    return _source_relation(sql_table=dataset.sql_table, sql=dataset.sql, dialect=dialect)
 
 
 def resolve_datasource(database: str | None, default: str) -> str:

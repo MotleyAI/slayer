@@ -20,6 +20,7 @@ from slayer.core.json_path import JsonPath
 from slayer.core.keys import CastKey, ScalarCallKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.base import (
+    ArrayAggOrder,
     LIST_ELEMENT,
     CONSTANT_INPUT,
     PORTABLE_LIBRARY,
@@ -486,6 +487,12 @@ class PostgresDialect(SqlDialect):
 
     def build_collect(self, value: Expression, element: Optional[DataType]) -> Expression:
         return self.filtered_collect(value)
+
+    def build_array_agg(
+        self, value: Expression, element: Optional[DataType], *, distinct: bool, order: Sequence[ArrayAggOrder],
+        mask: Optional[Expression],
+    ) -> Expression:
+        return self.native_array_agg(value, distinct=distinct, order=order, mask=mask)
 
     def current_catalog_sql(self) -> str | None:
         return "SELECT current_database()"

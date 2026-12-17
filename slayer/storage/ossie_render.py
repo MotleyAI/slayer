@@ -38,6 +38,7 @@ from slayer.core.keys import (
     TransformKey,
     ValueKey,
     WindowKey,
+    filters_rows,
     aggregation_source_type,
     walk_value_keys,
 )
@@ -57,7 +58,7 @@ from slayer.core.models import (
 from slayer.core.syntax import DottedRef, Ref, reference_spans, walk_parsed_refs
 from slayer.engine.binding import bind_dataset_expression
 from slayer.core import slayer_extension as ext
-from slayer.sql.ossie_dialects import PORTABLE_READER, expression_digest, ossie_token, source_digest
+from slayer.sql.ossie_dialects import ANSI_SQL, PORTABLE_READER, expression_digest, ossie_token, source_digest
 from slayer.sql.ossie_source import ossie_source
 from slayer.core.ossie_content import explicit_description
 from slayer.core.ossie_content import TEMPORAL_DATATYPES
@@ -69,7 +70,7 @@ from slayer.core.portable_sql import portable_sql
 from slayer.sql.field_expansion import expand_field_definition_parts_sync, expand_derived_refs_sync
 from slayer.sql.root_scope import root_scope_field_ids
 from slayer.sql.dialects import dialect_for_ds_type
-from slayer.sql.dialects.base import SqlDialect
+from slayer.sql.dialects.base import ArrayAggOrder, SqlDialect
 from slayer.sql.dialects.ossie import OssieDialect
 from slayer.sql.render.aggregates import AggregateSpec, render_aggregate
 from slayer.sql.render.value_expr import AliasFacilities, CompositeFacilities, RenderContext, render_value_key
@@ -143,6 +144,8 @@ class RenderedMetric(BaseModel):
     dataset: str
     tree: exp.Expr
     portable: bool
+    #: Holds ``ARRAY_AGG``, which ``OSSIE_SQL_2026`` does not define: one ``ANSI_SQL`` entry.
+    ansi: bool = False
     name: str = ""
 
 
@@ -190,6 +193,10 @@ def _time_role(field: DatasetField) -> bool:
 _AGGREGATE_MARK = "slayer_rendered_aggregate"
 #: Aggregations with no portable Ossie value (approximate) or spelling (a DISTINCT average): dialect entries only.
 _DIALECT_ONLY_AGGREGATIONS = frozenset({"count_distinct_approx", "avg_distinct", "percentile_approx"})
+#: Aggregations whose standard-SQL form ``OSSIE_SQL_2026`` does not define: an ``ANSI_SQL`` entry only.
+_ANSI_ONLY_AGGREGATIONS = frozenset({"array_agg"})
+#: The sqlglot writer of an ``ANSI_SQL`` entry: standard SQL, as Mode B reads it.
+_ANSI_WRITER = ""
 
 
 #: Stands in for an ``AGG(d.m)`` operand while a model-scoped metric re-renders.
@@ -828,9 +835,13 @@ class OssieRenderer:
         readers += [self._field_reader(ds, leaf) for leaf in _window_key_leaves(key)]
         portable = not any(a.agg in _DIALECT_ONLY_AGGREGATIONS for a in aggregates) and not any(
             isinstance(k, TimeTruncKey) and isinstance(k.granularity, CustomGranularity) for k in walk_value_keys(key))
+        ansi = any(a.agg in _ANSI_ONLY_AGGREGATIONS for a in aggregates)
+        if ansi and not portable:
+            raise _Refused("uses ARRAY_AGG, which exports only as an ANSI_SQL entry, beside a construct only a "
+                           f"{self.token} entry holds", _RESTORE)
         scoped = len(set(readers)) == 1
         try:
-            tree = self._render(ds.graph, _instant_comparisons(key), scoped=scoped, portable=portable)
+            tree = self._render(ds.graph, _instant_comparisons(key), scoped=scoped, portable=portable or ansi)
         except Exception as exc:  # noqa: BLE001 — anything the shared renderer refuses stays SLayer-only
             raise _Refused(f"does not render as standard SQL ({exc})", _RESTORE) from exc
         if _nests_windows(tree):
@@ -838,7 +849,7 @@ class OssieRenderer:
         if not portable:
             self._check_dialect_entry(self.graph[readers[0]] if scoped else ds.graph, tree)
         return RenderedMetric(home=ds.dataset.name, metric=metric, scope="dataset" if scoped else "model",
-                       dataset=readers[0], tree=tree, portable=portable)
+                       dataset=readers[0], tree=tree, portable=portable and not ansi, ansi=ansi)
 
     def _check_dialect_entry(self, receiver: SlayerDataset, tree: exp.Expr) -> None:
         """Refuse a dialect entry SLayer cannot read back on ``receiver``, or that calls SLayer's own registered
@@ -856,7 +867,8 @@ class OssieRenderer:
     def _aggregate_reader(self, ds: RenderedDataset, agg: AggregateKey) -> str:
         """The one dataset ``agg`` reads, or refused."""
         _refuse_slayer_only(agg)
-        leaves = list(_row_leaves(agg.source)) + [leaf for _, v in agg.kwargs for leaf in _row_leaves(v)]
+        inputs = [agg.source, *(v for _, v in agg.kwargs), *agg.order, *([agg.filter] if agg.filter else [])]
+        leaves = [leaf for value in inputs for leaf in _row_leaves(value)]
         paths = {leaf.path for leaf in leaves} or {()}
         if len(paths) != 1:
             raise _Refused("has an aggregate reading several datasets", _RESTORE)
@@ -944,7 +956,12 @@ class OssieRenderer:
                 value=None if isinstance(agg.source, StarKey) else row(agg.source),
                 bindings={name: param(value) for name, value in agg.kwargs},
                 input_type=aggregation_source_type(agg.source, field_type=field_type),
-                expression=rendered_expression(agg=agg.agg, definition=definition),
+                expression=None if agg.distinct or agg.order else rendered_expression(agg=agg.agg,
+                                                                                       definition=definition),
+                distinct=agg.distinct,
+                order=tuple(ArrayAggOrder(value=row(o), descending=d, nulls_first=n)
+                            for o, d, n in zip(agg.order, agg.descending, agg.nulls_first)),
+                mask=row(agg.filter) if agg.filter is not None and filters_rows(agg) else None,
             ), dialect=dialect)
             rendered.meta[_AGGREGATE_MARK] = True
             return rendered
@@ -1020,7 +1037,7 @@ class OssieRenderer:
         try:
             key = bind_dataset_expression(text, dataset=home, datasets=list(self.graph.values()), dialect=self.target,
                                           granularities=self.granularities)
-            tree = self._render(home, _instant_comparisons(key), scoped=False, portable=metric.portable)
+            tree = self._render(home, _instant_comparisons(key), scoped=False, portable=metric.portable or metric.ansi)
         except Exception:  # noqa: BLE001 — the expanded form stands
             return None
         for literal in tree.find_all(exp.Literal):
@@ -1042,6 +1059,8 @@ class OssieRenderer:
     def _metric_expression(self, metric: RenderedMetric) -> dict[str, Any]:
         """The metric's Ossie expression: portable SQL where its rendering is portable, else its dialect entry."""
         tree = self._metric_tree(metric)
+        if metric.ansi:
+            return {"nonportable_dialects": [{"dialect": ANSI_SQL, "expression": tree.sql(dialect=_ANSI_WRITER)}]}
         portable = _valid_portable(tree.sql(dialect=PORTABLE_READER)) if metric.portable else None
         return {"sql": portable} if portable is not None else {
             "nonportable_dialects": [{"dialect": self.token, "expression": tree.sql(dialect=self.target)}]}

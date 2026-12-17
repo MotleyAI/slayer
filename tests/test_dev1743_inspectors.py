@@ -20,6 +20,7 @@ from slayer.core.enums import DataType
 from slayer.core.models import DatasetField
 
 from slayer.engine.field_dependency import _field_dependencies
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.live_schema.schema_drift import (
     EditDatasetDelete,
     RemoveSpec,
@@ -109,7 +110,7 @@ def test_column_dependency_reports_dotted_chain_dependency() -> None:
     )
 
     deps = _field_dependencies(
-        field=orders.get_field("region_label"), host=orders, reachable=by_name
+        field=orders.get_field("region_label"), host=orders, reachable=by_name, dialect=dialect_for_ds_type(None),
     )
     assert ("regions", "label") in deps, (
         f"dotted chain customers.regions.label did not resolve to (regions, label); "

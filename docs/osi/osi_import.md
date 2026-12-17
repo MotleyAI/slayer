@@ -77,7 +77,7 @@ Each report entry names its document and entity:
 
 Whether SLayer can evaluate an entity is never checked at import: upstream's TPC-DS example, for instance, is stored whole, and its window-function metrics evaluate. A `FIRST_VALUE` / `LAST_VALUE` window keeps its form: it is never rewritten into SLayer's `first` / `last`, which skip NULL ranking keys.
 
-`CASE` and scalar functions around aggregates (`IFF(SUM(amount) > 0, SUM(amount), 0)`, `ZEROIFNULL(SUM(amount))`) evaluate as written in each result group. `ARRAY_AGG(DISTINCT x)` reads as `collect(x)`: NULLs dropped, `[]` for a group with no value, elements sorted; a database without lists refuses it.
+`CASE` and scalar functions around aggregates (`IFF(SUM(amount) > 0, SUM(amount), 0)`, `ZEROIFNULL(SUM(amount))`) evaluate as written in each result group. `ARRAY_AGG` has SQL's meaning (see [List fields](../concepts/filters.md#list-fields)): NULL inputs are elements and a group with no rows is NULL. A document stored before this meaning keeps `collect(x)`'s for each `ARRAY_AGG(DISTINCT x)` in its entities' `SLAYER` entries, its core text unchanged (`slayer storage upgrade`, or the first write to the datasource's documents, stores them); re-importing the document, or editing that core text elsewhere, drops them.
 
 ## Re-importing a 1.x Import
 

@@ -39,6 +39,8 @@ from slayer.core.enums import (
 )
 from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
 from slayer.core.errors import (
+    MeasureCatalogError,
+    UnevaluableEntityError,
     QueryBackedMetricError,
     SetQueryRefinementError,
     TimeZoneError,
@@ -100,6 +102,7 @@ from slayer.core.query import (
 from slayer.core.relationship_search import blocking_pairs, shortest_routes, unreachable_target
 from slayer.core.relationship_walker import relationship_graph_memo
 from slayer.engine.definitions import needs_live_types, resolved_dataset
+from slayer.engine.source_measures import check_measure_reads, read_measure_relations
 from slayer.engine.field_dependency import check_definition_ambiguity, check_definition_reach, check_dataset_filters
 from slayer.engine.population.stage_reading import SiblingStage, read_stage
 from slayer.engine.population.inference import (
@@ -242,6 +245,7 @@ from slayer.memories.resolver import (
 )
 from slayer.database.client import (
     ExecutionResult,
+    MeasureCatalogClient,
     ResultColumnType,
     SlayerSQLClient,
     SqlClient,
@@ -252,7 +256,11 @@ from slayer.database.client import (
     render_type_probe,
     sql_dataset_trial_query,
 )
-from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, dialect_for_ds_type, get_dialect, ossie_token
+from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, dialect_for_ds_type, get_dialect
+from slayer.sql.ossie_source import measure_relation_of
+from slayer.core.source_measures import MeasureRelation, MeasureRelationColumn, source_measure_reason
+from slayer.core.field_expression import portable_text
+from slayer.core.ossie_validity import reads_source_measure
 from slayer.sql.mode_a_variables import bind_mode_a, check_mode_a_placeholders, check_placeholders
 from slayer.sql.dialects.base import ServerProfile
 from slayer.sql.render.library import check_library_support
@@ -516,6 +524,14 @@ def _merge_query_variables(
 ) -> Dict[str, Any]:
     """Merge variable layers per precedence ``runtime > stage > outer``."""
     return {**(outer or {}), **(stage or {}), **(runtime or {})}
+
+
+def _refuse_view_source_measures(dataset: SlayerDataset) -> None:
+    """Refuse a metric of query-backed ``dataset`` evaluating a source measure: its source is no measure relation."""
+    found = measure_relation_of(dataset, dialect=dialect_for_ds_type(None))
+    for metric in dataset.metrics:
+        if reads_source_measure(portable_text(metric.expression)) and not isinstance(found, MeasureRelation):
+            raise UnevaluableEntityError(entity=f"Metric {metric.name!r}", reason=source_measure_reason(found.reason))
 
 
 def _check_view_metrics(dataset: SlayerDataset, *, fields: List[str]) -> None:
@@ -1283,6 +1299,8 @@ class SlayerQueryEngine:
         self._drift_snapshots = schema_drift.LiveSnapshotCache()
         # Live source-column types a portable definition's undeclared columns read, by table.
         self._source_column_types: dict[tuple, dict[str, DataType]] = {}
+        # Each measure relation's columns as its engine's catalog describes them, by client and relation.
+        self._measure_catalogs: dict[tuple, tuple[MeasureRelationColumn, ...]] = {}
         # Per client: each zone the server was checked to resolve, with the error it raises when it cannot.
         self._zone_checks: dict[tuple, dict[str, concurrent.futures.Future[Optional[TimeZoneError]]]] = {}
         self._zone_lock = threading.Lock()
@@ -1303,8 +1321,72 @@ class SlayerQueryEngine:
             return dataset
         return await self._pin_populations(dataset=read, prefer_data_source=read.data_source or None)
 
+    def _measure_relation(self, dataset: SlayerDataset, *, datasource: DatasourceConfig) -> Optional[MeasureRelation]:
+        """The measure relation ``dataset``'s source is on ``datasource``, if it is one."""
+        if dataset.source_queries:
+            return None
+        found = measure_relation_of(dataset, dialect=dialect_for_ds_type(datasource.type))
+        return found if isinstance(found, MeasureRelation) else None
+
+    def _cached_measure_columns(
+        self, dataset: SlayerDataset, *, datasource: DatasourceConfig,
+    ) -> Optional[tuple[MeasureRelationColumn, ...]]:
+        relation = self._measure_relation(dataset, datasource=datasource)
+        return None if relation is None else self._measure_catalogs.get((_sql_client_cache_key(datasource), relation))
+
+    async def _read_measure_catalog(self, relation: MeasureRelation, *, datasource: DatasourceConfig) -> None:
+        """Read ``relation``'s catalog into the cache, once per client; a failed read is a ``MeasureCatalogError``."""
+        key = (_sql_client_cache_key(datasource), relation)
+        if key in self._measure_catalogs:
+            return
+        client = self.client_for(datasource)
+        try:
+            if not isinstance(client, MeasureCatalogClient):
+                raise TypeError(f"its client {type(client).__name__} does not describe measure relations")
+            columns = await client.describe_measure_relation(relation)
+        except Exception as exc:
+            raise MeasureCatalogError(data_source=datasource.name, graph=relation.graph, cause=str(exc)) from exc
+        self._measure_catalogs[key] = tuple(columns)
+
+    async def _measure_planned(
+        self, *, queries: Sequence[SlayerQuery | SetQuery], unresolved: ResolvedSourceBundle, bundle: ResolvedSourceBundle,
+        datasource: DatasourceConfig,
+    ) -> "tuple[List[PlannedQuery], ResolvedSourceBundle]":
+        """``queries`` planned over the catalog of every measure relation they read: a missing one is read, then they
+        are planned again over it (every unread one of ``bundle``'s when a plan without them fails, whose error stands
+        when such a read fails); refused where they read a source measure outside ``AGG``."""
+        dialect = dialect_for_ds_type(datasource.type)
+        unplanned: Exception | None = None
+        try:
+            planned_list = plan_stages(queries=queries, bundle=bundle)
+        except Exception as exc:
+            missing = [r for d in bundle.datasets_by_name.values() if d.name not in bundle.measure_columns
+                       and (r := self._measure_relation(d, datasource=datasource)) is not None]
+            if not missing:
+                raise
+            unplanned = exc
+        else:
+            needed = read_measure_relations(planned_list, bundle=bundle, dialect=dialect)
+            missing = [r for name, r in needed.items() if name not in bundle.measure_columns]
+        if missing:
+            try:
+                for relation in dict.fromkeys(missing):
+                    await self._read_measure_catalog(relation, datasource=datasource)
+            except MeasureCatalogError:
+                if unplanned is not None:
+                    raise unplanned  # the catalog was never shown to be needed
+                raise
+            bundle = await self._resolved_bundle(unresolved, datasource=datasource)
+            planned_list = plan_stages(queries=queries, bundle=bundle)
+        check_measure_reads(planned_list, bundle=bundle)
+        return planned_list, bundle
+
     async def _live_column_types(self, *, datasource: DatasourceConfig, dataset: SlayerDataset) -> dict[str, DataType]:
-        """``dataset``'s live source columns and their types, when a definition needs them; empty when unknown."""
+        """``dataset``'s live source columns and their types, when a definition needs them; a measure relation's from
+        its catalog, once read; empty when unknown."""
+        measured = self._cached_measure_columns(dataset, datasource=datasource)
+        if measured is not None:
+            return {c.name: c.datatype for c in measured}
         if not dataset.sql_table or not needs_live_types(dataset, ds_type=datasource.type):
             return {}
         key = (_sql_client_cache_key(datasource), dataset.sql_table)
@@ -1360,9 +1442,13 @@ class SlayerQueryEngine:
         # A stage rebinding a dataset from its stored definition resolves it with the same live types.
         live = {d.name: await self._live_column_types(datasource=datasource, dataset=d)
                 for d in bundle.unbound_datasets.values() if not d.source_queries}
+        measured = {d.name: columns for d in [*peers, *bundle.stage_source_datasets.values(),
+                                               *bundle.unbound_datasets.values()]
+                    if (columns := self._cached_measure_columns(d, datasource=datasource)) is not None}
         resolved = bundle.model_copy(update={
             "population": population, "referenced_datasets": referenced, "stage_source_datasets": stages,
             "live_source_types": live, "unresolved_datasets": {d.name: d for d in peers},
+            "measure_columns": measured,
         })
         return _stored_rows(resolved)
 
@@ -2024,16 +2110,17 @@ class SlayerQueryEngine:
             )
             if source is not None:
                 stage_sources[nm] = bind_dataset(source, layers=layers, bundle=bundle)
-        bundle = await self._resolved_bundle(
-            bundle.model_copy(update={"stage_source_datasets": stage_sources, "stage_variable_layers": stage_layers}),
-            datasource=datasource,
-        )
+        unresolved = bundle.model_copy(update={
+            "stage_source_datasets": stage_sources, "stage_variable_layers": stage_layers})
+        bundle = await self._resolved_bundle(unresolved, datasource=datasource)
 
         if result_order:
             query = _with_default_order(query)
 
         # Plan the DAG (root last) and compose the whole chain as one statement.
-        planned_list = plan_stages(queries=with_sets([*normed_named.values(), query], sets), bundle=bundle)
+        queries = with_sets([*normed_named.values(), query], sets)
+        planned_list, bundle = await self._measure_planned(
+            queries=queries, unresolved=unresolved, bundle=bundle, datasource=datasource)
         render_dialect = await self._render_dialect(
             dialect=dialect, datasource=datasource, planned_list=planned_list, bundle=bundle)
         with collect_stale_spellings() as render_stale_spellings, collect_zone_warnings() as zone_warnings:
@@ -4298,9 +4385,13 @@ class SlayerQueryEngine:
         assert dataset.sql is not None
         try:
             dialect = dialect_for_ds_type(ds.type)
-            await self.client_for(ds).get_result_column_types(
-                render_type_probe(sql_dataset_trial_query(dataset.sql, dialect=dialect), dialect=dialect)
-            )
+            if self._measure_relation(dataset, datasource=ds) is not None:
+                # A measure relation returns no measure: its trial projects none, and needs no column types.
+                trial = sql_dataset_trial_query(dataset.sql, dialect=dialect, columns=False)
+                await self.client_for(ds).execute(trial.sql(dialect=dialect.sqlglot_name))
+            else:
+                await self.client_for(ds).get_result_column_types(
+                    render_type_probe(sql_dataset_trial_query(dataset.sql, dialect=dialect), dialect=dialect))
         except Exception as exc:
             if (
                 _is_transient_db_error(exc)
@@ -4335,9 +4426,10 @@ class SlayerQueryEngine:
         ds_type = datasource.type if datasource else None
         dialect = self._dialect_for_type(ds_type)
         datasets_by_name = {k: v for k, v in loaded.items() if v is not None}
-        check_definition_reach(dataset=dataset, reachable=datasets_by_name)
-        check_definition_ambiguity(dataset=dataset, reachable=datasets_by_name)
-        check_dataset_filters(dataset=dataset, reachable=datasets_by_name, dialect=ossie_token(ds_type))
+        own = dialect_for_ds_type(ds_type)
+        check_definition_reach(dataset=dataset, reachable=datasets_by_name, dialect=own)
+        check_definition_ambiguity(dataset=dataset, reachable=datasets_by_name, dialect=own)
+        check_dataset_filters(dataset=dataset, reachable=datasets_by_name, dialect=own)
 
         def _expand(sql: str) -> None:
             expand_derived_refs_sync(
@@ -4377,6 +4469,7 @@ class SlayerQueryEngine:
         its date-only notices go to ``notices_out``."""
         if not (dataset.source_queries or []):
             return dataset
+        _refuse_view_source_measures(dataset)
         dataset = await self._pin_populations(dataset=dataset, prefer_data_source=None)
         virtual = await self._expand_query_backed_dataset(dataset=dataset, notices_out=notices_out)
         _check_view_metrics(dataset, fields=[c.name for c in virtual.fields])

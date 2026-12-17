@@ -530,6 +530,8 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_SP, function='_forward_lateral', exc='_PushBlocked',
          message="a list child's hop back to its parent is its own row",
          category='control', family='positions', user=False, owner='compiler'),
+    _row(module=_EE, function='_check_native_lists', exc='ArrayAggUnsupportedError', message='',
+         category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_native_lists', exc='ListTypeError',
          message='… needs a database with native lists; … has none.'
          + SUGGEST + 'Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino or Presto).',
