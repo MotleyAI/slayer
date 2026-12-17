@@ -150,7 +150,7 @@ SLayer splits a condition at its top-level `and`s and gives each part one of thr
 | Metric filter | Is valid as a metric of the query: `sum(orders.order_total) > 5000`. | Removes result rows. The remaining values do not change. |
 | Field filter over an aggregate | Compares a row value with an aggregate: `orders.order_total > avg(orders.order_total, partition_by=orders.store_id)` keeps the orders above their store's average. | Computes the aggregate for each [`partition_by=`](expressions.md#aggregate-at-a-coarser-grain-partition_by) group. Without `partition_by=`, it uses each combination of the query's dimensions. Then it removes rows like a field filter. |
 
-A metric reads only the rows that the field filters keep. The order of the filters does not matter.
+A metric reads only the rows that the field filters keep, except across a time bound (see [Worth knowing](#worth-knowing)). The order of the filters does not matter.
 
 ### Filtering on computed metrics
 
@@ -234,7 +234,7 @@ underscores, and starts with a letter or an underscore.
 |-------------|-------|---------|
 | Inside quotes | String. A quote in the value is escaped. | `orders.status = '{status}'` |
 | Without quotes | Number or boolean, or a string that reads as a number. | `orders.order_total > {min_total}` |
-| The whole list of `in` | Non-empty list. String elements are quoted for you. | `orders.status in ({statuses})` |
+| The whole list of `in` | A non-empty list, or one value. String elements are quoted for you. | `orders.status in ({statuses})` |
 | An argument of a list function | List. | `contains_all(orders.item_skus, {wanted})` |
 
 Placeholders work in `filters`, in metric, dimension, time dimension and `order` expressions, and in
@@ -245,7 +245,7 @@ A variable supplies a value, never a name: a placeholder cannot stand for a fiel
 A placeholder with no value is an error. A metric or dimension without an alias is named from the text before
 substitution: `sum(orders.order_total) * {k} / 100` is `orders.order_total_sum_k_100`.
 
-`{{` and `}}` write literal braces. Inside a string, braces that hold only digits, commas and spaces are literal
+Inside a string, `{{` and `}}` write literal braces, and braces that hold only digits, commas and spaces are literal
 too, as in the regular expression `'[0-9]{3}'`.
 
 #### Variables passed as a runtime kwarg
