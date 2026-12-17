@@ -44,7 +44,7 @@ Or ingest manually (re-runnable without restarting the server):
 slayer ingest --datasource my_pg
 ```
 
-For clients that should only query, restart the server once ingested with `slayer serve --read-only-storage`, which serves no write route (see [Read-only storage](../reference/cli.md#read-only-storage)).
+For clients that should only query, restart the server once ingested with `slayer serve --read-only-storage`, which serves no write route (see [Read-only storage](../configuration/storage.md#read-only-storage)).
 
 Or do everything via the API:
 

@@ -11,7 +11,7 @@ slayer serve --ingest-on-startup --storage ./slayer_data   # idempotent ingest a
 slayer serve --read-only-storage --storage ./slayer_data   # serve only the read routes; write nothing to the store
 ```
 
-With `--read-only-storage` (or `SLAYER_READ_ONLY_STORAGE=1`) no route that creates, edits or deletes stored content is served or listed in `/openapi.json`: a request to one answers 405, or 404 where the path serves no read, and a request reaching a storage write answers 403. See [Read-only storage](cli.md#read-only-storage).
+With `--read-only-storage` (or `SLAYER_READ_ONLY_STORAGE=1`) no route that creates, edits or deletes stored content is served or listed in `/openapi.json`: a request to one answers 405, or 404 where the path serves no read, and a request reaching a storage write answers 403. See [Read-only storage](../configuration/storage.md#read-only-storage).
 
 ## Endpoints
 

@@ -27,7 +27,7 @@ claude mcp add slayer -- uvx --from 'motley-slayer[postgres]' slayer mcp --inges
 
 `--ingest-on-startup` runs idempotent auto-ingestion across every configured datasource before the stdio channel opens, so datasets are available on the agent's first tool call. Drop it (or set `SLAYER_INGEST_ON_STARTUP=0`) to defer ingestion to a manual `ingest_datasource` call.
 
-`--read-only-storage` (or `SLAYER_READ_ONLY_STORAGE=1`) lists only the tools whose `readOnlyHint` is true (`query`, `inspect`, `search`, `describe_datasource`, `validate_datasets`, `datasets_summary`, `list_datasources`, `get_datasource_priority`, `recommend_population`) and writes nothing to the store; a call to any other tool fails as an unknown tool. See [Read-only storage](cli.md#read-only-storage).
+`--read-only-storage` (or `SLAYER_READ_ONLY_STORAGE=1`) lists only the tools whose `readOnlyHint` is true (`query`, `inspect`, `search`, `describe_datasource`, `validate_datasets`, `datasets_summary`, `list_datasources`, `get_datasource_priority`, `recommend_population`) and writes nothing to the store; a call to any other tool fails as an unknown tool. See [Read-only storage](../configuration/storage.md#read-only-storage).
 
 `--always-load-query` (or `SLAYER_MCP_ALWAYS_LOAD_QUERY=1`) marks the `query` tool with Claude Code's `anthropic/alwaysLoad` flag, so it is never deferred behind tool search.
 
@@ -123,7 +123,7 @@ Every tool returns its text as the structured output `{"result": "<text>"}`.
 | `delete_datasource` | Remove a datasource config and its ontology mappings, and strip it from memories' linked entities; its datasets are kept. |
 | `set_datasource_priority` | Set the datasource priority list (most preferred first; `[]` clears it): a bare dataset name that exists in several datasources resolves to the first listed datasource that has it, else errors as ambiguous. Params: `priority`. |
 | `get_datasource_priority` | Return the datasource priority list, or `[]` when none is set. |
-| `ingest_datasource` | Auto-generate datasets from DB schema with rollup relationships. Params: `datasource_name`, `include_tables`, `schema_name`. Additive: it never deletes, but may re-type an existing field to the type the database now reports, listing the stored definitions that breaks. Reports `Skipped` objects and `Hidden` [recognised internals](cli.md#recognised-internals) alongside the datasets it created — including on a no-op re-ingest. Use `edit_dataset("<dataset>", data_source="<datasource>", hidden=False)` to surface a hidden one — internals collide across datasources, so the bare form can un-hide the wrong dataset. |
+| `ingest_datasource` | Auto-generate datasets from DB schema with rollup relationships. Params: `datasource_name`, `include_tables`, `schema_name`. Additive: it never deletes, but may re-type an existing field to the type the database now reports, listing the stored definitions that breaks. Reports `Skipped` objects and `Hidden` [recognised internals](../concepts/ingestion.md#recognised-internals) alongside the datasets it created — including on a no-op re-ingest. Use `edit_dataset("<dataset>", data_source="<datasource>", hidden=False)` to surface a hidden one — internals collide across datasources, so the bare form can un-hide the wrong dataset. |
 
 ### Dataset Management
 
