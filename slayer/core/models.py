@@ -511,10 +511,11 @@ class DatasetField(DatasetPart):
     @deprecated("a field's primary_key is deprecated; use the dataset's primary_key", category=None)
     def primary_key(self) -> bool:
         attribute_used(self, old="primary_key", new="primary_key of its SlayerDataset")
+        return self._in_primary_key()
+
+    def _in_primary_key(self) -> bool:
         owner = self._keyed_by()
-        if owner is None:
-            return self._key_flags[0]
-        return any(m == self.name for m in owner.primary_key)
+        return self._key_flags[0] if owner is None else self.name in owner.primary_key
 
     @primary_key.setter
     @deprecated("a field's primary_key is deprecated; use the dataset's primary_key", category=None)
@@ -833,10 +834,14 @@ def field_type_text(field: DatasetField) -> str:
     return f"{type_display(field.datatype, field.element_type)} ({list_operations_hint(field)})"
 
 
-@old_keywords({"column": "field"})
-def is_identifier(*, field: DatasetField, dataset: "SlayerDataset") -> bool:
-    """``field`` is its dataset's sole primary key (composite-key members are not identifiers)."""
-    return dataset.primary_key == [field.name]
+@old_keywords({"column": "field", "columns": "fields"})
+def is_identifier(*, field: DatasetField, dataset: "SlayerDataset | None" = None,
+                  fields: list[DatasetField] | None = None) -> bool:
+    """``field`` is its dataset's sole primary key (composite-key members are not identifiers); given ``fields``
+    instead of ``dataset``, the sole one of ``fields`` in its dataset's primary key."""
+    if dataset is not None:
+        return dataset.primary_key == [field.name]
+    return field._in_primary_key() and sum(1 for c in fields or [] if c._in_primary_key()) == 1
 
 
 def _key_members(members: Sequence[str], *, names: list[str], dataset: str, key: str, empty: bool = False,
