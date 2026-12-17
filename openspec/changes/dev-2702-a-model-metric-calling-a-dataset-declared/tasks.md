@@ -1,9 +1,9 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Write failing tests for every scenario in `specs/models/semantic-model-documents/spec.md` that this change adds, on SQLite and DuckDB. Build the shop seed documents with `tests/_dev2243_fixtures` (`document_engine`, `document_text`, `dataset`, `field`); declare aggregations through a dataset `SLAYER` entry (`slayer_extension.DatasetPayload(..., aggregations=[...])` encoded with `source_digest(<source>, reader=<backend>)`). Verify each fails on the current code for the stated reason.
-- [ ] 1.2 Write failing tests for the two scenarios added to `specs/queries/model-scoped-metrics/spec.md` (authoring through `storage.edit_semantic_model`; check the stored document text for the SLAYER-only placement), and verify they fail.
-- [ ] 1.3 Add a unit test that `expression_digest` of `foo(x) FILTER (WHERE y = 1)` returns without raising, and equals the digest of the same text reformatted (`foo( x ) FILTER(WHERE y=1)`); verify it fails today with `AttributeError`.
-- [ ] 1.4 Gotcha: the windowed scenario's text already loads warned today ("reads orders.amount outside an aggregate"); assert the window reason, so the test fails now. The nested `SUM(doubled_total(orders.amount))` already loads clean; its test pins that it stays clean.
+- [x] 1.1 Write failing tests for every scenario in `specs/models/semantic-model-documents/spec.md` that this change adds, on SQLite and DuckDB. Build the shop seed documents with `tests/_dev2243_fixtures` (`document_engine`, `document_text`, `dataset`, `field`); declare aggregations through a dataset `SLAYER` entry (`slayer_extension.DatasetPayload(..., aggregations=[...])` encoded with `source_digest(<source>, reader=<backend>)`). Verify each fails on the current code for the stated reason.
+- [x] 1.2 Write failing tests for the two scenarios added to `specs/queries/model-scoped-metrics/spec.md` (authoring through `storage.edit_semantic_model`; check the stored document text for the SLAYER-only placement), and verify they fail.
+- [x] 1.3 Add a unit test that `expression_digest` of `foo(x) FILTER (WHERE y = 1)` returns without raising, and equals the digest of the same text reformatted (`foo( x ) FILTER(WHERE y=1)`); verify it fails today with `AttributeError`.
+- [x] 1.4 Gotcha: the windowed scenario's text already loads warned today ("reads orders.amount outside an aggregate"); assert the window reason, so the test fails now. The nested `SUM(doubled_total(orders.amount))` already loads clean; its test pins that it stays clean.
 
 ## 2. One aggregate-call predicate (design decision 1)
 

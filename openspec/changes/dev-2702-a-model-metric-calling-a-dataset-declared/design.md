@@ -45,7 +45,7 @@ Principles that bind:
    At load it is a non-evaluable problem, so the metric gets a load warning. A save SLayer authors raises `UnevaluableEntityError`, the error a query reading the warned metric raises. (user, codex)
 3. **Load:**
    - `_decomposed_data` passes the declared names to `analyse_model_scoped` and runs the dataset-metric ownership pass once all datasets are built.
-   - Both judge the expression the load runs (after `restore_metrics` / `metric_entry` selection), with the declarations of the datasets as loaded. A stale, ignored dataset entry therefore contributes no declarations.
+   - Both judge the expression the load runs (after `restore_metrics` / `metric_entry` selection), with the declarations of the datasets as loaded. A dataset entry the load ignores therefore contributes no declarations; a stale one still contributes its aggregations, as it does to queries.
    - A declared call under `OVER` adds the binder's window reason (`unwindowable_function`) as a non-evaluable problem.
 
    (codex)
