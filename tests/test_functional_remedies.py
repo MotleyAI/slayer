@@ -3,7 +3,6 @@
 import re
 
 import pytest
-from pydantic import ValidationError
 
 from slayer.core.errors import DerivedFieldFanningError
 from slayer.core.enums import DataType
@@ -76,14 +75,6 @@ def test_entity_ref_expression_remedy() -> None:
     msg = str(ei.value)
     assert "`agg(field)`" in msg
     assert "field:agg" not in msg
-
-
-def test_colon_in_name_reason() -> None:
-    with pytest.raises(ValidationError) as ei:
-        DatasetField(name="a:b", expression="x")
-    msg = str(ei.value)
-    assert "legacy aggregation separator" in msg
-    assert "revenue:sum" not in msg
 
 
 @pytest.mark.parametrize("formula", ["customers.revenue", "cumsum(customers.revenue)"])

@@ -345,6 +345,19 @@ ROOTED_QUERY = {"population": "customer", "dimensions": ["customer.externalId"],
                 "filters": ["customer.externalId <> 'EXT-9'"]}
 ROOTED_ROWS = [("EXT-1", 1), ("EXT-2", 1)]
 
+# --------------------------------------------------------------------------- #
+# Names that are not regular identifiers, over columns that are not either
+# --------------------------------------------------------------------------- #
+ODD_NAMES_QUERY = {
+    "dimensions": ['"Odd Orders"."select"'],
+    "metrics": ['sum("Odd Orders"."Order Total")', '"Odd Orders"."Total Revenue"', 'max("Odd Orders"."x.y")'],
+    "filters": ['"Odd Orders"."1st" > 0'],
+}
+ODD_NAMES_COLUMNS = ['"Odd Orders"."select"', '"Odd Orders"."Order Total_sum"', '"Odd Orders"."Total Revenue"',
+                     '"Odd Orders"."x.y_max"']
+#: ``1st > 0`` keeps o1, o3 (``a``) and o4 (``b``).
+ODD_NAMES_ROWS = [("a", 17, 17, 20), ("b", 3, 3, 6)]
+
 
 async def check_rows(engine: QueryRunner, query: dict[str, Any], want: list[tuple[Any, ...]], *,
                      engine_name: str) -> None:
@@ -352,3 +365,11 @@ async def check_rows(engine: QueryRunner, query: dict[str, Any], want: list[tupl
     got = [tuple(row[c] for c in response.columns) for row in response.data]
     problem = multiset_problem(got, want, engine=engine_name)
     assert problem is None, f"{problem}\n{response.sql}"
+
+
+async def check_named_rows(engine: QueryRunner, query: dict[str, Any], columns: list[str],
+                           want: list[tuple[Any, ...]], *, engine_name: str) -> None:
+    """``query``'s result keys are ``columns`` and its rows ``want``."""
+    response = await engine.execute(query)
+    assert list(response.columns) == columns, response.sql
+    await check_rows(engine, query, want, engine_name=engine_name)

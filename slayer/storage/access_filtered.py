@@ -25,6 +25,7 @@ from slayer.core.field_expression import Expression
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.core.syntax import entity_segments
 from slayer.core.warnings import OntologyMismatchWarning, RuleNotEvaluatedWarning, SlayerWarning
 from slayer.embeddings.models import Embedding
 from slayer.engine.dataset_reads import Identity, datasets_read_by, placeholder
@@ -57,8 +58,8 @@ def entity_dataset(entity: str) -> Identity | None:
     """``(data_source, dataset)`` a ``<ds>.<dataset>[.<leaf>]`` entity names; ``None`` for datasource and memory refs."""
     if entity.startswith(MEMORY_CANONICAL_PREFIX):
         return None
-    parts = entity.split(".")
-    return (parts[0], parts[1]) if len(parts) >= 2 else None
+    parts = entity_segments(entity)
+    return (parts[0], parts[1]) if parts is not None and len(parts) >= 2 else None
 
 
 def _fold(name: Any) -> str:

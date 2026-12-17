@@ -135,11 +135,23 @@ This shape SHALL NOT change without a new payload version that every later relea
 - **THEN** both load with no upgrade warning and the meaning of their minimal forms, and their fingerprints verify
 
 ### Requirement: Names are stored as written
-Every name SHALL be stored exactly as written, as any non-empty string, with no length limit. A dataset, field, metric or relationship whose name SLayer cannot reference yet SHALL load inert, with a structured load warning naming it, visible on `inspect` and `datasets_summary`: no query reads it, search does not list it, the rest of its model loads, and its text round-trips. A save SLayer authors that adds such a name SHALL be refused with a typed error naming it.
+Every name SHALL be stored exactly as written, as any non-empty string, with no length limit, and SHALL load live (`queries/identifier-case` › Any non-empty string is a name). The one name SLayer cannot reference yet is a dataset, field, metric or relationship name starting with `__slayer_`: it SHALL load inert, with a structured load warning naming it, visible on `inspect` and `datasets_summary`: no query reads it, search does not list it, the rest of its model loads, and its text round-trips. A save SLayer authors that adds such a name SHALL be refused with a typed error naming it.
 
 #### Scenario: A dotted field name round-trips
 - **WHEN** an Ossie document declares a field named `amount.usd` beside a field `amount`
-- **THEN** the document loads with a warning naming `amount.usd`, a query of `sum(orders.amount)` succeeds, and exporting reproduces `amount.usd` unchanged
+- **THEN** the document loads with no warning, a query of `sum(orders."amount.usd")` and one of `sum(orders.amount)` both succeed, and exporting reproduces `amount.usd` unchanged
+
+#### Scenario: Every name class round-trips on both built-in stores
+- **WHEN** a document whose dataset, field, metric and relationship names hold a space, a dot, a colon, a double quote, a slash, a non-ASCII letter, a keyword and a leading digit is saved to the YAML store and to the SQLite store, and read back
+- **THEN** each store returns every name exactly as written, with no warning
+
+#### Scenario: A reserved-prefix name loads inert
+- **WHEN** an Ossie document declares a field named `__slayer_x` beside a field `amount`
+- **THEN** the document loads with a warning naming `__slayer_x`, a query of `sum(orders.amount)` succeeds, and exporting reproduces `__slayer_x` unchanged
+
+#### Scenario: Authoring a reserved-prefix name is refused
+- **WHEN** a dataset tool adds a field named `__slayer_x`
+- **THEN** the save fails with the typed error naming it, and nothing is stored
 
 ### Requirement: Every stored model is Ossie-valid
 For every model a store holds, its resolved document SHALL pass the vendored `ossie-schema.json` and upstream `validation/validate.py`, and each of its dataset documents' `dataset` SHALL pass the vendored schema's `Dataset` definition. Every model document SLayer writes SHALL pass Ossie's split-model schema (`ossie-split-model-schema.json`), and every dataset document SLayer writes SHALL pass Ossie's dataset-document schema (`ossie-dataset-schema.json`), both as vendored from apache/ossie PR 827.

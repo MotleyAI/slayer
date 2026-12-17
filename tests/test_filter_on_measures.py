@@ -42,7 +42,8 @@ EXTRA_METRICS = [
     DatasetMetric(name="avg_city", expression="avg(rc_total)"),
     DatasetMetric(name="latest", expression="last(amount, created_at)"),
 ]
-METRICS = [*ORDERS_METRICS, *EXTRA_METRICS]
+#: Saved through the engine, which refuses the shared fixture's deliberate ``cyc_a`` / ``cyc_b`` cycle.
+METRICS = [m for m in [*ORDERS_METRICS, *EXTRA_METRICS] if m.name not in ("cyc_a", "cyc_b")]
 
 #: Shape → (the term with FILTER, its formula with the condition on every aggregation that reads rows).
 SHAPES: dict[str, tuple[str, str]] = {

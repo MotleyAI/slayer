@@ -35,6 +35,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 
 from tests._dev1739_fixtures import _seed_duckdb, _seed_sqlite, dev1739_datasets, gen
 from tests._engine_helpers import build_exec_engine
+from tests._name_encoding import encoded_sql
 from tests._dev1824_fixtures import BAND35, dev1824_datasets, q
 from tests.test_dev1824_golden_sql import GOLDEN_PATH, _cases
 
@@ -859,7 +860,7 @@ class TestManglingComposition:
         bq = get_dialect("bigquery")
         name = "orders." + "a" * 292  # raw 299 <= 300; encode_alias -> 301 > 300
         assert _nbytes(name) <= 300 < _nbytes(encode_alias(name))
-        out = bq.rewrite_emitted_sql(f"SELECT 1 AS {bq.quote_identifier(name)}")
+        out = encoded_sql(bq, f"SELECT 1 AS {bq.quote_identifier(name)}")
         assert encode_alias(name) not in out
         assert encode_alias(bq.fit_alias(name)) in out
         assert not [n for n in _identifiers(out, "bigquery") if _nbytes(n) > 300]
@@ -868,7 +869,7 @@ class TestManglingComposition:
     def test_a_dotted_qualifier_is_never_mangled(self) -> None:
         """A dotted schema (``[sales.v1].orders``) qualifies a name, so it keeps its dot; a dotted alias is mangled."""
         ts = get_dialect("tsql")
-        out = ts.rewrite_emitted_sql("SELECT COUNT(*) AS [orders.n] FROM [sales.v1].orders AS orders")
+        out = encoded_sql(ts, "SELECT COUNT(*) AS [orders.n] FROM [sales.v1].orders AS orders")
         assert "[sales.v1].orders" in out
         assert f"[{encode_alias('orders.n')}]" in out
 

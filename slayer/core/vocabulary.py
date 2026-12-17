@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from slayer.core import deprecation
 from slayer.core.enums import PRE_2_0_DATATYPES, DataType, pre_2_0_datatype, stored_datatype
 from slayer.core.errors import RelationshipKeyError, SpellingConflictError
-from slayer.core.names import NAME_PATTERN, quoted_name
+from slayer.core import names  # a module reference: names reaches this module through errors
 
 if TYPE_CHECKING:
     from slayer.core.warnings import DeprecatedInputWarning
@@ -460,7 +460,7 @@ def dataset(data: Any, spellings: Spellings) -> Any:
 
 def _reference_text(data: dict[str, Any]) -> Any:
     """The dotted text of a pre-2.0 field-reference object (``name``, ``model`` or ``dataset``, ``quoted``); only a
-    ``name``-only object may carry an expression, any other names a field by valid names."""
+    ``name``-only object may carry an expression, any other names a field, each segment one name."""
     if "model" in data and "dataset" in data:
         raise SpellingConflictError(old="model", new="dataset")
     name, model = data.get("name"), data.get("model", data.get("dataset"))
@@ -469,12 +469,8 @@ def _reference_text(data: dict[str, Any]) -> Any:
     parts = [*model.split("."), *name.split(".")] if model else name.split(".")
     quoted = data.get("quoted")
     flags = quoted if isinstance(quoted, list) and len(quoted) == len(parts) else [False] * len(parts)
-    if set(data) != {"name"}:
-        bad = next((p for p, q in zip(parts, flags) if not q and not NAME_PATTERN.match(p)), None)
-        if bad is not None:
-            raise ValueError(f"Invalid name '{bad}': must contain only letters, digits, and underscores, and start "
-                             f"with a letter or underscore")
-    return ".".join(quoted_name(p) if q else p for p, q in zip(parts, flags))
+    bare = names.spelled_name if set(data) != {"name"} else str
+    return ".".join(names.quoted_name(p) if q else bare(p) for p, q in zip(parts, flags))
 
 
 def _reference_object(value: Any) -> bool:

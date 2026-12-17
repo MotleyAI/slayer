@@ -46,6 +46,7 @@ from slayer.core.models import (
 from slayer.core.ossie_content import AIContext, AIContextObject, ai_instructions
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.vocabulary import name_twins
+from slayer.core.names import entity_reference, spelled_name
 from slayer.memories.models import Memory
 from slayer.ontology.use import Annotations
 from slayer.search.concepts import dataset_concept_lines, field_concept_lines
@@ -508,7 +509,7 @@ def collect_dataset_entity_pairs(
     *which* entities exist and at which canonical id."""
     if dataset.hidden and not include_hidden:
         return []
-    qualifier = f"{dataset.data_source}.{dataset.name}"
+    qualifier = entity_reference(dataset.data_source, dataset.name)
     out: list[RenderedEntity] = [RenderedEntity(
         canonical_id=qualifier,
         kind="dataset",
@@ -521,7 +522,7 @@ def collect_dataset_entity_pairs(
         if not listed(field) and not include_hidden:
             continue
         out.append(RenderedEntity(
-            canonical_id=f"{qualifier}.{field.name}",
+            canonical_id=f"{qualifier}.{spelled_name(field.name)}",
             kind="field",
             text=render_field_text(dataset=dataset, field=field, concepts=concepts),
             description=field.description,
@@ -532,7 +533,7 @@ def collect_dataset_entity_pairs(
         if metric.name is None or (not listed(metric) and not include_hidden):
             continue
         out.append(RenderedEntity(
-            canonical_id=f"{qualifier}.{metric.name}",
+            canonical_id=f"{qualifier}.{spelled_name(metric.name)}",
             kind="metric",
             text=render_metric_text(dataset=dataset, metric=metric),
             description=metric.description,
@@ -541,7 +542,7 @@ def collect_dataset_entity_pairs(
         ))
     for aggregation in dataset.aggregations:
         out.append(RenderedEntity(
-            canonical_id=f"{qualifier}.{aggregation.name}",
+            canonical_id=f"{qualifier}.{spelled_name(aggregation.name)}",
             kind="aggregation",
             text=render_aggregation_text(dataset=dataset, aggregation=aggregation),
             description=aggregation.description,
