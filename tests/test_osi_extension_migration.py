@@ -10,6 +10,7 @@ import yaml
 from slayer.core.models import SlayerDataset
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._dev2698_fixtures import ai
 
 OLD, NEW = "osi_custom_extensions", "osi_nonportable_extensions"
 LOCATIONS = ["model", "column", "measure", "join", "semantic_model"]
@@ -105,8 +106,10 @@ def test_non_list_value_untouched(value: Any) -> None:
 def test_other_meta_kept() -> None:
     model = SlayerDataset.model_validate(_doc({OLD: [{"vendor_name": "A", "data": "{}"}], "osi_ai_context": {"x": 1},
                                              "owner": "finance"}, location="measure"))
-    assert _meta(model, "measure") == {NEW: [{"vendor_name": "A", "data": {}}], "osi_ai_context": {"x": 1},
-                                       "owner": "finance"}
+    assert _meta(model, "measure") == {NEW: [{"vendor_name": "A", "data": {}}], "owner": "finance"}
+    revenue = model.get_metric("revenue")
+    assert revenue is not None
+    assert ai(revenue) == {"x": 1}
 
 
 def test_current_version_document_untouched() -> None:

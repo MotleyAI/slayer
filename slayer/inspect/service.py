@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar
 
 from slayer.core.document_text import parse_document_text
 from slayer.core.time_spine import TIME_SPINE_DATASET
@@ -20,7 +20,9 @@ from slayer.core.errors import (
     SlayerError,
     UnreadableDocumentError,
 )
-from slayer.core.models import SlayerDataset
+from slayer.core.models import Aggregation, DatasetField, DatasetMetric, SlayerDataset
+from slayer.core.semantic_model import ModelScopedMetric
+from slayer.core.ossie_content import AIContext, ai_instructions
 from slayer.core.enums import DataType
 from slayer.core.field_expression import portable_text
 from slayer.core.ossie_validity import reads_source_measure
@@ -31,15 +33,19 @@ from slayer.inspect.collection_render import (
     datasource_skeleton_fields,
     render_datasource_list,
     render_dataset_oneliner_index,
-    render_datasets_summary,
+    render_datasource_summary,
     with_relationships_as_read,
 )
 from slayer.inspect.dataset_render import (
-    _TRUNCATION_MARKER,
     _resolve_inspect_sections,
     _truncate_description,
     load_visible_datasets,
     dataset_skeleton_fields,
+    ModelContext,
+    agent_context_lines,
+    agent_context_payload,
+    model_context_line,
+    model_context_payload,
     render_dataset_inspection,
     render_dataset_skeleton,
     saved_queries_index,
@@ -52,9 +58,12 @@ from slayer.search.render import (
     label_lines,
     compact_description_from_learning,
     render_memory_text,
-    ai_context_text,
+    document_ai_context,
+    document_description,
     expression_text,
+    render_metric_text,
     render_model_scoped_metric_text,
+    time_role_text,
 )
 from slayer.inspect.ontology_render import (
     capped_descriptions, dataset_concept_lines, dataset_concepts_payload, field_concept_lines, ontology_document_view,
@@ -84,10 +93,67 @@ _COLLECTION_UNSUPPORTED = (
     "'dataset' or 'datasource'."
 )
 
-_DESCRIPTION_PREFIX = "Description: "
+_Cuttable = TypeVar("_Cuttable", DatasetField, DatasetMetric, Aggregation, ModelScopedMetric)
+
+
+def _cut_ai_context(value: AIContext | None, max_chars: int | None) -> AIContext | None:
+    if isinstance(value, str):
+        return _truncate_description(value, max_chars)
+    if value is None or value.instructions is None:
+        return value
+    return value.model_copy(update={"instructions": _truncate_description(value.instructions, max_chars)})
+
+
+def _cut(member: _Cuttable, max_chars: int | None) -> _Cuttable:
+    """``member`` with its description and ``ai_context`` instructions cut, to render a capped view from."""
+    if max_chars is None:
+        return member
+    update: dict[str, Any] = {"description": _truncate_description(member.description, max_chars)}
+    if not isinstance(member, Aggregation):
+        update["ai_context"] = _cut_ai_context(member.ai_context, max_chars)
+    return member.model_copy(update=update)
+
+
+def _with_cut_leaf(dataset: SlayerDataset, *, leaf: str, max_chars: int | None) -> SlayerDataset:
+    """``dataset`` with its member ``leaf`` cut (see ``_cut``)."""
+    if max_chars is None:
+        return dataset
+    return dataset.model_copy(update={
+        "fields": [_cut(f, max_chars) if f.name == leaf else f for f in dataset.fields],
+        "metrics": [_cut(m, max_chars) if m.name == leaf else m for m in dataset.metrics],
+        "aggregations": [_cut(a, max_chars) if a.name == leaf else a for a in dataset.aggregations],
+    })
 
 # A rule, not a heading: block bodies may carry their own ``##`` headings.
 _BATCH_BLOCK_SEP = "\n\n---\n\n"
+
+
+def _leaf_member(dataset: SlayerDataset, *, entity_type: str, leaf: str) -> DatasetField | DatasetMetric | None:
+    """The field or metric a leaf view shows; ``None`` for an aggregation."""
+    if entity_type == "field":
+        return dataset.get_field(leaf)
+    return dataset.get_metric(leaf) if entity_type == "metric" else None
+
+
+def _leaf_entry(entry: Any, *, dataset: SlayerDataset, member: DatasetField | DatasetMetric | None, compact: bool,
+                typed: DataType | None) -> Any:
+    """A leaf's rendered entry: a compact metric's text with only its instructions, and its planned type."""
+    if compact and isinstance(member, DatasetMetric):
+        entry = entry.model_copy(update={"text": render_metric_text(dataset=dataset, metric=member, compact=True)})
+    if typed is not None:
+        entry = entry.model_copy(update={"text": f"{entry.text}\nType: {typed.value}"})
+    return entry
+
+
+def _leaf_agent_payload(member: DatasetField | DatasetMetric | None, *, compact: bool,
+                        max_chars: int | None) -> dict[str, Any]:
+    """A leaf's JSON ``name``, agent context and (a field's) ``dimension``."""
+    if member is None:
+        return {}
+    out = {"name": member.name, **agent_context_payload(member.ai_context, compact=compact, max_chars=max_chars)}
+    if isinstance(member, DatasetField) and member.dimension is not None and member.dimension.is_time is not None:
+        out["dimension"] = {"is_time": member.dimension.is_time}
+    return out
 
 
 class _OneResult(NamedTuple):
@@ -267,7 +333,8 @@ class InspectService:
                 warnings=warnings,
             )
         if entity_type == "semantic_model":
-            return await self._inspect_semantic_model(reference=reference, fmt=fmt, warnings=warnings)
+            return await self._inspect_semantic_model(reference=reference, compact=compact, fmt=fmt,
+                                                      descriptions_max_chars=descriptions_max_chars, warnings=warnings)
         if entity_type in ("ontology", "ontology_mapping"):
             return await self._inspect_ontology_document(reference=reference, kind=entity_type, compact=compact,
                                                          fmt=fmt, warnings=warnings)
@@ -339,25 +406,6 @@ class InspectService:
             out.append(_warn_line(arg="show_sql", entity_type=entity_type))
         return out
 
-    @staticmethod
-    def _truncate_description_field(
-        text: str, max_chars: int | None,
-    ) -> str:
-        """Truncate only the ``Description:`` line(s) of a rendered blob, keeping structural lines."""
-        if max_chars is None:
-            return text
-        out: list[str] = []
-        for line in text.split("\n"):
-            if line.startswith(_DESCRIPTION_PREFIX):
-                value = line[len(_DESCRIPTION_PREFIX):]
-                if len(value) > max_chars:
-                    line = (
-                        _DESCRIPTION_PREFIX
-                        + value[:max_chars]
-                        + _TRUNCATION_MARKER
-                    )
-            out.append(line)
-        return "\n".join(out)
 
     @classmethod
     def _with_renamed(cls, rendered: str, renamed: list[str], *, fmt: str) -> str:
@@ -425,15 +473,15 @@ class InspectService:
                 groups=groups, fmt=fmt, warnings=[], inherited_errors=inherited_errors,
             )
         if fmt == "json":
-            return self._collection_dataset_verbose_json(
+            return await self._collection_dataset_verbose_json(
                 groups=groups, descriptions_max_chars=descriptions_max_chars, inherited_errors=inherited_errors,
             )
-        return self._collection_dataset_verbose_markdown(
+        return await self._collection_dataset_verbose_markdown(
             groups=groups, descriptions_max_chars=descriptions_max_chars, inherited_errors=inherited_errors,
         )
 
-    @staticmethod
-    def _collection_dataset_verbose_json(
+    async def _collection_dataset_verbose_json(
+        self,
         *,
         groups: list[tuple[str, list[SlayerDataset] | None]],
         descriptions_max_chars: int | None,
@@ -446,8 +494,8 @@ class InspectService:
                     {"data_source": ds, "error": "invalid config", "datasets": []}
                 )
             else:
-                entries.append(json.loads(render_datasets_summary(
-                    datasource_name=ds, datasets=datasets, fmt="json",
+                entries.append(json.loads(await render_datasource_summary(
+                    storage=self._storage, datasource_name=ds, datasets=datasets, fmt="json",
                     compact=False, descriptions_max_chars=descriptions_max_chars,
                     inherited_errors=inherited_errors.get(ds),
                 )))
@@ -458,8 +506,8 @@ class InspectService:
             "warnings": [],
         }, indent=2, default=str)
 
-    @staticmethod
-    def _collection_dataset_verbose_markdown(
+    async def _collection_dataset_verbose_markdown(
+        self,
         *,
         groups: list[tuple[str, list[SlayerDataset] | None]],
         descriptions_max_chars: int | None,
@@ -470,8 +518,8 @@ class InspectService:
             if datasets is None:
                 blocks.append(f"Datasource '{ds}' has an invalid config.")
                 continue
-            blocks.append(render_datasets_summary(
-                datasource_name=ds, datasets=datasets, fmt="markdown",
+            blocks.append(await render_datasource_summary(
+                storage=self._storage, datasource_name=ds, datasets=datasets, fmt="markdown",
                 compact=False, descriptions_max_chars=descriptions_max_chars,
                 inherited_errors=inherited_errors.get(ds),
             ))
@@ -773,11 +821,13 @@ class InspectService:
             ))
         warnings = [*warnings, *load_warnings(dataset)]
         held = await self._dataset_concepts(dataset, max_chars=descriptions_max_chars)
+        model_context = await self._model_context(dataset)
         if compact:
             return await self._compact_dataset(dataset=dataset, data_source=ds_name, canonical=canonical, held=held,
                                                fmt=fmt, descriptions_max_chars=descriptions_max_chars,
-                                               warnings=warnings)
+                                               warnings=warnings, model_context=model_context)
         rendered = await render_dataset_inspection(
+            model_context=model_context,
             dataset=dataset,
             storage=self._storage,
             engine=self._engine,
@@ -799,9 +849,21 @@ class InspectService:
             canonical, False, self._markdown_with_warnings("\n\n".join([rendered, *concepts]), warnings),
         )
 
+    async def _model_context(self, dataset: SlayerDataset) -> ModelContext | None:
+        """The semantic model holding ``dataset`` and its instructions, when it has any."""
+        if dataset.semantic_model is None:
+            return None
+        try:
+            text = await self._storage.get_semantic_model_text(dataset.semantic_model, data_source=dataset.data_source)
+            doc = parse_document_text(text) if text else {}
+        except (UnreadableDocumentError, OssieDocumentInvalidError):
+            return None
+        instructions = ai_instructions(document_ai_context(doc if isinstance(doc, dict) else {}))
+        return ModelContext(name=dataset.semantic_model, instructions=instructions) if instructions else None
+
     async def _compact_dataset(self, *, dataset: SlayerDataset, data_source: str, canonical: str,
                                held: DatasetAnnotations, fmt: str, descriptions_max_chars: int | None,
-                               warnings: list[str]) -> _OneResult:
+                               warnings: list[str], model_context: ModelContext | None = None) -> _OneResult:
         """DB-free skeleton; short-circuits the full renderer's DB work."""
         saved_queries = saved_queries_index(
             await self._load_visible_datasets(data_source), max_chars=descriptions_max_chars,
@@ -811,6 +873,7 @@ class InspectService:
                 dataset=dataset, max_chars=descriptions_max_chars, saved_queries=saved_queries,
             ))
             payload.update(dataset_concepts_payload(held))
+            payload.update(model_context_payload(model_context, max_chars=descriptions_max_chars))
             payload["canonical_id"] = canonical
             payload["entity_type"] = "dataset"
             payload["warnings"] = warnings
@@ -819,7 +882,7 @@ class InspectService:
             )
         body = "\n".join([render_dataset_skeleton(
             dataset=dataset, max_chars=descriptions_max_chars, saved_queries=saved_queries,
-        ), *dataset_concept_lines(held)])
+        ), *model_context_line(model_context, max_chars=descriptions_max_chars), *dataset_concept_lines(held)])
         return _OneResult(canonical, False, self._markdown_with_warnings(
             f"# `{dataset.name}`\n{body}", warnings,
         ))
@@ -907,7 +970,8 @@ class InspectService:
         warnings: list[str],
     ) -> _OneResult:
         if entity_type == "metric" and reference.count(".") <= 1:
-            scoped = await self._inspect_model_scoped(reference=reference, fmt=fmt, warnings=warnings)
+            scoped = await self._inspect_model_scoped(reference=reference, compact=compact, fmt=fmt,
+                                                      descriptions_max_chars=descriptions_max_chars, warnings=warnings)
             if scoped is not None:
                 return scoped
         resolved = await self._resolve_single_canonical(
@@ -934,7 +998,8 @@ class InspectService:
         )
         warnings = [*warnings, *load_warnings(dataset, kind=entity_type, name=leaf)]
 
-        pairs = collect_dataset_entity_pairs(dataset=dataset, include_hidden=True)
+        cut = _with_cut_leaf(dataset, leaf=leaf, max_chars=descriptions_max_chars)
+        pairs = collect_dataset_entity_pairs(dataset=cut, include_hidden=True)
         matches = [
             p for p in pairs
             if p.canonical_id == canonical and p.kind == entity_type
@@ -946,13 +1011,14 @@ class InspectService:
                              else (None, None))
             if unread is not None:
                 warnings = [*warnings, unread]
-            entry = matches[0] if typed is None else matches[0].model_copy(
-                update={"text": f"{matches[0].text}\nType: {typed.value}"})
+            member = _leaf_member(dataset, entity_type=entity_type, leaf=leaf)
+            entry = _leaf_entry(matches[0], dataset=cut, member=_leaf_member(cut, entity_type=entity_type, leaf=leaf),
+                                compact=compact, typed=typed)
             body = self._render_leaf_entry(
                 entry=entry, canonical=canonical, entity_type=entity_type,
                 compact=compact, fmt=fmt,
                 descriptions_max_chars=descriptions_max_chars,
-                warnings=warnings, concepts=concepts, labels=labels,
+                warnings=warnings, concepts=concepts, labels=labels, member=member,
             )
             return _OneResult(canonical, False, body)
         return _OneResult(canonical, True, self._leaf_lookup_error(
@@ -978,7 +1044,8 @@ class InspectService:
             return None, None
         return (found[0] if found else None), None
 
-    async def _inspect_semantic_model(self, *, reference: str, fmt: str, warnings: list[str]) -> _OneResult:
+    async def _inspect_semantic_model(self, *, reference: str, compact: bool, fmt: str,
+                                      descriptions_max_chars: int | None, warnings: list[str]) -> _OneResult:
         """A document: its description, the datasets, relationships and model-scoped metrics the caller sees."""
         ds_hint, _, name = reference.rpartition(".")
         found = [(ds, n) for ds, n in await self._storage.list_semantic_models(data_source=ds_hint or None)
@@ -999,17 +1066,20 @@ class InspectService:
         metrics = [m for m in await self._storage.list_model_scoped_metrics(ds) if m.semantic_model == name]
         relationships = [f"{d.name}.{r.name or r.to} → {r.to}" for d in members for r in d.relationships]
         canonical = f"{ds}.{name}"
-        payload = {
-            "canonical_id": canonical, "entity_type": "semantic_model", "description": doc.get("description"),
-            "ai_context": ai_context_text(doc.get("ai_context")) or None, "datasets": [d.name for d in members],
-            "relationships": relationships,
+        ai_context = document_ai_context(doc)
+        payload: dict[str, Any] = {
+            "canonical_id": canonical, "entity_type": "semantic_model", "name": name,
+            "description": _truncate_description(text=document_description(doc), max_chars=descriptions_max_chars),
+            **agent_context_payload(ai_context, compact=compact, max_chars=descriptions_max_chars),
+            "datasets": [d.name for d in members], "relationships": relationships,
             "metrics": [{"name": m.name, "expression": expression_text(m.expression)} for m in metrics],
             "warnings": warnings,
         }
         if fmt == "json":
             return _OneResult(canonical, False, json.dumps(payload))
         lines = [f"# Semantic model `{name}` (datasource `{ds}`)"]
-        lines += [v for v in (payload["description"], payload["ai_context"] and f"AI context: {payload['ai_context']}") if v]
+        lines += [payload["description"]] if payload["description"] else []
+        lines += agent_context_lines(ai_context, compact=compact, max_chars=descriptions_max_chars)
         lines += ["", "Datasets: " + (", ".join(f"`{d}`" for d in payload["datasets"]) or "_(none)_"),
                   "Relationships: " + (", ".join(f"`{r}`" for r in relationships) or "_(none)_"),
                   "Model-scoped metrics:" if metrics else "Model-scoped metrics: _(none)_",
@@ -1056,7 +1126,8 @@ class InspectService:
                     out.setdefault(concept, set()).add(f"{data_source}.{dataset.name}.{field_name}")
         return {concept: sorted(ids) for concept, ids in out.items()}
 
-    async def _inspect_model_scoped(self, *, reference: str, fmt: str, warnings: list[str]) -> _OneResult | None:
+    async def _inspect_model_scoped(self, *, reference: str, compact: bool, fmt: str,
+                                    descriptions_max_chars: int | None, warnings: list[str]) -> _OneResult | None:
         """A model-scoped metric named bare or as ``<datasource>.<name>``, rendered as such; ``None`` when no datasource
         declares one."""
         hint, _, bare = reference.rpartition(".")
@@ -1075,11 +1146,14 @@ class InspectService:
                                           f"{places}.")
         metric = found[0]
         canonical = f"{metric.data_source}.{metric.name}"
-        text = render_model_scoped_metric_text(metric=metric)
+        text = render_model_scoped_metric_text(metric=_cut(metric, descriptions_max_chars), compact=compact)
         if fmt == "json":
             return _OneResult(canonical, False, json.dumps({
-                "canonical_id": canonical, "entity_type": "metric", "semantic_model": metric.semantic_model,
-                "description": metric.description, "text": text, "warnings": warnings,
+                "canonical_id": canonical, "entity_type": "metric", "name": metric.name,
+                "semantic_model": metric.semantic_model,
+                "description": _truncate_description(text=metric.description, max_chars=descriptions_max_chars),
+                **agent_context_payload(metric.ai_context, compact=compact, max_chars=descriptions_max_chars),
+                "text": text, "warnings": warnings,
             }))
         return _OneResult(canonical, False, self._markdown_with_warnings(text, warnings))
 
@@ -1125,22 +1199,23 @@ class InspectService:
         warnings: list[str],
         concepts: list[FieldAnnotation] | None = None,
         labels: list[str] | None = None,
+        member: DatasetField | DatasetMetric | None = None,
     ) -> str:
         trunc_desc = _truncate_description(
             text=entry.description, max_chars=descriptions_max_chars,
         )
-        full_text = self._truncate_description_field(
-            text=entry.text, max_chars=descriptions_max_chars,
-        )
+        ai_context = member.ai_context if member is not None else None
+        full_text = entry.text
         # Metric/aggregation text is essential and sample-free, so shown even when compact.
         show_full = bool(full_text) and (
             not compact or entity_type in {"metric", "aggregation"}
         )
         if fmt == "json":
-            payload = {
+            payload: dict[str, Any] = {
                 "canonical_id": canonical,
                 "entity_type": entity_type,
                 "description": trunc_desc,
+                **_leaf_agent_payload(member, compact=compact, max_chars=descriptions_max_chars),
             }
             if show_full:
                 payload["text"] = full_text
@@ -1148,8 +1223,11 @@ class InspectService:
                 payload["concepts"] = [a.model_dump() for a in concepts]
             payload["warnings"] = warnings
             return json.dumps(payload)
+        role = time_role_text(member) if isinstance(member, DatasetField) else None
+        compact_lines = [*agent_context_lines(ai_context, compact=True, max_chars=descriptions_max_chars),
+                         *([f"Time role: {role}"] if role else []), *(labels or [])]
         body = "\n".join(p for p in [full_text if show_full else (trunc_desc or ""),
-                                     *([] if show_full else labels or []),
+                                     *([] if show_full else compact_lines),
                                      *field_concept_lines(concepts or [])] if p)
         return self._markdown_with_warnings(body, warnings)
 

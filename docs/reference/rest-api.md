@@ -154,6 +154,8 @@ curl -X POST http://localhost:5143/datasets \
   }'
 ```
 
+A dataset body carries `ai_context` on the dataset and on each field, metric and relationship, and `dimension` (`{"is_time": true | false}`) on each field, as [Datasets](../concepts/datasets.md#agent-context) describes; `GET` returns them.
+
 `POST /datasets` and `PUT /datasets/{name}` return `{"status": "created" | "updated", "name": ..., "warnings": [...]}`; `warnings` holds the same `kind`-tagged entries as a query response, here `deprecated_input`, `deprecated_spelling`, `narrowed_access` (the saved dataset reads tagged datasets whose access tags do not cover its own: `data_source`, `dataset`, `narrowed_by`) and, from `slayer serve`, `graphql_name` (a dataset or member the [GraphQL API](graphql.md) leaves out: `data_source`, `dataset`, `member` (`null` for a dataset), `member_kind`, `reason` and `detail`) and `builtin_aggregation_case` (a custom aggregation whose name differs from a built-in's only in case, which every surface runs as the built-in: `dataset`, `aggregation`, `builtin`).
 
 A query-backed dataset's `fields` are generated at save, so supplying them returns 400.

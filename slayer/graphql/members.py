@@ -74,10 +74,12 @@ class Member(BaseModel):
     element_type: DataType | None = None
     grains: tuple[Granularity, ...] = ()
     description: str | None = None
+    #: The field's time role (``DatasetField.time_role``).
+    time_role: bool = False
 
     @property
     def is_time(self) -> bool:
-        return self.kind == "dimension" and self.data_type in TEMPORAL_DATATYPES
+        return self.kind == "dimension" and self.time_role and self.data_type in TEMPORAL_DATATYPES
 
     @property
     def is_list(self) -> bool:
@@ -93,7 +95,7 @@ def _grains(
 ) -> tuple[Granularity, ...]:
     """The granularities of a time field: the built-ins and the ``customs`` whose base its type supports; a stamped
     field keeps those its buckets nest into, and none when its stamp is not ``defined``."""
-    if field.datatype not in TEMPORAL_DATATYPES:
+    if not field.axis_candidate:
         return ()
     date = field.datatype == DataType.DATE
     candidates: list[Granularity] = [TimeGranularity(g) for g in (_DATE_GRAINS if date else _TIME_GRAINS)]
@@ -143,6 +145,7 @@ def dimensions(
     return [
         Member(kind="dimension", name=f.name, expression=_ref(f.name), data_type=f.datatype,
                element_type=f.element_type, grains=_grains(f, customs=granularities, defined=defined),
+               time_role=f.time_role,
                description=describe(label=f.label, description=f.description))
         for f in dataset.listed_fields
     ]
