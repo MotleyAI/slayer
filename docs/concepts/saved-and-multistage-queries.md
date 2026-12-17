@@ -1,11 +1,12 @@
 # Saved and Multistage Queries
 
-A query list is a JSON list of queries that runs as one query. Each query in the list is a stage. Every stage
-except the final one has a `name`, and a later stage reads it by that name, as it would a dataset. The rows of the
-final stage are the result.
+A query list runs several queries as one. A later query in the list reads the rows of an earlier one, as if they were
+a dataset. Use it when one aggregation is not enough, such as an average of per-customer totals.
 
-Use a query list when one aggregation is not enough, for example to average per-customer totals. Save a query or a
-query list as a query-backed dataset to run it again by name.
+A saved query is a query stored as a dataset. You run it again by its name, and you can add filters or columns each
+time.
+
+You run both through any interface, the same way you run a single [query](queries.md), and you get rows back.
 
 ```json
 [
@@ -17,22 +18,36 @@ query list as a query-backed dataset to run it again by name.
   },
   {
     "population": "per_customer",
-    "metrics": ["avg(per_customer.revenue)"]
+    "metrics": [{"metric": "avg(per_customer.revenue)", "alias": "avg_revenue"}]
   }
 ]
 ```
 
-The first stage returns one row per customer. The final stage returns the average of those totals.
+| avg_revenue |
+|-------------|
+| 1698.26 |
+
+The first query returns one row per customer, with that customer's revenue. The second averages those rows.
+
+## The parts
+
+- **Stages** are the queries in a list. Every stage but the last has a `name`.
+- **Stage names** let a later stage read an earlier one, as its `population` or in a name such as
+  `per_customer.revenue`.
+- **The last stage** returns the result.
+- **Set queries** combine the rows of stages with `union`, `intersect` or `except`.
+- **Saved queries** are datasets with `source_queries`. You run them by name.
+- **Refinements** add filters, columns or a sort to a saved query when you run it.
 
 ## Examples
 
-Every example runs on the bundled demo (`slayer datasources create demo --ingest`). On the command line, pass a
-list inline or from a file: `slayer query @list.json`.
+Every example runs on the bundled demo (`slayer datasources create demo --ingest`). On the CLI, pass a list inline or
+from a file: `slayer query @list.json`.
 
 ### Group a stage by a related dataset
 
-A stage keeps a relationship of a dataset it reads when it returns the relationship's key fields as plain
-dimensions. `per_customer` returns `orders.customer_id`, so the final stage can group by a field of `customers`.
+A stage that returns a key as a plain dimension keeps that key's relationships. `per_customer` returns
+`orders.customer_id`, so the last stage can group by `customers.loyalty_tier`.
 
 ```json
 [
@@ -52,8 +67,8 @@ dimensions. `per_customer` returns `orders.customer_id`, so the final stage can 
 
 ### Join a dataset to a stage
 
-An [`extensions`](queries.md#query-extensions) entry adds a relationship from `orders` to the stage. The final stage
-then reads the stage's columns as it reads any related dataset's.
+An [`extensions`](queries.md#query-extensions) entry adds a relationship from `orders` to the stage. The last stage
+then reads `customer_totals.lifetime` like any related field.
 
 ```json
 [
@@ -80,8 +95,8 @@ then reads the stage's columns as it reads any related dataset's.
 
 ### Combine stages with a set query
 
-A set query combines the rows of two or more stages with `union`, `intersect` or `except`, as SQL does. This one
-lists customers who have both an order over 100 and a refunded order.
+`intersect` keeps the rows found in both stages: customers with an order over 100 and a refunded order. `union` and
+`except` work as in SQL.
 
 ```json
 [
@@ -101,10 +116,12 @@ lists customers who have both an order over 100 and a refunded order.
 ]
 ```
 
-### Save a query
+## Saved queries
 
-A dataset with `source_queries` is a query-backed dataset. `source_queries` holds a query list, and
-`query_variables` gives a default for each `{placeholder}` in it.
+To save a query, write a dataset with `source_queries` instead of a table.
+[Query-backed datasets](datasets.md#query-backed-datasets) shows how its fields are named.
+
+This one saves the loyalty-tier list above, for orders of one `{status}`:
 
 ```yaml
 name: customer_revenue
@@ -114,15 +131,12 @@ source_queries:
     population: orders
     dimensions: [orders.customer_id]
     metrics:
-      - metric: sum(orders.order_total)
-        alias: revenue
-    filters:
-      - "orders.status = '{status}'"
+      - {metric: "sum(orders.order_total)", alias: revenue}
+    filters: ["orders.status = '{status}'"]
   - population: per_customer
     dimensions: [customers.loyalty_tier]
     metrics:
-      - metric: avg(per_customer.revenue)
-        alias: avg_revenue
+      - {metric: "avg(per_customer.revenue)", alias: avg_revenue}
 query_variables:
   status: completed
 ```
@@ -131,10 +145,11 @@ query_variables:
 slayer datasets create customer_revenue.yaml
 ```
 
+Agents save a query with the MCP `create_dataset` tool, through its `query` and `variables` arguments.
+
 ### Run a saved query by name
 
-Running a query-backed dataset by name runs its stored query list and returns the rows of the final stage.
-`--variables` overrides the saved defaults.
+You get the rows of its last stage. `--variables` replaces the saved defaults.
 
 ```bash
 slayer query customer_revenue
@@ -143,8 +158,7 @@ slayer query customer_revenue --variables status=refunded
 
 ### Refining a saved query
 
-`--refine` merges extra clauses into the final stage of the saved query. The result is the same as if the final
-stage had been saved with those clauses.
+`--refine` adds clauses to the last stage. You get the same rows as if the stage had been saved with them.
 
 ```bash
 slayer query customer_revenue --refine '{"filters": "per_customer.revenue > 1000"}'
@@ -154,7 +168,7 @@ slayer query customer_revenue --refine '{"order": [{"field": "avg_revenue", "dir
 
 ### Use a saved query as a population
 
-Another query can name a query-backed dataset as its `population`, like any dataset.
+Another query reads a saved query like any dataset.
 
 ```json
 {
@@ -167,14 +181,14 @@ Another query can name a query-backed dataset as its `population`, like any data
 
 ### Query lists
 
-A stage is a query object (see [Query fields](queries.md#query-fields)) or a [set query](#set-queries).
+A stage is a [query](queries.md#query-fields) or a [set query](#set-queries).
 
-- Every stage except the final one needs a `name`. Names are unique in the list.
-- A stage reads another stage by name: as its `population`, as the `dataset` of an `extensions` entry, as the `to`
-  of a relationship, or in a reference such as `per_customer.revenue`.
-- A stage cannot read itself or the final stage, and stages cannot read each other in a cycle.
-- The order of the stages before the final one does not matter.
-- A stage that the final stage does not need is left out of the SQL. It must still be a valid query.
+- Every stage but the last needs a `name`. Names are unique in the list.
+- A stage reads another by name: as its `population`, in an `extensions` entry, as a relationship's `to`, or in a
+  field name such as `per_customer.revenue`.
+- A stage cannot read itself or the last stage. Stages cannot read each other in a loop.
+- The stages before the last can come in any order.
+- A stage the last one does not need is left out of the SQL. It must still be a valid query.
 
 A later stage reads a stage's columns by these names. `s` is the stage's name.
 
@@ -191,70 +205,76 @@ A later stage reads a stage's columns by these names. `s` is the stage's name.
 
 | Key | Type | What it does |
 |-----|------|--------------|
-| `operation` | string | `union`, `intersect` or `except`. Required. |
-| `inputs` | list of strings | Names of two or more other stages, combined left to right. Required. |
+| `operation` | string | Required. `union`, `intersect` or `except`. |
+| `inputs` | list of strings | Required. Two or more stage names, combined left to right. |
 | `all` | bool | `true` keeps duplicate rows. Default `false`. |
-| `name` | string | Names the set query, so that a later stage can use it as its `population`. |
-| `order` | list | Sort keys. They name the result's columns. |
+| `name` | string | Lets a later stage use the set query as its `population`. |
+| `order` | list | Sorts by the result's column names. |
 | `limit`, `offset` | int | As in a query. |
 
-The inputs' columns are matched by position. The result takes the column names of the first input.
+Columns are matched by position. The result takes the column names of the first input.
 
-### Query-backed dataset keys
+### Saved query keys
 
 | Key | Type | What it does |
 |-----|------|--------------|
 | `source_queries` | list | The saved query list. A single query is a list of one. |
-| `query_variables` | object | Default values for the `{placeholder}`s in `source_queries`. |
+| `query_variables` | object | Default values for the `{placeholders}` in `source_queries`. |
 
-Saving works out the dataset's fields from the final stage. The MCP `create_dataset` tool saves a query through
-its `query` and `variables` arguments. See [Query-backed datasets](datasets.md#query-backed-datasets).
+SLayer works out the dataset's fields from the last stage when you save it.
 
-### Where lists and names are accepted
+### Where you can run them
 
-| Surface | Query list | Saved query by name |
-|---------|------------|---------------------|
+| Interface | Query list | Saved query by name |
+|-----------|------------|---------------------|
 | CLI | `slayer query '[...]'` or `slayer query @list.json` | `slayer query <name>` |
 | MCP `query` tool | `query=[...]` | `query="<name>"` |
 | REST `POST /query` | `{"queries": [...]}` | `{"name": "<name>"}` |
 | [Python](../reference/python-client.md) | a list | a string |
 
-The CLI reads its argument as a dataset name unless it starts with `{` or `[`, or is an `@file`.
+The CLI reads its argument as a name unless it starts with `{` or `[`, or is an `@file`.
 
-Each surface takes these options:
+### Run options
+
+Every interface takes these options.
 
 | Option | CLI flag | What it does |
 |--------|----------|--------------|
-| `variables` | `--variables KEY=VALUE` (repeatable) or `--variables-json '{...}'` | [Variable](filters.md#variables) values. They override a stage's own `variables` and the saved defaults. |
-| `refine` | `--refine '{...}'` or `--refine @file` | Clauses merged into the final stage. Only with a saved query's name. |
+| `variables` | `--variables KEY=VALUE` (repeatable) or `--variables-json '{...}'` | [Variable](filters.md#variables) values. They win over a stage's own `variables` and the saved defaults. |
+| `refine` | `--refine '{...}'` or `--refine @file` | Clauses added to the last stage. Only with a saved query's name. |
 | `dry_run` | `--dry-run` | Returns the SQL without running it. |
 | `explain` | `--explain` | Runs the database's `EXPLAIN` on the query. |
 
-On REST, query fields such as `filters` or `limit` are not allowed next to `name`. Put them in `refine`.
+On REST, put query fields such as `filters` or `limit` in `refine`, not next to `name`.
 
 ### Refinement keys
 
-A refinement takes these query fields, written as in a query. It takes no other field: the saved `population`,
-`extensions` and `variables` stay as they are.
+A refinement takes these query fields, written as in a query. The saved `population`, `extensions` and `variables`
+stay as they are.
 
 | Key | How it merges |
 |-----|---------------|
 | `dimensions`, `metrics` | Added after the saved entries. An entry equal to a saved one is ignored. |
-| `time_dimensions` | Added after the saved entries. For a saved field and granularity, it can add a `date_range` or `label` that the saved entry lacks. |
+| `time_dimensions` | Added after the saved entries. It can add a `date_range` or `label` to a saved entry that has none. |
 | `filters` | Added to the saved conditions. All of them must hold. |
 | `order`, `limit`, `offset`, `main_time_dimension`, `time_zone` | Replaces the saved value. `null` clears it. |
 | `whole_periods_only`, `distinct_dimension_values`, `to_many_handling` | Replaces the saved value. |
 
 ## Worth knowing
 
-- **A stage name wins over a dataset with the same name**, but only for the queries of its own list. Stored
-  relationships still reach the dataset.
-- **A column from a related dataset gets a flat name in a stage.** A stage `s` with the dimension `customers.name`
-  returns the column `s.customers__name`. `s.customers.name` does not read that column.
-- **A refinement changes the final stage only.** It can read what the final stage can read: the columns of the
-  stages before it and the datasets related to them. A saved query whose final stage is a set query cannot be
-  refined; use it as the `population` of another query instead.
-- **A refinement cannot change a saved entry.** The same name with another expression is an error, and so is another
-  `date_range` on a saved time dimension. To narrow a saved date range, add a filter on the time field.
-- **Adding a second granularity renames the saved column.** Refining a monthly `orders.ordered_at` with a yearly
-  one returns `orders.ordered_at.month` and `orders.ordered_at.year`.
+- **A related dataset's column gets a flat name in a stage.** Read `customers.name` from stage `s` as
+  `s.customers__name`. `s.customers.name` does not find it.
+- **A refinement changes the last stage only.** It can read what that stage reads: earlier stages and their related
+  datasets.
+- **A saved query that ends in a set query cannot be refined.** Use it as another query's `population` instead.
+- **A refinement cannot change a saved entry.** A saved name with a new expression is an error, and so is a new
+  `date_range` on a saved time dimension. To narrow saved dates, add a filter on the date field.
+- **A stage name hides a dataset with the same name**, but only inside its own list. Stored relationships still reach
+  the dataset.
+
+## See also
+
+- [Queries](queries.md): the fields every stage can use.
+- [Query-backed datasets](datasets.md#query-backed-datasets): saving a query as a dataset.
+- [Variables](filters.md#variables): `{placeholders}` and their values.
+- [Multistage queries tutorial](../examples/06_multistage_queries/multistage_queries.md).
