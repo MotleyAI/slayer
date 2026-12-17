@@ -15,10 +15,16 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from pydantic import BaseModel
+
+from slayer.core.ossie_content import AIContext, ai_instructions
 from slayer.core.relationship_walker import addressable_token, neighbors
-from slayer.core.models import SlayerDataset, field_type_text
+from slayer.core.models import SlayerDataset, field_type_text, listed
 from slayer.core.semantic_model import ModelScopedMetric
-from slayer.search.render import expression_text
+from slayer.core.document_text import parse_document_text
+from slayer.core.errors import OssieDocumentInvalidError, UnreadableDocumentError
+from slayer.search.render import document_ai_context, document_description, expression_text
+from slayer.storage.base import StorageBackend
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.inspect.dataset_render import (
     _markdown_table,
@@ -26,6 +32,50 @@ from slayer.inspect.dataset_render import (
     dataset_skeleton_fields,
     saved_queries_index,
 )
+
+class ModelSummary(BaseModel):
+    """A semantic model of a datasource as ``datasets_summary`` lists it."""
+
+    name: str
+    description: str | None = None
+    ai_context: AIContext | None = None
+
+
+async def model_summaries(storage: StorageBackend, data_source: str) -> list[ModelSummary]:
+    """Each semantic model of ``data_source``, by name; an unreadable one by name alone."""
+    out: list[ModelSummary] = []
+    for _, name in sorted(await storage.list_semantic_models(data_source=data_source)):
+        try:
+            text = await storage.get_semantic_model_text(name, data_source=data_source)
+            doc = parse_document_text(text) if text else {}
+        except (UnreadableDocumentError, OssieDocumentInvalidError):
+            doc = {}
+        doc = doc if isinstance(doc, dict) else {}
+        out.append(ModelSummary(name=name, description=document_description(doc), ai_context=document_ai_context(doc)))
+    return out
+
+
+def _instructions(desc, entity: Any) -> dict[str, Any]:
+    """``entity``'s instructions under ``instructions``, cut like its description; empty when it has none."""
+    instructions = desc(ai_instructions(entity.ai_context))
+    return {"instructions": instructions} if instructions else {}
+
+
+def _models_payload(models: list[ModelSummary], *, desc) -> list[dict[str, Any]]:
+    return [{"name": m.name, **({"description": desc(m.description)} if m.description else {}),
+             **_instructions(desc, m)} for m in models]
+
+
+def _models_markdown(models: list[ModelSummary], *, desc) -> str:
+    """The semantic models section; empty without any."""
+    if not models:
+        return ""
+    lines = []
+    for m in _models_payload(models, desc=desc):
+        parts = [p for p in (m.get("description"), m.get("instructions") and f"Instructions: {m['instructions']}") if p]
+        lines.append(f"- `{m['name']}`" + (f" — {'; '.join(parts)}" if parts else ""))
+    return "## Semantic models\n" + "\n".join(lines)
+
 
 # markdown rule separating per-datasource blocks in compact=False collections
 # (same rule the batch view uses between per-id blocks).
@@ -115,6 +165,26 @@ def _inherited_lines(m: SlayerDataset, errors: Mapping[str, str]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+async def render_datasource_summary(
+    *,
+    storage: StorageBackend,
+    datasource_name: str,
+    datasets: list[SlayerDataset],
+    fmt: str,
+    compact: bool,
+    descriptions_max_chars: int | None = None,
+    inherited_errors: Mapping[str, str] | None = None,
+) -> str:
+    """``datasets_summary`` of a datasource from its read ``datasets`` and what its storage holds besides them."""
+    return render_datasets_summary(
+        datasource_name=datasource_name, datasets=datasets, fmt=fmt, compact=compact,
+        descriptions_max_chars=descriptions_max_chars, inherited_errors=inherited_errors,
+        model_metrics=[m for m in await storage.list_model_scoped_metrics(datasource_name) if listed(m)],
+        ignored=await storage.ignored_entities(datasource_name),
+        semantic_models=await model_summaries(storage, datasource_name),
+    )
+
+
 def render_datasets_summary(
     *,
     datasource_name: str,
@@ -125,22 +195,24 @@ def render_datasets_summary(
     inherited_errors: Mapping[str, str] | None = None,
     model_metrics: list[ModelScopedMetric] | None = None,
     ignored: list[str] | None = None,
+    semantic_models: list[ModelSummary] | None = None,
 ) -> str:
     """Render a datasource's (already hidden-filtered + name-sorted) datasets and its model-scoped metrics.
 
     Extracted from ``mcp/server.py::datasets_summary`` so both the tool and the
     ``inspect`` dataset collection (compact=False) render through one path. With
     ``descriptions_max_chars=None`` the output is byte-identical to the tool. ``ignored`` lists the stored entities
-    loaded inert.
+    loaded inert; ``semantic_models`` the datasource's models, each listed once.
     """
     if ignored:
         rendered = render_datasets_summary(datasource_name=datasource_name, datasets=datasets, fmt=fmt,
                                            compact=compact, descriptions_max_chars=descriptions_max_chars,
-                                           inherited_errors=inherited_errors, model_metrics=model_metrics)
+                                           inherited_errors=inherited_errors, model_metrics=model_metrics,
+                                           semantic_models=semantic_models)
         if fmt == "json":
             return json.dumps({**json.loads(rendered), "ignored_entities": list(ignored)}, indent=2)
         return rendered + "\n\n## Ignored stored entities\n" + "\n".join(f"- {line}" for line in ignored)
-    if not datasets:
+    if not (datasets or model_metrics or semantic_models):
         # An empty datasource must still emit valid JSON under fmt="json"
         # (a plain-text sentinel would break json.loads for the caller).
         if fmt == "json":
@@ -158,10 +230,12 @@ def render_datasets_summary(
         ))
         if model_metrics:
             out["model_scoped_metrics"] = [_model_metric_payload(m, compact=compact, desc=desc) for m in model_metrics]
+        if semantic_models:
+            out["semantic_models"] = _models_payload(semantic_models, desc=desc)
         return json.dumps(out, indent=2)
     text = _datasets_summary_markdown(
         datasource_name=datasource_name, datasets=datasets, compact=compact,
-        desc=desc, errors=errors,
+        desc=desc, errors=errors, models=_models_markdown(semantic_models or [], desc=desc),
     )
     return text + _model_metrics_markdown(model_metrics or [], compact=compact, desc=desc)
 
@@ -169,7 +243,8 @@ def render_datasets_summary(
 def _model_metric_payload(metric: ModelScopedMetric, *, compact: bool, desc) -> dict[str, Any]:
     payload: dict[str, Any] = {"name": metric.name, "semantic_model": metric.semantic_model}
     if not compact:
-        payload.update(expression=expression_text(metric.expression), description=desc(metric.description))
+        payload.update(expression=expression_text(metric.expression), description=desc(metric.description),
+                       **_instructions(desc, metric))
     return payload
 
 
@@ -180,9 +255,9 @@ def _model_metrics_markdown(metrics: list[ModelScopedMetric], *, compact: bool, 
     if compact:
         return "\n\n## Model-scoped metrics\n" + ", ".join(f"`{m.name}` ({m.semantic_model})" for m in metrics)
     rows = [{"name": m.name, "semantic_model": m.semantic_model, "expression": expression_text(m.expression),
-             "description": desc(m.description)} for m in metrics]
+             "description": desc(m.description), **_instructions(desc, m)} for m in metrics]
     return "\n\n## Model-scoped metrics\n\n" + _markdown_table(
-        rows=rows, fields=["name", "semantic_model", "expression", "description"])
+        rows=rows, fields=["name", "semantic_model", "expression", "description", "instructions"])
 
 
 def _desc_fn(descriptions_max_chars: int | None):
@@ -199,6 +274,7 @@ def _datasets_summary_json(
             {
                 "name": m.name,
                 "description": desc(m.description),
+                **_instructions(desc, m),
                 "field_count": _visible_field_count(m),
                 "metric_names": [mm.name for mm in m.listed_metrics],
                 "relationships_to": _relationship_targets(m, datasets),
@@ -212,12 +288,14 @@ def _datasets_summary_json(
             {
                 "name": m.name,
                 "description": desc(m.description),
+                **_instructions(desc, m),
                 "fields": [
                     {
                         "name": c.name,
                         "datatype": str(c.datatype),
                         **({"element_type": str(c.element_type)} if c.element_type is not None else {}),
                         "description": desc(c.description),
+                        **_instructions(desc, c),
                     }
                     for c in m.listed_fields
                 ],
@@ -226,6 +304,7 @@ def _datasets_summary_json(
                         "name": mm.name,
                         "expression": mm.text,
                         "description": desc(mm.description),
+                        **_instructions(desc, mm),
                     }
                     for mm in m.listed_metrics
                 ],
@@ -247,14 +326,17 @@ def _datasets_summary_json(
 
 def _datasets_summary_markdown(
     *, datasource_name: str, datasets: list[SlayerDataset], compact: bool, desc, errors: Mapping[str, str],
+    models: str = "",
 ) -> str:
     sections: list[str] = [
-        f"# Datasource: `{datasource_name}` — {len(datasets)} dataset(s)"
+        f"# Datasource: `{datasource_name}` — {len(datasets)} dataset(s)", *([models] if models else []),
     ]
     for m in datasets:
         dataset_lines: list[str] = [f"## `{m.name}`"]
         if m.description:
             dataset_lines.append(desc(m.description) or "")
+        if instructions := _instructions(desc, m):
+            dataset_lines.append(f"Instructions: {instructions['instructions']}")
         if m.semantic_model:
             dataset_lines.append(f"Semantic model: `{m.semantic_model}`")
         if compact:
@@ -290,24 +372,24 @@ def _append_verbose_dataset_lines(
     all_datasets: list[SlayerDataset] | None = None,
 ) -> None:
     col_rows = [
-        {"name": c.name, "datatype": field_type_text(c), "description": desc(c.description)}
+        {"name": c.name, "datatype": field_type_text(c), "description": desc(c.description), **_instructions(desc, c)}
         for c in m.listed_fields
     ]
     dataset_lines.extend([
         f"**Fields ({len(col_rows)}):**",
         "",
-        _markdown_table(rows=col_rows, fields=["name", "datatype", "description"]),
+        _markdown_table(rows=col_rows, fields=["name", "datatype", "description", "instructions"]),
         "",
     ])
 
     metric_rows = [
-        {"name": mm.name, "expression": mm.text, "description": desc(mm.description)}
+        {"name": mm.name, "expression": mm.text, "description": desc(mm.description), **_instructions(desc, mm)}
         for mm in m.listed_metrics
     ]
     dataset_lines.extend([
         f"**Metrics ({len(metric_rows)}):**",
         "",
-        _markdown_table(rows=metric_rows, fields=["name", "expression", "description"]),
+        _markdown_table(rows=metric_rows, fields=["name", "expression", "description", "instructions"]),
         "",
     ])
 

@@ -148,10 +148,22 @@ def default_time_field(dataset: SlayerDataset) -> Optional[DatasetField]:
 
 
 def check_default_time_dimension(dataset: SlayerDataset) -> None:
-    """A declared ``default_time_dimension`` must name a date or timestamp field: it is the dataset's time axis."""
+    """A declared ``default_time_dimension`` must name an axis candidate: it is the dataset's time axis."""
     field = default_time_field(dataset)
-    if field is not None and field.datatype is not None and field.datatype not in TEMPORAL_DATATYPES:
-        raise DefaultTimeDimensionTypeError(dataset=dataset.name, field=field.name, field_type=field.datatype)
+    if field is None or field.axis_candidate:
+        return
+    is_time = field.dimension.is_time if field.dimension is not None else None
+    if field.datatype is None and is_time is not False:
+        return
+    reason = None
+    if field.datatype in TEMPORAL_DATATYPES or field.datatype is None:
+        reason = ("is marked dimension.is_time: false, so it is not a time dimension; remove the default_time_dimension "
+                  "or the is_time flag.")
+    elif field.time_role:
+        reason = (f"has the time role but no calendar type ({field.datatype}); define a Date field over it and name "
+                  "that one instead.")
+    raise DefaultTimeDimensionTypeError(dataset=dataset.name, field=field.name, field_type=field.datatype or "unset",
+                                        reason=reason)
 
 
 def axis_relationship(dataset: SlayerDataset) -> Optional[DatasetRelationship]:

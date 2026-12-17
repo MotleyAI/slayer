@@ -201,15 +201,13 @@ def _field(field: Any, *, keys: tuple[set[str], set[str]], target: str, notes: l
     # A restored expression replaces the document form, so only its own readability counts.
     warning = problem if built.expression == expression else None
     warning = warning or _unparseable_field(built.expression, target=target, owner=f"Field {field.name!r}")
-    return built.model_copy(update={"meta": with_ossie_meta(built.meta, field), "load_warning": warning})
+    return built.model_copy(update={"meta": with_ossie_meta(built.meta, field), "load_warning": warning,
+                                    "ai_context": field.ai_context, "dimension": field.dimension})
 
 
 def with_ossie_meta(meta: dict[str, Any] | None, entity: Any) -> dict[str, Any] | None:
-    """``meta`` plus ``entity``'s ``ai_context`` and foreign extensions under the 1.x importer's ``osi_*`` keys."""
+    """``meta`` plus ``entity``'s Ossie label and foreign extensions under the 1.x importer's ``osi_*`` keys."""
     out = dict(meta or {})
-    if entity.ai_context is not None:
-        ai = entity.ai_context
-        out["osi_ai_context"] = ai.model_dump(exclude_none=True) if isinstance(ai, BaseModel) else ai
     if getattr(entity, "label", None) is not None:
         out["osi_label"] = entity.label
     foreign = [e.model_dump(exclude_none=True) for e in entity.nonportable_extensions or [] if not ext.is_slayer(e)]
@@ -268,12 +266,13 @@ def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: st
                                            label=label)
         if restoration is not None:
             restored.append(restoration)
-        metrics.append(metric.model_copy(update={"meta": with_ossie_meta(metric.meta, raw)}))
+        metrics.append(metric.model_copy(update={"meta": with_ossie_meta(metric.meta, raw), "ai_context": raw.ai_context}))
     core = {"name": dataset.name, "data_source": data_source, "description": dataset.description, "fields": fields,
             "semantic_model": document, "metrics": metrics, **_source(dataset, reader=reader)}
     notes.extend(dataset_notes)
     values, written = dataset_values(core, dataset_entry, notes=notes, target=target)
     values["meta"] = with_ossie_meta(values.get("meta"), dataset)
+    values["ai_context"] = dataset.ai_context
     values["extension_notes"] = [*notes, *(i.note() for i in own)]
     built = SlayerDataset.model_validate(values).with_stage_versions(written)  # its loaded form, validated once
     ignored.extend(own)
@@ -306,7 +305,8 @@ def _declared_relationships(datasets: dict[str, SlayerDataset], doc: SemanticMod
             holder.extension_notes.append(ignored[-1].note())
             continue
         owner, declared = restored_relationship(rel, datasets=datasets, notes=holder.extension_notes)
-        datasets[owner].relationships.append(declared.model_copy(update={"meta": with_ossie_meta(declared.meta, rel)}))
+        datasets[owner].relationships.append(declared.model_copy(update={"meta": with_ossie_meta(declared.meta, rel),
+                                                                          "ai_context": rel.ai_context}))
 
 
 def _crossing_relationships(datasets: dict[str, SlayerDataset], entry: Any) -> None:
@@ -494,7 +494,7 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
     if entry is not None:
         metrics += [ModelScopedMetric(name=m.name, semantic_model=doc.name, data_source=data_source,
                                       expression=m.expression, description=m.description, datatype=m.datatype,
-                                      slayer_held=True, label=m.label, hidden=bool(m.hidden),
+                                      ai_context=m.ai_context, slayer_held=True, label=m.label, hidden=bool(m.hidden),
                                       group_labels=m.group_labels, desired_direction=m.desired_direction)
                     for m in entry.payload.metrics]
     _analyse(metrics, ossie={m.name for m in metrics[:documented]} - restored_names, datasets=list(datasets.values()))
