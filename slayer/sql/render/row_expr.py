@@ -103,6 +103,18 @@ _BINARY_OPS: Dict[str, Any] = {
 }
 
 
+def _decimal_text(value: Decimal) -> str:
+    """A fractional literal positionally within 38 digits (an exponent form such as ``1E-7`` reads as a float on
+    most databases); a whole number or a longer one as written, which no decimal type would hold."""
+    if not value.is_finite() or value == value.to_integral_value():
+        return str(value)
+    _, digits, exponent = value.as_tuple()
+    assert isinstance(exponent, int)
+    # Sized from the tuple: ``format`` of ``1E-1000000000`` would build a billion characters first.
+    width = len(digits) if len(digits) > -exponent else -exponent + 1  # a leading 0 when no integer digit
+    return format(value, "f") if width <= 38 else str(value)
+
+
 def _literal(value: Any, *, dialect: Optional[SqlDialect] = None) -> Expression:
     """Render a scalar leaf; unsupported types RAISE rather than stringify to a wrong value."""
     if isinstance(value, date) and dialect is not None:
@@ -114,8 +126,7 @@ def _literal(value: Any, *, dialect: Optional[SqlDialect] = None) -> Expression:
     if isinstance(value, bool):
         return exp.true() if value else exp.false()
     if isinstance(value, Decimal):
-        # Positional: an exponent form (``1E-7``) reads as a float on most databases.
-        return exp.Literal.number(format(value, "f"))
+        return exp.Literal.number(_decimal_text(value))
     if isinstance(value, (int, float)):
         return exp.Literal.number(str(value))
     if isinstance(value, str):
@@ -717,22 +728,34 @@ def coerced_parts(
     dialect compares them."""
     ints = numeric_boolean_positions(key, field_type=field_type)
     dates = date_promotion_positions(key, field_type=field_type)
-    exact = decimal_literal_positions(key, field_type=field_type)
-    floats = float_operand_positions(key, field_type=field_type)
-    widened = decimal_widened_positions(key, field_type=field_type)
-    children = key.args if isinstance(key, ScalarCallKey) else getattr(key, "operands", ())
-    literals = {i: c.value for i, c in enumerate(children)
-                if i in exact and isinstance(c, LiteralKey) and isinstance(c.value, Decimal)}
+    decimals = _decimal_parts(key=key, parts=parts, field_type=field_type, dialect=dialect)
     out = [
-        int_value(p) if i in ints else dialect.promote_to_timestamp(p) if i in dates
-        else dialect.exact_decimal_literal(p, literals[i]) if i in literals
-        else dialect.decimal_as_float(p) if i in floats else dialect.read_decimal(p) if i in widened else p
+        int_value(p) if i in ints else dialect.promote_to_timestamp(p) if i in dates else decimals[i]
         for i, p in enumerate(parts)
     ]
     out = _typed_null_safe(key=key, parts=out, field_type=field_type, dialect=dialect)
     if temporal_pair(key, field_type=field_type) is not None:
         out = list(dialect.build_temporal_comparands(out[0], out[1]))
     return out
+
+
+def _decimal_parts(
+    *, key: Any, parts: List[Expression], field_type: FieldTypeFn, dialect: SqlDialect,
+) -> List[Expression]:
+    """``parts`` with each fractional literal of a ``Decimal`` operation as an exact decimal, each ``Decimal`` an
+    operation typed ``Float`` reads as the dialect's float, and each ``Integer`` a ``Decimal`` ``greatest`` /
+    ``least`` compares as a decimal."""
+    exact = decimal_literal_positions(key, field_type=field_type)
+    floats = float_operand_positions(key, field_type=field_type)
+    widened = decimal_widened_positions(key, field_type=field_type)
+    children = key.args if isinstance(key, ScalarCallKey) else getattr(key, "operands", ())
+    literals = {i: c.value for i, c in enumerate(children)
+                if i in exact and isinstance(c, LiteralKey) and isinstance(c.value, Decimal)}
+    return [
+        dialect.exact_decimal_literal(p, literals[i]) if i in literals
+        else dialect.decimal_as_float(p) if i in floats else dialect.read_decimal(p) if i in widened else p
+        for i, p in enumerate(parts)
+    ]
 
 
 def bucket_operand(key: TimeTruncKey, *, field_type: FieldTypeFn) -> DataType:

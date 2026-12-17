@@ -582,6 +582,15 @@ def _slayer_try_integer(value, low, high):
     return number if number is not None and low <= number <= high else None
 
 
+def _slayer_try_number(value, low, high, _number):
+    """``TRY_CAST`` of a number to an integer type in ``[low, high]``: a ``Decimal``'s text read exactly, then as
+    ``_slayer_try_integer``."""
+    if isinstance(value, str):
+        exact = decimal_of(value)
+        value = None if exact is None else int(exact.to_integral_value(rounding=ROUND_HALF_UP))
+    return _slayer_try_integer(value, low, high)
+
+
 def _half_away(exact: Decimal, digits: int) -> Decimal:
     """``exact`` rounded to ``digits`` fractional digits, ties away from zero, at any magnitude."""
     exponent = -digits
@@ -787,6 +796,7 @@ _SCALAR_UDFS: tuple[tuple[str, int, Callable[..., Any], bool], ...] = (
     (CONVERT_TZ_FUNCTION, 3, _slayer_convert_tz, True),
     ("slayer_try_cast", 2, _slayer_try_cast, False),
     ("slayer_try_cast", 3, _slayer_try_integer, False),
+    ("slayer_try_cast", 4, _slayer_try_number, False),
     ("slayer_cast_decimal", 3, cast_decimal, True),
     ("slayer_round", 2, _round, True),
     ("slayer_trunc", 2, _trunc_digits, True),
@@ -1281,8 +1291,11 @@ class SqliteDialect(SqlDialect):
         ])
 
     def build_integer_try_cast(self, value: Expression, to: exp.DataType, *, source: Optional[DataType]) -> Expression:
-        """Every integer is 64-bit here: a narrower type's range is checked; a number is read as itself."""
+        """Every integer is 64-bit here: a narrower type's range is checked; a number (a ``Decimal``'s text
+        included) is read as itself."""
         low, high = NARROW_INTEGER_BOUNDS.get(to.this, (_INT64_MIN, _INT64_MAX))
+        if source is DataType.FLOAT:
+            return anon("slayer_try_cast", value, lit(low), lit(high), lit(1))
         return anon("slayer_try_cast", as_text(value) if source is None else value, lit(low), lit(high))
 
     def build_null_safe_eq(

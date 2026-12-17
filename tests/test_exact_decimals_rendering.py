@@ -142,3 +142,14 @@ async def test_a_quotient_digit_count_is_bounded() -> None:
 async def test_a_small_fractional_literal_is_written_positionally(dialect: str) -> None:
     sql = await emit(q(metrics=[m("sum(big.qty * 0.0000001)")]), dialect=dialect)
     assert "E-" not in sql.upper(), sql
+
+
+@pytest.mark.parametrize("dialect", TIER1)
+async def test_a_huge_whole_number_literal_keeps_its_exponent(dialect: str) -> None:
+    sql = await emit(q(dimensions=[d("big.ratio * 1E307")]), dialect=dialect)
+    assert "0" * 60 not in sql, sql
+
+
+async def test_a_tiny_fractional_literal_keeps_its_exponent() -> None:
+    sql = await emit(q(dimensions=[d("big.small * 1E-1000000")]), dialect="duckdb")
+    assert len(sql) < 10_000, sql[:200]

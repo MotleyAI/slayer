@@ -1394,8 +1394,8 @@ class SqlDialect(BaseModel):
         """``+ - * %`` (and unary ``-``) typed ``Decimal``."""
         return None
 
-    def build_decimal_comparison(  # NOSONAR(S1172) — hook signature
-        self, op: DecimalComparisonOp, left: Expression, right: Expression,
+    def build_decimal_comparison(
+        self, op: DecimalComparisonOp, left: Expression, right: Expression,  # NOSONAR(S1172) — hook signature
     ) -> Optional[Expression]:
         """A comparison with a ``Decimal`` operand."""
         return None
