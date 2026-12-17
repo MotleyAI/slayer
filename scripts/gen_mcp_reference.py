@@ -4,7 +4,7 @@ Prototype. Every tool becomes: its description, then a table of its parameters. 
 the tool descriptions and the parameter descriptions of the input schemas. Only the grouping of tools into
 sections (``_GROUPS``) is written here; a tool left out of it is an error.
 
-    poetry run python scripts/gen_mcp_reference.py --out docs/reference/mcp-tools.md
+    poetry run python scripts/gen_mcp_reference.py   # docs/reference/mcp.md itself is written by hand
 """
 
 import argparse
