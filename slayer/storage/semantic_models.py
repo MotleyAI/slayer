@@ -49,7 +49,7 @@ from slayer.storage.document_extensions import (
 )
 from slayer.storage.stored_layout import listed_datasets
 from slayer.storage.declared_aggregations import (
-    AggregateCalls, declared_names, keyword_argument, undeclared_dataset_metric_call,
+    AggregateCalls, keyword_argument, undeclared_dataset_metric_call,
 )
 from slayer.storage.model_metric_rules import (
     aggregate_window_key, chain_warning, document_names, unevaluable_chain, unresolved_metrics, unresolved_references,
@@ -497,14 +497,21 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
                                       slayer_held=True, label=m.label, hidden=bool(m.hidden),
                                       group_labels=m.group_labels, desired_direction=m.desired_direction)
                     for m in entry.payload.metrics]
-    names = {m.name.casefold() for m in metrics}
-    for i, metric in enumerate(metrics):
-        metric.analysis = analyse_model_scoped(metric.expression, metric_names=names, datasets=list(datasets.values()))
-        if i < documented and metric.load_warning is None and metric.name not in restored_names:
-            metric.load_warning = load_problem(metric.analysis)
+    _analyse(metrics, ossie={m.name for m in metrics[:documented]} - restored_names, datasets=list(datasets.values()))
     chained = warn_unevaluable_dependents(metrics, datasets=list(datasets.values()))
     return Decomposition(name=doc.name, data_source=data_source, datasets=list(datasets.values()), metrics=metrics,
                          notes=notes, chained=chained, ignored=ignored, failed=failed, upgraded=upgraded is not data)
+
+
+def _analyse(metrics: list[ModelScopedMetric], *, ossie: set[str], datasets: list[SlayerDataset]) -> None:
+    """Analyse each metric and warn it: by Ossie's rules if named in ``ossie`` (its core text), else (SLAYER-held or
+    restored text) only by its declared-aggregation calls."""
+    names = {m.name.casefold() for m in metrics}
+    for metric in metrics:
+        metric.analysis = analyse_model_scoped(metric.expression, metric_names=names, datasets=datasets)
+        if metric.load_warning is None:
+            metric.load_warning = load_problem(metric.analysis) if metric.name in ossie else declared_call_problem(
+                metric.expression, datasets=datasets)
 
 
 def decompose(*, text: str, name: str, data_source: str, ds_type: str | None,
@@ -593,6 +600,25 @@ def _window_problems(text: str, *, calls: AggregateCalls) -> list[MetricProblem]
             for f in refused if f is not None and f.casefold() in calls.declared]
 
 
+def _ownership_problems(tree: exp.Expr, *, calls: AggregateCalls,
+                        datasets: Sequence[SlayerDataset]) -> list[MetricProblem]:
+    by_name = {d.name.casefold(): d for d in datasets}
+    return [MetricProblem(code=OssieErrorCode.E_NAME_NOT_FOUND, reason=r)
+            for r in calls.ownership_problems(tree, datasets=by_name)]
+
+
+def declared_call_problem(expression: Expression, *, datasets: Sequence[SlayerDataset]) -> str | None:
+    """Why SLayer cannot evaluate a model-scoped metric's call to a declared aggregation (``datasets``: its
+    document's): one under ``OVER``, or one its value's dataset does not declare."""
+    text = _analysed_text(expression)
+    tree = _parsed(expression)
+    if tree is None or text is None:
+        return None
+    calls = AggregateCalls.of(datasets, text=text)
+    problems = [*_window_problems(text, calls=calls), *_ownership_problems(tree, calls=calls, datasets=datasets)]
+    return problems[0].reason if problems else None
+
+
 def analyse_model_scoped(expression: Expression, *, metric_names: set[str],
                          datasets: Sequence[SlayerDataset] = ()) -> ModelScopedAnalysis:
     """A model-scoped metric's components, bare metric names and problems (``wide_table_semantics.md`` §5.2);
@@ -601,12 +627,10 @@ def analyse_model_scoped(expression: Expression, *, metric_names: set[str],
     tree = _parsed(expression)
     if tree is None or text is None:
         return ModelScopedAnalysis()
-    calls = AggregateCalls(declared=declared_names(datasets), text=text)
+    calls = AggregateCalls.of(datasets, text=text)
     analysis = _references(tree, metric_names=metric_names, calls=calls)
-    by_name = {d.name.casefold(): d for d in datasets}
-    problems = [*_window_problems(text, calls=calls), *analysis.problems, *(
-        MetricProblem(code=OssieErrorCode.E_NAME_NOT_FOUND, reason=r)
-        for r in calls.ownership_problems(tree, datasets=by_name))]
+    problems = [*_window_problems(text, calls=calls), *analysis.problems, *_ownership_problems(tree, calls=calls,
+                                                                                               datasets=datasets)]
     homes: dict[str, None] = {}
     for aggregate in _components(tree, calls=calls):
         home, problem = _component(aggregate)

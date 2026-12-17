@@ -24,7 +24,7 @@ from slayer.core.models import SlayerDataset
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.syntax import WindowCall, parse_expr, unwindowable_function, unwindowable_reason, walk_parsed
 from slayer.sql.ossie_dialects import metric_translation
-from slayer.storage.declared_aggregations import AggregateCalls, declared_names, keyword_argument
+from slayer.storage.declared_aggregations import AggregateCalls, keyword_argument
 
 __all__ = ["DocumentScope", "aggregate_window_key", "chain_warning", "check_model_metric",
            "metric_cycle", "metric_references", "unevaluable_chain", "unresolved_metrics", "unresolved_references",
@@ -83,7 +83,7 @@ class DocumentScope(BaseModel):
     datasets: dict[str, SlayerDataset] = {}
 
     def calls(self, text: str) -> AggregateCalls:
-        return AggregateCalls(declared=declared_names(self.datasets.values()), text=text)
+        return AggregateCalls.of(self.datasets.values(), text=text)
 
 
 def _aggregated(node: exp.Expr, *, calls: AggregateCalls) -> bool:
@@ -213,7 +213,8 @@ def check_model_metric(*, name: str, text: str, scope: DocumentScope) -> bool:
     _check_windows(name, text=text)
     for _call, args in agg_calls(tree):
         _check_agg(args, text=text, scope=scope)
-    reads = {(f"{c.table}.{c.name}" if c.table else c.name).casefold() for c in tree.find_all(exp.Column)}
+    reads = {(f"{c.table}.{c.name}" if c.table else c.name).casefold() for c in tree.find_all(exp.Column)
+             if not keyword_argument(c)}
     found = unevaluable_chain(reads - {name.casefold()}, targets=scope.unevaluable, graph=scope.metric_graph)
     if found is not None:
         raise UnevaluableEntityError(entity=f"Metric {name!r}", reason=chain_warning(*found))

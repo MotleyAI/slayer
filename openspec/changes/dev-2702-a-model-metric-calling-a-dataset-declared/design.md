@@ -32,7 +32,7 @@ Principles that bind:
 
 1. **One aggregate-call predicate, parameterised by the document's declared aggregation names** (`model_metric_rules.py`; `semantic_models.py` imports it). A node is an aggregate call when it is:
    - a built-in aggregate or `AGG(...)`;
-   - or a function call whose written name, case-folded, is in the set of non-built-in aggregation names any dataset of the document declares.
+   - or a function call whose written name, case-folded, is in the set of non-built-in aggregation names any dataset of the document declares; a library function's name counts only where the dataset owning the call's value declares it, as query binding reads it.
 
    The name is the call's spelling as written (`exp.Anonymous.name`; for a known function class, the written token as Ossie's validator `_function_name` reads it), never the class name. The function a window applies is not an aggregate call. Every one of the five sites uses it. `_inside_agg` stays `AGG`-only: its argument is a dataset-metric reference, while a declared call's arguments are fields. *Alternatives:* the home dataset's declarations only, which would keep the misleading "outside an aggregate" reason for a call its owner does not declare; or patching only the load site, which leaves authoring refusing the same metric. Both rejected. (default; scope of the fix (user))
 2. **One ownership check** for a call recognised by decision 1 (not a built-in):
@@ -83,9 +83,10 @@ Principles that bind:
 - A declared call under `OVER` loads not evaluable. (codex)
 - Added scenarios: params, scalar-named, nested, windowed, ambiguous, direct storage save. (codex)
 - Widening `_inside_agg`: rejected, because its argument is a metric reference while declared calls read fields. (rejected (codex))
+- A library-named call is the declared aggregation only where its value's owner declares it, as query binding reads it (CodeRabbit). (user)
 
 ## Risks / Trade-offs
 
-- [A declared aggregation named like a library scalar (`round`) turns every same-named call in that document's model metrics into the aggregation] → This matches query binding and storage P3.2. A scenario pins it.
+- [A declared aggregation named like a library scalar (`round`) turns a same-named call over its declaring dataset's values into the aggregation; over another dataset's values the call stays the library function] → This matches query binding and storage P3.2. Two scenarios pin it.
 - [PR #789 changes `runnable_metric` and `_dataset` on the same load path] → A task reconciles whichever merges second.
 - [The default generator's print differs from the reader's for the texts that fall back] → Those texts crash today, so no stored fingerprint depends on them.

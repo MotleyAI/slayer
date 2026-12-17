@@ -144,7 +144,7 @@ A valid document can hold entities SLayer cannot evaluate yet:
 
 - an expression SLayer's expression reader cannot parse, such as the subquery `(SELECT 1)`;
 - a model-scoped metric reading a field unqualified or outside an aggregate (a call to an aggregation a dataset of the
-  document declares is an aggregate);
+  document declares is an aggregate; one named like a library function only over that dataset's values);
 - a metric calling an aggregation a dataset of the document declares where the dataset owning the aggregated value
   does not declare it, or declares it ambiguously by case, or a model-scoped metric applying one under `OVER`;
 - a model-scoped aggregate naming no dataset, such as `COUNT(*)`;

@@ -16,6 +16,7 @@
 - [x] 3.2 Add the dataset-metric pass, reading the text through `core.syntax`: at load in `_decomposed_data` once all datasets are built, and at save in `validate_for_save`; verify the dataset-metric load scenario and both save doors of the refusal scenario.
 - [x] 3.3 Report a declared call under `OVER` as non-evaluable with the binder's window reason; verify the windowed scenario.
 - [x] 3.4 Make `check_model_metric` return `True` (SLAYER-only) for a metric calling a declared aggregation; verify the authoring scenario's stored text.
+- [x] 3.5 Recognise a library-named call as a declared aggregation only where its value's owner declares it, at load and at save; verify the library-name scenario.
 
 ## 4. Digest (design decision 7)
 

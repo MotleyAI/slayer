@@ -12,7 +12,8 @@ from sqlglot import exp
 from slayer.core.enums import BUILTIN_AGGREGATIONS
 from slayer.core.errors import AmbiguousAggregationError, UnevaluableEntityError
 from slayer.core.field_expression import portable_text
-from slayer.core.models import SlayerDataset, aggregation_definition
+from slayer.core.keys import RESERVED_SCALAR_NAMES
+from slayer.core.models import SlayerDataset, aggregation_definition, is_source_qualifier
 from slayer.core.ossie_validity import is_agg_call
 from slayer.core.relationship_walker import terminal_dataset
 from slayer.core.syntax import AggCall, DottedRef, Ref, ScalarCall, parse_expr, walk_parsed
@@ -49,30 +50,42 @@ def _value_argument(call: exp.Func) -> exp.Expr | None:
     return call.this if isinstance(call.this, exp.Expr) else None
 
 
-def keyword_argument(column: exp.Column) -> bool:
+def keyword_argument(name: exp.Column) -> bool:
     """A bare name left of ``=`` in an argument of a function SLayer's reader does not know, after its value: a
     parameter's name, not a field."""
-    eq = column.parent
+    eq = name.parent
     call = eq.parent if isinstance(eq, exp.EQ) else None
-    return (not column.table and isinstance(eq, exp.EQ) and eq.this is column and isinstance(call, exp.Anonymous)
+    return (not name.table and isinstance(eq, exp.EQ) and eq.this is name and isinstance(call, exp.Anonymous)
             and not is_agg_call(call) and eq is not _value_argument(call))
 
 
 class AggregateCalls(BaseModel):
     """Which calls of a model-scoped metric's tree (parsed from ``text``) aggregate: a built-in aggregate, ``AGG(…)``,
-    or a call to one of the ``declared`` aggregations by its written name; the function a window applies is none."""
+    or a call to one of the ``declared`` aggregations by its written name, a library function's name only where its
+    value's dataset declares it (``owned``: each dataset's declared names); the function a window applies is none."""
 
     model_config = ConfigDict(frozen=True)
 
     declared: frozenset[str] = frozenset()
+    owned: dict[str, frozenset[str]] = {}
     text: str | None = None
+
+    @classmethod
+    def of(cls, datasets: Iterable[SlayerDataset], *, text: str | None) -> AggregateCalls:
+        """The calls aggregating over ``datasets``' declarations, all case-folded."""
+        owned = {d.name.casefold(): declared_names([d]) for d in datasets}
+        return cls(declared=frozenset().union(*owned.values()), owned=owned, text=text)
 
     def declared_call(self, node: exp.Expr) -> str | None:
         """The written name of a call to a declared aggregation, else ``None``."""
         if not self.declared or not isinstance(node, exp.Func) or isinstance(node, exp.AggFunc) or is_agg_call(node):
             return None
         name = _written_name(node, text=self.text)
-        return name if name.casefold() in self.declared else None
+        folded = name.casefold()
+        if folded not in self.declared:
+            return None
+        library = folded in RESERVED_SCALAR_NAMES
+        return name if not library or folded in self.owned.get(_value_table(node) or "", frozenset()) else None
 
     def plain(self, node: exp.Expr) -> bool:
         """An aggregate call, ``AGG`` aside: what Ossie lets a ``FILTER`` follow."""
@@ -90,13 +103,19 @@ class AggregateCalls(BaseModel):
         out = []
         for node in tree.walk():
             name = self.declared_call(node)
-            value = _value_argument(node) if name is not None and isinstance(node, exp.Func) else None
-            owners = {c.table.casefold() for c in value.find_all(exp.Column) if c.table} if value is not None else set()
-            owner = datasets.get(next(iter(owners))) if len(owners) == 1 else None
+            table = _value_table(node) if name is not None else None
+            owner = datasets.get(table) if table is not None else None
             problem = undeclared_aggregation(agg=name, owner=owner) if name is not None and owner else None
             if problem is not None:
                 out.append(problem)
         return out
+
+
+def _value_table(call: exp.Expr) -> str | None:
+    """The one dataset a call's value argument reads, case-folded."""
+    value = _value_argument(call) if isinstance(call, exp.Func) else None
+    owners = {c.table.casefold() for c in value.find_all(exp.Column) if c.table} if value is not None else set()
+    return next(iter(owners)) if len(owners) == 1 else None
 
 
 def _unfiltered(node: exp.Expr) -> exp.Expr:
@@ -104,13 +123,16 @@ def _unfiltered(node: exp.Expr) -> exp.Expr:
 
 
 def undeclared_aggregation(*, agg: str, owner: SlayerDataset) -> str | None:
-    """Why ``owner`` does not resolve a call to ``agg``: it declares none, or several by case."""
+    """Why ``owner`` does not resolve a call to ``agg``: it declares none, or several by case; a library function's
+    name it does not declare is that function."""
     try:
         found = aggregation_definition(owner=owner, agg=agg)
     except AmbiguousAggregationError as exc:
         return (f"calls `{agg}`, which is ambiguous on `{owner.name}`: it matches {', '.join(exc.candidates)} "
                 f"case-insensitively")
-    return None if found is not None else f"calls `{agg}`, which `{owner.name}` does not declare"
+    if found is not None or agg.lower() in RESERVED_SCALAR_NAMES:
+        return None
+    return f"calls `{agg}`, which `{owner.name}` does not declare"
 
 
 def _mode_b_call(node: Any, *, declared: frozenset[str]) -> tuple[str, Any] | None:
@@ -124,13 +146,16 @@ def _mode_b_call(node: Any, *, declared: frozenset[str]) -> tuple[str, Any] | No
 
 
 def _value_owner(value: Any, *, home: SlayerDataset, datasets: dict[str, SlayerDataset]) -> SlayerDataset | None:
-    """The one dataset ``value`` reads (``home`` for its own fields), or ``None`` when that is not one resolved
-    dataset."""
+    """The one dataset ``value`` reads (``home`` for its own fields and source columns), or ``None`` when that is not
+    one resolved dataset."""
     owners: dict[str, SlayerDataset] = {}
     for ref in walk_parsed(value):
         if isinstance(ref, Ref) and not ref.evaluated:
             owner = home
-        elif isinstance(ref, DottedRef) and not ref.evaluated and ref.parts[0].casefold() != "source":
+        elif isinstance(ref, DottedRef) and not ref.evaluated and len(ref.parts) == 2 and is_source_qualifier(
+                ref.parts[0], dataset=home):
+            owner = home
+        elif isinstance(ref, DottedRef) and not ref.evaluated:
             owner = terminal_dataset(root=home, path=ref.parts[:-1], datasets_by_name=datasets)
         else:
             continue

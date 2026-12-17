@@ -317,6 +317,93 @@ async def test_a_path_operand_whose_terminal_dataset_declares_the_call_saves(bac
         assert await orders_metric_warning(engine, "pt") is None
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_source_operand_is_owned_by_its_own_dataset(backend: str) -> None:
+    """``source.amount`` reads ``orders``' own source column, so ``orders`` owns the call."""
+    sourced = DatasetMetric(name="sdt", expression="doubled_total(source.amount)")
+    doc = shop_doc(backend, orders_entry=_entry("orders", [], backend, metrics=[sourced]), customers_aggs=[DOUBLED])
+    async with document_engine(backend=backend, documents=(doc,)) as engine:
+        await assert_loaded(engine)
+        assert_names_owner(await orders_metric_warning(engine, "sdt"))
+        orders = await engine.storage.get_dataset("orders", data_source=DS)
+        assert orders is not None
+        added = orders.model_copy(update={"metrics": [
+            *orders.metrics, DatasetMetric(name="sdt2", expression="doubled_total(source.amount)")]})
+        with pytest.raises(UnevaluableEntityError, match="sdt2") as info:
+            await engine.storage.save_dataset(added)
+        assert_names_owner(str(info.value))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_library_function_named_like_another_datasets_aggregation_stays_the_library_function(
+        backend: str) -> None:
+    """Spec scenario: A library function named like another dataset's aggregation stays the library function."""
+    doc = shop_doc(backend, customers_aggs=[ROUND], orders_metrics=[metric("r", "round(SUM(amount))")],
+                   model=[metric("mr", "round(SUM(orders.amount))")])
+    async with document_engine(backend=backend, documents=(doc,)) as engine:
+        await assert_loaded(engine)
+        assert await orders_metric_warning(engine, "r") is None
+        assert (await model_metrics(engine))["mr"].load_warning is None
+        assert await value(engine, "orders.r") == 650.0
+        assert await value(engine, "mr") == 650.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_saving_a_library_function_named_like_another_datasets_aggregation_succeeds(backend: str) -> None:
+    async with document_engine(backend=backend, documents=(shop_doc(backend, customers_aggs=[ROUND]),)) as engine:
+        orders = await engine.storage.get_dataset("orders", data_source=DS)
+        assert orders is not None
+        await engine.storage.save_dataset(orders.model_copy(update={"metrics": [
+            DatasetMetric(name="r", expression="round(SUM(amount))")]}))
+        reply = await mcp_reply(engine, "edit_semantic_model", name=DOC, data_source=DS,
+                                metrics=[metric("mr", "round(SUM(orders.amount))")])
+        assert "Error" not in reply, reply
+        assert await value(engine, "orders.r") == 650.0
+        assert await value(engine, "mr") == 650.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_a_keyword_label_is_no_dependency_on_a_model_metric_of_its_name(backend: str) -> None:
+    """``weight=`` names ``wsum``'s parameter, not the warned model-scoped metric ``weight``."""
+    doc = shop_doc(backend, orders_aggs=[WSUM], model=[metric("weight", "foo(orders.amount)")])
+    async with document_engine(backend=backend, documents=(doc,)) as engine:
+        assert (await model_metrics(engine))["weight"].load_warning
+        reply = await mcp_reply(engine, "edit_semantic_model", name=DOC, data_source=DS,
+                                metrics=[metric("ws", "wsum(orders.amount, weight = 1)")])
+        assert "Error" not in reply, reply
+        assert await value(engine, "ws") == 650.0
+
+
+def held_document(backend: str, *held: tuple[str, str]) -> str:
+    """``undeclared_doc``'s datasets, with ``held`` model-scoped metrics in the document's ``SLAYER`` entry, beside
+    the core metric ``rmdt`` whose entry restores ``doubled_total(amount)`` on ``orders``."""
+    data = yaml.safe_load(shop_doc(backend, customers_aggs=[DOUBLED]))
+    payload = ext.DocumentPayload(entity=DOC, metrics=[ext.ModelMetricContent(name=n, expression=e) for n, e in held])
+    data["metrics"] = [restored_metric("rmdt", expression="doubled_total(amount)", core="SUM(orders.amount)")]
+    data["nonportable_extensions"] = [ext.encode(payload, ossie=DOC)]
+    return yaml.safe_dump(data, sort_keys=False)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_held_and_restored_model_metrics_get_the_declared_call_warnings(backend: str) -> None:
+    """A model-scoped metric SLayer holds or restores loads not evaluable as a core one does, and so do its readers."""
+    doc = held_document(backend, ("hmdt", "doubled_total(orders.amount)"),
+                        ("hwd", "doubled_total(orders.amount) OVER ()"), ("dep", "hmdt * 2"))
+    async with document_engine(backend=backend, documents=(doc,)) as engine:
+        await assert_loaded(engine)
+        warnings = {n: m.load_warning for n, m in (await model_metrics(engine)).items()}
+        assert_names_owner(warnings["hmdt"])
+        assert_names_owner(warnings["rmdt"])
+        assert warnings["hwd"] is not None
+        assert "`doubled_total` cannot run under OVER" in warnings["hwd"], warnings["hwd"]
+        assert warnings["dep"] is not None
+        assert "hmdt" in warnings["dep"], warnings["dep"]
+        for name in ("hmdt", "rmdt", "hwd"):
+            with pytest.raises(UnevaluableEntityError, match=name) as info:
+                await value(engine, name)
+            assert info.value.reason == warnings[name]
+
+
 AMBIGUOUS = [Aggregation(name="Doubled", expression="SUM({value}) * 2"),
              Aggregation(name="doubled", expression="SUM({value}) * 3")]
 
