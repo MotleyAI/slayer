@@ -1,263 +1,285 @@
 # Filters
 
-Filter expressions define conditions for the query. `filters` is one condition string, or a list of them, all of which must hold; it is serialized in the shape written, and omitted, `null` and `[]` all mean no filter:
-
-```json
-{"filters": "orders.status = 'active'"}
-{"filters": ["orders.status = 'active'", "orders.amount > 100"]}
-```
-
-## Comparison Operators
-
-| Operator | Example |
-|----------|---------|
-| `=` | `"orders.status = 'active'"` |
-| `<>` | `"orders.status <> 'cancelled'"` |
-| `>` | `"orders.amount > 100"` |
-| `>=` | `"orders.amount >= 100"` |
-| `<` | `"orders.amount < 1000"` |
-| `<=` | `"orders.amount <= 1000"` |
-| `in` | `"orders.status in ('active', 'pending')"` |
-| `not in` | `"orders.status not in ('cancelled', 'expired')"` |
-| `IS NULL` | `"orders.discount IS NULL"` |
-| `IS NOT NULL` | `"orders.discount IS NOT NULL"` |
-| `like` | `"customers.name like '%acme%'"` |
-| `not like` | `"customers.name not like '%test%'"` |
-| `ilike` | `"customers.name ilike '%acme%'"` |
-| `between` | `"orders.amount between 100 and 1000"` |
-| `is distinct from` | `"orders.discount is distinct from 0"` (NULL-safe `<>`) |
-| `is not distinct from` | `"orders.discount is not distinct from 0"` (NULL-safe `=`) |
-| `IS TRUE` / `IS FALSE` | `"orders.is_paid IS TRUE"` (NULL is neither) |
-| `IS NOT TRUE` / `IS NOT FALSE` | `"orders.is_paid IS NOT TRUE"` (keeps false and NULL) |
-
-The right-hand side of `in` / `not in` must be a non-empty tuple of literal
-values (strings, numbers, or booleans) — references and expressions on the
-RHS are not supported. Both `(...)` and `[...]` syntax are accepted.
-
-A string compared with a DATE / TIMESTAMP expression is a [time point](time.md#time-points):
-`"orders.created_at >= 'last month'"`, `"orders.created_at in '2025-Q1'"` and `"date_trunc('month', orders.created_at) = '2025-03'"`
-all work; a date-only string is its midnight (`orders.created_at in '2025-03-01'` is the whole day).
-A DATE expression compared with a TIMESTAMP one reads as its midnight instant (`orders.order_date = orders.created_at` holds only at midnight); see [time buckets](time.md#time-buckets).
-
-## Boolean Logic
-
-Use `and`, `or`, `not` within a single filter string:
-
-```json
-"filters": [
-    "orders.status = 'completed' or orders.status = 'pending'",
-    "orders.amount > 100 and orders.amount < 1000"
-]
-```
-
-Multiple entries in the `filters` list are combined with AND.
-
-## Field vs metric filters
-
-Each filter conjunct (a top-level `and` splits) types, in this order, as:
-
-1. a **field** when it is aggregate-free (a dimension's value counts as such): it masks rows before aggregation;
-2. else a **metric** when it is legal as a metric in the same query, including partitioned, windowed and
-   cross-dataset aggregates: evaluated at query grain, it prunes result rows without changing surviving values;
-3. else a **field over its attached values**, when its row-level operands share one dataset's rows or reach them
-   through relationships (restricting by association): each aggregate in it (grained by its `partition_by=`, else by
-   the query's dimensions) and each transform (at its result grain) is broadcast onto the rows it compares with, and
-   the conjunct masks those rows;
-4. else it fails with an error naming why each typing failed, e.g. a row-level operand on an unrelated dataset.
-
-So `{"dimensions": ["orders.region"], "metrics": [{"metric": "sum(orders.amount)", "alias": "s"}], "filters":
-["orders.amount > avg(orders.amount, partition_by=orders.region)"]}` keeps the orders above their region's average,
-exactly like a computed dimension `CASE WHEN … THEN 1 ELSE 0 END` filtered to `1`.
-
-Every aggregation in metric position (grand totals, windows, cross-dataset and time-shifted metrics included) reads
-the rows all field filters keep. An aggregate inside a dimension or a field filter reads the rows kept by the field
-filters reading no aggregate, so filter order never matters. A filter over attached values reading a fanning
-relationship keeps each row of the population once, by association. `order` targets type as field or metric only.
-
-## Scalar Functions in Filters
-
-Filters in `SlayerQuery.filters` accept the
-[portable function library](references.md#the-portable-function-library) — strings
-(`lower`, `left`, `split_part`, `concat_ws`, …), math (`round`, `div`, `atan2`, …), null
-handling, `greatest` / `least`, regex (`regexp_like`, `x ~ 'p'`), JSON (`json_value`,
-`orders.payload ->> 'key'`), the [list functions](#list-fields) `contains`, `contains_any`,
-`contains_all` and `length`, and [date functions](references.md#date-and-time-functions) — each with
-one meaning on every database that translates it. The SQL `||` concat operator is rewritten to `concat(...)`
-automatically.
-
-```json
-"filters": [
-  "lower(orders.status) = 'active'",
-  "trim(customers.name) = 'Smith'",
-  "replace(orders.category, ',', '') = 'books'",
-  "substr(orders.s, 1, instr(orders.s, ',') - 1) = 'first_token'",
-  "coalesce(customers.nickname, customers.name) = 'Ada'",
-  "customers.first || ' ' || customers.last = 'jane doe'",
-  "regexp_like(orders.sku, '^[A-Z]{3}-[0-9]+$')",
-  "json_value(orders.payload, '$.plan') = 'pro'"
-]
-```
-
-Names are matched case-insensitively — `LOWER(...)` and `lower(...)` both bind — and raw SQL
-functions outside the library (`initcap`, `to_date`, …) belong in a field's dialect entry /
-`DatasetField.filter` / `SlayerDataset.filters` (Mode A SQL).
-
-## Filtering on Computed Metrics
-
-Filters can reference names of computed metrics — transforms and arithmetic expressions defined in `metrics`. These are applied as post-filters on the outer query, after all transforms are computed. In a query with any transform, a plain aggregate filter such as `sum(orders.amount) > 200` is applied there too, so it never changes the series a transform reads.
-
-When a query metric is renamed via `{"metric": "agg(col)", "alias": "alias"}`, the filter in the same node may reference EITHER form — the raw aggregation expression `agg(col)` OR the user alias `alias`. Both resolve to the user alias, and an aggregation filter is classified as HAVING on the underlying aggregate. Renaming never changes the legal filter form.
-
-Renaming also works for *cross-dataset* aggregated metrics (`{"metric": "sum(customers.revenue)", "alias": "cust_rev"}`). The result-column key is the bare alias (`cust_rev`), however many hops the metric crosses. In any *downstream* stage of a multi-stage query list, the column is exposed under the stage name and the bare user name — type `max(s1.cust_rev)` (or `max(s1.region_pop)`) in stage 2 to consume the value, not the dotted hop-path form. Filters referencing a renamed cross-dataset metric in the SAME stage resolve in both forms — the bare user alias (`filter=["cust_rev > 100"]`) and the raw aggregation form (`"sum(customers.revenue) > 100"`) — and restrict the result rows on the attached value, as does ORDER BY via the bare user alias (`order=[{"field": "cust_rev"}]`).
-
-```json
-{
-  "metrics": [
-    "sum(orders.revenue)",
-    {"metric": "change(sum(orders.revenue))", "alias": "rev_change"}
-  ],
-  "filters": ["rev_change < 0"]
-}
-```
-
-Transform expressions can also be used **directly in filters** without defining them as fields first:
-
-```json
-{
-  "filters": ["last(change(sum(orders.revenue))) < 0"]
-}
-```
-
-Post-filters can be combined with regular filters — base filters (on dimensions/metrics) are applied in the inner query, post-filters on the outer wrapper:
-
-```json
-{
-  "filters": ["orders.status = 'completed'", "change(sum(orders.revenue)) > 0"]
-}
-```
-
-## Filters and Auto-Joins
-
-Filters can reference fields from joined datasets, and the planner adds the implied joins automatically — no need to also list the field in `dimensions`. This works for three reference shapes:
-
-- Dotted refs: `"customers.region = 'EU'"` — direct relationship target.
-- Multi-hop dotted refs: `"customers.regions.name = 'US'"` — every prefix on the path is added.
-- Local derived fields whose own SQL crosses a relationship: e.g. a field `{"name": "is_eu", "expression": "CASE WHEN customers.region = 'EU' THEN 1 ELSE 0 END"}` on `orders` referenced as `"filter": ["orders.is_eu = 1"]`. The planner walks the field's expression (recursively, through any local derived-field chain) to find the cross-table aliases and adds the corresponding joins.
-
-The same auto-join logic applies to dataset-level `filters` (always-applied WHERE) and to field-level `filter=` attributes (a `CASE WHEN` value mask that fires in every position).
-
-A query filter that reaches the population root only across a fanning (not provably to-one) hop restricts the population *by association* — a correlated `EXISTS` that counts each population row once, surfaced as a `semi_join_pushed` warning rather than multiplying rows through the join.
-
-A negated condition on a joined dataset does not mean "has none": `not orders.status = 'bad'` keeps a customer with at least one non-bad order, while a customer with no orders fails it (the comparison is NULL) — include those with `or orders.id is null`.
-
-## List fields
-
-A list field `skills` (datatype `ARRAY`, see [Data types](datasets.md#data-types)) is also a relationship hop to its elements: one row per non-NULL element, with the single field `skills.value`. So `contractors.skills.value = 'go'` keeps the contractors having a `go` element, `contractors.skills.value` groups by element with `count(contractors.skills.*)` counting occurrences, and `count(contractors.*)` by `contractors.skills.value` is the number of contractors per skill (no key needed). Every `contractors.skills.value` condition in one query reads the same element, so require several with `contains_all(contractors.skills, ['go', 'sql'])`, not `AND`; absence is `NOT contains(contractors.skills, 'go')`, since `NOT (contractors.skills.value = 'go')` keeps rows with some other element.
-
-```json
-{"population": "contractors", "dimensions": ["contractors.skills.value"], "metrics": ["count(contractors.*)"]}
-```
-
-A parent aggregate sliced by `contractors.skills.value` and given `partition_by=[]` repeats its total on every element instead.
-
-A whole list groups (a dimension or `partition_by=`), compares (`=`, `<>`, `IS [NOT] DISTINCT FROM`, `contractors.skills IN (['go'], ['sql'])`) and counts distinctly (`count_distinct(contractors.skills)`) as its element set, its distinct non-NULL elements in ascending order (`['go', 'sql', 'go']` and `['sql', 'go']` are one group, shown as `['go', 'sql']`, and `[NULL]` equals `[]`), with a `whole_list` warning naming `skills.value` for grouping and distinct counting, while a raw-rows query shows each list as stored.
-
-What a list can't do, each a typed error naming the remedy:
-
-- be compared with a scalar (use `contains` / `contains_any`, or compare `contractors.skills.value`), or ordered (`<`, `>`, `BETWEEN`, an `order` key); `IS NULL` / `IS NOT NULL` work;
-- take an aggregation that [Aggregation eligibility](datasets.md#aggregation-eligibility) does not allow a list, `collect` and custom aggregations included;
-- hold a NULL element in a list literal (`['go', NULL]`);
-- have `Opaque` elements and still be grouped, compared, counted distinctly, measured by `length` or read element by element: such a list supports only NULL tests and `count`.
-
-A text value against a numeric list is converted like any mixed-type comparison, so `contains(contractors.scores, '5')` tests for the element `5`.
-
-`'go' in contractors.skills` and `'go' = ANY(contractors.skills)` spell `contains(contractors.skills, 'go')`, and `'go' not in contractors.skills` spells its negation; they take only a list, so `'A' in contractors.team` over text is a typed error (use `contains` for a substring, `team in ('A', 'B')` for a value list), and a parenthesised right-hand side stays a literal value list.
-
-Element access composes like any relationship hop: through a to-one relationship (`contractors.skills.value` from a dataset joined to `contractors`), on a derived list field, and on a list column of a query stage, including a stage's `collect` result. One query may aggregate the parent's rows (`count(contractors.*)`) and the elements (`count(contractors.skills.value)`), each over its own rows. Saving a dataset whose list field has the name of a hop reachable from it (an edge or joined-dataset name) fails.
-
-`inspect`, `search` and `datasets_summary` show a list field's datatype as `Array<String>` with its operations, and its element samples once profiled.
-
-`collect(x)` goes the other way: the distinct non-NULL values of `x` in each cell, sorted, and `[]` for a cell with none. `x` is a field, a list's elements or an expression, of the query's dataset or a joined one (`collect(orders.status)` by customer is each customer's order statuses), and a collected list stays a list in a later stage, with the same functions and elements.
-
-`ARRAY_AGG([DISTINCT] x [ORDER BY k [ASC|DESC] [NULLS FIRST|LAST], …])` is SQL's list aggregate: unlike `collect`, it keeps duplicates (unless `DISTINCT`) and NULL inputs as elements, returns NULL for a cell with no rows, and orders its elements only as its `ORDER BY` says (a key without `NULLS` puts NULLs last ascending, first descending). With `DISTINCT` it orders only by `x`; `FILTER (WHERE …)` drops rows, so a NULL input of a kept row stays an element. It runs on DuckDB, Postgres, Trino, Presto and Snowflake; ClickHouse and BigQuery, whose lists cannot hold a NULL element or be NULL, refuse it at plan time, as does every database without lists, naming `collect(x)` instead.
-
-The [list functions](references.md#lists) test a whole list, and [Database support](../database-support.md) names the databases that run lists.
-
-## Window functions in filters
-
-A filter may hold a window function. A row-level one (no aggregate among its operands) is computed over the rows the
-query's other field filters keep, and the filter on it applies after the windows, as SQL's `QUALIFY` does: with
-`orders.id > 1`, `ROW_NUMBER() OVER (PARTITION BY orders.region ORDER BY orders.ordered_at) = 1` keeps each region's
-first order among those with an id above 1. A measure-level one (`RANK() OVER (ORDER BY
-SUM(orders.amount) DESC) = 1`) filters cells, like a transform. See
-[SQL window functions](expressions.md#sql-window-functions-over). Under `conformance="ossie-l3"` a window in the
-filter is Ossie's `E_WINDOW_IN_WHERE`.
-
-## Variables
-
-Filters support `{variable_name}` placeholders, substituted from the query's `variables` dict. This keeps filter templates reusable and avoids string concatenation in client code.
-
-The same placeholders work in metric expressions, computed- and time-dimension expressions, `order` expressions and `date_range` bounds, where a placeholder is written unquoted (`"date_range": ["{start}", "{end}"]`; `"metrics": ["sum(orders.amount) * {k} / 100"]`), and an unnamed entry is named from its template (`orders.amount_sum_k_100`), so result keys never depend on the values; `{? ... ?}` blocks and a placeholder naming a time dimension's granularity or standing for its whole dimension is rejected.
+A filter is a condition that limits what a query returns. `filters` takes one condition, or a list of conditions
+that must all hold. A condition is a string, written like a SQL predicate over field and metric references.
 
 ```json
 {
   "population": "orders",
   "metrics": ["count(orders.*)"],
-  "filters": ["orders.status = '{status}' AND orders.amount > {min_amount}"],
-  "variables": {"status": "completed", "min_amount": 100}
+  "filters": "orders.status = 'completed'"
 }
 ```
 
-This produces the filter `orders.status = 'completed' AND orders.amount > 100`.
+A condition can test a field, a metric or a transform. SLayer decides from the condition whether it removes rows
+before aggregation or result rows after it. Omitted, `null` and `[]` all mean no filter.
 
-- Variable names must be alphanumeric + underscore (`[a-zA-Z_][a-zA-Z0-9_]*`)
-- Values must be strings, numbers, booleans or **lists**, and every value binds as a literal: **you write the surrounding quotes** for a string (`orders.status = '{status}'`, an embedded `'` is doubled), an unquoted placeholder takes a number (a numeric string included) or a boolean, and a placeholder in a name position (`sum({col})`, `customers.{c}`, `{f}(x)`, `partition_by={x}`) is rejected, so no value can change the expression's structure; non-finite floats (`nan`/`inf`) are rejected.
-- **List values render an `IN`-list.** A list variable powers an `in` / `not in` filter — write the parentheses and omit per-element quotes (each string element is auto-quoted):
+## Examples
 
-    ```json
-    {
-      "population": "orders",
-      "metrics": ["count(orders.*)"],
-      "filters": ["orders.region in ({regions})"],
-      "variables": {"regions": ["US", "CA"]}
-    }
-    ```
+Every example runs on the bundled demo (`slayer datasources create demo --ingest`).
 
-    An empty list there raises, and a literal `x IN []` is rejected; an empty list binds only as a list-function argument (`contains_all(contractors.skills, {wanted})`).
-- `{{` and `}}` produce literal `{` and `}`; a brace pair holding only digits, commas and spaces (`'{1,2}'`, `'{}'`, `'[0-9]{3}'`) is literal text in any string
-- Undefined variables raise an error
-- The same `{variable}` mechanism also works in the **raw-SQL (Mode A) surfaces** of a dataset — see [Variables in dataset SQL](datasets.md#variables-in-dataset-sql).
+### Combine conditions
 
-!!! note "Literals only"
-    A query carries no raw SQL: every value it supplies, in query fields and in a dataset's raw-SQL (Mode A) surfaces alike, binds as a literal, and a value that would change the SQL's structure is rejected.
-
-### Variables passed as a runtime kwarg
-
-Every execution entry point also accepts a `variables=` runtime kwarg that **always wins**, even over a stage's own `variables` dict and a query-backed dataset's `query_variables` defaults:
-
-```python
-# Python
-await engine.execute(slayer_query, variables={"region": "EU"})
-await engine.execute("monthly_revenue", variables={"region": "EU"})  # run-by-name
-```
-
-```bash
-# CLI
-slayer query @query.json --variables region=EU --variables threshold=100
-slayer query monthly_revenue --variables region=EU
-```
+The entries of the list are joined with `and`. Use `or` and `not` inside one entry.
 
 ```json
-// REST POST /query
-{"population": "orders", "metrics": ["count(orders.*)"], "variables": {"region": "EU"}}
-{"name": "monthly_revenue", "variables": {"region": "EU"}}  // run-by-name
+{
+  "population": "orders",
+  "dimensions": ["stores.name"],
+  "metrics": ["count(orders.*)"],
+  "filters": [
+    "orders.status = 'refunded' or orders.status = 'cancelled'",
+    "orders.order_total between 10 and 50"
+  ]
+}
 ```
 
-Precedence (highest first):
+### Filter by time
 
-1. Runtime kwarg (`variables=`)
-2. Stage `SlayerQuery.variables`
-3. Outer-query `.variables` (when a query-backed dataset is used as `population`)
-4. Dataset defaults (`dataset.query_variables`)
+A string compared with a date or timestamp is a [time point](time.md#time-points): a date, a period
+(`'2025-Q1'`) or a relative period (`'last month'`).
 
-Unknown kwarg variables (not referenced in any filter) are silently ignored.
+```json
+{
+  "population": "orders",
+  "dimensions": ["orders.status"],
+  "metrics": ["count(orders.*)"],
+  "filters": ["orders.ordered_at in 'last 6 months'"]
+}
+```
+
+### Filter on a related dataset
+
+A reference into another dataset adds the joins. The field does not have to be in `dimensions`.
+
+```json
+{
+  "population": "orders",
+  "metrics": ["sum(orders.order_total)"],
+  "filters": ["customers.loyalty_tier = 'gold'", "stores.regions.name = 'West'"]
+}
+```
+
+### Filter on a metric
+
+A condition on a metric removes result rows. It can use the metric's alias or its expression.
+
+```json
+{
+  "population": "orders",
+  "dimensions": ["customers.name"],
+  "metrics": [{"metric": "sum(orders.order_total)", "alias": "revenue"}],
+  "filters": ["revenue > 5000"]
+}
+```
+
+### Filter on a transform
+
+This returns the months in which revenue fell. The transform does not have to be in `metrics`.
+
+```json
+{
+  "population": "orders",
+  "metrics": [{"metric": "sum(orders.order_total)", "alias": "revenue"}],
+  "time_dimensions": [
+    {"field": "orders.ordered_at", "granularity": "month", "date_range": "last 6 months"}
+  ],
+  "filters": ["change(revenue) < 0"]
+}
+```
+
+### Filter on a list field
+
+`orders.item_skus` is a list of SKUs. `contains` keeps the orders whose list has the value.
+
+```json
+{
+  "population": "orders",
+  "dimensions": ["orders.status"],
+  "metrics": ["count(orders.*)"],
+  "filters": ["contains(orders.item_skus, 'JAF-001')"]
+}
+```
+
+### Pass values as variables
+
+A `{name}` placeholder takes its value from `variables`. You write the quotes around a string value.
+
+```json
+{
+  "population": "orders",
+  "metrics": ["count(orders.*)"],
+  "filters": ["orders.status = '{status}'", "orders.order_total > {min_total}"],
+  "variables": {"status": "completed", "min_total": 20}
+}
+```
+
+## Reference
+
+### Comparison operators
+
+Keywords are not case-sensitive. Strings use single quotes.
+
+| Operator | Example | What it does |
+|----------|---------|--------------|
+| `=`, `<>`, `!=` | `orders.status <> 'cancelled'` | Equal, not equal. |
+| `>`, `>=`, `<`, `<=` | `orders.order_total >= 20` | Ordering. |
+| `in`, `not in` | `orders.status in ('refunded', 'cancelled')` | Membership in a list of literal values. |
+| `between`, `not between` | `orders.order_total between 10 and 20` | A range that includes both ends. |
+| `like`, `not like` | `customers.name like 'A%'` | Pattern match: `%` is any text, `_` is one character. |
+| `ilike`, `not ilike` | `customers.name ilike 'a%'` | `like` that ignores case. |
+| `is null`, `is not null` | `customers.loyalty_tier is null` | Tests for NULL. |
+| `is distinct from`, `is not distinct from` | `customers.loyalty_tier is distinct from 'gold'` | `<>` and `=` that treat NULL as a value. |
+| `is true`, `is false`, `is not true`, `is not false` | `(orders.order_total > 20) is not true` | NULL is neither true nor false: `is not true` keeps false and NULL. |
+
+A date-only string compared with a date or timestamp is its midnight. With `in` it is the whole day. See
+[time points](time.md#time-points).
+
+### Boolean logic
+
+`and`, `or` and `not` combine conditions inside one string, with SQL precedence: `not`, then `and`, then `or`.
+Parentheses override it. The entries of the `filters` list are joined with `and`.
+
+### Field vs metric filters
+
+SLayer splits a condition at its top-level `and`s and gives each part one of three kinds.
+
+| Kind | The condition | What it does |
+|------|---------------|--------------|
+| Field filter | Has no aggregate: `orders.status = 'completed'`. | Removes rows before aggregation. |
+| Metric filter | Is valid as a metric of the query: `sum(orders.order_total) > 5000`. | Removes result rows. The remaining values do not change. |
+| Field filter over an aggregate | Compares a row value with an aggregate: `orders.order_total > avg(orders.order_total, partition_by=orders.store_id)` keeps the orders above their store's average. | Computes the aggregate for each [`partition_by=`](expressions.md#aggregate-at-a-coarser-grain-partition_by) group. Without `partition_by=`, it uses each combination of the query's dimensions. Then it removes rows like a field filter. |
+
+A metric reads only the rows that the field filters keep. The order of the filters does not matter.
+
+### Filtering on computed metrics
+
+A filter can name a metric by its alias (`revenue > 5000`) or by its expression
+(`sum(orders.order_total) > 5000`), with the same result. A [transform](expressions.md#transform-functions) can
+appear in a filter without an entry in `metrics`. Such a filter applies after every transform is computed. In a
+query with a transform, a filter on a plain aggregate applies there too.
+
+### Scalar functions in filters
+
+A condition can call any function of the
+[portable function library](references.md#the-portable-function-library). Function names are not case-sensitive.
+
+| Family | Examples |
+|--------|----------|
+| Strings | `lower`, `trim`, `left`, `replace`, `substr`, `instr`, `split_part`, `concat_ws` |
+| Math | `round`, `div`, `atan2` |
+| NULL handling and comparison | `coalesce`, `greatest`, `least` |
+| Regular expressions | `regexp_like(orders.status, '^c')`, `orders.status ~ '^c'` |
+| JSON | `json_value(x, '$.plan')`, `x ->> 'plan'` |
+| Lists | `contains`, `contains_any`, `contains_all`, `length`. See [List fields](#list-fields). |
+| Dates | The [date and time functions](references.md#date-and-time-functions). |
+
+`a || b` concatenates strings. A query does not accept a function outside the library. Put it in the dataset's
+own SQL: a field's expression for that database, a field's `filter` or the dataset's `filters`. See
+[Datasets](datasets.md).
+
+### Filters and auto-joins
+
+A filter can reference a field of any related dataset, one relationship away
+(`customers.loyalty_tier = 'gold'`) or several (`stores.regions.name = 'West'`). SLayer adds the joins. It also
+adds them for a local field whose expression reads a related dataset, and for a dataset's own `filters` and a
+field's `filter`.
+
+The filtered dataset can have many rows for each row of the population. A filter on `orders` in a query on
+`customers` keeps a customer when at least one of that customer's orders matches. Each customer counts once, and
+the response carries a `semi_join_pushed` warning.
+
+### List fields
+
+A list field has the datatype `Array` (see [Datasets](datasets.md)). Below, `list` stands for a list field such
+as the demo's `orders.item_skus`. The functions and `.value` skip NULL elements.
+
+| Form | What it does |
+|------|--------------|
+| `contains(list, x)` | True when `x` is an element. Also written `x in list` or `x = ANY(list)`. `x not in list` is the negation. |
+| `contains_any(list, ['a', 'b'])` | True when at least one value is an element. |
+| `contains_all(list, ['a', 'b'])` | True when every value is an element. |
+| `length(list)` | The number of distinct elements. |
+| `list.value` | The elements, one row for each, reached like a related dataset: filter on it, group by it or aggregate it. |
+| `count(list.*)` | Counts elements. |
+| `list = ['a', 'b']` | Compares whole lists. Also `<>`, `is distinct from`, `is not distinct from` and `list in (['a'], ['b'])`. |
+| `list is null`, `list is not null` | Tests for a NULL list, which is not an empty list. |
+| `count(list)`, `count_distinct(list)` | Counts the non-NULL lists, or the distinct ones. |
+| `collect(x)` | An aggregation: the distinct non-NULL values of `x` as a sorted list, or `[]` when there are none. |
+| `ARRAY_AGG(x)` | SQL's list aggregation: repeats and NULLs kept, NULL for no rows. Takes `DISTINCT`, `ORDER BY` keys with `ASC` / `DESC` and `NULLS FIRST` / `NULLS LAST`, and `FILTER (WHERE …)`. |
+
+A list can also be a dimension or a `partition_by=` key. Grouping by a list, or counting it distinctly, returns a
+`whole_list` warning. `.value` also works on a list of a related dataset, on a derived list field and on a list
+column of a query stage. `count(orders.*)` grouped by `orders.item_skus.value` counts an order under each of its
+SKUs.
+
+Lists do not run on every database. See [Database support](../database-support.md) and the
+[list functions](references.md#lists).
+
+### Window functions in filters
+
+A filter can hold a [SQL window function](expressions.md#sql-window-functions-over).
+
+- Over rows: `ROW_NUMBER() OVER (PARTITION BY orders.store_id ORDER BY orders.ordered_at) = 1`. The window reads
+  the rows that the other field filters keep, and the filter applies after it, like SQL's `QUALIFY`.
+- Over an aggregate: `RANK() OVER (ORDER BY sum(orders.order_total) DESC) <= 2`. It filters result rows, like a
+  filter on a transform.
+
+### Variables
+
+A `{name}` placeholder takes its value from the query's `variables` object. A name has letters, digits and
+underscores, and starts with a letter or an underscore.
+
+| Placeholder | Value | Example |
+|-------------|-------|---------|
+| Inside quotes | String. A quote in the value is escaped. | `orders.status = '{status}'` |
+| Without quotes | Number or boolean, or a string that reads as a number. | `orders.order_total > {min_total}` |
+| The whole list of `in` | Non-empty list. String elements are quoted for you. | `orders.status in ({statuses})` |
+| An argument of a list function | List. | `contains_all(orders.item_skus, {wanted})` |
+
+Placeholders work in `filters`, in metric, dimension, time dimension and `order` expressions, and in
+`date_range` bounds (`["{start}", "{end}"]`). For a dataset's own SQL, see
+[Variables in dataset SQL](datasets.md#variables-in-dataset-sql).
+
+A variable supplies a value, never a name: a placeholder cannot stand for a field, a function or a granularity.
+A placeholder with no value is an error. A metric or dimension without an alias is named from the text before
+substitution: `sum(orders.order_total) * {k} / 100` is `orders.order_total_sum_k_100`.
+
+`{{` and `}}` write literal braces. Inside a string, braces that hold only digits, commas and spaces are literal
+too, as in the regular expression `'[0-9]{3}'`.
+
+#### Variables passed as a runtime kwarg
+
+Variables can also be passed at run time, next to the query. On the CLI:
+
+```bash
+slayer query @query.json --variables status=refunded --variables min_total=5
+slayer query @query.json --variables-json '{"status": "refunded", "min_total": 5}'
+```
+
+`--variables KEY=VALUE` passes the value as text. `--variables-json` takes a JSON object, which is the way to
+pass a list. Use one flag or the other. The MCP `query` tool, the REST `POST /query` body and the Python client
+take the same `variables` argument. A run-time variable that no placeholder uses is ignored.
+
+When several sources set a variable, the first in this list wins:
+
+1. The run-time `variables` argument.
+2. `variables` of the query or stage that holds the placeholder.
+3. `variables` of the query whose `population` is a query-backed dataset, for placeholders inside that dataset.
+4. The `query_variables` defaults of the dataset.
+
+## Worth knowing
+
+- **A field filter changes what metrics and transforms read. A metric filter does not.** To drop rows by a field
+  and still let a running total or `rank` see them, filter in a later
+  [stage](saved-and-multistage-queries.md).
+- **A time bound is the exception.** A range filter on the query's time dimension limits the rows returned, but
+  `change`, `time_shift` and trailing windows still read earlier periods. See
+  [Time](time.md#time-bounds-do-not-clip-the-window).
+- **`not` on a to-many dataset does not mean "has none".** In a query on `customers`,
+  `not tweets.content like '%jaffle%'` keeps a customer with a tweet that does not match, and drops a customer
+  with no tweets. Add `or tweets.id is null` to keep those.
+- **Every `.value` condition on one list tests the same element.** `list.value = 'a' and list.value = 'b'` is
+  never true. Use `contains_all` to require several values, and `not contains(...)` for absence.
+- **A whole list is read as the set of its distinct elements.** `['a', 'b', 'a']` equals `['b', 'a']`, and its
+  `length` is 2. A query that lists raw rows shows each list as stored.
