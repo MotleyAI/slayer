@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -124,9 +125,9 @@ def test_only_the_exact_fixture_is_decimal_text_on_sqlite() -> None:
     assert "sal DECIMAL(18,4)" in seed_statements(Placement(engine="sqlite"), [emp])[0]
 
 
-def test_sqlite_reads_the_exact_amounts_back(tmp_path_factory: pytest.TempPathFactory) -> None:
+def test_sqlite_reads_the_exact_amounts_back(tmp_path: Path) -> None:
     """Spec scenario: SQLite keeps the fixture's digits."""
-    seeded = file_provider("sqlite", tmp_path_factory.mktemp("exact_readback"), [LEDGER])
+    seeded = file_provider("sqlite", tmp_path, [LEDGER])
     check_seeded(seeded, LEDGER, engine="sqlite")
     wrong = LEDGER.model_copy(update={"rows": ((1, Decimal("12345678901234.5677")), *LEDGER.rows[1:])})
     with pytest.raises(AssertionError):
