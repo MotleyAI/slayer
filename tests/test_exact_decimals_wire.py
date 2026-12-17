@@ -16,6 +16,7 @@ import pytest
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.pg_facade.protocol import OID_FLOAT8, OID_NUMERIC, OID_TEXT
+from slayer.pg_facade.types import value_from_binary, value_to_binary, value_to_text
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2172_fixtures import FacadeStore, Servers, serve
 from tests._engine_helpers import seed_tables
@@ -70,7 +71,8 @@ def test_the_postgres_wire_sends_every_digit(servers: Servers) -> None:
     result = _pg(servers, "SELECT sum(amount) AS s FROM big")
     assert result.type_codes == [OID_NUMERIC]
     ((value,),) = result.rows
-    assert isinstance(value, Decimal) and str(value) == "12345678901234567.3000000006", value
+    assert isinstance(value, Decimal), value
+    assert str(value) == "12345678901234567.3000000006", value
 
 
 def test_a_row_description_types_decimal_columns_numeric(servers: Servers) -> None:
@@ -145,3 +147,13 @@ def test_a_list_of_decimals_travels_as_its_json_text(servers: Servers) -> None:
     table = _flight(servers, "SELECT collect(small) AS c FROM big")
     assert table.schema.field("c").type == pa.utf8()
     assert _decimal_list(table.column("c").to_pylist()[0]) == expected
+
+
+@pytest.mark.parametrize("text", ["12345678901234567.3000000006", "0", "-0.13", "10.00", "0.0001", "1E+30"])
+def test_binary_numeric_keeps_the_value(text: str) -> None:
+    value = Decimal(text)
+    assert value_from_binary(value_to_binary(value, OID_NUMERIC) or b"", OID_NUMERIC) == value
+
+
+def test_text_numeric_has_no_exponent() -> None:
+    assert value_to_text(Decimal("1E+30"), OID_NUMERIC) == b"1" + b"0" * 30

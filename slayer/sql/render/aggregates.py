@@ -18,6 +18,8 @@ from slayer.core.enums import (
     BOOLEAN_LOWERED_AGGREGATIONS,
     BOOLEAN_RESTORED_AGGREGATIONS,
     BUILTIN_AGGREGATIONS,
+    FLOAT_PLAIN_AGGREGATIONS,
+    FLOAT_SOURCE_UNIT_AGGREGATIONS,
     PERCENTILE_AGGREGATIONS,
     DataType,
     TypeKind,
@@ -129,11 +131,20 @@ def is_builtin_agg(name: str) -> bool:
     return name in AGG_REGISTRY
 
 
-def aggregate_input(*, value: Expression, aggregation: str, input_type: Optional[DataType]) -> Expression:
-    """The value ``aggregation`` reads: a BOOLEAN input to a numeric aggregation is its integer."""
+def aggregate_input(
+    *, value: Expression, aggregation: str, input_type: Optional[DataType], dialect: SqlDialect,
+) -> Expression:
+    """The value ``aggregation`` reads: a BOOLEAN input to a numeric aggregation is its integer, a ``Decimal`` input
+    to an aggregation computing a ``Float`` the dialect's float (a literal parameter is read as written)."""
     if input_type is DataType.BOOLEAN and aggregation in BOOLEAN_LOWERED_AGGREGATIONS:
         return int_value(value)
+    if input_type is DataType.DECIMAL and aggregation in _FLOAT_AGGREGATIONS and not isinstance(value, exp.Literal):
+        return dialect.decimal_as_float(value)
     return value
+
+
+#: Aggregations computing a ``Float`` whatever their input.
+_FLOAT_AGGREGATIONS = FLOAT_SOURCE_UNIT_AGGREGATIONS | FLOAT_PLAIN_AGGREGATIONS
 
 
 def apply_aggregate(
@@ -145,7 +156,13 @@ def apply_aggregate(
         raise ValueError(f"Aggregation {entry.name!r} has no SQL node to render.")
     if entry.dispatch == DISPATCH_DISTINCT and input_type is DataType.ARRAY:
         return entry.node_class(this=exp.Distinct(expressions=[dialect.build_list_key(value)]))
-    read = aggregate_input(value=value, aggregation=entry.name, input_type=input_type)
+    read = aggregate_input(value=value, aggregation=entry.name, input_type=input_type, dialect=dialect)
+    if input_type is DataType.DECIMAL and entry.name in _EXACT_AGGREGATIONS:
+        exact = dialect.build_decimal_aggregate(
+            entry.name.removesuffix("_distinct"),
+            exp.Distinct(expressions=[read]) if entry.dispatch == DISPATCH_DISTINCT else read)
+        if exact is not None:
+            return exact
     fractional = entry.node_class is exp.Avg and dialect.fractional_avg(input_type)
     # A float would merge distinct integers past 2^53 before DISTINCT; an exact decimal keeps them apart.
     exact = fractional and entry.dispatch == DISPATCH_DISTINCT and kind_of(input_type) in (TypeKind.INT,
@@ -160,6 +177,10 @@ def apply_aggregate(
     if exact:
         aggregate = exp.Cast(this=aggregate, to=exp.DataType.build(dialect.avg_input_type))
     return restore_boolean(aggregate, aggregation=entry.name, input_type=input_type, dialect=dialect)
+
+
+#: Aggregations whose value is exact over a ``Decimal``.
+_EXACT_AGGREGATIONS = frozenset({"sum", "sum_distinct", "min", "max"})
 
 
 def restore_boolean(
@@ -232,11 +253,12 @@ def _param(spec: AggregateSpec, name: str) -> Expression:
     return value.copy()
 
 
-def _read_value(spec: AggregateSpec) -> Expression:
-    """The value the aggregation reads (a boolean input to a numeric aggregation as its integer)."""
+def _read_value(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
+    """The value the aggregation reads (see :func:`aggregate_input`)."""
     if spec.value is None:
         raise ValueError(f"Aggregation {spec.aggregation!r} needs a value; only 'count' is defined over '*'.")
-    return aggregate_input(value=spec.value.copy(), aggregation=spec.aggregation, input_type=spec.input_type)
+    return aggregate_input(value=spec.value.copy(), aggregation=spec.aggregation, input_type=spec.input_type,
+                           dialect=dialect)
 
 
 def _expression_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
@@ -256,7 +278,7 @@ def _expression_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expres
         name: _param(spec, name) for name in template.placeholder_names if name != VALUE_PLACEHOLDER
     }
     # A source ``DatasetField.filter`` is already baked into the value.
-    bindings[VALUE_PLACEHOLDER] = exp.Star() if spec.value is None else _read_value(spec)
+    bindings[VALUE_PLACEHOLDER] = exp.Star() if spec.value is None else _read_value(spec, dialect=dialect)
     try:
         return template.render(bindings)
     except SqlTemplateError as e:
@@ -280,7 +302,7 @@ def render_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
     if agg_name == "count_distinct_approx":
         return dialect.build_approx_count_distinct(col_expr=_value(spec))
     if agg_name == "median":
-        return dialect.build_median(inner=_read_value(spec), input_type=spec.input_type)
+        return dialect.build_median(inner=_read_value(spec, dialect=dialect), input_type=spec.input_type)
     inner = exp.Star() if spec.value is None and agg_name == "count" else _value(spec)
     return apply_aggregate(entry=entry, value=inner, input_type=spec.input_type, dialect=dialect)
 
@@ -290,9 +312,9 @@ def _statistical(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
     if is_stat_agg2(agg_name):
         # other= first, so a missing-required-param error outranks the dialect-unsupported one.
         other = _param(spec, "other")
-        return dialect.build_covar_2arg(agg_name=agg_name, col_expr=_read_value(spec), other_expr=other)
+        return dialect.build_covar_2arg(agg_name=agg_name, col_expr=_read_value(spec, dialect=dialect), other_expr=other)
     if is_stat_agg1(agg_name):
-        return dialect.build_stat_agg_1arg(agg_name=agg_name, col_expr=_read_value(spec))
+        return dialect.build_stat_agg_1arg(agg_name=agg_name, col_expr=_read_value(spec, dialect=dialect))
     raise ValueError(f"Unknown statistical aggregation {agg_name!r}.")
 
 
@@ -310,10 +332,10 @@ def _percentile(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
     agg_name = spec.aggregation
     p = percentile_literal(_param(spec, "p"), aggregation=agg_name)
     if agg_name == "percentile_approx":
-        return dialect.build_percentile_approx(p=p, col_expr=_read_value(spec), input_type=spec.input_type)
+        return dialect.build_percentile_approx(p=p, col_expr=_read_value(spec, dialect=dialect), input_type=spec.input_type)
     if agg_name == "percentile":
-        return dialect.build_percentile(p=p, col_expr=_read_value(spec), input_type=spec.input_type)
-    discrete = dialect.build_percentile_disc(p=p, col_expr=_read_value(spec), input_type=spec.input_type)
+        return dialect.build_percentile(p=p, col_expr=_read_value(spec, dialect=dialect), input_type=spec.input_type)
+    discrete = dialect.build_percentile_disc(p=p, col_expr=_read_value(spec, dialect=dialect), input_type=spec.input_type)
     return restore_boolean(discrete, aggregation=agg_name, input_type=spec.input_type, dialect=dialect)
 
 

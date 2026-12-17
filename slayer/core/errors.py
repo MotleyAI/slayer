@@ -736,6 +736,18 @@ class TimeOfDayValueError(SlayerError):
         )
 
 
+class WireDecimalRangeError(SlayerError):
+    """A ``Decimal`` result cell too wide for a wire's fixed decimal type."""
+
+    def __init__(self, *, column: str, value: str, wire: str, integer_digits: int) -> None:
+        self.column = column
+        self.value = value
+        super().__init__(
+            f"{type(self).__name__}: column {column!r} holds {value}, which has more than {integer_digits} integer "
+            f"digits and does not fit {wire}. Read it over another surface, or cast it to text."
+        )
+
+
 class UnreachableDefinitionError(SlayerError, ValueError):
     """A stored ``DatasetField.sql`` / ``DatasetField.filter`` / dataset filter naming a dataset no relationship path reaches from its dataset."""
 

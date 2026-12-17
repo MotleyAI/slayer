@@ -209,7 +209,8 @@ async def test_a_decimal_operand_of_a_float_operation(engine: SlayerQueryEngine,
                                                       expected: float) -> None:
     value, typed = await row_value(engine, expression)
     assert typed is FLOAT
-    assert isinstance(value, float) and value == pytest.approx(expected), value
+    assert isinstance(value, float), value
+    assert value == pytest.approx(expected), value
 
 
 # --------------------------------------------------------------------------- #
@@ -249,6 +250,8 @@ async def test_a_float_field_over_a_decimal_column_keeps_the_float_cast() -> Non
         DatasetField(name="amount", datatype=FLOAT, db_type="DECIMAL(18,2)")])
     async with table_engine("sqlite", tables=tables, datasets=[dataset]) as eng:
         resp = await eng.execute(_q("orders", metrics=[m("sum(orders.amount)")]))
-    assert resp.sql is not None and "AS REAL)" in resp.sql, resp.sql
+    assert resp.sql is not None
+    assert "AS REAL)" in resp.sql, resp.sql
     value = one_row(resp)["v"]
-    assert isinstance(value, float) and value == 3.0
+    assert isinstance(value, float)
+    assert value == 3.0

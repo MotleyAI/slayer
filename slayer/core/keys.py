@@ -1786,8 +1786,8 @@ def join_conditional_branch_types(
     """Result type of a conditional whose branches are ``a`` / ``b``.
 
     ``None`` marks a NULL-literal branch, absorbed by the other. Identical types
-    pass through; a numeric mix widens to ``DOUBLE``, a DATE/TIMESTAMP mix to
-    ``TIMESTAMP``; any other mix is a plan-time error (matching what Postgres rejects).
+    pass through; ``Integer`` and ``Decimal`` widen to ``Decimal``, any number beside a ``Float`` to ``Float``, a
+    DATE/TIMESTAMP mix to ``TIMESTAMP``; any other mix is a plan-time error (matching what Postgres rejects).
     """
     if a is None:
         return b
@@ -1797,7 +1797,7 @@ def join_conditional_branch_types(
     if joined is None:
         raise ValueError(
             f"CASE/iif branches have incompatible types {a.value} and {b.value}: "
-            f"branches must share a type (numeric types widen to DOUBLE). Cast one "
+            f"branches must share a type (numeric types widen to Decimal or Float). Cast one "
             f"branch so both match."
         )
     return joined
@@ -1808,7 +1808,7 @@ def _joined_known_types(a: DataType, b: DataType) -> Optional[DataType]:
     if a == b:
         return a
     if a in _NUMERIC_TYPES and b in _NUMERIC_TYPES:
-        return DataType.FLOAT
+        return DataType.FLOAT if DataType.FLOAT in (a, b) else DataType.DECIMAL
     if {a, b} <= _NUMERIC_TYPES | {DataType.BOOLEAN}:
         # A boolean beside a number is its integer.
         return b if a is DataType.BOOLEAN else a
@@ -2152,6 +2152,41 @@ def numeric_boolean_positions(key: object, *, field_type: FieldTypeFn) -> Frozen
     return frozenset()
 
 
+def float_operand_positions(key: object, *, field_type: FieldTypeFn) -> FrozenSet[int]:
+    """Child positions of ``key`` holding a ``Decimal`` that an operation typed ``Float`` reads: an arithmetic's
+    operand, a conditional's returned argument, or a number function's argument."""
+    if isinstance(key, ArithmeticKey) and key.op in _ARITHMETIC_OPS:
+        children: Sequence[object] = key.operands
+        positions: Iterable[int] = range(len(children))
+    elif isinstance(key, ScalarCallKey) and (key.name in CONDITIONAL_SCALARS or key.name in NUMERIC_ARG_SCALARS):
+        children = key.args
+        positions = value_arg_positions(key.name, len(children)) if key.name in CONDITIONAL_SCALARS else range(
+            len(children))
+    else:
+        return frozenset()
+    if value_type(key, field_type=field_type) is not DataType.FLOAT:
+        return frozenset()
+    return frozenset(i for i in positions if value_type(children[i], field_type=field_type) is DataType.DECIMAL)
+
+
+def decimal_literal_positions(key: object, *, field_type: FieldTypeFn) -> FrozenSet[int]:
+    """Operand positions of ``key`` holding a fractional literal that takes part in a ``Decimal`` operation: an
+    arithmetic typed ``Decimal``, or a comparison with a ``Decimal`` operand."""
+    if not isinstance(key, ArithmeticKey):
+        return frozenset()
+    literals = frozenset(i for i, o in enumerate(key.operands)
+                         if isinstance(o, LiteralKey) and literal_type(o.value) is DataType.DECIMAL)
+    if not literals:
+        return frozenset()
+    if key.op in _INT_OPS:
+        return literals if value_type(key, field_type=field_type) is DataType.DECIMAL else frozenset()
+    if key.op.lower() in _TEMPORAL_PAIR_OPS and any(
+            value_type(o, field_type=field_type) is DataType.DECIMAL
+            for i, o in enumerate(key.operands) if i not in literals):
+        return literals
+    return frozenset()
+
+
 _TEMPORAL_PAIR_OPS = frozenset({"==", "=", "!=", "<>", "<", "<=", ">", ">=", "is distinct from", "is not distinct from"})
 
 
@@ -2247,16 +2282,25 @@ def _returned_args(key: ScalarCallKey) -> List[object]:
 
 # Value-returning conditionals: every argument they may return shares one type.
 CONDITIONAL_SCALARS = frozenset({"iif", "coalesce", "ifnull", "greatest", "least"})
+# Conditionals reading a TEXT argument beside a number as a number.
+_TEXT_AS_NUMBER_SCALARS = frozenset({"greatest", "least"})
 
 
 def _fold_branch_types(
     key: ScalarCallKey, *, field_type: FieldTypeFn, aggregate_type: Optional[AggregateTypeFn] = None,
 ) -> Tuple[Optional[DataType], Optional[Tuple[DataType, DataType]]]:
     """``(joined type, None)`` over a conditional's returned arguments, else ``(None, the first pair that cannot
-    join)``; an untyped or UNKNOWN argument is absorbed."""
+    join)``; an untyped or UNKNOWN argument is absorbed. In ``greatest`` / ``least`` TEXT beside a number reads as a
+    ``Float`` (a TEXT literal as the number it holds)."""
+    args = _returned_args(key)
+    typed = [value_type(a, field_type=field_type, aggregate_type=aggregate_type) for a in args]
+    numbers = key.name in _TEXT_AS_NUMBER_SCALARS and any(t in _NUMERIC_TYPES for t in typed)
     joined: Optional[DataType] = None
-    for arg in _returned_args(key):
-        t = value_type(arg, field_type=field_type, aggregate_type=aggregate_type)
+    for arg, t in zip(args, typed):
+        if numbers and t is DataType.STRING:
+            if isinstance(arg, LiteralKey):
+                continue
+            t = DataType.FLOAT
         if t is None or t.is_opaque:
             continue
         if joined is not None:
@@ -2321,7 +2365,7 @@ def literal_type(value: object) -> Optional[DataType]:
     if isinstance(value, bool):
         return DataType.BOOLEAN
     if isinstance(value, Decimal):
-        return DataType.INTEGER if value == value.to_integral_value() else DataType.FLOAT
+        return DataType.INTEGER if value == value.to_integral_value() else DataType.DECIMAL
     if isinstance(value, str):
         return DataType.STRING
     if isinstance(value, datetime):
@@ -2489,12 +2533,43 @@ def _int_scalar_type(
         return DataType.INTEGER if key.name == "zeroifnull" else None
     if key.name == "mod":
         return _arithmetic_result_type("%", types)
+    if rounded_quotient_digits(key, field_type=field_type, aggregate_type=aggregate_type) is not None:
+        return DataType.DECIMAL
     if types[0] is DataType.DECIMAL:
         return DataType.DECIMAL
     digits = key.name in DIGITS_SCALARS and len(key.args) > 1
     if not digits and all(t in (DataType.INTEGER, DataType.BOOLEAN) for t in types):
         return DataType.INTEGER
     return DataType.FLOAT
+
+
+#: The most fractional digits a rounded quotient is computed in decimal to.
+MAX_DECIMAL_QUOTIENT_DIGITS = 9
+
+
+def int_literal(arg: object) -> Optional[int]:
+    """The value of a whole-number literal, a negated one included; ``None`` otherwise."""
+    if isinstance(arg, ArithmeticKey) and arg.op == "-" and len(arg.operands) == 1:
+        inner = int_literal(arg.operands[0])
+        return None if inner is None else -inner
+    return int(Decimal(str(_literal_value(arg)))) if _is_int_literal(arg) else None
+
+
+def rounded_quotient_digits(
+    key: object, *, field_type: FieldTypeFn, aggregate_type: Optional[AggregateTypeFn] = None,
+) -> Optional[int]:
+    """``n`` of ``round|trunc(a / b, n)`` over ``Integer`` / ``Decimal`` operands with a ``Decimal`` among them and a
+    literal ``n`` no greater than nine, which is computed in decimal; ``None`` for any other key."""
+    if not (isinstance(key, ScalarCallKey) and key.name in DIGITS_SCALARS and len(key.args) == 2):
+        return None
+    quotient, digits = key.args
+    n = int_literal(digits)
+    if n is None or n > MAX_DECIMAL_QUOTIENT_DIGITS or not (
+            isinstance(quotient, ArithmeticKey) and quotient.op == "/" and len(quotient.operands) == 2):
+        return None
+    types = [value_type(o, field_type=field_type, aggregate_type=aggregate_type) for o in quotient.operands]
+    exact = all(t in (DataType.INTEGER, DataType.DECIMAL) for t in types) and DataType.DECIMAL in types
+    return n if exact else None
 
 
 def _scalar_value_type(

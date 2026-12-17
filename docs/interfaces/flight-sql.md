@@ -151,7 +151,8 @@ A statement's schema is known without running it: `GetFlightInfo` and `CreatePre
 | SLayer datatype | Arrow type | Type name |
 |---|---|---|
 | `Integer` | `int64` | `BIGINT` |
-| `Decimal`, `Float` | `float64` | `DOUBLE` |
+| `Decimal` | `decimal128(38, 9)`, rounded half away from zero to nine fractional digits; more than 29 integer digits fails the statement | `DECIMAL` |
+| `Float` | `float64` | `DOUBLE` |
 | `String` | `utf8` | `VARCHAR` |
 | `Boolean` | `bool` | `BOOLEAN` |
 | `Date` | `date32` | `DATE` |

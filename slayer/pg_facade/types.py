@@ -42,6 +42,7 @@ from slayer.pg_facade.protocol import (
 _KIND_TO_OID: dict[TypeKind, int] = {
     TypeKind.TEXT: OID_TEXT,
     TypeKind.INT: OID_INT8,
+    TypeKind.DECIMAL: OID_NUMERIC,
     TypeKind.DOUBLE: OID_FLOAT8,
     TypeKind.BOOLEAN: OID_BOOL,
     TypeKind.DATE: OID_DATE,
@@ -78,7 +79,7 @@ _PG_TYPES: dict[str, tuple[int, int]] = {
     "int8": (OID_INT8, OID_INT8_ARRAY), "int2": (OID_INT2, 1005), "int2vector": (OID_INT2VECTOR, 1006),
     "int4": (OID_INT4, 1007), "regproc": (OID_REGPROC, 1008), "text": (OID_TEXT, OID_TEXT_ARRAY),
     "oid": (OID_OID, 1028), "xid": (OID_XID, 1011), "oidvector": (OID_OIDVECTOR, 1013), "pg_node_tree": (194, 0),
-    "float4": (OID_FLOAT4, 1021), "float8": (OID_FLOAT8, 1022), "aclitem": (1033, 1034),
+    "float4": (OID_FLOAT4, 1021), "float8": (OID_FLOAT8, 1022), "numeric": (OID_NUMERIC, 1231), "aclitem": (1033, 1034),
     "timestamptz": (OID_TIMESTAMPTZ, 1185), "anyarray": (2277, 0),
 }
 
@@ -144,6 +145,8 @@ def value_to_text(value: Any, oid: int = OID_TEXT) -> bytes | None:
         return b"t" if value else b"f"
     if isinstance(value, _dt.datetime):
         return (_format_timestamp(value) + ("+00" if oid == OID_TIMESTAMPTZ else "")).encode("utf-8")
+    if oid == OID_NUMERIC and isinstance(value, Decimal) and value.is_finite():
+        return format(value, "f").encode("utf-8")  # numeric's own text has no exponent
     return encode_text(value).encode("utf-8")
 
 
@@ -183,6 +186,8 @@ def value_to_binary(value: Any, oid: int) -> bytes | None:
         return struct.pack(">q", int(value))
     if oid == OID_FLOAT8:
         return struct.pack(">d", float(value))
+    if oid == OID_NUMERIC:
+        return _numeric_to_binary(value if isinstance(value, Decimal) else Decimal(str(value)))
     if oid == OID_TIMESTAMPTZ:
         return value_to_binary(value, OID_TIMESTAMP)
     if oid == OID_BOOL:
@@ -368,6 +373,26 @@ def _boolean_from_text(text: str) -> bool:
     if word not in _TRUE_TEXTS + _FALSE_TEXTS:
         raise ValueError(f"invalid input for a boolean parameter: {text!r}")
     return word in _TRUE_TEXTS
+
+
+def _numeric_to_binary(value: Decimal) -> bytes:
+    """Postgres binary ``numeric`` of ``value``: base-10000 digits, the first worth ``10000 ** weight``."""
+    if not value.is_finite():
+        return struct.pack(">hhHh", 0, 0, _NUMERIC_NAN, 0)
+    sign, digits, exponent = value.as_tuple()
+    assert isinstance(exponent, int)
+    aligned = exponent - exponent % 4
+    coefficient = int("".join(map(str, digits)) or "0") * 10 ** (exponent - aligned)
+    groups: list[int] = []
+    while coefficient:
+        coefficient, group = divmod(coefficient, 10000)
+        groups.insert(0, group)
+    weight = len(groups) - 1 + aligned // 4
+    while groups and groups[-1] == 0:
+        groups.pop()
+    header = struct.pack(">hhHh", len(groups), weight if groups else 0, _NUMERIC_NEGATIVE if sign else 0,
+                         max(0, -exponent))
+    return header + struct.pack(f">{len(groups)}h", *groups)
 
 
 def _numeric_from_binary(buf: bytes) -> Decimal:

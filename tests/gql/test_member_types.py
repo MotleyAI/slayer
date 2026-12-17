@@ -7,6 +7,7 @@ import json
 import logging
 import re
 from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +65,12 @@ def _type(client: TestClient, name: str) -> dict[str, Any]:
     return found
 
 
+def _rest_row(client: TestClient, *, metrics: list[str]) -> dict[str, Any]:
+    """The one row ``POST /query`` returns over ``orders``, its numbers read as decimals."""
+    response = client.post("/query", json={"population": "orders", "metrics": metrics})
+    return json.loads(response.text, parse_float=Decimal)["data"][0]
+
+
 def _field_types(client: TestClient, name: str) -> dict[str, str]:
     return {f["name"]: f["type"]["name"] or f"[{f['type']['ofType']['name']}]" for f in _type(client, name)["fields"]}
 
@@ -88,8 +95,8 @@ def test_a_metric_declared_decimal_and_computed_as_a_float(duckdb_storage: YAMLS
     client = serving(create_app(storage=storage))
     assert _field_types(client, "shop_orders")["exact_rev"] == "Decimal"
     graphql = gql(client, "{ shop { orders { exact_rev } } }").json()["data"]["shop"]["orders"][0]["exact_rev"]
-    rest = client.post("/query", json={"population": "orders", "metrics": ["orders.exact_rev"]}).json()["data"][0]
-    assert graphql == rest["orders.exact_rev"]
+    rest = _rest_row(client, metrics=["orders.exact_rev"])
+    assert Decimal(graphql) == rest["orders.exact_rev"]
 
 
 def test_a_float_average_declared_decimal_is_a_decimal(duckdb_storage: YAMLStorage) -> None:
@@ -100,9 +107,9 @@ def test_a_float_average_declared_decimal_is_a_decimal(duckdb_storage: YAMLStora
     types = _field_types(client, "shop_orders")
     assert (types["exact_rev"], types["mean_rev"]) == ("Decimal", "Decimal")
     row = gql(client, "{ shop { orders { exact_rev mean_rev } } }").json()["data"]["shop"]["orders"][0]
-    rest = client.post("/query", json={"population": "orders", "metrics": ["orders.exact_rev", "orders.mean_rev"]})
-    expected = rest.json()["data"][0]
-    assert (row["exact_rev"], row["mean_rev"]) == (expected["orders.exact_rev"], expected["orders.mean_rev"])
+    expected = _rest_row(client, metrics=["orders.exact_rev", "orders.mean_rev"])
+    assert (Decimal(row["exact_rev"]), Decimal(row["mean_rev"])) == (expected["orders.exact_rev"],
+                                                                      expected["orders.mean_rev"])
 
 
 def test_an_average_of_a_decimal_is_a_float_and_values_match_post_query(tmp_path: Path) -> None:
@@ -110,9 +117,9 @@ def test_an_average_of_a_decimal_is_a_float_and_values_match_post_query(tmp_path
     assert _field_types(client, "shop_orders_Aggregate_avg")["amount"] == "Float"
     for function in ("sum", "max", "avg"):
         graphql = gql(client, "{ shop { orders { aggregate { %s { amount } } } } }" % function).json()
-        rest = client.post("/query", json={"population": "orders", "metrics": [f"{function}(orders.amount)"]})
+        rest = _rest_row(client, metrics=[f"{function}(orders.amount)"])
         got = graphql["data"]["shop"]["orders"][0]["aggregate"][function]["amount"]
-        assert got == rest.json()["data"][0][f"orders.amount_{function}"], function
+        assert Decimal(str(got)) == rest[f"orders.amount_{function}"], function
 
 
 def test_functions_are_typed_from_the_value_the_query_returns(tmp_path: Path) -> None:
@@ -121,8 +128,8 @@ def test_functions_are_typed_from_the_value_the_query_returns(tmp_path: Path) ->
     assert _field_types(client, "shop_orders_Aggregate_max")["amount"] == "Decimal"
     assert _field_types(client, "shop_orders_Aggregate_count_distinct")["status"] == "Long"
     graphql = gql(client, "{ shop { orders { aggregate { max { amount } } } } }").json()
-    rest = client.post("/query", json={"population": "orders", "metrics": ["max(orders.amount)"]}).json()["data"][0]
-    assert graphql["data"]["shop"]["orders"][0]["aggregate"]["max"]["amount"] == rest["orders.amount_max"]
+    rest = _rest_row(client, metrics=["max(orders.amount)"])
+    assert Decimal(graphql["data"]["shop"]["orders"][0]["aggregate"]["max"]["amount"]) == rest["orders.amount_max"]
 
 
 def test_a_member_the_query_gives_no_type_is_a_value_logged_once(
@@ -133,7 +140,7 @@ def test_a_member_the_query_gives_no_type_is_a_value_logged_once(
     client = serving(create_app(storage=storage))
     with caplog.at_level(logging.WARNING, logger="slayer.graphql"):
         assert _field_types(client, "shop_orders")["running"] == "Value"
-        assert _field_types(client, "shop_orders")["revenue"] == "Float"
+        assert _field_types(client, "shop_orders")["revenue"] == "Decimal"
     logged = [r for r in caplog.records if "'running'" in r.getMessage()]
     assert len(logged) == 1
 
@@ -158,9 +165,9 @@ def test_sum_beside_a_dataset_aggregation_named_sum(tmp_path: Path) -> None:
     assert "sum" in names
     assert "Sum" not in names
     graphql = gql(client, "{ shop { orders { aggregate { sum { amount } } } } }").json()
-    rest = client.post("/query", json={"population": "orders", "metrics": ["sum(orders.amount)"]}).json()["data"][0]
-    summed = graphql["data"]["shop"]["orders"][0]["aggregate"]["sum"]["amount"]
-    assert summed == pytest.approx(1.2345678901234668e16)  # the sum, not the dataset's MAX
+    rest = _rest_row(client, metrics=["sum(orders.amount)"])
+    summed = Decimal(graphql["data"]["shop"]["orders"][0]["aggregate"]["sum"]["amount"])
+    assert float(summed) == pytest.approx(1.2345678901234668e16)  # the sum, not the dataset's MAX
     assert summed == rest["orders.amount_sum"]
 
 
@@ -345,7 +352,7 @@ def test_saved_metrics_that_read_a_variable_with_no_default(
         typed, _ = _typing(storage)
     orders = typed["shop"]["orders"]
     assert {m: orders[m].data_type for m in ("revenue", "big_orders", "status_revenue", "band_orders") if m in orders} \
-        == {"revenue": DataType.FLOAT, "big_orders": DataType.INTEGER, "status_revenue": DataType.FLOAT,
+        == {"revenue": DataType.DECIMAL, "big_orders": DataType.INTEGER, "status_revenue": DataType.DECIMAL,
             "band_orders": DataType.INTEGER}
     assert _untyped(caplog, "orders") == []
 
@@ -374,7 +381,7 @@ def test_a_variable_of_the_datasets_filter(
         filtered, plain = _filtered_and_plain(
             tmp_path, orders=variable_orders(filters=["status <> '{excluded}'"]))
     assert filtered["shop"]["orders"] == plain["shop"]["orders"]
-    assert plain["shop"]["orders"]["status_revenue"].data_type == DataType.FLOAT
+    assert plain["shop"]["orders"]["status_revenue"].data_type == DataType.DECIMAL
     assert _untyped(caplog, "orders") == []
 
 
@@ -453,7 +460,7 @@ def test_every_tier1_database(
         connected, connected_plain = _filtered_and_plain(tmp_path / "connected", database=database,
                                                          orders=_with_regions(), customers=region_customers())
     assert own["shop"]["orders"] == own_plain["shop"]["orders"]
-    assert own_plain["shop"]["orders"]["status_revenue"].data_type == DataType.FLOAT
+    assert own_plain["shop"]["orders"]["status_revenue"].data_type == DataType.DECIMAL
     assert connected["shop"]["orders"]["regions"].data_type == DataType.INTEGER
     assert connected["shop"]["customers"] == connected_plain["shop"]["customers"]
     assert _untyped(caplog, "orders", "customers") == []

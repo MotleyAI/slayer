@@ -91,3 +91,19 @@ async def test_the_rounded_quotient_divides_in_decimal(dialect: str, function: s
     for dividend in dividends:
         scale = params(dividend.to)
         assert dividend.to.this is _T.BIGDECIMAL if dialect == "bigquery" else scale[1] >= 12, sql
+
+
+async def test_a_clickhouse_product_is_widened_to_decimal256() -> None:
+    sql = await emit(q(dimensions=[d("big.amount * big.amount")]), dialect="clickhouse")
+    widths = [params(c.to)[0] for c in tree(sql, dialect="clickhouse").find_all(exp.Cast) if c.to.this is _T.DECIMAL]
+    assert 76 in widths, sql
+
+
+async def test_a_clickhouse_remainder_takes_operands_of_one_scale() -> None:
+    sql = await emit(q(dimensions=[d("big.small % 3")]), dialect="clickhouse")
+    select = tree(sql, dialect="clickhouse")
+    assert isinstance(select, exp.Select)
+    mod = select.selects[0].find(exp.Mod)
+    assert mod is not None, sql
+    assert mod.this.find(exp.Column) is not None, sql
+    assert mod.expression.find(exp.Column) is not None, sql

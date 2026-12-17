@@ -14,6 +14,7 @@ import threading
 from collections.abc import Generator, Sequence
 from contextvars import ContextVar
 from datetime import date, datetime
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
@@ -91,6 +92,7 @@ _WEEK_ANCHORS = {TimeGranularity.WEEK: "MONDAY", TimeGranularity.WEEK_SUNDAY: "S
 _DATETIME = exp.DataType.build("DATETIME")
 _NUMERIC_INTEGER_DIGITS, _NUMERIC_SCALE = 29, 9
 _BIGNUMERIC = exp.DataType.build("BIGNUMERIC", dialect="bigquery")
+_NUMERIC = exp.DataType.build("NUMERIC", dialect="bigquery")
 _BIGNUMERIC_DIGITS = 38
 
 
@@ -445,6 +447,18 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
             return cast
         fits = exp.LT(this=exp.Abs(this=rounded.copy()), expression=self.integer_bound(10 ** (precision - scale)))
         return case((fits, cast))
+
+    def exact_decimal_literal(self, literal: Expression, value: Decimal) -> Expression:
+        """A bare fractional literal is a FLOAT64: the decimal is read from its text, ``BIGNUMERIC`` past
+        ``NUMERIC``'s digits."""
+        sign, digits, exponent = value.as_tuple()
+        scale = max(-int(exponent), 0)
+        wide = scale > _NUMERIC_SCALE or len(digits) - scale > _NUMERIC_INTEGER_DIGITS
+        return self.build_cast(lit(format(value, "f")), _BIGNUMERIC.copy() if wide else _NUMERIC.copy())
+
+    def quotient_dividend_type(self, scale: int) -> exp.DataType:
+        """``BIGNUMERIC``: ``CAST`` takes no type parameters, and ``NUMERIC`` has nine fractional digits."""
+        return _BIGNUMERIC.copy()
 
     def decimal_type(self, precision: int, scale: int) -> exp.DataType:
         """``NUMERIC`` holds 29 integer and 9 fractional digits; ``BIGNUMERIC`` the rest."""

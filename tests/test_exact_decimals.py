@@ -366,9 +366,10 @@ class TestRoundedQuotient:
 # Exactness holds within the database's decimal precision
 # --------------------------------------------------------------------------- #
 async def test_an_overflow_is_an_error() -> None:
+    query = q(dimensions=[d("big.amount * big.amount")], filters=["big.id = 'A'"])
     async with big_engine("duckdb") as eng:
         with pytest.raises((SlayerError, DBAPIError)) as info:
-            await eng.execute(q(dimensions=[d("big.amount * big.amount")], filters=["big.id = 'A'"]))
+            await eng.execute(query)
     assert "overflow" in str(info.value).lower(), str(info.value)
 
 
@@ -376,13 +377,15 @@ async def test_an_overflow_is_an_error() -> None:
 # Type checks read the new typing
 # --------------------------------------------------------------------------- #
 async def test_a_numeric_function_over_text_declared_decimal_is_refused_at_save() -> None:
+    bad = big_dataset(extra_fields=[DatasetField(name="bad", expression="abs(id)", datatype=DEC)])
     async with big_engine("duckdb") as eng:
         with pytest.raises(ScalarOperandTypeError):
-            await eng.save_dataset(big_dataset(extra_fields=[
-                DatasetField(name="bad", expression="abs(id)", datatype=DEC)]))
+            await eng.save_dataset(bad)
 
 
 async def test_a_conditional_mixing_decimal_and_text_is_refused(engine: SlayerQueryEngine) -> None:
+    query = q(dimensions=[d("coalesce(big.small, big.id)")])
     with pytest.raises(ScalarOperandTypeError) as info:
-        await engine.execute(q(dimensions=[d("coalesce(big.small, big.id)")]))
-    assert "Decimal" in str(info.value) and "String" in str(info.value), str(info.value)
+        await engine.execute(query)
+    assert "Decimal" in str(info.value), str(info.value)
+    assert "String" in str(info.value), str(info.value)

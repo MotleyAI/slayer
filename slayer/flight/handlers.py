@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict
 import slayer as _slayer
 from slayer import otel, usage_reporting
 from slayer.core.enums import DataType, TypeKind
+from slayer.core.errors import WireDecimalRangeError
 from slayer.core.format import encode_text
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
@@ -45,7 +46,7 @@ from slayer.facade.translator import (
     translate,
 )
 from slayer.flight import _flight_sql_pb2 as fsql_pb
-from slayer.flight.types import datatype_to_arrow, row_batch_to_arrow
+from slayer.flight.types import DECIMAL_PRECISION, DECIMAL_SCALE, datatype_to_arrow, row_batch_to_arrow
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -108,12 +109,14 @@ def _pack_any(msg: object, type_url_suffix: str) -> bytes:
 # --- result-set shapes for the catalog commands ------------------------------
 
 
-def _arrow_cell(value: object, dt: DataType | None) -> object:  # NOSONAR(S3776) — one fitting rule per wire type
+def _arrow_cell(value: object, dt: DataType | None, *, column: str) -> object:  # NOSONAR(S3776) — one fitting rule per wire type
     """An engine value fitted to its column's Arrow type; utf8 columns carry the codec's text form."""
     if value is None:
         return None
     if dt is None or datatype_to_arrow(dt) == pa.utf8():
         return encode_text(value)
+    if dt.kind is TypeKind.DECIMAL:
+        return _fixed_decimal(value, column=column)
     if dt.kind is TypeKind.DOUBLE and isinstance(value, decimal.Decimal):
         return float(value)
     if dt == DataType.INTEGER and isinstance(value, decimal.Decimal):
@@ -123,6 +126,21 @@ def _arrow_cell(value: object, dt: DataType | None) -> object:  # NOSONAR(S3776)
     if dt.kind is TypeKind.TIMESTAMP and isinstance(value, datetime.date) and not isinstance(value, datetime.datetime):
         return datetime.datetime(value.year, value.month, value.day)
     return value
+
+
+_DECIMAL_QUANTUM = decimal.Decimal(1).scaleb(-DECIMAL_SCALE)
+_DECIMAL_LIMIT = decimal.Decimal(10) ** (DECIMAL_PRECISION - DECIMAL_SCALE)
+
+
+def _fixed_decimal(value: object, *, column: str) -> decimal.Decimal:
+    """A ``Decimal`` cell rounded half away from zero to the wire's scale; too wide a value is refused."""
+    exact = value if isinstance(value, decimal.Decimal) else decimal.Decimal(str(value))
+    with decimal.localcontext(prec=DECIMAL_PRECISION + 40):
+        fitted = exact.quantize(_DECIMAL_QUANTUM, rounding=decimal.ROUND_HALF_UP)
+    if abs(fitted) >= _DECIMAL_LIMIT:
+        raise WireDecimalRangeError(column=column, value=str(exact), wire="Arrow decimal128(38, 9)",
+                                    integer_digits=DECIMAL_PRECISION - DECIMAL_SCALE)
+    return fitted
 
 
 def _field(name: str, datatype: DataType | None, *, measure: bool = False, remarks: str | None = None) -> pa.Field:
@@ -532,7 +550,8 @@ class FlightHandlers:
         types = [response.column_types.get(name) for name in response.columns]
         schema = pa.schema([_field(name, datatype, measure=name in response.measure_columns)
                             for name, datatype in zip(response.columns, types)])
-        columns = [pa.array([_arrow_cell(row.get(name), datatype) for row in response.data], type=field.type)
+        columns = [pa.array([_arrow_cell(row.get(name), datatype, column=name) for row in response.data],
+                            type=field.type)
                    for name, datatype, field in zip(response.columns, types, schema)]
         return pa.Table.from_arrays(columns, schema=schema)
 

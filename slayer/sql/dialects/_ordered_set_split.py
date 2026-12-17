@@ -92,7 +92,7 @@ def interpolated_percentile(p: Expr, value: Expr, partition: Sequence[Expr], *, 
 
 def ranked_unless_numeric(node: exp.WithinGroup, *, input_type: Optional[DataType]) -> exp.WithinGroup:
     """``node`` marked for ranking unless it orders numbers (a native ``PERCENTILE_DISC`` that orders numbers only)."""
-    if kind_of(input_type) not in (TypeKind.INT, TypeKind.DOUBLE):
+    if kind_of(input_type) not in (TypeKind.INT, TypeKind.DECIMAL, TypeKind.DOUBLE):
         node.meta[RANKED] = True
     return node
 

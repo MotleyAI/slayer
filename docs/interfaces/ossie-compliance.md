@@ -144,6 +144,5 @@ known not to follow Ossie yet:
 | `format-quoted-names-distinct` | names differing only by quoting (`"unit price"`, `unit_price`) collide | planned |
 | `format-delimited-dataset-name` | a delimited dataset name (`"Order Lines"`) cannot be referenced | planned |
 | `format-quoted-column-expression` | a field expression naming a quoted column (`"Order Amount"`) is refused | planned |
-| `format-decimal-exact` | `Decimal` aggregates are not exact | planned |
 | `format-datetimetz-truncation` | truncating a `DateTimeTz` field drops its time zone | planned |
 | `format-datetimetz-offset-literal` | a timestamp literal with a UTC offset cannot be compared with a `DateTimeTz` field | planned |

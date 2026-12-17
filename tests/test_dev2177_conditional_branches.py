@@ -45,7 +45,7 @@ FUNCTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
 #: Branch pairs every conditional accepts → the joined type.
 COMPATIBLE: dict[str, tuple[str, str, DataType]] = {
     "null-absorbed": ("orders.amount", "NULL", DataType.INTEGER),
-    "int-double": ("orders.amount", "0.5", DataType.FLOAT),
+    "int-double": ("orders.amount", "0.5", DataType.DECIMAL),
     "date-timestamp": ("orders.order_date", TS, DataType.DATETIME),
     "boolean-number": ("orders.status = 'paid'", "orders.amount", DataType.INTEGER),
 }
@@ -242,11 +242,11 @@ class TestValueType:
         return value_type(key, field_type=scope_field_type(scope=scope, bundle=bundle))
 
     @pytest.mark.parametrize(("expression", "joined"), [
-        ("coalesce(orders.amount, 0.5)", DataType.FLOAT),
+        ("coalesce(orders.amount, 0.5)", DataType.DECIMAL),
         ("ifnull(orders.amount, NULL)", DataType.INTEGER),
         (f"greatest(orders.order_date, {TS})", DataType.DATETIME),
         ("least(orders.status = 'paid', orders.amount)", DataType.INTEGER),
-        ("iif(orders.amount > 1, orders.amount, 0.5)", DataType.FLOAT),
+        ("iif(orders.amount > 1, orders.amount, 0.5)", DataType.DECIMAL),
         ("coalesce(opaque, amount)", DataType.INTEGER),
         ("coalesce(orders.status, orders.order_date)", None),
     ])
@@ -254,7 +254,7 @@ class TestValueType:
         assert self._value_type(expression) is joined
 
     @pytest.mark.parametrize(("expression", "joined"), [
-        ("coalesce(u, n)", None), ("iif(n > 1, u, 'x')", DataType.STRING), ("greatest(u, n)", None),
+        ("coalesce(u, n)", None), ("iif(n > 1, u, 'x')", DataType.STRING), ("greatest(u, n)", DataType.FLOAT),
     ])
     def test_typed_stage_column_branches(self, expression: str, joined: DataType | None) -> None:
         schema = StageSchema(relation_name="s1", fields=[

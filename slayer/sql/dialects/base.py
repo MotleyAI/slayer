@@ -526,8 +526,15 @@ _CAST_FAMILIES: tuple[frozenset[DType], ...] = (
     _TIMESTAMP_TYPES,
     frozenset({exp.DataType.Type.JSON, exp.DataType.Type.JSONB, exp.DataType.Type.VARIANT}),
 )
+#: The exact base-10 types, typed ``Decimal``.
+EXACT_DECIMAL_TYPES: frozenset[DType] = frozenset({
+    exp.DataType.Type.DECIMAL, exp.DataType.Type.DECIMAL32, exp.DataType.Type.DECIMAL64,
+    exp.DataType.Type.DECIMAL128, exp.DataType.Type.DECIMAL256, exp.DataType.Type.BIGDECIMAL,
+    exp.DataType.Type.UDECIMAL, exp.DataType.Type.MONEY, exp.DataType.Type.SMALLMONEY,
+})
 _SLAYER_TYPES: tuple[tuple[frozenset[DType], DataType], ...] = (
     (frozenset(exp.DataType.INTEGER_TYPES), DataType.INTEGER),
+    (EXACT_DECIMAL_TYPES, DataType.DECIMAL),
     (frozenset(exp.DataType.REAL_TYPES), DataType.FLOAT),
     (frozenset(exp.DataType.TEXT_TYPES | {exp.DataType.Type.BPCHAR}), DataType.STRING),
     (frozenset({exp.DataType.Type.BOOLEAN}), DataType.BOOLEAN),
@@ -607,6 +614,10 @@ DECIMAL_CAST_TYPES: frozenset[DType] = frozenset({
 })
 #: An omitted DECIMAL precision; ANSI's omitted scale is 0.
 DEFAULT_DECIMAL_PRECISION = 38
+#: The decimal a declared ``Decimal`` over a non-decimal value is cast to (BigQuery ``NUMERIC``).
+FIXED_DECIMAL_PRECISION, FIXED_DECIMAL_SCALE = 38, 9
+#: Fractional digits a rounded quotient carries past its rounding digit.
+QUOTIENT_GUARD_DIGITS = 10
 
 
 def text_length(data_type: exp.DataType) -> Optional[int]:
@@ -978,6 +989,10 @@ def stating_nulls(tree: Expression, *, dialect: "SqlDialect") -> Expression:
 
 
 #: The call a window applies, by its function (statistics through ``build_stat_agg_1arg``).
+#: Windows whose value is one of their first argument's (or their sum): exact over a ``Decimal``.
+_EXACT_WINDOWS = frozenset({"sum", "min", "max"})
+#: Windows computing a fraction: a ``Decimal`` argument reads as a ``Float``.
+_FLOAT_WINDOWS = frozenset({"avg", "median", "percentile_cont"})
 _WINDOW_CALLS: dict[str, Callable[[list[Expression]], Expression]] = {
     "row_number": lambda a: exp.RowNumber(),
     "rank": lambda a: exp.Rank(),
@@ -1314,6 +1329,77 @@ class SqlDialect(BaseModel):
     def decimal_type(self, precision: int, scale: int) -> exp.DataType:
         """``DECIMAL(precision, scale)`` in this database's spelling."""
         return exp.DataType.build(f"DECIMAL({precision}, {scale})")
+
+    #: Whether ``ROUND`` / ``TRUNC`` of a decimal keep the input's scale rather than taking the digit count's.
+    round_keeps_scale: ClassVar[bool] = False
+
+    def quotient_dividend_type(self, scale: int) -> exp.DataType:
+        """The decimal a rounded quotient's dividend is carried in."""
+        return self.decimal_type(FIXED_DECIMAL_PRECISION, scale)
+
+    def build_decimal_quotient(
+        self, dividend: Expression, divisor: Expression, *, digits: int, truncate: bool,
+    ) -> Expression:
+        """``round|trunc(dividend / divisor, digits)`` in decimal: the dividend carried to ``digits + 10`` fractional
+        digits, a native division, the rounding, and a cast to scale ``digits`` where ``ROUND`` keeps its input's."""
+        wide = self.build_cast(dividend, self.quotient_dividend_type(max(digits, 0) + QUOTIENT_GUARD_DIGITS))
+        quotient = exp.Div(this=wide, expression=exp.Nullif(this=divisor, expression=lit(0)))
+        if truncate:
+            rounded = self.build_trunc(quotient, lit(digits), integer=False)
+        else:
+            rounded = self.build_round(quotient, lit(digits), floating=False) or exp.Round(
+                this=quotient, decimals=lit(digits))
+        if not self.round_keeps_scale:
+            return rounded
+        return self.build_cast(rounded, self.decimal_type(FIXED_DECIMAL_PRECISION, max(digits, 0)))
+
+    def exact_decimal_literal(self, literal: Expression, value: Decimal) -> Expression:  # NOSONAR(S1172) — hook signature
+        """A fractional literal ``value`` taking part in a ``Decimal`` operation; default: the bare literal is exact."""
+        return literal
+
+    # ``Decimal`` hooks: a database with a native decimal type computes them as written (``None``: its own operator).
+    def read_decimal(self, column: Expression) -> Expression:
+        """A ``Decimal`` field's column as SLayer reads it."""
+        return column
+
+    def carry_decimal(self, value: Expression) -> Expression:
+        """A ``Decimal`` value as a column of its relation carries it."""
+        return value
+
+    def decimal_as_float(self, value: Expression) -> Expression:
+        """A ``Decimal`` operand of an operation typed ``Float``."""
+        return value
+
+    def build_decimal_arithmetic(self, op: str, operands: Sequence[Expression]) -> Optional[Expression]:  # NOSONAR(S1172) — hook signature
+        """``+ - * %`` (and unary ``-``) typed ``Decimal``."""
+        return None
+
+    def build_decimal_comparison(self, op: str, left: Expression, right: Expression) -> Optional[Expression]:  # NOSONAR(S1172) — hook signature
+        """A comparison with a ``Decimal`` operand."""
+        return None
+
+    def build_decimal_scalar(self, name: str, args: Sequence[Expression]) -> Optional[Expression]:
+        """``abs`` / ``ceil`` / ``floor`` / ``round`` / ``trunc`` / ``mod`` typed ``Decimal``."""
+        return self.build_decimal_arithmetic("%", args) if name == "mod" else None
+
+    def build_decimal_aggregate(self, name: str, value: Expression) -> Optional[Expression]:  # NOSONAR(S1172) — hook signature
+        """``sum`` / ``min`` / ``max`` over a ``Decimal``, as an aggregate and under ``OVER``."""
+        return None
+
+    def build_sum(self, value: Expression, *, data_type: Optional[DataType]) -> Expression:
+        """``SUM(value)`` over a value of ``data_type``."""
+        exact = self.build_decimal_aggregate("sum", value) if data_type is DataType.DECIMAL else None
+        return exact if exact is not None else exp.Sum(this=value)
+
+    def decimal_cells(self, rows: list[dict[str, Any]], *, columns: Sequence[str]) -> list[dict[str, Any]]:  # NOSONAR(S1172) — hook signature
+        """``rows`` with each cell of the ``Decimal`` ``columns`` as a decimal value; default: the driver's own."""
+        return rows
+
+    def build_fixed_decimal_cast(self, value: Expression) -> Expression:
+        """A declared ``Decimal`` over a non-decimal number: ``DECIMAL(38, 9)``, rounded half away from zero."""
+        precision, scale = FIXED_DECIMAL_PRECISION, FIXED_DECIMAL_SCALE
+        return self.build_decimal_cast(value, self.decimal_type(precision, scale), precision=precision, scale=scale,
+                                       source=DataType.FLOAT, try_=False)
 
     def build_round(
         self, value: Expression, digits: Expression, *, floating: bool,  # NOSONAR(S1172) — hook signature
@@ -1942,6 +2028,12 @@ class SqlDialect(BaseModel):
                 suggestion="Compute it in an earlier stage and read the result, or run the query on a database that "
                 "windows it.",
             )
+        if input_type is DataType.DECIMAL and args:
+            exact = self.build_decimal_aggregate(function, args[0]) if function in _EXACT_WINDOWS else None
+            if exact is not None:
+                return exact
+            if function in _FLOAT_WINDOWS or function in _WINDOW_STATS:
+                args = [self.decimal_as_float(args[0]), *args[1:]]
         if function in _WINDOW_STATS:
             return self.build_stat_agg_1arg(_WINDOW_STATS[function], args[0])
         if function == "avg":
@@ -1951,7 +2043,7 @@ class SqlDialect(BaseModel):
     def fractional_avg(self, input_type: Optional[DataType]) -> bool:
         """Whether ``AVG`` over ``input_type`` needs its input cast to be a full-precision fraction; a DOUBLE input
         already is one (an exact decimal keeps its precision)."""
-        return self.integer_avg and kind_of(input_type) is not TypeKind.DOUBLE
+        return self.integer_avg and kind_of(input_type) not in (TypeKind.DOUBLE, TypeKind.DECIMAL)
 
     def avg_input(self, value: Expression, *, input_type: Optional[DataType]) -> Expression:
         """``value`` as ``AVG``'s input."""
