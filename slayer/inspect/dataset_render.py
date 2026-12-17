@@ -21,7 +21,7 @@ from slayer.core.models import (
     DatasetField, RelationshipOrigin, SlayerDataset, field_type_text, is_identifier, listed,
 )
 from slayer.core.ossie_content import AIContext, ai_context_data, ai_instructions
-from slayer.core.names import qualified_reference
+from slayer.core.names import entity_reference, qualified_reference
 from slayer.core.query import (
     SlayerQuery,
     extension_variable_refs,
@@ -518,7 +518,7 @@ def dataset_skeleton_fields(
     ``canonical_id`` falls back to the bare name when ``data_source`` is unset.
     """
     canonical_id = (
-        f"{dataset.data_source}.{dataset.name}" if dataset.data_source else dataset.name
+        entity_reference(dataset.data_source, dataset.name) if dataset.data_source else dataset.name
     )
     mv = extract_dataset_variables(dataset)
     fields: dict[str, Any] = {
@@ -928,15 +928,15 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     wanted: list[str] = []
     if "learnings" in included_set:
         ds = dataset.data_source
-        wanted = [f"{ds}.{dataset.name}"]
-        wanted.extend(f"{ds}.{dataset.name}.{c.name}" for c in dataset.fields)
+        wanted = [entity_reference(ds, dataset.name)]
+        wanted.extend(entity_reference(ds, dataset.name, c.name) for c in dataset.fields)
         wanted.extend(
-            f"{ds}.{dataset.name}.{m.name}"
+            entity_reference(ds, dataset.name, m.name)
             for m in dataset.metrics
             if m.name is not None
         )
         wanted.extend(
-            f"{ds}.{dataset.name}.{a.name}" for a in dataset.aggregations
+            entity_reference(ds, dataset.name, a.name) for a in dataset.aggregations
         )
         candidates = await storage.list_memories(entities=wanted, failures=failures)
         relevant_learnings = [m for m in candidates if m.query is None]

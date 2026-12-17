@@ -1,10 +1,4 @@
-"""schema_drift._is_bare_identifier unified on the canonical IDENTIFIER_RE.
-
-The flip rejects non-ASCII *leading* identifiers (the old char-loop accepted
-them). Non-ASCII in non-leading positions, all ASCII behavior, and whitespace
-normalization are unchanged. The residual drift false-negative for a bare
-non-ASCII-leading ``DatasetField.sql`` alias is documented in the git history.
-"""
+"""A bare column, ASCII or not, is read by the Mode B reader: a non-ASCII-leading one is a physical reader too."""
 from __future__ import annotations
 
 import pytest
@@ -23,9 +17,8 @@ from slayer.live_schema.schema_drift import (
 # --- Group 1: the helper directly ------------------------------------------
 
 @pytest.mark.parametrize("value", ["год", "émile", "über", "Ω"])
-def test_non_ascii_leading_rejected(value):
-    # Flipped: the old char-loop accepted these.
-    assert _is_bare_identifier(value) is False
+def test_non_ascii_leading_accepted(value):
+    assert _is_bare_identifier(value) is True
 
 
 @pytest.mark.parametrize(
@@ -52,17 +45,14 @@ def test_column_is_base_ascii_identifier():
     assert is_base_field_sql("amount") is True
 
 
-def test_column_is_base_non_ascii_leading_now_derived():
-    # Flipped: a bare non-ASCII-leading field expression is no longer a base field.
-    assert is_base_field_sql("год") is False
+def test_column_is_base_non_ascii_leading():
+    assert is_base_field_sql("год") is True
 
 
-# --- Group 3: end-to-end drift diff (the shipped false-negative) -----------
+# --- Group 3: end-to-end drift diff -----------------------------------------
 
-def test_diff_skips_non_ascii_leading_alias():
-    """A base field aliasing a non-ASCII-leading physical name is no longer
-    diffed against the live schema; an ASCII alias
-    still is."""
+def test_diff_checks_a_non_ascii_leading_alias():
+    """A base field reading a non-ASCII-leading physical name is diffed against the live schema, as an ASCII one is."""
     model = SlayerDataset(
         name="orders",
         data_source="db",
@@ -74,7 +64,7 @@ def test_diff_skips_non_ascii_leading_alias():
     )
     live = LiveTable(columns={"amount": DataType.INTEGER})  # both physical names absent
     dropped, _reasons = _diff_sql_table_columns(dataset=model, live_table=live)
-    assert dropped == ["year_ascii"]
+    assert dropped == ["year", "year_ascii"]
 
 
 def test_first_dropped_ref_scans_non_ascii_leading_alias():

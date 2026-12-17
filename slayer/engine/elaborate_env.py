@@ -1633,7 +1633,7 @@ def _binding_variables(variables: DateVariables, *, key: TimePointCmpKey, field:
     quoted = [False] * len(field)
     wanted = (normal_op(key.op), key.point.strip(), key.literal_on_left)
     names = {n for (parts, *rest), bound in variables.items() if tuple(rest) == wanted
-             and match_path(parts=field, declared=[".".join(parts)], quoted=quoted) is not None for n in bound}
+             and match_path(parts=field, declared=[parts], quoted=quoted) is not None for n in bound}
     return tuple(sorted(names))
 
 

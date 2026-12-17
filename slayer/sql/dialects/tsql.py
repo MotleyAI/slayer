@@ -161,8 +161,6 @@ _ODBC_SQL_TYPES: dict[int, tuple[str, DataType]] = {
 }
 
 
-# Caveat: a single-bracketed word-only path like ``[schema.tbl]`` as the last part (not a qualifier) false-positive mangles.
-_TSQL_DOTTED_ALIAS_RE = re.compile(r"\[(\w+(?:\.\w+)+)\]", re.ASCII)
 
 
 _DATEPART_UNITS = {
@@ -420,9 +418,6 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     approx_count_distinct_anonymous_name: str | None = "APPROX_COUNT_DISTINCT"
     url_scheme: str | None = "mssql+pyodbc"
     install_extra: str | None = "sqlserver"
-    dotted_alias_re: ClassVar[re.Pattern[str]] = _TSQL_DOTTED_ALIAS_RE
-    alias_quote_open: ClassVar[str] = "["
-    alias_quote_close: ClassVar[str] = "]"
 
     regex_flavour: ClassVar[Optional[RegexFlavour]] = RE2  # a replacement's ``&`` is literal; ``\&`` would insert the match
     json_db_types: ClassVar[frozenset[str]] = frozenset()

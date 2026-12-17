@@ -30,7 +30,8 @@ from slayer.core.granularity import (
 )
 from slayer.graphql.names import ROW_COUNT, GraphQLNames, OfferedFunction
 from slayer.core.field_expression import portable_text
-from slayer.core.models import RESERVED_NAME_PREFIX, DatasetField, SlayerDataset, builtin_semantics
+from slayer.core.models import DatasetField, SlayerDataset, builtin_semantics
+from slayer.core.names import RESERVED_NAME_PREFIX
 from slayer.core.query import extract_variable_refs, mode_a_texts
 from slayer.core.syntax import (
     ORDER_BY_ARGUMENT,

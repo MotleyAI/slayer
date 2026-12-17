@@ -2,7 +2,6 @@
 of truth). Depends only on ``slayer.core.keys`` so dataset/query validators avoid circular imports."""
 from __future__ import annotations
 
-import re
 from decimal import Decimal
 from operator import attrgetter
 from typing import Any, Callable, cast
@@ -35,15 +34,6 @@ from slayer.core.keys import (
     WindowKey,
     ValueKey,
 )
-
-# Identifier shapes
-
-# A bare SQL identifier; the dunder restriction is applied at user-input time.
-IDENTIFIER_RE = re.compile(r"^[a-zA-Z_]\w*$")
-
-# An identifier or dotted path; used to scan expression text for reference candidates.
-IDENT_OR_PATH_RE = re.compile(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*")
-
 
 # The row-level ``ValueKey`` kinds an ``AggregateKey.source`` may take when it
 # is a same-dataset scalar EXPRESSION rather than a field / star.

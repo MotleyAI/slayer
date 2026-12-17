@@ -58,6 +58,7 @@ from slayer.core.errors import (
     PopulationInferenceError,
     QueryBackedCycleError,
     ReservedQueryVariableError,
+    VariableError,
     SchemaDriftError,
     SlayerError,
     StoredDocumentLoadError,
@@ -168,7 +169,10 @@ from slayer.core.recommend import (
     PopulationRecommendation,
 )
 from slayer.core.semantic_model import ModelScopedMetric
-from slayer.core.syntax import AggCall, Ref, StarSource, metric_dependency_problems, parse_expr, split_entity_agg_ref
+from slayer.core.syntax import (
+    AggCall, Ref, StarSource, entity_segments, metric_dependency_problems, name_segments, parse_expr,
+    split_entity_agg_ref,
+)
 from slayer.engine.cache import (
     CacheConfig,
     NormalizedTable,
@@ -188,7 +192,7 @@ from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_pa
 from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
 from slayer.engine.population.home_reading import collect_read_notices
-from slayer.core.names import qualified_reference
+from slayer.core.names import qualified_reference, spelled_name
 from slayer.core.keys import AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, TimeTruncKey, ValueKey
 from slayer.ir.planned import (
     PlannedQuery,
@@ -402,12 +406,24 @@ def _emit_recommend_path(
     root, re-aggregated functionally."""
     if _anchored_route(root=root, dataset=item.dataset, datasets_by_name=datasets_by_name) == tuple(hops):
         entity, _ = split_entity_agg_ref(item.input_item)
-        if entity.split(".") != [item.data_source, item.dataset, item.leaf]:
+        if _entity_parts(entity) != (item.data_source, item.dataset, item.leaf):
             return item.input_item
-        core = f"{item.dataset}.{item.leaf}"  # a datasource prefix is no query reference
+        core = _leaf_reference(item.dataset, leaf=item.leaf)  # a datasource prefix is no query reference
         return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
-    core = ".".join((root.spelling, *hops, item.leaf))
+    core = _leaf_reference(root.spelling, *hops, leaf=item.leaf)
     return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
+
+
+def _entity_parts(entity: str) -> Optional[Tuple[str, ...]]:
+    """An entity reference's segments, a trailing ``.*`` kept as ``*``."""
+    head, star = (entity[:-2], ("*",)) if entity.endswith(".*") else (entity, ())
+    parts = entity_segments(head)
+    return None if parts is None else (*parts, *star)
+
+
+def _leaf_reference(*names: str, leaf: str) -> str:
+    """The reference to ``leaf`` along ``names``; a ``*`` leaf the row-count source."""
+    return f"{qualified_reference(*names)}.*" if leaf == "*" else qualified_reference(*names, leaf)
 
 
 def _bare_metrics_recommendation(scoped: Dict[str, ModelScopedMetric]) -> PopulationRecommendation:
@@ -432,17 +448,12 @@ def _resolve_root_hint(
     display = raw_hint.strip()
     if not display:
         return None
-    if "." in display:
-        segs = display.split(".")
-        if len(segs) == 2 and segs[0] == data_source:
-            dataset = segs[1]
-        else:
-            raise ValueError(
-                f"root_hint '{display}' must be a bare dataset name or "
-                f"'{data_source}.<dataset>' within datasource '{data_source}'."
-            )
-    else:
-        dataset = display
+    *qualifier, dataset = entity_segments(display) or (display,)
+    if qualifier and qualifier != [data_source]:
+        raise ValueError(
+            f"root_hint '{display}' must be a bare dataset name or "
+            f"'{data_source}.<dataset>' within datasource '{data_source}'."
+        )
     if dataset not in all_names:
         raise ValueError(
             f"root_hint '{display}' is not a dataset in datasource '{data_source}'."
@@ -460,7 +471,7 @@ def _auto_root(
     if not det:
         return min(valid, key=lambda n: (0 if n in mentioned else 1, n)), []
     try:
-        return select_anchor(items=[f"{r.dataset}.{r.leaf}" for r in det], viable=valid,
+        return select_anchor(items=[qualified_reference(r.dataset, r.leaf) for r in det], viable=valid,
                              datasets_by_name=datasets_by_name, associate=True), []
     except PopulationInferenceError as e:
         return None, list(e.candidates)
@@ -741,7 +752,7 @@ def _with_default_order(query: SlayerQuery) -> SlayerQuery:
     if query.order or query.distinct_dimension_values is False:
         return query
     dimensions = [
-        ref.spelling if (ref := d.ref) is not None and not d.is_computed else d.name or d.field
+        ref.spelling if (ref := d.ref) is not None and not d.is_computed else spelled_name(d.name) if d.name else d.field
         for d in query.dimensions or []
     ]
     time_dimensions = [
@@ -3240,7 +3251,7 @@ class SlayerQueryEngine:
         if entity_ref.endswith(".*"):
             return await self._resolve_recommend_row_count(raw=raw, entity_ref=entity_ref, suffix=suffix,
                                                            data_source=data_source), warnings
-        if data_source and "." not in entity_ref:
+        if data_source and len(name_segments(entity_ref)) == 1:
             ds, dataset_name, leaf = await self._scope_bare_name_to_datasource(
                 raw=raw, name=entity_ref, data_source=data_source,
             )
@@ -3281,10 +3292,10 @@ class SlayerQueryEngine:
         # with it, so a dataset colliding with a datasource name still resolves
         # and a foreign-datasource ref fails as cross-datasource.
         resolution_input = entity_ref
-        if data_source and entity_ref.split(".")[0] != data_source:
+        if data_source and (entity_segments(entity_ref) or (entity_ref,))[0] != data_source:
             resolution_input = f"{data_source}.{entity_ref}"
         res = await resolve_entity(resolution_input, storage=self.storage)
-        segs = res.canonical_forms[0].split(".")
+        segs = list(entity_segments(res.canonical_forms[0]) or ())
         if len(segs) < 3:
             raise ValueError(
                 f"'{raw}' resolves to '{res.canonical_forms[0]}', which is "
@@ -3313,10 +3324,10 @@ class SlayerQueryEngine:
     ) -> "_ResolvedItem":
         """``count(<dataset>.*)``: an attachment on its dataset."""
         dataset_ref = entity_ref[:-2]
-        if data_source and dataset_ref.split(".")[0] != data_source:
+        if data_source and (entity_segments(dataset_ref) or (dataset_ref,))[0] != data_source:
             dataset_ref = f"{data_source}.{dataset_ref}"
         res = await resolve_entity(dataset_ref, storage=self.storage)
-        segs = res.canonical_forms[0].split(".")
+        segs = list(entity_segments(res.canonical_forms[0]) or ())
         if len(segs) != 2:
             raise ValueError(f"'{raw}' is not a row count of one dataset; write count(<dataset>.*).")
         return _ResolvedItem(input_item=raw, data_source=segs[0], dataset=segs[1], leaf="*", suffix=suffix,
@@ -3423,7 +3434,7 @@ class SlayerQueryEngine:
                           if (item := r.input_item) in unrelated[name]})
             fallback: dict[str, tuple[str, ...]] = {}
             for r in det:
-                item = f"{r.dataset}.{r.leaf}"
+                item = qualified_reference(r.dataset, r.leaf)
                 path = determined_path(root=name, item=item, datasets_by_name=datasets_by_name)
                 if path is not None:
                     paths[r.input_item] = path
@@ -3487,10 +3498,10 @@ class SlayerQueryEngine:
                 if r.input_item in entry.unreachable_items or r.attachment and r.input_item not in reach[root_dataset.name]:
                     pairs = (blocking_pairs(root=root_dataset, target=r.dataset, datasets_by_name=datasets_by_name)
                              if r.attachment else
-                             item_blockers(root=root_dataset.name, item=f"{r.dataset}.{r.leaf}",
+                             item_blockers(root=root_dataset.name, item=qualified_reference(r.dataset, r.leaf),
                                            datasets_by_name=datasets_by_name))
                     warnings.extend(p.describe() for p in pairs if p.describe() not in warnings)
-        linked = items_anchor([f"{r.dataset}.{r.leaf}" for r in det], datasets_by_name=datasets_by_name)
+        linked = items_anchor([qualified_reference(r.dataset, r.leaf) for r in det], datasets_by_name=datasets_by_name)
         if linked.linkages and linked.error is None:
             warnings.append(f"No single dataset determines the items; a query omitting `population` reads their "
                             f"linkage {linked.display}.")
@@ -4269,12 +4280,7 @@ class SlayerQueryEngine:
         failures = DocumentLoadFailures()
         loaded = await self._preload_relationship_targets(dataset, failures=failures)
         ds = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
-        resolved = dataset
-        if ds is not None and not dataset.source_queries:
-            check_forms(dataset, ds_type=ds.type)  # the dataset tools refuse a field only a load's translation runs
-            dataset = with_converted_sql(dataset, ds_type=ds.type)
-            resolved = await self._resolved(dataset, datasource=ds,
-                                            datasets=[d for d in loaded.values() if d is not None])
+        dataset, resolved = await self._resolved_for_save(dataset, datasource=ds, loaded=loaded)
         notices.extend(saved_date_only_notices(dataset, datasets_by_name=loaded))
         _validate_relationship_keys(dataset=resolved, loaded=loaded)
         check_placeholders(mode_a_texts(dataset), dialect=dialect_for_ds_type(ds.type if ds else None))
@@ -4303,6 +4309,24 @@ class SlayerQueryEngine:
             names=[*builtin_case_warnings(dataset), *provided], warnings_out=warnings_out,
         )
         return dataset
+
+    async def _resolved_for_save(
+        self, dataset: SlayerDataset, *, datasource: Optional[DatasourceConfig],
+        loaded: Dict[str, Optional[SlayerDataset]],
+    ) -> Tuple[SlayerDataset, SlayerDataset]:
+        """``(dataset with its sql converted, dataset resolved)`` for its datasource; raises the first field whose
+        definition cannot be resolved."""
+        if datasource is None or dataset.source_queries:
+            return dataset, dataset
+        check_forms(dataset, ds_type=datasource.type)  # the dataset tools refuse a field only a load's translation runs
+        dataset = with_converted_sql(dataset, ds_type=datasource.type)
+        resolved = await self._resolved(dataset, datasource=datasource,
+                                        datasets=[d for d in loaded.values() if d is not None])
+        unresolved = next((f.binding_error for f in resolved.fields
+                           if f.binding_error is not None and not isinstance(f.binding_error, VariableError)), None)
+        if unresolved is not None:
+            raise unresolved
+        return dataset, resolved
 
     async def _provided_warnings(
         self, *, loaded: List[SlayerDataset], prior: Optional[SlayerDataset], saved: SlayerDataset,

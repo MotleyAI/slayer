@@ -9,7 +9,10 @@ from typing import List, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.syntax import Cmp, DottedRef, Literal, Ref, StringLiteralSpan, parse_template, string_literal_spans, walk_parsed
+from slayer.core.syntax import (
+    Cmp, DottedRef, Literal, LocatedReference, Ref, StringLiteralSpan, located_references, parse_template,
+    string_literal_spans, walk_parsed,
+)
 from slayer.core.time_points import is_date_only, next_day
 
 #: Operand-left comparison ops whose date-only reading changed, each with its whole-day op and literal shift.
@@ -17,12 +20,10 @@ _WHOLE_DAY = {"<=": ("<", True), ">": (">=", True), "==": ("in", False), "=": ("
 _MIRROR = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "=": "=", "!=": "!=", "<>": "!="}
 _NORMAL = {"=": "==", "==": "==", "<>": "!=", "!=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
 
-_IDENT = r"(?:[A-Za-z_]\w*|\"(?:[^\"\n]|\"\")+\")"
-_PATH = rf"(?<![\w.\"]){_IDENT}(?:\s*\.\s*{_IDENT})*"
 _OP = r"<=|>=|<>|!=|==|=|<|>"
-_OPERAND_LEFT = re.compile(rf"({_PATH})(\s*)({_OP})(\s*)$")
-_LITERAL_LEFT = re.compile(rf"(\s*)({_OP})(\s*)({_PATH})(?![\w.(])")
-_BETWEEN = re.compile(rf"({_PATH})\s+(?:(not)\s+)?between\s+$", re.IGNORECASE)
+_OPERAND_LEFT = re.compile(rf"(\s*)({_OP})(\s*)")
+_LITERAL_LEFT = re.compile(rf"(\s*)({_OP})(\s*)")
+_BETWEEN = re.compile(r"\s+(?:(not)\s+)?between\s+", re.IGNORECASE)
 _AND = re.compile(r"\s+and\s+", re.IGNORECASE)
 _LEADING = re.compile(r"(?:^|[(,]|\b(?:and|or|not|when|where|then|else|case))$", re.IGNORECASE)
 _TRAILING = re.compile(r"^(?:$|[),]|(?:and|or|then|else|end|when)\b)", re.IGNORECASE)
@@ -133,13 +134,6 @@ def _parts(node: object) -> Optional[Tuple[str, ...]]:
     return None
 
 
-def _path_parts(path: str) -> Tuple[Tuple[str, ...], Tuple[bool, ...]]:
-    """The segments of a dotted path, a quoted one unquoted, and per segment whether it was quoted."""
-    segments = [s.strip() for s in re.findall(r'"(?:[^"\n]|"")+"|[^.]+', path)]
-    quoted = tuple(len(p) > 1 and p[0] == p[-1] == '"' for p in segments)
-    return tuple(p[1:-1].replace('""', '"') if q else p for p, q in zip(segments, quoted)), quoted
-
-
 def _bounded(text: str, *, start: int, end: int) -> bool:
     """Whether ``text[start:end]`` stands alone as a predicate (no operator binds tighter on either side)."""
     return bool(_LEADING.search(text[:start].rstrip())) and bool(_TRAILING.match(text[end:].lstrip()))
@@ -149,67 +143,82 @@ def _located(text: str):
     """``(candidate key, site)`` per changed comparison laid out as ``col <op> 'D'``, ``'D' <op> col`` or
     ``col [NOT] BETWEEN 'A' AND 'D'``."""
     spans = string_literal_spans(text)
+    refs = located_references(text)
     consumed: set[int] = set()
     for i in range(len(spans) - 1):
-        found = _between(text, low=spans[i], high=spans[i + 1])
+        found = _between(text, refs, low=spans[i], high=spans[i + 1])
         if found is not None:
             consumed.update((i, i + 1))
             yield found
     for i, lit in enumerate(spans):
         if i in consumed or not is_date_only(lit.value):
             continue
-        found = _operand_left(text, lit) or _literal_left(text, lit)
+        found = _operand_left(text, refs, lit) or _literal_left(text, refs, lit)
         if found is not None:
             yield found
 
 
-def _between(text: str, *, low: StringLiteralSpan, high: StringLiteralSpan):
-    m = _BETWEEN.search(text, 0, low.start)
-    if m is None or not _AND.fullmatch(text, low.end, high.start) or not is_date_only(high.value):
+def _ending_at(refs: Tuple[LocatedReference, ...], text: str, end: int, pattern: re.Pattern[str]):
+    """``(reference, match)`` for the reference ``pattern`` joins, from its end, to offset ``end`` of ``text``."""
+    for ref in refs:
+        m = pattern.fullmatch(text, ref.end, end) if ref.end <= end else None
+        if m is not None:
+            return ref, m
+    return None
+
+
+def _between(text: str, refs: Tuple[LocatedReference, ...], *, low: StringLiteralSpan, high: StringLiteralSpan):
+    found = _ending_at(refs, text, low.start, _BETWEEN)
+    if found is None or not _AND.fullmatch(text, low.end, high.start) or not is_date_only(high.value):
         return None
-    if not _bounded(text, start=m.start(), end=high.end):
+    ref, m = found
+    if not _bounded(text, start=ref.start, end=high.end):
         return None
-    operand, low_text = m.group(1), text[low.start:low.end]
-    if m.group(2):
+    operand, low_text = text[ref.start:ref.end], text[low.start:low.end]
+    if m.group(1):
         above, upper = _whole_day(">", high.value)
         twin = f"({operand} < {low_text} or {operand} {above} '{upper}')"
     else:
         below, upper = _whole_day("<=", high.value)
         twin = f"({operand} >= {low_text} and {operand} {below} '{upper}')"
-    parts, quoted = _path_parts(operand)
-    site = DateOnlySite(start=m.start(), end=high.end, parts=parts, quoted=quoted, operand=operand, date=high.value,
+    parts, quoted = ref.reading.parts, ref.reading.quoted
+    site = DateOnlySite(start=ref.start, end=high.end, parts=parts, quoted=quoted, operand=operand, date=high.value,
                         twin=twin)
     return (parts, "<=", high.value), site
 
 
-def _operand_left(text: str, lit: StringLiteralSpan):
-    m = _OPERAND_LEFT.search(text, 0, lit.start)
-    if m is None or _NORMAL[m.group(3)] not in _WHOLE_DAY or not _bounded(text, start=m.start(), end=lit.end):
+def _operand_left(text: str, refs: Tuple[LocatedReference, ...], lit: StringLiteralSpan):
+    found = _ending_at(refs, text, lit.start, _OPERAND_LEFT)
+    if found is None:
         return None
-    operand, op = m.group(1), _NORMAL[m.group(3)]
+    ref, m = found
+    if _NORMAL[m.group(2)] not in _WHOLE_DAY or not _bounded(text, start=ref.start, end=lit.end):
+        return None
+    operand, op = text[ref.start:ref.end], _NORMAL[m.group(2)]
     new_op, value = _whole_day(op, lit.value)
     pad = " " if new_op[0].isalpha() else ""
-    twin = f"{operand}{m.group(2) or pad}{new_op}{m.group(4) or pad}'{value}'"
-    parts, quoted = _path_parts(operand)
-    site = DateOnlySite(start=m.start(), end=lit.end, parts=parts, quoted=quoted, operand=operand, date=lit.value,
+    twin = f"{operand}{m.group(1) or pad}{new_op}{m.group(3) or pad}'{value}'"
+    parts, quoted = ref.reading.parts, ref.reading.quoted
+    site = DateOnlySite(start=ref.start, end=lit.end, parts=parts, quoted=quoted, operand=operand, date=lit.value,
                         twin=twin)
     return (parts, op, lit.value), site
 
 
-def _literal_left(text: str, lit: StringLiteralSpan):
+def _literal_left(text: str, refs: Tuple[LocatedReference, ...], lit: StringLiteralSpan):
     m = _LITERAL_LEFT.match(text, lit.end)
-    if m is None:
+    ref = next((r for r in refs if m is not None and r.start == m.end()), None)
+    if m is None or ref is None:
         return None
     op = _NORMAL[_MIRROR[m.group(2)]]
-    if op not in _WHOLE_DAY or not _bounded(text, start=lit.start, end=m.end()):
+    if op not in _WHOLE_DAY or not _bounded(text, start=lit.start, end=ref.end):
         return None
-    operand = m.group(4)
+    operand = text[ref.start:ref.end]
     new_op, value = _whole_day(op, lit.value)
     if _WHOLE_DAY[op][1]:
         twin = f"'{value}'{m.group(1)}{_MIRROR[new_op]}{m.group(3)}{operand}"
     else:
         twin = f"{operand} {new_op} '{value}'"
-    parts, quoted = _path_parts(operand)
-    site = DateOnlySite(start=lit.start, end=m.end(), parts=parts, quoted=quoted, operand=operand, date=lit.value,
+    parts, quoted = ref.reading.parts, ref.reading.quoted
+    site = DateOnlySite(start=lit.start, end=ref.end, parts=parts, quoted=quoted, operand=operand, date=lit.value,
                         twin=twin)
     return (parts, op, lit.value), site

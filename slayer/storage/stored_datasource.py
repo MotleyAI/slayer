@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 
 from slayer.core import vocabulary
+from slayer.core.syntax import entity_segments
 from slayer.core.time_spine import is_spine_spelling
 
 __all__ = ["memory_fallback_population", "raw_entities", "raw_memory_datasource", "uses_fallback_datasource"]
@@ -48,7 +49,8 @@ def raw_memory_datasource(data: dict, *, identities: Sequence[tuple[str, str]]) 
     stored = set(identities)
     pinned = {
         parts[0] for entity in raw_entities(data) if isinstance(entity, str)
-        for parts in [entity.split(".")] if len(parts) in (2, 3) and (parts[0], parts[1]) in stored
+        for parts in [entity_segments(entity)]
+        if parts is not None and len(parts) in (2, 3) and (parts[0], parts[1]) in stored
     }
     if len(pinned) == 1:
         return pinned.pop()
