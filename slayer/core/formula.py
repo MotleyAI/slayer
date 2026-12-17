@@ -98,6 +98,17 @@ def _transform_kwarg(key: str, item: Any) -> tuple[str, Any]:
     return key, [_path(v) for v in values]
 
 
+def _transform_args(node: syntax.TransformCall) -> tuple[list[Any], list[tuple[str, Any]]]:
+    """A transform call's positional args and keywords, a written ``order_by=`` input among the keywords."""
+    written = node.input if isinstance(node.input, syntax.NamedArg) else None
+    return _split((*((written,) if written else ()), *node.args), node.kwargs)
+
+
+def _rank_sort_keys(node: syntax.TransformCall) -> syntax.RankSortKeys:
+    written = isinstance(node.input, syntax.NamedArg)
+    return syntax.rank_sort_keys(op=node.op, value=None if written else node.input, keywords=_transform_args(node)[1])
+
+
 def _rank_ordering(*, op: str, sort: syntax.RankSortKeys) -> dict[str, Any]:
     """A rank's ordering kwargs in the 1.x shape: ``order_by`` texts for several keys, else a spelled ``direction``."""
     if len(sort.values) > 1:
@@ -137,17 +148,22 @@ class _Projection:
         )
 
     def transform(self, node: syntax.TransformCall) -> _TransformField:
-        written = node.input if isinstance(node.input, syntax.NamedArg) else None
-        positional, named = _split((*((written,) if written else ()), *node.args), node.kwargs)
+        positional, named = _transform_args(node)
         rank_family = node.op in RANK_FAMILY_TRANSFORMS
         kwargs = dict(_transform_kwarg(key, item) for key, item in named
                       if not (rank_family and key in RANK_ORDER_KWARGS))
         if not rank_family:
             return _TransformField(transform=node.op, inner=self.spec(node.input),
                                    args=[_value(a) for a in positional], kwargs=kwargs)
-        sort = syntax.rank_sort_keys(op=node.op, value=None if written else node.input, keywords=named)
+        sort = _rank_sort_keys(node)
         kwargs.update(_rank_ordering(op=node.op, sort=sort))
-        return _TransformField(transform=node.op, inner=self.spec(sort.values[0]),
+        inner = self.spec(sort.values[0])
+        # Later keys persist as text, unprojected: check their nested rank-family calls here.
+        for later in sort.values[1:]:
+            for nested in syntax.walk_parsed(later):
+                if isinstance(nested, syntax.TransformCall) and nested.op in RANK_FAMILY_TRANSFORMS:
+                    _rank_sort_keys(nested)
+        return _TransformField(transform=node.op, inner=inner,
                                args=[_value(a) for a in positional], kwargs=kwargs)
 
     def spec(self, node: Any) -> _FieldSpec:

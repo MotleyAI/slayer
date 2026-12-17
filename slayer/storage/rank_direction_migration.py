@@ -67,7 +67,8 @@ def _scan_call(*, tokens: list[tokenize.TokenInfo], open_index: int) -> tuple[in
             depth -= 1
             if depth == 0:
                 return j, has_ordering
-        elif depth == 1 and s in _ORDERING_KWARGS and j + 1 < len(tokens) and tokens[j + 1].string == "=":
+        elif (depth == 1 and s in _ORDERING_KWARGS and tokens[j - 1].string in ("(", ",")
+              and j + 1 < len(tokens) and tokens[j + 1].string == "="):
             has_ordering = True
     return None, has_ordering
 

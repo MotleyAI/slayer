@@ -484,6 +484,8 @@ class TestImporterParity:
         "rank(sum(sales.amount))",
         "rank(sum(sales.amount), direction='sideways')",
         "ntile(sum(sales.amount), n=4, direction='up')",
+        "rank(order_by=[desc(sum(sales.amount)), asc(rank(sum(sales.quantity)))])",
+        "rank(order_by=[desc(sum(sales.amount)), asc(rank(sum(sales.quantity), direction='sideways'))])",
     ])
     def test_importer_raises_the_binder_error(self, formula):
         with pytest.raises(core_errors.TransformArgumentError) as bound:

@@ -123,6 +123,9 @@ class TestRewrite:
          "iif(dense_rank(sum(amount), direction='desc') <= 3, 'top', 'rest')"),
         ("rank(sum(amount)) + ntile(sum(amount), n=4)",
          "rank(sum(amount), direction='desc') + ntile(sum(amount), n=4)"),
+        # A dotted field named like an ordering keyword is no argument name.
+        ("rank(sales.order_by = 1)", "rank(sales.order_by = 1, direction='desc')"),
+        ("rank(sales.direction = 1)", "rank(sales.direction = 1, direction='desc')"),
     ])
     def test_fills_descending(self, formula, want):
         assert _migrated_formula(formula) == want
