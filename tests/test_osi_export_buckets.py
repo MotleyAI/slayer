@@ -15,7 +15,7 @@ from slayer.core.models import DatasourceConfig, DatasetMetric, SlayerDataset
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._osi_export_fixtures import EXPORT_DDL, PG_DDL, customers, orders, slayer_metric
 from tests._osi_export_helpers import (
-    Env, carries, dataset, export_datasets, expression_sql, make_env, mentions, metric, reimport,
+    Env, carries, dataset, export_datasets, make_env, mentions, metric, metric_sql, reimport,
     rows, run_sql, same_sql,
 )
 from tests._pg_helpers import pg_database
@@ -166,7 +166,7 @@ async def _typed_metric_sql(env: Env, *, target: str) -> dict[str, str]:
     document = await _export_orders(env, *(slayer_metric(f"b_{unit}", f"max(date_trunc('{unit}', ordered_on))")
                                            for unit, _ in _TYPED))
     orders_ds = dataset(document, "orders")
-    return {unit: expression_sql(metric(orders_ds, f"b_{unit}") or {}, target=target) for unit, _ in _TYPED}
+    return {unit: metric_sql(metric(orders_ds, f"b_{unit}") or {}, target=target) for unit, _ in _TYPED}
 
 
 def _assert_typed(unit: str, kind: type, value: Any) -> None:
