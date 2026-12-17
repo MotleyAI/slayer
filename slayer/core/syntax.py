@@ -338,6 +338,12 @@ def unwindowable_function(window: "WindowCall") -> Optional[str]:
     return getattr(call, "name", type(call).__name__)
 
 
+def unwindowable_reason(function: str) -> str:
+    """Why a window cannot apply ``function`` (an :func:`unwindowable_function` result)."""
+    return (f"`{function}` cannot run under OVER: a window applies a ranking or offset function (ROW_NUMBER, RANK, "
+            f"LAG, …) or an Ossie aggregation (SUM, COUNT, AVG, MIN, MAX, …)")
+
+
 # ---------------------------------------------------------------------------
 # Lexical helpers
 # ---------------------------------------------------------------------------

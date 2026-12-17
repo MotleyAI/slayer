@@ -183,8 +183,9 @@ async def test_a_metrics_translation_may_call_a_declared_aggregation(dialect: st
         assert await warning_on(engine, "dt") is None
         assert await metric_total(engine, "dt") == pytest.approx(70)
         [mdt] = await engine.storage.list_model_scoped_metrics(DS)
-        # The translation keeps it; the model-metric check still refuses a declared aggregation (DEV-2702).
-        assert "does not know" not in (mdt.load_warning or "")
+        assert mdt.load_warning is None
+        resp = await engine.execute({"metrics": ["mdt"]})
+        assert float(resp.data[0]["mdt"]) == pytest.approx(70)
 
 
 @pytest.mark.parametrize("dialect", BACKENDS)
