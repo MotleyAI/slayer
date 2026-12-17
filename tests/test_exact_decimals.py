@@ -248,6 +248,8 @@ class TestTyping:
     ("round(big.small / big.qty, 9)", DEC), ("round(big.small / big.qty, 10)", FLOAT),
     ("round(big.small / 3, big.qty)", FLOAT), ("round(big.qty / 3, 2)", FLOAT), ("round(big.ratio / 3, 2)", FLOAT),
     ("trunc(big.small / big.qty, 10)", FLOAT), ("trunc(big.small / 3, big.qty)", FLOAT), ("trunc(big.small / 3, -2)", DEC),
+    ("round(big.small, big.qty)", FLOAT), ("trunc(big.small, big.qty)", FLOAT), ("round(big.small, -1)", DEC),
+    ("round(big.small, CAST(1 AS INTEGER))", DEC), ("trunc(big.small, CAST(-1 AS BIGINT))", DEC),
 ])
 def test_the_type_is_the_same_on_every_dialect(dialect: str, expression: str, expected: DataType) -> None:
     assert planned_type(expression, dialect=dialect) is expected
@@ -360,6 +362,41 @@ class TestRoundedQuotient:
         value, typed = await row_value(engine, f"{function}(big.small / 3, big.qty)")
         assert typed is FLOAT
         assert isinstance(value, float)
+
+
+class TestDigits:
+    @pytest.mark.parametrize(("function", "expected"), [("round", 3.3), ("trunc", 3.3)])
+    async def test_digits_from_a_column_read_the_decimal_as_a_float(
+            self, engine: SlayerQueryEngine, function: str, expected: float) -> None:
+        value, typed = await row_value(engine, f"{function}(big.small, big.qty - 3)")
+        assert typed is FLOAT
+        assert isinstance(value, float), value
+        assert value == pytest.approx(expected)
+
+    @pytest.mark.parametrize(("expression", "expected"), [
+        ("round(big.small, CAST(1 AS INTEGER))", "3.3"), ("trunc(big.small, CAST(1 AS BIGINT))", "3.3"),
+        ("round(big.small, CAST(-1 AS INTEGER))", "0"),
+    ])
+    async def test_a_cast_literal_digit_count_is_exact(self, engine: SlayerQueryEngine, expression: str,
+                                                       expected: str) -> None:
+        value, typed = await row_value(engine, expression)
+        assert typed is DEC
+        assert_decimal(value, expected)
+
+
+async def test_a_duckdb_divisor_rounding_to_zero_is_an_error() -> None:
+    query = q(dimensions=[d("round(big.small / 0.00000000002, 0)")], filters=["big.id = 'B'"])
+    async with big_engine("duckdb") as eng:
+        with pytest.raises((SlayerError, DBAPIError)) as info:
+            await eng.execute(query)
+    assert "rounds to 0" in str(info.value), str(info.value)
+
+
+async def test_a_sqlite_divisor_past_ten_digits_is_exact() -> None:
+    async with big_engine("sqlite") as eng:
+        value, typed = await row_value(eng, "round(big.small / 0.00000000002, 0)")
+    assert typed is DEC
+    assert_decimal(value, "166500000000")
 
 
 # --------------------------------------------------------------------------- #

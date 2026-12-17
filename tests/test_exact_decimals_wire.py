@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import struct
 from collections.abc import Iterator
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,9 @@ import pyarrow as pa
 import pytest
 
 from slayer.core.enums import DataType
+from slayer.core.errors import WireDecimalRangeError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.flight.handlers import _fixed_decimal as fixed_decimal
 from slayer.pg_facade.protocol import OID_FLOAT8, OID_NUMERIC, OID_TEXT
 from slayer.pg_facade.types import value_from_binary, value_to_binary, value_to_text
 from slayer.storage.yaml_storage import YAMLStorage
@@ -149,10 +152,38 @@ def test_a_list_of_decimals_travels_as_its_json_text(servers: Servers) -> None:
     assert _decimal_list(table.column("c").to_pylist()[0]) == expected
 
 
-@pytest.mark.parametrize("text", ["12345678901234567.3000000006", "0", "-0.13", "10.00", "0.0001", "1E+30"])
+@pytest.mark.parametrize("text", ["12345678901234567.3000000006", "0", "-0.13", "10.00", "0.0001", "1E+30",
+                                  "Infinity", "-Infinity", "9" * 4301, "-0." + "1" * 5000],
+                         ids=lambda text: text if len(text) < 40 else f"{len(text)}-chars")
 def test_binary_numeric_keeps_the_value(text: str) -> None:
     value = Decimal(text)
     assert value_from_binary(value_to_binary(value, OID_NUMERIC) or b"", OID_NUMERIC) == value
+
+
+def test_binary_numeric_keeps_nan_apart_from_infinity() -> None:
+    signs = {text: struct.unpack_from(">H", value_to_binary(Decimal(text), OID_NUMERIC) or b"", 4)[0]
+             for text in ("NaN", "Infinity", "-Infinity")}
+    assert signs == {"NaN": 0xC000, "Infinity": 0xD000, "-Infinity": 0xF000}
+    assert value_from_binary(value_to_binary(Decimal("NaN"), OID_NUMERIC) or b"", OID_NUMERIC).is_nan()
+
+
+@pytest.mark.parametrize("text", ["1E70", "-1E+100", "100000000000000000000000000000"])
+def test_flight_refuses_a_value_past_its_integer_digits(text: str) -> None:
+    value = Decimal(text)
+    with pytest.raises(WireDecimalRangeError):
+        fixed_decimal(value, column="c")
+
+
+def test_flight_keeps_the_widest_value_under_a_narrow_context() -> None:
+    widest = Decimal("9" * 29)
+    with localcontext(prec=28):
+        assert fixed_decimal(widest, column="c") == widest
+
+
+def test_a_catalog_query_rounds_at_nine_digits(servers: Servers) -> None:
+    table = _flight(servers, "SELECT CAST(1.1234567891 AS DECIMAL(20,10)) AS n FROM pg_catalog.pg_type LIMIT 1")
+    assert table.schema.field("n").type == DECIMAL_128
+    assert str(table.column("n").to_pylist()[0]) == "1.123456789"
 
 
 def test_text_numeric_has_no_exponent() -> None:

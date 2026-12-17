@@ -112,7 +112,8 @@ def test_decimal_and_timestamp_columns_keep_their_native_types(servers: Servers,
     rows = {r[0]: r[1:] for r in _read(wire, servers, "SELECT id, price, ts FROM things")}
     for thing in THINGS:
         price, ts = rows[thing["id"]]
-        assert price == (None if thing["price"] is None else pytest.approx(float(thing["price"])))
+        assert price == thing["price"]
+        assert price is None or isinstance(price, Decimal)
         assert ts == thing["ts"]
         assert ts is None or isinstance(ts, dt.datetime)
 

@@ -27,6 +27,7 @@ from slayer.core.errors import ServerVersionError
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.base import (
     AngleFn,
+    DecimalArithmeticOp,
     NativeFn,
     LIST_ELEMENT,
     LIST_POSITION,
@@ -528,7 +529,7 @@ class ClickhouseDialect(SqlDialect):
         """A bare fractional literal is a Float64: the decimal is read from its text."""
         return self.build_cast(lit(format(value, "f")), exp.DataType.build(_decimal_type_text(value)))
 
-    def build_decimal_arithmetic(self, op: str, operands: Sequence[Expression]) -> Optional[Expression]:
+    def build_decimal_arithmetic(self, op: DecimalArithmeticOp, operands: Sequence[Expression]) -> Optional[Expression]:
         """A product is widened to Decimal256 (its scale kept), else it wraps silently; a remainder takes operands of
         one scale (``14.34 % 3`` is 0 otherwise)."""
         if op == "*" and len(operands) > 1:

@@ -10,11 +10,12 @@ from typing import Any, Optional
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.core.models import Aggregation, DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._exact_decimal_fixtures import (
-    BY_ROW, DEC, FLOAT, INT, SUM_AMOUNT, assert_decimal, big_engine, filtered_ids, m, q, row_value, table_engine,
+    BY_ROW, DEC, FLOAT, INT, SUM_AMOUNT, assert_decimal, big_dataset, big_engine, filtered_ids, m, q, row_value,
+    table_engine,
 )
 
 STRING = DataType.STRING
@@ -211,6 +212,30 @@ async def test_a_decimal_operand_of_a_float_operation(engine: SlayerQueryEngine,
     assert typed is FLOAT
     assert isinstance(value, float), value
     assert value == pytest.approx(expected), value
+
+
+_CUSTOM = [Aggregation(name="share_above", expression="AVG(CASE WHEN {value} > {threshold} THEN 1.0 ELSE 0 END)"),
+           Aggregation(name="geomean", expression="EXP(AVG(LN({value})))")]
+_CUSTOM_METRICS = [m("share_above(big.small, threshold=2.5)", "s"), m("geomean(big.small)", "g")]
+
+
+async def test_a_custom_aggregation_reads_the_decimal_as_a_number() -> None:
+    dataset = big_dataset(aggregations=_CUSTOM)
+    async with big_engine("sqlite", dataset=dataset) as lite, big_engine("duckdb", dataset=dataset) as duck:
+        got = one_row(await lite.execute(q(metrics=_CUSTOM_METRICS)))
+        want = one_row(await duck.execute(q(metrics=_CUSTOM_METRICS)))
+    assert got == {k: pytest.approx(float(v)) for k, v in want.items()}
+    assert got["s"] == pytest.approx(2 / 3)
+
+
+@pytest.mark.parametrize(("expression", "expected"), [
+    ("greatest(big.small, 5)", "5"), ("least(big.small, 5)", "3.33"), ("greatest(big.small, big.qty)", "4"),
+])
+async def test_a_decimal_greatest_compares_an_integer_as_a_number(engine: SlayerQueryEngine, expression: str,
+                                                                  expected: str) -> None:
+    value, typed = await row_value(engine, expression)
+    assert typed is DEC
+    assert_decimal(value, expected)
 
 
 # --------------------------------------------------------------------------- #

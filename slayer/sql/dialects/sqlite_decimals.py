@@ -87,7 +87,8 @@ def quotient(a: Any, b: Any, n: Any, truncate: Any) -> Optional[str]:
     if not truncate and 2 * rest >= exact.denominator:
         whole += 1
     units = -whole if exact < 0 else whole
-    return decimal_text(Decimal(units).scaleb(-digits))
+    with localcontext(_CONTEXT):
+        return decimal_text(Decimal(units).scaleb(-digits))
 
 
 def cast_decimal(value: Any, precision: Any, scale: Any) -> Optional[str]:

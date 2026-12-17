@@ -107,3 +107,38 @@ async def test_a_clickhouse_remainder_takes_operands_of_one_scale() -> None:
     assert mod is not None, sql
     assert mod.this.find(exp.Column) is not None, sql
     assert mod.expression.find(exp.Column) is not None, sql
+
+
+async def test_a_fractional_literal_in_a_float_operation_stays_bare_on_sqlite() -> None:
+    sql = await emit(q(dimensions=[d("big.ratio * 0.4")]), dialect="sqlite")
+    literals = [lit for lit in tree(sql, dialect="sqlite").find_all(exp.Literal) if lit.name == "0.4"]
+    assert literals, sql
+    assert not any(isinstance(lit.parent, exp.Cast) for lit in literals), sql
+
+
+@pytest.mark.parametrize("dialect", ["bigquery", "clickhouse", "sqlite"])
+@pytest.mark.parametrize("expression", ["coalesce(big.small, 0.1)", "greatest(big.small, 0.1)"])
+async def test_a_decimal_conditional_writes_its_fractional_literal_exactly(dialect: str, expression: str) -> None:
+    sql = await emit(q(dimensions=[d(expression)]), dialect=dialect)
+    parsed = tree(sql, dialect=dialect)
+    assert [lit for lit in parsed.find_all(exp.Literal) if lit.is_string and lit.name == "0.1"], sql
+    assert not [lit for lit in parsed.find_all(exp.Literal) if not lit.is_string and lit.name == "0.1"], sql
+
+
+@pytest.mark.parametrize("dialect", ["bigquery", "clickhouse", "sqlite"])
+async def test_in_members_beside_a_decimal_are_exact(dialect: str) -> None:
+    sql = await emit(q(dimensions=["big.id"], filters=["big.small IN (0.12345678901234567890, 3)"]), dialect=dialect)
+    parsed = tree(sql, dialect=dialect)
+    assert [lit for lit in parsed.find_all(exp.Literal) if lit.is_string and lit.name == "0.12345678901234567890"], sql
+
+
+async def test_a_quotient_digit_count_is_bounded() -> None:
+    sql = await emit(q(metrics=[m("round(sum(big.small) / 3, -1000000000)")]), dialect="sqlite")
+    assert "1000000000" not in sql, sql
+    assert "-131073" in sql, sql
+
+
+@pytest.mark.parametrize("dialect", TIER1)
+async def test_a_small_fractional_literal_is_written_positionally(dialect: str) -> None:
+    sql = await emit(q(metrics=[m("sum(big.qty * 0.0000001)")]), dialect=dialect)
+    assert "E-" not in sql.upper(), sql

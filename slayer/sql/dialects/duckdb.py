@@ -266,8 +266,9 @@ class DuckdbDialect(SqlDialect):
     def build_decimal_quotient(
         self, dividend: Expression, divisor: Expression, *, digits: int, truncate: bool,
     ) -> Expression:
-        """Exact: both operands scaled to 128-bit integers (``DECIMAL / n`` is a DOUBLE here), divided once, the
-        remainder deciding the rounding."""
+        """Exact: both operands scaled to 128-bit integers (``DECIMAL / n`` is a DOUBLE here) at
+        ``QUOTIENT_GUARD_DIGITS`` fractional digits, divided once, the remainder deciding the rounding; a nonzero
+        divisor that rounds to 0 there is an error, not NULL."""
         def scaled(value: Expression, power: int) -> Expression:
             wide = exp.Cast(this=value, to=exp.DataType.build(f"DECIMAL(38, {QUOTIENT_GUARD_DIGITS})"))
             whole = exp.Cast(this=exp.Mul(this=wide, expression=lit(10 ** QUOTIENT_GUARD_DIGITS)),
@@ -275,7 +276,11 @@ class DuckdbDialect(SqlDialect):
             return exp.Mul(this=whole, expression=lit(10 ** power)) if power else whole
 
         top = scaled(dividend, max(digits, 0))
-        bottom = exp.Nullif(this=scaled(divisor, max(-digits, 0)), expression=lit(0))
+        bottom = case(
+            (exp.EQ(this=divisor.copy(), expression=lit(0)), exp.Null()),
+            (exp.EQ(this=scaled(divisor.copy(), 0), expression=lit(0)), anon("ERROR", exp.Literal.string(
+                f"a rounded quotient's divisor rounds to 0 at {QUOTIENT_GUARD_DIGITS} fractional digits"))),
+            default=scaled(divisor, max(-digits, 0)))
         quotient: Expression = exp.IntDiv(this=top, expression=bottom)
         if not truncate:
             half = exp.GTE(this=exp.Mul(this=lit(2), expression=exp.Abs(this=exp.Mod(

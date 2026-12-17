@@ -27,7 +27,7 @@ from slayer.core.enums import (
 )
 from slayer.core.errors import ArrayAggUnsupportedError
 from slayer.core.models import VALUE_PLACEHOLDER, reserved_value_param_message
-from slayer.sql.dialects.base import ArrayAggOrder, SqlDialect, is_stat_agg1, is_stat_agg2
+from slayer.sql.dialects.base import ArrayAggOrder, SqlDialect, is_decimal_aggregate, is_stat_agg1, is_stat_agg2
 from slayer.sql.render.row_expr import data_type_target, int_value
 from slayer.sql.sql_template import SqlTemplateError, sql_template
 
@@ -157,10 +157,10 @@ def apply_aggregate(
     if entry.dispatch == DISPATCH_DISTINCT and input_type is DataType.ARRAY:
         return entry.node_class(this=exp.Distinct(expressions=[dialect.build_list_key(value)]))
     read = aggregate_input(value=value, aggregation=entry.name, input_type=input_type, dialect=dialect)
-    if input_type is DataType.DECIMAL and entry.name in _EXACT_AGGREGATIONS:
+    base = entry.name.removesuffix("_distinct")
+    if input_type is DataType.DECIMAL and entry.name in _EXACT_AGGREGATIONS and is_decimal_aggregate(base):
         exact = dialect.build_decimal_aggregate(
-            entry.name.removesuffix("_distinct"),
-            exp.Distinct(expressions=[read]) if entry.dispatch == DISPATCH_DISTINCT else read)
+            base, exp.Distinct(expressions=[read]) if entry.dispatch == DISPATCH_DISTINCT else read)
         if exact is not None:
             return exact
     fractional = entry.node_class is exp.Avg and dialect.fractional_avg(input_type)
@@ -261,6 +261,15 @@ def _read_value(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
                            dialect=dialect)
 
 
+def _expression_value(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
+    """``{value}`` of an expression aggregation: a ``Decimal`` as the dialect's float, since the author's SQL is
+    not routed through its decimal operations."""
+    value = _read_value(spec, dialect=dialect)
+    if spec.input_type is DataType.DECIMAL and not isinstance(value, exp.Literal):
+        return dialect.decimal_as_float(value)
+    return value
+
+
 def _expression_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expression:
     agg_name = spec.aggregation
     if spec.expression is None:
@@ -278,7 +287,7 @@ def _expression_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expres
         name: _param(spec, name) for name in template.placeholder_names if name != VALUE_PLACEHOLDER
     }
     # A source ``DatasetField.filter`` is already baked into the value.
-    bindings[VALUE_PLACEHOLDER] = exp.Star() if spec.value is None else _read_value(spec, dialect=dialect)
+    bindings[VALUE_PLACEHOLDER] = exp.Star() if spec.value is None else _expression_value(spec, dialect=dialect)
     try:
         return template.render(bindings)
     except SqlTemplateError as e:

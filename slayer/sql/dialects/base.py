@@ -142,6 +142,28 @@ def literal_int(node: Expression) -> Optional[int]:
     return -value if negative else value
 
 
+DecimalArithmeticOp = Literal["+", "-", "*", "%"]
+DecimalComparisonOp = Literal["=", "==", "!=", "<>", "<", "<=", ">", ">=", "is distinct from", "is not distinct from"]
+DecimalScalarName = Literal["abs", "ceil", "ceiling", "floor", "round", "trunc", "mod"]
+DecimalAggregateName = Literal["sum", "min", "max"]
+
+
+def is_decimal_arithmetic_op(op: str) -> TypeGuard[DecimalArithmeticOp]:
+    return op in get_args(DecimalArithmeticOp)
+
+
+def is_decimal_comparison_op(op: str) -> TypeGuard[DecimalComparisonOp]:
+    return op in get_args(DecimalComparisonOp)
+
+
+def is_decimal_scalar(name: str) -> TypeGuard[DecimalScalarName]:
+    return name in get_args(DecimalScalarName)
+
+
+def is_decimal_aggregate(name: str) -> TypeGuard[DecimalAggregateName]:
+    return name in get_args(DecimalAggregateName)
+
+
 StatAgg1Name = Literal["stddev_samp", "stddev_pop", "var_samp", "var_pop"]
 StatAgg2Name = Literal["corr", "covar_samp", "covar_pop"]
 
@@ -989,8 +1011,6 @@ def stating_nulls(tree: Expression, *, dialect: "SqlDialect") -> Expression:
 
 
 #: The call a window applies, by its function (statistics through ``build_stat_agg_1arg``).
-#: Windows whose value is one of their first argument's (or their sum): exact over a ``Decimal``.
-_EXACT_WINDOWS = frozenset({"sum", "min", "max"})
 #: Windows computing a fraction: a ``Decimal`` argument reads as a ``Float``.
 _FLOAT_WINDOWS = frozenset({"avg", "median", "percentile_cont"})
 _WINDOW_CALLS: dict[str, Callable[[list[Expression]], Expression]] = {
@@ -1370,19 +1390,21 @@ class SqlDialect(BaseModel):
         """A ``Decimal`` operand of an operation typed ``Float``."""
         return value
 
-    def build_decimal_arithmetic(self, op: str, operands: Sequence[Expression]) -> Optional[Expression]:  # NOSONAR(S1172) — hook signature
+    def build_decimal_arithmetic(self, op: DecimalArithmeticOp, operands: Sequence[Expression]) -> Optional[Expression]:  # NOSONAR(S1172) — hook signature
         """``+ - * %`` (and unary ``-``) typed ``Decimal``."""
         return None
 
-    def build_decimal_comparison(self, op: str, left: Expression, right: Expression) -> Optional[Expression]:  # NOSONAR(S1172) — hook signature
+    def build_decimal_comparison(  # NOSONAR(S1172) — hook signature
+        self, op: DecimalComparisonOp, left: Expression, right: Expression,
+    ) -> Optional[Expression]:
         """A comparison with a ``Decimal`` operand."""
         return None
 
-    def build_decimal_scalar(self, name: str, args: Sequence[Expression]) -> Optional[Expression]:
+    def build_decimal_scalar(self, name: DecimalScalarName, args: Sequence[Expression]) -> Optional[Expression]:
         """``abs`` / ``ceil`` / ``floor`` / ``round`` / ``trunc`` / ``mod`` typed ``Decimal``."""
         return self.build_decimal_arithmetic("%", args) if name == "mod" else None
 
-    def build_decimal_aggregate(self, name: str, value: Expression) -> Optional[Expression]:  # NOSONAR(S1172) — hook signature
+    def build_decimal_aggregate(self, name: DecimalAggregateName, value: Expression) -> Optional[Expression]:  # NOSONAR(S1172) — hook signature
         """``sum`` / ``min`` / ``max`` over a ``Decimal``, as an aggregate and under ``OVER``."""
         return None
 
@@ -2029,7 +2051,7 @@ class SqlDialect(BaseModel):
                 "windows it.",
             )
         if input_type is DataType.DECIMAL and args:
-            exact = self.build_decimal_aggregate(function, args[0]) if function in _EXACT_WINDOWS else None
+            exact = self.build_decimal_aggregate(function, args[0]) if is_decimal_aggregate(function) else None
             if exact is not None:
                 return exact
             if function in _FLOAT_WINDOWS or function in _WINDOW_STATS:

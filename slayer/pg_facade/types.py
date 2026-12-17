@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import struct
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
@@ -182,24 +183,8 @@ def value_to_binary(value: Any, oid: int) -> bytes | None:
         return _array_binary(value, _VECTOR_ELEMENTS[oid], lower=0)
     if oid in _BINARY_FORMATS:
         return struct.pack(_BINARY_FORMATS[oid], value)
-    if oid == OID_INT8:
-        return struct.pack(">q", int(value))
-    if oid == OID_FLOAT8:
-        return struct.pack(">d", float(value))
-    if oid == OID_NUMERIC:
-        return _numeric_to_binary(value if isinstance(value, Decimal) else Decimal(str(value)))
-    if oid == OID_TIMESTAMPTZ:
-        return value_to_binary(value, OID_TIMESTAMP)
-    if oid == OID_BOOL:
-        return b"\x01" if value else b"\x00"
-    if oid == OID_DATE:
-        return struct.pack(">i", (_as_date(value) - _PG_EPOCH_DATE).days)
-    if oid == OID_TIMESTAMP:
-        delta = _as_naive_datetime(value) - _PG_EPOCH_DATETIME
-        micros = (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
-        return struct.pack(">q", micros)
-    if oid == OID_TIME:
-        return struct.pack(">q", _time_micros(_as_time(value)))
+    if oid in _BINARY_ENCODERS:
+        return _BINARY_ENCODERS[oid](value)
     # OID_TEXT and any fallback → UTF-8 text bytes (same as text format).
     text = value_to_text(value)
     return text if text is not None else b""
@@ -207,6 +192,24 @@ def value_to_binary(value: Any, oid: int) -> bytes | None:
 
 #: The binary form of each fixed-size catalog type.
 _BINARY_FORMATS = {OID_INT2: ">h", OID_INT4: ">i", OID_OID: ">I", OID_XID: ">I", OID_REGPROC: ">I", OID_FLOAT4: ">f"}
+
+
+def _timestamp_binary(value: Any) -> bytes:
+    delta = _as_naive_datetime(value) - _PG_EPOCH_DATETIME
+    return struct.pack(">q", (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds)
+
+
+#: The binary encoder of each other scalar type.
+_BINARY_ENCODERS: dict[int, Callable[[Any], bytes]] = {
+    OID_INT8: lambda v: struct.pack(">q", int(v)),
+    OID_FLOAT8: lambda v: struct.pack(">d", float(v)),
+    OID_NUMERIC: lambda v: _numeric_to_binary(v if isinstance(v, Decimal) else Decimal(str(v))),
+    OID_TIMESTAMP: _timestamp_binary,
+    OID_TIMESTAMPTZ: _timestamp_binary,
+    OID_BOOL: lambda v: b"\x01" if v else b"\x00",
+    OID_DATE: lambda v: struct.pack(">i", (_as_date(v) - _PG_EPOCH_DATE).days),
+    OID_TIME: lambda v: struct.pack(">q", _time_micros(_as_time(v))),
+}
 
 
 def _array_binary(values: Any, element: int, *, lower: int = 1) -> bytes:
@@ -253,7 +256,10 @@ _INTEGER_FORMATS = {OID_INT2: ">h", OID_INT4: ">i", OID_INT8: ">q", OID_OID: ">I
 _FLOAT_FORMATS = {OID_FLOAT4: ">f", OID_FLOAT8: ">d"}
 #: Names of common types no bound value is read from.
 _UNREAD_TYPE_NAMES = {17: "bytea", 114: "json", 3802: "jsonb", 2950: "uuid", 1186: "interval", 1266: "timetz"}
-_NUMERIC_NEGATIVE, _NUMERIC_NAN = 0x4000, 0xC000
+_NUMERIC_NEGATIVE, _NUMERIC_NAN, _NUMERIC_PINF, _NUMERIC_NINF = 0x4000, 0xC000, 0xD000, 0xF000
+#: The sign word of each special value.
+_NUMERIC_SPECIALS = {_NUMERIC_NAN: Decimal("NaN"), _NUMERIC_PINF: Decimal("Infinity"),
+                     _NUMERIC_NINF: Decimal("-Infinity")}
 
 
 def is_text_oid(oid: int) -> bool:
@@ -377,16 +383,17 @@ def _boolean_from_text(text: str) -> bool:
 
 def _numeric_to_binary(value: Decimal) -> bytes:
     """Postgres binary ``numeric`` of ``value``: base-10000 digits, the first worth ``10000 ** weight``."""
-    if not value.is_finite():
+    if value.is_nan():
         return struct.pack(">hhHh", 0, 0, _NUMERIC_NAN, 0)
+    if value.is_infinite():
+        return struct.pack(">hhHh", 0, 0, _NUMERIC_NINF if value.is_signed() else _NUMERIC_PINF, 0)
     sign, digits, exponent = value.as_tuple()
     assert isinstance(exponent, int)
     aligned = exponent - exponent % 4
-    coefficient = int("".join(map(str, digits)) or "0") * 10 ** (exponent - aligned)
-    groups: list[int] = []
-    while coefficient:
-        coefficient, group = divmod(coefficient, 10000)
-        groups.insert(0, group)
+    # Grouped as text: ``int`` of a coefficient past 4300 digits is refused.
+    text = ("".join(map(str, digits)) + "0" * (exponent - aligned)).lstrip("0")
+    text = text.zfill(-(-len(text) // 4) * 4)
+    groups = [int(text[at:at + 4]) for at in range(0, len(text), 4)]
     weight = len(groups) - 1 + aligned // 4
     while groups and groups[-1] == 0:
         groups.pop()
@@ -398,14 +405,11 @@ def _numeric_to_binary(value: Decimal) -> bytes:
 def _numeric_from_binary(buf: bytes) -> Decimal:
     """Postgres binary ``numeric``: base-10000 digits, the first worth ``10000 ** weight``."""
     count, weight, sign, _scale = struct.unpack_from(">hhHh", buf, 0)
-    if sign == _NUMERIC_NAN:
-        return Decimal("NaN")
-    coefficient = 0
-    for digit in struct.unpack_from(f">{count}h", buf, 8):
-        coefficient = coefficient * 10000 + digit
+    if sign in _NUMERIC_SPECIALS:
+        return _NUMERIC_SPECIALS[sign]
+    digits = "".join(f"{group:04d}" for group in struct.unpack_from(f">{count}h", buf, 8)).lstrip("0") or "0"
     # Built from its digits: Decimal arithmetic would round to the context's precision.
-    return Decimal((int(sign == _NUMERIC_NEGATIVE), tuple(int(c) for c in str(coefficient)),
-                    4 * (weight - count + 1)))
+    return Decimal((int(sign == _NUMERIC_NEGATIVE), tuple(int(c) for c in digits), 4 * (weight - count + 1)))
 
 
 def value_from_binary(buf: bytes, oid: int) -> Any:

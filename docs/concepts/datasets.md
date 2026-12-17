@@ -142,13 +142,13 @@ A field with no explicit `allowed_aggregations` whitelist gets a default set bas
 
 A `Decimal` value is never computed through a float, on every database, SQLite included:
 
-- `+`, `-`, `*`, `%`, `sum`, `min`, `max`, `first`, `last`, `percentile_disc`, `cumsum`, `change`, `abs`, `ceil`, `floor`, `round`, `trunc` and `mod` over a `Decimal` are `Decimal`; an `Integer` beside a `Decimal` is `Decimal`, and anything beside a `Float` is `Float`.
+- `+`, `-`, `*`, `%`, `sum`, `min`, `max`, `first`, `last`, `percentile_disc`, `cumsum`, `change`, `abs`, `ceil`, `floor`, `round` and `trunc` with literal digits, and `mod` over a `Decimal` are `Decimal` (`round` and `trunc` by any other digits are `Float`); an `Integer` beside a `Decimal` is `Decimal`, and anything beside a `Float` is `Float`.
 - A quotient `/`, `avg`, `weighted_avg`, `median`, `percentile`, `change_pct` and the statistical aggregates are `Float`.
 - A numeric literal with a fraction (`1.5`) is `Decimal`, so `quantity * 1.5` is `Decimal`; a whole-number literal (`1`, `1.0`, `1e3`) is `Integer`.
-- `round(a / b, n)` and `trunc(a / b, n)` over `Integer` / `Decimal` operands, at least one `Decimal`, with a literal `n` no greater than 9, are `Decimal`: the quotient is computed in decimal and rounded once (on SQLite and DuckDB exactly, elsewhere carried to `n + 10` fractional digits first).
+- `round(a / b, n)` and `trunc(a / b, n)` over `Integer` / `Decimal` operands, at least one `Decimal`, with a literal `n` no greater than 9, are `Decimal`: the quotient is computed in decimal and rounded once (on SQLite exactly, on DuckDB exactly for operands with at most 10 fractional digits, elsewhere carried to `n + 10` fractional digits first).
 - A metric declared `"datatype": "Decimal"` over a non-decimal value is cast to a decimal of precision 38 and scale 9 (BigQuery `NUMERIC`), rounding half away from zero.
 
-A result is exact while it fits the database's decimal type; an overflow the database reports is the query's error. SQLite holds a `Decimal` as decimal text and computes it with functions SLayer registers on the connection; text that is not a number reads as NULL.
+A result is exact while it fits the database's decimal type; an overflow the database reports is the query's error. SQLite holds a `Decimal` as decimal text and computes it with functions SLayer registers on the connection; text that is not a number reads as NULL. A `Decimal` that a custom aggregation's expression reads as `{value}` is read there as a floating-point number, since the expression is the author's SQL; a custom aggregation typed `Decimal` returns its value as a decimal.
 
 A boolean is its integer (true 1, false 0, NULL ignored) inside every numeric aggregation, so `sum` counts the true rows, `avg` is their share (formatted as a percentage), and `min` / `max` stay boolean.
 

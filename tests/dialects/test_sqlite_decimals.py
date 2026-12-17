@@ -11,16 +11,16 @@ from typing import Any
 import pytest
 
 from slayer.sql.dialects.sqlite_decimals import DECIMAL_COLLATION, register_decimal_functions
+from slayer.storage.sqlite_conn import open_connection
 
 BIG = "12345678901234567.0000000001"
 
 
 @pytest.fixture
 def conn() -> Iterator[sqlite3.Connection]:
-    connection = sqlite3.connect(":memory:")
-    register_decimal_functions(connection)
-    yield connection
-    connection.close()
+    with open_connection(":memory:") as connection:
+        register_decimal_functions(connection)
+        yield connection
 
 
 def scalar(conn: sqlite3.Connection, sql: str, *params: Any) -> Any:
@@ -45,6 +45,7 @@ def scalar(conn: sqlite3.Connection, sql: str, *params: Any) -> Any:
     ("slayer_dec_quotient(?, ?, ?, ?)", (124999999, 1000000000, 2, 0), "0.12"),
     ("slayer_dec_quotient(?, ?, ?, ?)", (-1, 8, 2, 1), "-0.12"), ("slayer_dec_quotient(?, ?, ?, ?)", (1, 0, 2, 0), None),
     ("slayer_dec_quotient(?, ?, ?, ?)", ("12345678901234567.3000000006", 3, -1, 0), "4115226300411520"),
+    ("slayer_dec_quotient(?, ?, ?, ?)", ("100000000000000000000", 3, 9, 0), "33333333333333333333.333333333"),
 ])
 def test_scalar_functions(conn: sqlite3.Connection, sql: str, params: tuple, expected: Any) -> None:
     assert scalar(conn, sql, *params) == expected

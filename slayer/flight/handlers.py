@@ -37,6 +37,7 @@ from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_pa
 from slayer.facade.catalog import CATALOG_NAME, FacadeField, FacadeTable, Reading, primary_key_name, read_store
 from slayer.facade.catalog_sql import executor_for, measure_type_name
 from slayer.facade.datatypes import datatype_to_jdbc
+from slayer.facade.rows import RowBatch
 from slayer.facade.statements import DEFAULT_CONFORMANCE, conformance_value
 from slayer.facade.translator import (
     DataStatement,
@@ -135,11 +136,27 @@ _DECIMAL_LIMIT = decimal.Decimal(10) ** (DECIMAL_PRECISION - DECIMAL_SCALE)
 def _fixed_decimal(value: object, *, column: str) -> decimal.Decimal:
     """A ``Decimal`` cell rounded half away from zero to the wire's scale; too wide a value is refused."""
     exact = value if isinstance(value, decimal.Decimal) else decimal.Decimal(str(value))
-    with decimal.localcontext(prec=DECIMAL_PRECISION + 40):
-        fitted = exact.quantize(_DECIMAL_QUANTUM, rounding=decimal.ROUND_HALF_UP)
-    if abs(fitted) >= _DECIMAL_LIMIT:
+    # ``copy_abs`` ignores the context's precision; a value past the limit is refused before ``quantize`` can trap.
+    fitted = exact
+    if exact.copy_abs() < _DECIMAL_LIMIT:
+        with decimal.localcontext(prec=DECIMAL_PRECISION + 40):
+            fitted = exact.quantize(_DECIMAL_QUANTUM, rounding=decimal.ROUND_HALF_UP)
+    if fitted.copy_abs() >= _DECIMAL_LIMIT:
         raise WireDecimalRangeError(column=column, value=str(exact), wire="Arrow decimal128(38, 9)",
                                     integer_digits=DECIMAL_PRECISION - DECIMAL_SCALE)
+    return fitted
+
+
+def _fitted_batch(batch: RowBatch) -> RowBatch:
+    """``batch`` with each ``Decimal`` cell fitted to the wire's scale, its positional row keys kept."""
+    keys: list[str] = getattr(batch, "_row_keys", None) or [c.name for c in batch.columns]
+    decimals = [(key, c.name) for key, c in zip(keys, batch.columns) if c.type.kind is TypeKind.DECIMAL]
+    if not decimals:
+        return batch
+    rows = [{**row, **{key: None if row.get(key) is None else _fixed_decimal(row[key], column=name)
+                       for key, name in decimals}} for row in batch.rows]
+    fitted = RowBatch(columns=batch.columns, rows=rows)
+    object.__setattr__(fitted, "_row_keys", keys)
     return fitted
 
 
@@ -466,7 +483,7 @@ class FlightHandlers:
             return fl.RecordBatchStream(self._execute(result.sql, reading, values=values, conformance=conformance))  # pyright: ignore[reportPrivateImportUsage]
         if isinstance(result, (ProbeResult, InfoSchemaResult, PgCatalogResult)):
             usage_reporting.record(surface="flight", token="probe")
-            return fl.RecordBatchStream(row_batch_to_arrow(result.batch))  # pyright: ignore[reportPrivateImportUsage]
+            return fl.RecordBatchStream(row_batch_to_arrow(_fitted_batch(result.batch)))  # pyright: ignore[reportPrivateImportUsage]
         return fl.RecordBatchStream(pa.Table.from_pylist([]))  # a no-op  # pyright: ignore[reportPrivateImportUsage]
 
     def handle_create_prepared_statement(self, cmd: "fsql_pb.ActionCreatePreparedStatementRequest", *,  # pyright: ignore[reportAttributeAccessIssue]
@@ -519,7 +536,7 @@ class FlightHandlers:
         if isinstance(result, DataStatement):
             return self._described(result.sql, reading, conformance=conformance)
         if isinstance(result, (ProbeResult, InfoSchemaResult, PgCatalogResult)):
-            return row_batch_to_arrow(result.batch).schema
+            return row_batch_to_arrow(_fitted_batch(result.batch)).schema
         return pa.schema([])  # a no-op
 
     def _parameter_schema(self, sql: str, *, conformance: str | None) -> pa.Schema:

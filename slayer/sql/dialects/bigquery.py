@@ -451,7 +451,7 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     def exact_decimal_literal(self, literal: Expression, value: Decimal) -> Expression:
         """A bare fractional literal is a FLOAT64: the decimal is read from its text, ``BIGNUMERIC`` past
         ``NUMERIC``'s digits."""
-        sign, digits, exponent = value.as_tuple()
+        _, digits, exponent = value.as_tuple()
         scale = max(-int(exponent), 0)
         wide = scale > _NUMERIC_SCALE or len(digits) - scale > _NUMERIC_INTEGER_DIGITS
         return self.build_cast(lit(format(value, "f")), _BIGNUMERIC.copy() if wide else _NUMERIC.copy())

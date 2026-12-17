@@ -37,7 +37,7 @@ A value's type SHALL be derived as follows, the same on every dialect:
 - `+`, `-`, `*` and `%` over `Integer`, `Boolean` and `Decimal` operands with a `Decimal` among them SHALL be `Decimal`; with a `Float` operand the result SHALL be `Float`.
 - `/` SHALL be `Float`, whatever its operands, save the rounded quotient of "A rounded quotient of exact numbers is computed in decimal".
 - `sum`, `min`, `max`, `first`, `last` and `percentile_disc` over a `Decimal` SHALL be `Decimal`, as an aggregate, partitioned, and under a window; so SHALL `cumsum` and `change` over a `Decimal`.
-- `abs`, `ceil`, `floor`, `round`, `trunc` and `mod` whose first operand is `Decimal` SHALL be `Decimal`.
+- `abs`, `ceil`, `floor` and `mod` whose first operand is `Decimal`, and `round` and `trunc` whose first operand is `Decimal` and whose digits are absent, an integer literal, or an integer literal cast to an integer type, SHALL be `Decimal`; with any other digits, `round` and `trunc` SHALL be `Float`.
 - `avg`, `weighted_avg`, `median`, an interpolating `percentile`, `change_pct`, `stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`, `corr`, `covar_samp` and `covar_pop` SHALL be `Float`, also over a `Decimal`.
 - `collect` over a `Decimal` SHALL be a list of `Decimal`.
 - A value-returning conditional SHALL join its branches as `queries/mixed-type-coercion` states: `Integer` and `Decimal` to `Decimal`, any number beside a `Float` to `Float`.
@@ -101,7 +101,7 @@ A declared datatype of `Decimal` (a query metric entry's `datatype`, else the sa
 
 ### Requirement: A rounded quotient of exact numbers is computed in decimal
 
-`round(a / b, n)` and `trunc(a / b, n)`, where `a` and `b` are each `Decimal` or `Integer` with at least one `Decimal`, and `n` is an integer literal no greater than 9, SHALL be `Decimal`: the quotient SHALL be computed in decimal arithmetic and rounded once, half away from zero for `round` and toward zero for `trunc`, to `n` fractional digits; a negative `n` SHALL round to the left of the decimal point. On SQLite and DuckDB the result SHALL be the true quotient rounded once. On every other Tier-1 dialect the quotient SHALL be carried to at least `n + 10` fractional digits before the rounding. With `n` greater than 9, or not a literal, the quotient SHALL be `Float` and the function SHALL behave as `queries/scalar-functions` states.
+`round(a / b, n)` and `trunc(a / b, n)`, where `a` and `b` are each `Decimal` or `Integer` with at least one `Decimal`, and `n` is an integer literal no greater than 9, SHALL be `Decimal`: the quotient SHALL be computed in decimal arithmetic and rounded once, half away from zero for `round` and toward zero for `trunc`, to `n` fractional digits; a negative `n` SHALL round to the left of the decimal point. On SQLite the result SHALL be the true quotient rounded once. On DuckDB it SHALL be the true quotient rounded once when each operand has at most 10 fractional digits; an operand with more SHALL first be rounded to 10. On every other Tier-1 dialect the quotient SHALL be carried to at least `n + 10` fractional digits before the rounding. With `n` greater than 9, or not a literal, the quotient SHALL be `Float` and the function SHALL behave as `queries/scalar-functions` states.
 
 #### Scenario: A ratio rounded in decimal
 - **WHEN** a query selects `round(sum(big.small) / sum(big.qty), 2)`, `trunc(sum(big.small) / sum(big.qty), 2)` and `round(sum(big.small) / 3, 6)`
@@ -141,7 +141,7 @@ A `Decimal` result SHALL be exact as long as it fits the database's decimal type
 
 ### Requirement: SQLite computes decimals in decimal arithmetic
 
-On SQLite, which has no decimal type, a `Decimal` value SHALL be carried as decimal text and computed exactly by functions SLayer provides on the connection. This SHALL hold at every position a number can reach: arithmetic and unary minus; `abs`, `ceil`, `floor`, `round`, `trunc` and `mod`; `sum`, `min` and `max` as aggregates, partitioned, and under a window frame; comparisons, `IN`, `BETWEEN` and null-safe equality, in filters, `HAVING`, join conditions and grain join-backs; `ORDER BY`, `GROUP BY`, `DISTINCT`, `count_distinct` and the ranking of `first` / `last`; and the casts and rounded quotient of this capability. Two decimals of equal value SHALL be one group, one distinct value and equal join keys, whatever their trailing zeros, and a `Decimal` SHALL equal an `Integer` of the same value. A `Decimal` entering an operation typed `Float` SHALL be read as a floating-point number there. A `Decimal` column SHALL be returned as a decimal value, never as text or a float. A field over a `TEXT` column SHALL be exact from the stored text; a field over a column of numeric affinity SHALL be exact from the value SQLite stored. Text that is not a number SHALL read as NULL.
+On SQLite, which has no decimal type, a `Decimal` value SHALL be carried as decimal text and computed exactly by functions SLayer provides on the connection. This SHALL hold at every position a number can reach: arithmetic and unary minus; `abs`, `ceil`, `floor`, `round`, `trunc` and `mod`; `sum`, `min` and `max` as aggregates, partitioned, and under a window frame; comparisons, `IN`, `BETWEEN` and null-safe equality, in filters, `HAVING`, join conditions and grain join-backs; `ORDER BY`, `GROUP BY`, `DISTINCT`, `count_distinct` and the ranking of `first` / `last`; and the casts and rounded quotient of this capability. Two decimals of equal value SHALL be one group, one distinct value and equal join keys, whatever their trailing zeros, and a `Decimal` SHALL equal an `Integer` of the same value. A `Decimal` entering an operation typed `Float` SHALL be read as a floating-point number there. A `Decimal` that a custom aggregation's expression reads as `{value}` SHALL be read as a floating-point number, since the expression is the author's SQL; a custom aggregation typed `Decimal` SHALL return its value as a decimal. A `Decimal` column SHALL be returned as a decimal value, never as text or a float. A field over a `TEXT` column SHALL be exact from the stored text; a field over a column of numeric affinity SHALL be exact from the value SQLite stored. Text that is not a number SHALL read as NULL.
 
 #### Scenario: A TEXT column is exact end to end
 - **WHEN** `sum(big.amount)` runs on SQLite
@@ -169,6 +169,10 @@ On SQLite, which has no decimal type, a `Decimal` value SHALL be carried as deci
 
 #### Scenario: Float operations read the decimal as a number
 - **WHEN** queries on SQLite select `avg(big.small)`, `median(big.small)`, `stddev_samp(big.small)`, `percentile(big.small, p=0.5)` and `sum(big.small) / 3`
+- **THEN** each is a float equal to the value DuckDB returns for the same query
+
+#### Scenario: A custom aggregation reads the decimal as a number
+- **WHEN** on SQLite `big` defines the aggregations `share_above` as `AVG(CASE WHEN {value} > {threshold} THEN 1.0 ELSE 0 END)` and `geomean` as `EXP(AVG(LN({value})))`, and a query selects `share_above(big.small, threshold=2.5)` and `geomean(big.small)`
 - **THEN** each is a float equal to the value DuckDB returns for the same query
 
 #### Scenario: Text that is not a number

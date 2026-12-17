@@ -32,6 +32,10 @@ from slayer.core.time_points import parse_temporal_value, parse_time_of_day
 from slayer.core.time_zones import from_zone
 from slayer.sql.dialects.base import (
     COMPARISON_NODES,
+    DecimalAggregateName,
+    DecimalArithmeticOp,
+    DecimalComparisonOp,
+    DecimalScalarName,
     FALSE_WORDS,
     INTEGER_TEXT_PATTERN,
     NARROW_INTEGER_BOUNDS,
@@ -1220,12 +1224,15 @@ class SqliteDialect(SqlDialect):
         return exp.Collate(this=value, expression=exp.Var(this=DECIMAL_COLLATION))
 
     def decimal_as_float(self, value: Expression) -> Expression:
+        """A bare number literal is a REAL already."""
+        if isinstance(value, exp.Literal) and not value.is_string:
+            return value
         return exp.Cast(this=value, to=exp.DataType.build("REAL"))
 
     def exact_decimal_literal(self, literal: Expression, value: Decimal) -> Expression:
         return lit(format(value, "f"))
 
-    def build_decimal_arithmetic(self, op: str, operands: Sequence[Expression]) -> Optional[Expression]:
+    def build_decimal_arithmetic(self, op: DecimalArithmeticOp, operands: Sequence[Expression]) -> Optional[Expression]:
         if len(operands) == 1:
             return anon("slayer_dec_neg", operands[0]) if op == "-" else operands[0]
         result = operands[0]
@@ -1233,20 +1240,22 @@ class SqliteDialect(SqlDialect):
             result = anon(_DECIMAL_ARITHMETIC[op], result, operand)
         return result
 
-    def build_decimal_comparison(self, op: str, left: Expression, right: Expression) -> Optional[Expression]:
+    def build_decimal_comparison(
+        self, op: DecimalComparisonOp, left: Expression, right: Expression,
+    ) -> Optional[Expression]:
         if op in NULL_SAFE_COMPARISON_OPS:
             distinct = int(op == "is distinct from")
             return exp.EQ(this=anon("slayer_dec_distinct", left, right), expression=lit(distinct))
         return _COMPARISONS[op](anon("slayer_dec_cmp", left, right))
 
-    def build_decimal_scalar(self, name: str, args: Sequence[Expression]) -> Optional[Expression]:
+    def build_decimal_scalar(self, name: DecimalScalarName, args: Sequence[Expression]) -> Optional[Expression]:
         if name in ("round", "trunc"):
             return anon(f"slayer_dec_{name}", args[0], args[1] if len(args) > 1 else lit(0))
         if name == "mod":
             return anon("slayer_dec_mod", *args)
         return anon(f"slayer_dec_{'ceil' if name == 'ceiling' else name}", args[0])
 
-    def build_decimal_aggregate(self, name: str, value: Expression) -> Optional[Expression]:
+    def build_decimal_aggregate(self, name: DecimalAggregateName, value: Expression) -> Optional[Expression]:
         return anon(f"slayer_dec_{name}", value) if name in ("sum", "min", "max") else None
 
     def build_decimal_quotient(
