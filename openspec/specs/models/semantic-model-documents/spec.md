@@ -70,7 +70,7 @@ Reading a document from storage SHALL NOT contact the datasource and SHALL NOT w
 - **THEN** the document's datasets are listed and no connection is attempted
 
 ### Requirement: Datasets decompose into native datasets exposing exactly their declared fields
-Each Ossie dataset SHALL be visible as a native dataset of the document's datasource, through every operation that reads datasets (get, load, list, inspect, query, search), exposing exactly its declared fields. Its `source` SHALL be read as a table reference or a query as Ossie defines: a string as `models/table-names` reads it, a `{kind: table, identifier: [...]}` object as `models/table-names` › A structured source names its table by its parts; each field's `expression` as the field's expression (`models/field-expressions`); `primary_key` as the primary-key flag on each named field (a composite key marks every member); a `unique_keys` entry naming one field as that field's `unique` flag; `dimension.is_time` and Ossie's default from `datatype` as the field's time role; dataset-scoped `metrics` as the dataset's metrics; a field's or metric's `display_name` as its display label, and its `extended_metadata` as `models/extended-metadata` specifies. A field's Ossie `label` (a categorization) SHALL NOT be read as its display label, except as `models/stored-upgrade` › Labels a datasource stored before this release keep displaying specifies. A `unique_keys` entry naming several fields SHALL be kept in the document and SHALL NOT be used as a uniqueness proof. A dataset declaring no fields SHALL load exposing nothing. An entity's `description`, `label`, `display_name`, `extended_metadata`, `ai_context` and non-portable extensions of any vendor SHALL be kept in the document unchanged. Each dataset's, field's, dataset metric's and relationship's `ai_context` and non-`SLAYER` non-portable extensions, and each field's Ossie `label`, SHALL also be read into its metadata (`meta.osi_ai_context`, `meta.osi_nonportable_extensions`, `meta.osi_label`), as the 1.x import recorded them, so `inspect` and search show them; a save SHALL NOT write these keys back.
+Each Ossie dataset SHALL be visible as a native dataset of the document's datasource, through every operation that reads datasets (get, load, list, inspect, query, search), exposing exactly its declared fields. Its `source` SHALL be read as a table reference or a query as Ossie defines: a string as `models/table-names` reads it, a `{kind: table, identifier: [...]}` object as `models/table-names` › A structured source names its table by its parts; each field's `expression` as the field's expression (`models/field-expressions`); `primary_key` as the primary-key flag on each named field (a composite key marks every member); a `unique_keys` entry naming one field as that field's `unique` flag; `dimension.is_time` as the field's `dimension`, exactly as written, from which `models/time-role` derives the field's time role; dataset-scoped `metrics` as the dataset's metrics; a field's or metric's `display_name` as its display label, and its `extended_metadata` as `models/extended-metadata` specifies. A field's Ossie `label` (a categorization) SHALL NOT be read as its display label, except as `models/stored-upgrade` › Labels a datasource stored before this release keep displaying specifies. A `unique_keys` entry naming several fields SHALL be kept in the document and SHALL NOT be used as a uniqueness proof. A dataset declaring no fields SHALL load exposing nothing. An entity's `description`, `label`, `display_name`, `extended_metadata`, `ai_context` and non-portable extensions of any vendor SHALL be kept in the document unchanged. Each dataset's, field's, dataset metric's and relationship's `ai_context` SHALL be read as that entity's `ai_context` attribute (`search/agent-context`), and SHALL NOT be copied into its metadata. Each entity's non-`SLAYER` non-portable extensions, and each field's Ossie `label`, SHALL also be read into its metadata (`meta.osi_nonportable_extensions`, `meta.osi_label`), as the 1.x import recorded them, so `inspect` and search show them; a save SHALL NOT write these keys back.
 
 #### Scenario: A field's ai_context reaches inspect and search
 - **WHEN** document field `orders.amount` carries `ai_context` synonyms `revenue` and `gross` and a `SNOWFLAKE` non-portable extension
@@ -87,6 +87,14 @@ Each Ossie dataset SHALL be visible as a native dataset of the document's dataso
 #### Scenario: display_name is the display label; label is a categorization
 - **WHEN** a document imported by this release declares field `amount` with `display_name: Sales Amount` and `label: Finance`, and field `qty` with only `label: Inventory`
 - **THEN** `amount` displays as `Sales Amount` in inspect and in query result metadata, `qty` has no display label, `inspect` shows `Finance` and `Inventory` as the fields' Ossie labels, and saving the dataset unchanged leaves the document text unchanged
+
+#### Scenario: ai_context is an attribute, not metadata
+- **WHEN** a document carries `ai_context` on dataset `orders`, on its field `amount`, on its metric `revenue` and on the relationship `orders_to_customers`, and `orders` is loaded
+- **THEN** each of the four reads back with that `ai_context` as its attribute, none of them has `osi_ai_context` in its metadata, and saving `orders` unchanged leaves the document text unchanged
+
+#### Scenario: dimension is read as written
+- **WHEN** a document's field `created_at` declares `dimension: {is_time: false}`, its field `order_date` declares no `dimension`, and the dataset is loaded and saved unchanged
+- **THEN** `created_at` reads back with `dimension.is_time` false, `order_date` with no `dimension`, and the document text is unchanged
 
 ### Requirement: Relationships decompose into named relationships of their declared cardinality
 Each top-level relationship SHALL become a relationship on its `from` dataset, named by the relationship's `name`, targeting `to`, keyed by `from_columns` and `to_columns` (names of declared fields), with the cardinality its `cardinality` key declares (`ManyToOne` as `many_to_one`, `OneToMany` as `one_to_many`, `OneToOne` as `one_to_one`), `many_to_one` when the key is absent, and a LEFT join unless its `SLAYER` entry declares another join type. Any other `cardinality` value SHALL make the document invalid, naming the relationship. The declared cardinality SHALL prove the hop to-one as `models/join-cardinality` specifies. Relationships of standalone datasets SHALL keep their own declared cardinality. A relationship SHALL name only datasets of its own document.
@@ -203,14 +211,16 @@ A construct the 1.x importer reported as unconverted SHALL load per "Entities SL
 
 ### Requirement: Entities SLayer cannot evaluate yet still load
 A field or metric of a valid document whose expression SLayer cannot evaluate yet SHALL load with a structured load warning naming the entity and the reason. The warning SHALL be visible on `inspect`, `datasets_summary` and search results, and reported by `slayer import-osi`. These entities are:
-- a model-scoped metric reading a field unqualified or outside an aggregate;
+- a model-scoped metric reading a field unqualified or outside an aggregate, an aggregate being a built-in aggregate call, `AGG(d.m)`, or a call to an aggregation a dataset of the document declares, recognised by its written name (compared without case); a call named like a library function is that aggregation only where the dataset owning its value declares it, and the library function elsewhere;
+- a dataset-scoped or model-scoped metric calling an aggregation that a dataset of the document declares, where the dataset owning the aggregated value does not declare it, or declares it only ambiguously by case. Its reason names the aggregation and that dataset;
+- a model-scoped metric applying an aggregation a dataset of the document declares under `OVER`. Its reason is the one a query reading it gives;
 - an expression whose runnable form SLayer's expression reader cannot parse (for example parentheses nested past the reader's depth limit);
 - a dataset-scoped metric that evaluates a measure of its dataset's source with `AGG(source.measure)`, where the dataset's engine or source is not a supported measure relation (`compatibility/measure-relation-sources`). Its reason names the engine or the unsupported source form. Ossie requires a consumer to reject `AGG` on a column that is not a measure, and never to replace it with an ordinary aggregate;
 - a dataset-scoped metric whose only runnable form is a non-portable entry qualifying a name by another dataset or by a name the document does not declare (Ossie makes such an entry a warning, not an error);
 - an expression with no form it runs on the datasource and no candidate left after the load translation's skips (written only in dialects SLayer cannot read, such as `DAX` or `MDX`, or only in entries whose translation is skipped). Its warning SHALL name each dialect the expression carries, the datasource's dialect and why each candidate was skipped;
 - any model-scoped metric that reaches such an entity, directly through `AGG(d.m)` or transitively through other model-scoped metrics. Its warning SHALL name the dependency chain.
 
-Every query reading the entity SHALL fail with a typed error naming it and the reason; no other entity SHALL be affected. A save SLayer authors that adds or changes a definition to one SLayer cannot evaluate SHALL be refused with that typed error. An unchanged entity that loaded with a warning SHALL survive saves of other parts of its document.
+Every query reading the entity SHALL fail with a typed error naming it and the reason; no other entity SHALL be affected. A save SLayer authors that adds or changes a definition to one SLayer cannot evaluate SHALL be refused with that typed error, through every door that saves a dataset. An unchanged entity that loaded with a warning SHALL survive saves of other parts of its document. No expression's text SHALL keep its document from loading, `FILTER` over a function SLayer's readers do not know included.
 
 A window function SHALL NOT make an entity one SLayer cannot evaluate: a windowed field, a windowed metric and a metric reading either SHALL load without a warning and SHALL be evaluated (`queries/window-functions`).
 
@@ -249,6 +259,42 @@ A window function SHALL NOT make an entity one SLayer cannot evaluate: a windowe
 #### Scenario: A metric written only in unreadable dialects loads not evaluable
 - **WHEN** a document's dataset metric `order_count` has only the entries `{dialect: DAX, expression: "COUNTROWS(orders)"}` and `{dialect: MDX, expression: "[Measures].[Order Count]"}`
 - **THEN** on SQLite and DuckDB the document loads, `inspect` shows a warning on `orders.order_count` naming `DAX`, `MDX` and the datasource's dialect, `slayer import-osi` reports it as not evaluable, and a query reading `orders.order_count` fails with a typed error naming it and that reason
+
+#### Scenario: A model-scoped metric calling a declared aggregation loads and evaluates
+- **WHEN** a document on a SQLite or a DuckDB datasource, over the shop seed (`orders.amount` totals 650 over 4 orders, 150 of it `completed`), has dataset `orders` declare in its `SLAYER` entry the aggregations `doubled_total` (`SUM({value}) * 2`), `wsum` (`SUM({value} * {weight})`, parameter `weight` defaulting to `1`) and `round` (`SUM({value}) * 10`), the dataset metric `dt` (`doubled_total(amount)`), and the model-scoped metrics `mdt` (`doubled_total(orders.amount)`), `upper` (`DOUBLED_TOTAL(orders.amount)`), `per_order` (`doubled_total(orders.amount) / COUNT(orders.order_id)`), `with_agg` (`AGG(orders.dt) + doubled_total(orders.amount)`), `weighted` (`wsum(orders.amount, weight = orders.amount)`), `unweighted` (`wsum(orders.amount)`), `shadowing` (`round(orders.amount)`) and `nested` (`SUM(doubled_total(orders.amount))`)
+- **THEN** the document loads with no warning on any of them, and queries return `mdt` 1300, `upper` 1300, `per_order` 325, `with_agg` 2600, `unweighted` 650, `shadowing` 6500 and `nested` 1300, and `weighted` the same value as the inline `wsum(orders.amount, weight=orders.amount)`
+
+#### Scenario: A declared aggregation's model-scoped metric evaluates under Ossie Layer 3
+- **WHEN** a query with `conformance="ossie-l3"` names `mdt` of that document
+- **THEN** it returns 1300, as a query naming `orders.dt` under the same conformance returns 1300
+
+#### Scenario: A FILTER on a declared aggregation evaluates
+- **WHEN** that document also declares the model-scoped metric `completed_doubled` with expression `doubled_total(orders.amount) FILTER (WHERE orders.status = 'completed')`
+- **THEN** the document loads with no warning on `completed_doubled`, and a query naming it returns 300
+
+#### Scenario: A FILTER over a function SLayer does not know leaves the document loading
+- **WHEN** a document on a SQLite or a DuckDB datasource declares the model-scoped metric `odd` with expression `foo(orders.amount) FILTER (WHERE orders.status = 'completed')` beside the model-scoped metric `total` (`SUM(orders.amount)`), where no dataset declares `foo`
+- **THEN** the document loads, `odd` loads with a warning, and a query naming `total` returns 650
+
+#### Scenario: A metric calling an aggregation its dataset does not declare loads not evaluable
+- **WHEN** a document on a SQLite or a DuckDB datasource has dataset `customers` declare `doubled_total` in its `SLAYER` entry, and dataset `orders`, which declares no aggregation and relates to `customers`, holds the dataset metric `dt` (`doubled_total(amount)`), beside the model-scoped metric `mdt` (`doubled_total(orders.amount)`)
+- **THEN** the document loads, `inspect` shows on `orders.dt` and on `mdt` a warning naming `doubled_total` and `orders`, queries reading `orders.dt` or `mdt` fail with a typed error naming the metric and that reason, and a query of `sum(orders.amount)` returns 650
+
+#### Scenario: A library function named like another dataset's aggregation stays the library function
+- **WHEN** a document on a SQLite or a DuckDB datasource has dataset `customers` declare `round` (`SUM({value}) * 10`) in its `SLAYER` entry, and `orders`, which declares no aggregation, holds the dataset metric `r` (`round(SUM(amount))`), beside the model-scoped metric `mr` (`round(SUM(orders.amount))`)
+- **THEN** the document loads with no warning on `r` or `mr`, and queries reading `orders.r` and `mr` each return 650
+
+#### Scenario: A declaration ambiguous by case loads not evaluable
+- **WHEN** a document's dataset `orders` declares both `Doubled` and `doubled` in its `SLAYER` entry and the model-scoped metric `md` has expression `DOUBLED(orders.amount)`
+- **THEN** the document loads, `inspect` shows on `md` a warning naming the ambiguous aggregation and `orders`, and a query naming `md` fails with a typed error naming `md` and that reason
+
+#### Scenario: A declared aggregation under OVER loads not evaluable
+- **WHEN** a document's dataset `orders` declares `doubled_total` in its `SLAYER` entry and the model-scoped metric `wd` has expression `doubled_total(orders.amount) OVER ()`
+- **THEN** the document loads, `inspect` shows on `wd` the warning that `doubled_total` cannot run under `OVER`, and a query naming `wd` fails with a typed error naming `wd` and that reason
+
+#### Scenario: Saving a dataset metric calling an aggregation its dataset does not declare is refused
+- **WHEN** dataset `customers` declares `doubled_total` and `orders` declares none, and the dataset metric `dt` with expression `doubled_total(amount)` is added to `orders`, once through a dataset tool and once through the storage API's dataset save
+- **THEN** each save fails with the typed error naming `dt`, `doubled_total` and `orders`, and the stored document is unchanged
 
 ### Requirement: Dataset and model-scoped metric names are unique per datasource
 Within one datasource, dataset names SHALL be unique across all documents and standalone datasets together, and model-scoped metric names SHALL be unique across all documents; a model-scoped metric name SHALL NOT equal a dataset name. Names SHALL compare as `queries/identifier-case` specifies. A save that would introduce a duplicate SHALL be refused with a typed error naming both owners. When stored files collide, the colliding entity SHALL be unloadable in every owner, and so SHALL every entity of the same document that depends on it (a relationship to or from it, a metric reading it), each with a diagnostic naming the cause; every other entity SHALL load. Nothing SHALL silently win a collision.

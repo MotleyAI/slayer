@@ -33,9 +33,10 @@ A query then asks for `sum(orders.revenue)` (aggregate the `revenue` field), `or
 | `aggregations` | list[Aggregation] | No | Custom aggregation operators |
 | `relationships` | list[DatasetRelationship] | No | LEFT JOIN relationships to other datasets |
 | `filters` | list[str] | No | Dataset-level WHERE filters (always applied) |
-| `default_time_dimension` | string | No | Default time dim for time-dependent expressions; when unset, a dataset's only DATE / TIMESTAMP field serves, and it is the dataset's [time spine](time.md#time-spine) axis; saving a dataset whose declared default isn't a DATE / TIMESTAMP field fails |
+| `default_time_dimension` | string | No | Default time dim for time-dependent expressions; when unset, a dataset's only DATE / TIMESTAMP field with the [time role](#the-time-role) serves, and it is the dataset's [time spine](time.md#time-spine) axis; saving a dataset whose declared default isn't a DATE / TIMESTAMP field with the time role fails |
 | `query_variables` | dict | No | Defaults for `{var}` placeholders (query-backed datasets only) |
 | `description` | string | No | Helps agents and users understand the dataset |
+| `ai_context` | string or object | No | [Agent context](#agent-context): a string, or `{instructions, synonyms, examples}` |
 | `hidden` | bool | No | Hide from listings (still queryable by name and joinable). Set automatically at ingest for recognised ELT/migration internals — see [Recognised internals](../reference/cli.md#recognised-internals) |
 | `access_tags` | list[str] | No | Access groups: through an [access-filtered store](../configuration/storage.md#access-filtered-storage) a caller sees the dataset only if it is untagged or shares a tag, else it reads as deleted (unlike `hidden`, which curates listings for everyone) |
 | `meta` | dict | No | Arbitrary JSON metadata for caller bookkeeping. Ingestion writes `internal_table: <tool>` on auto-hidden internals |
@@ -74,6 +75,8 @@ A field is the unit of structure on the dataset. The same field entry can serve 
 |-------|------|----------|---------|-------------|
 | `name` | string | Yes | — | Unique within the dataset. Must not contain `.` or `:`; the `__slayer_` prefix is reserved. `__` is otherwise allowed |
 | `description` | string | No | — | Clarifies meaning for agents and users |
+| `ai_context` | string or object | No | — | [Agent context](#agent-context): a string, or `{instructions, synonyms, examples}` |
+| `dimension` | object | No | — | Ossie's `{is_time}`: the field's [time role](#the-time-role); unset follows its datatype |
 | `label` | string | No | — | Display label, stored as Ossie `display_name`; propagates into query result metadata. Ossie's own `label` (a categorization) is kept as written and shown by `inspect` |
 | `expression` | string or object | No | (the source column of the field's name) | The definition: portable SQL as a string (shorthand for `{sql: …}`), or Ossie's `{sql, nonportable_dialects: [{dialect, expression}]}`. See [Field expressions](#field-expressions) |
 | `sql` | string | No | — | Deprecated spelling of `expression`, converted on load; removed in 3.0 |
@@ -123,6 +126,14 @@ Data types are Ossie's datatype names plus `Array`, stored and shown as written.
 The pre-2.0 values `TEXT`, `INT`, `BOOLEAN`, `DATE`, `UNKNOWN` and `ARRAY` (and their lowercase spellings) still convert, with a deprecation; `DOUBLE` becomes `Decimal` when the field's `db_type` is an exact numeric, else `Float`, and `TIMESTAMP` becomes `DateTimeTz` when the `db_type` carries a time zone, else `DateTime`.
 
 Ingestion types a database time-of-day column (`TIME`, `TIME(p)`, ClickHouse `Time` / `Time64(p)`) as `Time` and a time type with a time zone as `Opaque`; a re-ingest re-types a stored field of another type over such a column to `Time`, keeping its other attributes.
+
+### The time role
+
+A field's time role says whether it is a time dimension: its `dimension.is_time` when set, else true for a `Date`, `Time`, `DateTime` or `DateTimeTz` field. A dataset's time axis is a field with the time role and a `Date`, `DateTime` or `DateTimeTz` type, so `is_time: false` takes a date out of the axis candidates while queries can still bucket it, and a declared `default_time_dimension` naming it is refused at save. An `Integer` or `String` field marked `is_time: true` is classified as a time dimension but is no axis and no query time dimension; define a `Date` field over it instead. `inspect` and search state a role that differs from the datatype's default, and a query stage's column that is exactly one field keeps that field's `dimension`.
+
+### Agent context
+
+`ai_context` on a dataset, field, metric or relationship (and on a semantic model or a model-scoped metric) is a string, or `{instructions, synonyms, examples}` with any other key kept. Search indexes each part, matching a synonym above a mere mention; full `inspect` shows every part, and compact views and `datasets_summary` show the instructions beside the description. `edit_dataset` sets it on the dataset and on each field, metric and relationship entry, and `null` clears it.
 
 ### Aggregation eligibility
 
@@ -265,6 +276,7 @@ A metric is a saved expression. Its shape is identical to an inline `SlayerQuery
 | `group_labels` | list[str] | No | UI groups, such as folders |
 | `desired_direction` | string | No | `higher_is_better`, `lower_is_better` or `neutral` |
 | `description` | string | No | Explanatory text |
+| `ai_context` | string or object | No | [Agent context](#agent-context) |
 | `datatype` | DataType | No | Declares the expression's result type (drives outer CAST) |
 | `meta` | dict | No | Arbitrary JSON metadata |
 
@@ -340,7 +352,7 @@ fields:
   - {name: balance, datatype: Float}
 ```
 
-`last(accounts.balance, accounts.updated_at)` gives the most recent balance per group; `first(accounts.balance, accounts.updated_at)` the earliest. A row whose ranking key is NULL is never picked, on every database, unlike in Ossie's `LAST_VALUE` / `FIRST_VALUE`, which can land on a NULL key; a group whose keys are all NULL returns NULL. When grouped by month, each month returns the latest (or earliest) record's balance in that month. If no time field is specified, ordering resolves via: the first DATE / TIMESTAMP row-level dimension in the query → the first time dimension's untruncated field or expression → the dataset's `default_time_dimension` (its only DATE / TIMESTAMP field when unset). Whichever field wins is an input of the aggregation: if it, or a derived definition it names, crosses a relationship hop that is not provably to-one from the aggregation's root, the query fails with the input-safety error exactly as an explicit ranking argument would. The value and the ranking key may each be a row-level expression (`first(orders.amount - customers.discount)`, `last(accounts.balance, coalesce(accounts.updated_at, accounts.created_at))`), and a computed dimension typed DATE / TIMESTAMP counts as a DATE / TIMESTAMP dimension in that order.
+`last(accounts.balance, accounts.updated_at)` gives the most recent balance per group; `first(accounts.balance, accounts.updated_at)` the earliest. A row whose ranking key is NULL is never picked, on every database, unlike in Ossie's `LAST_VALUE` / `FIRST_VALUE`, which can land on a NULL key; a group whose keys are all NULL returns NULL. When grouped by month, each month returns the latest (or earliest) record's balance in that month. If no time field is specified, ordering resolves via: the first DATE / TIMESTAMP row-level dimension in the query → the first time dimension's untruncated field or expression → the dataset's `default_time_dimension` (its only DATE / TIMESTAMP field with the time role when unset). Whichever field wins is an input of the aggregation: if it, or a derived definition it names, crosses a relationship hop that is not provably to-one from the aggregation's root, the query fails with the input-safety error exactly as an explicit ranking argument would. The value and the ranking key may each be a row-level expression (`first(orders.amount - customers.discount)`, `last(accounts.balance, coalesce(accounts.updated_at, accounts.created_at))`), and a computed dimension typed DATE / TIMESTAMP counts as a DATE / TIMESTAMP dimension in that order.
 
 The ranking key is consumed: when it is itself one of the query's dimensions (or named in `partition_by=`), the aggregation returns one value per coarser cell — grouped by `accounts.customer_id` and the raw `accounts.updated_at`, `last(accounts.balance, accounts.updated_at)` is each customer's latest balance on every row. Only an exact match is consumed: a raw date key never drops its month bucket.
 
@@ -358,7 +370,7 @@ aggregations:
     expression: "avg(CASE WHEN {value} BETWEEN {low} AND {high} THEN {value} END)"
 ```
 
-Use at query time: `weighted_avg(orders.price, weight=orders.quantity)`, `trimmed_mean(orders.revenue, low=10, high=1000)`. An aggregation entry can also override a built-in's default parameters without redefining the SQL, or give a built-in other than `first`/`last` an `expression`, which then replaces its SQL. Like fields and metrics, aggregations accept an optional `meta` dict for caller bookkeeping. An expression that does not parse as SQL is rejected when the dataset is saved, and so is a parameter whose default `sql` is empty, whose name is `value` (which always stands for the aggregated field) or `window` (the trailing-window argument), or that the expression never references; a query argument the aggregation does not accept is rejected, listing the accepted names. A built-in aggregation's name, in any case, resolves only to an aggregation named exactly that built-in's lowercase name. Saving an aggregation named like a built-in in another case, such as `Sum`, returns a `builtin_aggregation_case` warning, because every surface runs the built-in under that name and never the aggregation's own definition.
+Use at query time: `weighted_avg(orders.price, weight=orders.quantity)`, `trimmed_mean(orders.revenue, low=10, high=1000)`. A metric may call it too; the dataset owning the aggregated value must declare it, or saving the metric is refused. An aggregation entry can also override a built-in's default parameters without redefining the SQL, or give a built-in other than `first`/`last` an `expression`, which then replaces its SQL. Like fields and metrics, aggregations accept an optional `meta` dict for caller bookkeeping. An expression that does not parse as SQL is rejected when the dataset is saved, and so is a parameter whose default `sql` is empty, whose name is `value` (which always stands for the aggregated field) or `window` (the trailing-window argument), or that the expression never references; a query argument the aggregation does not accept is rejected, listing the accepted names. A built-in aggregation's name, in any case, resolves only to an aggregation named exactly that built-in's lowercase name. Saving an aggregation named like a built-in in another case, such as `Sum`, returns a `builtin_aggregation_case` warning, because every surface runs the built-in under that name and never the aggregation's own definition.
 
 An aggregation may take the name of a library function or function spelling (`reverse`, `left`, `strpos`, …): inside its own dataset every call over that dataset's fields — `reverse(a)`, `t.reverse(a)`, in any letter case — is the aggregation, the library function stays reachable everywhere else (another dataset's fields, a literal argument), and saving, loading and every query response that resolves through it carry a `library_name_shadow` warning; transform, date-part and granularity names stay reserved.
 
@@ -387,6 +399,8 @@ relationships:
 ```
 
 `from_columns` and `to_columns` are equal-length, non-empty lists: the n-th entries form one key pair, and a composite key lists several in pair order, kept as written in storage, dumps, exports and the generated `ON` condition. Each entry names a field declared on its side by its `name`, without a `filter`, whose expression reads only its own dataset's source columns: a physical reader (an `expression` unset or one source column), whose column is applied when the join is emitted, or a computed field (`CAST(cust_fk AS INT)`), whose expression is. The pre-2.0 `join_pairs: [["customer_id", "id"]]` still converts, with a deprecation; giving it beside either list is refused.
+
+A relationship may carry a `description` and an [`ai_context`](#agent-context), shown on its row when either dataset is inspected.
 
 A relationship's `to` spells its dataset exactly: a save whose target matches a dataset only by case (`customers` for `Customers`), or whose name a stored relationship reaches only by case, fails naming the declared spelling.
 

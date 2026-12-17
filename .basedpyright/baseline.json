@@ -9306,16 +9306,6 @@
                 }
             }
         ],
-        "./tests/test_osi_modeljoin_fields.py": [
-            {
-                "code": "reportOptionalSubscript",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 43,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./tests/test_osi_parser.py": [
             {
                 "code": "reportOptionalIterable",

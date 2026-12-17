@@ -12,6 +12,7 @@ from slayer.core.enums import DataType, JoinType
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._dev2698_fixtures import ai
 
 
 def _dataset_with_relationship() -> SlayerDataset:
@@ -76,9 +77,8 @@ async def test_yaml_roundtrip_preserves_join_fields() -> None:
         loaded = await storage.get_dataset("orders", data_source="testds")
         assert loaded is not None
         assert loaded.relationships[0].description == "Each order has one customer."
-        assert loaded.relationships[0].meta == {
-            "osi_ai_context": {"instructions": "Each order has one customer."}
-        }
+        assert ai(loaded.relationships[0]) == {"instructions": "Each order has one customer."}
+        assert "osi_ai_context" not in (loaded.relationships[0].meta or {})
 
 
 async def test_sqlite_roundtrip_preserves_join_fields() -> None:
@@ -88,6 +88,5 @@ async def test_sqlite_roundtrip_preserves_join_fields() -> None:
         loaded = await storage.get_dataset("orders", data_source="testds")
         assert loaded is not None
         assert loaded.relationships[0].description == "Each order has one customer."
-        assert loaded.relationships[0].meta["osi_ai_context"]["instructions"] == (
-            "Each order has one customer."
-        )
+        assert ai(loaded.relationships[0]) == {"instructions": "Each order has one customer."}
+        assert "osi_ai_context" not in (loaded.relationships[0].meta or {})

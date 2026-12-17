@@ -38,6 +38,7 @@ from slayer.core.enums import (
     TimeGranularity,
 )
 from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
+from slayer.core.ossie_content import AIContext
 from slayer.core.errors import (
     MeasureCatalogError,
     UnevaluableEntityError,
@@ -82,6 +83,7 @@ from slayer.core.models import (
     _check_relationship_keys,
     relationship_key_error,
     builtin_case_warnings,
+    checked_ai_context,
 )
 from slayer.core.query import (
     OrderItem,
@@ -4017,6 +4019,7 @@ class SlayerQueryEngine:
         save: bool = True,
         access_tags: Optional[List[str]] = None,
         warnings_out: Optional[List[SlayerWarning]] = None,
+        ai_context: AIContext | dict[str, Any] | None = None,
     ) -> SlayerDataset:
         """Synchronous wrapper for create_dataset_from_query()."""
 
@@ -4029,6 +4032,7 @@ class SlayerQueryEngine:
                 save=save,
                 access_tags=access_tags,
                 warnings_out=warnings_out,
+                ai_context=ai_context,
             )
         )
 
@@ -4131,6 +4135,7 @@ class SlayerQueryEngine:
         save: bool = True,
         access_tags: Optional[List[str]] = None,
         warnings_out: Optional[List[SlayerWarning]] = None,
+        ai_context: AIContext | dict[str, Any] | None = None,
     ) -> SlayerDataset:
         """Create a query-backed dataset; cache fields come from a save-time dry-run, ``save=False`` skips persisting."""
         raw = query if isinstance(query, list) else [query]
@@ -4144,6 +4149,7 @@ class SlayerQueryEngine:
             source_queries=stages,
             query_variables=variables or {},
             access_tags=access_tags or [],
+            ai_context=checked_ai_context(ai_context, owner=f"dataset {name!r}"),
         )
         if save:
             return await self.save_dataset(dataset, warnings_out=warnings_out)

@@ -135,6 +135,12 @@ ROWS: Tuple[LedgerRow, ...] = (
          + SUGGEST + "…",
          category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="check_time_dimension_field", exc="TimeDimensionFieldError",
+         message="Field … has the time role (dimension.is_time) but no calendar type (…); a time dimension needs a Date"
+         " or DateTime field."
+         + AT + "time dimension …"
+         + SUGGEST + "Define a Date field over … (e.g. an expression building the date) and bucket that.",
+         category="checker", family="time-axis", user=True, owner="checker"),
+    _row(module=_EE, function="check_time_dimension_field", exc="TimeDimensionFieldError",
          message="A time dimension must reference a temporal … (DATE / TIMESTAMP); got … type …."
          + AT + "time dimension …" + SUGGEST + "…",
          category="checker", family="time-axis", user=True, owner="checker"),
