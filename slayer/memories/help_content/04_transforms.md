@@ -42,7 +42,7 @@ non-NULL and non-zero); a false or missing bucket resets the run to 0.
 
 `rank` and `dense_rank` require `direction='desc'` (highest is 1) or `'asc'`; `ntile` and `percent_rank` default to
 `'asc'`. To break ties, pass sort keys instead of the value: `order_by=[desc(sum(orders.amount)), asc(stores.name)]`,
-each item `asc(…)` or `desc(…)` (measure, dimension or expression); never both a value and `order_by=`.
+each item `asc(…)` or `desc(…)` (aggregate, dimension or expression); never both a value and `order_by=`.
 `partition_by=` ranks within groups; its keys are any values the ranked cells determine. A NULL value (the first sort
 key) ranks NULL, so a rank filter drops it; a NULL later key sorts as the largest value. Top N per group is a filter:
 `rank(order_by=[desc(sum(orders.amount)), asc(stores.name)], partition_by=stores.region) <= 3`. Ossie's SQL windows
