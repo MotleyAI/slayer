@@ -5,18 +5,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -52,6 +55,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -87,6 +91,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -108,18 +113,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -139,12 +147,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -164,12 +174,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -205,18 +217,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -236,12 +251,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -261,12 +278,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -291,6 +310,7 @@
      "meta": null,
      "metrics": [
       {
+       "ai_context": null,
        "datatype": null,
        "description": null,
        "desired_direction": null,
@@ -305,6 +325,7 @@
      "query_variables": {},
      "relationships": [
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -320,6 +341,7 @@
        "trusted": false
       },
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -344,18 +366,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": "saved among every kind of peer",
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -375,12 +400,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -400,12 +427,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -430,6 +459,7 @@
      "meta": null,
      "metrics": [
       {
+       "ai_context": null,
        "datatype": null,
        "description": null,
        "desired_direction": null,
@@ -440,6 +470,7 @@
        "name": "revenue"
       },
       {
+       "ai_context": null,
        "datatype": null,
        "description": null,
        "desired_direction": null,
@@ -454,6 +485,7 @@
      "query_variables": {},
      "relationships": [
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -478,18 +510,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -509,12 +544,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "Date",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -534,12 +571,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "DateTime",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -559,12 +598,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -600,18 +641,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -631,12 +675,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -664,6 +710,7 @@
      "query_variables": {},
      "relationships": [
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -735,18 +782,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -782,6 +832,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -817,6 +868,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -838,18 +890,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -869,12 +924,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -894,12 +951,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -935,18 +994,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -966,12 +1028,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -991,12 +1055,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1021,6 +1087,7 @@
      "meta": null,
      "metrics": [
       {
+       "ai_context": null,
        "datatype": null,
        "description": null,
        "desired_direction": null,
@@ -1035,6 +1102,7 @@
      "query_variables": {},
      "relationships": [
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -1050,6 +1118,7 @@
        "trusted": false
       },
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -1074,18 +1143,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": "saved among every kind of peer",
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1105,12 +1177,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1130,12 +1204,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1160,6 +1236,7 @@
      "meta": null,
      "metrics": [
       {
+       "ai_context": null,
        "datatype": null,
        "description": null,
        "desired_direction": null,
@@ -1170,6 +1247,7 @@
        "name": "revenue"
       },
       {
+       "ai_context": null,
        "datatype": null,
        "description": null,
        "desired_direction": null,
@@ -1184,6 +1262,7 @@
      "query_variables": {},
      "relationships": [
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -1208,18 +1287,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1239,12 +1321,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "Date",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1264,12 +1348,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "DateTime",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1289,12 +1375,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1330,18 +1418,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1361,12 +1452,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1394,6 +1487,7 @@
      "query_variables": {},
      "relationships": [
       {
+       "ai_context": null,
        "cardinality": null,
        "description": null,
        "from_columns": [
@@ -1465,6 +1559,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -1486,6 +1581,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -1507,18 +1603,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1599,6 +1698,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -1620,6 +1720,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -1641,18 +1742,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1733,18 +1837,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1810,18 +1917,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1887,18 +1997,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -1934,6 +2047,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -1955,18 +2069,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -2028,18 +2145,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -2075,6 +2195,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -2096,18 +2217,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -2169,18 +2293,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -2216,6 +2343,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -2237,18 +2365,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -2268,12 +2399,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "Date",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -2293,12 +2426,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "DateTime",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -2318,12 +2453,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -2383,18 +2520,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -2430,6 +2570,7 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
@@ -2451,18 +2592,21 @@
     {
      "access_tags": [],
      "aggregations": [],
+     "ai_context": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
      "fields": [
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -2482,12 +2626,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "Date",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -2507,12 +2653,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "DateTime",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,
@@ -2532,12 +2680,14 @@
        "unique": false
       },
       {
+       "ai_context": null,
        "allowed_aggregations": null,
        "datatype": "String",
        "db_type": null,
        "default_aggregation": null,
        "default_time_granularity": null,
        "description": null,
+       "dimension": null,
        "distinct_count": null,
        "element_type": null,
        "expression": null,

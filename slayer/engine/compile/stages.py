@@ -6920,6 +6920,7 @@ def _stage_field(
         time_zone=time_zone,
         element_type=slot.element_type or (row.element_type if row is not None and slot.type is DataType.ARRAY else None),
         granularity=upstream_gran,
+        dimension=row.dimension if row is not None else None,
         label=column.label,
         hidden=False,
         format=slot.format or (row.format if row is not None else None),

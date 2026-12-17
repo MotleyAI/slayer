@@ -1255,8 +1255,16 @@ def check_time_dimension_field(
     is_expression: bool = False,
     zone: Optional[str] = None,
     bucketed_zones: Sequence[Tuple[str, str]] = (),
+    time_role: bool = False,
 ) -> None:
     """A time dimension must be temporal (DATE / TIMESTAMP); every bucketed leaf — stage, query-backed cache, or hand-set ``DatasetField.granularity`` — re-buckets only to the same or a nesting-coarser granularity (closure Axiom 9). One message for all three origins."""
+    if field_type not in TEMPORAL_DATATYPES and time_role and not is_expression:
+        raise TimeDimensionFieldError(
+            summary=f"Field {name!r} has the time role (dimension.is_time) but no calendar type ({field_type}); a time "
+            f"dimension needs a Date or DateTime field.",
+            location=f"time dimension {name!r}",
+            suggestion=f"Define a Date field over {name!r} (e.g. an expression building the date) and bucket that.",
+        )
     if field_type not in TEMPORAL_DATATYPES:
         kind = "expression" if is_expression else "field"
         raise TimeDimensionFieldError(

@@ -11,6 +11,7 @@ from slayer.core.enums import (
 )
 from slayer.core.errors import OssieErrorCode
 from slayer.core.field_expression import Expression
+from slayer.core.ossie_content import AIContext, AIContextObject, Dimension
 from slayer.core.ossie_validity import MISSING, Memo, content_key, semantic_errors
 from slayer.core.slayer_extension import checked
 
@@ -34,17 +35,6 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class AIContextObject(BaseModel):
-    model_config = ConfigDict(extra="allow", strict=True)
-
-    instructions: str | None = None
-    synonyms: list[str] | None = None
-    examples: list[str] | None = None
-
-
-AIContext = str | AIContextObject
-
-
 class NonportableExtension(_Strict):
     vendor_name: str = Field(min_length=1)
     data: dict[str, Any]
@@ -64,10 +54,6 @@ class OssieExpression(_Strict):
         if self.sql is None and self.nonportable_dialects is None:
             raise ValueError("an expression needs `sql` or `dialects`")
         return self
-
-
-class Dimension(_Strict):
-    is_time: bool | None = None
 
 
 class _Extensible(_Strict):
