@@ -174,6 +174,14 @@ def test_flight_refuses_a_value_past_its_integer_digits(text: str) -> None:
         fixed_decimal(value, column="c")
 
 
+@pytest.mark.parametrize("text", ["NaN", "Infinity", "-Infinity"])
+def test_flight_refuses_a_non_finite_value_by_name(text: str) -> None:
+    value = Decimal(text)
+    with pytest.raises(WireDecimalRangeError, match=rf"holds {text}, which is not a finite number") as raised:
+        fixed_decimal(value, column="c")
+    assert raised.value.column == "c"
+
+
 def test_flight_keeps_the_widest_value_under_a_narrow_context() -> None:
     widest = Decimal("9" * 29)
     with localcontext(prec=28):

@@ -136,6 +136,8 @@ _DECIMAL_LIMIT = decimal.Decimal(10) ** (DECIMAL_PRECISION - DECIMAL_SCALE)
 def _fixed_decimal(value: object, *, column: str) -> decimal.Decimal:
     """A ``Decimal`` cell rounded half away from zero to the wire's scale; too wide a value is refused."""
     exact = value if isinstance(value, decimal.Decimal) else decimal.Decimal(str(value))
+    if not exact.is_finite():
+        raise WireDecimalRangeError(column=column, value=str(exact), wire="Arrow decimal128(38, 9)", integer_digits=None)
     # ``copy_abs`` ignores the context's precision; a value past the limit is refused before ``quantize`` can trap.
     fitted = exact
     if exact.copy_abs() < _DECIMAL_LIMIT:

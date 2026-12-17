@@ -737,14 +737,16 @@ class TimeOfDayValueError(SlayerError):
 
 
 class WireDecimalRangeError(SlayerError):
-    """A ``Decimal`` result cell too wide for a wire's fixed decimal type."""
+    """A ``Decimal`` result cell too wide for a wire's fixed decimal type, or not finite (``integer_digits`` None)."""
 
-    def __init__(self, *, column: str, value: str, wire: str, integer_digits: int) -> None:
+    def __init__(self, *, column: str, value: str, wire: str, integer_digits: int | None) -> None:
         self.column = column
         self.value = value
+        reason = ("is not a finite number" if integer_digits is None
+                  else f"has more than {integer_digits} integer digits")
         super().__init__(
-            f"{type(self).__name__}: column {column!r} holds {value}, which has more than {integer_digits} integer "
-            f"digits and does not fit {wire}. Read it over another surface, or cast it to text."
+            f"{type(self).__name__}: column {column!r} holds {value}, which {reason} and does not fit {wire}. "
+            f"Read it over another surface, or cast it to text."
         )
 
 
