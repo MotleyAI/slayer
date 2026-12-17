@@ -84,7 +84,7 @@ class TestFresh:
         for part in ("stray", LOCATIONS[location][1], "orders"):
             assert part in str(err)
 
-    @pytest.mark.parametrize("key", ["ai_context", "unique_keys", "nonportable_extensions"])
+    @pytest.mark.parametrize("key", ["custom_extensions"])
     def test_an_ossie_key_slayer_does_not_read_yet_is_refused(self, key: str) -> None:
         raw = {**orders(), key: []}
         with pytest.raises(ValidationError) as info:

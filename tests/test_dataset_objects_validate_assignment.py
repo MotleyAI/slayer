@@ -112,10 +112,10 @@ class TestLinkedAttributes:
         dataset = _orders()
         before = state(dataset)
         with pytest.raises(Exception) as caught:  # noqa: PT011 — compared with construction's refusal below
-            dataset.assign(description="Every order.", sql="SELECT * FROM orders")
+            dataset.assign(description="Every order.", source_queries=[{"population": "customers"}])
         assert state(dataset) == before
         assert refusal(caught.value) == construction_refusal(
-            SlayerDataset, {**shop_orders(), "description": "Every order.", "sql": "SELECT * FROM orders"})
+            SlayerDataset, {**shop_orders(), "description": "Every order.", "source_queries": [{"population": "customers"}]})
 
     def test_a_change_naming_no_field_is_refused_and_changes_nothing(self) -> None:
         number_format = NumberFormat()
