@@ -61,7 +61,7 @@ from slayer.core import slayer_extension as ext
 from slayer.sql.ossie_dialects import ANSI_SQL, PORTABLE_READER, expression_digest, ossie_token, source_digest
 from slayer.sql.ossie_source import ossie_source
 from slayer.core.ossie_content import explicit_description
-from slayer.core.ossie_content import TEMPORAL_DATATYPES
+from slayer.core.ossie_content import ai_context_data
 from slayer.core.ossie_content import OSSIE_DATATYPES
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.ossie_steps import ossie_step_directions
@@ -183,11 +183,6 @@ def _datatype(field: DatasetField) -> str | None:
     return field.datatype.value if field.datatype is not None and field.datatype.value in OSSIE_DATATYPES else None
 
 
-def _time_role(field: DatasetField) -> bool:
-    recorded = (field.meta or {}).get("osi_is_time")
-    if isinstance(recorded, bool):
-        return recorded
-    return field.datatype is not None and field.datatype.is_temporal
 
 
 _AGGREGATE_MARK = "slayer_rendered_aggregate"
@@ -633,17 +628,19 @@ class OssieRenderer:
             "expression": self._expression(ds, field, tree),
         }
         datatype = _datatype(field)
-        if _time_role(stored) != (datatype in TEMPORAL_DATATYPES):
-            osi_field["dimension"] = {"is_time": _time_role(stored)}
+        is_time = stored.dimension.is_time if stored.dimension is not None else None
+        if is_time is not None:
+            osi_field["dimension"] = {"is_time": is_time}
         if stored.label:
             osi_field["label"] = stored.label
-        description = explicit_description(stored.description, meta.get("osi_ai_context"))
+        ai_context = ai_context_data(stored.ai_context)
+        description = explicit_description(stored.description, ai_context)
         if description:
             osi_field["description"] = description
         if datatype:
             osi_field["datatype"] = datatype
-        if meta.get("osi_ai_context"):
-            osi_field["ai_context"] = meta["osi_ai_context"]
+        if ai_context is not None:
+            osi_field["ai_context"] = ai_context
         payload = ext.FieldPayload(entity=field.name, field=ext.FieldContent(
             expression=field.expression, filter=field.filter, datatype=stored.datatype, hidden=stored.hidden,
             format=stored.format, granularity=stored.granularity, time_zone=stored.time_zone,
@@ -1075,13 +1072,14 @@ class OssieRenderer:
         meta = slayer_metric.meta or {}
         expression = self._metric_expression(metric)
         entity: dict[str, Any] = {"name": metric.name, "expression": expression}
-        description = explicit_description(slayer_metric.description, meta.get("osi_ai_context"))
+        ai_context = ai_context_data(slayer_metric.ai_context)
+        description = explicit_description(slayer_metric.description, ai_context)
         if description:
             entity["description"] = description
         if slayer_metric.datatype is not None and slayer_metric.datatype.value in OSSIE_DATATYPES:
             entity["datatype"] = slayer_metric.datatype.value
-        if meta.get("osi_ai_context"):
-            entity["ai_context"] = meta["osi_ai_context"]
+        if ai_context is not None:
+            entity["ai_context"] = ai_context
         payload = ext.MetricPayload(entity=metric.name, dataset=metric.home, metric=slayer_metric.model_copy(
             update={"meta": slayer_meta(slayer_metric.meta)}))
         self._extensions(entity, meta, payload=payload, dataset=metric.home,
@@ -1108,11 +1106,12 @@ class OssieRenderer:
             entity["primary_key"] = ds.primary_key
         if ds.unique_keys:
             entity["unique_keys"] = ds.unique_keys
-        description = explicit_description(dataset.description, meta.get("osi_ai_context"))
+        ai_context = ai_context_data(dataset.ai_context)
+        description = explicit_description(dataset.description, ai_context)
         if description:
             entity["description"] = description
-        if meta.get("osi_ai_context"):
-            entity["ai_context"] = meta["osi_ai_context"]
+        if ai_context is not None:
+            entity["ai_context"] = ai_context
         if ds.osi_fields:
             entity["fields"] = list(ds.osi_fields.values())
         if ds.metrics:
@@ -1136,8 +1135,8 @@ class OssieRenderer:
         if rel.cardinality is not None:
             entity["cardinality"] = rel.cardinality
         meta = rel.declaration.relationship.meta or {}
-        if meta.get("osi_ai_context"):
-            entity["ai_context"] = meta["osi_ai_context"]
+        if (ai_context := ai_context_data(rel.declaration.relationship.ai_context)) is not None:
+            entity["ai_context"] = ai_context
         declared = rel.declaration.relationship
         declaration = rel.declaration.model_copy(
             update={"relationship": declared.model_copy(update={"meta": slayer_meta(declared.meta)})})

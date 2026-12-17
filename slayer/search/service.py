@@ -37,8 +37,12 @@ from slayer.search.concepts import CONCEPT_PREFIX, concept_annotations, concept_
 from slayer.search.cypher_labels import renamed_labels
 from slayer.search.cypher_naive import parse_naive_label_filter as _parse_naive_cypher
 from slayer.search.index import Corpus, build_in_memory_corpus
+from slayer.core.ossie_content import ai_instructions
 from slayer.search.render import (
+    RenderedEntity,
+    ai_synonyms,
     collect_dataset_entity_pairs,
+    document_ai_context,
     render_model_scoped_metric_text,
     render_semantic_model_text,
     compact_description_from_learning,
@@ -92,6 +96,8 @@ class SearchHit(BaseModel):
     score: float
     text: str
     description: str | None = None
+    #: An entity's ``ai_context`` instructions (the string form whole); ``None`` when it has none.
+    instructions: str | None = None
     matched_entities: list[str] = Field(default_factory=list)
     query: SlayerQuery | None = None
 
@@ -312,7 +318,12 @@ def _build_hit_from_fused_key(
         score=score,
         text="" if compact else text,
         description=description,
+        instructions=_instructions_of(key, corpus=corpus),
     )
+
+
+def _instructions_of(canonical: str, *, corpus: Corpus | None) -> str | None:
+    return corpus.canonical_to_instructions.get(canonical) if corpus is not None else None
 
 
 def _fuse_all_hits(
@@ -955,7 +966,7 @@ class SearchService:
         datasets: list[SlayerDataset],
         description: str | None = None,
     ) -> list[str]:
-        documents = [(canonical, kind, text) for canonical, kind, text, _ in await self._document_pairs(name)]
+        documents = [(p.canonical_id, p.kind, p.text) for p in await self._document_pairs(name)]
         warnings = await self._fan_out_with_isolation(
             hook_name="refresh_datasource",
             invoke=lambda r: r.refresh_datasource(
@@ -1011,7 +1022,7 @@ class SearchService:
 
     async def refresh_documents(self, data_source: str) -> list[str]:
         """Refresh ``data_source``'s semantic models and model-scoped metrics in every retriever."""
-        documents = [(canonical, kind, text) for canonical, kind, text, _ in await self._document_pairs(data_source)]
+        documents = [(p.canonical_id, p.kind, p.text) for p in await self._document_pairs(data_source)]
         return await self._fan_out_with_isolation(
             hook_name="refresh_documents", invoke=lambda r: r.refresh_documents(documents),
         )
@@ -1180,7 +1191,7 @@ class SearchService:
             )
         )
         canonicals.update(_collect_memory_canonicals(all_memories))
-        canonicals.update(pair[0] for pair in await self._document_pairs(datasource))
+        canonicals.update(pair.canonical_id for pair in await self._document_pairs(datasource))
         return canonicals
 
     async def _collect_datasource_canonicals(
@@ -1263,10 +1274,9 @@ class SearchService:
                 )
         return out
 
-    async def _document_pairs(self, datasource: str | None) -> list[tuple[str, str, str, str | None]]:
-        """``(canonical, kind, text, description)`` of each stored document and model-scoped metric (of
-        ``datasource`` when given)."""
-        out: list[tuple[str, str, str, str | None]] = []
+    async def _document_pairs(self, datasource: str | None) -> list[RenderedEntity]:
+        """Each stored document and model-scoped metric (of ``datasource`` when given), rendered."""
+        out: list[RenderedEntity] = []
         documents = await self._storage.list_semantic_models(data_source=datasource)
         for ds in sorted({ds for ds, _ in documents}):
             for _, name in [d for d in documents if d[0] == ds]:
@@ -1276,12 +1286,17 @@ class SearchService:
                 except (UnreadableDocumentError, OssieDocumentInvalidError):  # unloadable: indexed by name alone
                     document = {}
                 document = document if isinstance(document, dict) else {}
-                out.append((f"{ds}.{name}", "semantic_model",
-                            render_semantic_model_text(data_source=ds, name=name, document=document),
-                            document.get("description")))
+                ai_context = document_ai_context(document)
+                out.append(RenderedEntity(
+                    canonical_id=f"{ds}.{name}", kind="semantic_model",
+                    text=render_semantic_model_text(data_source=ds, name=name, document=document),
+                    description=document.get("description"), synonyms=ai_synonyms(ai_context),
+                    instructions=ai_instructions(ai_context)))
             for metric in filter(listed, await self._storage.list_model_scoped_metrics(ds)):
-                out.append((f"{ds}.{metric.name}", "metric", render_model_scoped_metric_text(metric=metric),
-                            metric.description))
+                out.append(RenderedEntity(
+                    canonical_id=f"{ds}.{metric.name}", kind="metric",
+                    text=render_model_scoped_metric_text(metric=metric), description=metric.description,
+                    synonyms=ai_synonyms(metric.ai_context), instructions=ai_instructions(metric.ai_context)))
         return out
 
     async def _collect_index_corpus(

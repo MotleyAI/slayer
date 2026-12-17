@@ -86,6 +86,11 @@ A fresh tantivy in-memory index is built per call covering:
 - one doc per custom `Aggregation` (expression + params + description);
 - one doc per memory (learning text + canonical entity tags).
 
+An entity's `ai_context` is part of its doc on labelled lines (`Instructions`, `Synonyms`, `Examples`, or one
+`AI context` line for the string form); a relationship's lines are part of its declaring dataset's doc. Synonyms are
+also indexed in a field of their own, searched with the text and weighted above it, so an entity whose synonym matches
+the question ranks above one that only mentions the word.
+
 The index uses tantivy's `en_stem` analyzer (Porter stemmer + default
 tokenizer that splits on `_` and `.`), so a search for `"shipped"`
 matches docs containing `"shipping"`, and `"customer"` matches
@@ -202,8 +207,9 @@ symmetric across hit kinds:
   is empty (`""`). `query` is preserved for example-query memories.
 - **Entity hits** (datasource / dataset / field / metric / aggregation)
   — `SearchHit.description` holds the entity's structured
-  `description` field (`None` when the entity has none). `SearchHit.text`
-  is empty.
+  `description` field (`None` when the entity has none), and
+  `SearchHit.instructions` its `ai_context` instructions (in both modes).
+  `SearchHit.text` is empty.
 - `matched_entities` is identical across modes.
 
 Pass `compact=False` (CLI: `--verbose`) to restore the full per-hit

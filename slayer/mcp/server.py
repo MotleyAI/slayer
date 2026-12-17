@@ -44,6 +44,7 @@ from slayer.core.models import (
     DatasetRelationship,
     DatasetMetric,
     SlayerDataset,
+    checked_ai_context,
     listed,
 )
 from slayer.core.format import encode_json, encode_text
@@ -93,6 +94,7 @@ from slayer.inspect.dataset_render import (  # noqa: F401 — re-exported for ba
     render_dataset_inspection,
 )
 from slayer.inspect.collection_render import (
+    model_summaries,
     render_datasource_list,
     render_datasets_summary,
     with_relationships_as_read,
@@ -113,6 +115,7 @@ logger = logging.getLogger(__name__)
 
 VALID_DIMENSION_TYPES = {"string", "time", "date", "boolean", "number"}
 _UNSET: Any = object()  # Sentinel to distinguish "not provided" from "explicitly set to None"
+_AI_CONTEXT_DESCRIPTION = 'Agent context: a string, or {"instructions", "synonyms": [...], "examples": [...]}.'
 
 
 def _unset() -> Any:
@@ -951,6 +954,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         compact: Annotated[bool, Field(
             description="Default true: per dataset its name, description, field count, metric names and relationship targets. False adds the full field and metric tables.",
         )] = True,
+        descriptions_max_chars: Annotated[int | None, Field(
+            description="Truncate every description and instructions to this many characters.",
+        )] = None,
     ) -> str:
         """Brief summary of every non-hidden dataset in a datasource."""
         fmt = format.lower().strip()
@@ -980,9 +986,11 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             datasets=read,
             fmt=fmt,
             compact=compact,
+            descriptions_max_chars=descriptions_max_chars,
             inherited_errors=inherited_errors,
             model_metrics=[m for m in await storage.list_model_scoped_metrics(datasource_name) if listed(m)],
             ignored=await storage.ignored_entities(datasource_name),
+            semantic_models=await model_summaries(storage, datasource_name),
         )
 
     @tool(title="Inspect entity", hints=reads_db)
@@ -1049,6 +1057,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         sql: Annotated[str | None, Field(description="A SQL query as the dataset's source, instead of sql_table.")] = None,
         data_source: Annotated[str | None, Field(description="Datasource name (from list_datasources).")] = None,
         description: Annotated[str | None, Field(description="What one row of this dataset represents.")] = None,
+        ai_context: Annotated[str | dict[str, Any] | None, Field(
+            description=_AI_CONTEXT_DESCRIPTION,
+        )] = None,
         fields: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 'Field definitions: {"name", "expression", "datatype"}; expression is SQL over the source '
@@ -1058,15 +1069,16 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 "primary_key, unique (single-field uniqueness other than the primary key), "
                 "allowed_aggregations, filter (a condition masking the field's value "
                 "inside aggregates), granularity (only for a field truly bucketed at that grain), "
-                "label, description, hidden (left out of listings, still queryable), group_labels, "
+                "label, description, ai_context, dimension ({is_time}: whether it is a time dimension; unset "
+                "follows the datatype), hidden (left out of listings, still queryable), group_labels, "
                 "default_aggregation and default_time_granularity (suggestions only), meta."
             ),
         )] = None,
         metrics: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 'Saved metrics, {"name": "aov", "expression": "sum(revenue) / count(*)"} plus optional '
-                'label, description, hidden, group_labels, desired_direction (higher_is_better, lower_is_better '
-                'or neutral), meta; queries reference them by dataset ("orders.aov").'
+                'label, description, ai_context, hidden, group_labels, desired_direction (higher_is_better, '
+                'lower_is_better or neutral), meta; queries reference them by dataset ("orders.aov").'
             ),
         )] = None,
         aggregations: Annotated[list[dict[str, Any]] | None, Field(
@@ -1146,6 +1158,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             sql=sql,
             data_source=data_source,
             description=description,
+            ai_context=ai_context,
             fields=fields,
             metrics=metrics,
             aggregations=aggregations,
@@ -1254,6 +1267,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         dataset_name: Annotated[str, Field(description="Dataset to edit.")],  # NOSONAR(S107) — each parameter is a field of the agent-facing MCP tool schema
         *,
         description: Annotated[str | None, Field(description="New dataset description.")] = None,
+        ai_context: Annotated[str | dict[str, Any] | None, Field(
+            default_factory=_unset,
+            description=_AI_CONTEXT_DESCRIPTION + " null clears it.",
+        )],
         data_source: Annotated[str | None, Field(
             description="The dataset's datasource; required when the name exists in several datasources.",
         )] = None,
@@ -1281,7 +1298,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description=(
                 'Fields to upsert by name; only the given keys change. {"name", "datatype", "element_type", "expression", '
                 '"description", "primary_key", "unique", "hidden", "allowed_aggregations", "filter", '
-                '"label", "granularity", "group_labels", "default_aggregation", "default_time_granularity"}; '
+                '"label", "granularity", "group_labels", "default_aggregation", "default_time_granularity", '
+                '"ai_context", "dimension"}; null clears a key; dimension is {is_time}, whether the field is a time '
+                'dimension (unset follows the datatype); '
                 'default_aggregation and default_time_granularity are suggestions that never change a result; '
                 'datatype String, Integer, Decimal, Float, Boolean, Date, Time, DateTime, '
                 'DateTimeTz, Opaque, or Array with element_type (one of the others); unique marks '
@@ -1292,8 +1311,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         metrics: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 'Saved metrics to upsert by name, {"name": "aov", "expression": "sum(revenue) / '
-                'count(*)"} plus optional label, description, hidden, group_labels, desired_direction, meta; queries '
-                'use them by dataset (orders.aov).'
+                'count(*)"} plus optional label, description, ai_context, hidden, group_labels, desired_direction, '
+                'meta; queries use them by dataset (orders.aov).'
             ),
         )] = None,
         aggregations: Annotated[list[dict[str, Any]] | None, Field(
@@ -1306,7 +1325,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         relationships: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 'Relationships to upsert, {"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"], '
-                '"name", "cardinality": "many_to_one", "description", "meta"}, matched by name, else '
+                '"name", "cardinality": "many_to_one", "description", "ai_context", "meta"}, matched by name, else '
                 "target and key fields, else the sole relationship to the target; a second relationship to a target needs a name. "
                 "Keys name fields by name; a composite key lists several fields on each side, in pair order. "
                 "cardinality (one_to_one / one_to_many / many_to_one / many_to_many, read "
@@ -1418,6 +1437,13 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         if meta is not _UNSET:
             dataset.meta = meta
             changes.append("updated meta" if meta is not None else "cleared meta")
+        if ai_context is not _UNSET:
+            try:
+                dataset.ai_context = checked_ai_context(ai_context, owner=f"Dataset {dataset_name!r}")
+            except ValueError as exc:
+                return f"Invalid dataset '{dataset_name}': {exc}"
+            changes.append("updated ai_context" if ai_context is not None else "cleared ai_context")
+            dataset_doc_changed = True
 
         # --- Phase 2: Removals ---
         if remove:
@@ -1921,10 +1947,12 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     async def edit_semantic_model(
         name: Annotated[str, Field(description="Semantic model to edit.")],
         data_source: Annotated[str, Field(description="Its datasource.")],
+        *,
         description: Annotated[str | None, Field(description="New description of the semantic model.")] = None,
         ai_context: Annotated[str | dict[str, Any] | None, Field(
-            description="New AI context: instructions text, or {instructions, synonyms, examples}.",
-        )] = None,
+            default_factory=_unset,
+            description="New AI context: instructions text, or {instructions, synonyms, examples}; null clears it.",
+        )],
         metrics: Annotated[list[dict[str, Any]] | None, Field(
             description='Model-scoped metrics to add or replace, {"name", "expression", "description", "ai_context", '
                         '"label", "hidden", "group_labels", "desired_direction"}; the expression reads like a query: '
@@ -1947,7 +1975,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         )] = None,
     ) -> str:
         """Edit a semantic model in place: its description and AI context, its model-scoped metrics and relationships, and standalone datasets moved into it. Edit its datasets with edit_dataset."""
-        edits = {k: v for k, v in {"description": description, "ai_context": ai_context}.items() if v is not None}
+        edits: dict[str, Any] = {"description": description} if description is not None else {}
+        if ai_context is not _UNSET:
+            edits["ai_context"] = ai_context
         notes: list[SlayerWarning] = []
         try:
             await storage.edit_semantic_model(

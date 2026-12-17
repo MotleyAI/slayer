@@ -73,8 +73,9 @@ def test_a_time_field_has_the_role_and_is_never_an_axis() -> None:
     assert opened_at is not None
     assert time_role(opened_at)
     assert sole.effective_default_time_dimension is None
+    declared = sole.model_copy(update={"default_time_dimension": "opened_at"})
     with pytest.raises(DefaultTimeDimensionTypeError):
-        check_default_time_dimension(sole.model_copy(update={"default_time_dimension": "opened_at"}))
+        check_default_time_dimension(declared)
 
 
 def test_the_explicit_flag_wins() -> None:
@@ -109,7 +110,8 @@ async def test_dimension_is_read_as_written(tmp_path: Path, kind: str) -> None:
     orders_ds = await storage.get_dataset("orders", data_source=DS)
     assert orders_ds is not None
     created_at, order_date = orders_ds.get_field("created_at"), orders_ds.get_field("order_date")
-    assert created_at is not None and order_date is not None
+    assert created_at is not None
+    assert order_date is not None
     assert (dimension(created_at), dimension(order_date)) == (OPTED_OUT, None)
     await storage.save_dataset(orders_ds)
     assert await storage.get_semantic_model_text("sales", data_source=DS) == ORDERS_OPTED_OUT
@@ -171,7 +173,8 @@ async def test_inspect_states_a_non_default_role() -> None:
     assert by_name["year"]["dimension"] == OPTED_IN
     assert "dimension" not in by_name["order_date"]
     assert "not a time dimension" in leaves["created_at"]
-    assert "time dimension" in leaves["year"] and "not a time dimension" not in leaves["year"]
+    assert "time dimension" in leaves["year"]
+    assert "not a time dimension" not in leaves["year"]
     assert "time dimension" not in leaves["order_date"]
     assert [d["dimension"] for d in named(leaf_json["created_at"], "created_at") if "dimension" in d] == [OPTED_OUT]
     assert [d["dimension"] for d in named(leaf_json["year"], "year") if "dimension" in d] == [OPTED_IN]
@@ -338,8 +341,9 @@ async def test_a_stored_opted_out_default_fails_when_its_axis_is_needed(backend:
         text = await engine.storage.get_semantic_model_text("sales", data_source=DS)
         assert text is not None
         assert _stored_field(text, "orders", "created_at")["dimension"] == OPTED_OUT
+        query = spine_query(metrics=[m("sum(orders.amount)", "o")])
         with pytest.raises(DefaultTimeDimensionTypeError) as raised:
-            await engine.execute(spine_query(metrics=[m("sum(orders.amount)", "o")]))
+            await engine.execute(query)
         by_status = await engine.execute({"dimensions": ["orders.status"], "metrics": [m("sum(orders.amount)", "o")]})
     assert "created_at" in str(raised.value)
     assert sorted((value(r, "status"), float(value(r, "o"))) for r in by_status.data) == [("hold", 70.0), ("ok", 150.0)]
@@ -352,8 +356,9 @@ async def test_an_integer_year_with_the_time_role_is_no_axis(backend: str) -> No
                            _field("year", DataType.INTEGER, dimension=OPTED_IN), _field("amount", DataType.FLOAT),
                            default_time_dimension="year")
     async with document_engine(backend=backend, documents=(BALANCES_DOC,), tables=TABLES) as engine:
+        renamed = declared.model_copy(update={"name": "balances_declared"})
         with pytest.raises(DefaultTimeDimensionTypeError) as raised:
-            await engine.save_dataset(declared.model_copy(update={"name": "balances_declared"}))
+            await engine.save_dataset(renamed)
         resp = await engine.execute(spine_query(metrics=[m("sum(balances.amount)", "a")], **BROADCAST))
     message = str(raised.value)
     assert "year" in message

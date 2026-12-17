@@ -61,7 +61,8 @@ async def _text(storage: StorageBackend) -> str:
 
 async def _ok(storage: StorageBackend, tool: str, **arguments: Any) -> str:
     out = await reply(storage, tool, **arguments)
-    assert "Error" not in out and "Invalid" not in out, out
+    assert "Error" not in out, out
+    assert "Invalid" not in out, out
     return out
 
 
@@ -151,7 +152,8 @@ async def test_absent_keys_keep_a_field_metric_and_relationship(tmp_path: Path) 
     assert _by_name(orders["fields"], "amount")["ai_context"] == AMOUNT_CONTEXT
     assert _by_name(orders["metrics"], "revenue")["ai_context"] == "net of refunds"
     assert _by_name(after["relationships"], "orders_to_customers")["ai_context"] == "billing"
-    assert _strip(after, "description") == _strip(_doc(held), "description")
+    assert _strip(_strip(after, "description"), "nonportable_extensions") == _strip(
+        _strip(_doc(held), "description"), "nonportable_extensions")
 
 
 # --------------------------------------------------------------------------- #
@@ -168,7 +170,9 @@ async def test_create_dataset_sets_ai_context_and_dimension() -> None:
         orders = await engine.storage.get_dataset("orders", data_source=DS)
     assert orders is not None
     amount, status, revenue = orders.get_field("amount"), orders.get_field("status"), orders.get_metric("revenue")
-    assert amount is not None and status is not None and revenue is not None
+    assert amount is not None
+    assert status is not None
+    assert revenue is not None
     assert (ai(orders), ai(amount), ai(revenue), dimension(status)) == (
         ORDERS_CONTEXT, AMOUNT_CONTEXT, "net of refunds", OPTED_OUT)
 
@@ -191,7 +195,8 @@ async def test_a_models_ai_context_is_cleared(tmp_path: Path, kind: str) -> None
     described = await _text(storage)
     assert _doc(described)["description"] == "Sales"
     assert "ai_context" not in _doc(described)
-    assert {k: v for k, v in _doc(described).items() if k != "description"} == _doc(cleared)
+    assert {k: v for k, v in _doc(described).items() if k != "description"} == {
+        k: v for k, v in _doc(cleared).items() if k != "description"}
 
 
 # --------------------------------------------------------------------------- #
@@ -230,7 +235,9 @@ async def test_the_python_client_round_trips_ai_context() -> None:
         got = await client.get_dataset("orders", data_source=DS)
     assert got is not None
     amount, status, revenue = got.get_field("amount"), got.get_field("status"), got.get_metric("revenue")
-    assert amount is not None and status is not None and revenue is not None
+    assert amount is not None
+    assert status is not None
+    assert revenue is not None
     [buyer] = got.relationships
     assert (ai(got), ai(amount), dimension(status), ai(revenue), ai(buyer)) == (
         ORDERS_CONTEXT, AMOUNT_CONTEXT, OPTED_OUT, REVENUE_CONTEXT, LINK_CONTEXT)

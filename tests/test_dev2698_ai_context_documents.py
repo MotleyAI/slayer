@@ -74,7 +74,8 @@ async def test_both_forms_load_at_every_level(kind: str) -> None:
         orders = await storage.get_dataset("orders", data_source=DS)
         assert orders is not None
         amount, revenue = orders.get_field("amount"), orders.get_metric("revenue")
-        assert amount is not None and revenue is not None
+        assert amount is not None
+        assert revenue is not None
         [link_rel] = [r for r in orders.relationships if r.name == "orders_to_customers"]
         [arpu] = [m for m in await storage.list_model_scoped_metrics(DS) if m.name == "arpu"]
         assert (ai(orders), ai(amount), ai(revenue), ai(link_rel), ai(arpu)) == (
@@ -94,7 +95,8 @@ async def test_ai_context_is_an_attribute_not_metadata(tmp_path: Path, kind: str
     orders = await storage.get_dataset("orders", data_source=DS)
     assert orders is not None
     amount, revenue = orders.get_field("amount"), orders.get_metric("revenue")
-    assert amount is not None and revenue is not None
+    assert amount is not None
+    assert revenue is not None
     [link_rel] = orders.relationships
     assert [ai(e) for e in (orders, amount, revenue, link_rel)] == ["One row per order.", STRUCTURED, REVENUE, LINK]
     _no_stash(orders, amount, revenue, link_rel)
@@ -169,7 +171,7 @@ def test_a_malformed_value_is_refused_on_each_entity(cls: Any, values: dict[str,
 def test_assignment_is_validated() -> None:
     amount = DatasetField(name="amount")
     with pytest.raises(ValueError):
-        amount.ai_context = {"synonyms": "revenue"}
+        amount.ai_context = {"synonyms": "revenue"}  # pyright: ignore[reportAttributeAccessIssue] — invalid on purpose
 
 
 @pytest.mark.parametrize("kind", STORAGES)

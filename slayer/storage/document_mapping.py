@@ -18,6 +18,7 @@ from slayer.core import slayer_extension as ext
 from slayer.core.enums import DataType, JoinType, to_ossie_cardinality
 from slayer.core.field_expression import DialectEntry, Expression, ExpressionObject, token
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
+from slayer.core.ossie_content import ai_context_data
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.portable_sql import portable_sql
 from slayer.core.query import SlayerQuery
@@ -198,6 +199,21 @@ def _set(entity: dict[str, Any], key: str, value: Any) -> None:
         entity.pop(key, None)
     else:
         entity[key] = value
+
+
+def _held_as(entity: dict[str, Any], key: str, value: Any) -> None:
+    """``entity``'s ``key`` set to ``value`` (removed when unset), left as written when it already holds it."""
+    if entity.get(key) != value:
+        _set(entity, key, value)
+
+
+def write_agent_context(entity: dict[str, Any], *, new: DatasetField | DatasetMetric | DatasetRelationship
+                        | SlayerDataset) -> None:
+    """Write ``new``'s ``ai_context`` (and a field's ``dimension``) into Ossie ``entity``."""
+    _held_as(entity, "ai_context", ai_context_data(new.ai_context))
+    if isinstance(new, DatasetField):
+        is_time = new.dimension.is_time if new.dimension is not None else None
+        _held_as(entity, "dimension", None if is_time is None else {"is_time": is_time})
 
 
 def set_slayer(entity: dict[str, Any], entry: dict[str, Any] | None) -> None:
@@ -393,6 +409,7 @@ def relationship_entity(*, owner: str, relationship: DatasetRelationship, rel_na
                               "to_columns": [b for _, b in relationship.column_pairs]}
     explicit = held is not None and held.get("cardinality") == core
     _set(entity, "cardinality", core if core != "ManyToOne" or explicit else None)
+    write_agent_context(entity, new=relationship)
     plain = (not relationship.trusted and relationship.join_type is JoinType.LEFT and relationship.description is None
              and relationship.meta is None and relationship.name == rel_name)
     set_slayer(entity, None if plain else ext.encode(
@@ -424,10 +441,7 @@ def _lift(entity: dict[str, Any], meta: dict[str, Any] | None, *, keys: tuple[st
             value = _valid_extensions(value)
         if value is None or value == []:
             continue
-        if key == "is_time":
-            entity["dimension"] = {"is_time": bool(value)}
-        else:
-            entity[key] = copy.deepcopy(value)
+        entity[key] = copy.deepcopy(value)
 
 
 def _valid_extensions(value: Any) -> list[dict[str, Any]]:
@@ -488,7 +502,7 @@ class _Writer:
             (d for d in self.doc["datasets"] if d.get("name") == new.name), None)
         if self.entry is None:
             self.entry = {"name": new.name, "source": stored_source(new, reader=reader)}
-            _lift(self.entry, lifted.meta if lifted is not None else None, keys=("ai_context", "nonportable_extensions"))
+            _lift(self.entry, lifted.meta if lifted is not None else None, keys=("nonportable_extensions",))
             self.doc["datasets"].append(self.entry)
         payload = ext.decode(data) if (data := slayer_data(self.entry)) is not None else None
         held = payload if isinstance(payload, ext.DatasetPayload) else None
@@ -542,6 +556,8 @@ class _Writer:
         assert entry is not None
         if self.old is None or self.new.description != self.old.description:
             _set(entry, "description", self.new.description)
+        if self.old is None or self.new.ai_context != self.old.ai_context:
+            write_agent_context(entry, new=self.new)
         if self.old is not None and (self.new.sql_table, self.new.sql) != (self.old.sql_table, self.old.sql) and (
                 self.new.sql_table or self.new.sql):
             entry["source"] = stored_source(self.new, reader=self.reader, held=entry.get("source"))
@@ -587,12 +603,12 @@ class _Writer:
         if entity is None:
             entity = {"name": name, "expression": expression}
             lifted = self.lifted.get_field(name) if self.lifted is not None else None
-            _lift(entity, lifted.meta if lifted is not None else None,
-                  keys=("label", "ai_context", "is_time", "nonportable_extensions"))
+            _lift(entity, lifted.meta if lifted is not None else None, keys=("label", "nonportable_extensions"))
             _find(doc["datasets"], self.new.name)["fields"].append(entity)  # type: ignore[index]
         elif not self._keeps_text(entity["expression"], field=field, expression=expression):
             entity["expression"] = expression
         write_metadata(entity, new=field, keys=FIELD_METADATA)
+        write_agent_context(entity, new=field)
         if old is None or field.description != old.description:
             _set(entity, "description", field.description)
         if old is None or field.datatype != old.datatype:
@@ -629,8 +645,9 @@ class _Writer:
         if held is None:
             return False
         # Held in core but not valid there (or core frozen): the core keeps its text, the SLAYER entry the whole
-        # definition; the label and extended metadata live only in core, so they are written there.
+        # definition; the label, extended metadata and agent context live only in core, so they are written there.
         write_metadata(held, new=field, keys=FIELD_METADATA)
+        write_agent_context(held, new=field)
         content = ext.FieldContent(expression=field.expression, datatype=field.datatype,
                                    **{k: getattr(field, k) for k in _FIELD_ONLY})
         set_slayer(held, ext.encode(ext.FieldPayload(entity=name, field=content),
@@ -783,6 +800,7 @@ class _Writer:
                                                          own=own)):
             return True
         if held is not None:
+            write_agent_context(held, new=metric)
             set_slayer(held, self._metric_entry(metric, core=held["expression"], held=held))
             return True
         return False
@@ -804,6 +822,7 @@ class _Writer:
             core_type = metric.datatype.value if metric.datatype is not None else None
             _set(entity, "datatype", core_type if core_type in OSSIE_CORE_TYPES else None)
         write_metadata(entity, new=metric, keys=METRIC_METADATA)
+        write_agent_context(entity, new=metric)
         set_slayer(entity, self._metric_entry(metric, core=entity["expression"], held=entity) if own else None)
 
     def _unedited(self, metric: DatasetMetric, old: DatasetMetric | None) -> str | None:
@@ -815,7 +834,7 @@ class _Writer:
         """A metric entity new to core, carrying the Ossie content its lifted form stashed."""
         entity = {"name": name, "expression": expression}
         lifted = self._lifted_metric(name)
-        _lift(entity, lifted.meta if lifted is not None else None, keys=("ai_context", "nonportable_extensions"))
+        _lift(entity, lifted.meta if lifted is not None else None, keys=("nonportable_extensions",))
         return entity
 
     def _metric_entry(self, metric: DatasetMetric, *, core: dict[str, Any],
@@ -885,7 +904,7 @@ class _Writer:
             return False
         lifted: dict[str, Any] = {}
         if held is None:
-            _lift(lifted, self._lifted_meta.get(id(relationship)), keys=("ai_context", "nonportable_extensions"))
+            _lift(lifted, self._lifted_meta.get(id(relationship)), keys=("nonportable_extensions",))
         entity = relationship_entity(owner=self.new.name, relationship=relationship, rel_name=rel_name,
                                      held=held if held is not None else lifted)
         return entity is not None and self._try(lambda doc: doc.setdefault("relationships", []).append(entity))
@@ -893,7 +912,7 @@ class _Writer:
 
 
 #: The ``osi_*`` stash keys core holds once lifted (``osi_unique_keys`` keeps the keys core rejects).
-_LIFTED = ("osi_ai_context", "osi_is_time", "osi_label", "osi_nonportable_extensions")
+_LIFTED = ("osi_label", "osi_nonportable_extensions")
 
 
 def _own_meta(meta: dict[str, Any] | None) -> dict[str, Any] | None:

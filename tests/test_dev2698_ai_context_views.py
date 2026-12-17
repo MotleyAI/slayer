@@ -157,8 +157,9 @@ async def test_compact_views_show_instructions_only(engine: SlayerQueryEngine, r
     for hidden in (*context["synonyms"], *context.get("examples", [])):
         assert hidden not in shown, hidden
     if fmt == "json":
-        assert _holders(as_json(shown), context["instructions"]) and any(
-            d.get("instructions") == context["instructions"] for d in _holders(as_json(shown), context["instructions"]))
+        holders = _holders(as_json(shown), context["instructions"])
+        assert holders
+        assert any(d.get("instructions") == context["instructions"] for d in holders)
 
 
 async def test_an_entity_without_instructions_adds_nothing(engine: SlayerQueryEngine) -> None:
@@ -224,7 +225,8 @@ async def test_the_summary_lists_each_model_once(engine: SlayerQueryEngine, fmt:
     else:
         models = section(shown, "Semantic models")
         assert ROOT["instructions"] in models
-        assert "sales" in models and DS in models
+        assert "sales" in models
+        assert DS in models
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
