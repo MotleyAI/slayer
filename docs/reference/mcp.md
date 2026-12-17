@@ -35,36 +35,53 @@ Set `SLAYER_NOW` (e.g. `2025-07-15T12:00:00`) in the server's environment to pin
 
 Replace `postgres` with your database driver (see [full list](../configuration/datasources.md#database-drivers)), or use `motley-slayer[all]` for all supported databases. SQLite and MCP work out of the box with the base install.
 
-See the [Getting Started guide](../getting-started/mcp.md) for full setup instructions including SSE/remote and permanent install options.
+See the [Getting Started guide](../getting-started/mcp.md) for full setup instructions including remote (Streamable HTTP) and permanent install options.
 
 ## Transports
 
-SLayer supports two MCP transports. Both expose the exact same tools.
+SLayer supports stdio and Streamable HTTP, plus SSE as a deprecated alias. All of them expose the exact same tools.
 
 ### Stdio (local — recommended)
 
 The agent spawns SLayer as a subprocess and communicates via stdin/stdout. You do **not** run `slayer mcp` manually — the agent launches it. The `claude mcp add` and JSON config examples above both use this transport.
 
-### SSE (remote)
+### Streamable HTTP (remote)
 
-MCP over HTTP via Server-Sent Events. You run `slayer serve` yourself — it exposes both the REST API and the MCP SSE endpoint on the same port:
+MCP over HTTP. You run `slayer serve` yourself — it exposes the REST API and the MCP endpoint on the same port:
 
 ```bash
 uvx --from 'motley-slayer[postgres]' slayer serve --ingest-on-startup
 # REST API at http://localhost:5143/
-# MCP SSE at http://localhost:5143/mcp/sse
+# MCP (Streamable HTTP) at http://localhost:5143/mcp
 # GraphQL at http://localhost:5143/graphql
 ```
 
 Then register the remote endpoint with your agent:
 
 ```bash
-claude mcp add --transport sse slayer-remote http://localhost:5143/mcp/sse
+claude mcp add --transport http slayer-remote http://localhost:5143/mcp
 ```
 
-This is useful when SLayer runs on a different machine, in Docker, or when multiple agents need to share the same server.
+or, in a JSON config:
 
-Bound to a loopback address (`slayer serve --host 127.0.0.1`), `/mcp` refuses a request whose `Host` header is not a loopback address with HTTP 421; bound to any other address, including the default `0.0.0.0`, it does not check `Host`.
+```json
+{
+  "mcpServers": {
+    "slayer-remote": {
+      "type": "http",
+      "url": "http://localhost:5143/mcp"
+    }
+  }
+}
+```
+
+This is useful when SLayer runs on a different machine, in Docker, or when multiple agents need to share the same server. Sessions are stateful, so behind a load balancer route each client to one instance.
+
+Bound to a loopback address (`slayer serve --host 127.0.0.1`), `/mcp` and everything under it refuse a request whose `Host` header is not a loopback address with HTTP 421; bound to any other address, including the default `0.0.0.0`, they do not check `Host`.
+
+### SSE (deprecated)
+
+The older SSE transport still works at `http://localhost:5143/mcp/sse` (messages at `/mcp/messages/`), and is removed in SLayer 3.0. Its responses carry a `Deprecation: true` header and `slayer serve` prints a `Deprecated:` line; move clients to Streamable HTTP at `/mcp`.
 
 ### Verify
 

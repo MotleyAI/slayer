@@ -10,6 +10,7 @@ import pyarrow.flight as fl
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from mcp.client import Client
 from mcp.server.mcpserver.exceptions import ToolError
 
 from opentelemetry.trace import SpanKind
@@ -20,6 +21,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.flight.handlers import FlightHandlers
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._mcp_http_helpers import served
 from tests._otel_helpers import OtelCapture
 from tests._saved_query_refinement_fixtures import build_refine_storage
 from tests._usage_reporting_helpers import build_storage, cli
@@ -95,6 +97,15 @@ async def test_an_mcp_tool_call_follows_the_otel_mcp_conventions(otel_env: OtelC
     assert (
         request, attributes["mcp.method.name"], attributes["gen_ai.operation.name"], attributes["gen_ai.tool.name"],
     ) == (("mcp", "query"), "tools/call", "execute_tool", "query")
+
+
+async def test_a_streamable_http_tool_call_is_one_mcp_request(otel_env: OtelCapture, storage: YAMLStorage) -> None:
+    with served(create_app(storage=storage)) as url:
+        async with Client(f"{url}/mcp", mode="legacy") as client:
+            await client.call_tool("query", {"query": _QUERY, "format": "json"})
+    assert _request(otel_env) == ("mcp", "query")
+    surfaces = [dict(span.attributes or {}).get("slayer.surface") for span in otel_env.spans()]
+    assert "rest" not in surfaces
 
 
 async def test_an_unknown_mcp_tool_is_named_other(otel_env: OtelCapture, tmp_path: Path) -> None:

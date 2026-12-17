@@ -174,25 +174,27 @@ def _relocated(dataset: dict[str, Any], declaration: ext.RelationshipDeclaration
     return True
 
 
+def _upgraded_relationship(rel: Any, *, datasets: dict[str, dict[str, Any]], reader: str) -> list[Any] | None:
+    """What replaces ``rel`` in the core list (empty once relocated); ``None`` when it is current."""
+    declaration = _released_declaration(rel, datasets=datasets) if isinstance(rel, dict) else None
+    if declaration is None:
+        return None
+    declared = declaration.relationship
+    if to_ossie_cardinality(declared.cardinality) is None:
+        return [] if _relocated(datasets[declaration.dataset], declaration, reader=reader) else None
+    return [relationship_entity(owner=declaration.dataset, relationship=declared, rel_name=rel["name"], held=rel)]
+
+
 def _relationships(doc: dict[str, Any], *, reader: str) -> None:
     rels = doc.get("relationships")
     if not isinstance(rels, list):
         return
     datasets = {d["name"]: d for d in _items(doc, "datasets") if isinstance(d.get("name"), str)
                 and isinstance(d.get("source"), str)}
-    kept: list[Any] = []
-    for rel in rels:
-        declaration = _released_declaration(rel, datasets=datasets) if isinstance(rel, dict) else None
-        if declaration is None:
-            kept.append(rel)
-            continue
-        declared = declaration.relationship
-        if to_ossie_cardinality(declared.cardinality) is None:
-            if not _relocated(datasets[declaration.dataset], declaration, reader=reader):
-                kept.append(rel)
-            continue
-        kept.append(relationship_entity(owner=declaration.dataset, relationship=declared, rel_name=rel["name"],
-                                        held=rel))
+    replaced = [_upgraded_relationship(rel, datasets=datasets, reader=reader) for rel in rels]
+    if all(r is None for r in replaced):
+        return
+    kept = [item for rel, r in zip(rels, replaced) for item in ([rel] if r is None else r)]
     if kept:
         doc["relationships"] = kept
     else:

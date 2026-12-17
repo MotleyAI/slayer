@@ -18,7 +18,7 @@ The server commands (`serve`, `mcp`, `pg-serve`, `flight-serve`) stop gracefully
 
 ### `slayer serve`
 
-Start the HTTP server (REST API + MCP SSE endpoint at `/mcp/sse`).
+Start the HTTP server (REST API + MCP over Streamable HTTP at `/mcp`; the SSE endpoint at `/mcp/sse` is deprecated).
 
 ```bash
 slayer serve
@@ -51,7 +51,7 @@ claude mcp add slayer -- slayer mcp --ingest-on-startup --storage ./slayer_data
 #   claude mcp add slayer -- $(poetry env info -p)/bin/slayer mcp --ingest-on-startup --storage /abs/path/to/slayer_data
 ```
 
-For MCP over HTTP (SSE), use `slayer serve` instead — it exposes MCP at `/mcp/sse` alongside the REST API.
+For MCP over HTTP, use `slayer serve` instead — it serves MCP over Streamable HTTP at `/mcp` alongside the REST API.
 
 | Flag | Default | Description |
 |------|---------|-------------|
