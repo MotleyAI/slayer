@@ -16,7 +16,7 @@ from tests.facade._served_catalog import ServedCatalog, served
 DS = "ds"
 #: Column → its description: text that would break a statement it was spelled into.
 DESCRIPTIONS = {"MixedCase": "it's", "marks": "a ? b", "n": "''"}
-ODD = SlayerDataset(name="odd", sql_table="odd", data_source=DS, fields=[
+ODD = SlayerDataset(name="odd", source="odd", data_source=DS, fields=[
     DatasetField(name="MixedCase", datatype=DataType.STRING, description=DESCRIPTIONS["MixedCase"]),
     DatasetField(name="marks", datatype=DataType.STRING, description=DESCRIPTIONS["marks"]),
     DatasetField(name="n", datatype=DataType.INTEGER, description=DESCRIPTIONS["n"]),

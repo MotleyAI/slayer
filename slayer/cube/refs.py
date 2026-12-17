@@ -10,7 +10,7 @@ from collections.abc import Collection, Mapping
 
 from pydantic import BaseModel, Field
 
-from slayer.core.refs import IDENTIFIER_RE
+from slayer.core.names import IDENTIFIER_RE
 
 _JINJA_RE = re.compile(r"\{\{|\{%|%\}|\}\}")
 _LITERAL_RE = re.compile(r"'(?:''|[^'])*'")  # SQL string literal, doubled-quote aware

@@ -1,6 +1,8 @@
 version: 32
 name: customers
-sql_table: customers
+source: customers
+primary_key:
+- id
 source_kind: table
 query_variables: {}
 data_source: jaffle_shop
@@ -8,23 +10,17 @@ fields:
 - name: id
   expression: id
   datatype: String
-  primary_key: true
-  unique: false
   label: Customer ID
   hidden: false
 - name: name
   expression: name
   datatype: String
-  primary_key: false
-  unique: false
   description: Customer name.
   label: Customer
   hidden: false
 - name: loyalty_tier
   expression: customer.tier
   datatype: String
-  primary_key: false
-  unique: false
   description: The customer's loyalty tier, NULL without a loyalty account.
   label: Loyalty Tier
   hidden: false

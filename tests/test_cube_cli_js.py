@@ -62,5 +62,8 @@ def test_ignore_required_meta_flag_makes_all_optional(tmp_path):
     )
     assert code == 0
     model = _get_dataset(storage_dir, "RrDrivers")
+    assert model is not None
+    query = model.source_query()
+    assert query is not None
     # With the flag, the scalar-position arrow becomes an optional block.
-    assert "{? '{fulfillment_date_from}' ?}::TIMESTAMP" in model.sql
+    assert "{? '{fulfillment_date_from}' ?}::TIMESTAMP" in query

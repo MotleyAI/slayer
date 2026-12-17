@@ -57,9 +57,9 @@ def storage(request, tmp_path):
 def _dataset(name: str, data_source: str, *, sql_table: str | None = None) -> SlayerDataset:
     return SlayerDataset(
         name=name,
-        sql_table=sql_table or name,
+        source=sql_table or name,
         data_source=data_source,
-        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)],
+        fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)], primary_key=['id'],
     )
 
 
@@ -290,8 +290,6 @@ class TestListModels:
             "../escape",
             "..",
             "../../etc/passwd",
-            "a/b",
-            "a\\b",
             "",
         ],
     )

@@ -38,11 +38,11 @@ def _field(name: str, datatype: DataType, **extra: object) -> DatasetField:
 
 
 DATASETS = [
-    SlayerDataset(name="customers", sql_table="customers", data_source=DS, fields=[
+    SlayerDataset(name="customers", source="customers", data_source=DS, fields=[
         _field("customer_id", DataType.STRING, primary_key=True), _field("region", DataType.STRING),
     ]),
     SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
+        name="orders", source="orders", data_source=DS,
         fields=[
             _field("order_id", DataType.STRING, primary_key=True), _field("customer_id", DataType.STRING),
             _field("status", DataType.STRING), _field("amount", DataType.INTEGER), _field("order_date", DataType.DATE),

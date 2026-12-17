@@ -35,7 +35,11 @@ async def test_a_decimal_argument_keeps_the_native_round(dialect: str) -> None:
     dataset = lib_dataset()
     dataset.fields = [f.model_copy(update={"datatype": DataType.DECIMAL}) if f.name == "e" else f for f in dataset.fields]
     sql = await emit_lib(lib_query("round(lib.e, 2)"), dialect=dialect, datasets=[dataset])
-    assert sqlglot.parse_one(sql, dialect=dialect).find(exp.Round) is not None, sql
+    tree = sqlglot.parse_one(sql, dialect=dialect)
+    if dialect == "sqlite":  # a Decimal rounds through the registered decimal function
+        assert [f for f in tree.find_all(exp.Anonymous) if f.name.lower() == "slayer_dec_round"], sql
+        return
+    assert tree.find(exp.Round) is not None, sql
 
 
 @pytest.mark.parametrize("expr", ["round(lib.fh, 2)", "round(lib.fh * 1E307, 2)", "round(lib.fh, lib.k - 400)"])

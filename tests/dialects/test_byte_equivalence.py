@@ -624,18 +624,18 @@ async def test_byte_equivalence_cumsum_window_emission(
 def orders_dataset_with_json() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(
                 name="json_data",
                 expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="json_extract(blob, '$.k')") for d in ("POSTGRES", "SQLITE", "TSQL")]),
                 datatype=DataType.STRING,
             ),
-        ],
+        ], primary_key=['id'],
     )
 
 

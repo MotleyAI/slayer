@@ -79,51 +79,51 @@ def _many_to_one(target: str, field: str) -> DatasetRelationship:
 
 def customers_dataset(**extra: Any) -> SlayerDataset:
     columns = [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="city", datatype=DataType.STRING),
         DatasetField(name="tenant", datatype=DataType.STRING),
         *extra.pop("fields", []),
     ]
-    return SlayerDataset(name="customers", sql_table="customers", data_source="test", fields=columns, **extra)
+    return SlayerDataset(name="customers", source="customers", data_source="test", fields=columns, primary_key=['id'], **extra)
 
 
 def events_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="events", sql_table="events", data_source="test", default_time_dimension="created_at",
+        name="events", source="events", data_source="test", default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="amount_x2", datatype=DataType.FLOAT, expression="amount * 2"),
             DatasetField(name="created_at", datatype=DataType.DATE),
             DatasetField(name="kind", datatype=DataType.STRING),
             DatasetField(name="user_id", datatype=DataType.INTEGER),
             DatasetField(name="tenant", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[_many_to_one("users", "user_id")],
     )
 
 
 def users_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="users", sql_table="users", data_source="test",
+        name="users", source="users", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="org_id", datatype=DataType.INTEGER),
             DatasetField(name="tenant", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[_many_to_one("orgs", "org_id")],
     )
 
 
 def orgs_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orgs", sql_table="orgs", data_source="test",
+        name="orgs", source="orgs", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="tenant", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -168,8 +168,8 @@ def _wide_tables() -> list[TableSpec]:
 def _wide_datasets() -> list[SlayerDataset]:
     def flat(name: str, *columns: DatasetField) -> SlayerDataset:
         return SlayerDataset(
-            name=name, sql_table=name, data_source="wide",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), *columns],
+            name=name, source=name, data_source="wide",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER), *columns], primary_key=['id'],
         )
 
     return [

@@ -144,12 +144,12 @@ class TestMultiDialectGeneration:
         gen = SQLGenerator(dialect=dialect)
         model = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="ordered_on", expression="ordered_on", datatype=DataType.DATE),
-            ],
+            ], primary_key=['id'],
         )
         sql = await _generate(
             gen,

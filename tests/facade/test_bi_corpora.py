@@ -31,7 +31,7 @@ from tests.facade._bi_corpus import (
 ENTRIES = {corpus: load(corpus) for corpus in CORPORA}
 EVERY_ENTRY = [entry for entries in ENTRIES.values() for entry in entries]
 #: format_type's name for each type OID the catalog lists.
-PG_TYPE_NAMES = {16: "boolean", 20: "bigint", 25: "text", 701: "double precision", 1082: "date",
+PG_TYPE_NAMES = {16: "boolean", 20: "bigint", 25: "text", 701: "double precision", 1700: "numeric", 1082: "date",
                  1083: "time without time zone", 1114: "timestamp without time zone"}
 READ_ONLY = "25006"
 

@@ -97,8 +97,8 @@ def _data_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 class TestReservedName:
     async def test_save_rejected(self, private_engine: SlayerQueryEngine) -> None:
-        clash = SlayerDataset(name="time_spine", sql_table="customers", data_source="test",
-                            fields=[DatasetField(name="foo", datatype=DataType.INTEGER, primary_key=True)])
+        clash = SlayerDataset(name="time_spine", source="customers", data_source="test",
+                            fields=[DatasetField(name="foo", datatype=DataType.INTEGER)], primary_key=['foo'])
         with pytest.raises(SlayerError) as exc:
             await private_engine.storage.save_dataset(clash)
         assert "time_spine" in str(exc.value)
@@ -107,8 +107,8 @@ class TestReservedName:
         assert stored is None or "foo" not in {c.name for c in stored.fields}
 
     async def test_stored_clash_fails_closed(self, private_engine: SlayerQueryEngine) -> None:
-        clash = SlayerDataset(name="time_spine", sql_table="customers", data_source="test",
-                            fields=[DatasetField(name="timestamp", datatype=DataType.DATE, primary_key=True)])
+        clash = SlayerDataset(name="time_spine", source="customers", data_source="test",
+                            fields=[DatasetField(name="timestamp", datatype=DataType.DATE)], primary_key=['timestamp'])
         await private_engine.storage._save_dataset_impl(clash)
         query = spine_query(metrics=TWO_FACTS)
         with pytest.raises(QueryTypeError) as exc:

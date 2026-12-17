@@ -1633,7 +1633,7 @@ def _binding_variables(variables: DateVariables, *, key: TimePointCmpKey, field:
     quoted = [False] * len(field)
     wanted = (normal_op(key.op), key.point.strip(), key.literal_on_left)
     names = {n for (parts, *rest), bound in variables.items() if tuple(rest) == wanted
-             and match_path(parts=field, declared=[".".join(parts)], quoted=quoted) is not None for n in bound}
+             and match_path(parts=field, declared=[parts], quoted=quoted) is not None for n in bound}
     return tuple(sorted(names))
 
 
@@ -2077,7 +2077,8 @@ _WRITTEN_OPS: Mapping[str, str] = MappingProxyType({"==": "=", "!=": "<>"})
 #: The aggregations a list-valued source takes.
 _LIST_SOURCE_AGGREGATIONS = frozenset({"count", "count_distinct"})
 _KIND_FAMILIES: Mapping[TypeKind, str] = MappingProxyType({
-    TypeKind.TEXT: "text", TypeKind.INT: "number", TypeKind.DOUBLE: "number", TypeKind.BOOLEAN: "boolean",
+    TypeKind.TEXT: "text", TypeKind.INT: "number", TypeKind.DECIMAL: "number", TypeKind.DOUBLE: "number",
+    TypeKind.BOOLEAN: "boolean",
     TypeKind.DATE: "time", TypeKind.TIMESTAMP: "time",
 })
 _TYPE_FAMILIES: Mapping[DataType, str] = MappingProxyType({
@@ -2365,13 +2366,14 @@ def canonical_list_dimension(key: ValueKey, *, typing: ListTyping, will_group_by
 
 
 def _numbers_as_doubles(left: ValueKey, right: ValueKey, *, typing: ListTyping) -> Tuple[ValueKey, ValueKey]:
-    """An INT list compared with a DOUBLE list is read as a DOUBLE list."""
+    """An INT or DECIMAL list compared with a DOUBLE list is read as a DOUBLE list."""
     types = typing.element(left), typing.element(right)
-    if {kind_of(t) for t in types} != {TypeKind.INT, TypeKind.DOUBLE}:
+    kinds = {kind_of(t) for t in types}
+    if len(kinds) != 2 or TypeKind.DOUBLE not in kinds or not kinds <= {TypeKind.INT, TypeKind.DECIMAL, TypeKind.DOUBLE}:
         return left, right
     widened = [
         CastKey(source=k, type_text="DOUBLE[]", data_type=DataType.ARRAY, element_type=DataType.FLOAT)
-        if t is DataType.INTEGER else k
+        if kind_of(t) is not TypeKind.DOUBLE else k
         for k, t in zip((left, right), types)
     ]
     return widened[0], widened[1]

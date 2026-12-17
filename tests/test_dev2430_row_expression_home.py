@@ -200,7 +200,7 @@ def _customers_with_tags(*fields: DatasetField) -> SlayerDataset:
     return _plus(customers_dataset(relationships=[rel]), *fields)
 
 
-TAGS = SlayerDataset(name="tags", sql_table="tags", data_source=customers_dataset().data_source, fields=[
+TAGS = SlayerDataset(name="tags", source="tags", data_source=customers_dataset().data_source, fields=[
     DatasetField(name="segment", datatype=DataType.STRING), DatasetField(name="tag", datatype=DataType.STRING)])
 TAG_STATEMENTS = (
     "CREATE TABLE tags (segment VARCHAR, tag VARCHAR)",

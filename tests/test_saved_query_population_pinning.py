@@ -55,16 +55,16 @@ def _seed_products(db_path: str) -> None:
 
 def _products_datasets() -> List[SlayerDataset]:
     return [
-        SlayerDataset(name="customers", data_source="test", sql_table="customers", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING)]),
-        SlayerDataset(name="products", data_source="test", sql_table="products", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="title", datatype=DataType.STRING)]),
-        SlayerDataset(name="orders", data_source="test", sql_table="orders", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        SlayerDataset(name="customers", data_source="test", source="customers", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id']),
+        SlayerDataset(name="products", data_source="test", source="products", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="title", datatype=DataType.STRING)], primary_key=['id']),
+        SlayerDataset(name="orders", data_source="test", source="orders", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="product_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ], relationships=[
+        ], primary_key=['id'], relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             DatasetRelationship(to="products", from_columns=["product_id"], to_columns=["id"]),
         ]),

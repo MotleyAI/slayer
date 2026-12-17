@@ -26,12 +26,14 @@ def _dataset(
     relationships: list[DatasetRelationship] | None = None,
     metrics: list[DatasetMetric] | None = None,
     aggregations: list[Aggregation] | None = None,
+    primary_key: list[str] | None = None,
 ) -> SlayerDataset:
     return SlayerDataset(
         name=name,
         data_source="jaffle",
-        sql_table=name,
+        source=name,
         fields=fields,
+        primary_key=primary_key or [],
         relationships=relationships or [],
         metrics=metrics or [],
         aggregations=aggregations or [],
@@ -41,11 +43,12 @@ def _dataset(
 ORDERS = _dataset(
     name="orders",
     fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, description="order pk"),
+        DatasetField(name="id", datatype=DataType.INTEGER, description="order pk"),
         DatasetField(name="customer_id", datatype=DataType.INTEGER, description="fk"),
         DatasetField(name="total", datatype=DataType.FLOAT, description="ord total"),
         DatasetField(name="ordered_at", datatype=DataType.DATETIME),
     ],
+    primary_key=["id"],
     relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     metrics=[DatasetMetric(name="aov", expression="sum(total) / count(*)", datatype=DataType.FLOAT,
                            description="avg order")],
@@ -54,10 +57,11 @@ ORDERS = _dataset(
 CUSTOMERS = _dataset(
     name="customers",
     fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, description="cust pk"),
+        DatasetField(name="id", datatype=DataType.INTEGER, description="cust pk"),
         DatasetField(name="name", datatype=DataType.STRING, description="cust name"),
         DatasetField(name="email", datatype=DataType.STRING),
     ],
+    primary_key=["id"],
 )
 #: Each relation's own columns: fields in dataset order, then measures.
 OWN = {"orders": ["id", "customer_id", "total", "ordered_at", "aov"], "customers": ["id", "name", "email"]}

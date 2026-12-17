@@ -39,7 +39,7 @@ class UnknownTypes:
     ) -> SlayerDataset:
         """``dataset`` with each untyped field over its own source typed by its live type, where the probe finds one."""
         untyped = [f for f in dataset.fields if _probeable(f)]
-        if not untyped or dataset.source_queries or not (dataset.sql_table or dataset.sql):
+        if not untyped or dataset.source_queries or not dataset.source:
             return dataset
         fingerprint = await storage.graph_fingerprint()
         key = (fingerprint or "", dataset.data_source, dataset.name)
@@ -67,10 +67,11 @@ async def _probe(
         return {}
     dialect = dialect_for_ds_type(datasource.type)
     name = dialect.sqlglot_name
-    if dataset.sql_table:
-        source: exp.Expr = parse_table(name=dataset.sql_table, dialect=dialect)
+    table = dataset.source_table(dialect)
+    if table is not None:
+        source: exp.Expr = parse_table(name=table, dialect=dialect)
     else:
-        source = exp.maybe_parse(dataset.sql or "", dialect=name).subquery("_src")
+        source = exp.maybe_parse(dataset.source_query(dialect) or "", dialect=name).subquery("_src")
     select = exp.select(*(
         exp.alias_(exp.maybe_parse(f.definition_sql or f.name, dialect=name), f.name, quoted=True) for f in fields
     )).from_(source)

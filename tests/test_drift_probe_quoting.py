@@ -27,10 +27,10 @@ async def _engine(tmp_path: Path) -> tuple[SlayerQueryEngine, str]:
 
 
 def _dataset(sql: str) -> SlayerDataset:
-    return SlayerDataset(name="m", sql=sql, data_source="ds", fields=[
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+    return SlayerDataset(name="m", source=sql, data_source="ds", fields=[
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-    ])
+    ], primary_key=['id'])
 
 
 async def _verdict(engine: SlayerQueryEngine) -> list[WholeDatasetDelete]:

@@ -173,7 +173,7 @@ type shop_customers_Aggregate_percentile_disc {
 }
 
 type shop_orders_Aggregate {
-  revenue: Float
+  revenue: Decimal
 
   """
   Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
@@ -181,6 +181,9 @@ type shop_orders_Aggregate {
   aggregate: shop_orders_AggregateFunctions!
   customers: shop_customers_Aggregate!
 }
+
+"""An exact decimal, as a string of its digits."""
+scalar Decimal
 
 """
 Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
@@ -303,9 +306,6 @@ type shop_orders_Aggregate_array_agg {
   customer_id: [Long]
 }
 
-"""An exact decimal, as a string of its digits."""
-scalar Decimal
-
 """An ISO 8601 timestamp with no offset."""
 scalar DateTime @specifiedBy(url: "https://www.iso.org/iso-8601-date-and-time-format.html")
 
@@ -369,7 +369,7 @@ type shop_orders_Aggregate_covar_samp {
 
 type shop_orders_Aggregate_max {
   id: Long
-  amount: Float
+  amount: Decimal
   status: String
   ordered_at: DateTime
   customer_id: Long
@@ -382,7 +382,7 @@ type shop_orders_Aggregate_median {
 
 type shop_orders_Aggregate_min {
   id: Long
-  amount: Float
+  amount: Decimal
   status: String
   ordered_at: DateTime
   customer_id: Long
@@ -399,7 +399,7 @@ type shop_orders_Aggregate_percentile_approx {
 }
 
 type shop_orders_Aggregate_percentile_disc {
-  amount: Float
+  amount: Decimal
   status: String
   ordered_at: DateTime
   customer_id: Long
@@ -416,12 +416,12 @@ type shop_orders_Aggregate_stddev_samp {
 }
 
 type shop_orders_Aggregate_sum {
-  amount: Float
+  amount: Decimal
   customer_id: Long
 }
 
 type shop_orders_Aggregate_sum_distinct {
-  amount: Float
+  amount: Decimal
   customer_id: Long
 }
 
@@ -648,7 +648,7 @@ input shop_customers_AggregateWhere_percentile_disc {
 }
 
 input shop_orders_AggregateWhere {
-  revenue: FloatFilter
+  revenue: DecimalFilter
 
   """
   Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
@@ -666,31 +666,31 @@ input shop_orders_AggregateWhere {
   not: shop_orders_AggregateWhere
 }
 
-"""Conditions on one Float value; all must hold."""
-input FloatFilter {
+"""Conditions on one Decimal value; all must hold."""
+input DecimalFilter {
   """Equal to the value."""
-  eq: Float
+  eq: Decimal
 
   """Not equal to the value."""
-  ne: Float
+  ne: Decimal
 
   """Greater than the value."""
-  gt: Float
+  gt: Decimal
 
   """Greater than or equal to the value."""
-  gte: Float
+  gte: Decimal
 
   """Less than the value."""
-  lt: Float
+  lt: Decimal
 
   """Less than or equal to the value."""
-  lte: Float
+  lte: Decimal
 
   """Equal to one of the values."""
-  in: [Float]
+  in: [Decimal]
 
   """Equal to none of the values."""
-  notIn: [Float]
+  notIn: [Decimal]
 
   """true: the value is null; false: it is not."""
   isNull: Boolean
@@ -769,6 +769,36 @@ input shop_orders_AggregateWhere_avg {
   customer_id: FloatFilter
 }
 
+"""Conditions on one Float value; all must hold."""
+input FloatFilter {
+  """Equal to the value."""
+  eq: Float
+
+  """Not equal to the value."""
+  ne: Float
+
+  """Greater than the value."""
+  gt: Float
+
+  """Greater than or equal to the value."""
+  gte: Float
+
+  """Less than the value."""
+  lt: Float
+
+  """Less than or equal to the value."""
+  lte: Float
+
+  """Equal to one of the values."""
+  in: [Float]
+
+  """Equal to none of the values."""
+  notIn: [Float]
+
+  """true: the value is null; false: it is not."""
+  isNull: Boolean
+}
+
 input shop_orders_AggregateWhere_avg_distinct {
   amount: FloatFilter
   customer_id: FloatFilter
@@ -819,7 +849,7 @@ input shop_orders_AggregateWhere_covar_samp {
 
 input shop_orders_AggregateWhere_max {
   id: LongFilter
-  amount: FloatFilter
+  amount: DecimalFilter
   status: StringFilter
   ordered_at: DateTimeFilter
   customer_id: LongFilter
@@ -862,7 +892,7 @@ input shop_orders_AggregateWhere_median {
 
 input shop_orders_AggregateWhere_min {
   id: LongFilter
-  amount: FloatFilter
+  amount: DecimalFilter
   status: StringFilter
   ordered_at: DateTimeFilter
   customer_id: LongFilter
@@ -891,7 +921,7 @@ input shop_orders_AggregateWhere_percentile_disc {
   The fraction of the ordered values at or below the result, from 0 to 1. The dataset sets no default, so a value is required.
   """
   p: Float!
-  amount: FloatFilter
+  amount: DecimalFilter
   status: StringFilter
   ordered_at: DateTimeFilter
   customer_id: LongFilter
@@ -908,12 +938,12 @@ input shop_orders_AggregateWhere_stddev_samp {
 }
 
 input shop_orders_AggregateWhere_sum {
-  amount: FloatFilter
+  amount: DecimalFilter
   customer_id: LongFilter
 }
 
 input shop_orders_AggregateWhere_sum_distinct {
-  amount: FloatFilter
+  amount: DecimalFilter
   customer_id: LongFilter
 }
 
@@ -1287,7 +1317,7 @@ type shop_orders {
   status: String
   ordered_at: shop_orders_Time_ordered_at!
   customer_id: Long
-  revenue: Float
+  revenue: Decimal
 
   """
   Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
@@ -1334,7 +1364,7 @@ input shop_orders_Where {
   status: StringFilter
   ordered_at: shop_orders_TimeWhere_ordered_at
   customer_id: LongFilter
-  revenue: FloatFilter
+  revenue: DecimalFilter
 
   """
   Ad hoc aggregation of the dataset's fields at this level: count, and one field per function.
@@ -1350,36 +1380,6 @@ input shop_orders_Where {
 
   """The condition does not hold."""
   not: shop_orders_Where
-}
-
-"""Conditions on one Decimal value; all must hold."""
-input DecimalFilter {
-  """Equal to the value."""
-  eq: Decimal
-
-  """Not equal to the value."""
-  ne: Decimal
-
-  """Greater than the value."""
-  gt: Decimal
-
-  """Greater than or equal to the value."""
-  gte: Decimal
-
-  """Less than the value."""
-  lt: Decimal
-
-  """Less than or equal to the value."""
-  lte: Decimal
-
-  """Equal to one of the values."""
-  in: [Decimal]
-
-  """Equal to none of the values."""
-  notIn: [Decimal]
-
-  """true: the value is null; false: it is not."""
-  isNull: Boolean
 }
 
 input shop_orders_TimeWhere_ordered_at {

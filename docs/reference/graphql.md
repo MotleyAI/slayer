@@ -88,7 +88,7 @@ A relationship field holds one object, never a list:
 
 A join counts as to-one when its relationship declares the cardinality `many_to_one` or `one_to_one`, or when its
 join columns on the target cover the target's primary key or another unique key set. To make a join to-one, declare
-the cardinality, or mark the target's key fields as `primary_key` or `unique`.
+the cardinality, or declare the target's key fields its `primary_key` or one of its `unique_keys`.
 
 You can nest relationship fields as deep as the depth limit allows. A path that visits the same dataset twice, such
 as `orders { customers { orders { ... } } }`, is refused.
@@ -116,8 +116,8 @@ Field types follow the model's data types:
 | other, or a field or metric with no data type | `Value` | the value's JSON form |
 
 A saved metric or a function under `aggregate` is typed from the value its query returns, not from the field's data
-type. On the demo, `sum { order_total }` is `Decimal` and `avg { order_total }` is `Float`, because the engine computes
-an average as a floating-point number.
+type. Over a `Decimal` field, `sum` and `max` are `Decimal` and `avg` is `Float`, because the engine computes an average
+as a floating-point number; a metric declared `Decimal` is `Decimal`.
 
 A `Value` field is filtered with `ValueFilter`. Its operand keeps its JSON type: `note: {eq: "007"}` compares with the
 text `007`, and `note: {eq: 7}` with the number 7. A value that a field's type cannot represent, such as text in a

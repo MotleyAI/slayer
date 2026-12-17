@@ -37,14 +37,14 @@ def _seed(db_path: str) -> None:
 
 
 VALS = SlayerDataset(
-    name="vals", sql_table="vals", data_source="test",
+    name="vals", source="vals", data_source="test",
     fields=[
-        DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="g", expression="g", datatype=DataType.STRING),
         DatasetField(name="d", expression="d", datatype=DataType.DATE),
         DatasetField(name="x", expression="x", datatype=DataType.DECIMAL),
         DatasetField(name="y", expression="y", datatype=DataType.DECIMAL),
-    ],
+    ], primary_key=['id'],
 )
 
 

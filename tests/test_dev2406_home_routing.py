@@ -41,27 +41,27 @@ def _rel(to: str, *, to_column: str) -> dict[str, Any]:
 
 def _models() -> list[SlayerDataset]:
     return [SlayerDataset.model_validate(m) for m in [
-        {"name": "accounts", "sql_table": "accounts", "data_source": "test",
-         "fields": [{"name": "id", "datatype": "Integer", "primary_key": True}],
+        {"name": "accounts", "source": "accounts", "data_source": "test",
+         "fields": [{"name": "id", "datatype": "Integer"}], "primary_key": ['id'],
          "relationships": [_rel("invoices", to_column="account_id")]},
-        {"name": "invoices", "sql_table": "invoices", "data_source": "test", "default_time_dimension": "issued_at",
-         "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
+        {"name": "invoices", "source": "invoices", "data_source": "test", "default_time_dimension": "issued_at",
+         "fields": [{"name": "id", "datatype": "Integer"},
                     {"name": "account_id", "datatype": "Integer"},
                     {"name": "state", "datatype": "String"},
                     {"name": "fee", "datatype": "Float"},
-                    {"name": "issued_at", "datatype": "DateTime"}],
+                    {"name": "issued_at", "datatype": "DateTime"}], "primary_key": ['id'],
          "relationships": [_rel("lines", to_column="invoice_id"), _rel("payments", to_column="invoice_id")],
          "aggregations": [{"name": "lw", "expression": "SUM({value} * {f})",
                            "params": [{"name": "f", "sql": "lines.amount"}]}]},
-        {"name": "lines", "sql_table": "lines", "data_source": "test",
-         "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
+        {"name": "lines", "source": "lines", "data_source": "test",
+         "fields": [{"name": "id", "datatype": "Integer"},
                     {"name": "invoice_id", "datatype": "Integer"},
                     {"name": "amount", "datatype": "Float"},
-                    {"name": "shipped_at", "datatype": "DateTime"}]},
-        {"name": "payments", "sql_table": "payments", "data_source": "test",
-         "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
+                    {"name": "shipped_at", "datatype": "DateTime"}], "primary_key": ['id']},
+        {"name": "payments", "source": "payments", "data_source": "test",
+         "fields": [{"name": "id", "datatype": "Integer"},
                     {"name": "invoice_id", "datatype": "Integer"},
-                    {"name": "paid", "datatype": "Float"}]},
+                    {"name": "paid", "datatype": "Float"}], "primary_key": ['id']},
     ]]
 
 
@@ -219,14 +219,14 @@ def _seed_one_to_one(db_path: str) -> None:
 async def test_a_to_one_input_keeps_the_aggregation_on_its_anchor(dialect: str) -> None:
     # One-to-one by primary keys: order 3 has no customer and still counts in SUM(price).
     models = [SlayerDataset.model_validate(m) for m in [
-        {"name": "orders", "sql_table": "orders", "data_source": "test",
-         "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                    {"name": "price", "datatype": "Float"}],
+        {"name": "orders", "source": "orders", "data_source": "test",
+         "fields": [{"name": "id", "datatype": "Integer"},
+                    {"name": "price", "datatype": "Float"}], "primary_key": ['id'],
          "relationships": [{"to": "customers", "from_columns": ["id"], "to_columns": ["id"]}],
          "aggregations": [{"name": "scaled", "expression": "SUM({value}) / MAX({scale})"}]},
-        {"name": "customers", "sql_table": "customers", "data_source": "test",
-         "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                    {"name": "weight", "datatype": "Float"}]},
+        {"name": "customers", "source": "customers", "data_source": "test",
+         "fields": [{"name": "id", "datatype": "Integer"},
+                    {"name": "weight", "datatype": "Float"}], "primary_key": ['id']},
     ]]
     async with seeded_exec_engine(dialect=dialect, seed=_seed_one_to_one, datasets=models) as (e, _):
         outcome = await _outcome(e, _body("orders", "scaled(orders.price, scale='customers.weight')"))

@@ -47,12 +47,12 @@ async def test_saving_an_inner_join_creates_no_mirror() -> None:
         await storage.save_datasource(
             DatasourceConfig(name="ds", type="sqlite", database=":memory:"))
         await storage.save_dataset(SlayerDataset(
-            name="customers", data_source="ds", sql_table="customers",
-            fields=[DatasetField(name="id", primary_key=True)]))
+            name="customers", data_source="ds", source="customers",
+            fields=[DatasetField(name="id")], primary_key=['id']))
         await storage.save_dataset(SlayerDataset(
-            name="orders", data_source="ds", sql_table="orders",
-            fields=[DatasetField(name="id", primary_key=True),
-                     DatasetField(name="customer_id")],
+            name="orders", data_source="ds", source="orders",
+            fields=[DatasetField(name="id"),
+                     DatasetField(name="customer_id")], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers",
                              from_columns=["customer_id"], to_columns=["id"],
                              join_type=JoinType.INNER)]))

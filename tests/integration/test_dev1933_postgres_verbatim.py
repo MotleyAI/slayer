@@ -98,11 +98,11 @@ async def pg_client(_pg_datasource) -> AsyncIterator[SlayerSQLClient]:
 @pytest.fixture
 async def pg_env(_pg_datasource, tmp_path) -> AsyncIterator[SlayerQueryEngine]:
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="testpg",
+        name="orders", source="orders", data_source="testpg",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     async with pg_query_engine(_pg_datasource, base_dir=str(tmp_path), datasets=[model]) as engine:
         yield engine

@@ -473,18 +473,18 @@ class TestSynthesizedGrainNames:
                 conn.executemany("INSERT INTO customers VALUES (?,?)", custs)
 
         models = [
-            SlayerDataset(name="orders", data_source="test", sql_table="orders", fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            SlayerDataset(name="orders", data_source="test", source="orders", fields=[
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="region", datatype=DataType.STRING),
                 DatasetField(name="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ], relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"],
+            ], primary_key=['id'], relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"],
                                 cardinality=RelationshipCardinality.MANY_TO_ONE)]),
-            SlayerDataset(name="customers", data_source="test", sql_table="customers", fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            SlayerDataset(name="customers", data_source="test", source="customers", fields=[
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="created_at", datatype=DataType.DATETIME),
-            ]),
+            ], primary_key=['id']),
         ]
         months = [TimeDimension(field=n, granularity=TimeGranularity.MONTH)
                   for n in ("orders.created_at", "customers.created_at")]

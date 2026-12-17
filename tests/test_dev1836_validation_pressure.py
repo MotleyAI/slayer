@@ -77,21 +77,21 @@ class TestCrossDatasourceIsolation:
         """Relationships resolve within the parent's datasource: a weaker same-named
         dataset elsewhere must not flip a proven relationship to unproven."""
         customers_a = SlayerDataset(
-            name="customers", sql_table="customers", data_source="ds_a",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="customers", source="customers", data_source="ds_a",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         orders_a = SlayerDataset(
-            name="orders", sql_table="orders", data_source="ds_a",
+            name="orders", source="orders", data_source="ds_a",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers",
                              from_columns=["customer_id"], to_columns=["id"])],
         )
         # Same name, different datasource, and 'id' is NOT unique here.
         customers_b = SlayerDataset(
-            name="customers", sql_table="customers", data_source="ds_b",
+            name="customers", source="customers", data_source="ds_b",
             fields=[DatasetField(name="id", datatype=DataType.INTEGER)],
         )
         findings = audit_relationship_safety(
@@ -168,7 +168,7 @@ class TestCliValidateModels:
             DatasourceConfig(name="ds", type="sqlite", database=db)
         ))
         run_sync(storage.save_dataset(SlayerDataset(
-            name="tags", data_source="ds", sql_table="tags",
+            name="tags", data_source="ds", source="tags",
             fields=[
                 # No PK/unique claim on `tag` — the hosts → tags hop is unproven.
                 DatasetField(name="tag", datatype=DataType.STRING),
@@ -176,11 +176,11 @@ class TestCliValidateModels:
             ],
         ), _validate=False))
         run_sync(storage.save_dataset(SlayerDataset(
-            name="hosts", data_source="ds", sql_table="hosts",
+            name="hosts", data_source="ds", source="hosts",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="tag", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="tags", from_columns=["tag"], to_columns=["tag"])],
         ), _validate=False))
         return store

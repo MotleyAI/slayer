@@ -75,8 +75,8 @@ def ansi_text(entity: Optional[dict[str, Any]]) -> str:
 
 
 def regions_dataset() -> SlayerDataset:
-    return SlayerDataset(name="regions", sql_table="regions", data_source=DATASOURCE,
-                         fields=[DatasetField(name="code", datatype=DataType.STRING, primary_key=True)])
+    return SlayerDataset(name="regions", source="regions", data_source=DATASOURCE,
+                         fields=[DatasetField(name="code", datatype=DataType.STRING)], primary_key=['code'])
 
 
 def orders_with(**metrics: str) -> SlayerDataset:

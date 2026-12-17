@@ -181,5 +181,4 @@ class TestLeftAlone:
         with pytest.raises(ValueError) as exc:
             await storage.get_dataset("orders", data_source="ds")
         assert "'orders.nope'" in str(exc.value)
-        assert "must not contain '.'" in str(exc.value)
         assert await storage.get_dataset("customers", data_source="ds") is not None

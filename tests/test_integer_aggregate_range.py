@@ -18,13 +18,13 @@ def integer_orders() -> SlayerDataset:
         {
             "name": "orders",
             "data_source": "test",
-            "sql_table": "orders",
+            "source": "orders",
             "default_time_dimension": "created_at",
             "fields": [
-                {"name": "id", "datatype": "Integer", "primary_key": True},
+                {"name": "id", "datatype": "Integer"},
                 {"name": "amount", "datatype": "Integer"},
                 {"name": "created_at", "datatype": "DateTime"},
-            ],
+            ], "primary_key": ['id'],
             "metrics": [{"name": "as_int", "expression": "sum(amount)", "datatype": "Integer"}],
         }
     )
@@ -115,7 +115,7 @@ def test_joined_integer_aggregate_preserves_cast_intent(integer_orders: SlayerDa
     customers = integer_orders.model_copy(
         update={
             "name": "customers",
-            "sql_table": "customers",
+            "source": "customers",
             "metrics": [],
             "relationships": [],
         }

@@ -6,10 +6,11 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.assignment import AtomicAssignment
 from slayer.core.errors import FieldExpressionError
-from slayer.core.refs import IDENTIFIER_RE
+from slayer.core.syntax import lone_name
 
 __all__ = [
-    "OSSIE_SQL", "DialectEntry", "Expression", "ExpressionObject", "RunningForm", "bare_identifier", "dialect_entries",
+    "OSSIE_SQL", "DialectEntry", "Expression", "ExpressionObject", "RunningForm", "bare_identifier", "column_reading",
+    "dialect_entries",
     "dialect_tokens", "portable_text", "running_form", "stored_definition_text", "token", "unquoted_identifier",
 ]
 
@@ -50,12 +51,15 @@ def token(dialect: str) -> str:
     return dialect.strip().upper()
 
 
+def column_reading(text: str) -> tuple[str, bool] | None:
+    """``(column, quoted)`` when ``text`` names one source column, bare or double-quoted, else ``None``."""
+    return lone_name(text)
+
+
 def unquoted_identifier(text: str) -> str | None:
-    """The identifier ``text`` names, bare or double-quoted, else ``None``."""
-    stripped = text.strip()
-    if len(stripped) > 1 and stripped[0] == stripped[-1] == '"':
-        stripped = stripped[1:-1].replace('""', '"')
-    return stripped if IDENTIFIER_RE.match(stripped) else None
+    """The source column ``text`` names, bare or double-quoted, else ``None``."""
+    reading = lone_name(text)
+    return reading[0] if reading is not None else None
 
 
 def bare_identifier(expression: Expression | None) -> str | None:

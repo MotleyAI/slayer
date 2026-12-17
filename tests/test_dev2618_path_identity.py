@@ -174,9 +174,9 @@ S = DataType.STRING
 
 def _derived_key_schema(*, b_from: str) -> dict[str, SlayerDataset]:
     """``a.kd`` is derived from ``a.raw``; ``a → m`` joins on ``kd``; ``a → b`` on ``b_from``."""
-    a = SlayerDataset(name="a", sql_table="a", data_source=DS,
-                      fields=[DatasetField(name="a_id", datatype=S, primary_key=True), DatasetField(name="raw", datatype=S),
-                              DatasetField(name="kd", datatype=S, expression="upper(raw)")],
+    a = SlayerDataset(name="a", source="a", data_source=DS,
+                      fields=[DatasetField(name="a_id", datatype=S), DatasetField(name="raw", datatype=S),
+                              DatasetField(name="kd", datatype=S, expression="upper(raw)")], primary_key=['a_id'],
                       relationships=[rel("m", "kd", to_cols=("mk",)), rel("b", b_from, to_cols=("bk",))])
     return _by_name([a, dataset("m", [("mk", S)], keys=("mk",), rels=(rel("b", "mk", to_cols=("bk",)),)),
                      dataset("b", [("bk", S)], keys=("bk",))])
@@ -240,9 +240,9 @@ def test_a_search_through_an_opaque_hop_after_one_path_finds_one_path() -> None:
     datasets = with_list_children(_by_name([
         dataset("a", [("k", k)], keys=("k",), rels=(rel("b", "k"), rel("m", "k", to_cols=("mk",)))),
         dataset("m", [("mk", k)], keys=("mk",), rels=(rel("b", "mk", to_cols=("k",)),)),
-        SlayerDataset(name="b", sql_table="b", data_source=DS, fields=[
-            DatasetField(name="k", datatype=k, primary_key=True),
-            DatasetField(name="tags", datatype=DataType.ARRAY, element_type=k)]),
+        SlayerDataset(name="b", source="b", data_source=DS, fields=[
+            DatasetField(name="k", datatype=k),
+            DatasetField(name="tags", datatype=DataType.ARRAY, element_type=k)], primary_key=['k']),
     ]))
     assert count_routes(root=datasets["a"], target=CHILD, datasets_by_name=datasets) == 1
     [short] = routes(root=datasets["a"], target=CHILD, datasets_by_name=datasets)

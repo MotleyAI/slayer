@@ -60,7 +60,7 @@ def _frozen(cls: type[BaseModel]) -> bool:
 
 #: A minimal valid payload per non-frozen reachable model, and an attribute to assign a wrong-typed value to.
 MINIMAL: dict[type[BaseModel], tuple[dict[str, Any], str]] = {
-    SlayerDataset: ({"name": "d", "sql_table": "t", "data_source": "ds"}, "hidden"),
+    SlayerDataset: ({"name": "d", "source": "t", "data_source": "ds"}, "hidden"),
     DatasetField: ({"name": "f"}, "label"),
     DatasetMetric: ({"name": "m", "expression": "count(*)"}, "label"),
     DatasetRelationship: ({"to": "c", "from_columns": ["a"], "to_columns": ["b"]}, "description"),

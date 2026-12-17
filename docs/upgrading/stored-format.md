@@ -35,7 +35,7 @@ SQLite holds the same texts in its `documents` table. Datasource configs, the da
 embeddings keep their storage.
 
 Every Ossie construct is stored as Ossie defines it: `source` as a string or a structured `{kind: table, identifier}`,
-dataset-level `primary_key` and `unique_keys` (composite keys included), `nonportable_extensions` and `ai_context` at
+dataset-level `primary_key` and `unique_keys` (composite keys included; a key naming a field core cannot hold in the dataset's `SLAYER` entry), `nonportable_extensions` and `ai_context` at
 every level, `dimension.is_time`, every `expression.nonportable_dialects` entry, exact datatypes (`Decimal`, `Time`,
 `DateTimeTz`), a field's and metric's display label as `display_name` and its `hidden`, `group_labels` and other
 presentation attributes in `extended_metadata`, and names as written. SLayer-only content stays in each entity's
@@ -88,8 +88,12 @@ with a `stored_upgrade_needed` warning, and a load writes nothing. Saving such a
 - **One export rule.** `slayer export-osi` exports every dataset's stored Ossie keys as stored. A document dataset
   carrying a SLayer row filter now exports as a query `source` returning only the rows where the filter holds, where 2.0
   copied its document verbatim.
-- **Names are stored as written.** A dataset, field, metric or relationship whose name SLayer cannot reference yet
-  (one holding `.` or `:`) loads inert with a warning instead of making its document unloadable.
+- **Names are stored as written.** Any name loads and is referenced double-quoted; only one starting with the
+  reserved `__slayer_` loads inert with a warning instead of making its document unloadable.
+- **Keys of non-regular names are quoted.** A result key or stage column of a name that is not a regular identifier
+  keeps the name as written: `customers."Full Name"` where SLayer returned `customers.Full_Name`, `orders."1st_max"`
+  where it returned `orders.e_1st_max`. A query reading an old key keeps working with a deprecation warning until
+  SLayer 3.0; stored queries and memories are upgraded silently.
 
 ## Relationship cardinality
 
@@ -160,7 +164,8 @@ Fields and metrics saved through SLayer are written in the portable form, so `am
 
 - **`ai_context` is an attribute.** A load no longer copies an entity's `ai_context` into `meta["osi_ai_context"]`; read
   the entity's `ai_context` (a dataset, field, metric or relationship), which holds the same value. A dataset given
-  with `meta.osi_ai_context`, or a field with `meta.osi_is_time`, still reads it into `ai_context` / `dimension`.
+  with `meta.osi_ai_context`, or a field with `meta.osi_is_time`, still reads it into `ai_context` / `dimension`;
+  `meta.osi_ai_context` converts with a deprecation warning until 3.0.
 - **`is_time: false` removes a field from the time axis.** A dataset's axis is a field with the
   [time role](../concepts/datasets.md#the-time-role) and a calendar type. Saving a `default_time_dimension` that names
   a field marked `dimension.is_time: false` is refused, and a dataset stored that way fails when a query needs its

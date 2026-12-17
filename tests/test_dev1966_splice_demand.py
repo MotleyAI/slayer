@@ -161,10 +161,10 @@ def _floored() -> SlayerDataset:
     """``sql``-backed over ``orders`` with a ``{floor}`` threshold (default 0)."""
     return SlayerDataset(
         name="floored", data_source="test", query_variables={"floor": 0},
-        sql="SELECT id, customer_id, amount FROM orders WHERE amount >= {floor}",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        source="SELECT id, customer_id, amount FROM orders WHERE amount >= {floor}",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                  DatasetField(name="customer_id", datatype=DataType.INTEGER),
-                 DatasetField(name="amount", datatype=DataType.FLOAT)])
+                 DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'])
 
 
 FLOORED_REV = _qb("floored_rev", query(

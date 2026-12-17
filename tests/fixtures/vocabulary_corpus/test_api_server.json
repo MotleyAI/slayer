@@ -22,7 +22,7 @@
    },
    "new": {
     "name": "orders",
-    "sql_table": "public.orders",
+    "source": "public.orders",
     "data_source": "test",
     "fields": [
      {
@@ -71,7 +71,7 @@
    },
    "new": {
     "name": "orders",
-    "sql_table": "t",
+    "source": "t",
     "data_source": "test",
     "fields": [
      {
@@ -125,7 +125,7 @@
    },
    "new": {
     "name": "orders",
-    "sql_table": "t",
+    "source": "t",
     "data_source": "test",
     "fields": [
      {
@@ -377,7 +377,7 @@
    "new": {
     "name": "orders",
     "data_source": "ds_list",
-    "sql_table": "orders",
+    "source": "orders",
     "fields": [
      {
       "name": "amount",
@@ -414,7 +414,7 @@
    "new": {
     "name": "orders",
     "data_source": "ds_inline",
-    "sql_table": "orders",
+    "source": "orders",
     "fields": [
      {
       "name": "amount",
@@ -471,7 +471,7 @@
    },
    "new": {
     "name": "good_model",
-    "sql": "SELECT id FROM orders",
+    "source": "SELECT id FROM orders",
     "data_source": "livedb",
     "fields": [
      {
@@ -498,7 +498,7 @@
    },
    "new": {
     "name": "bad_model",
-    "sql": "SELECT nope FROM ghosts",
+    "source": "SELECT nope FROM ghosts",
     "data_source": "livedb",
     "fields": [
      {
@@ -525,7 +525,7 @@
    },
    "new": {
     "name": "upd",
-    "sql": "SELECT id FROM orders",
+    "source": "SELECT id FROM orders",
     "data_source": "livedb",
     "fields": [
      {
@@ -552,7 +552,7 @@
    },
    "new": {
     "name": "upd",
-    "sql": "SELECT nope FROM ghosts",
+    "source": "SELECT nope FROM ghosts",
     "data_source": "livedb",
     "fields": [
      {

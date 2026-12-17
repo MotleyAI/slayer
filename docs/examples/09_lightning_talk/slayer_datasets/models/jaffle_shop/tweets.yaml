@@ -1,6 +1,8 @@
 version: 32
 name: tweets
-sql_table: tweets
+source: tweets
+primary_key:
+- id
 source_kind: table
 query_variables: {}
 data_source: jaffle_shop
@@ -8,31 +10,23 @@ fields:
 - name: id
   expression: id
   datatype: String
-  primary_key: true
-  unique: false
   label: Tweet ID
   hidden: false
 - name: user_id
   expression: user_id
   datatype: String
-  primary_key: false
-  unique: false
   description: Customer who tweeted.
   label: Customer ID
   hidden: false
 - name: tweeted_at
   expression: tweeted_at
   datatype: Date
-  primary_key: false
-  unique: false
   description: When the tweet was posted.
   label: Tweet Date
   hidden: false
 - name: content
   expression: content
   datatype: String
-  primary_key: false
-  unique: false
   description: Tweet text.
   label: Tweet
   hidden: false

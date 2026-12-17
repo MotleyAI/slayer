@@ -30,12 +30,14 @@ from pydantic import BaseModel, ConfigDict
 import slayer as _slayer
 from slayer import otel, usage_reporting
 from slayer.core.enums import DataType, TypeKind
+from slayer.core.errors import WireDecimalRangeError
 from slayer.core.format import encode_text
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
 from slayer.facade.catalog import CATALOG_NAME, FacadeField, FacadeTable, Reading, primary_key_name, read_store
 from slayer.facade.catalog_sql import executor_for, measure_type_name
 from slayer.facade.datatypes import datatype_to_jdbc
+from slayer.facade.rows import RowBatch
 from slayer.facade.statements import DEFAULT_CONFORMANCE, conformance_value
 from slayer.facade.translator import (
     DataStatement,
@@ -45,7 +47,7 @@ from slayer.facade.translator import (
     translate,
 )
 from slayer.flight import _flight_sql_pb2 as fsql_pb
-from slayer.flight.types import datatype_to_arrow, row_batch_to_arrow
+from slayer.flight.types import DECIMAL_PRECISION, DECIMAL_SCALE, datatype_to_arrow, row_batch_to_arrow
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -108,12 +110,14 @@ def _pack_any(msg: object, type_url_suffix: str) -> bytes:
 # --- result-set shapes for the catalog commands ------------------------------
 
 
-def _arrow_cell(value: object, dt: DataType | None) -> object:  # NOSONAR(S3776) — one fitting rule per wire type
+def _arrow_cell(value: object, dt: DataType | None, *, column: str) -> object:  # NOSONAR(S3776) — one fitting rule per wire type
     """An engine value fitted to its column's Arrow type; utf8 columns carry the codec's text form."""
     if value is None:
         return None
     if dt is None or datatype_to_arrow(dt) == pa.utf8():
         return encode_text(value)
+    if dt.kind is TypeKind.DECIMAL:
+        return _fixed_decimal(value, column=column)
     if dt.kind is TypeKind.DOUBLE and isinstance(value, decimal.Decimal):
         return float(value)
     if dt == DataType.INTEGER and isinstance(value, decimal.Decimal):
@@ -123,6 +127,39 @@ def _arrow_cell(value: object, dt: DataType | None) -> object:  # NOSONAR(S3776)
     if dt.kind is TypeKind.TIMESTAMP and isinstance(value, datetime.date) and not isinstance(value, datetime.datetime):
         return datetime.datetime(value.year, value.month, value.day)
     return value
+
+
+_DECIMAL_QUANTUM = decimal.Decimal(1).scaleb(-DECIMAL_SCALE)
+_DECIMAL_LIMIT = decimal.Decimal(10) ** (DECIMAL_PRECISION - DECIMAL_SCALE)
+
+
+def _fixed_decimal(value: object, *, column: str) -> decimal.Decimal:
+    """A ``Decimal`` cell rounded half away from zero to the wire's scale; too wide a value is refused."""
+    exact = value if isinstance(value, decimal.Decimal) else decimal.Decimal(str(value))
+    if not exact.is_finite():
+        raise WireDecimalRangeError(column=column, value=str(exact), wire="Arrow decimal128(38, 9)", integer_digits=None)
+    # ``copy_abs`` ignores the context's precision; a value past the limit is refused before ``quantize`` can trap.
+    fitted = exact
+    if exact.copy_abs() < _DECIMAL_LIMIT:
+        with decimal.localcontext(prec=DECIMAL_PRECISION + 40):
+            fitted = exact.quantize(_DECIMAL_QUANTUM, rounding=decimal.ROUND_HALF_UP)
+    if fitted.copy_abs() >= _DECIMAL_LIMIT:
+        raise WireDecimalRangeError(column=column, value=str(exact), wire="Arrow decimal128(38, 9)",
+                                    integer_digits=DECIMAL_PRECISION - DECIMAL_SCALE)
+    return fitted
+
+
+def _fitted_batch(batch: RowBatch) -> RowBatch:
+    """``batch`` with each ``Decimal`` cell fitted to the wire's scale, its positional row keys kept."""
+    keys: list[str] = getattr(batch, "_row_keys", None) or [c.name for c in batch.columns]
+    decimals = [(key, c.name) for key, c in zip(keys, batch.columns) if c.type.kind is TypeKind.DECIMAL]
+    if not decimals:
+        return batch
+    rows = [{**row, **{key: None if row.get(key) is None else _fixed_decimal(row[key], column=name)
+                       for key, name in decimals}} for row in batch.rows]
+    fitted = RowBatch(columns=batch.columns, rows=rows)
+    object.__setattr__(fitted, "_row_keys", keys)
+    return fitted
 
 
 def _field(name: str, datatype: DataType | None, *, measure: bool = False, remarks: str | None = None) -> pa.Field:
@@ -448,7 +485,7 @@ class FlightHandlers:
             return fl.RecordBatchStream(self._execute(result.sql, reading, values=values, conformance=conformance))  # pyright: ignore[reportPrivateImportUsage]
         if isinstance(result, (ProbeResult, InfoSchemaResult, PgCatalogResult)):
             usage_reporting.record(surface="flight", token="probe")
-            return fl.RecordBatchStream(row_batch_to_arrow(result.batch))  # pyright: ignore[reportPrivateImportUsage]
+            return fl.RecordBatchStream(row_batch_to_arrow(_fitted_batch(result.batch)))  # pyright: ignore[reportPrivateImportUsage]
         return fl.RecordBatchStream(pa.Table.from_pylist([]))  # a no-op  # pyright: ignore[reportPrivateImportUsage]
 
     def handle_create_prepared_statement(self, cmd: "fsql_pb.ActionCreatePreparedStatementRequest", *,  # pyright: ignore[reportAttributeAccessIssue]
@@ -501,7 +538,7 @@ class FlightHandlers:
         if isinstance(result, DataStatement):
             return self._described(result.sql, reading, conformance=conformance)
         if isinstance(result, (ProbeResult, InfoSchemaResult, PgCatalogResult)):
-            return row_batch_to_arrow(result.batch).schema
+            return row_batch_to_arrow(_fitted_batch(result.batch)).schema
         return pa.schema([])  # a no-op
 
     def _parameter_schema(self, sql: str, *, conformance: str | None) -> pa.Schema:
@@ -532,7 +569,8 @@ class FlightHandlers:
         types = [response.column_types.get(name) for name in response.columns]
         schema = pa.schema([_field(name, datatype, measure=name in response.measure_columns)
                             for name, datatype in zip(response.columns, types)])
-        columns = [pa.array([_arrow_cell(row.get(name), datatype) for row in response.data], type=field.type)
+        columns = [pa.array([_arrow_cell(row.get(name), datatype, column=name) for row in response.data],
+                            type=field.type)
                    for name, datatype, field in zip(response.columns, types, schema)]
         return pa.Table.from_arrays(columns, schema=schema)
 

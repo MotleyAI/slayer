@@ -166,11 +166,11 @@ MIXED_DDL = ("CREATE TABLE mixed (id INTEGER, scores INTEGER[], prices DOUBLE[])
 
 
 def mixed_dataset() -> SlayerDataset:
-    return SlayerDataset(name="mixed", sql_table="mixed", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="mixed", source="mixed", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="scores", datatype=DataType.ARRAY, element_type=DataType.INTEGER),
         DatasetField(name="prices", datatype=DataType.ARRAY, element_type=DataType.FLOAT),
-    ])
+    ], primary_key=['id'])
 
 
 def _seed_mixed(db_path: str) -> None:

@@ -40,6 +40,7 @@ Kind = Literal["INT", "DOUBLE", "TEXT", "BOOLEAN", "DATE", "TIMESTAMP", "DECIMAL
 LAYER1_DS = "test"
 WIDE_TABLE_DS = "wide_table"
 MIXED_CASE_DS = "mixed"
+ODD_NAMES_DS = "odd"
 QUERY_DS = "query"
 
 
@@ -158,6 +159,27 @@ INVOICE = Table(name="Invoice",
                 columns=(("id", "TEXT"), ("invoiceNumber", "TEXT"), ("customerId", "TEXT"), ("totalAmount", "INT")),
                 rows=(("i1", "INV-1", "c1", 10), ("i2", "INV-2", "c1", 5), ("i3", "INV-3", "c2", 7)))
 
+#: Columns named with a space, a leading digit and an upper-case letter (synthetic data).
+ODD_ORDERS = Table(name="odd_orders", columns=(("id", "TEXT"), ("Order Total", "INT"), ("1st", "INT"), ("Select", "TEXT")),
+                   rows=(("o1", 10, 1, "a"), ("o2", 5, 0, "b"), ("o3", 7, 2, "a"), ("o4", 3, 5, "b")))
+#: Dataset, field and metric names that are not regular identifiers, over ``ODD_ORDERS``.
+ODD_NAMES_MODEL = """\
+version: 0.3.0.dev0
+name: odd names
+datasets:
+  - name: Odd Orders
+    source: odd_orders
+    primary_key: [id]
+    fields:
+      - {name: id, expression: {sql: id}, datatype: String}
+      - {name: Order Total, expression: {sql: '"Order Total"'}, datatype: Integer}
+      - {name: 1st, expression: {sql: '"1st"'}, datatype: Integer}
+      - {name: select, expression: {sql: '"Select"'}, datatype: String}
+      - {name: x.y, expression: {sql: '"Order Total" * 2'}, datatype: Integer}
+    metrics:
+      - {name: Total Revenue, expression: {sql: 'SUM("Order Total")'}}
+"""
+
 #: Layer 2 Appendix A's relations (synthetic data): order 1 has three items, order 5 no state, SOUTH sales and no
 #: tickets, WEST tickets and no sales.
 APPENDIX_SCHEMA = "appendix"
@@ -201,7 +223,7 @@ def gate_tables() -> dict[str, tuple[Table, ...]]:
     """Every seeded fixture: Layer 1, every fixture the case scripts connect to, Appendix A, mixed case."""
     connected = dict.fromkeys(e.connect for e in fixture_inventory())
     return {"layer1": tuple(from_table_spec(t) for t in TABLES), **{name: fixture_tables(name) for name in connected},
-            "appendix": APPENDIX_TABLES, "mixed_case": (CUSTOMER, INVOICE)}
+            "appendix": APPENDIX_TABLES, "mixed_case": (CUSTOMER, INVOICE), "odd_names": (ODD_ORDERS,)}
 
 
 # --------------------------------------------------------------------------- #
@@ -468,10 +490,10 @@ def mixed_case_datasets(*, data_source: str = MIXED_CASE_DS) -> list[SlayerDatas
     def text(name: str, **extra: Any) -> DatasetField:
         return DatasetField.model_validate({"name": name, "datatype": DataType.STRING, **extra})
 
-    customer = SlayerDataset(name="customer", sql_table="Customer", data_source=data_source,
+    customer = SlayerDataset(name="customer", source='"Customer"', data_source=data_source,
                              fields=[text("id", primary_key=True), text("externalId")])
     invoice = SlayerDataset(
-        name="invoice", sql_table="Invoice", data_source=data_source,
+        name="invoice", source='"Invoice"', data_source=data_source,
         fields=[text("id", primary_key=True), text("invoiceNumber"), text("customerId"),
                 DatasetField(name="totalAmount", datatype=DataType.INTEGER)],
         relationships=[DatasetRelationship(to="customer", from_columns=["customerId"], to_columns=["id"])])
@@ -481,4 +503,10 @@ def mixed_case_datasets(*, data_source: str = MIXED_CASE_DS) -> list[SlayerDatas
 @contextlib.asynccontextmanager
 async def mixed_case_engine(provider: Provider, base: Path) -> AsyncGenerator[SlayerQueryEngine]:
     async with gate_engine(provider, base, data_source=MIXED_CASE_DS, datasets=mixed_case_datasets()) as engine:
+        yield engine
+
+
+@contextlib.asynccontextmanager
+async def odd_names_engine(provider: Provider, base: Path) -> AsyncGenerator[SlayerQueryEngine]:
+    async with gate_engine(provider, base, data_source=ODD_NAMES_DS, documents=[ODD_NAMES_MODEL]) as engine:
         yield engine

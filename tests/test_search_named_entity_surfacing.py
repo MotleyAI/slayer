@@ -51,11 +51,11 @@ def _make_corpus_datasets() -> list[SlayerDataset]:
     return [
         SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="warehouse",
             description="Checkout orders.",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(
                     name="amount",
                     datatype=DataType.FLOAT,
@@ -72,7 +72,7 @@ def _make_corpus_datasets() -> list[SlayerDataset]:
                     description="Internal payment token.",
                     hidden=True,
                 ),
-            ],
+            ], primary_key=['id'],
             metrics=[
                 DatasetMetric(
                     name="aov",
@@ -90,34 +90,34 @@ def _make_corpus_datasets() -> list[SlayerDataset]:
         ),
         SlayerDataset(
             name="customers",
-            sql_table="public.customers",
+            source="public.customers",
             data_source="warehouse",
             description="Customer master.",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="email", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
             name="internal_audit",
-            sql_table="public.audit",
+            source="public.audit",
             data_source="warehouse",
             description="Internal audit log.",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="event", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
             hidden=True,
         ),
         SlayerDataset(
             name="products",
-            sql_table="public.products",
+            source="public.products",
             data_source="other_db",
             description="Product catalog (other ds).",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ),
     ]
 
@@ -686,13 +686,13 @@ async def _make_amount_stale(storage: YAMLStorage) -> None:
     memory tagged or query referencing ``amount`` becomes stale."""
     await storage.save_dataset(SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="warehouse",
         description="Checkout orders.",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     ))
 
 

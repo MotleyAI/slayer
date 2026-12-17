@@ -27,6 +27,7 @@ from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.core.source_names import ossie_spelling
 from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import ingest_datasource_idempotent
 from slayer.live_schema.schema_drift import validate_datasource
@@ -85,6 +86,7 @@ from tests._dev2018_fixtures import (
     with_granularities as logical_type_granularities,
 )
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
+from tests._exact_decimal_fixtures import big_dataset, check_decimal_scenarios, decimal_statements
 
 pytest.importorskip("testcontainers.trino")
 pytest.importorskip("trino.sqlalchemy")
@@ -230,31 +232,31 @@ _BASE_SEED = [
 def _base_datasets() -> list[SlayerDataset]:
     return [
         SlayerDataset(
-            name="orders", sql_table="orders", data_source=_DS,
+            name="orders", source="orders", data_source=_DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="created_on", expression="created_on", datatype=DataType.DATE),
                 DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="avg_amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="customers", sql_table="customers", data_source=_DS,
+            name="customers", source="customers", data_source=_DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="pct_amounts", sql_table="pct_amounts", data_source=_DS,
+            name="pct_amounts", source="pct_amounts", data_source=_DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ),
         streak_dataset(_DS),
     ]
@@ -671,25 +673,25 @@ def trino_cross_dataset_env(trino_container, tmp_path):
     with _seeded_schema(trino_container, seed) as schema:
         storage = _storage(str(tmp_path), _ds_config(trino_container, schema), [
             SlayerDataset(
-                name="orders", sql_table="orders", data_source=_DS, default_time_dimension="created_at",
+                name="orders", source="orders", data_source=_DS, default_time_dimension="created_at",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="status", expression="status", datatype=DataType.STRING),
                     DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
                     DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                     DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
                 relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
             ),
             SlayerDataset(
-                name="customers", sql_table="customers", data_source=_DS,
+                name="customers", source="customers", data_source=_DS,
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="name", expression="name", datatype=DataType.STRING),
                     DatasetField(name="region", expression="region", datatype=DataType.STRING),
                     DatasetField(name="avg_score", expression="score", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             ),
         ])
         yield SlayerQueryEngine(storage=storage)
@@ -802,21 +804,21 @@ def trino_federation_env(tmp_path_factory):
                 _ds_config(trino, "public", name="fed", catalog="postgresql"),
                 [
                     SlayerDataset(
-                        name="orders", sql_table="mysql.shop.orders", data_source="fed",
+                        name="orders", source="mysql.shop.orders", data_source="fed",
                         fields=[
-                            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                             DatasetField(name="status", expression="status", datatype=DataType.STRING),
                             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
                             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-                        ],
+                        ], primary_key=['id'],
                         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
                     ),
                     SlayerDataset(
-                        name="customers", sql_table="postgresql.public.customers", data_source="fed",
+                        name="customers", source="postgresql.public.customers", data_source="fed",
                         fields=[
-                            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                             DatasetField(name="region", expression="region", datatype=DataType.STRING),
-                        ],
+                        ], primary_key=['id'],
                     ),
                 ],
             ))
@@ -856,22 +858,22 @@ def trino_derived_chain_env(trino_container, tmp_path):
     with _seeded_schema(trino_container, seed) as schema:
         storage = _storage(str(tmp_path), _ds_config(trino_container, schema), [
             SlayerDataset(
-                name="b_tbl", data_source=_DS, sql_table="b_tbl",
+                name="b_tbl", data_source=_DS, source="b_tbl",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
                     DatasetField(name="foo_normalized", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TRINO", expression="foo_raw / 100.0")]), datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             ),
             SlayerDataset(
-                name="a_tbl", data_source=_DS, sql_table="a_tbl",
+                name="a_tbl", data_source=_DS, source="a_tbl",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
                     DatasetField(name="b_id", expression="b_id", datatype=DataType.INTEGER),
                     DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
                     DatasetField(name="ratio_using_derived", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TRINO", expression="a_tbl.bar / b_tbl.foo_normalized")]), datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
                 relationships=[DatasetRelationship(to="b_tbl", from_columns=["b_id"], to_columns=["id"])],
             ),
         ])
@@ -900,10 +902,10 @@ def trino_epoch_env(trino_container, tmp_path):
             "(2, TIMESTAMP '2024-01-01 00:00:01.500000', DATE '1969-12-31')"]
     with _seeded_schema(trino_container, seed) as schema:
         storage = _storage(str(tmp_path), _ds_config(trino_container, schema), [SlayerDataset(
-            name="ep", sql_table="ep", data_source=_DS, fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            name="ep", source="ep", data_source=_DS, fields=[
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="ts", expression="ts", datatype=DataType.DATETIME),
-                DatasetField(name="d", expression="d", datatype=DataType.DATE)],
+                DatasetField(name="d", expression="d", datatype=DataType.DATE)], primary_key=['id'],
         )])
         yield SlayerQueryEngine(storage=storage)
 
@@ -930,13 +932,13 @@ def trino_log_env(trino_container, tmp_path):
     seed = ["CREATE TABLE orders (id INTEGER, amount DOUBLE)", "INSERT INTO orders VALUES (1, 100.0), (2, 256.0), (3, 300.0)"]
     with _seeded_schema(trino_container, seed) as schema:
         storage = _storage(str(tmp_path), _ds_config(trino_container, schema), [SlayerDataset(
-            name="orders", sql_table="orders", data_source=_DS,
+            name="orders", source="orders", data_source=_DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="log_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TRINO", expression="log10(amount)")]), datatype=DataType.FLOAT),
                 DatasetField(name="log2_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TRINO", expression="log2(amount)")]), datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )])
         yield SlayerQueryEngine(storage=storage)
 
@@ -966,13 +968,13 @@ def trino_planets_env(trino_container, tmp_path):
     ]
     with _seeded_schema(trino_container, seed) as schema:
         storage = _storage(str(tmp_path), _ds_config(trino_container, schema), [SlayerDataset(
-            name="planets", sql_table="planets", data_source=_DS,
+            name="planets", source="planets", data_source=_DS,
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(name="rn", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="TRINO", expression="row_number() over (order by mass desc)")]), datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )])
         yield SlayerQueryEngine(storage=storage)
 
@@ -1000,12 +1002,12 @@ def _trino_esc_storage(trino_container, tmp_path_factory):
     ]
     with _seeded_schema(trino_container, seed) as schema:
         yield _storage(str(tmp_path_factory.mktemp("trino_esc")), _ds_config(trino_container, schema), [SlayerDataset(
-            name="esc", sql_table="esc", data_source=_DS, filters=["status = '{v}'"],
+            name="esc", source="esc", data_source=_DS, filters=["status = '{v}'"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )])
 
 
@@ -1093,7 +1095,7 @@ class TestTrinoIngestion:
 
     def test_no_keys_or_joins_discovered(self, trino_ingest_ds) -> None:
         orders = _ingested(trino_ingest_ds, "orders")
-        assert [c.name for c in orders.fields if c.primary_key] == []
+        assert [c.name for c in orders.fields if c.name in orders.primary_key] == []
         assert orders.relationships == []
 
     async def test_reingest_is_idempotent(self, trino_ingest_ds, tmp_path) -> None:
@@ -1576,7 +1578,7 @@ async def test_a_case_differing_spelling_is_the_same_table(trino_container) -> N
     """Spec: models/schema-drift › A case-differing spelling on Trino."""
     with _seeded_schema(trino_container, ["CREATE TABLE orders (id INTEGER, amount INTEGER)"]) as schema:
         ds = _ds_config(trino_container, schema)
-        model = SlayerDataset(name="orders", sql_table=f"{schema.capitalize()}.Orders", data_source=ds.name, fields=[
+        model = SlayerDataset(name="orders", source=ossie_spelling(f"{schema.capitalize()}.Orders", read="trino"), data_source=ds.name, fields=[
             DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
         ])
@@ -1596,3 +1598,18 @@ def test_json_column_cells_are_the_servers_json_text(trino_container) -> None:
             _ds_config(trino_container, schema),
             "SELECT JSON '{\"a\":1}' AS o, JSON 'null' AS jn, CAST(NULL AS JSON) AS sn",
         )
+
+
+# ---------------------------------------------------------------------------
+# Exact decimals (spec: queries/exact-decimals)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def trino_decimals_env(trino_container, tmp_path):
+    with _seeded_schema(trino_container, decimal_statements("trino")) as schema:
+        storage = _storage(str(tmp_path), _ds_config(trino_container, schema), [big_dataset(data_source=_DS)])
+        yield SlayerQueryEngine(storage=storage)
+
+
+@pytest.mark.integration
+async def test_decimals_are_exact_trino(trino_decimals_env: SlayerQueryEngine) -> None:
+    await check_decimal_scenarios(trino_decimals_env, dialect="trino")

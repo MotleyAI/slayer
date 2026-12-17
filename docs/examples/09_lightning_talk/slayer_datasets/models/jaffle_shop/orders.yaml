@@ -1,6 +1,8 @@
 version: 32
 name: orders
-sql_table: orders
+source: orders
+primary_key:
+- id
 source_kind: table
 query_variables: {}
 data_source: jaffle_shop
@@ -8,31 +10,23 @@ fields:
 - name: id
   expression: id
   datatype: String
-  primary_key: true
-  unique: false
   label: Order ID
   hidden: false
 - name: customer_id
   expression: customer_id
   datatype: String
-  primary_key: false
-  unique: false
   description: Customer who placed the order.
   label: Customer ID
   hidden: false
 - name: ordered_at
   expression: ordered_at
   datatype: Date
-  primary_key: false
-  unique: false
   description: When the order was placed.
   label: Order Date
   hidden: false
 - name: store_id
   expression: store_id
   datatype: String
-  primary_key: false
-  unique: false
   description: Store where the order was placed.
   label: Store ID
   hidden: false
@@ -40,8 +34,6 @@ fields:
   expression: subtotal
   datatype: Decimal
   db_type: DECIMAL(12,2)
-  primary_key: false
-  unique: false
   description: Pre-tax order amount, in dollars.
   label: Net Sales
   hidden: false
@@ -53,8 +45,6 @@ fields:
   expression: tax_paid
   datatype: Decimal
   db_type: DECIMAL(12,2)
-  primary_key: false
-  unique: false
   description: Tax charged on the order, in dollars.
   label: Tax Paid
   hidden: false
@@ -66,8 +56,6 @@ fields:
   expression: order_total
   datatype: Decimal
   db_type: DECIMAL(12,2)
-  primary_key: false
-  unique: false
   description: Final order amount including tax, in dollars.
   label: Order Total
   hidden: false
@@ -78,8 +66,6 @@ fields:
 - name: status
   expression: status
   datatype: String
-  primary_key: false
-  unique: false
   description: 'Order status: completed, refunded or cancelled. Refunded and cancelled
     orders keep their order_total.'
   label: Status
@@ -89,8 +75,6 @@ fields:
   datatype: Array
   element_type: String
   db_type: VARCHAR[]
-  primary_key: false
-  unique: false
   description: The SKU of each item on the order, one entry per unit (repeats kept).
   label: Item SKUs
   hidden: false

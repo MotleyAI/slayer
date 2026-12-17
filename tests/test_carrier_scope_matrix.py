@@ -53,31 +53,31 @@ _ALWAYS = lambda *_args, **_kw: True  # noqa: E731 — RLS has_column probe stub
 # --------------------------------------------------------------------------- #
 def _regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _customers(extra=None) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
         DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
     ]
     cols += extra or []
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test", fields=cols,
+        name="customers", source="customers", data_source="test", fields=cols, primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
 
 def _orders(*, extra=None, filters=None) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="status", expression="status", datatype=DataType.STRING),
         DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
         DatasetField(name="ordered_at", expression="ordered_at", datatype=DataType.DATETIME),
@@ -87,8 +87,8 @@ def _orders(*, extra=None, filters=None) -> SlayerDataset:
     ]
     cols += extra or []
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
-        default_time_dimension="created_at", fields=cols,
+        name="orders", source="orders", data_source="test",
+        default_time_dimension="created_at", fields=cols, primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         filters=filters or [],
     )

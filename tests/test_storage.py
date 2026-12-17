@@ -25,13 +25,13 @@ def storage() -> YAMLStorage:
 def sample_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="test_dataset",
-        sql_table="public.test_table",
+        source="public.test_table",
         data_source="test_ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -209,7 +209,7 @@ class TestModelStorage:
         loaded = await storage.get_dataset("test_dataset")
         assert loaded is not None
         assert loaded.name == "test_dataset"
-        assert loaded.sql_table == "public.test_table"
+        assert loaded.source_table() == "public.test_table"
         assert len(loaded.fields) == 3
         assert loaded.metrics == []
 

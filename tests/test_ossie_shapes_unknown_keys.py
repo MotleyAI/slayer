@@ -70,7 +70,7 @@ def current(doc: dict[str, Any]) -> dict[str, Any]:
 
 def _placed(slot: str, build: Callable[[], Any]) -> SlayerDataset:
     """A fresh dataset holding ``build()``'s object in ``slot`` (building either may refuse)."""
-    return SlayerDataset.model_validate({"name": "orders", "sql_table": "orders", "data_source": DS, slot: [build()]})
+    return SlayerDataset.model_validate({"name": "orders", "source": "orders", "data_source": DS, slot: [build()]})
 
 
 class TestFresh:
@@ -84,7 +84,7 @@ class TestFresh:
         for part in ("stray", LOCATIONS[location][1], "orders"):
             assert part in str(err)
 
-    @pytest.mark.parametrize("key", ["unique_keys", "nonportable_extensions"])
+    @pytest.mark.parametrize("key", ["custom_extensions"])
     def test_an_ossie_key_slayer_does_not_read_yet_is_refused(self, key: str) -> None:
         raw = {**orders(), key: []}
         with pytest.raises(ValidationError) as info:
@@ -127,7 +127,7 @@ class TestFreshSurfaces:
     async def test_mcp_refuses(self, tmp_path: Path) -> None:
         storage = await shop_store(backend="yaml", base=str(tmp_path))
         raw = self.bad_orders()
-        text = await mcp_text(storage, "create_dataset", name="orders", sql_table="orders", data_source=DS,
+        text = await mcp_text(storage, "create_dataset", name="orders", source="orders", data_source=DS,
                               fields=raw["fields"], metrics=raw["metrics"])
         for part in ("primaryKey", "fields[0]", "orders"):
             assert part in text, text

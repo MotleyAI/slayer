@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.errors import NameCollisionError, UnresolvedPlaceholderError
+from slayer.core.errors import UnresolvedPlaceholderError
 from slayer.core.models import DatasetMetric
 from slayer.core.query import SlayerQuery
 from slayer.engine.elaborate import elaborate_query
@@ -128,10 +128,11 @@ class TestTemplateNaming:
         resp = await exec_engine.execute(q(metrics=["sum(orders.amount) * {k}", "sum(orders.amount) * {k}"], variables={"k": 10}))
         assert only_row(resp) == {"orders.amount_sum_k": pytest.approx(2100.0)}
 
-    async def test_different_values_colliding_template_keys_fail(self, exec_engine) -> None:
+    async def test_different_values_colliding_template_keys_stay_two_columns(self, exec_engine) -> None:
         query = q(metrics=["sum(orders.amount) * {a_b}", "sum(orders.amount) * {a__b}"], variables={"a_b": 2, "a__b": 3})
-        with pytest.raises(NameCollisionError):
-            await exec_engine.execute(query)
+        resp = await exec_engine.execute(query)
+        assert only_row(resp) == {"orders.amount_sum_a_b": pytest.approx(420.0),
+                                  "orders.amount_sum_a__b": pytest.approx(630.0)}
 
     def test_template_entries_stay_unnamed(self) -> None:
         query = apply_variables_to_query(

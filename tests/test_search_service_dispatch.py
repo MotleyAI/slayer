@@ -41,8 +41,8 @@ async def storage() -> AsyncIterator[StorageBackend]:
             name="mydb", type="sqlite", database=":memory:",
         ))
         await s.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="mydb",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="orders", source="orders", data_source="mydb",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         ))
         yield s
 
@@ -139,8 +139,8 @@ async def test_refresh_model_subtree_calls_every_retriever(
     r2 = _RecordingRetriever(name="r2")
     service = SearchService(storage=storage, retrievers=[r1, r2])
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="mydb",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="orders", source="orders", data_source="mydb",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     )
     await service.refresh_dataset_subtree(model)
     assert r1.subtree_calls == [model]
@@ -217,8 +217,8 @@ async def test_refresh_model_subtree_warnings_ordered_and_deduped(
     r3 = _RecordingRetriever(name="r3", subtree_warn="other")
     service = SearchService(storage=storage, retrievers=[r1, r2, r3])
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="mydb",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="orders", source="orders", data_source="mydb",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     )
     warnings = await service.refresh_dataset_subtree(model)
     assert warnings == ["dup", "other"]
@@ -245,8 +245,8 @@ async def test_refresh_model_subtree_exception_isolated(
     r2 = _RecordingRetriever(name="r2", subtree_warn="r2-still-ran")
     service = SearchService(storage=storage, retrievers=[r1, r2])
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="mydb",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="orders", source="orders", data_source="mydb",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     )
     warnings = await service.refresh_dataset_subtree(model)
     assert len(r1.subtree_calls) == 1

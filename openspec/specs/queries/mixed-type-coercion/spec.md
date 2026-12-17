@@ -107,7 +107,7 @@ A value-returning conditional SHALL be checked at plan time. The conditionals ar
 The types of every argument the conditional may return SHALL be joined:
 - a NULL literal is absorbed;
 - identical types pass through;
-- INT and DOUBLE widen to DOUBLE;
+- INT and Decimal widen to Decimal; any number beside a DOUBLE widens to DOUBLE;
 - DATE and TIMESTAMP widen to TIMESTAMP;
 - a BOOLEAN beside a number is its integer;
 - any other known mix SHALL be rejected with a typed query error that names the conditional and both types and suggests a cast.
@@ -138,7 +138,7 @@ The joined type SHALL be the conditional's result type. Every measure or dimensi
 
 #### Scenario: Compatible mixes still pass
 - **WHEN** dimensions on `orders` are `CASE WHEN amount > 1 THEN amount ELSE 0.5 END`, `coalesce(order_date, TIMESTAMP '2025-01-01 00:00:00')`, `iif(amount > 15, status = 'paid', 2)` and `CASE WHEN amount > 1 THEN status END`
-- **THEN** each executes, typed DOUBLE, TIMESTAMP, INT and TEXT respectively
+- **THEN** each executes, typed Decimal (an INT beside the Decimal literal `0.5`), TIMESTAMP, INT and TEXT respectively; the first is DOUBLE when `amount` is a DOUBLE
 
 #### Scenario: Coerced TEXT is a number
 - **WHEN** a dimension on `orders` is `greatest(status, amount)`

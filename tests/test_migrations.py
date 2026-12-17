@@ -116,7 +116,7 @@ def test_slayer_model_validates_v1_dict() -> None:
 
 
 def test_slayer_model_dump_includes_version() -> None:
-    m = SlayerDataset(name="orders", sql_table="orders", data_source="ds")
+    m = SlayerDataset(name="orders", source="orders", data_source="ds")
     dumped = m.model_dump(mode="json", exclude_none=True)
     assert dumped["version"] == mig.CURRENT_VERSIONS["SlayerModel"]
 
@@ -305,7 +305,7 @@ def _assert_current(document: dict) -> None:
 async def test_yaml_round_trip_preserves_version() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         storage = YAMLStorage(base_dir=tmpdir)
-        await storage.save_dataset(SlayerDataset(name="orders", sql_table="orders", data_source="ds"))
+        await storage.save_dataset(SlayerDataset(name="orders", source="orders", data_source="ds"))
         loaded = await storage.get_dataset("orders")
         assert loaded is not None
         assert loaded.version == mig.CURRENT_VERSIONS["SlayerModel"]
@@ -333,7 +333,7 @@ def test_model_v1_to_v2_dimensions_only() -> None:
     assert m.version == mig.CURRENT_VERSIONS["SlayerModel"]
     assert [c.name for c in m.fields] == ["status", "id"]
     assert str(m.fields[0].datatype) == "String"
-    assert m.fields[1].primary_key is True
+    assert m.fields[1].name in m.primary_key
     assert m.metrics == []
 
 
@@ -353,7 +353,7 @@ def test_model_v1_to_v2_measures_only() -> None:
     assert m.version == mig.CURRENT_VERSIONS["SlayerModel"]
     assert [c.name for c in m.fields] == ["revenue", "high_value"]
     assert all(str(c.datatype) == "Float" for c in m.fields)
-    assert all(c.primary_key is False for c in m.fields)
+    assert all(c.name not in m.primary_key for c in m.fields)
     assert m.fields[1].filter == "amount > 100"
     assert m.fields[1].allowed_aggregations == ["sum"]
     assert m.metrics == []
@@ -823,12 +823,12 @@ async def _build_engine_with_orders(tmpdir: str):
     ))
     await storage.save_dataset(SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     ))
     return SlayerQueryEngine(storage=storage)
 

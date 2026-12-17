@@ -132,16 +132,16 @@ INSTANT_QUERIES: dict[str, dict[str, Any]] = {
 def _instant_datasets(dialect: str, datatype: DataType) -> list[SlayerDataset]:
     db_type = INSTANT_DB_TYPE[dialect]
     ev = SlayerDataset(
-        name="ev", sql_table="ev", data_source=DS,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="ev", source="ev", data_source=DS,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="ts", datatype=datatype, db_type=db_type),
-                DatasetField(name="ts_plus", datatype=datatype, expression="date_add(ts, 1, 'hour')")],
+                DatasetField(name="ts_plus", datatype=datatype, expression="date_add(ts, 1, 'hour')")], primary_key=['id'],
         relationships=[DatasetRelationship(to="slots", from_columns=["ts"], to_columns=["slot_ts"])],
     )
     slots = SlayerDataset(
-        name="slots", sql_table="slots", data_source=DS,
-        fields=[DatasetField(name="slot_ts", datatype=datatype, db_type=db_type, primary_key=True),
-                DatasetField(name="label", datatype=DataType.STRING)],
+        name="slots", source="slots", data_source=DS,
+        fields=[DatasetField(name="slot_ts", datatype=datatype, db_type=db_type),
+                DatasetField(name="label", datatype=DataType.STRING)], primary_key=['slot_ts'],
     )
     return [ev, slots]
 

@@ -36,10 +36,10 @@ FIRST = ("asc", "default")
 
 
 def sales_dataset(data_source: str = DS) -> SlayerDataset:
-    return SlayerDataset(name="sales", sql_table="shop.sales", data_source=data_source, fields=[
-        DatasetField(name="sale_id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="sales", source="shop.sales", data_source=data_source, fields=[
+        DatasetField(name="sale_id", datatype=DataType.INTEGER),
         DatasetField(name="sold_on", datatype=DataType.DATE),
-        DatasetField(name="amount", datatype=DataType.INTEGER)])
+        DatasetField(name="amount", datatype=DataType.INTEGER)], primary_key=['sale_id'])
 
 
 class Shape(BaseModel):

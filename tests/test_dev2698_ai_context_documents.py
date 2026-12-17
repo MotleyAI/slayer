@@ -125,8 +125,8 @@ async def test_a_slayer_held_model_metric_keeps_its_ai_context(tmp_path: Path, k
 async def test_a_stashed_1x_value_is_read() -> None:
     """Spec scenario: A stashed 1.x value is read."""
     async with document_engine(documents=()) as engine:
-        out = await reply(engine.storage, "create_dataset", name="orders", sql_table="orders", data_source=DS,
-                          fields=[{"name": "order_id", "primary_key": True},
+        out = await reply(engine.storage, "create_dataset", name="orders", source="orders", data_source=DS,
+                          primary_key=["order_id"], fields=[{"name": "order_id"},
                                   {"name": "amount", "datatype": "Float",
                                    "meta": {"osi_ai_context": {"synonyms": ["revenue"]}}}])
         assert "Error" not in out, out
@@ -141,7 +141,7 @@ async def test_a_stashed_1x_value_is_read() -> None:
 @pytest.mark.parametrize("entity", ["dataset", "field", "metric", "relationship"])
 def test_a_stashed_value_is_read_on_each_entity(entity: str) -> None:
     stash = {"osi_ai_context": {"synonyms": ["revenue"]}, "owner": "finance"}
-    values: dict[str, Any] = {"name": "orders", "sql_table": "orders", "data_source": DS,
+    values: dict[str, Any] = {"name": "orders", "source": "orders", "data_source": DS,
                               "fields": [{"name": "amount", "datatype": "Float"}],
                               "metrics": [{"name": "revenue", "expression": "sum(amount)"}],
                               "relationships": [{"to": "customers", "from_columns": ["amount"], "to_columns": ["id"]}]}
@@ -160,7 +160,7 @@ def test_a_stashed_value_is_read_on_each_entity(entity: str) -> None:
     pytest.param(DatasetMetric, {"name": "revenue", "expression": "sum(amount)"}, id="metric"),
     pytest.param(DatasetRelationship, {"to": "customers", "from_columns": ["a"], "to_columns": ["b"],
                                        "name": "orders_to_customers"}, id="relationship"),
-    pytest.param(SlayerDataset, {"name": "orders", "sql_table": "orders", "data_source": DS}, id="dataset"),
+    pytest.param(SlayerDataset, {"name": "orders", "source": "orders", "data_source": DS}, id="dataset"),
 ])
 @pytest.mark.parametrize("bad", [{"synonyms": "revenue"}, {"examples": [1]}, 5, ["a"]], ids=repr)
 def test_a_malformed_value_is_refused_on_each_entity(cls: Any, values: dict[str, Any], bad: Any) -> None:

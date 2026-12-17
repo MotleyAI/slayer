@@ -105,7 +105,7 @@ class TestSanitizer:
     def test_result_is_a_valid_model_name(self) -> None:
         """Output must pass the validator that rejected the input."""
         name = sanitize_dataset_name("reports__patient__drug")
-        model = SlayerDataset(name=name, sql_table="reports__patient__drug",
+        model = SlayerDataset(name=name, source="reports__patient__drug",
                             data_source="ds")
         assert model.name == "reports_patient_drug"
 
@@ -137,7 +137,7 @@ class TestDunderTableIngestion:
         )
         models = await _ingest(ds)
         model = next(m for m in models if m.name == "reports__patient__drug")
-        assert model.sql_table == "reports__patient__drug"
+        assert model.source_table() == "reports__patient__drug"
 
     async def test_one_bad_name_no_longer_kills_the_run(self, workspace: Path) -> None:
         """Headline regression: before the fix this produced zero datasets."""
@@ -166,7 +166,7 @@ class TestDunderTableIngestion:
         )
         models = await _ingest(ds)
         model = next(m for m in models if m.name == "stg__nested__thing")
-        assert model.sql_table == "stg__nested__thing"
+        assert model.source_table() == "stg__nested__thing"
 
     async def test_schema_qualified_dunder_table_keeps_qualified_sql_table(
         self, workspace: Path
@@ -179,7 +179,7 @@ class TestDunderTableIngestion:
         )
         report = await _report(ds, schema="main")
         model = next(m for m in report.datasets if m.name == "reports__patient")
-        assert model.sql_table == "main.reports__patient"
+        assert model.source_table() == "main.reports__patient"
 
 
 # ---------------------------------------------------------------------------
@@ -207,8 +207,8 @@ class TestCollisionPolicy:
         report = await _report(ds)
 
         by_name = {m.name: m for m in report.datasets}
-        assert by_name["a__b"].sql_table == "a__b"
-        assert by_name["a_b"].sql_table == "a_b"
+        assert by_name["a__b"].source_table() == "a__b"
+        assert by_name["a_b"].source_table() == "a_b"
         assert "a__b" not in _skipped_names(report)
 
     async def test_no_collision_skip_for_distinct_faithful_names(
@@ -233,7 +233,7 @@ class TestCollisionPolicy:
         backward = await _report(ds)
 
         def _mapping(report: IngestionScanReport) -> dict[str, str | None]:
-            return {m.name: m.sql_table for m in report.datasets}
+            return {m.name: m.source_table() for m in report.datasets}
 
         assert _mapping(forward) == _mapping(backward)
         assert _skipped_names(forward) == _skipped_names(backward)
@@ -275,7 +275,7 @@ class TestCollisionPolicy:
         backward = await _report(ds)
 
         def _mapping(report: IngestionScanReport) -> dict[str, str | None]:
-            return {m.name: m.sql_table for m in report.datasets}
+            return {m.name: m.source_table() for m in report.datasets}
 
         assert _mapping(forward) == _mapping(backward)
         assert _skipped_names(forward) == _skipped_names(backward) == set()

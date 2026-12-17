@@ -46,7 +46,7 @@ def _seed(db_path: str) -> None:
 
 def _dataset(*, arrays: bool) -> SlayerDataset:
     columns = [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", datatype=DataType.FLOAT),
         DatasetField(name="double_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="DUCKDB", expression="amount * 2"), DialectEntry(dialect="SQLITE", expression="amount * 2")]), datatype=DataType.FLOAT),
         DatasetField(name="qty", expression="quantity", datatype=DataType.INTEGER),
@@ -56,7 +56,7 @@ def _dataset(*, arrays: bool) -> SlayerDataset:
     ]
     if arrays:
         columns.append(DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.INTEGER))
-    return SlayerDataset(name="t", sql_table="t", data_source="test", fields=columns)
+    return SlayerDataset(name="t", source="t", data_source="test", fields=columns, primary_key=['id'])
 
 
 _EXPECTED = {

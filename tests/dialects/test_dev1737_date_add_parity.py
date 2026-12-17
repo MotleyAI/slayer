@@ -22,12 +22,12 @@ SHIFT_GRANULARITIES = [TG.HOUR, TG.DAY, TG.WEEK, TG.WEEK_SUNDAY, TG.MONTH, TG.QU
 
 def _ev_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="ev", sql_table="ev", data_source="test", default_time_dimension="ts",
+        name="ev", source="ev", data_source="test", default_time_dimension="ts",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="ts", datatype=DataType.DATETIME),
             DatasetField(name="v", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

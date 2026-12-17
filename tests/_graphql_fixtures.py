@@ -50,14 +50,14 @@ def _seed(db: Path, *, orders: list[tuple]) -> None:
 
 def orders_dataset(*, data_source: str = "shop") -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=data_source,
+        name="orders", source="orders", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.DECIMAL),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         metrics=[DatasetMetric(name="revenue", expression="sum(amount)")],
     )
@@ -65,12 +65,12 @@ def orders_dataset(*, data_source: str = "shop") -> SlayerDataset:
 
 def customers_dataset(*, data_source: str = "shop") -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=data_source,
+        name="customers", source="customers", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="signed_up", datatype=DataType.DATE),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -129,9 +129,9 @@ def build_chain(base: Path, *, length: int) -> YAMLStorage:
             relationships = ([DatasetRelationship(to=f"c{i + 1}", from_columns=["next_id"], to_columns=["id"])]
                              if i + 1 < length else [])
             await storage.save_dataset(SlayerDataset(
-                name=f"c{i}", sql_table=f"c{i}", data_source="chain",
-                fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                        DatasetField(name="next_id", datatype=DataType.INTEGER)],
+                name=f"c{i}", source=f"c{i}", data_source="chain",
+                fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                        DatasetField(name="next_id", datatype=DataType.INTEGER)], primary_key=['id'],
                 relationships=relationships,
             ))
 
@@ -186,15 +186,15 @@ def parameter_orders(**update: Any) -> SlayerDataset:
     """``orders`` of the parameter scenarios: a ``quantity`` and the scenario aggregations; ``update`` replaces
     attributes."""
     base = SlayerDataset(
-        name="orders", sql_table="orders", data_source="shop",
+        name="orders", source="orders", data_source="shop",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.DECIMAL),
             DatasetField(name="quantity", datatype=DataType.INTEGER),
             DatasetField(name="ordered_at", datatype=DataType.TIMESTAMP),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         metrics=[DatasetMetric(name="revenue", expression="sum(amount)")],
         aggregations=PARAMETER_AGGREGATIONS,
@@ -217,9 +217,9 @@ def region_customers(**update: Any) -> SlayerDataset:
 
 def parameter_customers(**update: Any) -> SlayerDataset:
     base = SlayerDataset(
-        name="customers", sql_table="customers", data_source="shop",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="region", datatype=DataType.STRING)],
+        name="customers", source="customers", data_source="shop",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="region", datatype=DataType.STRING)], primary_key=['id'],
     )
     return base.model_copy(update=update)
 

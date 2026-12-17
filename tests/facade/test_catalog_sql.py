@@ -49,14 +49,14 @@ def _demo_catalog() -> FacadeCatalog:
     orders = SlayerDataset(
         name="orders",
         data_source="jaffle",
-        sql_table="orders",
+        source="orders",
         description="Demo orders table",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="revenue", datatype=DataType.FLOAT, description="Revenue cents"),
             DatasetField(name="status", datatype=DataType.STRING, label="Status"),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(
                 name="aov", expression="sum(revenue) / count(*)", datatype=DataType.FLOAT,
@@ -69,11 +69,11 @@ def _demo_catalog() -> FacadeCatalog:
     customers = SlayerDataset(
         name="customers",
         data_source="jaffle",
-        sql_table="customers",
+        source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     # Standalone datasets are listed under the schema named as their datasource.
     return build_catalog(datasets_by_datasource={"jaffle": [orders, customers]})
@@ -231,7 +231,7 @@ def test_view_typed_models_surface_as_pg_views() -> None:
     ``relkind='v'`` in ``pg_class`` AND one row in ``pg_views``. They
     are NOT in ``pg_tables`` (M1)."""
     sql_model = SlayerDataset(
-        name="custom_view", data_source="jaffle", sql="SELECT 1 AS id",
+        name="custom_view", data_source="jaffle", source="SELECT 1 AS id",
         fields=[DatasetField(name="id", datatype=DataType.INTEGER)],
     )
     cat = build_catalog(datasets_by_datasource={"jaffle": [sql_model]})
@@ -732,11 +732,11 @@ def test_current_schemas_non_first_index_returns_null() -> None:
 def test_is_schemata_lists_each_datasource() -> None:
     cat = build_catalog(datasets_by_datasource={
         "dsA": [SlayerDataset(
-            name="t1", data_source="dsA", sql_table="t1",
+            name="t1", data_source="dsA", source="t1",
             fields=[DatasetField(name="x", datatype=DataType.INTEGER)],
         )],
         "dsB": [SlayerDataset(
-            name="t2", data_source="dsB", sql_table="t2",
+            name="t2", data_source="dsB", source="t2",
             fields=[DatasetField(name="y", datatype=DataType.INTEGER)],
         )],
     })
@@ -1001,14 +1001,14 @@ def test_executor_for_returns_same_instance_for_identical_catalog() -> None:
 
 def _cardinality_catalog(cardinality: RelationshipCardinality | None) -> FacadeCatalog:
     orders = SlayerDataset(
-        name="orders", data_source="jaffle", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="customer_id", datatype=DataType.INTEGER)],
+        name="orders", data_source="jaffle", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="customer_id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["code"],
                                            cardinality=cardinality)],
     )
     customers = SlayerDataset(
-        name="customers", data_source="jaffle", sql_table="customers",
+        name="customers", data_source="jaffle", source="customers",
         fields=[DatasetField(name="code", datatype=DataType.INTEGER), DatasetField(name="region", datatype=DataType.STRING)],
     )
     return build_catalog(datasets_by_datasource={"jaffle": [orders, customers]})
@@ -1055,26 +1055,26 @@ def test_executor_for_invalidates_on_catalog_change() -> None:
     # Add a new dataset and rebuild — same datasource, but with an additional table.
     extended = build_catalog(datasets_by_datasource={"jaffle": [
         SlayerDataset(
-            name="orders", data_source="jaffle", sql_table="orders",
+            name="orders", data_source="jaffle", source="orders",
             description="Demo orders table",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="revenue", datatype=DataType.FLOAT),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
             metrics=[DatasetMetric(name="aov", expression="sum(revenue) / count(*)", datatype=DataType.FLOAT)],
         ),
         SlayerDataset(
-            name="customers", data_source="jaffle", sql_table="customers",
+            name="customers", data_source="jaffle", source="customers",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="payments", data_source="jaffle", sql_table="payments",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="payments", data_source="jaffle", source="payments",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         ),
     ]})
     b = executor_for(extended)
@@ -1087,14 +1087,14 @@ def test_executor_for_distinguishes_column_order() -> None:
     the same name set MUST produce a new executor — otherwise the cache
     serves stale catalog metadata."""
     model_a = SlayerDataset(
-        name="t", data_source="ds_order_test", sql_table="t",
+        name="t", data_source="ds_order_test", source="t",
         fields=[
             DatasetField(name="x", datatype=DataType.INTEGER),
             DatasetField(name="y", datatype=DataType.STRING),
         ],
     )
     model_b = SlayerDataset(
-        name="t", data_source="ds_order_test", sql_table="t",
+        name="t", data_source="ds_order_test", source="t",
         fields=[
             # Same column names, swapped order.
             DatasetField(name="y", datatype=DataType.STRING),
@@ -1112,7 +1112,7 @@ def test_executor_for_evicts_at_four_entries() -> None:
     for idx in range(6):
         cat = build_catalog(datasets_by_datasource={f"ds{idx}": [
             SlayerDataset(
-                name="t", data_source=f"ds{idx}", sql_table="t",
+                name="t", data_source=f"ds{idx}", source="t",
                 fields=[DatasetField(name="x", datatype=DataType.INTEGER)],
             ),
         ]})
@@ -1120,7 +1120,7 @@ def test_executor_for_evicts_at_four_entries() -> None:
     # First two should have been evicted; re-fetching them returns NEW instances.
     cat0 = build_catalog(datasets_by_datasource={"ds0": [
         SlayerDataset(
-            name="t", data_source="ds0", sql_table="t",
+            name="t", data_source="ds0", source="t",
             fields=[DatasetField(name="x", datatype=DataType.INTEGER)],
         ),
     ]})
@@ -1390,8 +1390,8 @@ class TestRegclassSchemaQualified:
     def test_the_listed_schema_qualified_form_resolves(self) -> None:
         cat = build_catalog(
             datasets_by_datasource={"hr": [
-                SlayerDataset(name="employees", data_source="hr", sql_table="employees",
-                            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)]),
+                SlayerDataset(name="employees", data_source="hr", source="employees",
+                            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id']),
             ]},
         )
         ex = CatalogSqlExecutor(catalog=cat, datasource="hr")
@@ -1808,8 +1808,8 @@ class TestPR213ReviewFixes:
 
 def _keyed_catalog(*key: str) -> FacadeCatalog:
     """One table ``t`` whose primary key is ``key``, then a plain column ``v``."""
-    fields = [DatasetField(name=c, datatype=DataType.INTEGER, primary_key=True) for c in key]
-    table = SlayerDataset(name="t", data_source="jaffle", sql_table="t",
+    fields = [DatasetField(name=c, datatype=DataType.INTEGER) for c in key]
+    table = SlayerDataset(name="t", data_source="jaffle", source="t", primary_key=list(key),
                           fields=[*fields, DatasetField(name="v", datatype=DataType.STRING)])
     return build_catalog(datasets_by_datasource={"jaffle": [table]})
 

@@ -111,12 +111,12 @@ async def test_clickhouse_pads_a_compound_operand_field_unwrapped(tmp_path: Path
     """ClickHouse has no Nullable Array, Map or Tuple: those fields are read as they are, every other one Nullable."""
     engine = await _engine("clickhouse", tmp_path)
     await engine.storage.save_dataset(SlayerDataset(
-        name="things", data_source=QUERY_DS, sql_table="things", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="things", data_source=QUERY_DS, source="things", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING),
             DatasetField(name="attrs", datatype=DataType.OPAQUE, db_type="Map(String, Int32)"),
             DatasetField(name="pair", datatype=DataType.OPAQUE, db_type="Tuple(Int32, String)"),
-        ]), _validate=False)
+        ], primary_key=['id']), _validate=False)
     population = joined("emp", "e", join("left", "things", "t", on="e.empno = t.id"))
     sql = (await engine.execute({"population": population, "metrics": ["e.emp_count"]}, dry_run=True)).sql
     assert sql is not None
@@ -176,4 +176,5 @@ async def test_a_measure_through_an_alias_reads_its_column_not_a_string(tmp_path
     tree = await _sql(engine, tmp_path, {"population": self_join("left"), "metrics": ["m.sum_sal"]})
     names = {"sal", "m__sal"}
     assert not [s for s in tree.find_all(exp.Literal) if s.is_string and s.this in names], tree.sql()
-    assert any(c.name == "sal" for s in tree.find_all(exp.Sum) for c in s.find_all(exp.Column)), tree.sql()
+    sums = [*tree.find_all(exp.Sum), *(f for f in tree.find_all(exp.Anonymous) if f.name.upper() == "SLAYER_DEC_SUM")]
+    assert any(c.name == "sal" for s in sums for c in s.find_all(exp.Column)), tree.sql()

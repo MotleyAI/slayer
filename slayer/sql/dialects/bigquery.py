@@ -9,11 +9,11 @@ from __future__ import annotations
 import contextlib
 import importlib
 import json
-import re
 import threading
 from collections.abc import Generator, Sequence
 from contextvars import ContextVar
 from datetime import date, datetime
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
@@ -85,12 +85,11 @@ if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
 
 
-# Caveat: a single-backticked word-only path like `ds.tbl` false-positive mangles; quote segments singly.
-_DOTTED_ALIAS_RE = re.compile(r"`(\w+(?:\.\w+)+)`", re.ASCII)
 _WEEK_ANCHORS = {TimeGranularity.WEEK: "MONDAY", TimeGranularity.WEEK_SUNDAY: "SUNDAY"}
 _DATETIME = exp.DataType.build("DATETIME")
 _NUMERIC_INTEGER_DIGITS, _NUMERIC_SCALE = 29, 9
 _BIGNUMERIC = exp.DataType.build("BIGNUMERIC", dialect="bigquery")
+_NUMERIC = exp.DataType.build("NUMERIC", dialect="bigquery")
 _BIGNUMERIC_DIGITS = 38
 
 
@@ -331,9 +330,6 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     approx_count_distinct_native: bool = True
     url_scheme: str | None = "bigquery"
     install_extra: str | None = "bigquery"
-    dotted_alias_re: ClassVar[re.Pattern[str]] = _DOTTED_ALIAS_RE
-    alias_quote_open: ClassVar[str] = "`"
-    alias_quote_close: ClassVar[str] = "`"
     regex_flavour: ClassVar[Optional[RegexFlavour]] = RE2
     like_escape_clause: ClassVar[bool] = False
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset({"TIMESTAMP"})
@@ -445,6 +441,18 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
             return cast
         fits = exp.LT(this=exp.Abs(this=rounded.copy()), expression=self.integer_bound(10 ** (precision - scale)))
         return case((fits, cast))
+
+    def exact_decimal_literal(self, literal: Expression, value: Decimal) -> Expression:
+        """A bare fractional literal is a FLOAT64: the decimal is read from its text, ``BIGNUMERIC`` past
+        ``NUMERIC``'s digits."""
+        _, digits, exponent = value.as_tuple()
+        scale = max(-int(exponent), 0)
+        wide = scale > _NUMERIC_SCALE or len(digits) - scale > _NUMERIC_INTEGER_DIGITS
+        return self.build_cast(lit(format(value, "f")), _BIGNUMERIC.copy() if wide else _NUMERIC.copy())
+
+    def quotient_dividend_type(self, scale: int) -> exp.DataType:
+        """``BIGNUMERIC``: ``CAST`` takes no type parameters, and ``NUMERIC`` has nine fractional digits."""
+        return _BIGNUMERIC.copy()
 
     def decimal_type(self, precision: int, scale: int) -> exp.DataType:
         """``NUMERIC`` holds 29 integer and 9 fractional digits; ``BIGNUMERIC`` the rest."""

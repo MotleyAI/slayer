@@ -229,10 +229,10 @@ async def _generate(
 def orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="delivery_at", expression="delivery_at", datatype=DataType.DATETIME),
@@ -241,7 +241,7 @@ def orders_dataset() -> SlayerDataset:
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="avg_revenue", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="distinct_customers", expression="customer_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -256,7 +256,7 @@ class TestBasicQueries:
         """Metrics with numeric SQL expressions (e.g. dbt `expr: 1`) should generate SUM(1), not SUM(dataset."1")."""
         model = SlayerDataset(
             name="policy",
-            sql_table="policy",
+            source="policy",
             data_source="test",
             fields=[
                 DatasetField(name="status", datatype=DataType.STRING),
@@ -564,7 +564,7 @@ class TestFilters:
         """Filter field names resolve through dimension sql expressions."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
                 DatasetField(name="order_status", expression="status_col", datatype=DataType.STRING),
@@ -612,7 +612,7 @@ class TestSubquery:
     async def test_model_with_sql(self, generator: SQLGenerator) -> None:
         model = SlayerDataset(
             name="recent_orders",
-            sql="SELECT * FROM public.orders WHERE created_at > '2024-01-01'",
+            source="SELECT * FROM public.orders WHERE created_at > '2024-01-01'",
             data_source="test",
             fields=[DatasetField(name="status", expression="status", datatype=DataType.STRING),
 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
@@ -632,7 +632,7 @@ class TestBareColumnNames:
         """Dimensions with bare column names should work."""
         model = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
@@ -655,7 +655,7 @@ class TestBareColumnNames:
         """Metrics with bare column names should work."""
         model = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
                 DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
@@ -872,15 +872,15 @@ class TestFields:
         storage = YAMLStorage(base_dir=str(tmp_path))
         await storage.save_datasource(DatasourceConfig(name="test", type="postgres"))
         await storage.save_dataset(SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
                 pk(),
                 col("customer_id"),
@@ -943,22 +943,22 @@ class TestFields:
         storage = YAMLStorage(base_dir=str(tmp_path))
         await storage.save_datasource(DatasourceConfig(name="test", type="postgres"))
         await storage.save_dataset(SlayerDataset(
-            name="regions", sql_table="regions", data_source="test",
+            name="regions", source="regions", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ))
         await storage.save_dataset(SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         ))
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
                 pk(),
                 col("customer_id"),
@@ -1086,13 +1086,13 @@ class TestFields:
     ) -> None:
         """A windowed metric whose source ``DatasetField`` carries a ``filter=`` must CASE-wrap the value inside ``_src`` (``_w_value``), mirroring the legacy filtered-aggregate shape."""
         model = SlayerDataset(
-            name="orders", sql_table="public.orders", data_source="test",
+            name="orders", source="public.orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="paid_revenue", expression="amount", filter="status = 'paid'", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery.model_validate({
             "population": "orders",
@@ -1110,14 +1110,14 @@ class TestFields:
     ) -> None:
         """A windowed metric whose source ``DatasetField.filter`` crosses a join must pull that join INTO ``_src`` (predicate-carrier join discovery via the resolver's filter path, not just a local CASE)."""
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
                 pk(),
                 col("region_id"),
             ],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="public.orders", data_source="test",
+            name="orders", source="public.orders", data_source="test",
             fields=[
                 pk(),
                 col("customer_id"),
@@ -1144,14 +1144,14 @@ class TestFields:
     ) -> None:
         """A dataset-level ``SlayerDataset.filters`` entry that crosses a join must pull that join INTO ``_src`` (the Mode-A filter-text carrier path, distinct from the query-filter path already pinned)."""
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
                 pk(),
                 col("region_id"),
             ],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="public.orders", data_source="test",
+            name="orders", source="public.orders", data_source="test",
             fields=[
                 pk(),
                 col("customer_id"),
@@ -1298,19 +1298,19 @@ class TestFields:
     ) -> None:
         """Codex#1: a windowed metric whose window time dimension lives on a JOINED dataset must pull that join INTO ``_src`` (registered through the scope), not reference an unbound alias."""
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="signup_at", expression="signup_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="public.orders", data_source="test",
+            name="orders", source="public.orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         query = SlayerQuery.model_validate({"population": "orders", "time_dimensions": [TimeDimension(
@@ -2172,7 +2172,7 @@ class TestTransformRequiresTimeDimension:
         """cumsum with only default_time_dimension (no query time_dimensions) must error."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
                 pk(),
@@ -2194,7 +2194,7 @@ class TestTransformRequiresTimeDimension:
         """lag with only default_time_dimension must error."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
                 pk(),
@@ -2215,14 +2215,14 @@ class TestTransformRequiresTimeDimension:
         """consecutive_periods with only default_time_dimension must error."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATE),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             default_time_dimension="created_at",
         )
         query = SlayerQuery(
@@ -2237,13 +2237,13 @@ class TestTransformRequiresTimeDimension:
         """cumsum with explicit time_dimensions should work fine."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATE),
-DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -2594,14 +2594,14 @@ class TestMultiDialectGeneration:
     ) -> None:
         """Cross-dialect: ``ORDER BY revenue:last(created_at) DESC, revenue:last(updated_at) ASC`` must materialise two distinct ranked aggregates per Tier-1 dialect, with dotted quoted aliases rendered correctly in the outer ORDER BY (no qualified-identifier misparse)."""
         m = SlayerDataset(
-            name="orders", sql_table="public.orders", data_source="test",
+            name="orders", source="public.orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="updated_at", expression="updated_at", datatype=DataType.DATETIME),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         gen = SQLGenerator(dialect=dialect)
         query = SlayerQuery.model_validate({
@@ -2656,14 +2656,14 @@ class TestStatAggsViaQueryEnrichment:
     def sales_dataset(self) -> SlayerDataset:
         return SlayerDataset(
             name="sales",
-            sql_table="public.sales",
+            source="public.sales",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="price", expression="price", datatype=DataType.FLOAT),
                 DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
                 DatasetField(name="latency", expression="latency", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
 
     @pytest.mark.parametrize(
@@ -2711,19 +2711,19 @@ class TestPathAliasJoinInference:
         s = _TrustingStorage(base_dir=str(tmp_path))
         await s.save_datasource(DatasourceConfig(name="test", type="postgres"))
         await s.save_dataset(SlayerDataset(
-            name="regions", sql_table="regions", data_source="test",
+            name="regions", source="regions", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         await s.save_dataset(SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         ))
         return s
@@ -2733,10 +2733,10 @@ class TestPathAliasJoinInference:
         """Dataset with orders → customers (direct) and customers → regions (on customers)."""
         return SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(
@@ -2745,7 +2745,7 @@ class TestPathAliasJoinInference:
                     datatype=DataType.FLOAT,
                 ),
 
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             ],
@@ -2773,26 +2773,26 @@ class TestPathAliasJoinInference:
     async def test_time_dimension_sql_with_path_alias_infers_joins(self, storage: StorageBackend) -> None:
         """Inline time dimension SQL referencing path alias should also trigger join inference."""
         await storage.save_dataset(SlayerDataset(
-            name="orgs", sql_table="orgs", data_source="test",
+            name="orgs", source="orgs", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="signup_date", expression="signup_date", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
         ))
         await storage.save_dataset(SlayerDataset(
-            name="users", sql_table="users", data_source="test",
+            name="users", source="users", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="org_id", expression="org_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="orgs", from_columns=["org_id"], to_columns=["id"])],
         ))
         model = SlayerDataset(
             name="events",
-            sql_table="events",
+            source="events",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="user_id", expression="user_id", datatype=DataType.FLOAT),
                 DatasetField(
                     name="user_signup_date",
@@ -2800,7 +2800,7 @@ class TestPathAliasJoinInference:
                     datatype=DataType.DATETIME,
                 ),
 
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="users", from_columns=["user_id"], to_columns=["id"]),
             ],
@@ -2851,22 +2851,22 @@ class TestMeasureSourceSqlJoinInference:
         s = _TrustingStorage(base_dir=str(tmp_path))
         await s.save_datasource(DatasourceConfig(name="test", type="postgres"))
         await s.save_dataset(SlayerDataset(
-            name="regions", sql_table="regions", data_source="test",
+            name="regions", source="regions", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
                 DatasetField(name="props", expression="props", datatype=DataType.STRING),
                 DatasetField(name="weight", expression="weight", datatype=DataType.FLOAT),
                 DatasetField(name="payment_amount", expression="payment_amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         await s.save_dataset(SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         ))
         return s
@@ -2874,7 +2874,7 @@ class TestMeasureSourceSqlJoinInference:
     def _orders_dataset(self, *, extra_fields=None) -> SlayerDataset:
         """Build the orders dataset with the standard customer/regions chain and any extra derived fields the per-test wants."""
         cols = [
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
@@ -2882,8 +2882,8 @@ class TestMeasureSourceSqlJoinInference:
         if extra_fields:
             cols.extend(extra_fields)
         return SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
-            fields=cols,
+            name="orders", source="orders", data_source="test",
+            fields=cols, primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             ],
@@ -2944,12 +2944,12 @@ class TestMeasureSourceSqlJoinInference:
         self, engine: SlayerQueryEngine
     ) -> None:
         await engine.storage.save_dataset(SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
                 DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         ))
         model = self._orders_dataset(extra_fields=[
@@ -3445,11 +3445,11 @@ class TestMeasureSourceSqlJoinInference:
     ) -> None:
         """Defensive: the new collector skips AGGREGATE slots whose ``source.path != ()`` (cross-dataset). For a cross-dataset aggregate whose target field has a LOCAL sql (no further join) the host base FROM must not pull a spurious deeper join."""
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             ],
@@ -3475,20 +3475,20 @@ class TestMeasureSourceSqlJoinInference:
         """A cross-dataset aggregate ``sum(customers_v2.deep_pop)`` where ``deep_pop`` lives on ``customers_v2`` with sql ``regions.population`` — the deeper customers_v2→regions join should appear inside the ``_cm_*`` CTE body. Currently it doesn't."""
         # `deep_pop` on customers_v2 points at the further-joined regions.
         await storage.save_dataset(SlayerDataset(
-            name="customers_v2", sql_table="customers", data_source="test",
+            name="customers_v2", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
                 DatasetField(name="deep_pop", expression="regions.population", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         ))
         await storage.save_dataset(SlayerDataset(
-            name="orders_x", sql_table="orders", data_source="test",
+            name="orders_x", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers_v2", from_columns=["customer_id"], to_columns=["id"])],
         ))
         engine = SlayerQueryEngine(storage=storage)
@@ -3535,23 +3535,23 @@ class TestDev1709WidenedIsolationShapes:
     @staticmethod
     def _regions_dataset() -> SlayerDataset:
         return SlayerDataset(
-            name="regions", sql_table="regions", data_source="test",
+            name="regions", source="regions", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
                 DatasetField(name="weight", expression="weight", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
 
     @staticmethod
     def _customers_dataset() -> SlayerDataset:
         return SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
                 DatasetField(name="signup_at", expression="signup_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         )
 
@@ -3560,15 +3560,15 @@ class TestDev1709WidenedIsolationShapes:
         *, extra_fields=None, default_time_dimension=None, aggregations=None,
     ) -> SlayerDataset:
         cols = [
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
         ]
         cols.extend(extra_fields or [])
         return SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
-            fields=cols,
+            name="orders", source="orders", data_source="test",
+            fields=cols, primary_key=['id'],
             relationships=[DatasetRelationship(
                 to="customers", from_columns=["customer_id"], to_columns=["id"],
             )],
@@ -3869,16 +3869,16 @@ class TestAggParamSanitization:
     def agg_dataset(self) -> SlayerDataset:
         return SlayerDataset(
             name="sales",
-            sql_table="public.sales",
+            source="public.sales",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
 
                 DatasetField(name="price", expression="price", datatype=DataType.FLOAT),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
 
     @pytest.fixture
@@ -4183,7 +4183,7 @@ class TestFilteredMeasures:
         """Shared setup for the two ``last(active_balance)`` cross-dataset filter tests below. Builds the customers+orders datasets, runs enrichment with a stub join resolver, and returns the generated SQL — each caller asserts on a different facet of the output."""
         customers = SlayerDataset(
             name="customers",
-            sql_table="public.customers",
+            source="public.customers",
             data_source="test",
             fields=[
                 pk(),
@@ -4192,7 +4192,7 @@ class TestFilteredMeasures:
         )
         orders = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
                 pk(),
@@ -4277,10 +4277,10 @@ class TestFilteredMeasures:
         # Inline DatasetRelationship to a 'foo' dataset that is never registered. A regex over the filter string would match `foo.bar` inside the string literal and add 'foo' to needed_tables; structured parsing must not.
         orders = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="url", expression="url", datatype=DataType.STRING),
 
                 DatasetField(
@@ -4288,7 +4288,7 @@ class TestFilteredMeasures:
                     expression="amount",
                     # The dot inside the literal is what would trip the regex.
                     filter="url LIKE 'foo.bar%'", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="foo", from_columns=["id"], to_columns=["id"])],
         )
         query = SlayerQuery(
@@ -4511,12 +4511,12 @@ class TestInlineSQLJoins:
     def inline_orders(self):
         return SlayerDataset(
             name="orders_inline",
-            sql="SELECT id, customer_id, amount FROM raw_orders",
+            source="SELECT id, customer_id, amount FROM raw_orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
-DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
 
@@ -4524,12 +4524,12 @@ DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
     def table_orders(self):
         return SlayerDataset(
             name="orders_table",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
-DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
 
@@ -4537,12 +4537,12 @@ DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
     def customers(self):
         return SlayerDataset(
             name="customers",
-            sql_table="public.customers",
+            source="public.customers",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
 
     async def test_sql_table_baseline(self, generator: SQLGenerator, table_orders, customers) -> None:
@@ -4581,12 +4581,12 @@ DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
 
 # Relationship target for TestSelfReferencingPaths, shared by the fixture (which saves it into the fixture's own store) and ``_engine_generate`` (which builds a fresh store per call and needs it passed as an extra dataset).
 _CUSTOMERS_SELF_REF = SlayerDataset(
-    name="customers", sql_table="customers", data_source="test",
+    name="customers", source="customers", data_source="test",
     fields=[
-        DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
         DatasetField(name="name", expression="name", datatype=DataType.STRING),
         DatasetField(name="score", expression="score", datatype=DataType.FLOAT),
-    ],
+    ], primary_key=['id'],
 )
 
 
@@ -4601,19 +4601,19 @@ class TestSelfReferencingPaths:
     @pytest.fixture
     async def engine_and_datasets(self, storage: StorageBackend):
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
-DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-DatasetField(name="score", expression="score", datatype=DataType.FLOAT)],
+DatasetField(name="score", expression="score", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         await storage.save_dataset(orders)
         await storage.save_dataset(customers)
@@ -4665,12 +4665,12 @@ class TestConstantSQLFilters:
         """Dimension with sql='1' should produce WHERE 1 = '1', not WHERE dataset.1 = '1'."""
         model = SlayerDataset(
             name="premium",
-            sql_table="Premium",
+            source='"Premium"',
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="has_premium", expression="1", datatype=DataType.FLOAT),
-DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         query = SlayerQuery(
             population="premium",
@@ -4693,21 +4693,21 @@ DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
 
         premium_model = SlayerDataset(
             name="premium",
-            sql_table="Premium",
+            source='"Premium"',
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="has_premium", expression="1", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         policy_amount = SlayerDataset(
             name="policy_amount",
-            sql_table="Policy_Amount",
+            source='"Policy_Amount"',
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="premium_id", expression="premium_id", datatype=DataType.FLOAT),
-DatasetField(name="total", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="total", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
             relationships=[DatasetRelationship(to="premium", from_columns=["premium_id"], to_columns=["id"])],
         )
 
@@ -4731,12 +4731,12 @@ DatasetField(name="total", expression="amount", datatype=DataType.FLOAT)],
         """Dimension with sql='COALESCE(x, 0)' should not be table-qualified."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="safe_amount", expression="COALESCE(amount, 0)", datatype=DataType.FLOAT),
-DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -4752,7 +4752,7 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
 
         customers = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="test",
             fields=[
                 pk(),
@@ -4761,7 +4761,7 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         )
         orders = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
                 pk(),
@@ -4786,12 +4786,12 @@ class TestDimensionAggregation:
         """Primary key dimension with count_distinct should produce COUNT(DISTINCT col)."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="order_id", expression="order_id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="order_id", expression="order_id", datatype=DataType.FLOAT),
 
-            ],
+            ], primary_key=['order_id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -4805,13 +4805,13 @@ class TestDimensionAggregation:
         """count on a dimension produces COUNT(col) for non-null counting."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
 
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -4825,13 +4825,13 @@ class TestDimensionAggregation:
         """min/max on string dimensions is allowed."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
 
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -4844,13 +4844,13 @@ class TestDimensionAggregation:
         """sum on a string dimension must be rejected."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
 
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -4863,13 +4863,13 @@ class TestDimensionAggregation:
         """sum on a numeric dimension is allowed."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="quantity", expression="qty", datatype=DataType.FLOAT),
 
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -4883,14 +4883,14 @@ class TestDimensionAggregation:
         """dimension:count_distinct inside an expression should work, not just as a standalone field."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
 
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -4908,25 +4908,25 @@ class TestDimensionAggregation:
 
         source = SlayerDataset(
             name="amounts",
-            sql_table="amounts",
+            source="amounts",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="policy_id", datatype=DataType.FLOAT),
 
                 DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="policies", from_columns=["policy_id"], to_columns=["id"])],
         )
         target = SlayerDataset(
             name="policies",
-            sql_table="policies",
+            source="policies",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="policy_number", expression="policy_number", datatype=DataType.STRING),
 
-            ],
+            ], primary_key=['id'],
         )
 
         # Use a real query engine so resolve_cross_model_measure works
@@ -4958,7 +4958,7 @@ class TestCrossModelCustomAggFuncStyle:
 
         orders = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
                 pk(),
@@ -4969,7 +4969,7 @@ class TestCrossModelCustomAggFuncStyle:
         )
         customers = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="test",
             fields=[
                 pk(),
@@ -5003,41 +5003,41 @@ class TestReachableAggDiscoveryUnbounded:
     async def test_funcstyle_custom_agg_at_four_hops(self, generator: SQLGenerator) -> None:
 
         a = SlayerDataset(
-            name="a", sql_table="a", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            name="a", source="a", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="b_id", datatype=DataType.FLOAT),
 
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="b", from_columns=["b_id"], to_columns=["id"])],
         )
         b = SlayerDataset(
-            name="b", sql_table="b", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            name="b", source="b", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="c_id", datatype=DataType.FLOAT),
 
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="c", from_columns=["c_id"], to_columns=["id"])],
         )
         c = SlayerDataset(
-            name="c", sql_table="c", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            name="c", source="c", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="d_id", datatype=DataType.FLOAT),
 
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="d", from_columns=["d_id"], to_columns=["id"])],
         )
         d = SlayerDataset(
-            name="d", sql_table="d", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            name="d", source="d", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="e_id", datatype=DataType.FLOAT),
 
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="e", from_columns=["e_id"], to_columns=["id"])],
         )
         e = SlayerDataset(
-            name="e", sql_table="e", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
-DatasetField(name="score", expression="score", datatype=DataType.FLOAT)],
+            name="e", source="e", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
+DatasetField(name="score", expression="score", datatype=DataType.FLOAT)], primary_key=['id'],
             aggregations=[Aggregation(name="rolling_avg", expression="AVG({value})")],
         )
 
@@ -5062,19 +5062,19 @@ DatasetField(name="score", expression="score", datatype=DataType.FLOAT)],
         """BFS terminates on a → b → a cycle (visited guard)."""
 
         a = SlayerDataset(
-            name="a", sql_table="a", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            name="a", source="a", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="b_id", datatype=DataType.FLOAT),
-DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
             aggregations=[Aggregation(name="rolling_a", expression="AVG({value})")],
             relationships=[DatasetRelationship(to="b", from_columns=["b_id"], to_columns=["id"])],
         )
         b = SlayerDataset(
-            name="b", sql_table="b", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            name="b", source="b", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="a_id", datatype=DataType.FLOAT),
 
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="a", from_columns=["a_id"], to_columns=["id"])],
         )
 
@@ -5133,13 +5133,13 @@ class TestParameterizedAggCanonicalDistinct:
         """Two ORDER BY entries `last(revenue, created_at)` and `last(revenue, updated_at)` must produce DISTINCT ranked aggregates and not collapse onto one. The hidden materialised aggregates must be absent from the public projection (the result keys stay ``orders.status`` + ``orders._count``)."""
 
         m = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="updated_at", expression="updated_at", datatype=DataType.DATETIME),
-DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         async with _persist_and_engine(m) as engine:
             query = SlayerQuery.model_validate({
@@ -5191,11 +5191,11 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
     ) -> None:
 
         m = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
-DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         async with _persist_and_engine(m) as engine:
             query = SlayerQuery(
@@ -5226,9 +5226,9 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
     async def test_unparameterized_alias_unchanged(self, generator: SQLGenerator) -> None:
         """Backwards-compat: revenue:sum still produces orders.revenue_sum (no suffix)."""
         m = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
-DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
+            name="orders", source="orders", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
+DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         async with _persist_and_engine(m) as engine:
             query = SlayerQuery.model_validate({"population": "orders", "metrics": ["sum(orders.revenue)"]})
@@ -5238,9 +5238,9 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
     async def test_star_count_alias_unchanged(self, generator: SQLGenerator) -> None:
         """Backwards-compat: *:count still produces orders._count."""
         m = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
-DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
+            name="orders", source="orders", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
+DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         async with _persist_and_engine(m) as engine:
             query = SlayerQuery.model_validate({"population": "orders", "metrics": ["count(orders.*)"]})
@@ -5268,9 +5268,9 @@ async def _persist_and_engine(
 def _orders_with_paid_amount_dataset() -> SlayerDataset:
     """Fixture-style helper — an ``orders`` dataset with a FILTERED ``paid_amount`` field (only ``status='paid'`` rows participate). Used by the filtered-first/last test suite (3+ tests share this exact dataset)."""
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
@@ -5278,22 +5278,22 @@ def _orders_with_paid_amount_dataset() -> SlayerDataset:
                 name="paid_amount", expression="amount",
                 filter="status = 'paid'", datatype=DataType.FLOAT,
             ),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _orders_two_ts_dataset(*, default_td: "str | None" = None) -> SlayerDataset:
     """Fixture-style helper — an ``orders`` dataset with TWO timestamp fields so first/last with different explicit time args can be exercised. ``default_td`` optionally sets ``default_time_dimension`` to test the "no explicit arg, fall back to default" path."""
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension=default_td,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="updated_at", expression="updated_at", datatype=DataType.DATETIME),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -5660,14 +5660,14 @@ class TestDev1501HiddenFirstLastRender:
     ) -> None:
         """A composite metric containing a first/last operand with a JOINED explicit time arg (``last(revenue, customers.signed_up_at) + 1``) must pull the ``customers`` join into the FROM so the ranked subquery's ORDER BY can reference ``customers.signed_up_at``. Without composite-aware join discovery, the join is missing and the SQL references an unjoined alias."""
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
                 pk(),
                 col("signed_up_at", DataType.DATETIME),
             ],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
                 pk(),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
@@ -5775,21 +5775,21 @@ class TestDev1501HiddenFirstLastRender:
     ) -> None:
         """A query carrying BOTH a cross-dataset aggregate AND a LOCAL first/last filter must emit valid SQL."""
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="score", expression="score", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(
                 to="customers",
                 from_columns=["customer_id"], to_columns=["id"],
@@ -5825,9 +5825,9 @@ class TestDev1501HiddenFirstLastRender:
         full ranking of the target's rows — no WHERE narrows them; the
         outer predicate applies where the masked value is readable."""
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="signed_up_at", expression="signed_up_at", datatype=DataType.DATETIME),
                 DatasetField(name="active", expression="active", datatype=DataType.BOOLEAN),
                 # Filtered field — only active customers' rows rank. active is BOOLEAN, so use = TRUE (Postgres rejects active = 1) for a valid CASE WHEN.
@@ -5835,16 +5835,16 @@ class TestDev1501HiddenFirstLastRender:
                     name="active_score", expression="score",
                     filter="active = TRUE", datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(
                 to="customers",
                 from_columns=["customer_id"], to_columns=["id"],
@@ -5880,14 +5880,14 @@ class TestDev1501HiddenFirstLastRender:
     ) -> None:
         """A DERIVED first/last time arg whose ``DatasetField.sql`` references a joined field must pull that join into the base FROM. Join discovery (``_resolve_agg_inputs_via_scope`` via ``_explicit_time_arg_of``) registers it, and the ranked plan expands ``net_signed_at.sql = "customers.signed_up_at"`` so the ranked subquery's ``ORDER BY`` emits ``customers.signed_up_at``; without a corresponding ``LEFT JOIN customers`` the SQL is broken."""
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
                 pk(),
                 col("signed_up_at", DataType.DATETIME),
             ],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
                 pk(),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
@@ -6034,13 +6034,13 @@ class TestDev1501BroadTriggerAndGuards:
     ) -> None:
         """ORDER BY a non-projected LOCAL ROW field (e.g. ``customer_id``) in an aggregated query."""
         m = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         async with _persist_and_engine(m) as engine:
             query = SlayerQuery.model_validate({
@@ -6165,15 +6165,15 @@ class TestDev1501BroadTriggerAndGuards:
     ) -> None:
         """A composite HAVING filter (``sum(revenue) - sum(cost) > 0``) with neither operand projected: each AggregateKey leaf must be materialised in the base SELECT (composites recurse into operands per ``_iter_slot_deps``), HAVING references them (inline or by alias), the composite expression itself is inlined. The hidden leaf aliases are trimmed from result keys; no row leaves leak into GROUP BY."""
         m = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             default_time_dimension="created_at",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="cost", expression="cost", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         async with _persist_and_engine(m) as engine:
             query = SlayerQuery.model_validate({
@@ -6234,33 +6234,33 @@ class TestMultiHopCrossModelMeasure:
 
         pcd = SlayerDataset(
             name="policy_coverage_detail",
-            sql_table="policy_coverage_detail",
+            source="policy_coverage_detail",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="coverage_code", expression="coverage_code", datatype=DataType.STRING),
 
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="claim_coverage", from_columns=["id"], to_columns=["pcd_id"])],
         )
         claim_cov = SlayerDataset(
             name="claim_coverage",
-            sql_table="claim_coverage",
+            source="claim_coverage",
             data_source="test",
             fields=[
-                DatasetField(name="pcd_id", expression="pcd_id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="pcd_id", expression="pcd_id", datatype=DataType.FLOAT),
                 DatasetField(name="claim_id", datatype=DataType.FLOAT),
 
-            ],
+            ], primary_key=['pcd_id'],
             relationships=[DatasetRelationship(to="claim_amount", from_columns=["claim_id"], to_columns=["claim_id"])],
         )
         claim_amt = SlayerDataset(
             name="claim_amount",
-            sql_table="claim_amount",
+            source="claim_amount",
             data_source="test",
             fields=[
-                DatasetField(name="claim_id", expression="claim_id", datatype=DataType.FLOAT, primary_key=True),
-DatasetField(name="total_claim_amount", expression="amount", datatype=DataType.FLOAT)],
+                DatasetField(name="claim_id", expression="claim_id", datatype=DataType.FLOAT),
+DatasetField(name="total_claim_amount", expression="amount", datatype=DataType.FLOAT)], primary_key=['claim_id'],
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -6286,31 +6286,31 @@ DatasetField(name="total_claim_amount", expression="amount", datatype=DataType.F
         """a.b.c.metric:sum should walk three hops."""
 
         model_a = SlayerDataset(
-            name="a", sql_table="a_table", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            name="a", source="a_table", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="b_id", datatype=DataType.FLOAT),
                         DatasetField(name="status", expression="status", datatype=DataType.STRING),
 
-            ], relationships=[DatasetRelationship(to="b", from_columns=["b_id"], to_columns=["id"])],
+            ], primary_key=['id'], relationships=[DatasetRelationship(to="b", from_columns=["b_id"], to_columns=["id"])],
         )
         model_b = SlayerDataset(
-            name="b", sql_table="b_table", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            name="b", source="b_table", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="c_id", datatype=DataType.FLOAT),
 
-            ], relationships=[DatasetRelationship(to="c", from_columns=["c_id"], to_columns=["id"])],
+            ], primary_key=['id'], relationships=[DatasetRelationship(to="c", from_columns=["c_id"], to_columns=["id"])],
         )
         model_c = SlayerDataset(
-            name="c", sql_table="c_table", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            name="c", source="c_table", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="d_id", datatype=DataType.FLOAT),
 
-            ], relationships=[DatasetRelationship(to="d", from_columns=["d_id"], to_columns=["id"])],
+            ], primary_key=['id'], relationships=[DatasetRelationship(to="d", from_columns=["d_id"], to_columns=["id"])],
         )
         model_d = SlayerDataset(
-            name="d", sql_table="d_table", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
-DatasetField(name="value", expression="val", datatype=DataType.FLOAT)],
+            name="d", source="d_table", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
+DatasetField(name="value", expression="val", datatype=DataType.FLOAT)], primary_key=['id'],
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -6334,17 +6334,17 @@ DatasetField(name="value", expression="val", datatype=DataType.FLOAT)],
         """Existing single-hop cross-dataset metrics must not regress."""
 
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            name="orders", source="orders", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", datatype=DataType.FLOAT),
                         DatasetField(name="status", expression="status", datatype=DataType.STRING),
-DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
-            col("score")],
+            name="customers", source="customers", data_source="test",
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
+            col("score")], primary_key=['id'],
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -6372,24 +6372,24 @@ class TestCrossModelRerootedSubquery:
     def _datasets(self) -> tuple[SlayerDataset, SlayerDataset, SlayerDataset, SlayerDataset]:
         """Shared dataset definitions for re-rooting tests."""
         policy = SlayerDataset(
-            name="policy", sql_table="policy", data_source="test",
+            name="policy", source="policy", data_source="test",
             fields=[
-                DatasetField(name="policy_identifier", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="policy_identifier", datatype=DataType.FLOAT),
                 DatasetField(name="policy_number", datatype=DataType.STRING),
                 DatasetField(name="status_code", datatype=DataType.STRING),
-            ],
+            ], primary_key=['policy_identifier'],
             relationships=[
                 DatasetRelationship(to="policy_amount", from_columns=["policy_identifier"], to_columns=["policy_identifier"], join_type="inner"),
                 DatasetRelationship(to="agreement_party_role", from_columns=["policy_identifier"], to_columns=["agreement_identifier"], join_type="inner"),
             ],
         )
         policy_amount = SlayerDataset(
-            name="policy_amount", sql_table="policy_amount", data_source="test",
+            name="policy_amount", source="policy_amount", data_source="test",
             fields=[
-                DatasetField(name="policy_amount_identifier", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="policy_amount_identifier", datatype=DataType.FLOAT),
                 DatasetField(name="policy_identifier", datatype=DataType.FLOAT),
                 DatasetField(name="effective_date", datatype=DataType.DATETIME),
-DatasetField(name="total_policy_amount", expression="policy_amount", datatype=DataType.FLOAT)],
+DatasetField(name="total_policy_amount", expression="policy_amount", datatype=DataType.FLOAT)], primary_key=['policy_amount_identifier'],
             relationships=[
                 # No reverse edge onto policy: the policy → policy_amount
                 # declaration traverses both ways.
@@ -6398,18 +6398,18 @@ DatasetField(name="total_policy_amount", expression="policy_amount", datatype=Da
             ],
         )
         premium = SlayerDataset(
-            name="premium", sql_table="premium", data_source="test",
+            name="premium", source="premium", data_source="test",
             fields=[
-                DatasetField(name="policy_amount_identifier", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="policy_amount_identifier", datatype=DataType.FLOAT),
                 DatasetField(name="has_premium", expression="1", datatype=DataType.STRING),
-            ],
+            ], primary_key=['policy_amount_identifier'],
         )
         agreement_party_role = SlayerDataset(
-            name="agreement_party_role", sql_table="agreement_party_role", data_source="test",
+            name="agreement_party_role", source="agreement_party_role", data_source="test",
             fields=[
-                DatasetField(name="agreement_identifier", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="agreement_identifier", datatype=DataType.FLOAT),
                 DatasetField(name="party_role_code", datatype=DataType.STRING),
-            ],
+            ], primary_key=['agreement_identifier'],
         )
         return policy, policy_amount, premium, agreement_party_role
 
@@ -6477,31 +6477,31 @@ DatasetField(name="total_policy_amount", expression="policy_amount", datatype=Da
         CTE as a correlated EXISTS. CTE produces scalar CROSS JOIN."""
         # orders → customers relationship, but customers has NO relationship back to orders. Dimension 'status' is on orders (unreachable from customers). Filter on 'warehouse' reaches the CTE root only across the inverted orders hop.
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="warehouse_id", datatype=DataType.FLOAT),
                 DatasetField(name="status", datatype=DataType.STRING),
 
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
                 DatasetRelationship(to="warehouse", from_columns=["warehouse_id"], to_columns=["id"]),
             ],
         )
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
-DatasetField(name="score", expression="score", datatype=DataType.FLOAT)],
+                DatasetField(name="id", datatype=DataType.FLOAT),
+DatasetField(name="score", expression="score", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         warehouse = SlayerDataset(
-            name="warehouse", sql_table="warehouse", data_source="test",
+            name="warehouse", source="warehouse", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         async with self._setup_engine(orders, customers, warehouse) as engine:
             query = SlayerQuery(
@@ -6597,21 +6597,21 @@ DatasetField(name="score", expression="score", datatype=DataType.FLOAT)],
     async def test_rerooted_custom_agg_in_filter(self, generator):
         """Function-style custom aggregation in filter must be recognised during rerooting."""
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="status", datatype=DataType.STRING),
-DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
             aggregations=[Aggregation(name="custom_sum", expression="SUM({value})")],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", datatype=DataType.STRING),
-DatasetField(name="lifetime_value", expression="lifetime_value", datatype=DataType.FLOAT)],
+DatasetField(name="lifetime_value", expression="lifetime_value", datatype=DataType.FLOAT)], primary_key=['id'],
             # No reverse edge: orders → customers traverses both ways.
         )
         async with self._setup_engine(orders, customers) as engine:
@@ -6633,7 +6633,7 @@ class TestOrderByCustomFieldName:
         """Field with custom name 'num_customers' is the surfaced alias and ORDER BY references it directly (user ``name`` overrides the canonical ``customer_id_count_distinct`` form)."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
                 pk(),
@@ -6664,7 +6664,7 @@ class TestOrderByCustomFieldName:
         """ORDER BY with the canonical name (customer_id_count_distinct) still works."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
                 pk(),
@@ -6686,14 +6686,14 @@ class TestOrderByCustomFieldName:
         """ORDER BY with custom name must resolve correctly in computed/transform queries."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
-DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -6723,12 +6723,12 @@ class TestOrderByAggregation:
         """ORDER BY 'sum(revenue)' resolves to the metric alias."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
-DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -6744,7 +6744,7 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         """ORDER BY 'count(*)' resolves to the _count alias."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
                 pk(),
@@ -6766,7 +6766,7 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
 
         orders = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
                 pk(),
@@ -6777,7 +6777,7 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         )
         customers = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="test",
             fields=[
                 pk(),
@@ -6809,7 +6809,7 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
 
         orders = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
                 pk(),
@@ -6820,7 +6820,7 @@ DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
         )
         customers = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="test",
             fields=[
                 pk(),
@@ -6831,13 +6831,13 @@ DatasetField(name="score", expression="score", datatype=DataType.FLOAT)],
         )
         regions = SlayerDataset(
             name="regions",
-            sql_table="regions",
+            source="regions",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region_name", expression="region_name", datatype=DataType.STRING),
 
-            ],
+            ], primary_key=['id'],
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -6869,7 +6869,7 @@ class TestOrderByFormulaEnrichment:
         """ORDER BY 'revenue:sum' creates a hidden metric when not in fields."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
                 pk(),
@@ -6891,13 +6891,13 @@ class TestOrderByFormulaEnrichment:
         """ORDER BY 'revenue:last(ordered_at)' strips arglist for name matching."""
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="ordered_at", expression="ordered_at", datatype=DataType.DATE),
-DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)],
+DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -6922,7 +6922,7 @@ class TestJoinType:
 
         customers = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="test",
             fields=[
                 pk(),
@@ -6931,7 +6931,7 @@ class TestJoinType:
         )
         orders = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
                 pk(),
@@ -6958,22 +6958,22 @@ class TestMeasureFilterCrossModelJoin:
 
         loss_payment = SlayerDataset(
             name="loss_payment",
-            sql_table="Loss_Payment",
+            source='"Loss_Payment"',
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="Claim_Amount_Identifier", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="Claim_Amount_Identifier", datatype=DataType.FLOAT),
                 DatasetField(name="has_flag", expression="1", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         claim_amount = SlayerDataset(
             name="claim_amount",
-            sql_table="Claim_Amount",
+            source='"Claim_Amount"',
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
 
                 DatasetField(name="loss_amt", expression="amount", filter="loss_payment.has_flag = 1", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="loss_payment", from_columns=["id"], to_columns=["id"])],
         )
 
@@ -6999,7 +6999,7 @@ class TestMeasureFilterCrossModelJoin:
 
         customers = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="test",
             fields=[
                 pk(),
@@ -7008,7 +7008,7 @@ class TestMeasureFilterCrossModelJoin:
         )
         orders = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
                 pk(),
@@ -7034,16 +7034,16 @@ class TestIsolatedFilteredMeasureCTEs:
     def claim_amount_dataset(self):
         return SlayerDataset(
             name="claim_amount",
-            sql_table="Claim_Amount",
+            source='"Claim_Amount"',
             data_source="test",
             fields=[
-                DatasetField(name="claim_amount_id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="claim_amount_id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="claim_id", datatype=DataType.FLOAT),
 
                 DatasetField(name="loss_payment_amt", expression="amount", filter="loss_payment.has_flag = 1", datatype=DataType.FLOAT),
                 DatasetField(name="loss_reserve_amt", expression="amount", filter="loss_reserve.has_flag = 1", datatype=DataType.FLOAT),
                 DatasetField(name="total_amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['claim_amount_id'],
             relationships=[
                 DatasetRelationship(to="loss_payment", from_columns=["claim_amount_id"], to_columns=["claim_amount_id"], join_type=JoinType.INNER),
                 DatasetRelationship(to="loss_reserve", from_columns=["claim_amount_id"], to_columns=["claim_amount_id"], join_type=JoinType.INNER),
@@ -7055,25 +7055,25 @@ class TestIsolatedFilteredMeasureCTEs:
     def related_datasets(self):
         return {
             "loss_payment": SlayerDataset(
-                name="loss_payment", sql_table="Loss_Payment", data_source="test",
+                name="loss_payment", source='"Loss_Payment"', data_source="test",
                 fields=[
-                    DatasetField(name="claim_amount_id", expression="Claim_Amount_Identifier", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="claim_amount_id", expression="Claim_Amount_Identifier", datatype=DataType.FLOAT),
                     DatasetField(name="has_flag", expression="1", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['claim_amount_id'],
             ),
             "loss_reserve": SlayerDataset(
-                name="loss_reserve", sql_table="Loss_Reserve", data_source="test",
+                name="loss_reserve", source='"Loss_Reserve"', data_source="test",
                 fields=[
-                    DatasetField(name="claim_amount_id", expression="Claim_Amount_Identifier", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="claim_amount_id", expression="Claim_Amount_Identifier", datatype=DataType.FLOAT),
                     DatasetField(name="has_flag", expression="1", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['claim_amount_id'],
             ),
             "claim": SlayerDataset(
-                name="claim", sql_table="Claim", data_source="test",
+                name="claim", source='"Claim"', data_source="test",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                     DatasetField(name="claim_number", expression="claim_number", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             ),
         }
 
@@ -7273,26 +7273,26 @@ class TestIsolatedFilteredMeasureCTEs:
     async def test_cm_cte_skips_filters_on_unavailable_tables(self, generator: SQLGenerator) -> None:
         """Cross-dataset CTE WHERE must not include filters referencing tables it doesn't join (Bug Q9)."""
         customers = SlayerDataset(
-            name="customers", sql_table="Customers", data_source="test",
+            name="customers", source='"Customers"', data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="score", expression="score", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         warehouse = SlayerDataset(
-            name="warehouse", sql_table="Warehouse", data_source="test",
+            name="warehouse", source='"Warehouse"', data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="Orders", data_source="test",
+            name="orders", source='"Orders"', data_source="test",
             fields=[
-                DatasetField(name="order_id", expression="order_id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="order_id", expression="order_id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="warehouse_id", expression="warehouse_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['order_id'],
             relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
                 DatasetRelationship(to="warehouse", from_columns=["warehouse_id"], to_columns=["id"]),
@@ -7592,18 +7592,18 @@ class TestIsolatedFilteredMeasureCTEs:
     async def test_same_cm_measure_different_aggs_separate_ctes(self, generator: SQLGenerator) -> None:
         """Same cross-dataset metric with sum + avg must produce distinct CTEs."""
         customers = SlayerDataset(
-            name="customers", sql_table="Customers", data_source="test",
+            name="customers", source='"Customers"', data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="revenue", expression="revenue", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="Orders", data_source="test",
+            name="orders", source='"Orders"', data_source="test",
             fields=[
-                DatasetField(name="order_id", expression="order_id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="order_id", expression="order_id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['order_id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         query = SlayerQuery(
@@ -7628,24 +7628,24 @@ class TestIsolatedFilteredMeasureCTEs:
     ) -> None:
         """A ``DatasetField.filter`` referencing a host DERIVED field whose own ``DatasetField.sql`` crosses TWO join hops (``customers.regions.code``) must expand inside the isolated _cm_ CTE — both join hops must appear in the CTE body, never in the host _base spine."""
         regions = SlayerDataset(
-            name="regions", sql_table="Regions", data_source="test",
+            name="regions", source='"Regions"', data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="code", expression="code", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         customers = SlayerDataset(
-            name="customers", sql_table="Customers", data_source="test",
+            name="customers", source='"Customers"', data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="Orders", data_source="test",
+            name="orders", source='"Orders"', data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 # Derived field reaching `customers__regions.code` via a 2-hop walk (Mode A uses ``__`` between hops + single dot before the leaf).
@@ -7655,7 +7655,7 @@ class TestIsolatedFilteredMeasureCTEs:
                     name="eu_amount", expression="amount", filter="orders.region_code = 'EU'",
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         query = SlayerQuery(
@@ -8200,31 +8200,31 @@ class TestIsolatedFilteredMeasureCTEs:
     ) -> None:
         """A query-backed dataset containing a filtered-local metric must compile cleanly — the host-rooted _cm_ CTE renders against the virtual (sql-mode) host without tripping ``_build_from_clause_from_planned``."""
         loss_payment = SlayerDataset(
-            name="loss_payment", sql_table="Loss_Payment", data_source="test",
+            name="loss_payment", source='"Loss_Payment"', data_source="test",
             fields=[
-                DatasetField(name="claim_amount_id", expression="Claim_Amount_Identifier", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="claim_amount_id", expression="Claim_Amount_Identifier", datatype=DataType.FLOAT),
                 DatasetField(name="has_flag", expression="1", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['claim_amount_id'],
         )
         # Auxiliary base dataset the subquery host references; the filtered-local CTE root path must not trip on a non-sql_table host shape.
         backing_raw = SlayerDataset(
-            name="claim_amount_raw", sql_table="Claim_Amount", data_source="test",
+            name="claim_amount_raw", source='"Claim_Amount"', data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         # Use a dataset with `sql` (subquery) directly — simpler than source_queries plumbing, but still exercises the non-sql_table host-rooted CTE path.
         host_via_subquery = SlayerDataset(
-            name="claim_amount", sql="SELECT * FROM Claim_Amount", data_source="test",
+            name="claim_amount", source="SELECT * FROM Claim_Amount", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(
                     name="loss_payment_amt", expression="amount",
                     filter="loss_payment.has_flag = 1", datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(
                 to="loss_payment",
                 from_columns=["id"], to_columns=["claim_amount_id"],
@@ -8263,13 +8263,13 @@ class TestGetResultColumnTypesSql:
         await storage.save_datasource(DatasourceConfig(name="test", type="postgres"))
         model = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
 
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="safe_amount", expression="COALESCE(amount, 0)", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         with patch.object(storage, "get_dataset", new_callable=AsyncMock, return_value=model):
             engine = SlayerQueryEngine(storage=storage)
@@ -8305,22 +8305,22 @@ class TestGetResultColumnTypesSql:
         storage = YAMLStorage(base_dir=tempfile.mkdtemp())
         await storage.save_datasource(DatasourceConfig(name="test", type="sqlite"))
         await storage.save_dataset(SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="score", expression="score", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         await storage.save_dataset(SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="customer_score", expression="customers.score", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         ))
 
@@ -8357,10 +8357,10 @@ class TestGetResultColumnTypesSql:
         storage = YAMLStorage(base_dir=tempfile.mkdtemp())
         model = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(
                     name="opaque",
@@ -8368,7 +8368,7 @@ class TestGetResultColumnTypesSql:
                     datatype=DataType.FLOAT,
                     allowed_aggregations=[],
                 ),
-            ],
+            ], primary_key=['id'],
         )
         engine = SlayerQueryEngine(storage=storage)
         probe = engine._build_type_probe_query(model)
@@ -8542,10 +8542,10 @@ def planets_dataset() -> SlayerDataset:
     """Dataset with a DatasetField.sql containing a window function (top-N rank pattern)."""
     return SlayerDataset(
         name="planets",
-        sql_table="planets",
+        source="planets",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
             DatasetField(
@@ -8553,7 +8553,7 @@ def planets_dataset() -> SlayerDataset:
                 expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="row_number() over (order by mass desc)")]),
                 datatype=DataType.FLOAT,
             ),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -8604,16 +8604,16 @@ class TestCastEmissionColumn:
         def make(*, blob_type: DataType) -> SlayerDataset:
             return SlayerDataset(
                 name="items",
-                sql_table="public.items",
+                source="public.items",
                 data_source="test",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                     DatasetField(
                         name="x",
                         expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="json_extract(blob, '$.x')") for d in ("POSTGRES", "SQLITE")]),
                         datatype=blob_type,
                     ),
-                ],
+                ], primary_key=['id'],
             )
 
         return make
@@ -8637,12 +8637,12 @@ class TestCastEmissionColumn:
     async def test_int_wraps_non_bare_sql_sqlite(self) -> None:
         model = SlayerDataset(
             name="items",
-            sql_table="public.items",
+            source="public.items",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="name_len", expression="length(name)", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
         )
         gen = SQLGenerator(dialect="sqlite")
         query = SlayerQuery(population="items", dimensions=[QueryDimension(field="items.name_len")])
@@ -8691,13 +8691,13 @@ class TestCastEmissionColumn:
         """Bare ``sql='amount'`` (and ``sql=None``) trust the DB schema and sqlglot — no CAST emitted regardless of declared type."""
         model = SlayerDataset(
             name="items",
-            sql_table="public.items",
+            source="public.items",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="qty", expression=None, datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
         )
         gen = SQLGenerator(dialect="sqlite")
         query = SlayerQuery(
@@ -8711,16 +8711,16 @@ class TestCastEmissionColumn:
         """If the user pre-wrapped ``DatasetField.sql`` in a CAST to the same target, the generator does NOT double-wrap."""
         model = SlayerDataset(
             name="items",
-            sql_table="public.items",
+            source="public.items",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(
                     name="x",
                     expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="CAST(json_extract(blob, '$.x') AS DOUBLE)")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
         gen = SQLGenerator(dialect="postgres")
         query = SlayerQuery(population="items", dimensions=[QueryDimension(field="items.x")])
@@ -8745,17 +8745,17 @@ class TestCastEmissionOpaqueType:
         """An opaque field has no equality operator, so grouping by it would emit SQL the database refuses. Reject it up front with an actionable message rather than letting a raw driver error surface."""
         model = SlayerDataset(
             name="places",
-            sql_table="public.places",
+            source="public.places",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(
                     name="loc",
                     expression="coalesce(loc, home_loc)",
                     datatype=DataType.OPAQUE,
                     db_type="point",
                 ),
-            ],
+            ], primary_key=['id'],
         )
         gen = SQLGenerator(dialect="postgres")
         query = SlayerQuery(population="places", dimensions=[QueryDimension(field="places.loc")])
@@ -8766,10 +8766,10 @@ class TestCastEmissionOpaqueType:
         """The CAST guard still holds for a query that doesn't group by the opaque field: no ``CAST(... AS UNKNOWN)`` may reach the SQL."""
         model = SlayerDataset(
             name="places",
-            sql_table="public.places",
+            source="public.places",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="city", expression="city", datatype=DataType.STRING),
                 DatasetField(
                     name="loc",
@@ -8777,7 +8777,7 @@ class TestCastEmissionOpaqueType:
                     datatype=DataType.OPAQUE,
                     db_type="point",
                 ),
-            ],
+            ], primary_key=['id'],
         )
         gen = SQLGenerator(dialect="postgres")
         query = SlayerQuery.model_validate({
@@ -8793,12 +8793,12 @@ class TestCastEmissionOpaqueType:
         """Raw-row mode (``distinct_dimension_values=False``, no metrics) emits no top-level GROUP BY, so projecting an opaque field as a "dimension" is legal — only grouping is refused. Regression guard: the opaque-dimension check must NOT fire when the query doesn't group."""
         model = SlayerDataset(
             name="places",
-            sql_table="public.places",
+            source="public.places",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="loc", datatype=DataType.OPAQUE, db_type="point"),
-            ],
+            ], primary_key=['id'],
         )
         gen = SQLGenerator(dialect="postgres")
         query = SlayerQuery(
@@ -8818,12 +8818,12 @@ class TestCastEmissionMeasure:
     def orders_dataset(self) -> SlayerDataset:
         return SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
 
     async def test_measure_type_none_count_preserves_native_range(self, orders_dataset) -> None:
@@ -8875,14 +8875,14 @@ class TestCastEmissionNonBasePaths:
     def orders_dataset_for_window(self) -> SlayerDataset:
         return SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
 
     async def test_windowed_sum_with_measure_type_wraps_in_cast(
@@ -8944,16 +8944,16 @@ class TestCastEmissionNonBasePaths:
         """``_resolve_value_sql`` must propagate ``column_type`` so that non-bare ``DatasetField.sql`` (e.g. ``json_extract(...)``) feeding percentile gets the inner pre-aggregation CAST applied."""
         model = SlayerDataset(
             name="events",
-            sql_table="public.events",
+            source="public.events",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(
                     name="score",
                     expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
         gen = SQLGenerator(dialect="postgres")
         query = SlayerQuery(
@@ -8971,17 +8971,17 @@ class TestCastEmissionNonBasePaths:
         """``weighted_avg`` goes through ``_build_formula_agg`` → ``_resolve_value_sql``. With ``column_type`` propagation, non-bare DatasetField.sql gets CAST'd inside the expression expansion."""
         model = SlayerDataset(
             name="events",
-            sql_table="public.events",
+            source="public.events",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(
                     name="score",
                     expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="json_extract(payload, '$.score')")]),
                     datatype=DataType.FLOAT,
                 ),
                 DatasetField(name="weight", expression="weight_col", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         gen = SQLGenerator(dialect="postgres")
         query = SlayerQuery(
@@ -9154,16 +9154,16 @@ def _build_score_dataset_dev1539(*, name: str = "m", score_sql: str) -> SlayerDa
     """Test helper: build a minimal dataset with four numeric fields (``a, b, c, d``) and a derived ``score`` field whose ``sql`` is the multi-term expression under test. Used by both the local- branch positive test and the SQLite integration test so the dataset setup boilerplate isn't duplicated across files (Sonar ``new_duplicated_lines_density``)."""
     return SlayerDataset(
         name=name,
-        sql_table=f"public.{name}",
+        source=f"public.{name}",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="a", expression="a", datatype=DataType.FLOAT),
             DatasetField(name="b", expression="b", datatype=DataType.FLOAT),
             DatasetField(name="c", expression="c", datatype=DataType.FLOAT),
             DatasetField(name="d", expression="d", datatype=DataType.FLOAT),
             DatasetField(name="score", expression=score_sql, datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -9173,17 +9173,17 @@ def _build_backslash_risk_dataset_dev1539(*, name: str = "m") -> tuple[SlayerDat
     double_bs = backslash * 2  # SQL literal `'\\'` (two backslashes)
     model = SlayerDataset(
         name=name,
-        sql_table=f"public.{name}",
+        source=f"public.{name}",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="tag", expression="tag", datatype=DataType.STRING),
             DatasetField(
                 name="risk",
                 expression=f"LENGTH(REPLACE(tag, '{double_bs}', '')) + 0",
                 datatype=DataType.FLOAT,
             ),
-        ],
+        ], primary_key=['id'],
     )
     return model, double_bs
 
@@ -9196,24 +9196,24 @@ async def _build_joined_customers_orders_engine_dev1539(
     await storage.save_datasource(DatasourceConfig(name="test", type="postgres"))
     await storage.save_dataset(SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="a", expression="a", datatype=DataType.FLOAT),
             DatasetField(name="b", expression="b", datatype=DataType.FLOAT),
             DatasetField(name="tag", expression="tag", datatype=DataType.STRING),
             DatasetField(name="score", expression=customers_score_sql, datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     ))
     await storage.save_dataset(SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     ))
     return SlayerQueryEngine(storage=storage)
@@ -9466,14 +9466,14 @@ class TestFilterOuterParenWrapDev1539:
         """When a HAVING filter references a metric whose aggregation expression is a multi-term form (e.g., ``SUM(x * w) / SUM(w)`` for a ``weighted_avg`` metric), the substituted expression in the emitted HAVING must be wrapped in outer parens."""
         model = SlayerDataset(
             name="sales",
-            sql_table="public.sales",
+            source="public.sales",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
                 DatasetField(name="price", expression="price", datatype=DataType.FLOAT),
                 DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="sales",
@@ -9570,14 +9570,14 @@ class TestFilterOuterParenWrapDev1539:
         """DatasetField.sql whose root is ``a AND b`` / ``a OR b`` (sqlglot ``exp.And`` / ``exp.Or``) must be wrapped on inline. These inherit from ``exp.Func`` in sqlglot 30.4.3, so the inverse-atomic check at ``_filter_inline_needs_paren_wrap`` would skip them — the compound-types check has to fire first."""
         model = SlayerDataset(
             name="m",
-            sql_table="public.m",
+            source="public.m",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="archived", expression="archived", datatype=DataType.BOOLEAN),
                 DatasetField(name="deleted", expression="deleted", datatype=DataType.BOOLEAN),
                 DatasetField(name="active", expression=body_sql, datatype=DataType.BOOLEAN),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="m",
@@ -9610,13 +9610,13 @@ class TestFilterOuterParenWrapDev1539:
         """A DatasetField.sql whose root is ``NOT <expr>`` (sqlglot ``exp.Not``) must be wrapped on inline so a surrounding predicate like ``IS NULL`` binds to the whole expression, not just the inner operand. Without the wrap, ``NOT archived IS NULL`` reads as ``NOT (archived IS NULL)`` — different semantics from the intended ``(NOT archived) IS NULL``. The original ``_filter_inline_needs_paren_wrap`` only matched ``Binary``/ ``Connector`` and missed this shape."""
         model = SlayerDataset(
             name="m",
-            sql_table="public.m",
+            source="public.m",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="archived", expression="archived", datatype=DataType.BOOLEAN),
                 DatasetField(name="active", expression="NOT archived", datatype=DataType.BOOLEAN),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="m",
@@ -9639,13 +9639,13 @@ class TestFilterOuterParenWrapDev1539:
         """A DatasetField.sql whose root is ``BETWEEN`` (sqlglot ``exp.Between``) must be wrapped on inline. ``exp.Between`` is NOT ``exp.Binary`` — the original positive check missed it."""
         model = SlayerDataset(
             name="m",
-            sql_table="public.m",
+            source="public.m",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="midrange", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression="amount BETWEEN 100 AND 500")]), datatype=DataType.BOOLEAN),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="m",
@@ -9669,13 +9669,13 @@ class TestFilterOuterParenWrapDev1539:
         """A DatasetField.sql whose root is ``IN`` (sqlglot ``exp.In``) must also be wrapped — same gap as ``Not`` / ``Between`` in the original positive check."""
         model = SlayerDataset(
             name="m",
-            sql_table="public.m",
+            source="public.m",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="active", expression="status IN ('a', 'b', 'c')", datatype=DataType.BOOLEAN),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="m",
@@ -9866,51 +9866,51 @@ class TestCrossModelAggregateSourceSqlJoinInference:
         s = _TrustingStorage(base_dir=str(tmp_path))
         await s.save_datasource(DatasourceConfig(name="test", type="postgres"))
         await s.save_dataset(SlayerDataset(
-            name="countries", sql_table="countries", data_source="test",
+            name="countries", source="countries", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="gdp", expression="gdp", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         await s.save_dataset(SlayerDataset(
-            name="regions", sql_table="regions", data_source="test",
+            name="regions", source="regions", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
                 DatasetField(name="weight", expression="weight", datatype=DataType.FLOAT),
                 DatasetField(name="props", expression="props", datatype=DataType.STRING),
                 DatasetField(name="country_id", expression="country_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="countries", from_columns=["country_id"], to_columns=["id"])],
         ))
         return s
 
     def _customers_v2(self, *, extra_fields=None, filters=None) -> SlayerDataset:
         cols = [
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
             DatasetField(name="lifetime_value", expression="lifetime_value", datatype=DataType.FLOAT),
         ]
         if extra_fields:
             cols.extend(extra_fields)
         return SlayerDataset(
-            name="customers_v2", sql_table="customers", data_source="test",
-            fields=cols,
+            name="customers_v2", source="customers", data_source="test",
+            fields=cols, primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
             filters=filters or [],
         )
 
     def _orders_x(self) -> SlayerDataset:
         return SlayerDataset(
-            name="orders_x", sql_table="orders", data_source="test",
+            name="orders_x", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers_v2", from_columns=["customer_id"], to_columns=["id"])],
         )
 
@@ -10115,13 +10115,13 @@ class TestWindowedMeasureGuards:
     @pytest.fixture
     def orders_dataset(self) -> SlayerDataset:
         return SlayerDataset(
-            name="orders", sql_table="public.orders", data_source="test",
+            name="orders", source="public.orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
 
     async def test_windowed_non_sum_avg_raises(self, orders_dataset: SlayerDataset) -> None:
@@ -10148,19 +10148,19 @@ class TestWindowedMeasureGuards:
         storage = YAMLStorage(base_dir=str(tmp_path))
         await storage.save_datasource(DatasourceConfig(name="test", type="postgres"))
         await storage.save_dataset(SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         await storage.save_dataset(orders)
@@ -10275,12 +10275,12 @@ class TestWindowedMeasureGuards:
         """A custom dataset-level aggregation accepts ``window=`` like any
         built-in; its expression renders over the trailing interval's rows."""
         model = SlayerDataset(
-            name="orders", sql_table="public.orders", data_source="test",
+            name="orders", source="public.orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="amount_col", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             aggregations=[Aggregation(name="myagg", expression="SUM({value})")],
         )
         query = SlayerQuery.model_validate({
@@ -10318,7 +10318,7 @@ class TestWindowedMeasureGuards:
         """Decision D-a / Codex C1+C2: every windowed guard raises in the PLANNER (``plan_query``) — before any SQL is rendered. Proves the guards are plan-time (a renderer-only guard would fail this by not raising here)."""
         created_at = DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME)
         base_cols = [
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             created_at,
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
@@ -10327,8 +10327,8 @@ class TestWindowedMeasureGuards:
 
         def _plain() -> SlayerDataset:
             return SlayerDataset(
-                name="orders", sql_table="public.orders", data_source="test",
-                fields=[c.model_copy() for c in base_cols],
+                name="orders", source="public.orders", data_source="test",
+                fields=[c.model_copy() for c in base_cols], primary_key=["id"],
             )
 
         def _bundle(model: SlayerDataset, referenced=None) -> ResolvedSourceBundle:
@@ -10351,19 +10351,19 @@ class TestWindowedMeasureGuards:
             bundle, exc, match = _bundle(_plain()), ValueError, "could not resolve its time dimension"
         elif case == "g3_cross_model":
             customers = SlayerDataset(
-                name="customers", sql_table="customers", data_source="test",
+                name="customers", source="customers", data_source="test",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                     DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-                ],
+                ], primary_key=['id'],
             )
             orders = SlayerDataset(
-                name="orders", sql_table="orders", data_source="test",
+                name="orders", source="orders", data_source="test",
                 fields=[
-                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                    DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                     DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                     created_at.model_copy(),
-                ],
+                ], primary_key=['id'],
                 relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
             )
             q = SlayerQuery.model_validate({
@@ -10428,12 +10428,12 @@ class TestWindowedMeasureGuards:
     async def test_windowed_default_time_dimension_not_selected_raises(self) -> None:
         """CR#3: a windowed metric whose only time dimension is the dataset's ``default_time_dimension`` (never selected as a query ``time_dimensions`` entry, so never interned as a bucket-grain slot) must raise the clean G2 message — not crash on the required ``window_time_dimension_slot_id``."""
         model = SlayerDataset(
-            name="orders", sql_table="public.orders", data_source="test",
+            name="orders", source="public.orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             default_time_dimension="created_at",
         )
         query = SlayerQuery.model_validate({
@@ -10465,16 +10465,16 @@ class TestFilterJoinAliasMatchesFrom:
         def rel(to: str, key: str) -> DatasetRelationship:
             return DatasetRelationship(to=to, from_columns=[key], to_columns=["id"], trusted=trusted)
 
-        orders = SlayerDataset(name="orders", sql_table="orders", data_source="test", fields=[
+        orders = SlayerDataset(name="orders", source="orders", data_source="test", fields=[
             pk(datatype=DataType.INT), col("store_id", DataType.INT), col("tag_id", DataType.INT),
         ], relationships=[rel("stores", "store_id"), rel("stores__regions", "tag_id")])
-        stores = SlayerDataset(name="stores", sql_table="stores", data_source="test", fields=[
+        stores = SlayerDataset(name="stores", source="stores", data_source="test", fields=[
             pk(datatype=DataType.INT), col("region_id", DataType.INT),
         ], relationships=[rel("regions", "region_id")])
-        regions = SlayerDataset(name="regions", sql_table="regions", data_source="test", fields=[
+        regions = SlayerDataset(name="regions", source="regions", data_source="test", fields=[
             pk(datatype=DataType.INT), col("population", DataType.INT),
         ])
-        tags = SlayerDataset(name="stores__regions", sql_table="tags", data_source="test", fields=[
+        tags = SlayerDataset(name="stores__regions", source="tags", data_source="test", fields=[
             pk(datatype=DataType.INT), col("label", DataType.TEXT),
         ])
         return [orders, stores, regions, tags]

@@ -31,19 +31,19 @@ BY_REGION = [("EAST", 350.0), ("WEST", 300.0)]
 
 
 def _customers(*relationships: DatasetRelationship) -> SlayerDataset:
-    return SlayerDataset(name="customers", sql_table="customers", data_source=DS, fields=[
-        DatasetField(name="customer_id", datatype=DataType.STRING, primary_key=True),
+    return SlayerDataset(name="customers", source="customers", data_source=DS, fields=[
+        DatasetField(name="customer_id", datatype=DataType.STRING),
         DatasetField(name="region", datatype=DataType.STRING),
-    ], relationships=list(relationships))
+    ], primary_key=['customer_id'], relationships=list(relationships))
 
 
 def _orders(*relationships: DatasetRelationship, fields: tuple[DatasetField, ...] = (),
             metrics: tuple[DatasetMetric, ...] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
-        fields=[DatasetField(name="order_id", datatype=DataType.STRING, primary_key=True),
+        name="orders", source="orders", data_source=DS,
+        fields=[DatasetField(name="order_id", datatype=DataType.STRING),
                 DatasetField(name="customer_id", datatype=DataType.STRING),
-                DatasetField(name="amount", datatype=DataType.INTEGER), *fields],
+                DatasetField(name="amount", datatype=DataType.INTEGER), *fields], primary_key=['order_id'],
         metrics=[DatasetMetric(name="total_revenue", expression="sum(amount)"), *metrics],
         relationships=list(relationships),
     )

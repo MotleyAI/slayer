@@ -140,14 +140,14 @@ def _is_profilable(field: DatasetField, *, dataset: SlayerDataset) -> bool:
     kind = _profile_type(field)
     return (
         not field.hidden
-        and not is_identifier(field=field, fields=dataset.fields)
+        and not is_identifier(field=field, dataset=dataset)
         and (kind in _CATEGORICAL_TYPES or kind in _RANGE_TYPES)
     )
 
 
 def _is_table_backed(dataset: SlayerDataset) -> bool:
-    """Only ``sql_table`` datasets take part in forced refresh."""
-    return bool(dataset.sql_table) and not dataset.sql and not dataset.source_queries
+    """Only table-backed datasets take part in forced refresh."""
+    return dataset.source_table() is not None
 
 
 async def _profile_categorical(

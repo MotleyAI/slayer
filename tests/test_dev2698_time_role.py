@@ -46,7 +46,7 @@ def _field(name: str, datatype: DataType | None, **extra: Any) -> DatasetField:
 
 
 def _standalone(name: str, *fields: DatasetField, **extra: Any) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source=DS, fields=list(fields), **extra)
+    return SlayerDataset(name=name, source=name, data_source=DS, fields=list(fields), **extra)
 
 
 def _stored_field(text: str, dataset_name: str, name: str) -> dict[str, Any]:
@@ -68,7 +68,8 @@ def test_the_default_follows_the_datatype() -> None:
 
 
 def test_a_time_field_has_the_role_and_is_never_an_axis() -> None:
-    sole = _standalone("shifts", _field("id", DataType.STRING, primary_key=True), _field("opened_at", DataType.TIME))
+    sole = _standalone("shifts", _field("id", DataType.STRING), _field("opened_at", DataType.TIME),
+                       primary_key=["id"])
     opened_at = sole.get_field("opened_at")
     assert opened_at is not None
     assert time_role(opened_at)
@@ -93,7 +94,7 @@ async def test_a_stashed_1x_flag_is_read(tmp_path: Path) -> None:
     assert "osi_is_time" not in (stashed.meta or {})
     assert not time_role(stashed)
     storage = make_storage("yaml", tmp_path)
-    await storage.save_dataset(_standalone("events", _field("id", DataType.STRING, primary_key=True), stashed))
+    await storage.save_dataset(_standalone("events", _field("id", DataType.STRING), stashed, primary_key=["id"]))
     loaded = await storage.get_dataset("events", data_source=DS)
     assert loaded is not None
     reread = loaded.get_field("created_at")
@@ -318,9 +319,9 @@ async def test_a_sole_opted_out_date_is_no_axis(backend: str) -> None:
 
 async def test_a_declared_default_naming_an_opted_out_date_is_refused() -> None:
     """Spec scenario: A declared default naming an opted-out date is refused."""
-    declared = _standalone("orders", _field("order_id", DataType.STRING, primary_key=True),
+    declared = _standalone("orders", _field("order_id", DataType.STRING),
                            _field("order_date", DataType.DATE), _field("created_at", DataType.DATE, dimension=OPTED_OUT),
-                           default_time_dimension="created_at")
+                           default_time_dimension="created_at", primary_key=["order_id"])
     async with document_engine(documents=(), tables=TABLES) as engine:
         with pytest.raises(DefaultTimeDimensionTypeError) as raised:
             await engine.save_dataset(declared)
@@ -352,9 +353,9 @@ async def test_a_stored_opted_out_default_fails_when_its_axis_is_needed(backend:
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_an_integer_year_with_the_time_role_is_no_axis(backend: str) -> None:
     """Spec scenario: An integer year with the time role is no axis."""
-    declared = _standalone("balances", _field("id", DataType.STRING, primary_key=True),
+    declared = _standalone("balances", _field("id", DataType.STRING),
                            _field("year", DataType.INTEGER, dimension=OPTED_IN), _field("amount", DataType.FLOAT),
-                           default_time_dimension="year")
+                           default_time_dimension="year", primary_key=["id"])
     async with document_engine(backend=backend, documents=(BALANCES_DOC,), tables=TABLES) as engine:
         renamed = declared.model_copy(update={"name": "balances_declared"})
         with pytest.raises(DefaultTimeDimensionTypeError) as raised:

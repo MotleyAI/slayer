@@ -50,11 +50,11 @@ async def seeded_storage() -> AsyncIterator[StorageBackend]:
             name="mydb", type="sqlite", database=":memory:",
         ))
         await s.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="mydb",
+            name="orders", source="orders", data_source="mydb",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         for i in range(1, 6):
             await s.save_memory(

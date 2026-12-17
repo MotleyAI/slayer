@@ -106,15 +106,16 @@ def _refunds(*extra: tuple) -> TableSpec:
 
 def _dated(name: str, pk: str) -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql_table=name, data_source=DS,
-        fields=[DatasetField(name=pk, datatype=DataType.STRING, primary_key=True),
+        name=name, source=name, data_source=DS,
+        fields=[DatasetField(name=pk, datatype=DataType.STRING),
                 DatasetField(name="day", datatype=DataType.DATE), DatasetField(name="amount", datatype=DataType.FLOAT)],
+        primary_key=[pk],
         relationships=[DatasetRelationship(to="days", from_columns=["day"], to_columns=["day"])],
     )
 
 
-DAILY = [SlayerDataset(name="days", sql_table="days", data_source=DS,
-                       fields=[DatasetField(name="day", datatype=DataType.DATE, primary_key=True)]),
+DAILY = [SlayerDataset(name="days", source="days", data_source=DS,
+                       fields=[DatasetField(name="day", datatype=DataType.DATE)], primary_key=['day']),
          _dated("sales", "sale_id"), _dated("refunds", "refund_id")]
 BY_DAY_MONTH = [{"field": "days.day", "granularity": "month"}]
 REFUND = _mt("f", "sum(refunds.amount)")

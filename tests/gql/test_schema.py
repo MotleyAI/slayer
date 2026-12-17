@@ -6,9 +6,11 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import hashlib
+import json
 import logging
 import os
 import time
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -185,13 +187,15 @@ def test_same_members_as_the_sql_interface(client: TestClient, shop: YAMLStorage
 def test_field_types_follow_data_types(client: TestClient) -> None:
     orders = _fields(client, _row(client, "orders"))
     assert {name: orders[name]["name"] for name in ("id", "amount", "status", "revenue")} == {
-        "id": "Long", "amount": "Decimal", "status": "String", "revenue": "Float",
+        "id": "Long", "amount": "Decimal", "status": "String", "revenue": "Decimal",
     }
     assert all(orders[name]["kind"] != "NON_NULL" for name in ("id", "amount", "status", "revenue"))
-    assert _fields(client, "shop_orders_Aggregate_sum")["amount"]["name"] == "Float"
+    assert _fields(client, "shop_orders_Aggregate_sum")["amount"]["name"] == "Decimal"
     assert _fields(client, "shop_orders_AggregateFunctions")["count"]["name"] == "Long"
     response = gql(client, "{ shop { orders(where: {id: {eq: 5}}) { aggregate { sum { amount } } } } }")
-    assert isinstance(response.json()["data"]["shop"]["orders"][0]["aggregate"]["sum"]["amount"], float)
+    summed = response.json()["data"]["shop"]["orders"][0]["aggregate"]["sum"]["amount"]
+    assert isinstance(summed, str)
+    assert Decimal(summed).is_finite()
 
 
 def test_long_and_timestamps_serialize_as_rest_does() -> None:
@@ -451,9 +455,9 @@ def test_builtins_with_a_parameter_are_offered(client: TestClient) -> None:
 
 def test_field_parameter_functions_need_a_field_to_take(tmp_path: Path) -> None:
     storage = build_shop(tmp_path)
-    _save_orders(storage, fields=[DatasetField(name="id", datatype=DataType.STRING, primary_key=True),
+    _save_orders(storage, fields=[DatasetField(name="id", datatype=DataType.STRING),
                                   DatasetField(name="status", datatype=DataType.STRING)],
-                 relationships=[], metrics=[])
+                 primary_key=["id"], relationships=[], metrics=[])
     functions = _functions(serving(create_app(storage=storage)), "orders")
     assert not {"weighted_avg", "corr", "covar_samp", "covar_pop"} & set(functions)
     assert functions["count"] == set()
@@ -644,8 +648,9 @@ def test_a_hop_is_to_one_by_a_unique_key_or_a_declared_cardinality(tmp_path: Pat
     storage = build_shop(tmp_path)
     customers = customers_dataset()
     asyncio.run(storage.save_dataset(customers.model_copy(update={"fields": [
-        *customers.fields, DatasetField(name="key", datatype=DataType.INTEGER, expression="id", unique=True),
-        DatasetField(name="ref", datatype=DataType.INTEGER, expression="id")]})))
+        *customers.fields, DatasetField(name="key", datatype=DataType.INTEGER, expression="id"),
+        DatasetField(name="ref", datatype=DataType.INTEGER, expression="id")],
+        "unique_keys": [*customers.unique_keys, ["key"]]})))
 
     def to_customers(name: str, *, column: str, cardinality: RelationshipCardinality | None = None) -> Any:
         return DatasetRelationship(name=name, to="customers", from_columns=["customer_id"], to_columns=[column],
@@ -886,13 +891,13 @@ def test_a_custom_granularity_named_like_a_builtin(tmp_path: Path) -> None:
 def test_a_dataset_that_needs_a_variable(tmp_path: Path) -> None:
     storage = build_shop(tmp_path)
     big = orders_dataset().model_copy(update={
-        "name": "big_orders", "sql_table": None, "sql": "SELECT * FROM orders WHERE amount > {min_amount}",
+        "name": "big_orders", "source": "SELECT * FROM orders WHERE amount > {min_amount}",
         "relationships": [], "metrics": []})
     asyncio.run(storage.save_dataset(big))
     client = serving(create_app(storage=storage))
     assert "big_orders" in _fields(client, "Namespace_shop")
     assert [s for s in _skipped(client) if s["dataset"] == "big_orders"] == []
-    hidden = big.model_copy(update={"sql": "SELECT * FROM orders WHERE amount > {__min}"})
+    hidden = big.model_copy(update={"source": "SELECT * FROM orders WHERE amount > {__min}"})
     asyncio.run(storage.save_dataset(hidden))
     rebuilt(client)
     assert "big_orders" not in _fields(client, "Namespace_shop")
@@ -917,7 +922,8 @@ def test_a_metric_that_needs_a_variable(tmp_path: Path) -> None:
     assert rest.status_code == 200, rest.text
     unread = gql(client, "{ shop { orders { revenue } } }").json()
     assert "errors" not in unread, unread
-    assert unread["data"]["shop"]["orders"] == [{"revenue": next(iter(rest.json()["data"][0].values()))}]
+    [(revenue,)] = [row.values() for row in json.loads(rest.text, parse_float=Decimal)["data"]]
+    assert [Decimal(r["revenue"]) for r in unread["data"]["shop"]["orders"]] == [revenue]
     given = gql(client, "{ shop { orders(variables: {threshold: 20}) { above } } }").json()
     want = client.post("/query", json={"population": "orders", "metrics": ["orders.above"],
                                        "variables": {"threshold": 20}}).json()["data"][0]
@@ -997,10 +1003,10 @@ def test_a_field_reading_another_datasets_field_that_needs_a_variable(tmp_path: 
 
 def test_a_field_reading_a_field_two_hops_away_that_needs_a_variable(tmp_path: Path) -> None:
     storage = build_shop(tmp_path)
-    regions = SlayerDataset(name="regions", data_source="shop", sql="SELECT 'EU' AS code", fields=[
-        DatasetField(name="code", datatype=DataType.STRING, primary_key=True),
+    regions = SlayerDataset(name="regions", data_source="shop", source="SELECT 'EU' AS code", fields=[
+        DatasetField(name="code", datatype=DataType.STRING),
         DatasetField(name="tagged", datatype=DataType.STRING,
-                     expression=native("code || '{__k}'", ("SQLITE", "DUCKDB")))])
+                     expression=native("code || '{__k}'", ("SQLITE", "DUCKDB")))], primary_key=['code'])
     asyncio.run(storage.save_dataset(regions))
     asyncio.run(storage.save_dataset(customers_dataset().model_copy(update={"relationships": [
         DatasetRelationship(to="regions", from_columns=["region"], to_columns=["code"])]})))

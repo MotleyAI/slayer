@@ -82,15 +82,15 @@ def test_structurally_broken_column_sql_dropped_via_offline_validation():
 
 
 def test_cube_name_with_illegal_chars_is_reported_not_fatal():
-    """A Cube name containing `.`/`:` (rejected by SlayerDataset.name) must be
+    """A Cube name SlayerDataset.name refuses (the reserved `__slayer_` prefix) must be
     routed to the report, not crash the run."""
     project = CubeProject(cubes=[
-        CubeCube(name="weird.name", sql_table="public.x"),
+        CubeCube(name="__slayer_x", sql_table="public.x"),
         CubeCube(name="ok", sql_table="public.ok",
                  dimensions=[CubeDimension(name="id", sql="{CUBE}.id", type="number")]),
     ])
     models, report = _convert(project)
-    assert "weird.name" not in models
+    assert "__slayer_x" not in models
     assert "ok" in models
     assert report.issues
 

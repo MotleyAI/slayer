@@ -60,7 +60,6 @@ from slayer.sql._identifier_fit import (
     SqlLexis,
     fit_identifier,
     overlimit_in,
-    qualifiers_in,
     quoted_in,
     substitute_in,
 )
@@ -96,6 +95,7 @@ from slayer.sql.dialects.reflection import (
     result_cell_kind,
     result_column_type_of_name,
 )
+from slayer.sql.introduced_names import rename_introduced
 from slayer.sql.naming_bijection import decode_alias, encode_alias
 from slayer.sql.reserved_keywords import prequote_reserved_identifiers
 from slayer.sql.root_scope import FragmentReference, fragment_references
@@ -140,6 +140,28 @@ def literal_int(node: Expression) -> Optional[int]:
     except ValueError:
         return None
     return -value if negative else value
+
+
+DecimalArithmeticOp = Literal["+", "-", "*", "%"]
+DecimalComparisonOp = Literal["=", "==", "!=", "<>", "<", "<=", ">", ">=", "is distinct from", "is not distinct from"]
+DecimalScalarName = Literal["abs", "ceil", "ceiling", "floor", "round", "trunc", "mod"]
+DecimalAggregateName = Literal["sum", "min", "max"]
+
+
+def is_decimal_arithmetic_op(op: str) -> TypeGuard[DecimalArithmeticOp]:
+    return op in get_args(DecimalArithmeticOp)
+
+
+def is_decimal_comparison_op(op: str) -> TypeGuard[DecimalComparisonOp]:
+    return op in get_args(DecimalComparisonOp)
+
+
+def is_decimal_scalar(name: str) -> TypeGuard[DecimalScalarName]:
+    return name in get_args(DecimalScalarName)
+
+
+def is_decimal_aggregate(name: str) -> TypeGuard[DecimalAggregateName]:
+    return name in get_args(DecimalAggregateName)
 
 
 StatAgg1Name = Literal["stddev_samp", "stddev_pop", "var_samp", "var_pop"]
@@ -526,8 +548,15 @@ _CAST_FAMILIES: tuple[frozenset[DType], ...] = (
     _TIMESTAMP_TYPES,
     frozenset({exp.DataType.Type.JSON, exp.DataType.Type.JSONB, exp.DataType.Type.VARIANT}),
 )
+#: The exact base-10 types, typed ``Decimal``.
+EXACT_DECIMAL_TYPES: frozenset[DType] = frozenset({
+    exp.DataType.Type.DECIMAL, exp.DataType.Type.DECIMAL32, exp.DataType.Type.DECIMAL64,
+    exp.DataType.Type.DECIMAL128, exp.DataType.Type.DECIMAL256, exp.DataType.Type.BIGDECIMAL,
+    exp.DataType.Type.UDECIMAL, exp.DataType.Type.MONEY, exp.DataType.Type.SMALLMONEY,
+})
 _SLAYER_TYPES: tuple[tuple[frozenset[DType], DataType], ...] = (
     (frozenset(exp.DataType.INTEGER_TYPES), DataType.INTEGER),
+    (EXACT_DECIMAL_TYPES, DataType.DECIMAL),
     (frozenset(exp.DataType.REAL_TYPES), DataType.FLOAT),
     (frozenset(exp.DataType.TEXT_TYPES | {exp.DataType.Type.BPCHAR}), DataType.STRING),
     (frozenset({exp.DataType.Type.BOOLEAN}), DataType.BOOLEAN),
@@ -607,6 +636,10 @@ DECIMAL_CAST_TYPES: frozenset[DType] = frozenset({
 })
 #: An omitted DECIMAL precision; ANSI's omitted scale is 0.
 DEFAULT_DECIMAL_PRECISION = 38
+#: The decimal a declared ``Decimal`` over a non-decimal value is cast to (BigQuery ``NUMERIC``).
+FIXED_DECIMAL_PRECISION, FIXED_DECIMAL_SCALE = 38, 9
+#: Fractional digits a rounded quotient carries past its rounding digit.
+QUOTIENT_GUARD_DIGITS = 10
 
 
 def text_length(data_type: exp.DataType) -> Optional[int]:
@@ -978,6 +1011,8 @@ def stating_nulls(tree: Expression, *, dialect: "SqlDialect") -> Expression:
 
 
 #: The call a window applies, by its function (statistics through ``build_stat_agg_1arg``).
+#: Windows computing a fraction: a ``Decimal`` argument reads as a ``Float``.
+_FLOAT_WINDOWS = frozenset({"avg", "median", "percentile_cont"})
 _WINDOW_CALLS: dict[str, Callable[[list[Expression]], Expression]] = {
     "row_number": lambda a: exp.RowNumber(),
     "rank": lambda a: exp.Rank(),
@@ -1314,6 +1349,79 @@ class SqlDialect(BaseModel):
     def decimal_type(self, precision: int, scale: int) -> exp.DataType:
         """``DECIMAL(precision, scale)`` in this database's spelling."""
         return exp.DataType.build(f"DECIMAL({precision}, {scale})")
+
+    #: Whether ``ROUND`` / ``TRUNC`` of a decimal keep the input's scale rather than taking the digit count's.
+    round_keeps_scale: ClassVar[bool] = False
+
+    def quotient_dividend_type(self, scale: int) -> exp.DataType:
+        """The decimal a rounded quotient's dividend is carried in."""
+        return self.decimal_type(FIXED_DECIMAL_PRECISION, scale)
+
+    def build_decimal_quotient(
+        self, dividend: Expression, divisor: Expression, *, digits: int, truncate: bool,
+    ) -> Expression:
+        """``round|trunc(dividend / divisor, digits)`` in decimal: the dividend carried to ``digits + 10`` fractional
+        digits, a native division, the rounding, and a cast to scale ``digits`` where ``ROUND`` keeps its input's."""
+        wide = self.build_cast(dividend, self.quotient_dividend_type(max(digits, 0) + QUOTIENT_GUARD_DIGITS))
+        quotient = exp.Div(this=wide, expression=exp.Nullif(this=divisor, expression=lit(0)))
+        if truncate:
+            rounded = self.build_trunc(quotient, lit(digits), integer=False)
+        else:
+            rounded = self.build_round(quotient, lit(digits), floating=False) or exp.Round(
+                this=quotient, decimals=lit(digits))
+        if not self.round_keeps_scale:
+            return rounded
+        return self.build_cast(rounded, self.decimal_type(FIXED_DECIMAL_PRECISION, max(digits, 0)))
+
+    def exact_decimal_literal(self, literal: Expression, value: Decimal) -> Expression:  # NOSONAR(S1172) — hook signature
+        """A fractional literal ``value`` taking part in a ``Decimal`` operation; default: the bare literal is exact."""
+        return literal
+
+    # ``Decimal`` hooks: a database with a native decimal type computes them as written (``None``: its own operator).
+    def read_decimal(self, column: Expression) -> Expression:
+        """A ``Decimal`` field's column as SLayer reads it."""
+        return column
+
+    def carry_decimal(self, value: Expression) -> Expression:
+        """A ``Decimal`` value as a column of its relation carries it."""
+        return value
+
+    def decimal_as_float(self, value: Expression) -> Expression:
+        """A ``Decimal`` operand of an operation typed ``Float``."""
+        return value
+
+    def build_decimal_arithmetic(self, op: DecimalArithmeticOp, operands: Sequence[Expression]) -> Optional[Expression]:  # NOSONAR(S1172) — hook signature
+        """``+ - * %`` (and unary ``-``) typed ``Decimal``."""
+        return None
+
+    def build_decimal_comparison(
+        self, op: DecimalComparisonOp, left: Expression, right: Expression,  # NOSONAR(S1172) — hook signature
+    ) -> Optional[Expression]:
+        """A comparison with a ``Decimal`` operand."""
+        return None
+
+    def build_decimal_scalar(self, name: DecimalScalarName, args: Sequence[Expression]) -> Optional[Expression]:
+        """``abs`` / ``ceil`` / ``floor`` / ``round`` / ``trunc`` / ``mod`` typed ``Decimal``."""
+        return self.build_decimal_arithmetic("%", args) if name == "mod" else None
+
+    def build_decimal_aggregate(self, name: DecimalAggregateName, value: Expression) -> Optional[Expression]:  # NOSONAR(S1172) — hook signature
+        """``sum`` / ``min`` / ``max`` over a ``Decimal``, as an aggregate and under ``OVER``."""
+        return None
+
+    def build_sum(self, value: Expression, *, data_type: Optional[DataType]) -> Expression:
+        """``SUM(value)`` over a value of ``data_type``."""
+        exact = self.build_decimal_aggregate("sum", value) if data_type is DataType.DECIMAL else None
+        return exact if exact is not None else exp.Sum(this=value)
+
+    def decimal_cells(self, rows: list[dict[str, Any]], *, columns: Sequence[str]) -> list[dict[str, Any]]:  # NOSONAR(S1172) — hook signature
+        """``rows`` with each cell of the ``Decimal`` ``columns`` as a decimal value; default: the driver's own."""
+        return rows
+
+    def build_fixed_decimal_cast(self, value: Expression) -> Expression:
+        """A declared ``Decimal`` over a non-decimal number: ``DECIMAL(38, 9)``, rounded half away from zero."""
+        precision, scale = FIXED_DECIMAL_PRECISION, FIXED_DECIMAL_SCALE
+        return self.build_decimal_cast(value, self.decimal_type(precision, scale), precision=precision, scale=scale,
+                                       source=DataType.FLOAT, try_=False)
 
     def build_round(
         self, value: Expression, digits: Expression, *, floating: bool,  # NOSONAR(S1172) — hook signature
@@ -1942,6 +2050,12 @@ class SqlDialect(BaseModel):
                 suggestion="Compute it in an earlier stage and read the result, or run the query on a database that "
                 "windows it.",
             )
+        if input_type is DataType.DECIMAL and args:
+            exact = self.build_decimal_aggregate(function, args[0]) if is_decimal_aggregate(function) else None
+            if exact is not None:
+                return exact
+            if function in _FLOAT_WINDOWS or function in _WINDOW_STATS:
+                args = [self.decimal_as_float(args[0]), *args[1:]]
         if function in _WINDOW_STATS:
             return self.build_stat_agg_1arg(_WINDOW_STATS[function], args[0])
         if function == "avg":
@@ -1951,7 +2065,7 @@ class SqlDialect(BaseModel):
     def fractional_avg(self, input_type: Optional[DataType]) -> bool:
         """Whether ``AVG`` over ``input_type`` needs its input cast to be a full-precision fraction; a DOUBLE input
         already is one (an exact decimal keeps its precision)."""
-        return self.integer_avg and kind_of(input_type) is not TypeKind.DOUBLE
+        return self.integer_avg and kind_of(input_type) not in (TypeKind.DOUBLE, TypeKind.DECIMAL)
 
     def avg_input(self, value: Expression, *, input_type: Optional[DataType]) -> Expression:
         """``value`` as ``AVG``'s input."""
@@ -2583,6 +2697,13 @@ class SqlDialect(BaseModel):
     def rewrite_statement(self, statement: Expression) -> Expression:
         """Rewrite the assembled statement once, just before its single render. Default: identity."""
         return statement
+
+    def encode_names(
+        self, statement: Expression, *, exempt: frozenset[str] = frozenset(),  # NOSONAR(S1172) — hook signature
+    ) -> tuple[Expression, frozenset[str]]:
+        """The statement with each name it introduces spelled as the database accepts it, and the names so spelled
+        (they already fit). Default: unchanged."""
+        return statement, frozenset()
 
     def apply_pagination(
         self,
@@ -3375,15 +3496,16 @@ class SqlDialect(BaseModel):
 _MixinBase = SqlDialect if TYPE_CHECKING else object
 
 
+#: The characters an introduced name holding one of is encoded for (``encode_alias``).
+_ENCODED_CHARS = frozenset('.%"')
+
+
 class DottedAliasManglingMixin(_MixinBase):
     """Shared ``.``-to-``___`` alias mangling for BigQuery / T-SQL.
 
     Mix in before ``SqlDialect`` so the base length pass runs first.
     """
 
-    dotted_alias_re: ClassVar[re.Pattern[str]]
-    alias_quote_open: ClassVar[str]
-    alias_quote_close: ClassVar[str]
 
     def fit_alias(self, name: str) -> str:
         """Fit against the post-mangle length; the result stays dotted."""
@@ -3395,20 +3517,24 @@ class DottedAliasManglingMixin(_MixinBase):
         """The final identifier: length-fitted, then dot-mangled."""
         return encode_alias(self.fit_alias(alias))
 
-    def fit_emitted(
-        self, text: MaskedSql, *, aliases: Sequence[str] = (), exempt: frozenset[str] = frozenset(),
-    ) -> MaskedSql:
-        """Base LENGTH pass, then ``.`` -> ``___`` inside quoted identifiers."""
-        fitted = super().fit_emitted(text, aliases=aliases, exempt=exempt)
-        q_open, q_close = self.alias_quote_open, self.alias_quote_close
-        # A name qualifying another (a schema or table) is never an alias.
-        qualifiers = qualifiers_in(fitted, quote_open=q_open, quote_close=q_close)
-        dotted = {
-            name: encode_alias(name)
-            for name in quoted_in(fitted, quote_open=q_open, quote_close=q_close) - qualifiers
-            if self.dotted_alias_re.fullmatch(f"{q_open}{name}{q_close}")
-        }
-        return substitute_in(fitted, dotted, quote=lambda name: f"{q_open}{name}{q_close}")
+    def encode_names(
+        self, statement: Expression, *, exempt: frozenset[str] = frozenset(),
+    ) -> tuple[Expression, frozenset[str]]:
+        """Each name the statement introduces, and each reference to one, length-fitted then encoded; a physical
+        table, and a column read from one, keep their names."""
+        owner: dict[str, str] = {}
+
+        def rename(name: str) -> Optional[str]:
+            if not _ENCODED_CHARS.intersection(name):
+                return None
+            emitted = encode_alias(name) if name in exempt else self.emit_alias(name)
+            prior = owner.setdefault(emitted, name)
+            if prior != name:
+                raise IdentifierCollisionError(first=prior, second=name, emitted=emitted, dialect=self.sqlglot_name,
+                                               limit=self.max_identifier_bytes)
+            return emitted
+
+        return rename_introduced(statement, rename=rename), frozenset(owner)
 
     def decode_result_keys(
         self,

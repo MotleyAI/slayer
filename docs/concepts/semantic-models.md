@@ -69,7 +69,7 @@ Only Ossie's `0.3.0.dev0` shape loads. A key Ossie does not define, at any level
 
 ## What a document becomes
 
-**Datasets.** Each Ossie dataset is a native [dataset](datasets.md) of the datasource, exposing exactly its declared fields: a source column no field declares is not on the dataset. Its `source` is a table or a query; a table's unquoted parts fold as the database folds them (Ossie's identifier rule), and SLayer writes every part it reads exactly, such as a mixed-case table name, quoted. A structured source, `{kind: table, identifier: [main, eu.customers]}`, names its table by its parts, each one exact name; an edit that changes the table keeps that shape, and SLayer's own writers store strings. Each field's and metric's `display_name` is its display label, and its `extended_metadata` (`hidden`, `group_labels`, `default_aggregation`, `default_time_granularity`, `desired_direction`) its presentation attributes; an Ossie `label` is a categorization, kept as written and shown by `inspect`. `primary_key` marks each named field (a composite key marks every member, and none is a sole identifier). A one-field `unique_keys` entry marks that field `unique`; a composite one stays in the document but proves nothing. `dimension.is_time`, or Ossie's default for the field's `datatype`, sets the [time role](datasets.md#the-time-role), which decides the dataset's time axis. Dataset-scoped `metrics` are the dataset's metrics.
+**Datasets.** Each Ossie dataset is a native [dataset](datasets.md) of the datasource, exposing exactly its declared fields: a source column no field declares is not on the dataset. Its `source` is a table or a query; a table's unquoted parts fold as the database folds them (Ossie's identifier rule), and SLayer writes every part it reads exactly, such as a mixed-case table name, quoted. A structured source, `{kind: table, identifier: [main, eu.customers]}`, names its table by its parts, each one exact name; an edit that changes the table keeps that shape, and SLayer's own writers store strings. Each field's and metric's `display_name` is its display label, and its `extended_metadata` (`hidden`, `group_labels`, `default_aggregation`, `default_time_granularity`, `desired_direction`) its presentation attributes; an Ossie `label` is a categorization, kept as written and shown by `inspect`. `primary_key` is the dataset's primary key and each `unique_keys` entry, of one field or several, one of its unique keys ([Keys](datasets.md#keys)); a member of a composite primary key is no sole identifier. `dimension.is_time`, or Ossie's default for the field's `datatype`, sets the [time role](datasets.md#the-time-role), which decides the dataset's time axis. Dataset-scoped `metrics` are the dataset's metrics.
 
 **Relationships.** Each top-level relationship becomes a named LEFT relationship on its `from` dataset, of its `cardinality` (`ManyToOne`, `OneToMany` or `OneToOne`, measured from `from` to `to`; absent means `ManyToOne`). A core relationship names only datasets of its own model; one into another model's dataset is held in the `SLAYER` entry of the model holding its `from` dataset. A many-to-many or unset-cardinality relationship, which Ossie cannot express, is held in its declaring dataset's `SLAYER` entry.
 
@@ -103,7 +103,7 @@ Its expression reads like a query:
 
 Saving a model-scoped metric through SLayer refuses an unqualified field, a source column, a dataset of another document, a dataset metric without `AGG`, a circular definition, and a name equal to a reserved word, a library function or a dataset of the datasource.
 
-Ossie does not define a metric that reads another model-scoped metric, or an aggregate that reads several datasets. SLayer evaluates both, and stores them in the document's `SLAYER` entry rather than in its core `metrics`.
+Ossie does not define a metric that reads another model-scoped metric, an aggregate that reads several datasets, or a call to a [custom aggregation](datasets.md#custom-aggregations) a dataset of the document declares, such as `doubled_total(orders.amount)`. SLayer evaluates all three, and stores them in the document's `SLAYER` entry rather than in its core `metrics`.
 
 `inspect(reference="revenue_per_customer", entity_type="metric")` shows a model-scoped metric's expression, description, `ai_context`, owning document and any load warning; `datasets_summary` lists a datasource's model-scoped metrics, and search finds them as `<data_source>.<metric>`.
 
@@ -130,7 +130,7 @@ A field that declares no `datatype` loads with an unknown type. Before the first
 
 ## Ossie metadata
 
-Each dataset's, field's, dataset metric's, relationship's and model-scoped metric's `ai_context` is read into its `ai_context` attribute ([agent context](datasets.md#agent-context)), and each field's `dimension` into its `dimension`; a save writes them back to the same keys. Other vendors' `nonportable_extensions` are read into `meta` as `osi_nonportable_extensions`, and each field's Ossie `label` as `osi_label`, so `inspect` and search show them. They stay in the document as written; a save never writes these `meta` keys back, except stashed Ossie content core rejects (a malformed extension, a key on a filtered field), which stays in the `SLAYER` entry with a warning and which export reports.
+Each dataset's, field's, dataset metric's, relationship's and model-scoped metric's `ai_context` is read into its `ai_context` attribute ([agent context](datasets.md#agent-context)), each field's `dimension` into its `dimension`, and the dataset's, field's, dataset metric's and relationship's other vendors' `nonportable_extensions` into its `nonportable_extensions`; each field's Ossie `label` is read into its `meta` as `osi_label`, so `inspect` and search show them. They stay in the document as written; a save writes them back only where they changed, a foreign extension core rejects (a malformed one) staying in the `SLAYER` entry with a warning that export reports. A key naming a field core cannot hold (a field reading a joined dataset, or a filtered one) is stored in the dataset's `SLAYER` entry.
 
 ## SLAYER entries
 
@@ -143,7 +143,10 @@ Settings Ossie has no place for travel in a `nonportable_extensions` entry with 
 A valid document can hold entities SLayer cannot evaluate yet:
 
 - an expression SLayer's expression reader cannot parse, such as the subquery `(SELECT 1)`;
-- a model-scoped metric reading a field unqualified or outside an aggregate;
+- a model-scoped metric reading a field unqualified or outside an aggregate (a call to an aggregation a dataset of the
+  document declares is an aggregate; one named like a library function only over that dataset's values);
+- a metric calling an aggregation a dataset of the document declares where the dataset owning the aggregated value
+  does not declare it, or declares it ambiguously by case, or a model-scoped metric applying one under `OVER`;
 - a model-scoped aggregate naming no dataset, such as `COUNT(*)`;
 - a dataset-scoped metric evaluating a source measure with `AGG(source.measure)` where its source is no measure
   relation SLayer evaluates ([engine compliance](../interfaces/engine-compliance.md));
@@ -156,8 +159,9 @@ A valid document can hold entities SLayer cannot evaluate yet:
 
 Such an entity loads with a warning shown by `inspect`, `datasets_summary`, search and the import report.
 
-Names are stored as written, any non-empty string. A dataset, field, metric or relationship whose name SLayer cannot
-reference yet (a `.` or `:` in it, or a metric name that is not an identifier) loads inert: no query reads it, search
+Names are stored as written, any non-empty string, and load live: a reference double-quotes a name that is not a
+regular identifier (`"My Orders"."Order Total"`). A dataset, field, metric or relationship whose name starts with the
+reserved `__slayer_` loads inert: no query reads it, search
 does not list it, an `ignored_stored_entity` warning names it, `inspect` and `datasets_summary` show it, and its text
 round-trips through every save and export. SLayer refuses to author such a name. A query reading it fails with a typed error naming the entity and the reason; nothing else is affected. SLayer refuses to author such an entity itself.
 

@@ -1556,7 +1556,8 @@ class SQLGenerator:
             value=None if is_star else self._resolve_value_ast(spec),
             # A parameter is read like the aggregated value (a boolean as its integer).
             bindings={
-                name: aggregate_input(value=kwarg.value, aggregation=spec.aggregation, input_type=kwarg.input_type)
+                name: aggregate_input(value=kwarg.value, aggregation=spec.aggregation, input_type=kwarg.input_type,
+                                      dialect=self._dialect)
                 for name, kwarg in spec.agg_kwargs.items()
             },
             input_type=spec.input_type,
@@ -5886,7 +5887,7 @@ class SQLGenerator:
             )
 
         if op == "cumsum":
-            return _over(exp.Sum(this=metric), order=time_order)
+            return _over(self._dialect.build_sum(metric, data_type=slot.type), order=time_order)
         if op == "lag":
             n = abs(_normalise_periods(kwarg_map.get("periods", 1)))
             return _over(
@@ -6483,7 +6484,7 @@ class SQLGenerator:
                 )
             finally:
                 self._gen_filter_stack = self._gen_filter_stack[:-1]
-        if dataset.sql_table not in self._gen_stage_relations:
+        if dataset.source_table(self._dialect) not in self._gen_stage_relations:
             relation = _stamp_dataset(relation, dataset=dataset)
         if windowed:
             relation = self._materialised_windows(
@@ -6638,26 +6639,28 @@ class SQLGenerator:
         ).from_(relation)
         return exp.Subquery(this=rows, alias=exp.TableAlias(this=exp.to_identifier(alias)))
 
-    def _backing_relation(self, *, dataset, alias: str) -> Expression:
+    def _backing_relation(self, *, dataset: SlayerDataset, alias: str) -> Expression:
         """``dataset``'s rows before its filters; a stage relation must be one the statement declared it reads."""
         if dataset.list_of is not None:
             raise ValueError(f"List child {dataset.name!r} is read inside its parent's rows, never as a relation.")
-        if dataset.sql_table:
-            if dataset.sql_table in self._gen_stage_relations and dataset.sql_table not in self._gen_stage_reads:
+        table = dataset.source_table(self._dialect)
+        if table is not None:
+            if table in self._gen_stage_relations and table not in self._gen_stage_reads:
                 raise ValueError(
-                    f"stage relation {dataset.sql_table!r} is emitted by a statement that "
+                    f"stage relation {table!r} is emitted by a statement that "
                     f"does not declare reading it (declared: {sorted(self._gen_stage_reads)})"
                 )
-            return self._to_table(dataset.sql_table, alias=alias)
-        if dataset.sql:
-            return self._embed_dataset_sql(sql=dataset.sql, alias=alias)
+            return self._to_table(table, alias=alias)
+        query = dataset.source_query(self._dialect)
+        if query is not None:
+            return self._embed_dataset_sql(sql=query, alias=alias)
         if dataset.name in self._gen_splice_failures:
             raise self._gen_splice_failures[dataset.name]
         if dataset.name in self._gen_splice_chain:
             chain = self._gen_splice_chain
             raise QueryBackedCycleError(path=[*chain[chain.index(dataset.name):], dataset.name])
         raise ValueError(
-            f"Dataset {dataset.name!r} has neither sql_table nor sql: a query-backed "
+            f"Dataset {dataset.name!r} has no source table or query: a query-backed "
             f"dataset reaches the renderer only as its spliced stages."
         )
 
@@ -7989,10 +7992,9 @@ def _finish_statement(
     d = _as_dialect(dialect)
     _refuse_unsafe_window_reads(statement)
     _prune_window_layers(statement)
-    text = d.fit_emitted(
-        d.masked(d.rewrite_statement(project_untrusted_hops(statement)).sql(dialect=d.sqlglot_name, pretty=pretty)),
-        aliases=aliases, exempt=exempt,
-    )
+    rewritten, encoded = d.encode_names(d.rewrite_statement(project_untrusted_hops(statement)), exempt=exempt)
+    text = d.fit_emitted(d.masked(rewritten.sql(dialect=d.sqlglot_name, pretty=pretty)), aliases=aliases,
+                         exempt=exempt | encoded)
     maybe_validate_scopes(text.sql, dialect=d.sqlglot_name, allow_rls_correlation=policy_scoped)
     d.assert_fits(text, exempt=exempt)
     return text.sql
@@ -8033,7 +8035,7 @@ def _user_authored_exemptions(
         *bundle.stage_source_datasets.values(),
     ]
     for dataset in datasets:
-        surfaces.extend(s for s in (dataset.sql, dataset.sql_table) if s)
+        surfaces.extend(s for s in (dataset.source,) if s)
         surfaces.extend(dataset.filters)
         for col in dataset.fields:
             surfaces.extend(_col_surfaces(col))

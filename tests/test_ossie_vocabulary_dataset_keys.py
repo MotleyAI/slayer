@@ -46,7 +46,7 @@ def assert_ossie_document(doc: dict[str, Any]) -> None:
 
 
 def assert_kept_keys(doc: dict[str, Any]) -> None:
-    assert (doc["sql_table"], doc["data_source"], doc["filters"]) == ("orders", DS, [KEPT_FILTER])
+    assert (doc["source"], doc["data_source"], doc["filters"]) == ("orders", DS, [KEPT_FILTER])
     [aggregation] = doc["aggregations"]
     assert aggregation["expression"] == "SUM({value}) * 2"
     assert {"from_columns", "to_columns"} <= doc["relationships"][0].keys()
@@ -126,8 +126,8 @@ async def test_rest_serves_ossie_keys(tmp_path: Path) -> None:
 
 #: A v1-shaped dataset (``{name, sql}`` metric entries become fields), in each vocabulary.
 V1_SHAPED = {
-    "new": {"name": "orders", "sql_table": "orders", "data_source": DS, "metrics": [{"name": "revenue", "sql": "amount"}]},
-    "old": {"name": "orders", "sql_table": "orders", "data_source": DS, "measures": [{"name": "revenue", "sql": "amount"}]},
+    "new": {"name": "orders", "source": "orders", "data_source": DS, "metrics": [{"name": "revenue", "sql": "amount"}]},
+    "old": {"name": "orders", "source": "orders", "data_source": DS, "measures": [{"name": "revenue", "sql": "amount"}]},
 }
 
 

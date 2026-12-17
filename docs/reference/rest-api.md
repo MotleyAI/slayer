@@ -137,7 +137,7 @@ curl http://localhost:5143/datasets/orders
 # Create a dataset
 curl -X POST http://localhost:5143/datasets \
   -H "Content-Type: application/json" \
-  -d '{"name": "orders", "sql_table": "public.orders", "data_source": "mydb", ...}'
+  -d '{"name": "orders", "source": "public.orders", "data_source": "mydb", ...}'
 
 # Create a query-backed dataset
 curl -X POST http://localhost:5143/datasets \

@@ -109,9 +109,9 @@ class TestTypingOrder:
 # Refusals kept.
 # --------------------------------------------------------------------------- #
 WIDGETS = SlayerDataset(
-    name="widgets", data_source="test", sql_table="widgets",
-    fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="weight", datatype=DataType.FLOAT)],
+    name="widgets", data_source="test", source="widgets",
+    fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="weight", datatype=DataType.FLOAT)], primary_key=['id'],
 )
 
 

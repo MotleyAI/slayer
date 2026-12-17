@@ -27,9 +27,9 @@ def _orders() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         data_source="prod",
-        sql_table="orders",
+        source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(
                 name="amount",
@@ -38,7 +38,7 @@ def _orders() -> SlayerDataset:
             ),
             DatasetField(name="quantity", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING, label="Order status"),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
         ],
@@ -49,16 +49,16 @@ def _customers() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
         data_source="prod",
-        sql_table="customers",
+        source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(
                 name="revenue",
                 datatype=DataType.FLOAT,
                 format=NumberFormat(type=NumberFormatType.CURRENCY, symbol="$"),
             ),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -196,14 +196,14 @@ def test_preserving_unformatted_measure_omits_format_entry():
 
 def _labelled_bundle() -> ResolvedSourceBundle:
     orders = SlayerDataset(
-        name="orders", data_source="prod", sql_table="orders", default_time_dimension="created_at",
+        name="orders", data_source="prod", source="orders", default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, label="Order ID"),
+            DatasetField(name="id", datatype=DataType.INTEGER, label="Order ID"),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT, label="Amount"),
             DatasetField(name="status", datatype=DataType.STRING, label="Status"),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(name="order_count", expression="count(id)", label="Orders"),
             DatasetMetric(name="unlabelled_revenue", expression="sum(amount)"),
@@ -212,13 +212,13 @@ def _labelled_bundle() -> ResolvedSourceBundle:
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
     customers = SlayerDataset(
-        name="customers", data_source="prod", sql_table="customers",
+        name="customers", data_source="prod", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING, label="Customer"),
             DatasetField(name="spend", datatype=DataType.FLOAT),
             DatasetField(name="signup_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         metrics=[DatasetMetric(name="aov", expression="avg(spend)", label="AOV", description="Average order value")],
     )
     return ResolvedSourceBundle(dialect="postgres", population=orders, referenced_datasets=[customers])
@@ -307,12 +307,12 @@ def test_dotted_saved_metric_label_and_entry_override():
 def test_saved_metric_labels_beside_a_labelled_formula():
     """The reported case: saved labels win, a count inherits nothing, a shared value keeps per-column labels."""
     orders = SlayerDataset(
-        name="orders", data_source="prod", sql_table="orders",
+        name="orders", data_source="prod", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, label="Order ID"),
+            DatasetField(name="id", datatype=DataType.INTEGER, label="Order ID"),
             DatasetField(name="order_total", datatype=DataType.FLOAT, label="Order Total"),
             DatasetField(name="status", datatype=DataType.STRING, label="Status"),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(name="order_count", expression="count(id)", label="Orders"),
             DatasetMetric(name="total_revenue", expression="sum(order_total)", label="Total Revenue"),

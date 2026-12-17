@@ -32,6 +32,7 @@ from slayer.core.errors import (
 )
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.core.source_names import ossie_spelling
 from slayer.engine import query_engine as query_engine_module
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.engine.stage_ordering import stage_sibling_reads
@@ -61,8 +62,8 @@ PAIRS = {"a": 4, "b": 2}
 
 def _dataset(name: str, columns: list[tuple[str, DataType]], *targets: str) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source=DS, sql_table=name,
-        fields=[DatasetField(name=n, datatype=t, primary_key=n == "id") for n, t in columns],
+        name=name, data_source=DS, source=ossie_spelling(name, read=None), primary_key=[n for n, _ in columns if n == "id"],
+        fields=[DatasetField(name=n, datatype=t) for n, t in columns],
         relationships=[DatasetRelationship(to=t, from_columns=[f"{t}_id"], to_columns=["id"],
                                            cardinality=RelationshipCardinality.MANY_TO_ONE) for t in targets],
     )

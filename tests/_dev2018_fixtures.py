@@ -98,12 +98,12 @@ TABLES = [BK, MX, SP, PX]
 
 
 def _fields(*spec: tuple[str, DataType]) -> list[DatasetField]:
-    return [DatasetField(name=n, datatype=t, primary_key=(n == "id")) for n, t in spec]
+    return [DatasetField(name=n, datatype=t) for n, t in spec]
 
 
 def bk_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="bk", sql_table="bk", data_source=data_source, default_time_dimension="ts",
+        name="bk", source="bk", data_source=data_source, default_time_dimension="ts", primary_key=["id"],
         fields=_fields(("id", DataType.INTEGER), ("d", DataType.DATE), ("ts", DataType.DATETIME),
                       ("amount", DataType.FLOAT)),
     )
@@ -111,7 +111,7 @@ def bk_dataset(*, data_source: str = "test") -> SlayerDataset:
 
 def mx_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="mx", sql_table="mx", data_source=data_source, default_time_dimension="ts",
+        name="mx", source="mx", data_source=data_source, default_time_dimension="ts", primary_key=["id"],
         fields=_fields(("id", DataType.INTEGER), ("d", DataType.DATE), ("ts", DataType.DATETIME),
                       ("shipped_at", DataType.DATETIME)),
     )
@@ -119,7 +119,7 @@ def mx_dataset(*, data_source: str = "test") -> SlayerDataset:
 
 def sp_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="sp", sql_table="sp", data_source=data_source, default_time_dimension="ts",
+        name="sp", source="sp", data_source=data_source, default_time_dimension="ts", primary_key=["id"],
         fields=_fields(("id", DataType.INTEGER), ("d", DataType.DATE), ("ts", DataType.DATETIME),
                       ("ts2", DataType.DATETIME)),
     )
@@ -127,7 +127,7 @@ def sp_dataset(*, data_source: str = "test") -> SlayerDataset:
 
 def px_dataset(*, data_source: str = "test", axis: str = "d", name: str = "px") -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql_table="px", data_source=data_source, default_time_dimension=axis,
+        name=name, source="px", data_source=data_source, default_time_dimension=axis, primary_key=["id"],
         fields=_fields(("id", DataType.INTEGER), ("d", DataType.DATE), ("ts", DataType.DATETIME),
                       ("amount", DataType.FLOAT)),
     )

@@ -48,12 +48,12 @@ def _array(element: str) -> dict[str, Any]:
 class TestTheType:
     def test_missing_element_type_rejected(self) -> None:
         with pytest.raises(ValueError, match="(?s)skills.*element_type|element_type.*skills"):
-            SlayerDataset.model_validate({"name": "c", "sql_table": "c", "data_source": "test",
+            SlayerDataset.model_validate({"name": "c", "source": "c", "data_source": "test",
                                         "fields": [{"name": "skills", "datatype": "Array"}]})
 
     def test_element_type_on_a_scalar_rejected(self) -> None:
         with pytest.raises(ValueError, match="team"):
-            SlayerDataset.model_validate({"name": "c", "sql_table": "c", "data_source": "test",
+            SlayerDataset.model_validate({"name": "c", "source": "c", "data_source": "test",
                                         "fields": [{"name": "team", "datatype": "String", "element_type": "Integer"}]})
 
     def test_nested_element_type_rejected(self) -> None:
@@ -235,13 +235,13 @@ class TestEligibility:
         assert _names_the_list_type(msg), msg
 
     def test_save_time_allowed_aggregations(self) -> None:
-        raw = {"name": "c", "sql_table": "c", "data_source": "test", "fields": [
+        raw = {"name": "c", "source": "c", "data_source": "test", "fields": [
             {"name": "skills", "datatype": "Array", "element_type": "String", "allowed_aggregations": ["sum"]}]}
         with pytest.raises(ValueError, match="skills"):
             SlayerDataset.model_validate(raw)
 
     def test_count_is_an_allowed_aggregation(self) -> None:
-        SlayerDataset(name="c", sql_table="c", data_source="test", fields=[
+        SlayerDataset(name="c", source="c", data_source="test", fields=[
             DatasetField(name="skills", datatype=DataType.ARRAY, element_type=DataType.STRING, allowed_aggregations=["count"])])
 
     async def test_null_test(self, engine) -> None:
@@ -268,9 +268,9 @@ GRIDS = ("CREATE TABLE grids (id INTEGER, grid INTEGER[][])", "INSERT INTO grids
 
 
 def _grids_dataset() -> SlayerDataset:
-    return SlayerDataset(name="grids", sql_table="grids", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="grid", datatype=DataType.ARRAY, element_type=DataType.OPAQUE)])
+    return SlayerDataset(name="grids", source="grids", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="grid", datatype=DataType.ARRAY, element_type=DataType.OPAQUE)], primary_key=['id'])
 
 
 class TestOpaqueElements:
@@ -352,7 +352,7 @@ async def _reingest(ds: DatasourceConfig, tmp: str, stored: SlayerDataset) -> Sl
 
 
 def _stored(*fields: DatasetField) -> SlayerDataset:
-    return SlayerDataset(name="contractors", sql_table="contractors", data_source="test",
+    return SlayerDataset(name="contractors", source="contractors", data_source="test",
                        fields=[DatasetField(name="id", datatype=DataType.INTEGER), *fields])
 
 
@@ -524,9 +524,9 @@ SKILLS_SQL = "SELECT id, skills FROM contractors"
 
 
 def _dev_skills(skills: dict[str, Any], *, data_source: str = "test") -> SlayerDataset:
-    return SlayerDataset.model_validate({"name": "dev_skills", "sql": SKILLS_SQL, "data_source": data_source,
-                                       "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                                                   {"name": "skills", **skills}]})
+    return SlayerDataset.model_validate({"name": "dev_skills", "source": SKILLS_SQL, "data_source": data_source,
+                                       "fields": [{"name": "id", "datatype": "Integer"},
+                                                   {"name": "skills", **skills}], "primary_key": ['id']})
 
 
 def _skills(dataset: Optional[SlayerDataset]) -> DatasetField:
@@ -583,7 +583,7 @@ class TestSqlModeElementType:
         assert (_skills(loaded).datatype, _skills(loaded).element_type) == (DataType.ARRAY, DataType.OPAQUE)
 
     def test_snowflake_re_inference_applies(self) -> None:
-        model = SlayerDataset.model_validate({"name": "tagged", "sql": "SELECT id, tags FROM t", "data_source": "sf",
+        model = SlayerDataset.model_validate({"name": "tagged", "source": "SELECT id, tags FROM t", "data_source": "sf",
                                             "fields": [{"name": "id", "datatype": "Integer"},
                                                         {"name": "tags", "datatype": "Array"}]})
         updated, retyped = retyped_sql_fields(model, lists={"tags": ResultList(element_type=DataType.INTEGER,
@@ -608,21 +608,21 @@ class TestMCPSqlModeElementType:
         with _duckdb_file(*LIVE) as (ds, tmp):
             storage = YAMLStorage(base_dir=os.path.join(tmp, "store"))
             await storage.save_datasource(ds)
-            await storage.save_dataset(SlayerDataset(name="contractors", sql_table="contractors", data_source="test",
-                                                 fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)]))
+            await storage.save_dataset(SlayerDataset(name="contractors", source="contractors", data_source="test",
+                                                 fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id']))
             yield create_mcp_server(storage=storage, _seed_help=False), storage
 
     async def test_create_model_canonicalises_sql_mode(self) -> None:
         async with self._server() as (server, storage):
             await _mcp(server, name="create_dataset", arguments={
-                "name": "dev_skills", "data_source": "test", "sql": SKILLS_SQL,
+                "name": "dev_skills", "data_source": "test", "source": SKILLS_SQL,
                 "fields": [{"name": "id", "datatype": "Integer"}, {"name": "skills", "datatype": "Array"}]})
             assert _skills(await storage.get_dataset("dev_skills")).element_type is DataType.OPAQUE
 
     async def test_create_model_refuses_a_table_backed_list(self) -> None:
         async with self._server() as (server, storage):
             out = await _mcp(server, name="create_dataset", arguments={
-                "name": "raw_skills", "data_source": "test", "sql_table": "contractors",
+                "name": "raw_skills", "data_source": "test", "source": "contractors",
                 "fields": [{"name": "id", "datatype": "Integer"}, {"name": "skills", "datatype": "Array"}]})
             assert "skills" in out, out
             assert "element_type" in out, out
@@ -631,7 +631,7 @@ class TestMCPSqlModeElementType:
     async def test_edit_model_canonicalises_sql_mode(self) -> None:
         async with self._server() as (server, storage):
             await storage.save_dataset(_dev_skills(_array("String")).model_copy(update={"fields": [
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)]}))
+                DatasetField(name="id", datatype=DataType.INTEGER)]}))
             await _mcp(server, name="edit_dataset", arguments={
                 "dataset_name": "dev_skills", "fields": [{"name": "skills", "datatype": "Array"}]})
             assert _skills(await storage.get_dataset("dev_skills")).element_type is DataType.OPAQUE

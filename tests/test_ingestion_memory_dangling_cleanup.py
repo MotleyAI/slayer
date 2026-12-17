@@ -58,12 +58,12 @@ async def storage() -> AsyncIterator[StorageBackend]:
         await s.save_dataset(
             SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="mydb",
                 fields=[
-                    DatasetField(name="id", expression="id", primary_key=True),
+                    DatasetField(name="id", expression="id"),
                     DatasetField(name="amount", expression="amount"),
-                ],
+                ], primary_key=['id'],
             )
         )
         yield s

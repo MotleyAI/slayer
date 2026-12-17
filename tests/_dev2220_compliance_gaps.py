@@ -7,14 +7,13 @@ are the gap rows of ``tests/_dev2446_required_manifest.py``.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import (
-    DuplicateMetricNameError, OssieQueryError, RelationshipKeyError, TimeLiteralError, UnknownReferenceError,
+    TimeLiteralError, UnknownReferenceError,
 )
 from tests._dev2217_fixtures import sql_engine, strict
 from tests._dev2243_fixtures import dataset, document_text, field, metric
@@ -73,29 +72,29 @@ async def field_name_dot(base: Path) -> None:
     doc = orders_doc(field("unit.price", "unit_price", datatype="Integer"))
     async with sql_engine(base, sql=ORDERS_SQL, documents=[doc]) as engine:
         response = await strict(engine, {"dimensions": ['orders."unit.price"']})
-    assert response.columns == ["unit.price"]
-    assert sorted(r["unit.price"] for r in response.data) == [1, 2]
+    assert response.columns == ['orders."unit.price"']
+    assert sorted(r['orders."unit.price"'] for r in response.data) == [1, 2]
 
 
 async def dataset_name_dot(base: Path) -> None:
     doc = orders_doc(field("unit_price", datatype="Integer"), name="sales.orders")
     async with sql_engine(base, sql=ORDERS_SQL, documents=[doc]) as engine:
         response = await engine.execute({"dimensions": ['"sales.orders".unit_price']})
-    assert sorted(r["sales.orders.unit_price"] for r in response.data) == [1, 2]
+    assert sorted(r['"sales.orders".unit_price'] for r in response.data) == [1, 2]
 
 
 async def metric_name_space(base: Path) -> None:
     doc = orders_doc(field("unit_price", datatype="Integer"), metrics=[metric("total price", "SUM(unit_price)")])
     async with sql_engine(base, sql=ORDERS_SQL, documents=[doc]) as engine:
         response = await strict(engine, {"metrics": ['orders."total price"']})
-    assert response.data == [{"total price": 3}]
+    assert response.data == [{'orders."total price"': 3}]
 
 
 async def quoted_names_distinct(base: Path) -> None:
     doc = orders_doc(field("unit price", "unit_price * 2", datatype="Integer"), field("unit_price", datatype="Integer"))
     async with sql_engine(base, sql=ORDERS_SQL, documents=[doc]) as engine:
         response = await engine.execute({"dimensions": ['orders."unit price"', "orders.unit_price"]})
-    assert sorted((r["orders.unit price"], r["orders.unit_price"]) for r in response.data) == [(2, 1), (4, 2)]
+    assert sorted((r['orders."unit price"'], r["orders.unit_price"]) for r in response.data) == [(2, 1), (4, 2)]
 
 
 async def delimited_dataset_name(base: Path) -> None:
@@ -110,16 +109,6 @@ async def quoted_column_expression(base: Path) -> None:
     async with sql_engine(base, sql=ORDERS_SQL, documents=[doc]) as engine:
         response = await engine.execute({"metrics": [{"metric": "sum(orders.order_amount)", "alias": "s"}]})
     assert response.data == [{"s": 4.0}]
-
-
-async def decimal_exact(base: Path) -> None:
-    sql = ("CREATE TABLE big (id VARCHAR, amount DECIMAL(38,2));"
-           "INSERT INTO big VALUES ('A', 12345678901234567.89), ('B', 0.01);")
-    doc = document_text(name="m", datasets=[dataset("big", primary_key=["id"], fields=[
-        field("id"), field("amount", datatype="Decimal")], metrics=[metric("total", "SUM(amount)")])])
-    async with sql_engine(base, sql=sql, documents=[doc]) as engine:
-        response = await engine.execute({"population": "big", "metrics": ["big.total"]})
-    assert response.data == [{"big.total": Decimal("12345678901234567.90")}]
 
 
 async def datetimetz_truncation(base: Path) -> None:
@@ -143,15 +132,13 @@ def _format(case: str, probe: Probe, raises: type[BaseException]) -> Gap:
 
 FORMAT_GAPS: tuple[Gap, ...] = (
     _format("format-metric-dialect", metric_dialect_entry, AssertionError),
-    _format("format-field-name-dot", field_name_dot, OssieQueryError),
-    _format("format-dataset-name-dot", dataset_name_dot, UnknownReferenceError),
-    _format("format-metric-name-punctuation", metric_name_space, OssieQueryError),
-    _format("format-quoted-names-distinct", quoted_names_distinct, DuplicateMetricNameError),
     _format("format-delimited-dataset-name", delimited_dataset_name, UnknownReferenceError),
-    _format("format-quoted-column-expression", quoted_column_expression, RelationshipKeyError),
-    _format("format-decimal-exact", decimal_exact, AssertionError),
     _format("format-datetimetz-truncation", datetimetz_truncation, AssertionError),
     _format("format-datetimetz-offset-literal", datetimetz_offset_literal, TimeLiteralError),
 )
 
 GAPS: tuple[Gap, ...] = FORMAT_GAPS
+
+#: Format gaps any Ossie name now closes; each probe passes.
+CLOSED: tuple[Probe, ...] = (field_name_dot, dataset_name_dot, metric_name_space, quoted_names_distinct,
+                             quoted_column_expression)

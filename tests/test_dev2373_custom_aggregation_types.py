@@ -103,7 +103,7 @@ class TestDeclaredDatatype:
 
     def test_an_invalid_declared_datatype_is_refused_at_save(self) -> None:
         raw: dict[str, Any] = {
-            "name": "orders", "data_source": DS, "sql_table": "orders",
+            "name": "orders", "data_source": DS, "source": "orders",
             "fields": [{"name": "flag", "datatype": "Boolean"}],
             "aggregations": [{"name": "trues", "expression": "COUNT(CASE WHEN {value} THEN 1 END)", "datatype": "Bogus"}],
         }
@@ -125,7 +125,7 @@ class TestDeclaredDatatype:
             server = create_mcp_server(storage=storage)
             try:
                 blocks = cast(Any, await server.call_tool(name="create_dataset", arguments={
-                    "name": "orders", "sql_table": "orders", "data_source": DS,
+                    "name": "orders", "source": "orders", "data_source": DS,
                     "fields": [{"name": "flag", "datatype": "Boolean"}], "aggregations": [aggregation]})).content
             finally:
                 await getattr(server, "_slayer_engine").aclose()
@@ -140,7 +140,7 @@ class TestDeclaredDatatype:
             server = create_mcp_server(storage=storage)
             try:
                 await server.call_tool(name="create_dataset", arguments={
-                    "name": "orders", "sql_table": "orders", "data_source": DS,
+                    "name": "orders", "source": "orders", "data_source": DS,
                     "fields": [{"name": "flag", "datatype": "Boolean"}], "aggregations": [aggregation]})
             finally:
                 await getattr(server, "_slayer_engine").aclose()
@@ -187,15 +187,15 @@ _NUMERIC = (BOOL, INT, DOUBLE)
 
 def _facts(*aggregations: Aggregation) -> SlayerDataset:
     return SlayerDataset(
-        name="facts", sql_table="facts", data_source=DS, default_time_dimension="at",
+        name="facts", source="facts", data_source=DS, default_time_dimension="at",
         fields=[
-            DatasetField(name="id", datatype=INT, primary_key=True),
+            DatasetField(name="id", datatype=INT),
             DatasetField(name="flag", datatype=BOOL),
             DatasetField(name="qty", datatype=INT),
             DatasetField(name="price", datatype=DOUBLE),
             DatasetField(name="label", datatype=DataType.STRING),
             DatasetField(name="at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         aggregations=list(aggregations),
     )
 
@@ -203,7 +203,7 @@ def _facts(*aggregations: Aggregation) -> SlayerDataset:
 async def _described_as_planned(model: SlayerDataset, custom: set[str]) -> dict[str, Optional[DataType]]:
     """``<agg>(<column>)`` → its described type, each checked equal to the planner's; ``custom`` runs over numbers."""
     planned: dict[str, DataType] = {}
-    for col in (c for c in model.fields if not c.primary_key):
+    for col in (c for c in model.fields if c.name not in model.primary_key):
         assert col.datatype is not None
         aggs = set(DEFAULT_AGGREGATIONS_BY_TYPE[col.datatype]) | (custom if col.datatype in _NUMERIC else set())
         for agg in sorted(aggs):

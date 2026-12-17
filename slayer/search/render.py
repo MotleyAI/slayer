@@ -46,6 +46,7 @@ from slayer.core.models import (
 from slayer.core.ossie_content import AIContext, AIContextObject, ai_instructions
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.vocabulary import name_twins
+from slayer.core.names import entity_reference, spelled_name
 from slayer.memories.models import Memory
 from slayer.ontology.use import Annotations
 from slayer.search.concepts import dataset_concept_lines, field_concept_lines
@@ -145,6 +146,19 @@ def render_datasource_pair(
 # ---------------------------------------------------------------------------
 
 
+def _source_and_key_lines(dataset: SlayerDataset) -> list[str]:
+    lines: list[str] = []
+    if dataset.source_table() is not None:
+        lines.append(f"source: {dataset.source}")
+    if (query := dataset.source_query()) is not None:
+        # Non-named child: the SQL block in full.
+        lines.append(f"SQL block: {query}")
+    if dataset.primary_key:
+        lines.append(f"Primary key: {', '.join(dataset.primary_key)}")
+    lines += [f"Unique key: {', '.join(key)}" for key in dataset.unique_keys]
+    return lines
+
+
 def render_dataset_text(*, dataset: SlayerDataset, concepts: Annotations | None = None) -> str:
     """Dataset doc: own metadata, non-named children in full, named children
     by name + kind only, then its ontology concepts."""
@@ -154,11 +168,7 @@ def render_dataset_text(*, dataset: SlayerDataset, concepts: Annotations | None 
     if dataset.description:
         lines.append(f"Description: {dataset.description}")
     lines.extend(ai_context_lines(dataset.ai_context))
-    if dataset.sql_table:
-        lines.append(f"sql_table: {dataset.sql_table}")
-    if dataset.sql:
-        # Non-named child: the SQL block in full.
-        lines.append(f"SQL block: {dataset.sql}")
+    lines += _source_and_key_lines(dataset)
     if dataset.source_queries:
         # Non-named child: stage names so a search for the stage name
         # surfaces the parent.
@@ -266,7 +276,7 @@ def render_field_text(*, dataset: SlayerDataset, field: DatasetField, concepts: 
     if field.filter:
         lines.append(f"Filter: {field.filter}")
     lines.extend(_sample_lines(field))
-    if field.primary_key:
+    if field.name in dataset.primary_key:
         lines.append("Primary key: yes")
     if field.load_warning:
         lines.append(f"Load warning: {field.load_warning}")
@@ -508,7 +518,7 @@ def collect_dataset_entity_pairs(
     *which* entities exist and at which canonical id."""
     if dataset.hidden and not include_hidden:
         return []
-    qualifier = f"{dataset.data_source}.{dataset.name}"
+    qualifier = entity_reference(dataset.data_source, dataset.name)
     out: list[RenderedEntity] = [RenderedEntity(
         canonical_id=qualifier,
         kind="dataset",
@@ -521,7 +531,7 @@ def collect_dataset_entity_pairs(
         if not listed(field) and not include_hidden:
             continue
         out.append(RenderedEntity(
-            canonical_id=f"{qualifier}.{field.name}",
+            canonical_id=f"{qualifier}.{spelled_name(field.name)}",
             kind="field",
             text=render_field_text(dataset=dataset, field=field, concepts=concepts),
             description=field.description,
@@ -532,7 +542,7 @@ def collect_dataset_entity_pairs(
         if metric.name is None or (not listed(metric) and not include_hidden):
             continue
         out.append(RenderedEntity(
-            canonical_id=f"{qualifier}.{metric.name}",
+            canonical_id=f"{qualifier}.{spelled_name(metric.name)}",
             kind="metric",
             text=render_metric_text(dataset=dataset, metric=metric),
             description=metric.description,
@@ -541,7 +551,7 @@ def collect_dataset_entity_pairs(
         ))
     for aggregation in dataset.aggregations:
         out.append(RenderedEntity(
-            canonical_id=f"{qualifier}.{aggregation.name}",
+            canonical_id=f"{qualifier}.{spelled_name(aggregation.name)}",
             kind="aggregation",
             text=render_aggregation_text(dataset=dataset, aggregation=aggregation),
             description=aggregation.description,

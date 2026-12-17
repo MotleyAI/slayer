@@ -36,12 +36,12 @@ EV = TableSpec(
 
 def ev_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="ev", sql_table="ev", data_source="test", default_time_dimension="ts",
+        name="ev", source="ev", data_source="test", default_time_dimension="ts",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="ts", datatype=DataType.DATETIME),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

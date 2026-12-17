@@ -90,7 +90,7 @@ class TestProducerInterningStability:
     def _attach(self, *, alias_hint: str, relation: str = "r") -> RegroupAttachPlan:
         return RegroupAttachPlan(
             producer_plan=PlannedQuery(source_relation=relation, render_source_dataset=SlayerDataset(
-                name="orders", sql_table=relation, data_source="test")),
+                name="orders", source=relation, data_source="test")),
             alias_hint=alias_hint,
         )
 

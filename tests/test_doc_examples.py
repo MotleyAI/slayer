@@ -147,7 +147,7 @@ class TestExtraction:
 
     def test_placeholders_inside_strings(self) -> None:
         query = {
-            "population": {"name": "m", "data_source": "jaffle_shop", "sql": "SELECT 1 WHERE {? x IN ({stores}) ?}"},
+            "population": {"name": "m", "data_source": "jaffle_shop", "source": "SELECT 1 WHERE {? x IN ({stores}) ?}"},
             "metrics": ["count(orders.*)"],
             "filter": ["orders.order_total >= {floor}"],
         }

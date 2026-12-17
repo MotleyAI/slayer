@@ -31,8 +31,8 @@ LENGTHS = {1: 2, 2: 1, 3: None}
 
 def tags_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="tags", sql_table="tags", data_source=data_source,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="codes", datatype=DataType.STRING)],
+        name="tags", source="tags", data_source=data_source,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="codes", datatype=DataType.STRING)], primary_key=['id'],
     )
 
 
@@ -287,14 +287,14 @@ CASTS_COLUMN_CASES: list[tuple[str, dict[int, Any]]] = [
 
 def casts_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="casts", sql_table="casts", data_source=data_source,
+        name="casts", source="casts", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="qty", datatype=DataType.INTEGER),
             DatasetField(name="d", datatype=DataType.FLOAT, db_type="DECIMAL(10,3)"),
             DatasetField(name="s", datatype=DataType.STRING),
             DatasetField(name="r", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
