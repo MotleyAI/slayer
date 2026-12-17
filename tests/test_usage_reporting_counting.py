@@ -3,21 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import datetime
 import gc
 import json
 import os
-import socket
-import threading
 import warnings
 import weakref
-from collections.abc import Generator
 from types import SimpleNamespace
 
 import pyarrow.flight as fl
 import pytest
-import uvicorn
 from fastapi.testclient import TestClient
 from mcp import ClientSession
 from mcp.client import Client
@@ -51,6 +46,7 @@ from tests._usage_reporting_helpers import (
     wait_until,
 )
 from tests._jaffle_wire import FLIGHT_QUERY, PG_QUERY, jaffle_fixtures, pg_session
+from tests._mcp_http_helpers import served, sse_session
 from tests.pg_facade.test_connection import (
     _bind,
     _describe,
@@ -280,25 +276,9 @@ def test_rest_mount_requests_not_counted_as_rest(store: str, started) -> None:
     assert usage_keys(show(), surface="rest") == set()
 
 
-@contextlib.contextmanager
-def _serve(app) -> Generator[str, None, None]:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    assert wait_until(lambda: server.started, timeout=30)
-    try:
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        server.should_exit = True
-        thread.join(timeout=10)
-
-
 async def test_mounted_mcp_tool_call_counted_as_mcp_not_rest(store: str, started) -> None:
     app = create_app(storage=YAMLStorage(base_dir=store))
-    with _serve(app) as url:
+    with served(app) as url:
         async with sse_client(f"{url}/mcp/sse") as (read, write):
             async with ClientSession(read, write, client_info=Implementation(name="cursor", version="1.4.0")) as session:
                 await session.initialize()
@@ -306,6 +286,30 @@ async def test_mounted_mcp_tool_call_counted_as_mcp_not_rest(store: str, started
     end_process()
     report = show()
     assert usage(report, "mcp:list_datasources")["ok"] == 1
+    assert usage_keys(report, surface="rest") == set()
+
+
+async def test_streamable_http_query_counted_once_as_mcp(store: str, started) -> None:
+    info = Implementation(name="claude-code", version="2.3.1")
+    with served(create_app(storage=YAMLStorage(base_dir=store))) as url:
+        async with Client(f"{url}/mcp", mode="legacy", client_info=info) as client:
+            await client.list_tools()
+            await client.call_tool("query", {"query": _QUERY})
+    end_process()
+    report = show()
+    assert usage(report, "mcp:query") == {"ok": 1, "errors": {}}
+    assert usage_keys(report, surface="rest") == set()
+    assert report["mcp_clients"] == [{"client": "claude-code", "major": 2, "sessions": 1}]
+
+
+async def test_sse_query_counted_once_as_mcp(store: str, started) -> None:
+    with served(create_app(storage=YAMLStorage(base_dir=store))) as url, warnings.catch_warnings():
+        warnings.simplefilter("ignore", FutureWarning)
+        async with sse_session(url) as session:
+            await session.call_tool("query", {"query": _QUERY})
+    end_process()
+    report = show()
+    assert usage(report, "mcp:query") == {"ok": 1, "errors": {}}
     assert usage_keys(report, surface="rest") == set()
 
 
@@ -465,7 +469,7 @@ async def _sse_session(url: str, *, queries: list[dict], concurrent: bool = Fals
 
 
 async def test_equal_sessions_share_a_row(store: str, started) -> None:
-    with _serve(create_app(storage=YAMLStorage(base_dir=store))) as url:
+    with served(create_app(storage=YAMLStorage(base_dir=store))) as url:
         await _sse_session(url, queries=[_QUERY])
         await _sse_session(url, queries=[_QUERY])
     end_process()
@@ -473,7 +477,7 @@ async def test_equal_sessions_share_a_row(store: str, started) -> None:
 
 
 async def test_differing_sessions_get_their_own_rows(store: str, started) -> None:
-    with _serve(create_app(storage=YAMLStorage(base_dir=store))) as url:
+    with served(create_app(storage=YAMLStorage(base_dir=store))) as url:
         await _sse_session(url, queries=[_QUERY])
         await _sse_session(url, queries=[_QUERY, _QUERY, _FAILING_QUERY])
     end_process()
@@ -481,7 +485,7 @@ async def test_differing_sessions_get_their_own_rows(store: str, started) -> Non
 
 
 async def test_concurrent_sessions_on_the_mounted_endpoint(store: str, started) -> None:
-    with _serve(create_app(storage=YAMLStorage(base_dir=store))) as url:
+    with served(create_app(storage=YAMLStorage(base_dir=store))) as url:
         await asyncio.gather(
             _sse_session(url, queries=[_QUERY] * 3, concurrent=True),
             _sse_session(url, queries=[_QUERY] * 3, concurrent=True),
@@ -509,7 +513,7 @@ async def test_ended_sessions_release_live_state_and_keep_totals(
         created.append(weakref.ref(self))
 
     monkeypatch.setattr(Connection, "__init__", tracked_init)
-    with _serve(create_app(storage=YAMLStorage(base_dir=store))) as url:
+    with served(create_app(storage=YAMLStorage(base_dir=store))) as url:
         for _ in range(12):
             await _sse_session(url, queries=[_QUERY])
         assert len(created) == 12
