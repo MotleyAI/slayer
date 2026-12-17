@@ -35,6 +35,13 @@ from tests._rank_direction_fixtures import RANK_DESC
 DESC = ", direction='desc'"
 BARE = "rank(sum(sales.amount))"
 FILLED = "rank(sum(sales.amount), direction='desc')"
+#: Calls carrying ``order_by=``, which the fill-in never rewrites.
+ORDER_BY_CALLS = [
+    "rank(order_by=[desc(sum(amount)), asc(city)])",
+    "dense_rank(\n    order_by=[desc(sum(amount))],\n    partition_by=region\n)",
+    "iif(rank(order_by=[desc(sum(amount))], partition_by=region) <= 3, 'top', 'rest')",
+    "rank(order_by = desc(sum(amount)))",
+]
 
 
 def _model_dict(*, measures: list[dict], version: Any = 12, **extra) -> dict:
@@ -138,6 +145,18 @@ class TestRewrite:
     def test_untouched(self, formula):
         assert _migrated_formula(formula) == formula
 
+    @pytest.mark.parametrize("formula", ORDER_BY_CALLS)
+    def test_order_by_calls_untouched(self, formula):
+        assert _migrated_formula(formula) == formula
+
+    @pytest.mark.parametrize(("formula", "want"), [
+        (f"{ORDER_BY_CALLS[0]} + {BARE}", f"{ORDER_BY_CALLS[0]} + {FILLED}"),
+        ("rank(order_by=[asc(rank(sum(amount))), asc(city)])",
+         "rank(order_by=[asc(rank(sum(amount), direction='desc')), asc(city)])"),
+    ])
+    def test_bare_call_beside_or_inside_an_order_by_call_is_filled(self, formula, want):
+        assert _migrated_formula(formula) == want
+
     def test_rank_inside_a_string_is_untouched_while_double_equals_is_canonicalised(self):
         assert _migrated_formula("iif(region == 'rank(x)', 1, 0)") == "iif(region = 'rank(x)', 1, 0)"
 
@@ -204,6 +223,31 @@ def _assert_query_filled(q: SlayerQuery) -> None:
     assert q.main_time_dimension == FILLED
 
 
+def _order_by_query_dict(version: int = 4) -> dict:
+    """A query stored at ``version`` with ``order_by=`` calls in every Mode-B field and one bare ``rank(``."""
+    k = keys_for(entity="SlayerQuery", version=version)
+    alias = "name" if k.query_metric_text == "formula" else "alias"
+    return {
+        "version": version,
+        k.population: "sales",
+        "dimensions": ["sales.region", "sales.city", {k.dimension_text: ORDER_BY_CALLS[1], alias: "rk"}],
+        k.query_metrics: [ORDER_BY_CALLS[0], {k.query_metric_text: ORDER_BY_CALLS[2], alias: "top"}, BARE],
+        k.query_filter: [f"{ORDER_BY_CALLS[3]} <= 3"],
+        "order": [{k.order_field: ORDER_BY_CALLS[0], "direction": "asc"}],
+        "time_dimensions": [{k.time_field: ORDER_BY_CALLS[1], "granularity": "month"},
+                            {k.time_field: BARE, "granularity": "month"}],
+    }
+
+
+def _assert_order_by_untouched(q: SlayerQuery) -> None:
+    expr = next(d for d in q.dimensions or [] if getattr(d, "name", None) == "rk")
+    assert expr.field == ORDER_BY_CALLS[1]
+    assert [m.metric for m in q.metrics or []] == [ORDER_BY_CALLS[0], ORDER_BY_CALLS[2], FILLED]
+    assert q.filters == [f"{ORDER_BY_CALLS[3]} <= 3"]
+    assert (q.order or [])[0].raw_expression == ORDER_BY_CALLS[0]
+    assert [td.field for td in q.time_dimensions or []] == [ORDER_BY_CALLS[1], FILLED]
+
+
 class TestStoredQuery:
     def test_old_query_every_field(self):
         _assert_query_filled(SlayerQuery.model_validate(_query_dict(version=4)))
@@ -230,6 +274,14 @@ class TestStoredQuery:
         mem = Memory.model_validate({"version": 2, "id": "m1", "learning": "x", "query": _query_dict(version=4)})
         assert mem.query is not None
         _assert_query_filled(mem.query)
+
+    def test_order_by_calls_untouched_in_every_field(self):
+        _assert_order_by_untouched(SlayerQuery.model_validate(_order_by_query_dict()))
+
+    def test_order_by_calls_untouched_in_a_memory_query(self):
+        mem = Memory.model_validate({"version": 2, "id": "m1", "learning": "x", "query": _order_by_query_dict()})
+        assert mem.query is not None
+        _assert_order_by_untouched(mem.query)
 
 
 # --------------------------------------------------------------------------- #

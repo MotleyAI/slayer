@@ -1,6 +1,6 @@
 ## 1. Tests (pr-tests stage)
 
-- [ ] 1.1 Ask the user's approval, before editing, to align the existing tests that pin the behaviour this change
+- [x] 1.1 Ask the user's approval, before editing, to align the existing tests that pin the behaviour this change
       replaces, naming each file and what changes. Known: `tests/test_rank_direction.py`
       (`test_ntile_and_percent_rank_reject_direction`, the `ntile` / `percent_rank` `direction=` rows of
       `TestImporterParity.test_parse_is_pure_syntax_and_the_binder_judges`, and the assertions reading `direction` from
@@ -8,20 +8,20 @@
       `test_ntile_keeps_no_direction`, and the `("direction", canonical) in got.kwargs` check);
       `tests/_rank_direction_fixtures.py` (`rank_windows` asserts only `ntile` has later order terms). Grep for more
       before asking; verify by listing each in the approval request.
-- [ ] 1.2 Write failing tests for every scenario of the `queries/transforms` delta's new requirement "Rank-family
+- [x] 1.2 Write failing tests for every scenario of the `queries/transforms` delta's new requirement "Rank-family
       transforms take several sort keys", on SQLite and DuckDB, with expectations derived from the DEV-1847 fixture
       rows (`tests/_dev1847_fixtures.py`); verify they fail for the missing feature, not for setup errors.
-- [ ] 1.3 Write failing tests for the modified "Rank-family ordering direction" scenarios (`direction=` on `ntile` /
+- [x] 1.3 Write failing tests for the modified "Rank-family ordering direction" scenarios (`direction=` on `ntile` /
       `percent_rank`, identity with the `order_by=` and default spellings) and the "Rank-family NULL inputs rank NULL"
       scenarios (NULL first key, NULL later key both directions, tsql NULL placement with two keys); verify they fail.
-- [ ] 1.4 Write failing stored-upgrade tests: `order_by=` calls left byte-identical in every persisted Mode-B field,
+- [x] 1.4 Write failing stored-upgrade tests: `order_by=` calls left byte-identical in every persisted Mode-B field,
       nested and multi-line, beside a bare `rank(` that is filled in; verify they fail.
-- [ ] 1.5 Write failing naming tests for the `queries/measure-naming` delta, asserting the parse-tree name and the
+- [x] 1.5 Write failing naming tests for the `queries/measure-naming` delta, asserting the parse-tree name and the
       bound-key name agree; verify they fail.
-- [ ] 1.6 Add multi-key golden SQL baselines for postgres, sqlite, duckdb, tsql and bigquery (two keys, each
+- [x] 1.6 Add multi-key golden SQL baselines for postgres, sqlite, duckdb, tsql and bigquery (two keys, each
       direction; first key guarded, later key with explicit NULL placement), extending
       `tests/test_rank_direction_golden_sql.py`; verify the new cases fail before the implementation.
-- [ ] 1.7 Codex-review the tests against the plan (`reviewers.codex`); fold or reject each finding with the user.
+- [x] 1.7 Codex-review the tests against the plan (`reviewers.codex`); fold or reject each finding with the user.
 
 ## 2. Key and binding
 

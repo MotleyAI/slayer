@@ -206,7 +206,7 @@ class TestKeywordArguments:
         assert isinstance(parse_expr("rank(sum(amount), direction = 'desc')"), TransformCall)
         key = bound("rank(sum(amount), direction = 'desc')")
         assert isinstance(key, TransformKey)
-        assert dict(key.kwargs)["direction"] == "desc"
+        assert key.descending == (True,)
 
     def test_comparison_inside_scalar_call(self) -> None:
         parsed = parse_expr("sum(iif(status = 'paid', amount, 0))")
