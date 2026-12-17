@@ -64,7 +64,7 @@
 - [x] 8.3 `docs/osi/osi_export.md` and `docs/database-support.md`: SQLite's decimal text, ClickHouse's widening, BigQuery `NUMERIC`, and the Trino and SQL Server scale cut past 38 digits.
 - [x] 8.4 `docs/interfaces/pg-facade.md` and `docs/interfaces/flight-sql.md`: the wire mappings and Flight's nine-digit rounding.
 - [x] 8.5 `docs/reference/graphql.md`: `sum` and `max` over `Decimal`.
-- [ ] 8.6 State the behaviour changes for the release notes in the PR description: a fractional literal is `Decimal`; the Postgres-wire and Flight types of a `Decimal` column.
+- [x] 8.6 State the behaviour changes for the release notes in the PR description: a fractional literal is `Decimal`; the Postgres-wire and Flight types of a `Decimal` column.
 
 ## 9. Gates
 
