@@ -149,8 +149,8 @@ Inside a dataset definition the dataset is implied:
 - **A relationship can be followed in [either direction](datasets.md#bidirectional-traversal).**
 - **An aggregation reads the dataset it names**, whatever the population. See
   [Cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics).
-- **A result column is named after the reference, with the path as you wrote it.** `stores.regions.name` and
-  `orders.stores.regions.name` are two columns. `sum(orders.order_total)` returns as `orders.order_total_sum`. An
+- **A result column is named after the reference as written,** with each name spelled as declared and each hop by
+  its relationship name. `stores.regions.name` and `orders.stores.regions.name` are still two columns. `sum(orders.order_total)` returns as `orders.order_total_sum`. An
   `alias` replaces the name.
 
 ### Aggregation syntax
@@ -297,7 +297,8 @@ A pattern is a string literal or a `{variable}`. It can use literal characters, 
 | `json_value(x, '$.a[0].b')` | One scalar from JSON text or a JSON column, as text. NULL when the path is missing or holds an object, an array or a JSON null. |
 | `json_value(x, '$.a' RETURNING type)` | The same, converted to `INT`, `DOUBLE`, `BOOLEAN`, `DATE`, `TIMESTAMP` or `TEXT`. |
 | `x -> 'a' ->> 'b'`, `x ->> '$.a.b'` | The same read as text, with arrows. A chain ends with `->>`. |
-| `json_extract`, `json_extract_scalar`, `json_extract_path_text`, `jsonb_extract_path_text` | Other spellings of `json_value`. |
+| `json_extract(x, path)`, `json_extract_scalar(x, path)` | Other spellings of `json_value`. |
+| `json_extract_path_text(x, 'a', 'b')`, `jsonb_extract_path_text` | The text at a path given as separate keys, not a `$` path. |
 
 A path is `$` followed by `.key`, `."quoted key"` and `[n]` steps.
 
@@ -331,7 +332,7 @@ Ossie's names for library functions work too, with the same result.
 | `DATEADD(unit, n, ts)` | `date_add(ts, n, unit)` |
 | `TIMESTAMP_NTZ '…'` | `TIMESTAMP '…'` |
 
-`TO_DATE` and `TO_TIMESTAMP` read ISO text. A format argument must be an ISO format, such as `'YYYY-MM-DD'`.
+`TO_DATE` and `TO_TIMESTAMP` read ISO text. A format argument is accepted only when the text is a string literal, and only as an ISO format: `'YYYY-MM-DD'`, or for `TO_TIMESTAMP` also `'YYYY-MM-DD HH24:MI:SS'`.
 
 ### Date and time functions
 
@@ -351,7 +352,7 @@ A part or unit is a string, in any case. Units of `date_diff` and `date_add`: `s
 | Part | Value |
 |------|-------|
 | `year`, `quarter`, `month`, `day`, `hour`, `minute`, `second` | The calendar part. |
-| `week` | ISO week number. |
+| `week` | ISO week number. Pair it with `iso_year`, not `year`. |
 | `iso_year` | The year the ISO week belongs to. |
 | `day_of_week` | Monday = 1 … Sunday = 7. |
 | `dow` | Sunday = 0 … Saturday = 6. |
@@ -363,12 +364,12 @@ Other spellings of `date_part`:
 
 - `extract(part from ts)`, and the part as a bare word: `date_part(MONTH, ts)`.
 - A function for each part: `year(ts)`, `quarter(ts)`, `month(ts)`, `week(ts)`, `day(ts)`, `hour(ts)`, `minute(ts)`,
-  `second(ts)`, `dow(ts)`.
+  `second(ts)`, `dow(ts)` (unless the dataset declares an aggregation named `dow`).
 - These aliases, as a part and as a function: `isodow` for `day_of_week`, `doy` and `dayofyear` for `day_of_year`,
   `isoyear` for `iso_year`, `isoweek`, `iso_week` and `weekofyear` for `week`, `dayofmonth` and `day_of_month` for
   `day`.
-- `dayofweek` means `day_of_week`, as a part only. `weekday` is not accepted, because databases number it
-  differently.
+- `dayofweek` means `day_of_week`, as a part only. `weekday` is not accepted as a part, because databases number
+  it differently.
 
 `ts + INTERVAL '7 days'` and `ts - interval(1, 'week')` are spellings of `date_add`. An interval has one unit.
 
@@ -394,7 +395,7 @@ for each database.
 ### String matching
 
 `=`, `<`, `IN` and `LIKE` follow the collation of the database column, so their case sensitivity depends on the
-database. SQLite's `LIKE` is always case-sensitive. `ILIKE` and the regex `'i'` flag ignore case. `starts_with`,
+database. In a query, SQLite's `LIKE` is case-sensitive; in dataset SQL it keeps SQLite's own case-insensitive `LIKE`. `ILIKE` and the regex `'i'` flag ignore case. `starts_with`,
 `ends_with`, `contains`, `instr`, `replace` and `split_part` always match exactly, case included.
 
 In a `LIKE` or `ILIKE` pattern, `%` matches any text and `_` one character. A backslash before `%`, `_` or `\`
@@ -405,11 +406,12 @@ makes it literal.
 - **NULL spreads through `concat`, `||`, `greatest` and `least`.** One NULL argument makes the result NULL. Wrap the
   argument in `coalesce`, or use `concat_ws`, which skips NULLs.
 - **A field value outside a function's domain gives NULL, not an error**: `ln` of 0, `sqrt` of a negative number,
-  `div` by 0. `/` by zero is NULL too. A literal outside the domain is rejected.
-- **`date_diff` counts boundaries, not elapsed time.** From January 31 to February 1 is 1 month. `week` is the ISO
-  week, so pair it with `iso_year`, not `year`.
+  `div` by 0. `/` by zero is NULL too. A function call with a literal outside its domain, such as `ln(0)`, is rejected.
+- **`date_diff` counts boundaries, not elapsed time.** From January 31 to February 1 is 1 month. `week` counts the
+  Mondays crossed, and `week_sunday` the Sundays.
 - <a id="null-inside-an-in-list"></a>**`NULL` is not accepted in an `in` list.** Test it separately:
   `orders.status not in ('refunded', 'cancelled') and orders.status is not null`.
-- **`now()`, `current_date()` and `current_time()` read the database's clock.** Relative time points such as
-  `'last month'` read the clock of the machine SLayer runs on. Queries that use the three functions are not
-  [cached](query-cache.md).
+- **Without a query `time_zone`, `now()`, `current_date()` and `current_time()` read the database's clock;** with
+  one, they read SLayer's clock in that zone. Relative time points such as `'last month'` always read SLayer's clock.
+  A query that uses `now()` or `current_time()` is never [cached](query-cache.md), and neither is one that uses
+  `current_date()` without a `time_zone`.
