@@ -359,3 +359,11 @@ def test_ingested_quoted_column_reads_itself_exactly() -> None:
         IntrospectedColumn(name="foo", type=DataType.INTEGER, quoted=True), IntrospectedColumn(name="bar", type=DataType.INTEGER)])
     assert [(c.name, c.expression, c.physical_name, c.physical_quoted) for c in model.fields] == [
         ("foo", '"foo"', "foo", True), ("bar", "bar", "bar", False)]
+
+
+@pytest.mark.parametrize("dialect", ["mysql", "tsql"])
+def test_ingested_mixed_case_table_reads_back_on_its_dialect(dialect: str) -> None:
+    """A fresh ingest reads its dialect-quoted ``source`` with that dialect's quotes."""
+    model = _fields_to_dataset(name="t", data_source=DS, sql_table="SYS.t_upper", dialect=get_dialect(dialect),
+                               fields=[IntrospectedColumn(name="id", type=DataType.INTEGER)])
+    assert model.source_table() == "SYS.t_upper"

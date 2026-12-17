@@ -319,8 +319,9 @@ def _dataset() -> SlayerDataset:
 
 
 def _keyed_fields() -> list[DatasetField]:
-    """A replacement field list keeping the relationship's key field."""
-    return [DatasetField.model_validate({"name": n, "datatype": "Integer"}) for n in ("customer_id", "only")]
+    """A replacement field list keeping the primary key's and the relationship's key fields."""
+    return [DatasetField.model_validate({"name": n, "datatype": "Integer"})
+            for n in ("order_id", "customer_id", "only")]
 
 
 def _query() -> SlayerQuery:
@@ -541,5 +542,5 @@ class TestAttributes:
         assert dataset.fields == only
         assert_one_future_naming(caught, "fields")
         dumped = dataset.model_dump(mode="json")
-        assert [f["name"] for f in dumped["fields"]] == ["customer_id", "only"]
+        assert [f["name"] for f in dumped["fields"]] == ["order_id", "customer_id", "only"]
         assert "columns" not in dumped

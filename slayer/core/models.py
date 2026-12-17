@@ -278,6 +278,8 @@ def ai_context_json(value: Any) -> Any:
 AiContext = Annotated[OSIAIContext | None, PlainSerializer(ai_context_json)]
 #: Ossie's ``nonportable_extensions``: ``{vendor_name, data}`` entries of other vendors.
 Extensions = list[dict[str, Any]] | None
+_AI_CONTEXT_DOC = "Ossie's context for AI agents: a string or an object."
+_EXTENSIONS_DOC = "Other vendors' entries, kept as written."
 
 
 class _Owner:
@@ -409,8 +411,8 @@ class DatasetField(DatasetPart):
     )
     description: str | None = None
     label: str | None = Field(default=None, description="The display label (Ossie `display_name`).")
-    ai_context: AiContext = Field(default=None, description="Ossie's context for AI agents: a string or an object.")
-    nonportable_extensions: Extensions = Field(default=None, description="Other vendors' entries, kept as written.")
+    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC)
+    nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     hidden: bool = Field(default=False, description="Left out of listings; still queryable. Not access control.")
     group_labels: list[str] | None = Field(default=None, description="UI groups, such as folders.")
     default_aggregation: DefaultAggregation | None = Field(
@@ -1014,8 +1016,8 @@ class DatasetMetric(MetricBase, DatasetPart):
     desired_direction: DesiredDirection | None = Field(default=None, description="Whether a higher value is better.")
     description: str | None = None
     datatype: DataType | None = None
-    ai_context: AiContext = Field(default=None, description="Ossie's context for AI agents: a string or an object.")
-    nonportable_extensions: Extensions = Field(default=None, description="Other vendors' entries, kept as written.")
+    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC)
+    nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     meta: dict[str, Any] | None = None
     load_warning: str | None = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
 
@@ -1405,8 +1407,8 @@ class DatasetRelationship(DatasetPart):
     name: str | None = None
     # Optional human/agent metadata; additive, so no schema-version bump needed.
     description: str | None = None
-    ai_context: AiContext = Field(default=None, description="Ossie's context for AI agents: a string or an object.")
-    nonportable_extensions: Extensions = Field(default=None, description="Other vendors' entries, kept as written.")
+    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC)
+    nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     meta: dict[str, Any] | None = None
     # Runtime-only: a query object's local aliases of this edge.
     _aliases: tuple[str, ...] = PrivateAttr(default=())
@@ -1578,8 +1580,8 @@ class SlayerDataset(DatasetPart):
     unique_keys: list[list[str]] = Field(
         default_factory=list,
         description="Further sets of fields unique on each row, each of one field or several.")
-    ai_context: AiContext = Field(default=None, description="Ossie's context for AI agents: a string or an object.")
-    nonportable_extensions: Extensions = Field(default=None, description="Other vendors' entries, kept as written.")
+    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC)
+    nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     query_variables: dict[str, Any] = Field(default_factory=dict)
     data_source: str = ""
     fields: list[DatasetField] = Field(default_factory=list)
@@ -1607,27 +1609,40 @@ class SlayerDataset(DatasetPart):
             stored = in_stored_document()
             with converted_document(stored=stored) as (spellings, owned):
                 if is_dict:
-                    # Fresh input converts before migrating (a v1 shape migrates in the new keys), stored after.
-                    if not stored:
-                        table = vocabulary.held_table(data)
-                        data = vocabulary.dataset(data, spellings)
-                    data = _migrate_schema(entity="SlayerModel", data=data)
-                    table = table or vocabulary.held_table(data)
-                    data = cls.known_keys(vocabulary.dataset(data, spellings), spellings,
-                                          dataset=name if isinstance(name, str) else None)
-                    data = _taken_key_flags(data, spellings, explicit=explicit)
+                    data, table = cls._converted_input(data, spellings, stored=stored, explicit=explicit)
                 dataset = handler(data)
                 if is_dict:
                     dataset._deprecated_inputs = spellings.report()
-                if table is not None and dataset.source is not None and table.strip() == dataset.source:
-                    dataset._table = table.strip()
-                if given is not None and not stored:
-                    dataset._given = given
-                if owned and spellings.dropped:
-                    dataset._unknown_stored_keys = UnknownStoredKeyWarning(
-                        dataset=dataset.name, paths=list(dict.fromkeys(spellings.dropped)))
-                    warnings.warn(SlayerUnknownStoredKeyWarning(dataset._unknown_stored_keys), stacklevel=2)
+                dataset._keep_input_state(table=table, given=None if stored else given, spellings=spellings,
+                                          owned=owned)
         return dataset
+
+    @classmethod
+    def _converted_input(cls, data: dict[str, Any], spellings: Spellings, *, stored: bool,
+                         explicit: frozenset[str]) -> tuple[dict[str, Any], str | None]:
+        """``data`` in the current keys, with the SLayer table name it gave, if any. Fresh input converts before
+        migrating (a v1 shape migrates in the new keys), stored after."""
+        name = data.get("name")
+        table: str | None = None
+        if not stored:
+            table = vocabulary.held_table(data)
+            data = vocabulary.dataset(data, spellings)
+        data = _migrate_schema(entity="SlayerModel", data=data)
+        table = table or vocabulary.held_table(data)
+        data = cls.known_keys(vocabulary.dataset(data, spellings), spellings,
+                              dataset=name if isinstance(name, str) else None)
+        return _taken_key_flags(data, spellings, explicit=explicit), table
+
+    def _keep_input_state(self, *, table: str | None, given: dict[str, Any] | None, spellings: Spellings,
+                          owned: bool) -> None:
+        if table is not None and self.source is not None and table.strip() == self.source:
+            self._table = table.strip()
+        if given is not None:
+            self._given = given
+        if owned and spellings.dropped:
+            unknown = UnknownStoredKeyWarning(dataset=self.name, paths=list(dict.fromkeys(spellings.dropped)))
+            self._unknown_stored_keys = unknown
+            warnings.warn(SlayerUnknownStoredKeyWarning(unknown), stacklevel=3)
 
     @property
     def unknown_stored_keys(self) -> UnknownStoredKeyWarning | None:

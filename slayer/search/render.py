@@ -138,6 +138,19 @@ def render_datasource_pair(
 # ---------------------------------------------------------------------------
 
 
+def _source_and_key_lines(dataset: SlayerDataset) -> list[str]:
+    lines: list[str] = []
+    if dataset.source_table() is not None:
+        lines.append(f"source: {dataset.source}")
+    if (query := dataset.source_query()) is not None:
+        # Non-named child: the SQL block in full.
+        lines.append(f"SQL block: {query}")
+    if dataset.primary_key:
+        lines.append(f"Primary key: {', '.join(dataset.primary_key)}")
+    lines += [f"Unique key: {', '.join(key)}" for key in dataset.unique_keys]
+    return lines
+
+
 def render_dataset_text(*, dataset: SlayerDataset, concepts: Annotations | None = None) -> str:
     """Dataset doc: own metadata, non-named children in full, named children
     by name + kind only, then its ontology concepts."""
@@ -148,15 +161,7 @@ def render_dataset_text(*, dataset: SlayerDataset, concepts: Annotations | None 
         lines.append(f"Description: {dataset.description}")
     if ai := entity_ai_context_text(dataset):
         lines.append(f"AI context: {ai}")
-    if dataset.source_table() is not None:
-        lines.append(f"source: {dataset.source}")
-    if (query := dataset.source_query()) is not None:
-        # Non-named child: the SQL block in full.
-        lines.append(f"SQL block: {query}")
-    if dataset.primary_key:
-        lines.append(f"Primary key: {', '.join(dataset.primary_key)}")
-    for key in dataset.unique_keys:
-        lines.append(f"Unique key: {', '.join(key)}")
+    lines += _source_and_key_lines(dataset)
     if dataset.source_queries:
         # Non-named child: stage names so a search for the stage name
         # surfaces the parent.

@@ -600,11 +600,14 @@ class DbtToSlayerConverter:
                 if e.type == "foreign" and e.expr and not is_base_field_sql(e.expr)
             ],
         )
+        if sql_table is not None:
+            dataset_source = ossie_source(sql_table, dialect=self._sql_dialect)
+        else:
+            dataset_source = query_source(sql_source) if sql_source is not None else None
 
         return SlayerDataset(
             name=sm.name,
-            source=ossie_source(sql_table, dialect=self._sql_dialect) if sql_table is not None
-            else query_source(sql_source) if sql_source is not None else None,
+            source=dataset_source,
             primary_key=[c.name for c in cols if c.name in key_members],
             data_source=self.data_source,
             description=sm.description,

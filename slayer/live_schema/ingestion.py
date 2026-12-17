@@ -546,18 +546,8 @@ def _fields_to_dataset(
     (the primary key only when every member of the reflected ``primary_key`` is a field)."""
     cols: list[DatasetField] = []
     field_of: dict[str, str] = {}
-
-    _INT_FORMAT = NumberFormat(type=NumberFormatType.INTEGER)
-    _FLOAT_FORMAT = NumberFormat(type=NumberFormatType.FLOAT)
-
     for col, field_name in zip(fields, case_distinct_names([_logical_field_name(c.name) for c in fields])):
-        if col.is_float:
-            fmt = _FLOAT_FORMAT
-        elif col.type in _NUMERIC_TYPES:
-            fmt = _INT_FORMAT
-        else:
-            fmt = None
-
+        fmt = _ingested_format(col)
         cols.append(
             DatasetField(
                 name=field_name,
@@ -572,10 +562,8 @@ def _fields_to_dataset(
         )
         field_of[col.name] = field_name
 
-    primary = [field_of[c.name] for c in fields if c.primary_key]
-    unique = [[field_of[n] for n in key] for key in unique_keys if key and all(n in field_of for n in key)]
-    unique = [k for k in unique if k != primary]
-    keys = ([primary] if primary and set(primary_key) <= set(field_of) else []) + unique
+    primary, unique, keys = _ingested_keys(fields, field_of=field_of, unique_keys=unique_keys,
+                                           primary_key=primary_key)
     return SlayerDataset(
         name=name,
         source=ossie_source(sql_table, dialect=dialect) if sql_table is not None else None,
@@ -589,7 +577,23 @@ def _fields_to_dataset(
         hidden=hidden,
         meta=meta,
         description=description,
-    )
+    ).read_on(dialect)
+
+
+def _ingested_format(col: IntrospectedColumn) -> NumberFormat | None:
+    if col.is_float:
+        return NumberFormat(type=NumberFormatType.FLOAT)
+    return NumberFormat(type=NumberFormatType.INTEGER) if col.type in _NUMERIC_TYPES else None
+
+
+def _ingested_keys(fields: list[IntrospectedColumn], *, field_of: dict[str, str], unique_keys: Sequence[Sequence[str]],
+                   primary_key: Sequence[str]) -> tuple[list[str], list[list[str]], list[list[str]]]:
+    """The primary key, the other unique keys, and the keys to record as enforced, in field names."""
+    primary = [field_of[c.name] for c in fields if c.primary_key]
+    unique = [[field_of[n] for n in key] for key in unique_keys if key and all(n in field_of for n in key)]
+    unique = [k for k in unique if k != primary]
+    keys = ([primary] if primary and set(primary_key) <= set(field_of) else []) + unique
+    return primary, unique, keys
 
 
 async def _sqlite_probe_integer_columns(

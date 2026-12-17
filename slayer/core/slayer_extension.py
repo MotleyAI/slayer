@@ -303,22 +303,28 @@ def _version_2(data: dict[str, Any]) -> dict[str, Any]:
         out = spellings.rename(out, {"model": "dataset", "measure": "metric"})
         out["metric"] = vocabulary.metric(out.get("metric"), spellings)
     elif kind == "relationship" and isinstance(out.get("declarations"), list):
-        declarations = [spellings.rename(d, {"model": "dataset", "join": "relationship"}) if isinstance(d, dict) else d
-                        for d in out["declarations"]]
-        out["declarations"] = [
-            {**d, "relationship": vocabulary.relationship(d["relationship"], spellings)}
-            if isinstance(d, dict) and isinstance(d.get("relationship"), dict) else d for d in declarations
-        ]
+        out["declarations"] = _version_2_declarations(out["declarations"], spellings)
     elif kind == "dataset":
-        meta = out.pop("meta", None)  # the payload's own metadata, kept as written
-        out = vocabulary.dataset(out, spellings)
-        out = {**out, "meta": meta} if meta is not None else out
-        if isinstance(out.get("source"), dict):
-            source = {**out["source"], "source_queries": _converted_each(
-                out["source"].get("source_queries"), vocabulary.query, spellings)}
-            out["source"] = {k: v for k, v in source.items() if v is not None and not (k == "filters" and v == [])}
-        out = {k: v for k, v in out.items() if v is not None}
+        out = _version_2_dataset(out, spellings)
     return out
+
+
+def _version_2_declarations(declarations: list[Any], spellings: Spellings) -> list[Any]:
+    renamed = [spellings.rename(d, {"model": "dataset", "join": "relationship"}) if isinstance(d, dict) else d
+               for d in declarations]
+    return [{**d, "relationship": vocabulary.relationship(d["relationship"], spellings)}
+            if isinstance(d, dict) and isinstance(d.get("relationship"), dict) else d for d in renamed]
+
+
+def _version_2_dataset(out: dict[str, Any], spellings: Spellings) -> dict[str, Any]:
+    meta = out.pop("meta", None)  # the payload's own metadata, kept as written
+    out = vocabulary.dataset(out, spellings)
+    out = {**out, "meta": meta} if meta is not None else out
+    if isinstance(out.get("source"), dict):
+        source = {**out["source"], "source_queries": _converted_each(
+            out["source"].get("source_queries"), vocabulary.query, spellings)}
+        out["source"] = {k: v for k, v in source.items() if v is not None and not (k == "filters" and v == [])}
+    return {k: v for k, v in out.items() if v is not None}
 
 
 def renamed_expression_keys(node: Any) -> Any:

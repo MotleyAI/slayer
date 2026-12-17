@@ -345,7 +345,7 @@
    },
    "new": {
     "name": "orders",
-    "sql_table": "public.orders",
+    "source": "public.orders",
     "data_source": "test_ds",
     "fields": [
      {
@@ -389,7 +389,7 @@
    },
    "new": {
     "name": "orders",
-    "sql_table": "public.orders",
+    "source": "public.orders",
     "data_source": "test_ds",
     "fields": [
      {
@@ -730,7 +730,7 @@
    },
    "new": {
     "name": "good_model",
-    "sql": "SELECT id FROM orders",
+    "source": "SELECT id FROM orders",
     "data_source": "livedb",
     "fields": [
      {
@@ -757,7 +757,7 @@
    },
    "new": {
     "name": "bad_model",
-    "sql": "SELECT nope FROM ghosts",
+    "source": "SELECT nope FROM ghosts",
     "data_source": "livedb",
     "fields": [
      {
@@ -784,7 +784,7 @@
    },
    "new": {
     "name": "m",
-    "sql_table": "orders",
+    "source": "orders",
     "data_source": "down",
     "fields": [
      {
