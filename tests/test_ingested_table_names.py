@@ -54,7 +54,7 @@ async def shop(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncGenerator
 async def _qty(storage: YAMLStorage, dataset: str) -> list[Any]:
     async with owned_query_engine(storage=storage) as engine:
         rows = (await engine.execute({"population": dataset, "dimensions": [qualified_reference(dataset, "qty")]})).data
-    return [r[f"{dataset}.qty"] for r in rows]
+    return [r[qualified_reference(dataset, "qty")] for r in rows]
 
 
 async def _drift(storage: YAMLStorage) -> list[Any]:

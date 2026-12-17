@@ -33,7 +33,8 @@ from slayer.core.models import (
     is_base_field_sql,
     physical_column_sql,
 )
-from slayer.core.refs import IDENTIFIER_RE as _IDENTIFIER_RE, functional_agg_text
+from slayer.core.names import IDENTIFIER_RE as _IDENTIFIER_RE
+from slayer.core.refs import functional_agg_text
 from slayer.core.syntax import AggCall, Ref, parse_expr
 from slayer.dbt.entities import EntityRegistry
 from slayer.dbt.filters import _DIMENSION_RE, convert_dbt_filter

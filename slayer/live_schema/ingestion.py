@@ -36,6 +36,7 @@ from slayer.core.models import (
 from slayer.core.relationship_edges import edge_reference
 from slayer.core.names import name_taken
 from slayer.core.query import extract_variable_refs
+from slayer.core.syntax import entity_segments
 from slayer.core.time_spine import default_time_field
 from slayer.core.vocabulary import name_twins
 from slayer.live_schema import schema_drift
@@ -2574,7 +2575,9 @@ async def _entity_ref_exists(
         datasources = set(await storage.list_datasources())
     except Exception:  # noqa: BLE001 — transient
         return None
-    parts = entity.split(".")
+    parts = entity_segments(entity)
+    if parts is None:
+        return False
     head = parts[0]
     if head not in datasources:
         return False

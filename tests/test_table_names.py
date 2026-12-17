@@ -188,7 +188,7 @@ async def test_ingested_name_with_a_space_reads_back(duck: tuple[DatasourceConfi
     await _ingest(datasource=ds, storage=storage, **scope)
     model = await _only_dataset(storage)
     assert model.source_table() == 'sales."order items"'
-    assert [r[f"{model.name}.qty"] for r in await _query(storage, model.name)] == [6]
+    assert [r[qualified_reference(model.name, "qty")] for r in await _query(storage, model.name)] == [6]
     again = await _ingest(datasource=ds, storage=storage, **scope)
     assert [(a.created, a.new_fields) for a in again.additions] == [(False, [])]
     assert again.to_delete == []

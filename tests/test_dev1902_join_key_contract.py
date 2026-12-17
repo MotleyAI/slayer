@@ -133,21 +133,16 @@ class TestSourceSideAtConstruction:
         with pytest.raises(ValueError, match="relationship orders → customers key 'customer_id'"):
             _orders(fk, pairs=[["customer_id", "id"]])
 
-    def test_dotted_key_entry_rejected(self):
-        with pytest.raises(ValueError, match=r"must not contain '\.'"):
-            DatasetRelationship(to="customers", from_columns=["customers.id"], to_columns=["id"])
+    @pytest.mark.parametrize("pair", [["customers.id", "id"], ["customer_id", "c.id"],
+                                      ["cust:id", "id"], ["customer_id", "c:id"]])
+    def test_a_key_entry_names_a_field_of_any_name(self, pair):
+        rel = DatasetRelationship(to="customers", from_columns=[pair[0]], to_columns=[pair[1]])
+        assert rel.column_pairs == [(pair[0], pair[1])]
 
-    @pytest.mark.parametrize("pair", [
-        ["cust:id", "id"], ["customer_id", "c:id"],
-        ["__slayer_k", "id"], ["customer_id", "__slayer_k"],
-    ])
-    def test_other_column_name_rules_apply(self, pair):
+    @pytest.mark.parametrize("pair", [["__slayer_k", "id"], ["customer_id", "__slayer_k"]])
+    def test_a_reserved_key_entry_is_refused(self, pair):
         with pytest.raises(ValueError, match="must not"):
             DatasetRelationship(to="customers", from_columns=[pair[0]], to_columns=[pair[1]])
-
-    def test_dotted_target_entry_rejected(self):
-        with pytest.raises(ValueError, match=r"must not contain '\.'"):
-            DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["c.id"])
 
     def test_model_validate_path_rejects_too(self):
         with pytest.raises(ValueError, match="key 'customer_id'"):

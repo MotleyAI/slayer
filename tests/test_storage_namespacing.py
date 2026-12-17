@@ -290,8 +290,6 @@ class TestListModels:
             "../escape",
             "..",
             "../../etc/passwd",
-            "a/b",
-            "a\\b",
             "",
         ],
     )

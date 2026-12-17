@@ -12,7 +12,9 @@ from pydantic import BaseModel, InstanceOf, ConfigDict
 from slayer.core.enums import DataType, ResultBinding, TypeKind
 from slayer.core.errors import OssieErrorCode, OssieQueryError, QueryTypeError
 from slayer.core.models import SlayerDataset, is_key_set_unique
-from slayer.core.names import NAME_PATTERN, match_name, name_taken, normalized_identifier, qualified_reference, spelled_name
+from slayer.core.names import (
+    is_regular_name, match_name, name_taken, normalized_identifier, qualified_reference, quoted_segment, spelled_name,
+)
 from slayer.core.ossie_conformance import FilterReading, LiteralComparison, is_iso_temporal, read_filter
 from slayer.core.ossie_steps import ossie_step_directions
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, deprecated_inputs_of, query_stages
@@ -64,12 +66,10 @@ class _Query(BaseModel):
 
 def _alias(value: Any) -> Tuple[str, bool]:
     """An alias's name without its quotes and whether it is quoted; raises unless it is one Layer 1 identifier."""
-    if isinstance(value, str) and NAME_PATTERN.fullmatch(value):
+    if isinstance(value, str) and is_regular_name(value):
         return value, False
-    if isinstance(value, str) and len(value) > 2 and value[0] == value[-1] == '"':
-        inner = value[1:-1]
-        if '"' not in inner.replace('""', ""):
-            return inner.replace('""', '"'), True
+    if isinstance(value, str) and (inner := quoted_segment(value)) is not None:
+        return inner, True
     raise _invalid(f"the alias {value!r} is not an identifier; write a regular identifier or a double-quoted one")
 
 
@@ -617,7 +617,7 @@ def _columns(query: _Query, judged: _Judged, model: _Model) -> List[_Column]:
             normalized = normalized_identifier(name, quoted=entry.alias_quoted)
         else:
             name, sql_name = expression, target.name
-            normalized = ".".join(normalized_identifier(s, quoted=not NAME_PATTERN.fullmatch(s))
+            normalized = ".".join(normalized_identifier(s, quoted=not is_regular_name(s))
                                   for s in _declared_segments(target))
         out.append(_Column(name=name, expression=expression, sql_name=sql_name, alias=alias, normalized=normalized))
     return out

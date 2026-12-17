@@ -23,7 +23,8 @@ from slayer.core.models import DatasetField, DatasetRelationship, DatasetMetric,
 from slayer.core.vocabulary import query_source
 from slayer.core.query import render_probe_text
 from slayer.core.syntax import metric_dependency_problems
-from slayer.core.refs import IDENTIFIER_RE, functional_agg_text
+from slayer.core.names import IDENTIFIER_RE
+from slayer.core.refs import functional_agg_text
 from slayer.cube.extends import flatten_cube_extends, flatten_view_extends
 from slayer.cube.fold import fold_cube
 from slayer.cube.filter_params import (

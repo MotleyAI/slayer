@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._dev2220_compliance_gaps import GAPS, Gap
+from tests._dev2220_compliance_gaps import CLOSED, GAPS, Gap, Probe
 
 
 @pytest.mark.parametrize("gap", [
@@ -14,6 +14,11 @@ from tests._dev2220_compliance_gaps import GAPS, Gap
 ])
 async def test_gap_has_ossies_behaviour(tmp_path: Path, gap: Gap) -> None:
     await gap.probe(tmp_path)
+
+
+@pytest.mark.parametrize("probe", CLOSED, ids=[p.__name__ for p in CLOSED])
+async def test_a_closed_format_gap_holds(tmp_path: Path, probe: Probe) -> None:
+    await probe(tmp_path)
 
 
 def test_gap_ids_are_unique() -> None:

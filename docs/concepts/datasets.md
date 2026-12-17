@@ -68,6 +68,11 @@ the faithful object name: an object named `reports__patient__drug` becomes a
 dataset named `reports__patient__drug`, and `a__b` and `a_b` are distinct datasets.
 Only the `__slayer_` prefix is reserved for SLayer-internal identifiers.
 
+A dataset, field, metric or relationship name may be any non-empty string, spaces, dots, colons, double quotes,
+non-ASCII letters, keywords and a leading digit included. A reference double-quotes a name that is not a regular
+identifier, a double quote inside it written twice: `"My Orders"."Order Total"`, `orders."x.y"`, `orders."1st"`. A
+field whose expression is one such quoted column (`expression: '"Order Total"'`) reads that source column.
+
 ## Keys
 
 A dataset declares its keys by field name, as Ossie does: `primary_key` lists the fields identifying each row, and
@@ -108,7 +113,7 @@ A field is the unit of structure on the dataset. The same field entry can serve 
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `name` | string | Yes | — | Unique within the dataset. Must not contain `.` or `:`; the `__slayer_` prefix is reserved. `__` is otherwise allowed |
+| `name` | string | Yes | — | Unique within the dataset. Any non-empty string; the `__slayer_` prefix is reserved |
 | `description` | string | No | — | Clarifies meaning for agents and users |
 | `ai_context` | string or object | No | — | [Agent context](#agent-context): a string, or `{instructions, synonyms, examples}` |
 | `dimension` | object | No | — | Ossie's `{is_time}`: the field's [time role](#the-time-role); unset follows its datatype |

@@ -53,7 +53,7 @@ def test_reserved_field_name_warns_and_still_queries(tmp_path: Path) -> None:
     rest = client.post("/query", json={"population": "orders", "dimensions": ["orders.\"not\""],
                                        "order": [{"field": "orders.\"not\"", "direction": "asc"}]})
     assert rest.status_code == 200, rest.text
-    assert [r["orders.not"] for r in rest.json()["data"]] == ["open", "paid", "refund"]
+    assert [r['orders."not"'] for r in rest.json()["data"]] == ["open", "paid", "refund"]
 
 
 def test_a_field_that_needs_a_variable_graphql_cannot_name_gets_no_warning(tmp_path: Path) -> None:

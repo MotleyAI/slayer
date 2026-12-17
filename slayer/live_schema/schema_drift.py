@@ -27,6 +27,7 @@ from slayer.core import probes
 from slayer.core.enums import (
     DataType, NUMERIC_DATATYPES, PRE_2_0_DATATYPES, TEMPORAL_DATATYPES, pre_2_0_datatype, stored_datatype,
 )
+from slayer.core.field_expression import unquoted_identifier
 from slayer.core.models import (
     DatasetField,
     DatasourceConfig,
@@ -35,7 +36,6 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.query import QueryDimension, SlayerQuery, extension_dataset_names
-from slayer.core.refs import IDENTIFIER_RE
 from slayer.core.time_spine import default_time_field
 from slayer.core.vocabulary import attribute_used, name_twins, old_keywords
 from slayer.core.warnings import BrokenDependentWarning
@@ -62,7 +62,9 @@ from slayer.sql.field_expansion import resolve_ref_target
 from slayer.engine.extensions import QueryScope, query_scopes
 from slayer.engine.stage_ordering import set_stand_ins
 from slayer.engine.statement_reads import RelationshipRead, StatementReads
+from slayer.core.names import qualified_reference, spelled_name
 from slayer.core.syntax import (
+    name_segments,
     AggCall,
     DottedRef,
     ParsedExpr,
@@ -563,9 +565,8 @@ def sql_dataset_retype_findings(
 
 
 def _is_bare_identifier(s: str | None) -> bool:
-    if not s:
-        return False
-    return IDENTIFIER_RE.match(s.strip()) is not None
+    """Whether ``s`` names one source column, bare or double-quoted."""
+    return bool(s) and unquoted_identifier(s) is not None
 
 
 # Pure diff functions
@@ -800,17 +801,17 @@ def diff_sql_dataset(
 # Reference extraction helpers (sqlglot AST + expression AST)
 
 
-def _extract_field_refs_from_sql(sql: str) -> list[tuple[str | None, str]]:
-    """All ``(qualifier, column_name)`` refs in a SQL expression; ``qualifier`` is None for bare identifiers, else the full dotted relationship path (``__`` never split)."""
+def _extract_field_refs_from_sql(sql: str) -> list[tuple[tuple[str, ...] | None, str]]:
+    """All ``(qualifiers, column_name)`` refs in a SQL expression; ``qualifiers`` is None for bare identifiers, else the
+    relationship path's segments (``__`` never split)."""
     try:
         parsed = sqlglot.parse_one(sql)
     except Exception:
         return []
-    refs: list[tuple[str | None, str]] = []
+    refs: list[tuple[tuple[str, ...] | None, str]] = []
     for col in parsed.find_all(exp.Column):
-        parts = [p.name for p in col.parts]
-        qualifier = ".".join(parts[:-1]) if len(parts) > 1 else None
-        refs.append((qualifier, parts[-1]))
+        parts = tuple(p.name for p in col.parts)
+        refs.append((parts[:-1] or None, parts[-1]))
     return refs
 
 
@@ -824,8 +825,8 @@ def _parsed_ref_name(node: Ref | DottedRef | AggCall) -> str | None:
             return None
         node = source
     if isinstance(node, Ref):
-        return node.name
-    return ".".join(node.parts)
+        return spelled_name(node.name)
+    return qualified_reference(*node.parts)
 
 
 def _walk_ref_names(parsed: ParsedExpr):
@@ -880,14 +881,14 @@ def _filter_refs_dsl(filter_str: str) -> list[str]:
 def _walk_alias_to_target_dataset(
     *,
     source_dataset: SlayerDataset,
-    table_alias: str,
+    table_alias: tuple[str, ...],
     datasets_by_name: dict[str, SlayerDataset],
 ) -> SlayerDataset | None:
     """Resolve a Mode-A qualifier to its terminal joined dataset; exact-matched then walked as a chain of exact hops (never ``__``-split), None if any hop fails."""
-    if table_alias in (source_dataset.name, ""):
+    if table_alias in ((source_dataset.name,), ()):
         return source_dataset
     return resolve_ref_target(
-        qualifiers=tuple(table_alias.split(".")),
+        qualifiers=table_alias,
         source_dataset=source_dataset,
         datasets_by_name=datasets_by_name,
     )
@@ -900,12 +901,12 @@ def _resolve_dotted_ref_to_dataset(
     datasets_by_name: dict[str, SlayerDataset],
 ) -> tuple[SlayerDataset | None, str | None]:
     """Resolve a dotted ref (``customers.regions.name``) to ``(target_dataset, leaf)``; bare refs return ``(source_dataset, ref)``."""
-    if "." not in dotted_ref:
-        return source_dataset, dotted_ref
-    prefix, leaf = dotted_ref.rsplit(".", 1)
+    *prefix, leaf = name_segments(dotted_ref)
+    if not prefix:
+        return source_dataset, leaf
     target = _walk_alias_to_target_dataset(
         source_dataset=source_dataset,
-        table_alias=prefix,
+        table_alias=tuple(prefix),
         datasets_by_name=datasets_by_name,
     )
     return target, leaf
@@ -1039,7 +1040,7 @@ _FramedRef = tuple[str | None, str]
 def _resolved(ref: str, *, scope: QueryScope, root: str | None) -> tuple[str, list[OrientedRelationship]] | None:
     """The dataset ``ref``'s hops reach from ``root`` (default: the stage source) and the edges walked, or None."""
     start = scope.datasets.get(root) if root is not None else scope.host
-    hops = ref.split(".")[:-1]
+    hops = list(name_segments(ref)[:-1])
     if root is None:
         resolved = scope.resolve_reference(hops)
     else:
@@ -1055,7 +1056,7 @@ def _attribute_ref_to_base(*, ref: str, base_name: str, scope: QueryScope, root:
     resolved = _resolved(ref, scope=scope, root=root)
     if resolved is None:
         return None
-    return ref.rsplit(".", 1)[-1] if _terminal_base(resolved[0], scope=scope) == base_name else None
+    return name_segments(ref)[-1] if _terminal_base(resolved[0], scope=scope) == base_name else None
 
 
 def _ref_edges(*, ref: str, scope: QueryScope, root: str | None = None) -> list[OrientedRelationship]:
@@ -1087,7 +1088,7 @@ def _definition_refs(field: DatasetField | DatasetMetric) -> list[str]:
     if isinstance(field, DatasetMetric):
         return sorted(_metric_expression_refs(field.text))
     sqls = [s for s in (field.definition_sql, field.filter) if s is not None]
-    return [f"{q}.{c}" if q else c for sql in sqls for q, c in _extract_field_refs_from_sql(sql)]
+    return [qualified_reference(*(q or ()), c) for sql in sqls for q, c in _extract_field_refs_from_sql(sql)]
 
 
 def _extension_field(dataset: SlayerDataset | None, name: str) -> DatasetField | DatasetMetric | None:
@@ -1101,7 +1102,7 @@ def _field_definition_refs(ref: _FramedRef, *, scope: QueryScope) -> list[_Frame
     """The refs inside the extension field ``ref`` names, each spelled from the dataset that owns the field."""
     root, text = ref
     resolved = _resolved(text, scope=scope, root=root)
-    field = _extension_field(scope.datasets.get(resolved[0]), text.rsplit(".", 1)[-1]) if resolved is not None else None
+    field = _extension_field(scope.datasets.get(resolved[0]), name_segments(text)[-1]) if resolved is not None else None
     if resolved is None or field is None:
         return []
     return [(resolved[0], r) for r in _definition_refs(field)]
@@ -1109,7 +1110,7 @@ def _field_definition_refs(ref: _FramedRef, *, scope: QueryScope) -> list[_Frame
 
 def _stage_dependency_refs(*, stage: SlayerQuery, scope: QueryScope) -> list[_FramedRef]:
     """Every ref ``stage`` reads: its own, its INNER restrictions, and those inside the extension fields they reach."""
-    refs: list[_FramedRef] = [(None, r) for r in [*_stage_refs(stage), *(".".join(p) for p in scope.inner_refs)]]
+    refs: list[_FramedRef] = [(None, r) for r in [*_stage_refs(stage), *(qualified_reference(*p) for p in scope.inner_refs)]]
     pending = list(refs) if stage.extensions else []
     while pending:
         new = [r for r in _field_definition_refs(pending.pop(), scope=scope) if r not in refs]
@@ -1316,7 +1317,7 @@ class _CascadeState:
 
 def _field_ref_targets_dropped(
     *,
-    table_alias: str | None,
+    table_alias: tuple[str, ...] | None,
     ref_col: str,
     dataset: SlayerDataset,
     state: _CascadeState,
@@ -1327,7 +1328,7 @@ def _field_ref_targets_dropped(
         vanished = state.vanished.get(dataset.name, set())
         return any(c.name in dropped and c.reads_physical_column and c.physical_name == ref_col
                    and (c.is_physical_reader or c.name in vanished) for c in dataset.fields), dataset
-    if table_alias == dataset.name:
+    if table_alias == (dataset.name,):
         return ref_col in state.cascadable(dataset.name), dataset
     target = _walk_alias_to_target_dataset(
         source_dataset=dataset,

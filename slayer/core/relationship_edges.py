@@ -11,8 +11,9 @@ from slayer.core.enums import RelationshipCardinality, JoinType, invert_cardinal
 from slayer.core.errors import QueryExtensionError
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token, orient_relationship
 from slayer.core import vocabulary
+from slayer.core.names import check_name
 from slayer.core.models import (
-    DatasetRelationship, SlayerDataset, _check_relationship_keys, _validate_dataset_name, check_relationship_key_lists,
+    DatasetRelationship, SlayerDataset, _check_relationship_keys, check_relationship_key_lists,
 )
 
 __all__ = [
@@ -263,7 +264,7 @@ def is_addressable(*, dataset: SlayerDataset, relationship: DatasetRelationship)
 def is_valid_edge_name(name: str) -> bool:
     """Whether ``name`` passes the dataset-name identifier rules edge names follow."""
     try:
-        _validate_dataset_name(name, "Relationship")
+        check_name(name, label="Relationship name")
     except ValueError:
         return False
     return bool(name)

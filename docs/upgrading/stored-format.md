@@ -88,8 +88,12 @@ with a `stored_upgrade_needed` warning, and a load writes nothing. Saving such a
 - **One export rule.** `slayer export-osi` exports every dataset's stored Ossie keys as stored. A document dataset
   carrying a SLayer row filter now exports as a query `source` returning only the rows where the filter holds, where 2.0
   copied its document verbatim.
-- **Names are stored as written.** A dataset, field, metric or relationship whose name SLayer cannot reference yet
-  (one holding `.` or `:`) loads inert with a warning instead of making its document unloadable.
+- **Names are stored as written.** Any name loads and is referenced double-quoted; only one starting with the
+  reserved `__slayer_` loads inert with a warning instead of making its document unloadable.
+- **Keys of non-regular names are quoted.** A result key or stage column of a name that is not a regular identifier
+  keeps the name as written: `customers."Full Name"` where SLayer returned `customers.Full_Name`, `orders."1st_max"`
+  where it returned `orders.e_1st_max`. A query reading an old key keeps working with a deprecation warning until
+  SLayer 3.0; stored queries and memories are upgraded silently.
 
 ## Relationship cardinality
 
