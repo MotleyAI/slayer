@@ -232,9 +232,9 @@ class _OrderedTransforms(BaseModel):
     query_grain: Grain
     #: Each time dimension's bucket, by itself and by the field it buckets.
     buckets: Dict[ValueKey, TimeTruncKey]
-    active_bucket: Optional[TimeTruncKey]
     witness: Callable[[ValueKey, Grain], Optional[ValueKey]]
-    root: Optional[str]
+    active_bucket: Optional[TimeTruncKey] = None
+    root: Optional[str] = None
 
     def settle(self, key: ValueKey) -> ValueKey:
         rebuilt = cast(ValueKey, key.map_children(self.settle))
@@ -251,20 +251,28 @@ class _OrderedTransforms(BaseModel):
         operand = transform_operand_grain(read.input, query_grain=self.query_grain, active_bucket=self.active_bucket)
         check_order_keys_in_operand_grain(transform=read, grain=operand, root=self.root, witness=self.witness)
         series = read.partition_keys if read.partition_written else None
-        stepped = read.op in CALENDAR_STEPPED_TRANSFORMS
         if is_bucket and calendar.axis in operand:
-            strays = [m for m in operand if series is not None and m != calendar.axis and m not in series]
-            if stepped:
-                check_calendar_series(transform=read, strays=strays)
-                return reversed_calendar_step(calendar) if read.descending[0] else calendar
-            if not strays and not read.descending[0] and not read.nulls_first[0]:
-                return calendar
+            stepped = self._calendar(read, calendar=calendar, operand=operand, series=series)
+            if stepped is not None:
+                return stepped
         else:
             check_series_holds_cells(
                 transform=read, one_cell=series is None and not any(o in operand for o in read.order))
         if read.op == "time_shift":
             check_cell_shift_unit(unit=dict(read.kwargs).get("granularity"))
         return over_cells(read, cells=self._cells(read, operand=operand, series=series))
+
+    @staticmethod
+    def _calendar(
+        read: TransformKey, *, calendar: TransformKey, operand: Grain, series: Optional[Grain],
+    ) -> Optional[ValueKey]:
+        """``read``, ordered by one time bucket of its operand grain, as its calendar form; ``None`` when it steps
+        over cells."""
+        strays = [m for m in operand if series is not None and m != calendar.axis and m not in series]
+        if read.op in CALENDAR_STEPPED_TRANSFORMS:
+            check_calendar_series(transform=read, strays=strays)
+            return reversed_calendar_step(calendar) if read.descending[0] else calendar
+        return None if strays or read.descending[0] or read.nulls_first[0] else calendar
 
     def _cells(self, key: TransformKey, *, operand: Grain, series: Optional[Grain]) -> CellOrder:
         """``key``'s series and total order: the operand grain's members outside both follow the written keys,

@@ -2433,7 +2433,7 @@ def _time_search_children(key: ValueKey) -> List[ValueKey]:
                 v, (AggregateKey, TransformKey, WindowKey, ArithmeticKey, ScalarCallKey, CastKey))],
         ]
     if isinstance(key, TransformKey):
-        return [key.input]
+        return [key.input, *key.order]
     if isinstance(key, WindowKey):
         return list(key.children())
     if isinstance(key, ArithmeticKey):

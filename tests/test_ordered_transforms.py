@@ -396,6 +396,11 @@ class TestNoTimeDimensionRemedy:
         assert "date_trunc('month', created_at)" in str(info.value)
         assert "order_by=" in str(info.value)
 
+    async def test_an_order_key_with_no_order_of_its_own_is_refused(self) -> None:
+        query = pareto_query(f"cumsum({REVENUE}, order_by=change({REVENUE}), partition_by=[])")
+        with pytest.raises(TimeAxisError, match="change"):
+            await generate(query)
+
     async def test_no_extraction_names_no_date_trunc_remedy(self) -> None:
         query = running_total_query("orders.customer_id")
         with pytest.raises(TimeAxisError) as info:
