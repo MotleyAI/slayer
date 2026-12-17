@@ -1,141 +1,259 @@
 # Saved and Multistage Queries
 
-## Query lists
+A query list is a JSON list of queries that runs as one query. Each query in the list is a stage. Every stage
+except the final one has a `name`, and a later stage reads it by that name, as it would a dataset. The rows of the
+final stage are the result.
 
-Pass a list of queries to `execute()`. Earlier queries are named sub-queries, the last is the main query. Named queries can be referenced by `population` name or joined via `relationships`:
+Use a query list when one aggregation is not enough, for example to average per-customer totals. Save a query or a
+query list as a query-backed dataset to run it again by name.
 
 ```json
 [
   {
-    "name": "monthly",
+    "name": "per_customer",
     "population": "orders",
-    "metrics": ["count(orders.*)", "sum(orders.amount)"],
-    "time_dimensions": [{"field": "orders.created_at", "granularity": "month"}]
+    "dimensions": ["orders.customer_id"],
+    "metrics": [{"metric": "sum(orders.order_total)", "alias": "revenue"}]
   },
   {
-    "population": "monthly",
-    "metrics": ["count(monthly.*)"]
+    "population": "per_customer",
+    "metrics": ["avg(per_customer.revenue)"]
   }
 ]
 ```
 
-This counts how many months exist in the monthly summary. The main query references `"monthly"` by name — a stage name overrides a same-named dataset only within its own query list, never inside stored definitions such as a dataset's stored relationships.
+The first stage returns one row per customer. The final stage returns the average of those totals.
 
-You can also relate named queries to datasets:
+## Examples
+
+Every example runs on the bundled demo (`slayer datasources create demo --ingest`). On the command line, pass a
+list inline or from a file: `slayer query @list.json`.
+
+### Group a stage by a related dataset
+
+A stage keeps a relationship of a dataset it reads when it returns the relationship's key fields as plain
+dimensions. `per_customer` returns `orders.customer_id`, so the final stage can group by a field of `customers`.
 
 ```json
 [
   {
-    "name": "customer_scores",
-    "population": "customers",
-    "dimensions": ["customers.id"],
-    "metrics": ["avg(customers.score)"]
+    "name": "per_customer",
+    "population": "orders",
+    "dimensions": ["orders.customer_id"],
+    "metrics": [{"metric": "sum(orders.order_total)", "alias": "revenue"}]
   },
   {
-    "population": "orders",
-    "extensions": [{"dataset": "orders", "relationships": [{"to": "customer_scores", "from_columns": ["customer_id"], "to_columns": ["id"]}]}],
-    "metrics": ["count(orders.*)", "avg(customer_scores.score_avg)"],
-    "time_dimensions": [{"field": "orders.created_at", "granularity": "month"}]
+    "population": "per_customer",
+    "dimensions": ["customers.loyalty_tier"],
+    "metrics": [{"metric": "avg(per_customer.revenue)", "alias": "avg_revenue"}]
   }
 ]
 ```
 
-The main query's `extensions` entry adds a relationship from `orders` to the named sub-query. Queries can also be saved as permanent datasets — see [Query-backed datasets](datasets.md#query-backed-datasets). `population` names a stored dataset or stage; an inline dataset is rejected — write a query-backed dataset's queries as named stages of the list instead.
+### Join a dataset to a stage
 
-Sibling stages can also reference each other — any non-final stage may use a *prior* named stage as `population`, as `relationships.to`, or in a reference such as `max(z_ev.n)`, so a query list forms a DAG, not just a chain; only the siblings a stage names enter its relationship graph. A stage without a `population` reads a sibling anywhere as it would a dataset with the sibling's rows: a dimension on a sibling makes it a candidate population, and a filter, metric or order key on one never chooses the rows. For example, two parallel rollups feeding a single final stage:
+An [`extensions`](queries.md#query-extensions) entry adds a relationship from `orders` to the stage. The final stage
+then reads the stage's columns as it reads any related dataset's.
 
 ```json
 [
   {
-    "name": "customer_scores",
-    "population": "customers",
-    "dimensions": ["customers.id"],
-    "metrics": ["avg(customers.score)"]
+    "name": "customer_totals",
+    "population": "orders",
+    "dimensions": ["orders.customer_id"],
+    "metrics": [{"metric": "sum(orders.order_total)", "alias": "lifetime"}]
   },
   {
-    "name": "tagged_orders",
     "population": "orders",
-    "extensions": [{"dataset": "orders", "relationships": [{"to": "customer_scores", "from_columns": ["customer_id"], "to_columns": ["id"]}]}],
-    "dimensions": ["customer_scores.score_avg"],
+    "extensions": [
+      {"dataset": "orders", "relationships": [
+        {"to": "customer_totals", "from_columns": ["customer_id"], "to_columns": ["customer_id"]}
+      ]}
+    ],
+    "dimensions": [
+      {"field": "CASE WHEN customer_totals.lifetime > 1000 THEN 'high' ELSE 'low' END", "alias": "spender"}
+    ],
     "metrics": ["count(orders.*)"]
-  },
-  {
-    "population": "tagged_orders",
-    "metrics": ["max(tagged_orders._count)"]
   }
 ]
 ```
 
-A grouped stage is unique on its dimensions, so a relationship onto a sibling stage that covers all of them (here `customer_scores` on `id`) is provably many-to-one and keeps exact per-dimension values. A joined stage's columns keep their flat names: a stage `s` with the dimension `customers.name` is read as `s.customers__name`, and the dotted `s.customers.name` is refused with that flat name as its suggestion.
+### Combine stages with a set query
 
-**Stages inherit edges on pass-through keys.** A stage keeps every relationship of a dataset it reads, in either direction, whose key fields it outputs unchanged (a plain dimension, renamed by an alias or not; never a time bucket, a cast, a computed expression or a metric), so a later stage reaches the related dataset without declaring the relationship again:
-
-```json
-[
-  {"name": "per_customer", "population": "orders", "dimensions": ["customer_id"], "metrics": [{"metric": "sum(amount)", "alias": "revenue"}]},
-  {"population": "per_customer", "dimensions": ["customers.region"], "metrics": [{"metric": "sum(revenue)", "alias": "total"}]}
-]
-```
-
-An inherited edge keeps its name, its target and (for a stored relationship) its join type; its stage side is "one" exactly when the stage's grain is covered by the key, and its target side keeps the source edge's arity, so `per_customer` above is one-to-one with `customers`. An aggregate over a dataset reached through a stage that filters, limits or reads a filtered population counts only the rows tied to a stage row, as through a filtered stored dataset. A relationship the consuming query declares on the stage wins over an inherited one: an identical one is applied once, a same-named one on other keys replaces it, and differently named edges on the same keys stay parallel. Population inference reads a sibling stage or a stored query-backed dataset as this same dataset, its grain a key and its inherited edges included, so a query without `population` over `per_customer.customer_id` and `customers.region` is refused as a tie between the two, as any one-to-one pair is.
-
-**Order doesn't matter for runtime lists.** Stages can be submitted in any order — the engine auto-sorts them topologically so every stage appears after the siblings it references (a reference whose first segment names a relationship of the stage's population reads that relationship, not a same-named sibling). A hop that names a sibling, such as `orders.customer_scores.score_avg`, also references it when no relationship of the dataset the hop leaves has that spelling. The **last entry** of the input list is always the entry point / DAG root (its result is what's returned); only the non-final entries are reordered. Cycles and self-references are rejected with a clear error naming the offending stages. A non-final stage may not reference the root (the root must be the dependency sink). Stages that aren't reachable from the root are accepted as utility sub-queries — they're silently dropped from the emitted SQL.
-
-**Set queries.** Beside query objects, a list takes a set query combining other entries' rows with `union`,
-`intersect` or `except`, as SQL does (`"all": true` keeps duplicates):
+A set query combines the rows of two or more stages with `union`, `intersect` or `except`, as SQL does. This one
+lists customers who have both an order over 100 and a refunded order.
 
 ```json
 [
-  {"name": "clerks", "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": "deptno"}], "filters": ["emp.job = 'CLERK'"]},
-  {"name": "analysts", "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": "deptno"}], "filters": ["emp.job = 'ANALYST'"]},
-  {"operation": "union", "inputs": ["clerks", "analysts"], "order": [{"field": "deptno"}]}
+  {
+    "name": "big",
+    "population": "orders",
+    "dimensions": [{"field": "orders.customer_id", "alias": "customer_id"}],
+    "filters": ["orders.order_total > 100"]
+  },
+  {
+    "name": "refunded",
+    "population": "orders",
+    "dimensions": [{"field": "orders.customer_id", "alias": "customer_id"}],
+    "filters": ["orders.status = 'refunded'"]
+  },
+  {"operation": "intersect", "inputs": ["big", "refunded"], "order": [{"field": "customer_id"}], "limit": 5}
 ]
 ```
 
-Its `inputs` (two or more) combine left to right, matched by position; the result takes the first input's column
-names and each column the inputs' common type. It takes `name`, `order`, `limit` and `offset`, and is the final entry
-or a later stage's `population`, read as a dataset with no relationships.
+### Save a query
 
-`SlayerDataset.source_queries` (stored, YAML-defined) follows the same rules: its stages are ordered by their references, so a stage may read one listed after it.
+A dataset with `source_queries` is a query-backed dataset. `source_queries` holds a query list, and
+`query_variables` gives a default for each `{placeholder}` in it.
 
-**Surface coverage.** Query lists work via every surface:
-
-- Python SDK: `engine.execute(query=[...])` and `SlayerClient.query`/`query_sync`/`sql`/`sql_sync`/`explain`/`explain_sync`/`query_df` all accept `SlayerQuery | dict | list[SlayerQuery | dict] | str` (str = run-by-name).
-- CLI: `slayer query @file.json` — accepts both a single object and a top-level list.
-- MCP: the `query` tool with `query=[...]` (a list of stage objects); the same tool also accepts a dataset name or a single query object.
-- REST: `POST /query` with body `{"queries": [...], "variables": {...}, "dry_run": ..., "explain": ...}` (the single-query body shape is also still accepted).
-
-## Run a saved query by name
-
-If a dataset is **query-backed** (created via `create_dataset_from_query` or saved with `source_queries`), you can run its stored backing query directly:
-
-```python
-await engine.execute("monthly_revenue", variables={"region": "EU"})
+```yaml
+name: customer_revenue
+description: Average revenue per customer by loyalty tier, for orders of one status.
+source_queries:
+  - name: per_customer
+    population: orders
+    dimensions: [orders.customer_id]
+    metrics:
+      - metric: sum(orders.order_total)
+        alias: revenue
+    filters:
+      - "orders.status = '{status}'"
+  - population: per_customer
+    dimensions: [customers.loyalty_tier]
+    metrics:
+      - metric: avg(per_customer.revenue)
+        alias: avg_revenue
+query_variables:
+  status: completed
 ```
 
-This loads the dataset, runs its `source_queries` stages with the merged variables, and returns the final-stage result. Calling `execute(str)` on a non-query-backed dataset raises a clear error directing the user to wrap it in a `SlayerQuery` instead.
+```bash
+slayer datasets create customer_revenue.yaml
+```
 
-REST equivalent: `POST /query` with `{"name": "<dataset>", "variables": {...}}`. Run-by-name also accepts `dry_run`, `explain` and `refine`; query-defining fields (`population`, `metrics`, `dimensions`, `filters`, `time_dimensions`, `order`, `limit`, `offset`) are not allowed next to `name` — put them in `refine`.
+### Run a saved query by name
 
-CLI equivalent: `slayer query <dataset_name> [--refine JSON|@file] [--variables k=v ...] [--dry-run] [--explain]` — when the positional argument doesn't look like JSON (doesn't start with `{` or `[`) and isn't a `@file` reference, it's interpreted as a dataset name.
+Running a query-backed dataset by name runs its stored query list and returns the rows of the final stage.
+`--variables` overrides the saved defaults.
 
-MCP equivalent: `query(query="<dataset>", refine={...}, variables={...}, dry_run=True/False, explain=True/False)` — a bare dataset-name string is run-by-name execution (a non-query-backed name raises the same error as `execute(str)`).
+```bash
+slayer query customer_revenue
+slayer query customer_revenue --variables status=refunded
+```
 
 ### Refining a saved query
 
-`refine` merges extra clauses into the saved query's **final stage**, which then runs exactly as if you had written that merged stage by hand:
+`--refine` merges extra clauses into the final stage of the saved query. The result is the same as if the final
+stage had been saved with those clauses.
 
-```python
-await engine.execute("monthly_revenue", refine={"dimensions": ["orders.region"]})  # extra group-by
-await engine.execute("monthly_revenue", refine={"filters": "orders.amount >= 50"})  # ANDed with the saved filter
-await engine.execute("monthly_revenue", refine={"order": [{"field": "revenue", "direction": "desc"}], "limit": 1})
+```bash
+slayer query customer_revenue --refine '{"filters": "per_customer.revenue > 1000"}'
+slayer query customer_revenue --refine '{"metrics": [{"metric": "count(per_customer.*)", "alias": "customers"}]}'
+slayer query customer_revenue --refine '{"order": [{"field": "avg_revenue", "direction": "desc"}], "limit": 1}'
 ```
 
-- `dimensions` and `metrics` are appended; an entry identical to a saved one (`orders.region`, or its pre-2.0 spelling `region`) collapses, and a same-named entry that differs raises `RefinementConflictError`.
-- `time_dimensions` merge per (field, granularity): a refinement may add a `date_range` or `label` the saved one lacks, but a different value conflicts — narrow a saved window with a filter on the time field instead.
-- `filters` conditions are appended to the saved ones, skipping any the saved filter already has (the merged filter is then a list); `order`, `limit`, `offset`, `main_time_dimension`, `whole_periods_only`, `distinct_dimension_values`, `to_many_handling` and `time_zone` replace the saved value (`{"limit": null}` clears a saved limit, `{"time_zone": null}` a saved zone; a null `to_many_handling` keeps the saved mode).
-- `population`, `name` and `variables` are not refinable; `refine` with a query object or list is an error.
+### Use a saved query as a population
 
-For a multi-stage saved query only the final stage is refined, so it can use only what the earlier stages project: refining `[{"name": "per_customer", ...}, {"population": "per_customer", "metrics": [{"metric": "avg(per_customer.revenue)", "alias": "avg_revenue"}]}]` with `{"dimensions": ["per_customer.region"]}` averages per region, provided `per_customer` projects `region`.
+Another query can name a query-backed dataset as its `population`, like any dataset.
 
-Adding a second granularity of a saved time field (`{"time_dimensions": ["date_trunc('year', orders.ordered_at)"]}` on a monthly query) renames the saved key `orders.ordered_at` to `orders.ordered_at.month`, as in any query with two granularities. A saved query's population is fixed when it is saved (see [Population](queries.md#population)), so a refinement never changes it.
+```json
+{
+  "population": "customer_revenue",
+  "metrics": ["max(customer_revenue.avg_revenue)"]
+}
+```
+
+## Reference
+
+### Query lists
+
+A stage is a query object (see [Query fields](queries.md#query-fields)) or a [set query](#set-queries).
+
+- Every stage except the final one needs a `name`. Names are unique in the list.
+- A stage reads another stage by name: as its `population`, as the `dataset` of an `extensions` entry, as the `to`
+  of a relationship, or in a reference such as `per_customer.revenue`.
+- A stage cannot read itself or the final stage, and stages cannot read each other in a cycle.
+- The order of the stages before the final one does not matter.
+- A stage that the final stage does not need is ignored.
+
+A later stage reads a stage's columns by these names. `s` is the stage's name.
+
+| In the stage | Read as |
+|--------------|---------|
+| An entry with an `alias`, such as `revenue` | `s.revenue` |
+| A dimension of the stage's population, `orders.status` | `s.status` |
+| A dimension of a related dataset, `customers.name` | `s.customers__name` |
+| A time dimension, `orders.ordered_at` | `s.ordered_at` |
+| A metric without an alias, `sum(orders.order_total)` | `s.order_total_sum` |
+| `count(orders.*)` | `s._count` |
+
+### Set queries
+
+| Key | Type | What it does |
+|-----|------|--------------|
+| `operation` | string | `union`, `intersect` or `except`. Required. |
+| `inputs` | list of strings | Names of two or more other stages, combined left to right. Required. |
+| `all` | bool | `true` keeps duplicate rows. Default `false`. |
+| `name` | string | Names the set query, so that a later stage can use it as its `population`. |
+| `order` | list | Sort keys. They name the result's columns. |
+| `limit`, `offset` | int | As in a query. |
+
+The inputs' columns are matched by position. The result takes the column names of the first input.
+
+### Query-backed dataset keys
+
+| Key | Type | What it does |
+|-----|------|--------------|
+| `source_queries` | list | The saved query list. A single query is a list of one. |
+| `query_variables` | object | Default values for the `{placeholder}`s in `source_queries`. |
+
+Saving works out the dataset's fields from the final stage. The MCP `create_dataset` tool saves a query through
+its `query` and `variables` arguments. See [Query-backed datasets](datasets.md#query-backed-datasets).
+
+### Where lists and names are accepted
+
+| Surface | Query list | Saved query by name |
+|---------|------------|---------------------|
+| CLI | `slayer query '[...]'` or `slayer query @list.json` | `slayer query <name>` |
+| MCP `query` tool | `query=[...]` | `query="<name>"` |
+| REST `POST /query` | `{"queries": [...]}` | `{"name": "<name>"}` |
+| [Python](../reference/python-client.md) | a list | a string |
+
+The CLI reads its argument as a dataset name unless it starts with `{` or `[`, or is an `@file`.
+
+Each surface takes these options:
+
+| Option | CLI flag | What it does |
+|--------|----------|--------------|
+| `variables` | `--variables KEY=VALUE` (repeatable) or `--variables-json '{...}'` | [Variable](filters.md#variables) values. They override a stage's own `variables` and the saved defaults. |
+| `refine` | `--refine '{...}'` or `--refine @file` | Clauses merged into the final stage. Only with a saved query's name. |
+| `dry_run` | `--dry-run` | Returns the SQL without running it. |
+| `explain` | `--explain` | Runs the database's `EXPLAIN` on the query. |
+
+On REST, query fields such as `filters` or `limit` are not allowed next to `name`. Put them in `refine`.
+
+### Refinement keys
+
+A refinement takes these query fields, written as in a query. It takes no other field: the saved `population`,
+`extensions` and `variables` stay as they are.
+
+| Key | How it merges |
+|-----|---------------|
+| `dimensions`, `metrics` | Added after the saved entries. An entry equal to a saved one is ignored. |
+| `time_dimensions` | Added after the saved entries. For a saved field and granularity, it can add a `date_range` or `label` that the saved entry lacks. |
+| `filters` | Added to the saved conditions. All of them must hold. |
+| `order`, `limit`, `offset`, `main_time_dimension`, `time_zone` | Replaces the saved value. `null` clears it. |
+| `whole_periods_only`, `distinct_dimension_values`, `to_many_handling` | Replaces the saved value. |
+
+## Worth knowing
+
+- **A stage name wins over a dataset with the same name**, but only for the queries of its own list. Stored
+  relationships still reach the dataset.
+- **A column from a related dataset gets a flat name in a stage.** A stage `s` with the dimension `customers.name`
+  is read as `s.customers__name`, not `s.customers.name`.
+- **A refinement changes the final stage only.** It can read what the final stage can read: the columns of the
+  stages before it and the datasets related to them.
+- **A refinement cannot change a saved entry.** The same name with another expression is an error, and so is another
+  `date_range` on a saved time dimension. To narrow a saved date range, add a filter on the time field.
+- **Adding a second granularity renames the saved column.** Refining a monthly `orders.ordered_at` with a yearly
+  one returns `orders.ordered_at.month` and `orders.ordered_at.year`.

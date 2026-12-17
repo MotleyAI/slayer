@@ -1,146 +1,269 @@
 # Time
 
-The single reference for how SLayer reads time: time points, `date_range`, time buckets, frame bounds, `whole_periods_only`, the time spine, custom granularities and time zones. Date *functions* (`date_part`, `date_diff`, `date_add`, `now()`, `current_date()`) are in [References](references.md#date-and-time-functions).
+SLayer reads time in three places. A time dimension groups rows into buckets of a granularity, such as `month`.
+A `date_range` limits which buckets come back. A string compared with a date or timestamp is a time point: an
+instant, or a period such as `'2025-Q1'` or `'last month'`.
 
-## Time points
+```json
+{
+  "population": "orders",
+  "metrics": ["sum(orders.order_total)"],
+  "time_dimensions": [
+    {"field": "orders.ordered_at", "granularity": "month", "date_range": "last 6 months"}
+  ]
+}
+```
 
-A string compared with a temporal expression — or used as a `date_range` bound — is a **time point**: either an **instant** or a **period** `[start, next_start)`.
+This returns one row for each of the six months before the current one.
+
+Date functions (`date_part`, `date_diff`, `date_add`, `now()`, `current_date()`) are in
+[References](references.md#date-and-time-functions).
+
+## Examples
+
+Every example runs on the bundled demo (`slayer datasources create demo --ingest`).
+
+### Filter by a period
+
+`in` keeps the rows inside the period. The other comparisons also take a period; see
+[Comparisons with a period](#comparisons-with-a-period).
+
+```json
+{
+  "population": "orders",
+  "dimensions": ["orders.status"],
+  "metrics": ["count(orders.*)"],
+  "filters": ["orders.ordered_at in 'last month'"]
+}
+```
+
+### Give a range two ends
+
+A `[from, to]` range runs from the start of `from` to the end of `to`. Either end can be `null`.
+
+```json
+{
+  "population": "orders",
+  "metrics": ["count(orders.*)"],
+  "time_dimensions": [
+    {"field": "orders.ordered_at", "granularity": "quarter", "date_range": ["last year", "last month"]}
+  ]
+}
+```
+
+### Leave out the current period
+
+`whole_periods_only` returns complete buckets only, so the current month is left out.
+
+```json
+{
+  "population": "orders",
+  "metrics": ["count(orders.*)"],
+  "time_dimensions": [
+    {"field": "orders.ordered_at", "granularity": "month", "date_range": ["last year", null]}
+  ],
+  "whole_periods_only": true
+}
+```
+
+### Return every bucket, including empty ones
+
+A time dimension on `time_spine.timestamp` returns every bucket in the range, with or without rows. Each dataset is
+counted by its own date field: orders by `ordered_at`, tweets by `tweeted_at`.
+
+```json
+{
+  "metrics": ["count(orders.*)", "count(tweets.*)"],
+  "time_dimensions": [
+    {"field": "time_spine.timestamp", "granularity": "month", "date_range": "last 3 months"}
+  ]
+}
+```
+
+### Group by a fiscal year
+
+A datasource can define its own granularities. This one is a year that starts on 1 April. A time dimension then
+takes `"granularity": "fiscal_year"`.
+
+```yaml
+granularities:
+  - name: fiscal_year
+    base: month
+    multiple: 12
+    origin: "2024-04-01"
+```
+
+### Query in a time zone
+
+`time_zone` reads timestamps and "now" as that zone's wall clock. The demo's `ordered_at` is a date, which has no
+zone, so here only `last 7 days` follows New York.
+
+```json
+{
+  "population": "orders",
+  "time_zone": "America/New_York",
+  "metrics": ["count(orders.*)"],
+  "time_dimensions": [
+    {"field": "orders.ordered_at", "granularity": "day", "date_range": "last 7 days"}
+  ]
+}
+```
+
+## Reference
+
+### Time points
+
+A time point is an instant or a period. A period runs from its start up to the start of the next one.
 
 | Form | Example | Meaning |
-|---|---|---|
-| Instant | `'2025-03-01 10:00:00'`, `'2025-03-01T10:00'`, `'2025-03-01 10:00:00.250'` | That moment (up to six fractional digits; no zone offset) |
-| Date | `'2025-03-15'` | In a comparison (`=`, `!=`, `<`, `<=`, `>`, `>=`, `BETWEEN`), the instant `2025-03-15 00:00:00`; after `in` / `not in` and in `date_range`, the day `[2025-03-15, 2025-03-16)` |
-| Month | `'2025-03'` | `[2025-03-01, 2025-04-01)` |
-| Quarter | `'2025-Q1'` | `[2025-01-01, 2025-04-01)` |
-| ISO week | `'2025-W05'` | `[2025-01-27, 2025-02-03)`, Monday-anchored |
-| Year | `'2025'` | `[2025-01-01, 2026-01-01)` |
+|------|---------|---------|
+| Instant | `'2025-03-01 10:00:00'`, `'2025-03-01T10:00'` | That moment. Seconds and up to six fraction digits are optional. No zone offset. |
+| Date | `'2025-03-15'` | After `in` / `not in` and in `date_range`: the whole day. In any other comparison: midnight at the start of the day. |
+| Month | `'2025-03'` | 1 March to 31 March. |
+| Quarter | `'2025-Q1'` | 1 January to 31 March. |
+| ISO week | `'2025-W05'` | Monday 27 January to Sunday 2 February. |
+| Year | `'2025'` | 1 January to 31 December. |
+| Relative token | `'last month'` | A period counted from now. See [Relative tokens](#relative-tokens). |
 
-A non-existent period (`'2025-13'`, `'2025-02-29'`, `'2021-W53'`) or any other string compared with a temporal operand is a typed error listing these forms.
+A string is a time point only when it is compared with a date or timestamp value, or used in a `date_range`.
+A date field does not take a time point finer than a day, such as `'last 6 hours'`.
+A `Time` field is a [time of day](references.md#time-of-day), with no granularity and no `date_range`.
 
 ### Relative tokens
 
-Relative tokens are periods computed from "now", matched case-insensitively. `<unit>` is any granularity (`second`, `minute`, `hour`, `day`, `week`, `week_sunday`, `month`, `quarter`, `year`), plural `s` optional.
+Upper and lower case are the same.
 
-| Token | With now = Tue 2026-09-29 12:00 |
-|---|---|
-| `today`, `yesterday`, `tomorrow` | `today` = `[2026-09-29, 2026-09-30)` |
-| `this <unit>`, `last <unit>`, `next <unit>` | `last month` = `[2026-08-01, 2026-09-01)` |
-| `last N <units>`, `next N <units>` — N whole units, **excluding the current one** | `last 7 days` = `[2026-09-22, 2026-09-29)` |
-| `N <units> ago`, `N <units> from now` — the single unit N steps away | `3 months ago` = `[2026-06-01, 2026-07-01)` |
-| `week to date`, `month to date`, `quarter to date`, `year to date` | `year to date` = `[2026-01-01, 2026-09-30)` |
+| Token | With now = Tuesday 2026-09-29 |
+|-------|-------------------------------|
+| `today`, `yesterday`, `tomorrow` | `yesterday` = 2026-09-28 |
+| `this <unit>`, `last <unit>`, `next <unit>` | `last month` = 2026-08-01 to 2026-08-31 |
+| `last N <units>`, `next N <units>` | `last 7 days` = 2026-09-22 to 2026-09-28 |
+| `N <units> ago`, `N <units> from now` | `3 months ago` = 2026-06-01 to 2026-06-30 |
+| `week to date`, `month to date`, `quarter to date`, `year to date` | `year to date` = 2026-01-01 to 2026-09-29 |
 
-"Now" is the SLayer host's local wall-clock time, read once per execution, so every stage of a multi-stage query sees the same instant; a new day's bounds are new SQL, so a cached result never crosses days. SQL-side `now()` / `current_date()` read the *database* clock instead. Under a [time zone](#time-zones), both are that one reading taken in the zone. Setting `SLAYER_NOW` to a naive ISO-8601 datetime or date (`2025-07-15T12:00:00`, `2025-07-15` = midnight) pins "now" for every engine built without an explicit `clock=`; a timezone-aware or unparseable value fails at startup.
+`<unit>` is any [granularity](#granularities), built-in or custom. After a number, the plural `s` is optional.
+`N <units> ago` is the single unit N steps back.
 
-### Comparisons
+"Now" is the SLayer host's local time, read once for each query. The environment variable `SLAYER_NOW` pins it to
+a date (`2025-07-15`) or a date-time without a zone (`2025-07-15T12:00:00`).
 
-A comparison of a temporal operand `x` with a period `P` reads the period as a whole:
+### Comparisons with a period
 
-| Filter | Means |
-|---|---|
-| `x >= P` / `x > P` | `x >= start(P)` / `x >= next_start(P)` |
-| `x < P` / `x <= P` | `x < start(P)` / `x < next_start(P)` |
-| `x = P`, `x in 'P'` | `start(P) <= x < next_start(P)` |
-| `x != P`, `x not in 'P'` | outside `[start(P), next_start(P))` |
+A comparison with a period `P` reads the period as a whole.
 
-So `orders.ordered_at <= '2024-12'` includes Dec 31 10:00, and `orders.ordered_at = '2024-06'` is June. A literal on the left mirrors the comparison; an instant keeps a plain comparison. `in` with a tuple (`orders.code in ('2025-Q1',)`) keeps its value-list meaning.
+| Filter | Keeps rows |
+|--------|------------|
+| `x >= P` / `x > P` | From the start of `P` / after the end of `P`. |
+| `x < P` / `x <= P` | Before the start of `P` / up to the end of `P`. |
+| `x = P`, `x in 'P'` | Inside `P`. |
+| `x != P`, `x not in 'P'` | Outside `P`. |
+| `x between P1 and P2` | From the start of `P1` to the end of `P2`. |
 
-A date-only string in a comparison is its midnight, as in SQL: `orders.ordered_at <= '2024-12-31'` stops at `2024-12-31 00:00:00`. For the whole day write `orders.ordered_at in '2024-12-31'`, or `orders.ordered_at < '2025-01-01'` as an upper bound. Where this differs from the whole day (`<=`, `>`, `=`, `!=` or `BETWEEN` against a TIMESTAMP), the response carries a `date_only_midnight` warning naming that spelling; it is dropped in SLayer 3.0.
+### Granularities
 
-A `Time` field is a [time of day](references.md#time-of-day), not a time axis: it takes no granularity and no `date_range`.
+| Granularity | A bucket is |
+|-------------|-------------|
+| `second`, `minute`, `hour`, `day` | One second, minute, hour or day. |
+| `week` | A week that starts on Monday (ISO). |
+| `week_sunday` | A week that starts on Sunday. |
+| `month`, `quarter`, `year` | A calendar month, quarter or year. |
+| a custom name | A bucket the datasource defines. See [Custom granularities](#custom-granularities). |
 
-A temporal operand is anything typed DATE or TIMESTAMP: a declared field (base, derived, joined or a stage column), `min` / `max` / `first` / `last` of one, a date function or `interval` arithmetic, the clock, a `date_trunc` bucket in any position, a `CAST(… AS DATE)` / `CAST(… AS TIMESTAMP)` (or `TO_DATE(s)` / `TO_TIMESTAMP(s)`), a `DATE '…'` / `TIMESTAMP '…'` / `TIMESTAMP_NTZ '…'` literal, or a `coalesce` / `iif` over those (ISO literals inside count as dates). A plain date string against a non-temporal field keeps its string meaning; a relative token or single-string `in` there is a type error naming the field — declare its `datatype`. A DATE operand rejects sub-day points (`'last 6 hours'`, `'2025-01-01 10:00:00'`).
+A bucket's value is its start.
 
-## Time buckets
+### `date_range`
 
-`date_trunc('<unit>', expr)` — `date_trunc('month', orders.created_at)`, `date_trunc('week', ts)`, `date_trunc('fiscal_year', CAST(ts AS DATE))`, … — is the time bucket of the DATE / TIMESTAMP expression `expr` for a built-in unit or a datasource granularity (any case), usable anywhere `expr` is: filters, aggregation sources (`count_distinct(date_trunc('month', orders.created_at))`), computed dimensions, measures and arithmetic. The bucket takes `expr`'s phase: a row value over a row-level `expr`, a measure over an aggregate (`date_trunc('month', max(orders.created_at))` is each group's latest month), and over an explicitly grained aggregate a per-row value, so `date_trunc('month', min(orders.created_at, partition_by=orders.customer_id))` is each order's customer cohort month. Compared with a time point it filters `expr` exactly: `date_trunc('month', orders.created_at) >= '2024-03-15'` means `orders.created_at >= 2024-04-01`.
+A key of a [time dimension](queries.md#time-dimensions). It limits the buckets the query returns.
 
-A bucket is a DATE when `expr` is a DATE and the unit (a custom granularity's base) is `day` or coarser, and a TIMESTAMP otherwise, so `date_trunc('hour', orders.order_date)` is the TIMESTAMP at that day's midnight; every backend returns exactly that type, as a date or a naive timestamp (on SQLite `YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS` text).
+| Form | Example | Covers |
+|------|---------|--------|
+| One time point | `"last 3 months"`, `"2025-Q1"` | That period. |
+| `[from, to]` | `["2025-01-15", "2025-03"]` | From the start of `from` to the end of `to`: 15 January to 31 March. |
+| Open range | `["2025-01-01", null]`, `[null, "2025-03"]` | No limit on the `null` side. |
 
-Wherever a DATE meets a TIMESTAMP — a comparison, `in`, `IS [NOT] DISTINCT FROM`, a TIMESTAMP-typed `coalesce` / `ifnull` / `iif` / `CASE` / `greatest` / `least`, the comparison inside `nullif` (which keeps its first argument's type), and the time spine's join to a DATE axis — the DATE reads as its midnight instant, and on SQLite two temporal values compare equal whatever ISO spelling they are stored in.
+A date is its whole day here, so `["2025-01-01", "2025-12-31"]` includes all of 31 December. A bound can also be a
+[`{variable}`](filters.md#variables).
 
-`year(x)` … `second(x)` are integer extraction (`month(orders.created_at)` is the month of year, 1–12; `EXTRACT(DAYOFWEEK FROM x)` is the ISO weekday, Monday 1 … Sunday 7, and `EXTRACT(MILLISECOND FROM x)` the millisecond component, 0 … 999), and comparing one with a date (`month(orders.created_at) = '2025-03'`) is an error naming the `date_trunc` form.
+### Time buckets
 
-## `date_range`
+`date_trunc('<unit>', expr)` is the bucket of a date or timestamp expression. `<unit>` is any
+[granularity](#granularities), in upper or lower case. It works in `dimensions`, `time_dimensions`, `filters`,
+`order` and inside metrics: `count_distinct(date_trunc('month', orders.ordered_at))` counts the months that have
+orders. In `dimensions`, it is the same as a time dimension at that granularity.
 
-A time dimension's `date_range` is one time point, or a `[lower, upper]` pair where either bound may be `null` (open):
+A bucket of a date at `day` or coarser is a date. Any other bucket is a timestamp.
 
-```json
-{"field": "orders.created_at", "granularity": "month", "date_range": "last 3 months"}
-{"field": "orders.created_at", "granularity": "month", "date_range": ["2025-01-15", "2025-03"]}
-{"field": "orders.created_at", "granularity": "month", "date_range": ["2024-01-01", null]}
-```
+`month(x)` and the other [extraction functions](references.md#date-and-time-functions) return a number, not a
+bucket: `month(orders.ordered_at)` is 1 to 12.
 
-A pair means `x >= lower` and `x <= upper` with each date-only bound read as its whole day, so `["2024-01-01", "2024-12-31"]` covers all of Dec 31; write an instant (`'2024-12-31 00:00:00'`) for a midnight-inclusive end. `[]`, three or more elements, `[null, null]` and unparseable bounds are rejected when the query is built; a relative unit the datasource does not define (`last fortnight`) fails when the query is planned.
+### `whole_periods_only`
 
-## Time bounds do not clip the window
+A query key. Boolean, default `false`.
 
-A trailing window has to read rows from *before* the earliest bucket you asked for — otherwise that bucket silently under-counts. So a **time bound narrows which buckets come back, not which rows the window may reach**. These return identical numbers:
+With `true`, each end of a time dimension's range moves back to the start of its bucket, and the range never ends
+after now. Every returned bucket is then complete, and the current bucket is left out. A monthly query with
+`"date_range": ["2025-01-15", "2025-03-10"]` returns January and February, both in full.
 
-```json
-{"time_dimensions": [{"field": "orders.created_at", "granularity": "month", "date_range": "2025"}]}
-```
-```json
-{"time_dimensions": [{"field": "orders.created_at", "granularity": "month"}],
- "filters": ["orders.created_at in '2025'"]}
-```
+### Time spine
 
-A bound is a *frame* bound when it bounds a **time dimension's own expression** (a field or any temporal row-level expression) by a time point — `<`, `<=`, `>`, `>=`, a period `=` / `in`, a `date_range`, or `date_trunc('<unit>', expr)` against a point. Everything else restricts the window's input like any row filter:
+`time_spine` is a built-in dataset with one field, `timestamp`. Every datasource has one. It is not stored.
 
-- an instant `=` (a date-only `=` included), and `!=` / `not in` against a period;
-- a bound on a temporal expression that is not one of the query's time dimensions, or against another field;
-- a bound wrapped in `or` or `not`;
-- `filters` declared on the **dataset**.
+- A dataset joins the spine through one date or timestamp field: its `default_time_dimension`, or else its only
+  date or timestamp field. `slayer inspect <datasource>.time_spine --type dataset` lists these fields.
+- The spine needs a start: a `date_range`, or a filter such as `time_spine.timestamp >= 'last year'`. Without an end,
+  it stops at the current bucket.
+- A bucket without rows returns 0 for a count and NULL for other aggregations. Use `coalesce(..., 0)` to return 0.
+- With other dimensions and no `population`, a group appears only when it has data in the range. Name a
+  [`population`](queries.md#population) to return every group in every bucket.
+- You cannot aggregate over `time_spine` itself or list its rows.
 
-Mixed filters are split: `"orders.created_at >= '2025-01-01' and orders.status = 'paid'"` restricts the window's input to paid rows while still reaching back before January. The same holds for [`time_shift`](expressions.md#transform-functions). To clip the underlying rows, apply the bound in an inner stage of a multi-stage query.
+### Custom granularities
 
-## `whole_periods_only`
+A [datasource](../configuration/datasources.md)'s `granularities` list defines named buckets.
 
-With `whole_periods_only: true`, every frame bound on a time dimension's expression snaps down to a bucket boundary, and the upper bound is clamped to now (added when absent), so each returned bucket is complete and the current one is left out. A monthly query with `date_range: ["2025-01-15", "2025-03-10"]` returns January and February; with no range it returns every month before the current one. With several granularities on one expression the earliest boundary wins; a pair that does not nest (`week` with `month`) returns a `whole_periods_non_nesting` warning.
+| Key | Type | What it does |
+|-----|------|--------------|
+| `name` | string | The granularity's name. It cannot be a built-in name such as `month` or `sum`. |
+| `base` | string | A built-in granularity. |
+| `multiple` | int | The bucket's length in `base` units. Default `1`. |
+| `origin` | date or date-time | The start of one bucket. Default: a Monday for `week`, a Sunday for `week_sunday`, 1 January otherwise. |
+| `renamed_from` | string | The former name. SLayer writes it when it renames a granularity whose name became reserved. |
 
-## Time spine
+Buckets repeat every `multiple` × `base`, before and after `origin`. A custom granularity works wherever a built-in one does: a time dimension's `granularity`, `date_trunc`,
+relative tokens (`'last 2 fiscal_years'`), a dataset field's `granularity` and the units of
+[transforms](expressions.md#transform-functions). Its name matches in upper or lower case.
 
-Every datasource has a built-in, never-stored dataset `time_spine` with one field, `timestamp`; each dataset's **axis** — its `default_time_dimension`, else its only DATE / TIMESTAMP field — joins it many-to-one, so a time dimension on `time_spine.timestamp` returns every bucket in range, gaps included, with each fact attributed through its own axis:
+### Time zones
 
-```json
-{"dimensions": ["customers.region"],
- "time_dimensions": [{"field": "time_spine.timestamp", "granularity": "month", "date_range": ["2025-01-01", "2025-06-30"]}],
- "metrics": ["sum(orders.amount)", "sum(returns.amount)"]}
-```
+A query's `time_zone` is an IANA name such as `"America/New_York"`. The query then buckets, filters and returns
+timestamps as that zone's wall clock. Relative tokens, `whole_periods_only`, `now()` and `current_date()` use the
+zone's current time.
 
-The population is `time_spine × P`; the spine needs a lower frame bound (the upper defaults to the current bucket), a filter on it must be a frame bound, it has no countable rows (no aggregation over it, no raw-rows query), and wrap a metric in `coalesce(..., 0)` to fill empty buckets.
+| `time_zone` on | What it does |
+|----------------|--------------|
+| a query | The zone to read timestamps in. The response's `time_zone` reports it. In a [query list](saved-and-multistage-queries.md#query-lists), a stage without one uses the final query's. |
+| a [datasource](../configuration/datasources.md) | The zone its `DateTime` columns are stored in. |
+| a [dataset field](datasets.md) | The zone this `DateTime` column is stored in. Overrides the datasource's. `civil` marks a local time that is never converted. |
 
-Without `population`, the rows are every bucket in range × the union of each measure's tuples of the other dimensions that have rows inside the frame — the dimension anchor's in-frame tuples with no measures, the buckets alone with no other dimensions. The spine bounds restrict every dataset like a field filter, so a group whose facts all lie outside the range is no row; name `population` (`"population": "customers"`) to keep every group in every bucket. A trailing window or `time_shift` still reads rows before the lower bound.
+| Field type | Under a query `time_zone` |
+|------------|---------------------------|
+| `DateTimeTz` | Converted. The value is an instant and needs no stored zone. |
+| `DateTime` | Converted from its stored zone. Without one it is read as stored, and the response carries a `time_zone_undeclared` warning. |
+| `Date`, and `DateTime` with `civil` | Not converted. |
 
-A dataset reaches the spine by its nearest axis over to-one hops; one with none reaches it by association across its nearest **fanning axis** — `count(customers.*)` by spine month counts the customers with an order that month (the `associated` warning). Equal-length routes, or two fanning axes at the same distance, are a typed error naming each route (`customers.orders.order_date`, `customers.returns.return_date`); the remedy is a time dimension on one of those fields instead of the spine. A dataset with no route to any axis meets every bucket.
+A query without `time_zone` converts nothing, whatever zones its datasets declare. A
+[Tier 2 database](../database-support.md) refuses a query that needs a conversion.
 
-A stage of a multi-stage query, or a saved query, can be a spine query too; later stages then see one row per bucket.
+## Worth knowing
 
-A query reaches the spine in any case (`TIME_SPINE.timestamp`) unless quoted, `time_spine` in any case is reserved as a dataset name, and a dataset's `relationships` never target it, since it already joins each dataset through its axis.
-
-An expression is never an axis: a time dimension whose expression reads `time_spine.timestamp` (`time_spine.timestamp + INTERVAL '1 day'`) is a typed error that names the remedy of bucketing the field itself, while any other expression time dimension is an ordinary dimension of P.
-
-## Custom granularities
-
-A datasource's `granularities` list defines named buckets `{name, base, multiple, origin}` — e.g. `{"name": "fiscal_year", "base": "month", "multiple": 12, "origin": "2024-04-01"}` or `{"name": "quarter_hour", "base": "minute", "multiple": 15}` — usable wherever a built-in granularity is (time dimensions, `date_trunc('fiscal_year', orders.order_date)`, `DatasetField.granularity`, transform units), each bucket starting at `origin + k × multiple × base`. A granularity renamed because the library reserved its name carries `renamed_from` with the former name; a save keeps it.
-
-## Time zones
-
-A query's `time_zone` (an IANA name such as `"America/New_York"`) buckets, filters and returns timestamps as that zone's wall clock:
-
-<!-- doc-check: not-a-query -->
-```json
-{"population": "orders", "time_zone": "America/New_York",
- "time_dimensions": [{"field": "orders.ordered_at", "granularity": "day"}],
- "metrics": ["sum(orders.amount)"]}
-```
-
-Every read of a dataset timestamp is converted once, where it is read, so every position sees the converted value: buckets, custom granularities (their origin is read in the zone), filters, `date_range`, relative tokens, `whole_periods_only`, date functions, windows, `time_shift`, aggregates, join keys, raw rows and the time spine. A query without `time_zone` is unchanged, whatever source zones its datasets declare.
-
-- **Source zone.** A `DateTimeTz` field holds instants and has no source zone. A `DateTime` field's source zone is its own `time_zone`, else its datasource's `time_zone`; `time_zone: "civil"` marks zone-free civil time, never converted. A field `time_zone` is accepted only on a `DateTime` field reading a plain column. Under a zone, a `DateTime` field with no source zone is read as stored with a `time_zone_undeclared` warning; so is a source column no field maps.
-- **Definitions and predicates.** Derived fields and dataset metrics (their `FILTER (WHERE …)` included) read converted values, so each means what its expression written in the query means; a dialect entry sees converted values too. A field's `filter`, a dataset's `filters` and row-level security read stored values, so a dataset's rows never depend on the zone.
-- **Stages.** A stage without its own `time_zone` takes the final stage's, and so do the stored stages of the query-backed datasets it reads. A stage's timestamp output carries its zone; a stage in another zone converts it, a repeated local hour reading as its later occurrence. Re-bucketing a field already bucketed in another zone is a typed error. A query-backed dataset whose final stage pins a zone stamps it on its fields.
-- **Now.** One clock reading per execution, taken in each stage's zone, drives relative tokens, `whole_periods_only`, the spine's upper bound and `now()` / `current_date()`, which render as literals; `now()` still bypasses the result cache, a zoned `current_date()` caches per day.
-- **Results.** A `DateTimeTz` value comes back as the zone's naive wall clock, and the response's `time_zone` reports the zone. Elapsed-time arithmetic across a DST transition is off by the shift, except on ClickHouse, whose converted values are zoned instants, so sub-day arithmetic adds elapsed time and in a repeated hour a `civil` value equals only one of the two instants reading as it.
-- **DST.** A skipped wall-clock time takes the offset before the transition and a repeated one its later occurrence (Postgres, DuckDB and SQLite); BigQuery, Snowflake and SQL Server apply their own rule.
-- **Pruning.** A filter comparing a converted column with a time point also compares the stored column with the point widened by two days, so indexes and partitions still prune; never on a frame bound.
-- **Databases.** Every Tier-1 database converts: SQL Server maps the zone to its Windows name (a zone with none is a typed error) and MySQL needs its time zone tables loaded, checked once per zone before the query runs. A Tier-2 database refuses a query that needs a conversion.
+- <a id="time-bounds-do-not-clip-the-window"></a>**A time bound limits the buckets returned, not the rows a
+  transform reads.** `change`, `time_shift` and trailing windows still read rows from before the range. This holds
+  for a `date_range` and for a `>=`, `<` or `in` filter on the time dimension's field. To cut the rows themselves,
+  apply the bound in an earlier stage of a [query list](saved-and-multistage-queries.md#query-lists).
+- **A date in a comparison is midnight.** On a timestamp field, `x <= '2025-12-31'` stops at the start of
+  31 December. Write `x < '2026-01-01'` instead.
+- **`last 7 days` does not include today.** The same holds for every `last N` and `next N` token.
+- **A range that starts or ends inside a bucket returns that bucket in part.** Set `whole_periods_only` to avoid
+  it.
+- **Relative tokens use the SLayer host's clock.** Without a `time_zone`, `now()` and `current_date()` use the
+  database's clock.
