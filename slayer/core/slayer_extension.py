@@ -13,7 +13,10 @@ import math
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter
+from pydantic import (
+    BaseModel, BeforeValidator, ConfigDict, Field, PrivateAttr, SerializerFunctionWrapHandler, TypeAdapter,
+    WrapSerializer,
+)
 
 from slayer.core.enums import DataType, DesiredDirection, ObjectKind
 from slayer.core.field_expression import Expression as FieldExpression
@@ -75,13 +78,60 @@ class _Payload(BaseModel):
         return set(self.minimal()) <= set(COMMON_KEYS)
 
 
+def v4_member(data: Any) -> Any:
+    """A dumped SLayer-only member as version 4 holds it: ``ai_context``, ``nonportable_extensions`` and
+    ``dimension.is_time`` under ``meta`` (``osi_ai_context``, ``osi_nonportable_extensions``, ``osi_is_time``); a load
+    reads them back into the attributes."""
+    if not isinstance(data, dict) or not ({"ai_context", "nonportable_extensions", "dimension"} & set(data)):
+        return data
+    out = {k: v for k, v in data.items() if k not in ("ai_context", "nonportable_extensions", "dimension")}
+    moved: dict[str, Any] = {}
+    if data.get("ai_context") is not None:
+        moved["osi_ai_context"] = data["ai_context"]
+    if data.get("nonportable_extensions"):
+        moved["osi_nonportable_extensions"] = data["nonportable_extensions"]
+    dimension = data.get("dimension")
+    if isinstance(dimension, dict) and dimension.get("is_time") is not None:
+        moved["osi_is_time"] = dimension["is_time"]
+    if moved:
+        out["meta"] = {**(out.get("meta") or {}), **moved}
+    return out
+
+
+#: A held member's ``meta`` key for each attribute version 4 keeps there.
+_V4_META = {"osi_ai_context": "ai_context", "osi_nonportable_extensions": "nonportable_extensions"}
+
+
+def v4_read(data: Any) -> Any:
+    """A SLayer-only member as ``v4_member`` wrote it, its ``meta`` entries read back into the attributes."""
+    meta = data.get("meta") if isinstance(data, dict) else None
+    if not isinstance(meta, dict) or not ({*_V4_META, "osi_is_time"} & set(meta)):
+        return data
+    out = {**data, "meta": {k: v for k, v in meta.items() if k not in _V4_META and k != "osi_is_time"} or None}
+    for key, attribute in _V4_META.items():
+        if key in meta and out.get(attribute) is None:
+            out[attribute] = meta[key]
+    if isinstance(meta.get("osi_is_time"), bool) and out.get("dimension") is None:
+        out["dimension"] = {"is_time": meta["osi_is_time"]}
+    return out
+
+
+def _v4(value: Any, handler: SerializerFunctionWrapHandler) -> Any:
+    return v4_member(handler(value))
+
+
+#: A SLayer-only member a payload embeds, in the version-4 spelling.
+_Held = WrapSerializer(_v4)
+_HeldInput = BeforeValidator(v4_read)
+
+
 class RelationshipDeclaration(BaseModel):
     """One SLayer relationship an Ossie relationship stands for, on its declaring dataset."""
 
     model_config = ConfigDict(extra="forbid")
 
     dataset: str
-    relationship: DatasetRelationship
+    relationship: Annotated[DatasetRelationship, _Held, _HeldInput]
 
 
 class RelationshipPayload(_Payload):
@@ -95,7 +145,8 @@ class RelationshipPayload(_Payload):
             "cardinality", "ai_context", "nonportable_extensions"}}}}
 
 
-#: A core metric's attributes Ossie holds (``display_name``, ``extended_metadata``), never written to its payload.
+#: A core metric's attributes Ossie holds (``display_name``, ``extended_metadata``, ``ai_context``,
+#: ``nonportable_extensions``), never written to its payload.
 CORE_METRIC_ATTRIBUTES = frozenset({"label", "hidden", "group_labels", "desired_direction", "ai_context",
                                     "nonportable_extensions"})
 
@@ -161,9 +212,9 @@ class DatasetPayload(_Payload):
     meta: dict[str, Any] | None = None
     aggregations: list[Aggregation] = []
     #: SLayer-only content: fields reading joined datasets, metrics and relationships Ossie cannot express.
-    fields: list[DatasetField] = []
-    metrics: list[DatasetMetric] = []
-    relationships: list[DatasetRelationship] = []
+    fields: list[Annotated[DatasetField, _Held, _HeldInput]] = []
+    metrics: list[Annotated[DatasetMetric, _Held, _HeldInput]] = []
+    relationships: list[Annotated[DatasetRelationship, _Held, _HeldInput]] = []
     enforced_keys: list[list[str]] = []
     #: The keys naming a field core does not hold.
     primary_key: list[str] = []

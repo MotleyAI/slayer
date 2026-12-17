@@ -48,8 +48,9 @@ async def test_a_key_the_backing_query_does_not_determine_is_refused(
 ) -> None:
     async with seeded_exec_engine(dialect=backend, seed=lambda p: seed_backend(backend, p, tables(CLEAN)),
                                   datasets=[]) as (eng, _):
+        declared = _by_region(**keys)
         with pytest.raises(Exception) as caught:  # noqa: PT011 — asserted typed below
-            await _saved(eng, _by_region(**keys))
+            await _saved(eng, declared)
         stored = await eng.storage.get_dataset("by_region")
     [error] = [e for e in errors_in(caught.value) if isinstance(e, DatasetKeyError)]
     assert (error.key, error.members) == (label, members)

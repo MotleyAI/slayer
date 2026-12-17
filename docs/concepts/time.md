@@ -99,7 +99,7 @@ With `whole_periods_only: true`, every frame bound on a time dimension's express
 
 ## Time spine
 
-Every datasource has a built-in, never-stored dataset `time_spine` with one field, `timestamp`; each dataset's **axis** — its `default_time_dimension`, else its only DATE / TIMESTAMP field — joins it many-to-one, so a time dimension on `time_spine.timestamp` returns every bucket in range, gaps included, with each fact attributed through its own axis:
+Every datasource has a built-in, never-stored dataset `time_spine` with one field, `timestamp`; each dataset's **axis** — its `default_time_dimension`, else its only DATE / TIMESTAMP field with the [time role](datasets.md#the-time-role) — joins it many-to-one, so a time dimension on `time_spine.timestamp` returns every bucket in range, gaps included, with each fact attributed through its own axis:
 
 ```json
 {"dimensions": ["customers.region"],

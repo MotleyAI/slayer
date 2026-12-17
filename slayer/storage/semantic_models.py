@@ -241,7 +241,8 @@ def _field(field: Any, *, target: str, notes: list[ExtensionNote], dataset: str)
     # A restored expression replaces the document form, so only its own readability counts.
     warning = problem if built.expression == expression else None
     warning = warning or _unparseable_field(built.expression, target=target, owner=f"Field {field.name!r}")
-    return built.model_copy(update={**ossie_attributes(built.meta, field), "load_warning": warning})
+    return built.model_copy(update={**ossie_attributes(built.meta, field), "load_warning": warning,
+                                    "dimension": field.dimension})
 
 
 def ossie_attributes(meta: dict[str, Any] | None, entity: Any) -> dict[str, Any]:
@@ -251,12 +252,10 @@ def ossie_attributes(meta: dict[str, Any] | None, entity: Any) -> dict[str, Any]
     out = dict(meta or {})
     if getattr(entity, "label", None) is not None:
         out["osi_label"] = entity.label
-    ai = entity.ai_context
     foreign = [e.model_dump(exclude_none=True) for e in entity.nonportable_extensions or [] if not ext.is_slayer(e)]
     kept = out.pop("osi_nonportable_extensions", None)
     foreign += [e for e in (kept if isinstance(kept, list) else []) if e not in foreign]
-    return {"meta": out or None, "ai_context": ai.model_dump(exclude_none=True) if isinstance(ai, BaseModel) else ai,
-            "nonportable_extensions": foreign or None}
+    return {"meta": out or None, "ai_context": entity.ai_context, "nonportable_extensions": foreign or None}
 
 
 def _foreign_reason(metric: Any, expression: Expression, *, names: set[str]) -> str | None:
@@ -508,7 +507,7 @@ def _decomposed_data(data: Any, *, name: str, data_source: str, ds_type: str | N
     if entry is not None:
         metrics += [ModelScopedMetric(name=m.name, semantic_model=doc.name, data_source=data_source,
                                       expression=m.expression, description=m.description, datatype=m.datatype,
-                                      slayer_held=True, label=m.label, hidden=bool(m.hidden),
+                                      ai_context=m.ai_context, slayer_held=True, label=m.label, hidden=bool(m.hidden),
                                       group_labels=m.group_labels, desired_direction=m.desired_direction)
                     for m in entry.payload.metrics]
     names = {m.name.casefold() for m in metrics}

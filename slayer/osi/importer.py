@@ -221,7 +221,7 @@ def _sub_document(data: dict[str, Any], boundary: ext.DocumentBoundary) -> dict[
                        ("relationships", members("relationships", boundary.relationships)),
                        ("metrics", members("metrics", boundary.metrics)),
                        ("nonportable_extensions", boundary.nonportable_extensions)):
-        if value:
+        if value or (key == "ai_context" and value is not None):  # an empty ai_context is kept as written
             doc[key] = value
     return doc
 

@@ -37,8 +37,13 @@ from slayer.search.concepts import CONCEPT_PREFIX, concept_annotations, concept_
 from slayer.search.cypher_labels import renamed_labels
 from slayer.search.cypher_naive import parse_naive_label_filter as _parse_naive_cypher
 from slayer.search.index import Corpus, build_in_memory_corpus
+from slayer.core.ossie_content import ai_instructions
 from slayer.search.render import (
+    RenderedEntity,
+    ai_synonyms,
     collect_dataset_entity_pairs,
+    document_ai_context,
+    document_description,
     render_model_scoped_metric_text,
     render_semantic_model_text,
     compact_description_from_learning,
@@ -92,6 +97,8 @@ class SearchHit(BaseModel):
     score: float
     text: str
     description: str | None = None
+    #: An entity's ``ai_context`` instructions (the string form whole); ``None`` when it has none.
+    instructions: str | None = None
     matched_entities: list[str] = Field(default_factory=list)
     query: SlayerQuery | None = None
 
@@ -100,14 +107,12 @@ class SearchHit(BaseModel):
 
 
 class LookupFound(BaseModel):
-    """``_lookup_named_entity`` succeeded; carries ``(kind, text,
-    description)``. ``description`` is the entity's
-    structured description field (``None`` when absent), surfaced as
-    ``SearchHit.description`` under compact mode."""
+    """A resolved entity: what its ``SearchHit`` carries besides id and score."""
 
     kind: str
     text: str
     description: str | None = None
+    instructions: str | None = None
 
 
 class LookupHidden(BaseModel):
@@ -241,24 +246,33 @@ def _build_memory_hit(
     )
 
 
-def _resolve_entity_hit_kind_text(
+def _corpus_lookup(*, canonical: str, corpus: Corpus | None) -> LookupFound | None:
+    """The corpus entry for ``canonical``, or ``None`` when the corpus lacks it."""
+    if corpus is None:
+        return None
+    kind = corpus.canonical_to_kind.get(canonical)
+    text = corpus.canonical_to_text.get(canonical)
+    if kind is None or text is None:
+        return None
+    return LookupFound(
+        kind=kind,
+        text=text,
+        description=corpus.canonical_to_description.get(canonical),
+        instructions=corpus.canonical_to_instructions.get(canonical),
+    )
+
+
+def _resolve_entity_hit(
     *,
     canonical: str,
     corpus: Corpus | None,
-    named_kind_text: dict[str, tuple[str, str, str | None]] | None,
-) -> tuple[str, str, str | None] | None:
-    """Resolve a canonical's ``(kind, text, description)`` from the corpus, else ``named_kind_text``."""
-    if corpus is not None:
-        kind = corpus.canonical_to_kind.get(canonical)
-        text = corpus.canonical_to_text.get(canonical)
-        if kind is not None and text is not None:
-            description = corpus.canonical_to_description.get(canonical)
-            return kind, text, description
-    if named_kind_text is not None:
-        triple = named_kind_text.get(canonical)
-        if triple is not None:
-            return triple
-    return None
+    named_entities: dict[str, LookupFound] | None,
+) -> LookupFound | None:
+    """Resolve a canonical from the corpus, else from ``named_entities``."""
+    found = _corpus_lookup(canonical=canonical, corpus=corpus)
+    if found is None and named_entities is not None:
+        found = named_entities.get(canonical)
+    return found
 
 
 def _build_hit_from_fused_key(
@@ -269,7 +283,7 @@ def _build_hit_from_fused_key(
     text_by_id: dict[str, str],
     canonical_input_entities: list[str],
     corpus: Corpus | None,
-    named_kind_text: dict[str, tuple[str, str, str | None]] | None,
+    named_entities: dict[str, LookupFound] | None,
     valid_canonicals: set | None,
     candidate_ids: frozenset[str] | None,
     kind_filter: set[str] | None,
@@ -296,22 +310,22 @@ def _build_hit_from_fused_key(
         )
     if candidate_ids is not None and key not in candidate_ids:
         return None
-    resolved = _resolve_entity_hit_kind_text(
+    resolved = _resolve_entity_hit(
         canonical=key,
         corpus=corpus,
-        named_kind_text=named_kind_text,
+        named_entities=named_entities,
     )
     if resolved is None:
         return None
-    kind, text, description = resolved
-    if kind_filter is not None and kind not in kind_filter:
+    if kind_filter is not None and resolved.kind not in kind_filter:
         return None
     return SearchHit(
         id=key,
-        kind=kind,
+        kind=resolved.kind,
         score=score,
-        text="" if compact else text,
-        description=description,
+        text="" if compact else resolved.text,
+        description=resolved.description,
+        instructions=resolved.instructions,
     )
 
 
@@ -323,7 +337,7 @@ def _fuse_all_hits(
     text_by_id: dict[str, str],
     canonical_input_entities: list[str],
     corpus: Corpus | None,
-    named_kind_text: dict[str, tuple[str, str, str | None]] | None,
+    named_entities: dict[str, LookupFound] | None,
     max_results: int,
     valid_canonicals: set | None = None,
     candidate_ids: frozenset[str] | None = None,
@@ -352,7 +366,7 @@ def _fuse_all_hits(
             text_by_id=text_by_id,
             canonical_input_entities=canonical_input_entities,
             corpus=corpus,
-            named_kind_text=named_kind_text,
+            named_entities=named_entities,
             valid_canonicals=valid_canonicals,
             candidate_ids=candidate_ids,
             kind_filter=kind_filter,
@@ -415,6 +429,12 @@ def _memory_id_cypher_filter_warnings(
     ]
 
 
+def _found_of(pair: RenderedEntity) -> LookupFound:
+    return LookupFound(
+        kind=pair.kind, text=pair.text, description=pair.description, instructions=pair.instructions,
+    )
+
+
 async def _lookup_bare_datasource_canonical(
     *, ds: str, storage: StorageBackend, failures: DocumentLoadFailures,
 ) -> LookupResult:
@@ -428,9 +448,7 @@ async def _lookup_bare_datasource_canonical(
     pair = render_datasource_pair(
         name=ds, datasets=datasets, description=ds_description,
     )
-    return LookupFound(
-        kind=pair.kind, text=pair.text, description=pair.description,
-    )
+    return _found_of(pair)
 
 
 async def _lookup_dataset_or_leaf_canonical(
@@ -450,9 +468,7 @@ async def _lookup_dataset_or_leaf_canonical(
         return LookupHidden(reason="hidden dataset")
     for re in collect_dataset_entity_pairs(dataset=dataset, concepts=concepts):
         if re.canonical_id == canonical:
-            return LookupFound(
-                kind=re.kind, text=re.text, description=re.description,
-            )
+            return _found_of(re)
     if leaf is not None:
         for field in dataset.fields:
             if field.name == leaf and field.hidden:
@@ -468,15 +484,10 @@ async def _lookup_named_entity(
     failures: DocumentLoadFailures | None = None,
     concepts: dict[str, Annotations] | None = None,
 ) -> LookupResult:
-    """Resolve a canonical to its ``(kind, text, description)`` for named-entity surfacing."""
-    if corpus is not None:
-        kind = corpus.canonical_to_kind.get(canonical)
-        text = corpus.canonical_to_text.get(canonical)
-        if kind is not None and text is not None:
-            return LookupFound(
-                kind=kind, text=text,
-                description=corpus.canonical_to_description.get(canonical),
-            )
+    """Resolve a canonical for named-entity surfacing."""
+    found = _corpus_lookup(canonical=canonical, corpus=corpus)
+    if found is not None:
+        return found
     segments = canonical.split(".")
     if len(segments) == 1:
         return await _lookup_bare_datasource_canonical(
@@ -742,7 +753,7 @@ class SearchService:
             )
         (
             channel_1_entity_ranking,
-            named_kind_text,
+            named_entities,
             entity_surfacing_warnings,
         ) = await self._build_channel_1_entity_ranking(
             canonical_input_entities=canonical_input_entities,
@@ -802,7 +813,7 @@ class SearchService:
             text_by_id=text_by_id,
             canonical_input_entities=canonical_input_entities,
             corpus=corpus,
-            named_kind_text=named_kind_text,
+            named_entities=named_entities,
             max_results=max_results,
             valid_canonicals=valid_canonicals,
             candidate_ids=candidate_ids,
@@ -885,13 +896,13 @@ class SearchService:
         failures: DocumentLoadFailures,
         candidate_ids: frozenset[str] | None = None,
         concepts: dict[str, Annotations] | None = None,
-    ) -> tuple[list[str], dict[str, tuple[str, str, str | None]], list[str]]:
-        """Surface each user-named canonical as itself: ``(entity_ranking, named_kind_text, warnings)``.
+    ) -> tuple[list[str], dict[str, LookupFound], list[str]]:
+        """Surface each user-named canonical as itself: ``(entity_ranking, named_entities, warnings)``.
 
-        ``named_kind_text`` backs canonicals the corpus lacks; every dropped ref is warned.
+        ``named_entities`` backs canonicals the corpus lacks; every dropped ref is warned.
         """
         entity_ranking: list[str] = []
-        named_kind_text: dict[str, tuple[str, str, str | None]] = {}
+        named_entities: dict[str, LookupFound] = {}
         warnings: list[str] = []
         for canonical in canonical_input_entities:
             if canonical.startswith(_MEMORY_PREFIX):
@@ -927,10 +938,8 @@ class SearchService:
                 )
                 continue
             entity_ranking.append(canonical)
-            named_kind_text[canonical] = (
-                result.kind, result.text, result.description,
-            )
-        return entity_ranking, named_kind_text, warnings
+            named_entities[canonical] = result
+        return entity_ranking, named_entities, warnings
 
     # --- Write side ---
 
@@ -955,7 +964,7 @@ class SearchService:
         datasets: list[SlayerDataset],
         description: str | None = None,
     ) -> list[str]:
-        documents = [(canonical, kind, text) for canonical, kind, text, _ in await self._document_pairs(name)]
+        documents = [(p.canonical_id, p.kind, p.text) for p in await self._document_pairs(name)]
         warnings = await self._fan_out_with_isolation(
             hook_name="refresh_datasource",
             invoke=lambda r: r.refresh_datasource(
@@ -1011,7 +1020,7 @@ class SearchService:
 
     async def refresh_documents(self, data_source: str) -> list[str]:
         """Refresh ``data_source``'s semantic models and model-scoped metrics in every retriever."""
-        documents = [(canonical, kind, text) for canonical, kind, text, _ in await self._document_pairs(data_source)]
+        documents = [(p.canonical_id, p.kind, p.text) for p in await self._document_pairs(data_source)]
         return await self._fan_out_with_isolation(
             hook_name="refresh_documents", invoke=lambda r: r.refresh_documents(documents),
         )
@@ -1180,7 +1189,7 @@ class SearchService:
             )
         )
         canonicals.update(_collect_memory_canonicals(all_memories))
-        canonicals.update(pair[0] for pair in await self._document_pairs(datasource))
+        canonicals.update(pair.canonical_id for pair in await self._document_pairs(datasource))
         return canonicals
 
     async def _collect_datasource_canonicals(
@@ -1263,10 +1272,9 @@ class SearchService:
                 )
         return out
 
-    async def _document_pairs(self, datasource: str | None) -> list[tuple[str, str, str, str | None]]:
-        """``(canonical, kind, text, description)`` of each stored document and model-scoped metric (of
-        ``datasource`` when given)."""
-        out: list[tuple[str, str, str, str | None]] = []
+    async def _document_pairs(self, datasource: str | None) -> list[RenderedEntity]:
+        """Each stored document and model-scoped metric (of ``datasource`` when given), rendered."""
+        out: list[RenderedEntity] = []
         documents = await self._storage.list_semantic_models(data_source=datasource)
         for ds in sorted({ds for ds, _ in documents}):
             for _, name in [d for d in documents if d[0] == ds]:
@@ -1276,12 +1284,17 @@ class SearchService:
                 except (UnreadableDocumentError, OssieDocumentInvalidError):  # unloadable: indexed by name alone
                     document = {}
                 document = document if isinstance(document, dict) else {}
-                out.append((f"{ds}.{name}", "semantic_model",
-                            render_semantic_model_text(data_source=ds, name=name, document=document),
-                            document.get("description")))
+                ai_context = document_ai_context(document)
+                out.append(RenderedEntity(
+                    canonical_id=f"{ds}.{name}", kind="semantic_model",
+                    text=render_semantic_model_text(data_source=ds, name=name, document=document),
+                    description=document_description(document), synonyms=ai_synonyms(ai_context),
+                    instructions=ai_instructions(ai_context)))
             for metric in filter(listed, await self._storage.list_model_scoped_metrics(ds)):
-                out.append((f"{ds}.{metric.name}", "metric", render_model_scoped_metric_text(metric=metric),
-                            metric.description))
+                out.append(RenderedEntity(
+                    canonical_id=f"{ds}.{metric.name}", kind="metric",
+                    text=render_model_scoped_metric_text(metric=metric), description=metric.description,
+                    synonyms=ai_synonyms(metric.ai_context), instructions=ai_instructions(metric.ai_context)))
         return out
 
     async def _collect_index_corpus(

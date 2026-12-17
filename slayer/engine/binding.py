@@ -366,12 +366,14 @@ def bind_time_dimension(
             bucketed_zones=_bucketed_zones(source, scope=scope, bundle=bundle),
             is_expression=True,
         )
-    field_type, upstream = _field_facts(bound_col, scope=scope, bundle=bundle)
+    terminal = _terminal_field(bound_col, scope=scope, bundle=bundle)
+    field_type, upstream = _facts_of(terminal, bundle=bundle)
     routed = _canonical_if_routed(parsed=parsed, value_key=bound_col)
     zone = _bucket_zone(bound_col, scope=scope, bundle=bundle) if upstream is not None else None
     return BoundTimeDimension(
         bound=BoundExpr(value_key=TimeTruncKey(source=bound_col, granularity=resolved), routed_dotted=routed),
         field_type=field_type,
+        time_role=terminal is not None and terminal.time_role,
         bucketed_leaves=() if upstream is None else ((text, upstream),),
         bucketed_zones=() if zone is None else ((text, zone),),
     )
@@ -445,10 +447,10 @@ def _resolve_field_ref(
     return _resolve_ref(parsed.name, scope=scope, bundle=bundle, quoted=parsed.quoted, metric_ctx=metric_ctx)
 
 
-def _field_facts(
+def _terminal_field(
     col: FieldKey | FieldSqlKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
-) -> Tuple[Optional[DataType], Optional[Granularity]]:
-    """A field's (type, recorded bucket granularity): the terminal ``DatasetField`` its path reaches."""
+) -> Optional[DatasetField]:
+    """The terminal ``DatasetField`` ``col``'s path reaches."""
     terminal = _terminal_dataset_for_path(path=field_path(col), scope=scope, bundle=bundle)
     if terminal is None:
         # Defensive: _resolve_ref / _resolve_dotted would already have raised.
@@ -459,7 +461,19 @@ def _field_facts(
             scope_summary=f"could not resolve terminal dataset for {name!r}",
             suggestion=None,
         )
-    found = next((c for c in terminal.fields if c.name == field_leaf(col)), None)
+    return next((c for c in terminal.fields if c.name == field_leaf(col)), None)
+
+
+def _field_facts(
+    col: FieldKey | FieldSqlKey, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
+) -> Tuple[Optional[DataType], Optional[Granularity]]:
+    """A field's (type, recorded bucket granularity): the terminal ``DatasetField`` its path reaches."""
+    return _facts_of(_terminal_field(col, scope=scope, bundle=bundle), bundle=bundle)
+
+
+def _facts_of(
+    found: Optional[DatasetField], *, bundle: ResolvedSourceBundle,
+) -> Tuple[Optional[DataType], Optional[Granularity]]:
     upstream = None
     if found is not None and found.granularity is not None:
         upstream = resolve_granularity(found.granularity, defined=bundle.granularities)

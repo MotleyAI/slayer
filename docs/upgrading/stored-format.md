@@ -156,6 +156,17 @@ document holding one of these does not load until edited; the error names the do
 Fields and metrics saved through SLayer are written in the portable form, so `amount::int` is stored as
 `CAST(amount AS int)`.
 
+## `ai_context` and the time role
+
+- **`ai_context` is an attribute.** A load no longer copies an entity's `ai_context` into `meta["osi_ai_context"]`; read
+  the entity's `ai_context` (a dataset, field, metric or relationship), which holds the same value. A dataset given
+  with `meta.osi_ai_context`, or a field with `meta.osi_is_time`, still reads it into `ai_context` / `dimension`;
+  `meta.osi_ai_context` converts with a deprecation warning until 3.0.
+- **`is_time: false` removes a field from the time axis.** A dataset's axis is a field with the
+  [time role](../concepts/datasets.md#the-time-role) and a calendar type. Saving a `default_time_dimension` that names
+  a field marked `dimension.is_time: false` is refused, and a dataset stored that way fails when a query needs its
+  axis; remove the default or the flag.
+
 ## Rolling back
 
 An upgraded store needs this release or later; a 2.0 install does not read the new layout. Keep a copy of the store

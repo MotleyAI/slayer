@@ -286,6 +286,27 @@ async def test_key_on_filtered_column_is_reported(env) -> None:
     assert mentions(result, "masked_email", severity="dropped")
 
 
+async def test_a_rendered_export_keeps_a_key_on_a_slayer_only_field_in_the_slayer_entry(env, tmp_path: Path) -> None:
+    # A legacy-layout dataset has no stored entity, so the export renders all of it.
+    legacy = {
+        "version": 32, "name": "orders", "sql_table": "orders", "data_source": env.datasource,
+        "fields": [{"name": "id", "expression": "o_orderkey", "datatype": "Integer", "primary_key": True},
+                   {"name": "customer_id", "expression": "o_custkey", "datatype": "Integer"},
+                   {"name": "segment", "expression": "customers.segment", "datatype": "String"}],
+        "relationships": [{"name": "orders_customers", "to": "customers", "from_columns": ["customer_id"],
+                           "to_columns": ["id"], "cardinality": "many_to_one"}],
+        "meta": {"osi_unique_keys": [["id", "segment"]]},
+    }
+    await save(env, customers())
+    legacy_folder(tmp_path, data_source=env.datasource).mkdir(parents=True, exist_ok=True)
+    (legacy_folder(tmp_path, data_source=env.datasource) / "orders.yaml").write_text(yaml.safe_dump(legacy))
+    result = await export(env)
+    exported = dataset(result.document, "orders")
+    assert ["id", "segment"] not in exported.get("unique_keys", [])
+    assert payload(exported).get("unique_keys") == [["id", "segment"]]
+    assert not mentions(result, "segment", severity="dropped")
+
+
 async def test_key_on_slayer_only_column_is_stored_in_the_slayer_entry(env) -> None:
     model = orders(metrics=BASIC_METRICS, fields=[*orders_fields(), col("segment", DataType.STRING, "customers.segment")],
                    meta={"osi_unique_keys": [["id", "segment"]]})

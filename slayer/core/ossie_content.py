@@ -2,9 +2,8 @@
 
 from typing import Any
 
-from pydantic import ConfigDict
+from pydantic import BaseModel, ConfigDict
 
-from slayer.core.assignment import AtomicAssignment
 from slayer.core.enums import DataType
 
 #: Ossie's datatype names, each SLayer's value of the same name.
@@ -12,22 +11,57 @@ OSSIE_DATATYPES: dict[str, DataType] = {t.value: t for t in DataType if t is not
 TEMPORAL_DATATYPES = frozenset({"Date", "Time", "DateTime", "DateTimeTz"})
 
 
-class OSIAIContextObject(AtomicAssignment):
-    """Structured AI context with instructions, synonyms, and examples."""
+class AIContextObject(BaseModel):
+    """Ossie's structured ``ai_context``; any other key is kept as given."""
 
-    model_config = ConfigDict(extra="allow", validate_assignment=True)
+    model_config = ConfigDict(extra="allow", strict=True, frozen=True)
 
     instructions: str | None = None
     synonyms: list[str] | None = None
     examples: list[str] | None = None
 
     def __eq__(self, other: object) -> bool:
-        """Equal to another context of the same content, or to the mapping of its set keys."""
+        """Equal to another context of the same content, or to the mapping Ossie writes for it."""
         if isinstance(other, dict):
-            return self.model_dump(exclude_none=True) == other
+            return ai_context_data(self) == other
         return super().__eq__(other)
 
     __hash__ = None  # type: ignore[assignment]
+
+
+AIContext = str | AIContextObject
+
+
+class Dimension(BaseModel):
+    """Ossie's field ``dimension``: ``is_time``, the time role flag."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    is_time: bool | None = None
+
+
+def ai_context_data(value: AIContext | None) -> str | dict[str, Any] | None:
+    """``value`` as Ossie writes it: unset declared keys dropped, every other key kept as given."""
+    if not isinstance(value, AIContextObject):
+        return value
+    return {k: v for k, v in value.model_dump(mode="json").items() if v is not None or k not in AIContextObject.model_fields}
+
+
+def ai_instructions(value: AIContext | None) -> str | None:
+    """The instructions of ``value``: the whole string form, else its ``instructions``."""
+    if value is None or isinstance(value, str):
+        return value
+    return value.instructions
+
+
+class OSIAIContextObject(BaseModel):
+    """Structured AI context with instructions, synonyms, and examples."""
+
+    model_config = ConfigDict(extra="allow")
+
+    instructions: str | None = None
+    synonyms: list[str] | None = None
+    examples: list[str] | None = None
 
 
 # ai_context is either a plain string or the structured object above.

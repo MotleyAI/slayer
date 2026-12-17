@@ -33,6 +33,7 @@ from slayer.storage.stored_layout import JOURNAL, FolderWrite, file_name
 from tests._cli_inprocess import run_cli_in_process
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev2243_fixtures import SALES, dataset, document_engine, document_text, error, field, store_document
+from tests._dev2698_fixtures import ai
 from tests._dev2277_fixtures import by, customers_dataset, orders_dataset, returns_dataset, stores_dataset
 from tests._stored_format_fixtures import (
     DS, STORAGES, dataset_documents, dataset_file, folder, inline, legacy_folder, legacy_rows, make_storage,
@@ -624,8 +625,20 @@ async def test_a_merged_import_keeps_a_crossing_relationships_ossie_content(tmp_
     result = await import_osi(storage=storage, path=path, data_source=DS)
     assert result.refused == []
     [rel] = (await must_get(storage, "tickets")).relationships
-    assert rel.ai_context == "Each ticket's order."
+    assert ai(rel) == "Each ticket's order."
     assert rel.nonportable_extensions == [foreign]
+
+
+@pytest.mark.parametrize("context", ["", {}], ids=["string", "object"])
+async def test_a_merged_import_keeps_a_documents_empty_ai_context(tmp_path: Path, context: Any) -> None:
+    storage = await store_with_datasource("yaml", tmp_path)
+    merged = _merged_export(rest="orders")
+    merged["nonportable_extensions"][0]["data"]["documents"][0]["ai_context"] = context
+    path = tmp_path / "in" / "export.yaml"
+    path.parent.mkdir()
+    path.write_text(yaml.safe_dump(merged, sort_keys=False), encoding="utf-8")
+    assert (await import_osi(storage=storage, path=path, data_source=DS)).refused == []
+    assert model_documents("yaml", tmp_path)["support"]["ai_context"] == context
 
 
 async def test_a_merged_import_reports_the_datasource_model_stored(tmp_path: Path) -> None:

@@ -385,6 +385,7 @@ def _dataset_field_of(c: StageField) -> DatasetField:
         time_zone=c.time_zone if c.datatype is DataType.DATETIME else None,
         element_type=(c.element_type or DataType.OPAQUE) if c.datatype is DataType.ARRAY else None,
         granularity=c.granularity.name if isinstance(c.granularity, CustomGranularity) else c.granularity,
+        dimension=c.dimension,
         label=c.label,
         format=c.format,
         description=c.description,

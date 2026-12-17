@@ -15,6 +15,8 @@ from pydantic import (
     ModelWrapValidatorHandler,
     PlainSerializer,
     PrivateAttr,
+    TypeAdapter,
+    ValidationError,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -44,13 +46,14 @@ from slayer.core.enums import (
     RESERVED_NAMES,
     RelationshipCardinality,
     TEMPORAL_DATATYPES,
+    TIME_ROLE_DATATYPES,
     builtin_empty_value,
     type_display,
 )
-from slayer.core.errors import AmbiguousAggregationError, AmbiguousReferenceError, DatasetKeyError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
+from slayer.core.ossie_content import AIContext, AIContextObject, Dimension, ai_context_data
+from slayer.core.errors import AIContextError, AmbiguousAggregationError, AmbiguousReferenceError, DatasetKeyError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import NAME_PATTERN, folded_collisions, match_name
-from slayer.core.ossie_content import OSIAIContext
 from slayer.core.source_names import looks_like_query, ossie_spelling, slayer_spelling
 from slayer.core import vocabulary
 from slayer.core.stored_rewrites import stored_input_rewritten
@@ -269,13 +272,8 @@ class DatasetPart(AtomicAssignment):
         return cls.without_strays(data)
 
 
-def ai_context_json(value: Any) -> Any:
-    """An ``ai_context`` as JSON: a string, or its object's set keys."""
-    return value.model_dump(mode="json", exclude_none=True) if isinstance(value, BaseModel) else value
-
-
 #: Ossie's ``ai_context``: a string, or an object (``instructions``, ``synonyms``, ``examples``), dumped as written.
-AiContext = Annotated[OSIAIContext | None, PlainSerializer(ai_context_json)]
+AiContext = Annotated[AIContext | None, PlainSerializer(ai_context_data)]
 #: Ossie's ``nonportable_extensions``: ``{vendor_name, data}`` entries of other vendors.
 Extensions = list[dict[str, Any]] | None
 _AI_CONTEXT_DOC = "Ossie's context for AI agents: a string or an object."
@@ -350,6 +348,44 @@ def _check_one_expression(*, field: str, sql: str) -> None:
         raise FieldSqlStatementError(field=field, sql=sql)
 
 
+_AI_CONTEXT: TypeAdapter[AIContext] = TypeAdapter(AIContext)
+
+
+def ai_context_schema(schema: dict[str, Any]) -> None:
+    """``ai_context``'s JSON schema: a string or an object (``{instructions, synonyms, examples}``)."""
+    schema.pop("anyOf", None)
+    schema["type"] = ["string", "object", "null"]
+
+
+def checked_ai_context(value: Any, *, owner: str) -> AIContext | None:
+    """``value`` as an Ossie ``ai_context``; ``AIContextError`` naming ``owner`` when it is neither form."""
+    if value is None or isinstance(value, (str, AIContextObject)):
+        return value
+    try:
+        return _AI_CONTEXT.validate_python(value)
+    except ValidationError as exc:
+        detail = "; ".join(f"{'.'.join(str(p) for p in e['loc'][1:]) or 'value'}: {e['msg']}"
+                           for e in exc.errors()[:2])
+        raise AIContextError(owner=owner, detail=f"got {value!r} ({detail})") from None
+
+
+def stash_lifted(data: Any) -> Any:
+    """A field's ``data`` with the 1.x importer's ``meta.osi_is_time`` read into ``dimension`` unless given, and
+    dropped from ``meta``. (``meta.osi_ai_context`` converts with the other deprecated ``meta`` keys.)"""
+    meta = data.get("meta") if isinstance(data, dict) else None
+    if not isinstance(meta, dict) or "osi_is_time" not in meta:
+        return data
+    out = {**data, "meta": {k: v for k, v in meta.items() if k != "osi_is_time"} or None}
+    if out.get("dimension") is None and isinstance(meta["osi_is_time"], bool):
+        out["dimension"] = {"is_time": meta["osi_is_time"]}
+    return out
+
+
+def _ai_context_input(value: Any, info: ValidationInfo, *, kind: str) -> AIContext | None:
+    name = info.data.get("name") or info.data.get("to")
+    return checked_ai_context(value, owner=f"{kind} {name!r}" if name else kind)
+
+
 def listed(member: Any) -> bool:
     """Whether a field or metric appears in listings: it is not ``hidden``. Hidden is never access control; a hidden
     member stays queryable and referable."""
@@ -410,8 +446,9 @@ class DatasetField(DatasetPart):
         ),
     )
     description: str | None = None
+    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC, json_schema_extra=ai_context_schema)
+    dimension: Dimension | None = None  # Ossie's {is_time}: the field's time role; unset follows its datatype
     label: str | None = Field(default=None, description="The display label (Ossie `display_name`).")
-    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC)
     nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     hidden: bool = Field(default=False, description="Left out of listings; still queryable. Not access control.")
     group_labels: list[str] | None = Field(default=None, description="UI groups, such as folders.")
@@ -476,7 +513,7 @@ class DatasetField(DatasetPart):
             # A deprecated ``sql`` naming one source column is the ``expression`` shorthand; other ``sql`` waits for
             # its datasource's dialect. A key flag waits for the dataset taking the field.
             nonlocal from_sql, flags
-            d = vocabulary.field(d, spellings)
+            d = stash_lifted(vocabulary.field(d, spellings))
             if isinstance(d, dict):
                 d, flags = vocabulary.field_key_flags(d)
             if isinstance(d, dict) and isinstance(d.get("sql"), str):
@@ -560,6 +597,22 @@ class DatasetField(DatasetPart):
     @classmethod
     def _validate_name(cls, v: str) -> str:
         return _validate_field_name(v, "Field")
+
+    @field_validator("ai_context", mode="before")
+    @classmethod
+    def _check_ai_context(cls, v: Any, info: ValidationInfo) -> Any:
+        return _ai_context_input(v, info, kind="DatasetField")
+
+    @property
+    def time_role(self) -> bool:
+        """Whether the field is a time dimension: its explicit ``is_time``, else Ossie's default for its datatype."""
+        explicit = self.dimension.is_time if self.dimension is not None else None
+        return explicit if explicit is not None else self.datatype in TIME_ROLE_DATATYPES
+
+    @property
+    def axis_candidate(self) -> bool:
+        """Whether the field can be a dataset's time axis: it has the time role and a calendar type."""
+        return self.time_role and self.datatype in TEMPORAL_DATATYPES
 
     @field_validator("default_aggregation", "default_time_granularity", mode="before")
     @classmethod
@@ -1020,8 +1073,8 @@ class DatasetMetric(MetricBase, DatasetPart):
     group_labels: list[str] | None = Field(default=None, description="UI groups, such as folders.")
     desired_direction: DesiredDirection | None = Field(default=None, description="Whether a higher value is better.")
     description: str | None = None
+    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC, json_schema_extra=ai_context_schema)
     datatype: DataType | None = None
-    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC)
     nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     meta: dict[str, Any] | None = None
     load_warning: str | None = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
@@ -1035,6 +1088,11 @@ class DatasetMetric(MetricBase, DatasetPart):
     @classmethod
     def _validate_name(cls, v: str) -> str:
         return check_metric_name(v, what="DatasetMetric name")
+
+    @field_validator("ai_context", mode="before")
+    @classmethod
+    def _check_ai_context(cls, v: Any, info: ValidationInfo) -> Any:
+        return _ai_context_input(v, info, kind="DatasetMetric")
 
     @field_validator("desired_direction", mode="before")
     @classmethod
@@ -1412,7 +1470,7 @@ class DatasetRelationship(DatasetPart):
     name: str | None = None
     # Optional human/agent metadata; additive, so no schema-version bump needed.
     description: str | None = None
-    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC)
+    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC, json_schema_extra=ai_context_schema)
     nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     meta: dict[str, Any] | None = None
     # Runtime-only: a query object's local aliases of this edge.
@@ -1453,6 +1511,11 @@ class DatasetRelationship(DatasetPart):
         out = self.model_copy()
         out._inherited_from = origin
         return out
+
+    @field_validator("ai_context", mode="before")
+    @classmethod
+    def _check_ai_context(cls, v: Any, info: ValidationInfo) -> Any:
+        return _ai_context_input(v, info, kind="Relationship")
 
     @field_validator("name")
     @classmethod
@@ -1585,7 +1648,7 @@ class SlayerDataset(DatasetPart):
     unique_keys: list[list[str]] = Field(
         default_factory=list,
         description="Further sets of fields unique on each row, each of one field or several.")
-    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC)
+    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC, json_schema_extra=ai_context_schema)
     nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     query_variables: dict[str, Any] = Field(default_factory=dict)
     data_source: str = ""
@@ -1663,6 +1726,11 @@ class SlayerDataset(DatasetPart):
     @classmethod
     def _validate_name(cls, v: str) -> str:
         return _validate_dataset_name(v, "Dataset")
+
+    @field_validator("ai_context", mode="before")
+    @classmethod
+    def _check_ai_context(cls, v: Any, info: ValidationInfo) -> Any:
+        return _ai_context_input(v, info, kind="Dataset")
 
     @field_validator("data_source")
     @classmethod
@@ -2236,11 +2304,11 @@ class SlayerDataset(DatasetPart):
 
     @property
     def effective_default_time_dimension(self) -> str | None:
-        """The declared ``default_time_dimension``, else the dataset's only DATE / TIMESTAMP field."""
+        """The declared ``default_time_dimension``, else the dataset's only axis candidate."""
         if self.default_time_dimension:
             return self.default_time_dimension
-        temporal = [c.name for c in self.fields if c.datatype in TEMPORAL_DATATYPES]
-        return temporal[0] if len(temporal) == 1 else None
+        candidates = [c.name for c in self.fields if c.axis_candidate]
+        return candidates[0] if len(candidates) == 1 else None
 
     @property
     def listed_fields(self) -> list[DatasetField]:

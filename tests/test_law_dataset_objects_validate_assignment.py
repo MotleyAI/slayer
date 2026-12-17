@@ -12,7 +12,6 @@ from slayer.core.assignment import AtomicAssignment
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity
-from slayer.core.ossie_content import OSIAIContextObject
 from slayer.core.models import (
     Aggregation,
     AggregationParam,
@@ -73,7 +72,6 @@ MINIMAL: dict[type[BaseModel], tuple[dict[str, Any], str]] = {
     NumberFormat: ({}, "precision"),
     ExpressionObject: ({"sql": "x"}, "sql"),
     DialectEntry: ({"dialect": "duckdb", "expression": "x"}, "expression"),
-    OSIAIContextObject: ({"synonyms": ["x"]}, "synonyms"),
 }
 NON_FROZEN = sorted((c for c in reachable_models() if not _frozen(c)), key=lambda c: c.__name__)
 

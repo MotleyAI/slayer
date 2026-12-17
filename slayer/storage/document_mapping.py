@@ -17,6 +17,7 @@ from slayer.core import slayer_extension as ext
 from slayer.core.enums import DataType, JoinType, to_ossie_cardinality
 from slayer.core.field_expression import DialectEntry, Expression, ExpressionObject, token
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
+from slayer.core.ossie_content import ai_context_data
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.portable_sql import portable_sql
 from slayer.core.query import SlayerQuery
@@ -197,13 +198,21 @@ def _set(entity: dict[str, Any], key: str, value: Any) -> None:
         entity[key] = value
 
 
+def _held_as(entity: dict[str, Any], key: str, value: Any) -> None:
+    """``entity``'s ``key`` set to ``value`` (removed when unset), left as written when it already holds it."""
+    if entity.get(key) != value:
+        _set(entity, key, value)
+
+
 def write_ossie(entity: dict[str, Any], *, new: Any, old: Any | None = None) -> None:
-    """``entity``'s ``ai_context`` and foreign extensions written from ``new`` where it and ``old`` (its form as read;
-    ``None``: unknown) differ from it; a foreign extension core rejects is left to the ``SLAYER`` entry's ``meta``."""
-    ai = new.ai_context.model_dump(mode="json", exclude_none=True) if isinstance(
-        new.ai_context, BaseModel) else copy.deepcopy(new.ai_context)
-    if (old is None or new.ai_context != old.ai_context) and entity.get("ai_context") != ai:
-        _set(entity, "ai_context", ai)
+    """``entity``'s ``ai_context``, a field's ``dimension`` and foreign extensions written from ``new`` where it and
+    ``old`` (its form as read; ``None``: unknown) differ from it; a foreign extension core rejects is left to the
+    ``SLAYER`` entry's ``meta``."""
+    if old is None or new.ai_context != old.ai_context:
+        _held_as(entity, "ai_context", ai_context_data(new.ai_context))
+    if isinstance(new, DatasetField) and (old is None or new.dimension != old.dimension):
+        is_time = new.dimension.is_time if new.dimension is not None else None
+        _held_as(entity, "dimension", None if is_time is None else {"is_time": is_time})
     held = entity.get("nonportable_extensions") or []
     foreign = valid_extensions(new.nonportable_extensions)
     if (old is None or new.nonportable_extensions != old.nonportable_extensions) and [
@@ -401,6 +410,7 @@ def relationship_entity(*, owner: str, relationship: DatasetRelationship, rel_na
                               "to_columns": [b for _, b in relationship.column_pairs]}
     explicit = held is not None and held.get("cardinality") == core
     _set(entity, "cardinality", core if core != "ManyToOne" or explicit else None)
+    write_ossie(entity, new=relationship)
     plain = (not relationship.trusted and relationship.join_type is JoinType.LEFT and relationship.description is None
              and relationship.meta is None and relationship.name == rel_name)
     set_slayer(entity, None if plain else ext.encode(
@@ -424,13 +434,10 @@ def _repeats_core(payload: ext.MetricPayload, *, core: dict[str, Any]) -> bool:
 
 
 def _lift(entity: dict[str, Any], meta: dict[str, Any] | None) -> None:
-    """Read ``meta``'s ``osi_label`` and ``osi_is_time`` (the 1.x importer's stash of Ossie content) into the new field
-    ``entity``."""
-    label, is_time = (meta or {}).get("osi_label"), (meta or {}).get("osi_is_time")
+    """Read ``meta``'s ``osi_label`` (the 1.x importer's stash of Ossie content) into the new field ``entity``."""
+    label = (meta or {}).get("osi_label")
     if label is not None:
         entity["label"] = copy.deepcopy(label)
-    if is_time is not None:
-        entity["dimension"] = {"is_time": bool(is_time)}
 
 
 def valid_extensions(value: Any) -> list[dict[str, Any]]:
@@ -545,8 +552,7 @@ class _Writer:
         assert entry is not None
         if self.old is None or self.new.description != self.old.description:
             _set(entry, "description", self.new.description)
-        if self.core:
-            write_ossie(entry, new=self.new, old=self.old)
+        write_ossie(entry, new=self.new, old=self.old)  # held only in core, like a field's label
         dialect = as_sql_dialect(self.reader)
         if self.old is not None and self.new.source and (
                 self.new.source_table(dialect), self.new.source_query(dialect)) != (
@@ -638,8 +644,9 @@ class _Writer:
         if held is None:
             return False
         # Held in core but not valid there (or core frozen): the core keeps its text, the SLAYER entry the whole
-        # definition; the label and extended metadata live only in core, so they are written there.
+        # definition; the label, extended metadata and agent context live only in core, so they are written there.
         write_metadata(held, new=field, keys=FIELD_METADATA)
+        write_ossie(held, new=field)
         content = ext.FieldContent(expression=field.expression, datatype=field.datatype,
                                    **{k: getattr(field, k) for k in _FIELD_ONLY})
         set_slayer(held, ext.encode(ext.FieldPayload(entity=name, field=content),
@@ -780,6 +787,7 @@ class _Writer:
                                                          own=own)):
             return True
         if held is not None:
+            write_ossie(held, new=metric)
             set_slayer(held, self._metric_entry(metric, core=held["expression"], held=held))
             return True
         return False
@@ -879,15 +887,13 @@ class _Writer:
         position = next((i for i, r in enumerate(self.new.relationships) if r is relationship), None)
         if self.admission is not None and (position is None or position not in self.admission.relationships):
             return False
-        given = dict(held) if held is not None else {}
-        write_ossie(given, new=relationship)
-        entity = relationship_entity(owner=self.new.name, relationship=relationship, rel_name=rel_name, held=given)
+        entity = relationship_entity(owner=self.new.name, relationship=relationship, rel_name=rel_name, held=held)
         return entity is not None and self._try(lambda doc: doc.setdefault("relationships", []).append(entity))
 
 
 
 #: The ``osi_*`` stash keys core holds once lifted.
-_LIFTED = ("osi_is_time", "osi_label")
+_LIFTED = ("osi_label",)
 
 
 def _own_meta(entity: Any) -> dict[str, Any] | None:

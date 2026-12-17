@@ -73,9 +73,11 @@ dotted paths allowed). They never reference metrics or transforms.
 
 ## Other settings
 
-`default_time_dimension` (else the only date/time field) names the fallback time
-axis for transforms and `first`/`last`, and the dataset's `time_spine` axis. `hidden: true` excludes the dataset from discovery while keeping it
-queryable by name.
+`default_time_dimension` (else the only date/time field with the time role) names the fallback time
+axis for transforms and `first`/`last`, and the dataset's `time_spine` axis; a field's `dimension: {is_time: false}`
+takes it out. `hidden: true` excludes the dataset from discovery while keeping it
+queryable by name. `ai_context` (a string, or `{instructions, synonyms, examples}`) on a dataset, field, metric or
+relationship feeds search and `inspect`; `null` clears it in `edit_dataset`.
 
 ## Result keys and query-backed datasets
 
