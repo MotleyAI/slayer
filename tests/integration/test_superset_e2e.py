@@ -274,7 +274,7 @@ def test_each_table_carries_its_primary_and_foreign_keys(
     # read at the statement SQLAlchemy sent for it.
     keys = {name: [column for (column,) in _pg_rows(superset_e2e_env, _primary_key_query(superset_e2e_env, name))]
             for name in created.tables}
-    assert keys == {name: [f.name for f in stored[name].fields if f.primary_key] for name in created.tables}
+    assert keys == {name: [f.name for f in stored[name].fields if f.name in stored[name].primary_key] for name in created.tables}
     assert (("customer_id",), "customers", ("id",)) in foreign["orders"]
     for name, references in foreign.items():
         for _, target, columns in references:

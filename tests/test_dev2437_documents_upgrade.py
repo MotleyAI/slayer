@@ -309,7 +309,7 @@ async def test_a_stale_dataset_entry_restores_no_enforced_keys(kind: str) -> Non
         entry["source"] = "customers_v2"
         await store_document(eng.storage, yaml.safe_dump(doc, sort_keys=False), data_source=DOC_DS)
         repointed = await doc_get(eng.storage, "customers")
-    assert repointed.sql_table == "customers_v2"
+    assert repointed.source_table() == "customers_v2"
     assert repointed.enforced_keys == []
 
 

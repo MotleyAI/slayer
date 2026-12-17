@@ -100,8 +100,8 @@ class TestLinkedAttributes:
     def test_a_table_backed_dataset_switches_to_sql_in_one_step(self) -> None:
         dataset = _orders()
         dataset.assign(sql="SELECT * FROM orders", sql_table=None)
-        assert dataset.sql == "SELECT * FROM orders"
-        assert dataset.sql_table is None
+        assert dataset.source_query() == "SELECT * FROM orders"
+        assert dataset.source_table() is None
 
     def test_a_relationship_changes_both_key_lists_in_one_step(self) -> None:
         relationship = DatasetRelationship.model_validate(RELATIONSHIP)
@@ -112,10 +112,10 @@ class TestLinkedAttributes:
         dataset = _orders()
         before = state(dataset)
         with pytest.raises(Exception) as caught:  # noqa: PT011 — compared with construction's refusal below
-            dataset.assign(description="Every order.", sql="SELECT * FROM orders")
+            dataset.assign(description="Every order.", source_queries=[{"population": "customers"}])
         assert state(dataset) == before
         assert refusal(caught.value) == construction_refusal(
-            SlayerDataset, {**shop_orders(), "description": "Every order.", "sql": "SELECT * FROM orders"})
+            SlayerDataset, {**shop_orders(), "description": "Every order.", "source_queries": [{"population": "customers"}]})
 
     def test_a_change_naming_no_field_is_refused_and_changes_nothing(self) -> None:
         number_format = NumberFormat()
@@ -126,7 +126,7 @@ class TestLinkedAttributes:
 
     @pytest.mark.parametrize("rename_first", [False, True])
     def test_the_final_state_decides_whatever_the_keyword_order(self, rename_first: bool) -> None:
-        dataset = SlayerDataset.model_validate({"name": "old", "sql_table": "t", "data_source": DS,
+        dataset = SlayerDataset.model_validate({"name": "old", "source": "t", "data_source": DS,
                                                 "fields": [{"name": "amount"}, {"name": "discount"}]})
         fields = [{"name": "amount"}, {"name": "discount"},
                   {"name": "net", "sql": "amount - discount"}, {"name": "copy", "sql": "net"}]
@@ -169,38 +169,38 @@ async def _stored(storage: StorageBackend, name: str) -> SlayerDataset:
 class TestEditSourceSwitch:
     async def test_the_source_switches_in_every_direction(self, tmp_path: Path) -> None:
         storage = await shop_engine_store(tmp_path)
-        people = {"name": "people", "sql_table": "customers", "data_source": DS,
-                  "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                             {"name": "region", "datatype": "String"}]}
+        people = {"name": "people", "source": "customers", "data_source": DS,
+                  "fields": [{"name": "id", "datatype": "Integer"},
+                             {"name": "region", "datatype": "String"}], "primary_key": ['id']}
         await storage.save_dataset(SlayerDataset.model_validate(people))
 
         reply = await _edit(storage, dataset_name="people", sql="SELECT * FROM customers")
         stored = await _stored(storage, "people")
-        assert (stored.sql, stored.sql_table, stored.source_queries) == ("SELECT * FROM customers", None, None), reply
+        assert (stored.source_query(), stored.source_table(), stored.source_queries) == ("SELECT * FROM customers", None, None), reply
 
         reply = await _edit(storage, dataset_name="people", sql_table="customers")
         stored = await _stored(storage, "people")
-        assert (stored.sql, stored.sql_table, stored.source_queries) == (None, "customers", None), reply
+        assert (stored.source_query(), stored.source_table(), stored.source_queries) == (None, "customers", None), reply
 
         stages = [{"population": "customers", "dimensions": ["customers.region"]}]
         reply = await _edit(storage, dataset_name="people", source_queries=stages)
         stored = await _stored(storage, "people")
-        assert (stored.sql, stored.sql_table) == (None, None), reply
+        assert (stored.source_query(), stored.source_table()) == (None, None), reply
         assert stored.source_queries is not None
         assert len(stored.source_queries) == 1
         assert [f.name for f in stored.fields] == ["region"]
 
         reply = await _edit(storage, dataset_name="people", sql_table="customers")
         stored = await _stored(storage, "people")
-        assert (stored.sql, stored.sql_table, stored.source_queries) == (None, "customers", None), reply
+        assert (stored.source_query(), stored.source_table(), stored.source_queries) == (None, "customers", None), reply
 
     async def test_a_switch_to_source_queries_refreshes_the_whole_dataset(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         storage = await shop_engine_store(tmp_path)
-        people = {"name": "people", "sql_table": "customers", "data_source": DS,
-                  "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                             {"name": "region", "datatype": "String"}]}
+        people = {"name": "people", "source": "customers", "data_source": DS,
+                  "fields": [{"name": "id", "datatype": "Integer"},
+                             {"name": "region", "datatype": "String"}], "primary_key": ['id']}
         await storage.save_dataset(SlayerDataset.model_validate(people))
         refreshes: list[dict[str, Any]] = []
 
@@ -215,9 +215,9 @@ class TestEditSourceSwitch:
 
     async def test_a_switch_whose_call_removes_the_metrics_applies(self, tmp_path: Path) -> None:
         storage = await shop_engine_store(tmp_path)
-        people = {"name": "people", "sql_table": "customers", "data_source": DS,
-                  "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
-                             {"name": "region", "datatype": "String"}],
+        people = {"name": "people", "source": "customers", "data_source": DS,
+                  "fields": [{"name": "id", "datatype": "Integer"},
+                             {"name": "region", "datatype": "String"}], "primary_key": ['id'],
                   "metrics": [{"name": "headcount", "expression": "count(*)"}]}
         await storage.save_dataset(SlayerDataset.model_validate(people))
         stages = [{"population": "customers", "dimensions": ["customers.region"]}]
@@ -246,14 +246,14 @@ class TestConstructionNormalizations:
 
     def test_an_sql_mode_list_field_defaults_to_opaque_without_touching_the_prebuilt_field(self) -> None:
         prebuilt = DatasetField(name="tags", datatype=DataType.ARRAY)
-        dataset = SlayerDataset(name="d", sql="SELECT tags FROM t", data_source=DS, fields=[prebuilt])
+        dataset = SlayerDataset(name="d", source="SELECT tags FROM t", data_source=DS, fields=[prebuilt])
         assert dataset.fields[0].element_type is DataType.OPAQUE
         assert prebuilt.element_type is None
 
     def test_a_prebuilt_sql_field_placed_in_a_dataset_keeps_its_origin(self) -> None:
         prebuilt = DatasetField.model_validate({"name": "total", "sql": "amount"})
         before = state(prebuilt)
-        dataset = SlayerDataset(name="d", sql_table="t", data_source=DS, fields=[prebuilt])
+        dataset = SlayerDataset(name="d", source="t", data_source=DS, fields=[prebuilt])
         assert dataset.fields[0].from_sql is True
         assert dataset.fields[0].expression == "amount"
         assert state(prebuilt) == before

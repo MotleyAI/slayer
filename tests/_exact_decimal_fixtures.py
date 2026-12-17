@@ -53,9 +53,9 @@ BY_ROW = {"field": "date_add(DATE '2024-01-01', big.qty, 'day')", "granularity":
 def big_dataset(*, data_source: str = "test", extra_fields: Iterable[DatasetField] = (),
                 metrics: Sequence[DatasetMetric] = (), **extra: Any) -> SlayerDataset:
     return SlayerDataset.model_validate({
-        "name": "big", "sql_table": "big", "data_source": data_source,
+        "name": "big", "source": "big", "data_source": data_source, "primary_key": ["id"],
         "fields": [
-            DatasetField(name="id", datatype=DataType.STRING, primary_key=True),
+            DatasetField(name="id", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DEC),
             DatasetField(name="small", datatype=DEC),
             DatasetField(name="ratio", datatype=FLOAT),

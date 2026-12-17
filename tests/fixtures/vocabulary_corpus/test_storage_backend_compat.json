@@ -18,13 +18,15 @@
    "new": {
     "name": "orders",
     "data_source": "shop",
-    "sql_table": "orders",
+    "source": "orders",
     "fields": [
      {
       "name": "id",
-      "datatype": "Integer",
-      "primary_key": true
+      "datatype": "Integer"
      }
+    ],
+    "primary_key": [
+     "id"
     ]
    }
   }

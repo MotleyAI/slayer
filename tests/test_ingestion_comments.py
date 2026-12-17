@@ -572,7 +572,7 @@ class TestAdditiveMergeDescriptions:
     def _persisted(self, description=None, col_description=None) -> SlayerDataset:
         return SlayerDataset(
             name="t",
-            sql_table="t",
+            source="t",
             data_source="ds",
             description=description,
             fields=[
@@ -583,7 +583,7 @@ class TestAdditiveMergeDescriptions:
     def _fresh(self) -> SlayerDataset:
         return SlayerDataset(
             name="t",
-            sql_table="t",
+            source="t",
             data_source="ds",
             description="fresh model desc",
             fields=[

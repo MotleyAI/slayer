@@ -316,19 +316,19 @@ async def test_imported_first_and_last_windows_keep_their_window_form(tmp_path: 
 # --------------------------------------------------------------------------- #
 @pytest.fixture(params=BACKENDS)
 async def engine(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngine]:
-    twins = SlayerDataset(name="twins", sql_table="ledger", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    twins = SlayerDataset(name="twins", source="ledger", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="AMOUNT", expression="rev_a", datatype=DataType.FLOAT),
         DatasetField(name="amount", expression="rev_b", datatype=DataType.FLOAT),
-    ])
-    spaced = SlayerDataset(name="spaced", sql_table="orders", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    ], primary_key=['id'])
+    spaced = SlayerDataset(name="spaced", source="orders", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="order total", expression="amount", datatype=DataType.FLOAT),
-    ])
-    shared = SlayerDataset(name="shared", sql_table="ledger", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    ], primary_key=['id'])
+    shared = SlayerDataset(name="shared", source="ledger", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", expression="rev_b", datatype=DataType.FLOAT),
-    ], metrics=[DatasetMetric(name="AMOUNT", expression="sum(amount) * 2")])
+    ], primary_key=['id'], metrics=[DatasetMetric(name="AMOUNT", expression="sum(amount) * 2")])
     async with dev2215_engine(request.param, datasets=[*dev2215_datasets(), twins, spaced, shared]) as eng:
         yield eng
 
@@ -437,10 +437,10 @@ async def test_a_quoted_reference_round_trips_with_its_quotes(tmp_path: Path, ki
         assert (await export_osi(engine=eng, datasource=DS)).text == text
         assert num(single(await eng.execute({"population": "orders", "metrics": [m("orders.total")]}))) == 60.75
 
-        native = SlayerDataset(name="native_orders", sql_table="orders", data_source=DS, fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        native = SlayerDataset(name="native_orders", source="orders", data_source=DS, fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ], metrics=[DatasetMetric(name="total", expression='sum("AMOUNT")')])
+        ], primary_key=['id'], metrics=[DatasetMetric(name="total", expression='sum("AMOUNT")')])
         await eng.storage.save_dataset(native)
         read_back = await eng.storage.get_dataset("native_orders", data_source=DS)
         assert read_back is not None
@@ -487,7 +487,7 @@ def test_normalized_forms_follow_ossie_validator(upstream_validator: ModuleType,
 # --------------------------------------------------------------------------- #
 def test_an_exact_lookup_never_takes_the_normalized_form() -> None:
     """Internal lookups and Mode-A leaves name a field exactly."""
-    ds = SlayerDataset(name="t", sql_table="t", data_source="test",
+    ds = SlayerDataset(name="t", source="t", data_source="test",
                        fields=[DatasetField(name="amount", datatype=DataType.FLOAT)])
     assert match_name(name="AMOUNT", declared=["amount"], quoted=True) == "amount"
     assert match_name(name="AMOUNT", declared=["amount"], quoted=True, exact=True) is None
@@ -516,8 +516,8 @@ def test_a_quoted_hop_takes_an_exact_spelling_before_a_normalized_one() -> None:
 def _hop_clash_datasets() -> dict[str, SlayerDataset]:
     """``orders`` has the edge ``CUSTOMERS`` into ``plans`` and an unnamed edge into ``customers``."""
     def ds(name: str, *relationships: DatasetRelationship) -> SlayerDataset:
-        return SlayerDataset(name=name, sql_table=name, data_source=DS, relationships=list(relationships),
-                             fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)])
+        return SlayerDataset(name=name, source=name, data_source=DS, relationships=list(relationships),
+                             fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'])
 
     def rel(to: str, name: str | None = None) -> DatasetRelationship:
         return DatasetRelationship(to=to, name=name, from_columns=["id"], to_columns=["id"])
@@ -631,7 +631,7 @@ async def resolved_in_memory(tmp: Path, *, fields: list[DatasetField], sql_table
                              sql: str | None = None) -> dict[str, DataType | None]:
     """Each of ``fields``' resolved type, on an in-memory dataset over ``tmp/seed.db``."""
     async with stored(tmp, text=document_text(name="anchor", datasets=[dataset("anchor", fields=[field("id")])])) as eng:
-        ds = SlayerDataset(name="probe", data_source=DS, fields=fields, sql_table=sql_table, sql=sql)
+        ds = SlayerDataset(name="probe", data_source=DS, fields=fields, source=sql or sql_table)
         typed = await UnknownTypes().resolve(ds, storage=eng.storage, client_for=eng.client_for)
         return {f.name: f.datatype for f in typed.fields}
 
@@ -645,7 +645,7 @@ async def test_a_failed_probe_is_not_cached(tmp_path: Path, monkeypatch: pytest.
 
     async with stored(tmp_path, text=document_text(name="anchor", datasets=[dataset("anchor", fields=[field("id")])])) as eng:
         assert await eng.storage.graph_fingerprint() is not None
-        ds = SlayerDataset(name="probe", data_source=DS, fields=[DatasetField(name="v", datatype=None)], sql_table="probe")
+        ds = SlayerDataset(name="probe", data_source=DS, fields=[DatasetField(name="v", datatype=None)], source="probe")
         types = UnknownTypes()
         monkeypatch.setattr(SlayerSQLClient, "get_result_column_types", unreachable)
         assert (await types.resolve(ds, storage=eng.storage, client_for=eng.client_for)).fields[0].datatype is None

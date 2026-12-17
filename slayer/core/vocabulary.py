@@ -17,6 +17,7 @@ from slayer.core import deprecation
 from slayer.core.enums import PRE_2_0_DATATYPES, DataType, pre_2_0_datatype, stored_datatype
 from slayer.core.errors import RelationshipKeyError, SpellingConflictError
 from slayer.core import names  # a module reference: names reaches this module through errors
+from slayer.core.source_names import looks_like_query, ossie_spelling, table_query
 
 if TYPE_CHECKING:
     from slayer.core.warnings import DeprecatedInputWarning
@@ -55,8 +56,9 @@ EXPRESSION_KEYS = {"dialects": "nonportable_dialects"}
 RESPONSE_ATTRIBUTE_KEYS = {"measures": "metrics"}
 RECOMMENDATION_KEYS = {"root_model": "population"}
 COVERAGE_KEYS = {"model_name": "dataset_name"}
+_DEPRECATED = "deprecated spelling"
 #: The rename tables' keys deprecated after 2.0, by what a spelling conflict calls them.
-_SPELLINGS = {"filter": "deprecated spelling"}
+_SPELLINGS = {"filter": _DEPRECATED}
 #: Entity kinds as ``inspect`` and search name them.
 ENTITY_KINDS = {"model": "dataset", "column": "field", "measure": "metric"}
 #: A warning payload's pre-2.0 keys, by its ``kind``.
@@ -89,7 +91,7 @@ def same_ignoring_deprecations(a: BaseModel, b: BaseModel) -> bool:
     """``a == b`` (same type) disregarding the pre-2.0 spellings and the stored form each was read from."""
     def private(model: BaseModel) -> dict[str, Any]:
         return {k: v for k, v in (model.__pydantic_private__ or {}).items()
-                if k not in ("_deprecated_inputs", "_read_as", "_stage_versions")}
+                if k not in ("_deprecated_inputs", "_read_as", "_stage_versions", "_given", "_owner", "_reader", "_table")}
 
     return a.__dict__ == b.__dict__ and private(a) == private(b) and a.__pydantic_extra__ == b.__pydantic_extra__
 
@@ -391,7 +393,7 @@ def expression_object(expression: Any, spellings: Spellings) -> Any:
     for old, new in EXPRESSION_KEYS.items():
         if old in expression:
             if new in expression:
-                raise SpellingConflictError(old=old, new=new, spelling="deprecated spelling")
+                raise SpellingConflictError(old=old, new=new, spelling=_DEPRECATED)
             spellings.note(old, new)
             expression = {(new if k == old else k): v for k, v in expression.items()}
     return expression
@@ -403,11 +405,138 @@ def _with_expression(data: dict[str, Any], spellings: Spellings) -> dict[str, An
     return data if converted is expression else {**data, "expression": converted}
 
 
+#: ``meta`` entries holding Ossie content, by the Ossie key holding it now (a member's; a dataset's adds unique_keys).
+MEMBER_META_KEYS = {"osi_ai_context": "ai_context", "osi_nonportable_extensions": "nonportable_extensions"}
+DATASET_META_KEYS = {**MEMBER_META_KEYS, "osi_unique_keys": "unique_keys"}
+#: A field's deprecated key flags, and what each reads as.
+PRIMARY_KEY_FLAG = ("a field's primary_key", "the dataset's primary_key")
+UNIQUE_FLAG = ("a field's unique", "the dataset's unique_keys")
+
+
+def _meta_keys(data: dict[str, Any], spellings: Spellings, table: Mapping[str, str]) -> dict[str, Any]:
+    """``data`` with the ``meta`` entries of ``table`` as their Ossie keys; an entry beside its key is refused."""
+    meta = data.get("meta")
+    if not isinstance(meta, dict) or not any(k in meta for k in table):
+        return data
+    out = dict(data)
+    for old, new in table.items():
+        if old not in meta:
+            continue
+        if data.get(new) not in (None, []):
+            raise SpellingConflictError(old=f"meta.{old}", new=new, spelling=_DEPRECATED)
+        spellings.note(f"meta.{old}", new)
+        out[new] = meta[old]
+    rest = {k: v for k, v in meta.items() if k not in table}
+    out["meta"] = rest or None
+    return out
+
+
+def _slayer_entry(extensions: Any) -> bool:
+    return isinstance(extensions, list) and any(
+        isinstance(e, dict) and str(e.get("vendor_name", "")).strip().upper() == "SLAYER" for e in extensions)
+
+
+def carries_slayer_entry(data: Mapping[str, Any]) -> bool:
+    """Whether a dataset's input, or a field, metric or relationship of it, carries a ``SLAYER`` extension entry."""
+    members = [m for key in ("fields", "metrics", "relationships") for m in data.get(key) or [] if isinstance(m, dict)]
+    return any(_slayer_entry(entity.get("nonportable_extensions")) for entity in [data, *members])
+
+
+def held_table(data: Mapping[str, Any]) -> str | None:
+    """A deprecated ``sql_table`` Ossie's identifier rule may read differently, held until a save spells it."""
+    table = data.get("sql_table")
+    if not isinstance(table, str) or not table.strip():
+        return None
+    return table.strip() if ossie_spelling(table, read=None) != table.strip() else None
+
+
+def query_source(sql: str) -> str:
+    """A deprecated dataset ``sql`` as its ``source``: the query, or one reading every row of a table name."""
+    return sql.strip() if looks_like_query(sql, read=None) else table_query(sql)
+
+
+def _source(data: dict[str, Any], spellings: Spellings) -> dict[str, Any]:
+    """``data`` with a deprecated ``sql_table`` or ``sql`` as its ``source``."""
+    olds = [k for k in ("sql_table", "sql") if data.get(k) is not None]
+    rest = {k: v for k, v in data.items() if k not in ("sql_table", "sql")}
+    if not olds:
+        return rest if len(rest) != len(data) else data
+    if data.get("source") is not None:
+        raise SpellingConflictError(old=olds[0], new="source", spelling=_DEPRECATED)
+    if len(olds) > 1:
+        raise ValueError(f"Dataset {data.get('name')!r} gives both sql_table and sql: give exactly one source.")
+    old = olds[0]
+    value = data[old]
+    spellings.note(old, "source")
+    if not isinstance(value, str):
+        return {**rest, "source": value}
+    return {**rest, "source": value.strip() if old == "sql_table" else query_source(value)}
+
+
+def field_key_flags(data: dict[str, Any]) -> tuple[dict[str, Any], tuple[bool, bool]]:
+    """A field's input without its deprecated key flags, and the ``(primary_key, unique)`` flags it carried."""
+    flags = []
+    for key in ("primary_key", "unique"):
+        value = data.get(key, False)
+        if not isinstance(value, bool):
+            raise ValueError(f"Field {data.get('name')!r}: {key} must be true or false, got {value!r}.")
+        flags.append(value)
+    if "primary_key" not in data and "unique" not in data:
+        return data, (False, False)
+    return {k: v for k, v in data.items() if k not in ("primary_key", "unique")}, (flags[0], flags[1])
+
+
+def taken_key_flags(data: dict[str, Any], fields: list[tuple[Any, tuple[bool, bool]]],
+                    spellings: Spellings, *, explicit: frozenset[str] | None = None) -> dict[str, Any]:
+    """``data`` with its fields' deprecated key flags (``(name, (primary_key, unique))`` in field order) read as its
+    ``primary_key`` (the members in field order) and one-field ``unique_keys``, before the unique keys another
+    deprecated spelling gave; a flag beside the key the input gives (``explicit``: those keys; default: ``data``'s) is
+    refused."""
+    given = explicit if explicit is not None else frozenset(k for k in ("primary_key", "unique_keys") if data.get(k))
+    primary = [name for name, (pk, _) in fields if pk]
+    singles = [[name] for name, (_, unique) in fields if unique]
+    out = dict(data)
+    if primary:
+        if "primary_key" in given:
+            raise SpellingConflictError(old=f"{PRIMARY_KEY_FLAG[0]}", new="primary_key", spelling=_DEPRECATED)
+        spellings.note(*PRIMARY_KEY_FLAG)
+        out["primary_key"] = primary
+    if singles:
+        if "unique_keys" in given:
+            raise SpellingConflictError(old="unique", new="unique_keys", spelling=_DEPRECATED)
+        spellings.note(*UNIQUE_FLAG)
+        out["unique_keys"] = [*singles, *(k for k in data.get("unique_keys") or [] if k not in singles)]
+    return out
+
+
+def _dataset_keys(data: dict[str, Any], spellings: Spellings) -> dict[str, Any]:
+    """``data`` with its fields' key flags and its ``osi_*`` meta entries read as its Ossie keys."""
+    items = data.get("fields")
+    fields: list[tuple[Any, tuple[bool, bool]]] = []
+    if isinstance(items, list) and any(isinstance(f, dict) and ("primary_key" in f or "unique" in f) for f in items):
+        stripped = []
+        for item in items:
+            if isinstance(item, dict):
+                item, flags = field_key_flags(item)
+                fields.append((item.get("name"), flags))
+            stripped.append(item)
+        data = {**data, "fields": stripped}
+    stash = data.get("meta", {}).get("osi_unique_keys") if isinstance(data.get("meta"), dict) else None
+    flagged = taken_key_flags(data, fields, spellings) if fields else data
+    if stash is not None and flagged.get("unique_keys") and not data.get("unique_keys"):
+        # Keys from the field flags and from the stash: both deprecated, read together.
+        spellings.note("meta.osi_unique_keys", "unique_keys")
+        rest = {k: v for k, v in data["meta"].items() if k != "osi_unique_keys"}
+        flagged = {**flagged, "meta": rest or None,
+                   "unique_keys": [*flagged["unique_keys"], *(k for k in stash if k not in flagged["unique_keys"])]}
+    return _meta_keys(flagged, spellings, DATASET_META_KEYS)
+
+
 def field(data: Any, spellings: Spellings) -> Any:
     """A dataset field in the Ossie vocabulary; its deprecated ``sql`` is converted by the field itself."""
     if not isinstance(data, dict):
         return data
-    data = _with_expression(spellings.rename(data, FIELD_KEYS), spellings)
+    data = _meta_keys(_with_expression(spellings.rename(data, FIELD_KEYS), spellings), spellings, MEMBER_META_KEYS)
     if data.get("sql") is not None:
         if data.get("expression") is not None:
             raise SpellingConflictError(old="sql", new="expression")
@@ -420,7 +549,8 @@ def metric(data: Any, spellings: Spellings) -> Any:
     """A dataset or extension metric in the Ossie vocabulary."""
     if not isinstance(data, dict):
         return data
-    return _datatype(_with_expression(spellings.rename(data, METRIC_KEYS), spellings), "datatype", spellings)
+    data = _meta_keys(_with_expression(spellings.rename(data, METRIC_KEYS), spellings), spellings, MEMBER_META_KEYS)
+    return _datatype(data, "datatype", spellings)
 
 
 def aggregation(data: Any, spellings: Spellings) -> Any:
@@ -431,7 +561,7 @@ def relationship(data: Any, spellings: Spellings) -> Any:
     """A relationship in the Ossie vocabulary: ``join_pairs`` become parallel ``from_columns`` / ``to_columns``."""
     if not isinstance(data, dict):
         return data
-    data = spellings.rename(data, RELATIONSHIP_KEYS)
+    data = _meta_keys(spellings.rename(data, RELATIONSHIP_KEYS), spellings, MEMBER_META_KEYS)
     if "join_pairs" not in data:
         return data
     for new in ("from_columns", "to_columns"):
@@ -446,7 +576,7 @@ def relationship(data: Any, spellings: Spellings) -> Any:
 
 
 def _dataset(data: dict[str, Any], spellings: Spellings) -> dict[str, Any]:
-    data = spellings.rename(data, DATASET_KEYS)
+    data = _source(_dataset_keys(spellings.rename(data, DATASET_KEYS), spellings), spellings)
     data = _members(data, "fields", lambda f: field(f, spellings))
     data = _members(data, "metrics", lambda m: metric(m, spellings))
     data = _members(data, "aggregations", lambda a: aggregation(a, spellings))

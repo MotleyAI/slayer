@@ -892,11 +892,11 @@ MEMORY_QUERY = {"population": "orders", "metrics": ["orders.total_revenue"]}
 def converted_1x() -> list[SlayerDataset]:
     """The standalone datasets a 1.x import stored from ``sales``, plus SLayer-only additions made since."""
     orders_1x = SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS, meta=_DOC_META,
-        fields=[DatasetField(name="order_id", primary_key=True), DatasetField(name="customer_id"),
+        name="orders", source="orders", data_source=DS, meta=_DOC_META,
+        fields=[DatasetField(name="order_id"), DatasetField(name="customer_id"),
                 DatasetField(name="amount", datatype=DataType.FLOAT,
                              format=NumberFormat(type=NumberFormatType.CURRENCY, precision=2)),
-                DatasetField(name="status", allowed_aggregations=["count"])],
+                DatasetField(name="status", allowed_aggregations=["count"])], primary_key=['order_id'],
         metrics=[DatasetMetric(name="total_revenue", expression="sum(amount)"),
                  DatasetMetric(name="revenue_per_customer",
                                expression="sum(amount) / count_distinct(customers.customer_id)",
@@ -907,8 +907,8 @@ def converted_1x() -> list[SlayerDataset]:
                                            cardinality=RelationshipCardinality.MANY_TO_ONE)],
     )
     customers_1x = SlayerDataset(
-        name="customers", sql_table="customers", data_source=DS, meta=_DOC_META,
-        fields=[DatasetField(name="customer_id", primary_key=True), DatasetField(name="region")],
+        name="customers", source="customers", data_source=DS, meta=_DOC_META,
+        fields=[DatasetField(name="customer_id"), DatasetField(name="region")], primary_key=['customer_id'],
     )
     return [customers_1x, orders_1x]
 

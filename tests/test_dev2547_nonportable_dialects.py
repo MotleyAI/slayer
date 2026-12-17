@@ -177,11 +177,11 @@ class TestTheNewKey:
         assert built.model_dump(exclude_none=True) == {NEW: RATIO}
 
     async def test_the_dataset_tools_take_it_without_a_warning(self) -> None:
-        fields = [{"name": "id", "primary_key": True, "datatype": "Integer"}, fld("ratio", {NEW: RATIO})]
+        fields = [{"name": "id", "datatype": "Integer"}, fld("ratio", {NEW: RATIO})]
         async with engine_with(dialect="duckdb") as (engine, storage, _):
             with recorded() as caught:
-                created = await mcp_text(storage, "create_dataset", name="orders", sql_table="orders",
-                                         data_source="shop", fields=fields)
+                created = await mcp_text(storage, "create_dataset", name="orders", source="orders",
+                                         data_source="shop", fields=fields, primary_key=["id"])
                 assert created.startswith("Dataset 'orders' created."), created
                 edited = json.loads(await mcp_text(storage, "edit_dataset", dataset_name="orders",
                                                    fields=[fld("quarter", {NEW: RATIO})]))
@@ -265,11 +265,11 @@ class TestTheOldKeyOnADataset:
         assert dumped == {("sql" if k == "sql" else NEW): v for k, v in doc["expression"].items()}
 
     async def test_create_dataset_reports_it_once(self) -> None:
-        fields = [{"name": "id", "primary_key": True, "datatype": "Integer"}, fld("ratio", {OLD: RATIO})]
+        fields = [{"name": "id", "datatype": "Integer"}, fld("ratio", {OLD: RATIO})]
         async with engine_with(dialect="duckdb") as (engine, storage, _):
             with recorded() as caught:
-                reply = await mcp_text(storage, "create_dataset", name="orders", sql_table="orders",
-                                       data_source="shop", fields=fields)
+                reply = await mcp_text(storage, "create_dataset", name="orders", source="orders",
+                                       data_source="shop", fields=fields, primary_key=["id"])
             assert_one_future(caught)
             assert_one_line(reply.splitlines())
             assert (await raw_field(storage, "ratio"))["expression"] == {NEW: RATIO}
@@ -376,12 +376,12 @@ class TestBothKeys:
         assert_both_keys_refused(caught.value)
 
     async def test_create_dataset_is_refused(self) -> None:
-        fields = [{"name": "id", "primary_key": True, "datatype": "Integer"}, fld("ratio", BOTH_RATIO)]
+        fields = [{"name": "id", "datatype": "Integer"}, fld("ratio", BOTH_RATIO)]
         refusal = typed_refusal(orders_doc(fld("ratio", BOTH_RATIO)))
         async with engine_with(dialect="duckdb") as (_, storage, _db):
             with recorded():
-                reply = await tool_reply(storage, "create_dataset", name="orders", sql_table="orders",
-                                         data_source="shop", fields=fields)
+                reply = await tool_reply(storage, "create_dataset", name="orders", source="orders",
+                                         data_source="shop", fields=fields, primary_key=["id"])
             assert refusal in reply, reply
             assert await storage.get_dataset("orders") is None
 

@@ -210,7 +210,7 @@ EXPECTED_KEYS = {
 
 
 def _keys(datasets: dict[str, SlayerDataset]) -> dict[str, set[str]]:
-    return {name: {c.name for c in m.fields if c.primary_key} for name, m in datasets.items()}
+    return {name: {c.name for c in m.fields if c.name in m.primary_key} for name, m in datasets.items()}
 
 
 def _strip_relationships_and_edit(storage: YAMLStorage) -> None:
@@ -327,7 +327,7 @@ class TestDemoMoneyIsExact:
     def test_enrichment_fills_only_an_empty_db_type(self) -> None:
         model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source=jaffle_shop.DEMO_NAME,
             fields=[
                 DatasetField(name="order_total", datatype=DataType.FLOAT),
@@ -438,8 +438,7 @@ class TestDemoSetupHealsModels:
         for model in _stored_datasets(storage).values():
             model.relationships = []
             model.enforced_keys = []  # a legacy store records none
-            for column in model.fields:
-                column.primary_key = False
+            model.primary_key = []
             run_sync(storage.save_dataset(model))
         _setup(storage, store_dir)
         models = _stored_datasets(storage)

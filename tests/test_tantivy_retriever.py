@@ -30,14 +30,14 @@ from slayer.search.retrievers.tantivy import TantivyRetriever
 def _dataset(name: str = "orders") -> SlayerDataset:
     return SlayerDataset(
         name=name,
-        sql_table=name,
+        source=name,
         data_source="mydb",
         description=f"{name} fact table",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT,
                    description="line amount in cents"),
-        ],
+        ], primary_key=['id'],
     )
 
 

@@ -42,7 +42,7 @@ from slayer.core.errors import (
     UnknownKeyError,
 )
 from slayer.core.granularity import GranularitySpec, granularity_key
-from slayer.core.query_scoped_metric import QueryScopedMetricSchema
+from slayer.core.query_scoped_metric import QueryScopedMetricSchema, QueryScopedRelationshipSchema
 from slayer.core.models import (
     DatasetMetric,
     DatasetRelationship,
@@ -522,7 +522,8 @@ def extension_variable_refs(query: "SlayerQuery") -> set[str]:
 
 def mode_a_texts(dataset: SlayerDataset) -> list[tuple[str, str]]:
     """``(field, text)`` of each of ``dataset``'s Mode-A surfaces."""
-    out = [(f"Dataset {dataset.name!r} sql", dataset.sql)] if dataset.sql else []
+    query = dataset.source_query()
+    out = [(f"Dataset {dataset.name!r} source", query)] if query else []
     out += [(f"Dataset {dataset.name!r} filters[{i}]", f) for i, f in enumerate(dataset.filters or []) if f]
     for dataset_field in dataset.fields:
         out += [(f"Field {dataset_field.name!r} expression", text) for text in dataset_field.native_texts if text]
@@ -536,8 +537,8 @@ def extract_dataset_variables(dataset: SlayerDataset, *, fields: bool = True) ->
     undefaulted occurrence anywhere makes the var required (a metric has no optional blocks); everything else is
     optional."""
     surfaces: list[str] = []
-    if dataset.sql:
-        surfaces.append(dataset.sql)
+    if (query := dataset.source_query()) is not None:
+        surfaces.append(query)
     surfaces.extend(f for f in (dataset.filters or []) if f)
     for col in dataset.fields if fields else []:
         if col.definition_sql:
@@ -1331,7 +1332,7 @@ class DatasetExtension(QueryInput):
 
     dataset: str                                # Dataset/stage to extend
     metrics: list[Annotated[DatasetMetric, QueryScopedMetricSchema()]] | None = None
-    relationships: list[DatasetRelationship] | None = None
+    relationships: list[Annotated[DatasetRelationship, QueryScopedRelationshipSchema()]] | None = None
 
     @model_validator(mode="wrap")
     @classmethod

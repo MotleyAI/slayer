@@ -32,7 +32,7 @@ def _field(name: str, datatype: DataType, **extra: object) -> DatasetField:
 
 
 ORDERS = SlayerDataset(
-    name="orders", sql_table="orders", data_source=DS,
+    name="orders", source="orders", data_source=DS,
     fields=[_field("order_id", DataType.STRING, primary_key=True), _field("status", DataType.STRING),
             _field("amount", DataType.INTEGER), _field("order_date", DataType.DATE)],
     metrics=[DatasetMetric(name="total_revenue", expression="sum(amount)")],

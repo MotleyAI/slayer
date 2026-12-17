@@ -130,7 +130,7 @@ async def test_sql_table_is_shown_minimally_quoted(tmp_path: Path, ds_type: str,
                                                    shown: str) -> None:
     storage = await store_with_datasource("yaml", tmp_path, ds_type=ds_type)
     await store_document(storage, sales(entry("t", table(*parts))))
-    assert (await must_get(storage, "t")).sql_table == shown
+    assert (await must_get(storage, "t")).source_table() == shown
 
 
 @pytest.mark.parametrize("kind", STORAGES)
@@ -167,15 +167,15 @@ async def test_a_hand_placed_document_with_an_unsupported_kind_is_isolated(tmp_p
 # --------------------------------------------------------------------------- #
 # An edit keeps the shape of a dataset's source
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize(("sql_table", "parts"), [
+@pytest.mark.parametrize(("source", "parts"), [
     ('sales."Order Items"', ["sales", "Order Items"]),
-    ("public.Orders", ["public", "Orders"]),
+    ('public."Orders"', ["public", "Orders"]),
 ])
-async def test_renaming_the_table_of_a_structured_source(postgresql_proc: Any, tmp_path: Path, sql_table: str,
+async def test_renaming_the_table_of_a_structured_source(postgresql_proc: Any, tmp_path: Path, source: str,
                                                          parts: list[str]) -> None:
     async with pg(postgresql_proc, tmp_path, text=sales(entry("o", table("public", "orders")))) as (storage, engine):
         dataset = await must_get(storage, "o")
-        await storage.save_dataset(dataset.model_copy(update={"sql_table": sql_table}))
+        await storage.save_dataset(dataset.model_copy(update={"source": source}))
         assert stored_dataset("yaml", tmp_path, "o")["source"] == table(*parts)
         assert await ids(engine, "o") == ([3] if parts[0] == "sales" else [2])
 
@@ -209,7 +209,7 @@ async def test_an_unrelated_edit_keeps_the_source(tmp_path: Path, kind: str, par
     await storage.save_dataset(dataset.model_copy(update={"description": "Edited."}))
     assert stored_dataset(kind, tmp_path, "t")["source"] == table(*parts)
     reread = await must_get(make_storage(kind, tmp_path), "t")
-    assert (reread.description, reread.sql_table) == ("Edited.", dataset.sql_table)
+    assert (reread.description, reread.source_table()) == ("Edited.", dataset.source_table())
 
 
 @pytest.mark.parametrize("kind", STORAGES)
@@ -217,7 +217,7 @@ async def test_a_dataset_changed_to_a_query_stores_a_string(tmp_path: Path, kind
     storage = await store_with_datasource(kind, tmp_path)
     await store_document(storage, sales(entry("t", table("main", "eu.customers"))))
     dataset = await must_get(storage, "t")
-    await storage.save_dataset(dataset.model_copy(update={"sql_table": None, "sql": "SELECT 1 AS id"}))
+    await storage.save_dataset(dataset.model_copy(update={"source": "SELECT 1 AS id"}))
     assert stored_dataset(kind, tmp_path, "t")["source"] == "SELECT 1 AS id"
 
 
@@ -225,7 +225,7 @@ async def test_a_dataset_changed_to_a_query_stores_a_string(tmp_path: Path, kind
 async def test_a_new_dataset_stores_a_string(tmp_path: Path, kind: str) -> None:
     storage = await store_with_datasource(kind, tmp_path)
     await store_document(storage, sales(entry("t", table("main", "eu.customers"))))
-    await storage.save_dataset(SlayerDataset(name="fresh", data_source=DS, sql_table='main."eu.customers"',
+    await storage.save_dataset(SlayerDataset(name="fresh", data_source=DS, source='main."eu.customers"',
                                              semantic_model="sales"))
     assert stored_dataset(kind, tmp_path, "fresh")["source"] == 'main."eu.customers"'
     assert stored_dataset(kind, tmp_path, "t")["source"] == table("main", "eu.customers")
@@ -263,4 +263,4 @@ async def test_the_slayer_entry_fingerprint_covers_a_structured_source(tmp_path:
     path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
     edited = await must_get(make_storage("yaml", tmp_path), "t")
     # Ossie core has no dataset ``hidden``, so a stale entry still applies it.
-    assert (edited.sql_table, edited.hidden) == ('main."eu.other"', True)
+    assert (edited.source_table(), edited.hidden) == ('main."eu.other"', True)

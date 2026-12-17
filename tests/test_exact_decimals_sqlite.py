@@ -33,8 +33,9 @@ def one_row(resp: SlayerResponse) -> dict[str, Any]:
 
 
 def _dataset(name: str, *fields: tuple[str, DataType], **extra: Any) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source="test", fields=[
-        DatasetField(name=n, datatype=t, primary_key=n == "id") for n, t in fields], **extra)
+    return SlayerDataset(name=name, source=name, data_source="test",
+                         primary_key=[n for n, _ in fields if n == "id"],
+                         fields=[DatasetField(name=n, datatype=t) for n, t in fields], **extra)
 
 
 def _q(population: str, **fields: Any) -> SlayerQuery:
@@ -270,8 +271,8 @@ async def test_a_page_of_the_spine() -> None:
 # --------------------------------------------------------------------------- #
 async def test_a_float_field_over_a_decimal_column_keeps_the_float_cast() -> None:
     tables = {"orders": ("id INTEGER PRIMARY KEY, amount DECIMAL(18,2)", [(1, 1.00), (2, 2.00)])}
-    dataset = SlayerDataset(name="orders", sql_table="orders", data_source="test", fields=[
-        DatasetField(name="id", datatype=INT, primary_key=True),
+    dataset = SlayerDataset(name="orders", source="orders", data_source="test", primary_key=["id"], fields=[
+        DatasetField(name="id", datatype=INT),
         DatasetField(name="amount", datatype=FLOAT, db_type="DECIMAL(18,2)")])
     async with table_engine("sqlite", tables=tables, datasets=[dataset]) as eng:
         resp = await eng.execute(_q("orders", metrics=[m("sum(orders.amount)")]))

@@ -79,14 +79,14 @@ def duckdb_drift_env(tmp_path):
         storage.save_dataset(
             SlayerDataset(
                 name="customers",
-                sql_table="customers",
+                source="customers",
                 data_source="dduckdb",
                 fields=[
                     DatasetField(
-                        name="id", expression="id", datatype=DataType.FLOAT, primary_key=True
+                        name="id", expression="id", datatype=DataType.FLOAT
                     ),
                     DatasetField(name="region", expression="region", datatype=DataType.STRING),
-                ],
+                ], primary_key=['id'],
             )
         )
     )
@@ -94,11 +94,11 @@ def duckdb_drift_env(tmp_path):
         storage.save_dataset(
             SlayerDataset(
                 name="products",
-                sql_table="products",
+                source="products",
                 data_source="dduckdb",
                 fields=[
                     DatasetField(
-                        name="id", expression="id", datatype=DataType.FLOAT, primary_key=True
+                        name="id", expression="id", datatype=DataType.FLOAT
                     ),
                     DatasetField(name="sku", expression="sku", datatype=DataType.STRING),
                     DatasetField(
@@ -106,7 +106,7 @@ def duckdb_drift_env(tmp_path):
                         expression="description",
                         datatype=DataType.STRING,
                     ),
-                ],
+                ], primary_key=['id'],
             )
         )
     )
@@ -114,11 +114,11 @@ def duckdb_drift_env(tmp_path):
         storage.save_dataset(
             SlayerDataset(
                 name="orders",
-                sql_table="orders",
+                source="orders",
                 data_source="dduckdb",
                 fields=[
                     DatasetField(
-                        name="id", expression="id", datatype=DataType.FLOAT, primary_key=True
+                        name="id", expression="id", datatype=DataType.FLOAT
                     ),
                     DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                     DatasetField(name="status", expression="status", datatype=DataType.STRING),
@@ -127,7 +127,7 @@ def duckdb_drift_env(tmp_path):
                         expression="customer_id",
                         datatype=DataType.FLOAT,
                     ),
-                ],
+                ], primary_key=['id'],
                 relationships=[
                     DatasetRelationship(
                         to="customers",
@@ -162,7 +162,7 @@ async def test_sql_model_typed_columns_do_not_report_false_drift(
         SlayerDataset(
             name="typed_sql",
             data_source="dduckdb",
-            sql=(
+            source=(
                 "SELECT 7::INTEGER AS qty, TRUE AS active, "
                 "TIMESTAMP '2026-01-02 03:04:05' AS occurred_at, "
                 "'ok'::VARCHAR AS label"

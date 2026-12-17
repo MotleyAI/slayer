@@ -373,10 +373,10 @@ class TestNesting:
     ])
     async def test_boundary_containment(self, private_engine, stored, requested, ok) -> None:
         model = SlayerDataset.model_validate({
-            "name": "hand", "sql_table": "events", "data_source": "test",
-            "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
+            "name": "hand", "source": "events", "data_source": "test",
+            "fields": [{"name": "id", "datatype": "Integer"},
                         {"name": "ts", "datatype": "DateTime", "granularity": stored},
-                        {"name": "amount", "datatype": "Float"}],
+                        {"name": "amount", "datatype": "Float"}], "primary_key": ['id'],
         })
         await _save(private_engine, model)
         query = SlayerQuery.model_validate({

@@ -22,7 +22,7 @@
    },
    "new": {
     "name": "orders",
-    "sql_table": "orders",
+    "source": "orders",
     "data_source": "test",
     "fields": [
      {

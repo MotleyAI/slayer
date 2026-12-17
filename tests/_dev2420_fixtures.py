@@ -175,15 +175,15 @@ DIMENSION_POSITIONS: dict[str, Callable[[Frame, str, str], Query]] = {
 def orders_dataset(*, metrics: Sequence[DatasetMetric] = ORDERS_METRICS,
                    aggregations: Sequence[Aggregation] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders", default_time_dimension="created_at",
+        name="orders", data_source="test", source="orders", default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="city", datatype=DataType.STRING),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         metrics=list(metrics),
         aggregations=list(aggregations),
     )
@@ -259,18 +259,18 @@ def _seed_shop(db_path: str) -> None:
 def shop_datasets() -> list[SlayerDataset]:
     """``orders.customer`` (m:1) and ``customers.last_order`` (m:1) back to ``orders``."""
     orders = SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="orders", data_source="test", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
-                DatasetField(name="amount", datatype=DataType.FLOAT)],
+                DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", name="customer", from_columns=["customer_id"],
                                            to_columns=["id"], cardinality=M2O)],
     )
     customers = SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="customers", data_source="test", source="customers",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", datatype=DataType.STRING),
-                DatasetField(name="last_order_id", datatype=DataType.INTEGER)],
+                DatasetField(name="last_order_id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to="orders", name="last_order", from_columns=["last_order_id"],
                                            to_columns=["id"], cardinality=M2O)],
         metrics=[DatasetMetric(name="latest_total", expression="sum(last_order.amount)")],

@@ -291,18 +291,18 @@ FACTB = TableSpec(name="factb", columns=[("b_id", "TEXT"), ("key_id", "TEXT"), (
 def _key_datasets() -> list[SlayerDataset]:
     def fact(name: str, pk: str, value: str) -> SlayerDataset:
         return SlayerDataset(
-            name=name, sql_table=name, data_source=DS,
-            fields=[DatasetField(name=pk, datatype=DataType.STRING, primary_key=True),
+            name=name, source=name, data_source=DS,
+            fields=[DatasetField(name=pk, datatype=DataType.STRING),
                     DatasetField(name="key_id", datatype=DataType.STRING),
-                    DatasetField(name=value, datatype=DataType.FLOAT)],
+                    DatasetField(name=value, datatype=DataType.FLOAT)], primary_key=[pk],
             relationships=[DatasetRelationship(to="kdim", from_columns=["key_id"], to_columns=["key_id"])],
         )
     kdim = SlayerDataset(
-        name="kdim", sql_table="kdim", data_source=DS,
-        fields=[DatasetField(name="key_id", datatype=DataType.STRING, primary_key=True),
+        name="kdim", source="kdim", data_source=DS,
+        fields=[DatasetField(name="key_id", datatype=DataType.STRING),
                 DatasetField(name="k_dec", datatype=DataType.DECIMAL),
                 DatasetField(name="k_ts", datatype=DataType.DATETIME),
-                DatasetField(name="k_txt", datatype=DataType.STRING)],
+                DatasetField(name="k_txt", datatype=DataType.STRING)], primary_key=['key_id'],
     )
     return [*seed_datasets(), kdim, fact("facta", "a_id", "x"), fact("factb", "b_id", "y")]
 

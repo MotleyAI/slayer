@@ -56,9 +56,9 @@ TABLES = [FN, WK, EP]
 
 
 def _temporal_dataset(name: str) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-        DatasetField(name="d", datatype=DataType.DATE), DatasetField(name="ts", datatype=DataType.DATETIME)])
+    return SlayerDataset(name=name, source=name, data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="d", datatype=DataType.DATE), DatasetField(name="ts", datatype=DataType.DATETIME)], primary_key=['id'])
 
 
 def _datasets() -> list[SlayerDataset]:

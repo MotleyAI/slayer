@@ -30,14 +30,14 @@ INTEGER_CAST = {"sqlite": 34, "duckdb": 35}
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True, label="Order ID",
+            DatasetField(name="id", datatype=DataType.INTEGER, label="Order ID",
                          description="Order key"),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT, label="Amount", description="Order amount"),
             DatasetField(name="status", datatype=DataType.STRING, label="Status", description="Order status"),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(name="order_count", expression="count(id)", label="Orders",
                           description="Number of orders"),
@@ -49,11 +49,11 @@ def _orders() -> SlayerDataset:
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="spend", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         metrics=[DatasetMetric(name="aov", expression="avg(spend)", label="AOV", description="Average order value")],
     )
 

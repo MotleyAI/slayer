@@ -66,12 +66,12 @@ def countries_dataset() -> SlayerDataset:
     """``countries`` + the aggregations whose defaults name a dataset on the path
     to them (``regions``, ``regions.customers``, …) — each cancels."""
     return SlayerDataset(
-        name="countries", data_source="test", sql_table="countries",
+        name="countries", data_source="test", source="countries",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="gdp", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         aggregations=[
             # Single cancel: regions is one hop back on the path.
             Aggregation(name="wsum_region_pop", expression="SUM({value} * {weight})",

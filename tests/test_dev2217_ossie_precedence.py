@@ -211,9 +211,9 @@ def _diamond_chain(n: int) -> dict[str, SlayerDataset]:
     out: dict[str, SlayerDataset] = {}
 
     def add(name: str, keys: list[str], rels: list[DatasetRelationship]) -> None:
-        out[name] = SlayerDataset(name=name, sql_table=name, data_source="ds", relationships=rels, fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            *(DatasetField(name=k, datatype=DataType.INTEGER) for k in keys)])
+        out[name] = SlayerDataset(name=name, source=name, data_source="ds", relationships=rels, fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            *(DatasetField(name=k, datatype=DataType.INTEGER) for k in keys)], primary_key=['id'])
 
     def to(target: str, key: str, cardinality: RelationshipCardinality) -> DatasetRelationship:
         return DatasetRelationship(to=target, name=f"{key}_{target}", from_columns=[key], to_columns=["id"],

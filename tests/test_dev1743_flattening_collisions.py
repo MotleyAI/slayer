@@ -50,24 +50,24 @@ from tests._engine_helpers import _engine_generate
 # --------------------------------------------------------------------------- #
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source=DS, sql_table="customers_t",
+        name="customers", data_source=DS, source="customers_t",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _host_with_flat_collider() -> SlayerDataset:
     return SlayerDataset(
-        name="hostm", data_source=DS, sql_table="hostm_t",
+        name="hostm", data_source=DS, source="hostm_t",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="cust_id", datatype=DataType.INTEGER),
             # Literal flat field that collides with the joined dim's flattened
             # alias (C11 carve-out). Legal to declare today (D5).
             DatasetField(name="customers__region", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["cust_id"], to_columns=["id"])],
     )
 
@@ -125,13 +125,13 @@ class TestStageFlattenCollision:
 class TestSameNameCollisionGuardLive:
     def _orders(self) -> SlayerDataset:
         return SlayerDataset(
-            name="orders", data_source=DS, sql_table="orders_t",
+            name="orders", data_source=DS, source="orders_t",
             default_time_dimension="created_at",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
         )
 
     @pytest.mark.asyncio
@@ -226,12 +226,12 @@ class TestComputedDimFlattenCollision:
         # doesn't trip the field/metric shadow check first) — only the joined
         # ``customers.region``, which flattens to ``customers__region``.
         return SlayerDataset(
-            name="hostm", data_source=DS, sql_table="hostm_t",
+            name="hostm", data_source=DS, source="hostm_t",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="cust_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers",
                              from_columns=["cust_id"], to_columns=["id"])],
         )

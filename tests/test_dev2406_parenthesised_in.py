@@ -25,11 +25,11 @@ def _seed(db_path: str) -> None:
 
 def _models() -> list[SlayerDataset]:
     return [SlayerDataset.model_validate({
-        "name": "invoices", "sql_table": "invoices", "data_source": "test",
-        "fields": [{"name": "id", "datatype": "Integer", "primary_key": True},
+        "name": "invoices", "source": "invoices", "data_source": "test",
+        "fields": [{"name": "id", "datatype": "Integer"},
                    {"name": "state", "datatype": "String"},
                    {"name": "amount", "datatype": "Float"},
-                   {"name": "issued_at", "datatype": "DateTime"}],
+                   {"name": "issued_at", "datatype": "DateTime"}], "primary_key": ['id'],
     })]
 
 

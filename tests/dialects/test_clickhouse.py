@@ -123,9 +123,9 @@ def test_clickhouse_build_date_trunc_week_sunday_shift() -> None:
 async def test_clickhouse_orders_by_the_projection_not_its_dotted_alias() -> None:
     """ClickHouse resolves the dotted alias ``orders.created_at`` to the source column, not the bucket."""
     model = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="created_at", datatype=DataType.DATETIME)],
+        name="orders", source="orders", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="created_at", datatype=DataType.DATETIME)], primary_key=['id'],
     )
     query = SlayerQuery(
         population="orders",

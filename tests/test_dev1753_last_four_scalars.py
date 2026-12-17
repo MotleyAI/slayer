@@ -263,14 +263,14 @@ async def _engine(base_dir: str, *, dialect: str = "sqlite") -> SlayerQueryEngin
     )
     await storage.save_dataset(
         SlayerDataset(
-            name="orders", sql_table="orders", data_source="prod",
+            name="orders", source="orders", data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="disc", datatype=DataType.FLOAT),
                 DatasetField(name="qty", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
     )
     return SlayerQueryEngine(storage=storage)

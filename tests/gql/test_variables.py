@@ -165,7 +165,7 @@ def test_metric_fields_take_no_arguments(client: TestClient) -> None:
 def test_a_dataset_that_needs_a_variable(tmp_path: Path, runs: list[dict[str, Any]]) -> None:
     storage = build_parameter_shop(tmp_path)
     asyncio.run(storage.save_dataset(parameter_orders(
-        name="big_orders", sql_table=None, sql="SELECT * FROM orders WHERE amount > {min_amount}", relationships=[],
+        name="big_orders", source="SELECT * FROM orders WHERE amount > {min_amount}", relationships=[],
         aggregations=[])))
     client = serving(create_app(storage=storage))
     assert _sdl(_root_arguments(client, "big_orders")["variables"]["type"]) == "shop_big_orders_Variables!"
@@ -179,7 +179,7 @@ def test_a_variable_graphql_cannot_name(tmp_path: Path, default: int | None) -> 
     """With no default the dataset is skipped; with one it is exposed without the variable, and the default runs."""
     storage = build_parameter_shop(tmp_path)
     asyncio.run(storage.save_dataset(parameter_orders(
-        name="big_orders", sql_table=None, sql="SELECT * FROM orders WHERE amount > {__min}", relationships=[],
+        name="big_orders", source="SELECT * FROM orders WHERE amount > {__min}", relationships=[],
         aggregations=[], query_variables={} if default is None else {"__min": default})))
     client = serving(create_app(storage=storage))
     reasons = [s["reason"] for s in _skipped(client) if s["dataset"] == "big_orders"]
@@ -482,6 +482,6 @@ def test_a_field_reading_a_backtick_path_inherits_its_variable() -> None:
     """A BigQuery field's native SQL is read in BigQuery: backticks quote the path to the field it reads."""
     fields = [DatasetField(name="b", datatype=DataType.STRING, expression=native("region || {__tag}", ("BIGQUERY",))),
               DatasetField(name="a", datatype=DataType.STRING, expression=native("`orders`.`b`", ("BIGQUERY",)))]
-    orders = SlayerDataset(name="orders", sql_table="ds.orders", data_source="bq", fields=fields)
+    orders = SlayerDataset(name="orders", source="ds.orders", data_source="bq", fields=fields)
     assert fields_needing_variables({"orders": orders}, data_source_type="bigquery") == {
         "orders": {"a": ["__tag"], "b": ["__tag"]}}

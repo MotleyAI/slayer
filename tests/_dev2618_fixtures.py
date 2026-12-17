@@ -45,8 +45,9 @@ def rel(to: str, *cols: str, name: Optional[str] = None, to_cols: Optional[tuple
 
 def dataset(name: str, columns: list[tuple[str, DataType]], *, keys: tuple[str, ...],
              rels: tuple[DatasetRelationship, ...] = (), **extra: Any) -> SlayerDataset:
-    fields = [DatasetField(name=c, datatype=t, primary_key=c in keys) for c, t in columns]
-    return SlayerDataset(name=name, sql_table=name, data_source=DS, fields=fields, relationships=list(rels), **extra)
+    fields = [DatasetField(name=c, datatype=t) for c, t in columns]
+    return SlayerDataset(name=name, source=name, data_source=DS, fields=fields, relationships=list(rels),
+                         primary_key=[c for c, _ in columns if c in keys], **extra)
 
 
 def _table(dataset: SlayerDataset, rows: list[tuple]) -> TableSpec:

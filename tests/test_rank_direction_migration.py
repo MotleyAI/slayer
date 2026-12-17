@@ -214,7 +214,7 @@ class TestStoredQuery:
         if version is None:
             del stage["version"]  # stored without a version of its own
         data = _model_dict(measures=[], source_queries=[stage])
-        data.pop("sql_table", None)
+        data.pop("source", None)
         data.pop("columns", None)
         data.pop("fields", None)
         [q] = query_stages(SlayerDataset.model_validate(data).source_queries)
@@ -251,7 +251,7 @@ class TestPayloadVersions:
 
     def test_fresh_query_backed_model_untouched(self):
         data = _model_dict(measures=[], version=None, source_queries=[_query_dict(version=None)])
-        data.pop("sql_table", None)
+        data.pop("source", None)
         data.pop("columns", None)
         data.pop("fields", None)
         [q] = query_stages(SlayerDataset.model_validate(data).source_queries)

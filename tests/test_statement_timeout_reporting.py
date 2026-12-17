@@ -78,11 +78,11 @@ async def engine(tmp_path, monkeypatch: pytest.MonkeyPatch) -> SlayerQueryEngine
     storage = YAMLStorage(base_dir=str(tmp_path / "storage"))
     await storage.save_datasource(DatasourceConfig(name="ds", type="sqlite", database=str(db_path)))
     await storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="ds",
+        name="orders", source="orders", data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     ))
 
     real_execute = SlayerSQLClient.execute

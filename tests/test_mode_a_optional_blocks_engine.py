@@ -54,13 +54,13 @@ def _block_dataset() -> SlayerDataset:
     # sql-mode dataset whose WHERE carries an optional IN-list block.
     return SlayerDataset(
         name="orders",
-        sql="SELECT * FROM orders WHERE 1=1 AND {? region IN ({regions}) ?}",
+        source="SELECT * FROM orders WHERE 1=1 AND {? region IN ({regions}) ?}",
         data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -108,14 +108,14 @@ async def test_optional_block_single_value_list():
 async def test_required_var_alongside_block_raises_and_names_it():
     model = SlayerDataset(
         name="orders",
-        sql="SELECT * FROM orders WHERE amount >= {min_amount} "
+        source="SELECT * FROM orders WHERE amount >= {min_amount} "
             "AND {? region IN ({regions}) ?}",
         data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     engine, tmp = await _engine_with(model)
     try:
@@ -147,21 +147,21 @@ async def test_dimension_query_over_block_model_resolves_types():
 def test_blockfree_empty_vars_leaves_model_untouched():
     # Brace-literal protection: no vars + no block -> no substitution.
     model = SlayerDataset(
-        name="m", sql="SELECT * FROM t WHERE tags = '{1,2,3}'", data_source="ds",
+        name="m", source="SELECT * FROM t WHERE tags = '{1,2,3}'", data_source="ds",
     )
     out = _substitute_dataset_sql_surfaces(
         dataset=model, variables={}, dialect=SqliteDialect())
-    assert out.sql == "SELECT * FROM t WHERE tags = '{1,2,3}'"
+    assert out.source_query() == "SELECT * FROM t WHERE tags = '{1,2,3}'"
 
 
 def test_blockfree_required_var_zero_vars_keeps_its_template():
     # Binding never raises; the unbound surface is refused where a query reads it.
     model = SlayerDataset(
-        name="m", sql="SELECT * FROM t WHERE region = '{region}'", data_source="ds",
+        name="m", source="SELECT * FROM t WHERE region = '{region}'", data_source="ds",
     )
     out = _substitute_dataset_sql_surfaces(
         dataset=model, variables={}, dialect=SqliteDialect())
-    assert out.sql == "SELECT * FROM t WHERE region = '{region}'"
+    assert out.source_query() == "SELECT * FROM t WHERE region = '{region}'"
 
 
 async def test_bare_var_default_satisfies_required_at_runtime():
@@ -169,14 +169,14 @@ async def test_bare_var_default_satisfies_required_at_runtime():
     # query runs without the caller supplying it.
     model = SlayerDataset(
         name="orders",
-        sql="SELECT * FROM orders WHERE region = '{region}'",
+        source="SELECT * FROM orders WHERE region = '{region}'",
         data_source="ds",
         query_variables={"region": "EU"},
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     engine, tmp = await _engine_with(model)
     try:
@@ -192,17 +192,17 @@ async def test_get_result_column_types_probes_scalar_and_date_and_list_contexts(
     # a scalar-cast block, a date-range block, and an IN-list block.
     model = SlayerDataset(
         name="orders",
-        sql="SELECT id, region, amount, "
+        source="SELECT id, region, amount, "
             "{? '{d_from}' ?} AS d_scalar "
             "FROM orders WHERE 1=1 "
             "AND {? amount >= {min_amt} AND amount <= {max_amt} ?} "
             "AND {? region IN ({regions}) ?}",
         data_source="ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     engine, tmp = await _engine_with(model)
     try:
@@ -217,9 +217,9 @@ def test_block_bearing_empty_vars_collapses_block():
     # A block-bearing dataset must collapse even when zero variables are supplied.
     model = SlayerDataset(
         name="m",
-        sql="SELECT * FROM t WHERE 1=1 AND {? region IN ({regions}) ?}",
+        source="SELECT * FROM t WHERE 1=1 AND {? region IN ({regions}) ?}",
         data_source="ds",
     )
     out = _substitute_dataset_sql_surfaces(
         dataset=model, variables={}, dialect=SqliteDialect())
-    assert out.sql == "SELECT * FROM t WHERE 1=1 AND (1=1)"
+    assert out.source_query() == "SELECT * FROM t WHERE 1=1 AND (1=1)"

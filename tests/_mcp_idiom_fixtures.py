@@ -126,33 +126,33 @@ EXAMPLE_OWNERS: dict[str, tuple[str, str]] = {
 def idiom_datasets(*, data_source: str = "test") -> list[SlayerDataset]:
     return [
         SlayerDataset(
-            name="orders", sql_table="orders", data_source=data_source,
+            name="orders", source="orders", data_source=data_source,
             default_time_dimension="order_date",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="order_date", datatype=DataType.DATE),
                 DatasetField(name="amount", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         ),
         SlayerDataset(
-            name="customers", sql_table="customers", data_source=data_source,
+            name="customers", source="customers", data_source=data_source,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", datatype=DataType.STRING),
                 DatasetField(name="region_id", datatype=DataType.INTEGER),
                 DatasetField(name="credit", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         ),
         SlayerDataset(
-            name="regions", sql_table="regions", data_source=data_source,
+            name="regions", source="regions", data_source=data_source,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ),
     ]
 
@@ -236,12 +236,12 @@ async def make_idiom_engine(
 def _child_datasets(*, data_source: str = "test") -> list[SlayerDataset]:
     def child(name: str) -> SlayerDataset:
         return SlayerDataset(
-            name=name, sql_table=name, data_source=data_source,
+            name=name, source=name, data_source=data_source,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
 
@@ -249,27 +249,27 @@ def _child_datasets(*, data_source: str = "test") -> list[SlayerDataset]:
         child("orders"),
         child("returns"),
         SlayerDataset(
-            name="customers", sql_table="customers", data_source=data_source,
+            name="customers", source="customers", data_source=data_source,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", datatype=DataType.STRING),
                 DatasetField(name="region_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         ),
         SlayerDataset(
-            name="regions", sql_table="regions", data_source=data_source,
+            name="regions", source="regions", data_source=data_source,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ),
         SlayerDataset(
-            name="events", sql_table="events", data_source=data_source,
+            name="events", source="events", data_source=data_source,
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="kind", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ),
     ]
 
@@ -309,14 +309,14 @@ async def make_child_engine(*, with_regionless: bool = True) -> AsyncIterator[Sl
 
 def _items_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="items", sql_table="items", data_source=data_source,
+        name="items", source="items", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="code", datatype=DataType.STRING),
             DatasetField(name="flag", datatype=DataType.BOOLEAN),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 

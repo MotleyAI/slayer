@@ -620,13 +620,9 @@ def _dataset(mapped: _Mapped, name: str) -> SlayerDataset | None:
 
 
 def _identifier_suggestion(dataset: SlayerDataset, fields: list[str]) -> str:
-    primary = [f.name for f in dataset.fields if f.primary_key]
-    if not primary:
+    if not dataset.primary_key:
         return f"declare {', '.join(fields)} the primary key of dataset '{dataset.name}'"
-    if len(fields) == 1:
-        return f"mark field '{fields[0]}' of dataset '{dataset.name}' unique"
-    return (f"a composite unique key ({', '.join(fields)}) beside the primary key ({', '.join(primary)}) cannot be "
-            "declared yet")
+    return f"declare [{', '.join(fields)}] a unique key of dataset '{dataset.name}' (in unique_keys)"
 
 
 def _identifier_findings(mapped: _Mapped, *, data_source: str) -> Iterator[OntologyFinding]:
@@ -640,8 +636,7 @@ def _identifier_findings(mapped: _Mapped, *, data_source: str) -> Iterator[Ontol
         if dataset is None or key in seen:
             continue
         seen.add(key)
-        keys = [[f.name for f in dataset.fields if f.primary_key], *([f.name] for f in dataset.fields if f.unique),
-                *dataset.enforced_keys]
+        keys = [*dataset.key_sets, *dataset.enforced_keys]
         if is_key_set_unique(key_fields=fields[1], unique_key_sets=keys):
             continue
         yield OntologyFinding(check="identifier", data_source=data_source, mapping=mapped.name,

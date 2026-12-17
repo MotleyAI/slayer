@@ -241,14 +241,14 @@ class TestCanonicalAliasSuffix:
 class TestNamingCollision:
     async def test_colliding_auto_names_raise(self) -> None:
         model = SlayerDataset(
-            name="t", data_source="test", sql_table="t",
+            name="t", data_source="test", source="t",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="region", datatype=DataType.STRING),
                 DatasetField(name="channel", datatype=DataType.STRING),
                 DatasetField(name="channel_region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         q = SlayerQuery(
             population="t",

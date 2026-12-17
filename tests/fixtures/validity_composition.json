@@ -90,7 +90,7 @@
  ],
  "format_freeze/shop#reordered": [],
  "format_freeze/shop#semantic": [
-  "[Unique] Duplicate dataset name 'open_tickets' in model 'shop'",
+  "[Unique] Duplicate dataset name 'archived_support_ticket_history_and_its_escalations_and_its_escalations_and_its_escalations_and_its_escalations_and_its_escalations_' in model 'shop'",
   "[Reference] Relationship 'probe' in model 'shop': from_columns references undeclared field 'a'. from_columns must be field names of the from dataset 'agents'.",
   "[Reference] Relationship 'probe' in model 'shop' references unknown dataset 'nowhere'",
   "[Arity] Relationship 'probe' in model 'shop': from_columns (1) and to_columns (2) must have the same number of columns"

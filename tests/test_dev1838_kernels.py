@@ -229,12 +229,12 @@ class TestRankingKeyPrecedence:
 
     def test_no_resolvable_ranking_column_raises_the_host_message(self) -> None:
         model = SlayerDataset(
-            name="untimed", sql_table="untimed", data_source="test",
+            name="untimed", source="untimed", data_source="test",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         bundle = ResolvedSourceBundle(dialect="postgres", population=model, referenced_datasets=[])
         query = SlayerQuery.model_validate({
@@ -363,7 +363,7 @@ class TestKernelModel:
             window_granularity=TimeGranularity.MONTH, bucket_slot_id="s1",
         )
         payload = {"producer_plan": {"source_relation": "orders", "render_source_dataset": SlayerDataset(
-                       name="orders", sql_table="orders", data_source="test")},
+                       name="orders", source="orders", data_source="test")},
                    "alias_hint": "w", "kernel": kern.model_dump()}
         clone = RegroupAttachPlan.model_validate(payload)
         assert isinstance(clone.kernel, TrailingWindowProducerKernel)

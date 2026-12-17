@@ -116,24 +116,24 @@ def revisit_datasets() -> List[SlayerDataset]:
     """``orders → customers →(hr) regions →(back) customers``; ``wrev`` on customers
     defaults to ``hr.back.spend`` (a revisit through edge names, which never cancel)."""
     orders = SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="orders", data_source="test", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                  DatasetField(name="customer_id", datatype=DataType.INTEGER),
-                 DatasetField(name="amount", datatype=DataType.FLOAT)],
+                 DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"],
                          cardinality=RelationshipCardinality.MANY_TO_ONE)])
     customers = SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="customers", data_source="test", source="customers",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                  DatasetField(name="region_id", datatype=DataType.INTEGER),
-                 DatasetField(name="spend", datatype=DataType.FLOAT)],
+                 DatasetField(name="spend", datatype=DataType.FLOAT)], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"],
                          name="hr", cardinality=RelationshipCardinality.MANY_TO_ONE)],
         aggregations=[_w("wrev", "hr.back.spend"), _w("wrev_expr", "hr.back.spend * 1")])
     regions = SlayerDataset(
-        name="regions", data_source="test", sql_table="regions",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="manager_id", datatype=DataType.INTEGER)],
+        name="regions", data_source="test", source="regions",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="manager_id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["manager_id"], to_columns=["id"],
                          name="back", cardinality=RelationshipCardinality.MANY_TO_ONE)])
     return [orders, customers, regions]
@@ -147,9 +147,9 @@ def window_param_datasets(*, placeholder: bool) -> List[SlayerDataset]:
            if placeholder else
            Aggregation(name="wwin", expression="SUM({value}) * {window}"))
     orders = SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="amount", datatype=DataType.FLOAT)],
+        name="orders", data_source="test", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
         aggregations=[agg])
     return [orders]
 

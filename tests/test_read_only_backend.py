@@ -11,7 +11,7 @@ from slayer.memories.models import Memory
 from slayer.storage.read_only import ReadOnlyBackend
 from slayer.storage.upgrade import _Snapshot
 
-_DATASET = SlayerDataset(name="orders", data_source="ds", sql_table="orders")
+_DATASET = SlayerDataset(name="orders", data_source="ds", source="orders")
 _DATASOURCE = DatasourceConfig(name="ds", type="duckdb", database=":memory:")
 _MEMORY = Memory(id="m1", learning="orders ship on Mondays", entities=["ds.orders"])
 _EMBEDDING = Embedding(canonical_id="ds.orders", embedding_model_name="m", entity_kind="dataset", embedding=[0.0],

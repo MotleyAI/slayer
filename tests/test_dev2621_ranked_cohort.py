@@ -64,28 +64,28 @@ TPCH_TABLES = [CUSTOMER, ORDERS, LINEITEM]
 def _tpch_datasets() -> list[SlayerDataset]:
     return [
         SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="order_key", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="order_key", datatype=DataType.INTEGER),
                 DatasetField(name="customer_key", datatype=DataType.INTEGER),
                 DatasetField(name="order_date", datatype=DataType.DATE),
-            ],
+            ], primary_key=['order_key'],
             relationships=[DatasetRelationship(to="customer", from_columns=["customer_key"],
                                                to_columns=["customer_key"])],
         ),
         SlayerDataset(
-            name="customer", sql_table="customer", data_source="test",
-            fields=[DatasetField(name="customer_key", datatype=DataType.INTEGER, primary_key=True)],
+            name="customer", source="customer", data_source="test",
+            fields=[DatasetField(name="customer_key", datatype=DataType.INTEGER)], primary_key=['customer_key'],
         ),
         SlayerDataset(
-            name="lineitem", sql_table="lineitem", data_source="test",
+            name="lineitem", source="lineitem", data_source="test",
             fields=[
-                DatasetField(name="order_key", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="line_number", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="order_key", datatype=DataType.INTEGER),
+                DatasetField(name="line_number", datatype=DataType.INTEGER),
                 DatasetField(name="extended_price", datatype=DataType.FLOAT),
                 DatasetField(name="discount", datatype=DataType.FLOAT),
                 DatasetField(name="ship_date", datatype=DataType.DATE),
-            ],
+            ], primary_key=['order_key', 'line_number'],
             metrics=[DatasetMetric(name="revenue", expression="sum(extended_price * (1 - discount))")],
             relationships=[DatasetRelationship(to="orders", from_columns=["order_key"], to_columns=["order_key"])],
         ),

@@ -66,6 +66,6 @@ def test_another_case_warns_over_mcp(tmp_path: Path) -> None:
     server = create_mcp_server(storage=build_shop(tmp_path))
     fields = [f.model_dump(mode="json", exclude_none=True) for f in orders_dataset().fields]
     result = asyncio.run(server.call_tool(name="create_dataset", arguments={
-        "name": "orders", "data_source": "shop", "sql_table": "orders", "fields": fields,
+        "name": "orders", "data_source": "shop", "source": "orders", "fields": fields,
         "aggregations": [_SUM.model_dump(mode="json", exclude_none=True)]}))
     assert "built-in 'sum'" in str(result)

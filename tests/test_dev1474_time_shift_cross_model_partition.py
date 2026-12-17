@@ -66,32 +66,32 @@ from tests._trusted import trusting, trusting_all
 # --------------------------------------------------------------------------- #
 def _regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _stores(*, extra=None) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="name", expression="name", datatype=DataType.STRING),
         DatasetField(name="opened_at", expression="opened_at", datatype=DataType.DATETIME),
         DatasetField(name="region_id", expression="region_id", datatype=DataType.INTEGER),
     ]
     cols += extra or []
     return SlayerDataset(
-        name="stores", sql_table="stores", data_source="test", fields=cols,
+        name="stores", source="stores", data_source="test", fields=cols, primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
 
 def _orders(*, extra=None, filters=None) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="status", expression="status", datatype=DataType.STRING),
         DatasetField(name="status_up", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression="upper(status)") for d in ("CLICKHOUSE", "DUCKDB", "MYSQL", "POSTGRES", "SQLITE")]), datatype=DataType.STRING),
         DatasetField(name="ordered_at", expression="ordered_at", datatype=DataType.DATETIME),
@@ -101,8 +101,8 @@ def _orders(*, extra=None, filters=None) -> SlayerDataset:
     ]
     cols += extra or []
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
-        default_time_dimension="ordered_at", fields=cols,
+        name="orders", source="orders", data_source="test",
+        default_time_dimension="ordered_at", fields=cols, primary_key=['id'],
         relationships=[DatasetRelationship(to="stores", from_columns=["store_id"], to_columns=["id"])],
         filters=filters or [],
     )
@@ -701,14 +701,14 @@ async def secondary_td_engine() -> AsyncIterator[SlayerQueryEngine]:
             DatasourceConfig(name="test", type="duckdb", database=db_path)
         )
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             default_time_dimension="ordered_at",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="ordered_at", datatype=DataType.DATETIME),
                 DatasetField(name="delivery_at", datatype=DataType.DATETIME),
                 DatasetField(name="order_total", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         ))
         yield SlayerQueryEngine(storage=storage)
 

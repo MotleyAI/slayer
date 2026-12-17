@@ -63,9 +63,9 @@ class TestSearchLenientValidation:
         )
         await storage.save_dataset(SlayerDataset(
             name="catalog",
-            sql_table="catalog",
+            source="catalog",
             data_source="otherdb",
-            fields=[DatasetField(name="id", expression="id", primary_key=True)],
+            fields=[DatasetField(name="id", expression="id")], primary_key=['id'],
         ))
         svc = SearchService(storage=storage)
         resp = await svc.search(

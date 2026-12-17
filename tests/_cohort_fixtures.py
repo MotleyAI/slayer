@@ -59,19 +59,19 @@ def _seed(db_path: str) -> None:
 
 def cohort_datasets(*, trusted: bool = False) -> list[SlayerDataset]:
     """``lineitem → orders → customers``, many-to-one; ``trusted`` marks the lineitem → orders hop."""
-    def field(name: str, datatype: DataType, *, pk: bool = False) -> DatasetField:
-        return DatasetField(name=name, datatype=datatype, primary_key=pk)
+    def field(name: str, datatype: DataType) -> DatasetField:
+        return DatasetField(name=name, datatype=datatype)
 
     return [
-        SlayerDataset(name="customers", data_source="test", sql_table="customers", fields=[
-            field("customer_key", DataType.INTEGER, pk=True), field("name", DataType.STRING)]),
-        SlayerDataset(name="orders", data_source="test", sql_table="orders", fields=[
-            field("order_key", DataType.INTEGER, pk=True), field("customer_key", DataType.INTEGER),
+        SlayerDataset(name="customers", data_source="test", source="customers", primary_key=["customer_key"], fields=[
+            field("customer_key", DataType.INTEGER), field("name", DataType.STRING)]),
+        SlayerDataset(name="orders", data_source="test", source="orders", primary_key=["order_key"], fields=[
+            field("order_key", DataType.INTEGER), field("customer_key", DataType.INTEGER),
             field("order_date", DataType.DATE), field("total_price", DataType.FLOAT)],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_key"],
                                                to_columns=["customer_key"], cardinality=M2O)]),
-        SlayerDataset(name="lineitem", data_source="test", sql_table="lineitem", fields=[
-            field("line_key", DataType.INTEGER, pk=True), field("order_key", DataType.INTEGER),
+        SlayerDataset(name="lineitem", data_source="test", source="lineitem", primary_key=["line_key"], fields=[
+            field("line_key", DataType.INTEGER), field("order_key", DataType.INTEGER),
             field("price", DataType.FLOAT), field("part_key", DataType.INTEGER), field("ship_date", DataType.DATE)],
             metrics=[DatasetMetric(name="revenue", expression="sum(price)")],
             relationships=[DatasetRelationship(to="orders", from_columns=["order_key"], to_columns=["order_key"],

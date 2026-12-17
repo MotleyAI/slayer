@@ -34,10 +34,10 @@ class TestSqliteJsonExtractInGenerator:
     def dataset_with_json_dim(self) -> SlayerDataset:
         return SlayerDataset(
             name="users",
-            sql_table="users",
+            source="users",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="payload", expression="payload", datatype=DataType.STRING),
                 DatasetField(
                     name="tier",
@@ -51,7 +51,7 @@ class TestSqliteJsonExtractInGenerator:
                     ),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
 
     async def test_sqlite_column_sql_with_json_extract_dimension(
@@ -85,15 +85,15 @@ class TestSqliteJsonExtractInGenerator:
     async def test_sqlite_inline_sql_subquery_with_json_extract(self) -> None:
         model = SlayerDataset(
             name="users",
-            sql=(
+            source=(
                 "SELECT id, json_extract(payload, '$.tier') AS tier "
                 "FROM raw_users"
             ),
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="tier", expression="tier", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="users",
@@ -482,16 +482,16 @@ class TestTsqlDialect:
     def orders_dataset(self) -> SlayerDataset:
         return SlayerDataset(
             name="orders",
-            sql_table="dbo.orders",
+            source="dbo.orders",
             data_source="test",
             default_time_dimension="created_at",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="quantity", expression="quantity", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
 
     # --- date trunc ---

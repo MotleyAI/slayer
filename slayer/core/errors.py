@@ -1874,6 +1874,52 @@ class RelationshipKeyError(SlayerError, ValueError):
         ))
 
 
+class DatasetKeyError(SlayerError, ValueError):
+    """A dataset key (``key``: ``primary_key`` or ``unique_keys[i]``) that does not name its fields once each."""
+
+    def __init__(self, *, dataset: str, key: str, members: list[str], reason: str,
+                 suggestion: str = "list each member once, by the name of a field the dataset declares") -> None:
+        self.dataset = dataset
+        self.key = key
+        self.members = members
+        self.reason = reason
+        self.suggestion = suggestion
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"dataset {dataset!r}: key {key} {members!r} is refused: {reason}",
+            suggestion=suggestion,
+        ))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_dataset_key_error, (self.dataset, self.key, self.members, self.reason, self.suggestion)
+
+
+def _rebuild_dataset_key_error(dataset: str, key: str, members: list[str], reason: str,
+                               suggestion: str | None = None) -> DatasetKeyError:
+    if suggestion is None:
+        return DatasetKeyError(dataset=dataset, key=key, members=members, reason=reason)
+    return DatasetKeyError(dataset=dataset, key=key, members=members, reason=reason, suggestion=suggestion)
+
+
+class GivenEntryError(SlayerError, ValueError):
+    """A dataset given to a dataset surface whose ``SLAYER`` entry cannot be read as a document load reads it."""
+
+    def __init__(self, *, dataset: str, reason: str) -> None:
+        self.dataset = dataset
+        self.reason = reason
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__, summary=f"dataset {dataset!r}: its SLAYER entry {reason}",
+            suggestion="pass the entity as exported, or drop its SLAYER entry and give its settings as keys",
+        ))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_given_entry_error, (self.dataset, self.reason)
+
+
+def _rebuild_given_entry_error(dataset: str, reason: str) -> GivenEntryError:
+    return GivenEntryError(dataset=dataset, reason=reason)
+
+
 class LegacyDunderAliasError(SlayerError, ValueError):
     """A ``__``-delimited Mode-A relationship qualifier that is no longer accepted (``.`` is now the only chain separator) — the legacy split-alias spelling."""
 

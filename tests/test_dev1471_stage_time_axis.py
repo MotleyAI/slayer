@@ -91,7 +91,7 @@ async def test_last_over_stage_time_dimension(backend: str) -> None:
 # for "identical to the same shapes evaluated over a model-backed dataset".
 def _monthly_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="monthly", sql_table="monthly", data_source="ds",
+        name="monthly", source="monthly", data_source="ds",
         default_time_dimension="month_ts",
         fields=[
             DatasetField(name="month_ts", expression="month_ts", datatype=DataType.DATETIME),

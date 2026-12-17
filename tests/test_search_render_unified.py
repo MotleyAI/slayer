@@ -58,18 +58,18 @@ from slayer.storage.yaml_storage import YAMLStorage
 def _dataset_with_full_subtree() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="warehouse",
         description="Checkout orders.",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(
                 name="internal_token",
                 datatype=DataType.STRING,
                 hidden=True,
             ),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(name="aov", expression="sum(amount) / count(*)"),
         ],
@@ -82,9 +82,9 @@ def _dataset_with_full_subtree() -> SlayerDataset:
 def _hidden_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="internal_audit",
-        sql_table="public.audit",
+        source="public.audit",
         data_source="warehouse",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         hidden=True,
     )
 

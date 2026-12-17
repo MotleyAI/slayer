@@ -57,29 +57,29 @@ def _orders_customers_regions() -> tuple[SlayerDataset, list[SlayerDataset]]:
     targets to register alongside it. Shared by the joined-ORDER-BY reject +
     deferred xfail tests."""
     regions = SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
     orders = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension="created_at",  # lets first/last + cumsum tests reuse this graph
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
     return orders, [customers, regions]
@@ -93,14 +93,14 @@ def _orders_customers_regions() -> tuple[SlayerDataset, list[SlayerDataset]]:
 def orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -110,10 +110,10 @@ def accounts_dataset() -> SlayerDataset:
     references a mixed-case physical column ``StateFlag``."""
     return SlayerDataset(
         name="accounts",
-        sql_table="public.accounts",
+        source="public.accounts",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(
                 name="is_inactive",
                 datatype=DataType.BOOLEAN,
@@ -124,7 +124,7 @@ def accounts_dataset() -> SlayerDataset:
                 datatype=DataType.STRING,
                 expression="acct_form",  # lowercase sibling — must stay unquoted
             ),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -205,19 +205,19 @@ class TestFlavorAOrderByUnprojected:
         (`_assemble_combined_sql`): ordering by a projected cross-dataset metric
         alias keeps the whole-quoted composite form."""
         clusters = SlayerDataset(
-            name="clusters", sql_table="clusters", data_source="test",
+            name="clusters", source="clusters", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="score", expression="score", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         accts = SlayerDataset(
-            name="accts", sql_table="accts", data_source="test",
+            name="accts", source="accts", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="clu_ref", expression="clu_ref", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="clusters", from_columns=["clu_ref"], to_columns=["id"])],
         )
         query = SlayerQuery.model_validate({
@@ -434,10 +434,10 @@ class TestFlavorBMixedCaseQuoting:
         """A dataset-level always-applied filter with a mixed-case ident is quoted."""
         model = SlayerDataset(
             name="accounts",
-            sql_table="public.accounts",
+            source="public.accounts",
             data_source="test",
             filters=["StateFlag IS NOT NULL"],
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         query = SlayerQuery.model_validate({"population": "accounts", "metrics": [{"metric": "count(accounts.*)"}]})
         sql = _norm(await _engine_generate(query=query, dataset=model))
@@ -449,17 +449,17 @@ class TestFlavorBMixedCaseQuoting:
         ident is quoted."""
         model = SlayerDataset(
             name="accounts",
-            sql_table="public.accounts",
+            source="public.accounts",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(
                     name="amount",
                     expression="amount",
                     datatype=DataType.FLOAT,
                     filter="StateFlag = 'Active'",
                 ),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery.model_validate({"population": "accounts", "metrics": [{"metric": "sum(accounts.amount)"}]})
         sql = _norm(await _engine_generate(query=query, dataset=model))
@@ -470,21 +470,21 @@ class TestFlavorBMixedCaseQuoting:
         emits the quoted form in the ON clause (the ``fake_account_15`` repro)."""
         cluster = SlayerDataset(
             name="cluster_analysis",
-            sql_table="cluster_analysis",
+            source="cluster_analysis",
             data_source="test",
             fields=[
-                DatasetField(name="CLSTR_PIN", expression="CLSTR_PIN", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="CLSTR_PIN", expression="CLSTR_PIN", datatype=DataType.FLOAT),
                 DatasetField(name="score", expression="score", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['CLSTR_PIN'],
         )
         accounts = SlayerDataset(
             name="account_clusters",
-            sql_table="account_clusters",
+            source="account_clusters",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="clu_ref", expression="clu_ref", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="cluster_analysis", from_columns=["clu_ref"], to_columns=["CLSTR_PIN"])],
         )
         # A cross-dataset dimension forces a visible LEFT JOIN ... ON <keys>,
@@ -507,12 +507,12 @@ class TestFlavorBMixedCaseQuoting:
         dataset qualifier consistently."""
         model = SlayerDataset(
             name="accounts",
-            sql_table="public.accounts",
+            source="public.accounts",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="StateFlag", expression="StateFlag", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="accounts",
@@ -528,15 +528,15 @@ class TestFlavorBMixedCaseQuoting:
         must be quoted there."""
         model = SlayerDataset(
             name="events",
-            sql_table="public.events",
+            source="public.events",
             data_source="test",
             default_time_dimension="ts",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="RegionCode", expression="RegionCode", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="ts", expression="ts", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery.model_validate({
             "population": "events",
@@ -559,12 +559,12 @@ class TestFlavorBMixedCaseQuoting:
         ``SUM(accounts."MixedAmt")``."""
         model = SlayerDataset(
             name="accounts",
-            sql_table="public.accounts",
+            source="public.accounts",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="MixedAmt", expression="MixedAmt", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery.model_validate({
             "population": "accounts",
@@ -577,18 +577,18 @@ class TestFlavorBMixedCaseQuoting:
         """A relationship whose TARGET dataset has a mixed-case physical ``sql_table`` emits
         a quoted table name in the LEFT JOIN."""
         regions = SlayerDataset(
-            name="regions", sql_table="MyRegions", data_source="test",
+            name="regions", source='"MyRegions"', data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         cust = SlayerDataset(
-            name="cust", sql_table="cust", data_source="test",
+            name="cust", source="cust", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         )
         query = SlayerQuery(
@@ -605,9 +605,9 @@ class TestFlavorBMixedCaseQuoting:
         """A mixed-case physical ``sql_table`` is quoted in the FROM clause."""
         model = SlayerDataset(
             name="accounts",
-            sql_table="public.MyAccounts",
+            source='public."MyAccounts"',
             data_source="test",
-            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True)],
+            fields=[DatasetField(name="id", expression="id", datatype=DataType.FLOAT)], primary_key=['id'],
         )
         query = SlayerQuery.model_validate({"population": "accounts", "metrics": [{"metric": "count(accounts.*)"}]})
         sql = _norm(await _engine_generate(query=query, dataset=model))
@@ -625,12 +625,12 @@ class TestFlavorBMixedCaseQuoting:
         Identifier nodes are quoted, not Func/Anonymous names."""
         model = SlayerDataset(
             name="accounts",
-            sql_table="public.accounts",
+            source="public.accounts",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="j", expression="COALESCE(RawVal, 0)", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery.model_validate({"population": "accounts", "metrics": [{"metric": "sum(accounts.j)"}]})
         sql = _norm(await _engine_generate(query=query, dataset=model))
@@ -644,21 +644,21 @@ class TestFlavorBMixedCaseQuoting:
         emitted SQL parses and every quoted identifier is balanced."""
         regions = SlayerDataset(
             name="regions",
-            sql_table="regions",
+            source="regions",
             data_source="test",
             fields=[
-                DatasetField(name="RegionId", expression="RegionId", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="RegionId", expression="RegionId", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
-            ],
+            ], primary_key=['RegionId'],
         )
         customers = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="RegionRef", expression="RegionRef", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["RegionRef"], to_columns=["RegionId"])],
         )
         query = SlayerQuery(
@@ -726,17 +726,17 @@ class TestMixedCaseQuotingMultiDialect:
     async def test_mixed_case_column_quoted_per_dialect(self, dialect: str) -> None:
         model = SlayerDataset(
             name="accounts",
-            sql_table="public.accounts",
+            source="public.accounts",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(
                     name="is_inactive",
                     datatype=DataType.BOOLEAN,
                     expression=ExpressionObject(nonportable_dialects=[DialectEntry(
                         dialect=dialect.upper(), expression="CASE WHEN StateFlag = 'Dormant' THEN TRUE ELSE FALSE END")]),
                 ),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="accounts",

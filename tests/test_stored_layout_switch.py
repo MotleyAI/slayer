@@ -403,7 +403,7 @@ async def test_the_datasource_model_switched_to_flat(tmp_path: Path, kind: str) 
     assert dataset_documents(kind, tmp_path) == {}
     assert await resolved(reopen(kind, tmp_path), DS) == before
 
-    await mcp_text(reopen(kind, tmp_path), "create_dataset", name="returns", sql_table="returns", data_source=DS,
+    await mcp_text(reopen(kind, tmp_path), "create_dataset", name="returns", source="returns", data_source=DS,
                    fields=[{"name": "return_id", "datatype": "String"}])
     doc = model_documents(kind, tmp_path)[DS]
     assert (inline(doc), refs(doc)) == (["orders", "customers", "returns"], [])

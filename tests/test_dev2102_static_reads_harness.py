@@ -37,8 +37,8 @@ def _datasets() -> list[SlayerDataset]:
 
 def _cities(*extra: dict, name: str = "cities_src") -> SlayerDataset:
     """A stored dataset over ``addresses``."""
-    return SlayerDataset.model_validate({"name": name, "data_source": DS, "sql_table": "addresses", "fields": [
-        {"name": "id", "datatype": "Integer", "primary_key": True}, {"name": "city", "datatype": "String"}, *extra]})
+    return SlayerDataset.model_validate({"name": name, "data_source": DS, "source": "addresses", "fields": [
+        {"name": "id", "datatype": "Integer"}, {"name": "city", "datatype": "String"}, *extra], "primary_key": ['id']})
 
 _CORPUS: list[Any] = [
     pytest.param(q(population="orders", dimensions=["orders.ship_region.name"], metrics=[_AMOUNT],
@@ -158,7 +158,7 @@ def _access_reads(qb: SlayerDataset, *, universe: list[SlayerDataset]) -> set[tu
 
 def _keys(datasets: dict[str, SlayerDataset], reads: StatementReads) -> set[tuple[str, str]]:
     """Primary keys and every join key the statement crosses."""
-    pks = {(m.name, c.name) for m in datasets.values() for c in m.fields if c.primary_key}
+    pks = {(m.name, c.name) for m in datasets.values() for c in m.fields if c.name in m.primary_key}
     crossed = {(owner, col) for declaring, target, _, pairs in reads.relationships
                for s, t in pairs for owner, col in ((declaring, s), (target, t))}
     return pks | crossed
@@ -183,7 +183,7 @@ async def test_static_readers_cover_the_planned_statement(payload: Any) -> None:
     keys = _keys(by_name, reads)
     physical = {
         (m, c) for m, c in reads.fields
-        if m in by_name and by_name[m].sql_table and by_name[m].get_field(c) is not None and (m, c) not in keys
+        if m in by_name and by_name[m].source_table() and by_name[m].get_field(c) is not None and (m, c) not in keys
     }
     undetected = {
         (m, c) for m, c in physical

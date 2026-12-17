@@ -6,10 +6,11 @@ A tiny example to anchor what follows:
 
 ```yaml
 name: orders
-sql_table: public.orders
+source: public.orders
 data_source: my_postgres
+primary_key: [id]
 fields:
-  - {name: id, datatype: Integer, primary_key: true}
+  - {name: id, datatype: Integer}
   - {name: status, datatype: String}
   - {name: revenue, expression: amount, datatype: Decimal}
 metrics:
@@ -23,10 +24,13 @@ A query then asks for `sum(orders.revenue)` (aggregate the `revenue` field), `or
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | Yes | Unique dataset name, across standalone datasets and [semantic models](semantic-models.md#one-namespace-per-datasource) of the datasource. In the default YAML storage, names differing only by letter case (`Orders` vs `orders`) are rejected at save time (`IdCollisionError`) — they would collide as filenames on macOS / Windows |
-| `sql_table` | string | One of | A physical database table or view (e.g. `public.orders`) |
-| `sql` | string | these | A SQL subquery to use as the source |
-| `source_queries` | list[SlayerQuery] | three | Saved query stages — makes the dataset **query-backed** |
-| `source_kind` | string | No | What kind of object `sql_table` names: `table`, `view`, or `materialized_view`. Set by auto-ingestion; `null` means unknown |
+| `source` | string | One of | A table or view name (e.g. `public.orders`, read by Ossie's identifier rule: quote a part to read it exactly, `'"Sales".orders'`), or a SQL query |
+| `source_queries` | list[SlayerQuery] | these two | Saved query stages — makes the dataset **query-backed** |
+| `source_kind` | string | No | What kind of object a table `source` names: `table`, `view`, or `materialized_view`. Set by auto-ingestion; `null` means unknown |
+| `primary_key` | list[str] | No | The fields identifying each row, in order; a composite key lists several. `[]`: none. See [Keys](#keys) |
+| `unique_keys` | list[list[str]] | No | Further field sets unique on each row, each of one field or several |
+| `ai_context` | string or object | No | Ossie's context for AI agents (`instructions`, `synonyms`, `examples`); also on fields, metrics and relationships |
+| `nonportable_extensions` | list | No | Other vendors' `{vendor_name, data}` entries, kept as written; also on fields, metrics and relationships |
 | `data_source` | string | Yes | Datasource name |
 | `fields` | list[DatasetField] | No | Field definitions. For query-backed datasets this is an engine-managed cache |
 | `metrics` | list[DatasetMetric] | No | Named expression library — referenced as `<dataset>.<metric>` in queries |
@@ -44,15 +48,14 @@ A query then asks for `sum(orders.revenue)` (aggregate the `revenue` field), `or
 
 ## Source modes
 
-A dataset has exactly one source — set by one of three mutually exclusive fields:
+A dataset has exactly one source — set by one of two mutually exclusive fields:
 
-- **`sql_table`** — a physical database table or view.
-- **`sql`** — an explicit SQL subquery (a `SELECT` statement). Useful when the dataset's underlying shape requires cleaning or joining beyond what SLayer expresses natively.
+- **`source`** — a physical database table or view, or an explicit SQL query (a `SELECT` statement). A table name is read by Ossie's identifier rule: an unquoted part folds as the database folds it, a quoted part reads exactly. A query is useful when the dataset's underlying shape requires cleaning or joining beyond what SLayer expresses natively.
 - **`source_queries`** — one or more saved `SlayerQuery` stages. Makes the dataset **query-backed**: see [Query-backed datasets](#query-backed-datasets).
 
 Validators reject empty `source_queries=[]`, multiple sources, or missing names on non-final stages.
 
-`sql_table` may name a **view** as well as a table — auto-ingestion creates
+A table `source` may name a **view** as well as a table — auto-ingestion creates
 datasets for views by default and records which it was in `source_kind`. Views
 expose no primary key and no foreign keys, so a view-backed dataset has no
 primary-key field and no auto-generated relationships; `source_kind` is what tells you
@@ -69,6 +72,38 @@ A dataset, field, metric or relationship name may be any non-empty string, space
 non-ASCII letters, keywords and a leading digit included. A reference double-quotes a name that is not a regular
 identifier, a double quote inside it written twice: `"My Orders"."Order Total"`, `orders."x.y"`, `orders."1st"`. A
 field whose expression is one such quoted column (`expression: '"Order Total"'`) reads that source column.
+
+## Keys
+
+A dataset declares its keys by field name, as Ossie does: `primary_key` lists the fields identifying each row, and
+`unique_keys` lists further sets of fields unique on each row, each of one field or several.
+
+```yaml
+name: order_lines
+source: public.order_lines
+data_source: my_postgres
+primary_key: [order_id, line_no]
+unique_keys: [[line_ref]]
+fields:
+  - {name: order_id, datatype: Integer}
+  - {name: line_no, datatype: Integer}
+  - {name: line_ref, datatype: String}
+  - {name: sku, datatype: String}
+```
+
+Every key, composite or not, counts wherever a key does: a relationship onto fields covering a key reaches one row; a
+grain covering a key determines the dataset's other fields; an export writes the cardinality the keys prove, and an
+ontology's identifiers are checked against them. Part of a composite key proves nothing. A dataset's rows are told apart
+by its primary key, and a dataset with unique keys only by a per-query row number, since a unique key may hold NULLs.
+The field of a one-field primary key is an identifier, restricted to counting, `min` / `max`, `collect` and
+`array_agg`; members of a composite key, and fields that are only a unique key, are ordinary fields.
+
+Saving refuses a key that names a field the dataset does not have, names one field twice, or (a unique key) is empty;
+members match fields exactly, else case-insensitively, and are stored in the field's spelling. A unique key restating
+another key is kept, with a `restated_key` warning. Removing a member field drops its whole key: `edit_dataset` lists
+each dropped key among its changes, and schema drift reports it beside the vanished field. Ingestion declares a table's
+primary key and each unconditional `UNIQUE` constraint, of one column or several; re-ingestion adds a missing key and
+never removes one.
 
 ## Fields
 
@@ -88,8 +123,6 @@ A field is the unit of structure on the dataset. The same field entry can serve 
 | `datatype` | string | No | `String` | One of the [data types](#data-types), matched by exact case. A semantic-model field that declares none has an [unknown type](semantic-models.md#fields-without-a-datatype), read from the live column at query time |
 | `element_type` | string | With `Array` on a table-backed dataset | `Opaque` on an `sql`-mode dataset's `Array` | A list's element type (any data type but `Array`; `Opaque` for nested lists and records, which support only NULL tests and `count`); rejected on any other type |
 | `db_type` | string | No | — | The raw database type, recorded by ingestion where `datatype` loses information: `Opaque`, exact `NUMERIC` / `DECIMAL`, JSON, zoned timestamps and lists |
-| `primary_key` | bool | No | `false` | A dataset's sole primary key is an identifier, restricted to counting, `min` / `max`, `collect` and `array_agg`; members of a composite key are ordinary fields |
-| `unique` | bool | No | `false` | Single-field uniqueness (non-PK). A sole `primary_key` implies unique; a composite-key member does not. Auto-set from `UNIQUE` constraints / unique indexes; used to infer one-to-one relationships |
 | `hidden` | bool | No | `false` | Left out of listings (inspect, search, `datasets_summary`, REST, GraphQL, the SQL catalog); still queryable and referable. Not access control. Stored as `extended_metadata.hidden` |
 | `group_labels` | list[str] | No | — | UI groups, such as folders. Stored in `extended_metadata` |
 | `default_aggregation` | string | No | — | The aggregation to suggest: `sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `median`, `stddev`, `variance` or `none`. Never restricts or applies one |
@@ -405,7 +438,7 @@ Datasets declare explicit LEFT JOIN relationships to other datasets:
 
 ```yaml
 name: orders
-sql_table: public.orders
+source: public.orders
 relationships:
   - to: customers
     from_columns: ["customer_id"]
@@ -468,7 +501,7 @@ slayer validate-datasets --datasource mydb --cardinality                        
 slayer validate-datasets --datasource mydb --cardinality --persist-cardinality  # write it back
 ```
 
-Detection full-scans each side of the relationship and reports the observed arity, a `verdict` (whether it confirms, refines, or hard-contradicts the stored value), and any field declared `unique` that the data shows has duplicates. It is a strong guess, not a guarantee — a duplicate disproves uniqueness with certainty, but the absence of duplicates only suggests it.
+Detection full-scans each side of the relationship and reports the observed arity, a `verdict` (whether it confirms, refines, or hard-contradicts the stored value), and any one-field key that the data shows has duplicates. It is a strong guess, not a guarantee — a duplicate disproves uniqueness with certainty, but the absence of duplicates only suggests it.
 
 A side with no non-null key rows reports `no_evidence` and detects nothing: an empty scan would trivially look unique, and that is not weak evidence — it is none. Re-run once the table has data. A relationship whose scan fails outright reports `scan_failed` and does not stop the rest of the report. Full verdict table: [CLI reference](../reference/cli.md#slayer-validate-datasets).
 
@@ -491,7 +524,7 @@ relationships:
     trusted: true             # the data never repeats a customer; skip de-duplication
 ```
 
-On data that satisfies the declarations, trusted and untrusted hops return the same values. On data that violates a trusted relationship, the result is undefined. `trusted` covers every orientation of the relationship that is provably to-one, and has no effect on a relationship with none. Ingestion records `enforced_keys` from primary and unique constraints on databases that enforce them (Postgres, MySQL/MariaDB, SQLite, SQL Server, Oracle, DuckDB), never on Snowflake, BigQuery, Redshift, Databricks, ClickHouse or Trino. An enforced key must name the dataset's primary key or a unique field of a table-backed dataset. Saving a dataset with a different source drops its enforced keys. Models stored before 2.0 upgrade with `trusted: true` on every relationship, so their results do not change.
+On data that satisfies the declarations, trusted and untrusted hops return the same values. On data that violates a trusted relationship, the result is undefined. `trusted` covers every orientation of the relationship that is provably to-one, and has no effect on a relationship with none. Ingestion records `enforced_keys` from primary and unique constraints on databases that enforce them (Postgres, MySQL/MariaDB, SQLite, SQL Server, Oracle, DuckDB), never on Snowflake, BigQuery, Redshift, Databricks, ClickHouse or Trino. An enforced key must name the dataset's primary key or one of its unique keys, of one field or several, on a table-backed dataset. Saving a dataset with a different source drops its enforced keys. Models stored before 2.0 upgrade with `trusted: true` on every relationship, so their results do not change.
 
 `validate-datasets` also prints a **Join safety** section with one finding per declared edge, reporting the provability of **both orientations**; an edge neither declared `many_to_one`/`one_to_one` nor structurally proven (via a primary/unique key on the target side) is flagged as a warning — dimensions across such a relationship are [associated](cross-dataset-queries.md#cross-dataset-metrics) rather than partitioning the rows, and aggregation inputs across it are refused, so each finding names the remedy.
 
@@ -510,7 +543,7 @@ Dataset filters are SQL conditions always-applied to the underlying table:
 
 ```yaml
 name: active_orders
-sql_table: public.orders
+source: public.orders
 filters:
   - "deleted_at IS NULL"
   - "status <> 'test'"
@@ -543,6 +576,8 @@ await engine.create_dataset_from_query(
 This saves the query structure in `dataset.source_queries`, saves any defaults in `dataset.query_variables`, runs save-time validation (rendered exactly as execution with no runtime variables, so a `{var}` the stages read without a default refuses the save, while a source metric the stages do not read never does), and caches the resulting `fields` on the dataset for fast inspection; a `dry_run` query on the dataset returns its SQL.
 
 `create_dataset_from_query` accepts a single `SlayerQuery` or a list of stages; for multi-stage queries, every non-final stage must have a `name` so it can be referenced. Stages form a DAG: any stage may use a *prior* named sibling as `population` or as `relationships.to`. Forward and self references are rejected.
+
+A query-backed dataset's keys are the ones its backing query determines (its grouped dimensions, for one); a save refuses a `primary_key` or `unique_keys` entry the backing query does not determine.
 
 ### Three ways to use a saved query
 
@@ -580,7 +615,7 @@ The four substituted surfaces are:
 
 | Surface | What it holds |
 | -- | -- |
-| `SlayerDataset.sql` | the raw SQL body of an `sql`-mode dataset (WHERE inside CTEs, projected scalars, anywhere) |
+| `SlayerDataset.source` | the query of a SQL-backed dataset (WHERE inside CTEs, projected scalars, anywhere) |
 | `SlayerDataset.filters` | dataset-level always-applied WHERE predicates |
 | a field's dialect entry | a field's row-level SQL in its datasource's dialect |
 | `DatasetField.filter` | a field's CASE-WHEN conditional (e.g. a windowed TY/LY sum with scalar bounds) |
@@ -589,10 +624,11 @@ The four substituted surfaces are:
 {
   "name": "floored_orders",
   "data_source": "shop",
-  "sql": "SELECT id, region, amount FROM orders WHERE amount >= {floor}",
+  "source": "SELECT id, region, amount FROM orders WHERE amount >= {floor}",
   "query_variables": {"floor": 0},
+  "primary_key": ["id"],
   "fields": [
-    {"name": "id", "datatype": "Integer", "primary_key": true},
+    {"name": "id", "datatype": "Integer"},
     {"name": "region", "datatype": "String"},
     {"name": "amount", "datatype": "Float"}
   ]
@@ -604,7 +640,7 @@ Querying this dataset with `variables={"floor": 100}` binds `100` as the literal
 Rules:
 
 - **Same precedence** as everywhere else (runtime kwarg > stage > outer query > `dataset.query_variables`), and the same `{{`/`}}` literal-brace escaping.
-- **Raise on missing, when the text is read.** A placeholder with no value from the query, a stage or the dataset's defaults fails the query with `Undefined variable` before any SQL runs, with or without other variables in play. A dataset's `sql` and `filters` refuse whenever the query reads its rows (as the population, through a relationship, a semi-join or a stage). A field's `sql` or `filter` refuses only when the query reads that field, directly or through a field that reads it. A dataset or field the query does not read never refuses. Saving a dataset with an undefaulted placeholder still succeeds.
+- **Raise on missing, when the text is read.** A placeholder with no value from the query, a stage or the dataset's defaults fails the query with `Undefined variable` before any SQL runs, with or without other variables in play. A dataset's source query and `filters` refuse whenever the query reads its rows (as the population, through a relationship, a semi-join or a stage). A field's `sql` or `filter` refuses only when the query reads that field, directly or through a field that reads it. A dataset or field the query does not read never refuses. Saving a dataset with an undefaulted placeholder still succeeds.
 - **Only `{identifier}` is a placeholder.** `{{` and `}}` are literal braces (`'{{tag}}'` reads `{tag}`). Any other brace text, such as a Postgres array `'{1,2,3}'`, JSON `'{"a": 1}'`, `'{}'`, a DuckDB struct `{'a': 1}` or `'{bad-name}'`, is literal SQL passed to the database verbatim. A placeholder-shaped literal like `'{status}'` must be written `'{{status}}'`.
 - **String escaping is dialect-aware.** Write the surrounding quotes yourself (`WHERE region = '{region}'`); the value is spelled into that literal in the datasource dialect's own escaping, so a value like `a\'b` stays exactly that text. An unquoted placeholder takes a number, a numeric string or a boolean; non-finite floats are rejected.
 - **List values render an `IN`-list.** A `list` (or `tuple`) variable renders a comma-separated, injection-safe `IN`-list body. Write the parentheses yourself and **omit** per-element quotes — each string element is auto-quoted for you (the opposite of the scalar-string rule above, because a single placeholder can't carry per-element quotes):
@@ -617,7 +653,7 @@ Rules:
 - **Optional blocks `{? ... ?}` — a filter that disappears when its variable is absent.** Wrap a predicate in `{? ... ?}` (Mode-A surfaces only): when every `{var}` inside is supplied, the block renders parenthesised; when any is missing, the whole block collapses to the neutral `(1=1)`. This is the SLayer form of a Cube `FILTER_PARAMS` optional pushdown. Put the `AND` outside the block so the collapse leaves valid SQL (open your `WHERE` with `1=1`):
 
     ```json
-    { "sql": "SELECT * FROM orders WHERE 1=1 AND {? region IN ({regions}) ?}" }
+    { "source": "SELECT * FROM orders WHERE 1=1 AND {? region IN ({regions}) ?}" }
     ```
 
     With `variables={"regions": ["US","CA"]}` this renders `... WHERE 1=1 AND (region IN ('US', 'CA'))`; with no `regions` supplied it renders `... WHERE 1=1 AND (1=1)`. A block must contain at least one `{var}`; blocks do not nest; a block collapses even on a **zero-variable** call (unlike bare placeholders, which are left literal when no variable is in play at all). Optional blocks are rejected in every Mode-B expression.

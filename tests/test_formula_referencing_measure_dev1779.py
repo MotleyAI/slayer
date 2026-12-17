@@ -70,16 +70,16 @@ def _habit_metrics() -> list[DatasetMetric]:
 def _orders_dataset(metrics: list[DatasetMetric] | None = None) -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer", expression="customer", datatype=DataType.STRING),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="store_id", expression="store_id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="stores", from_columns=["store_id"], to_columns=["id"])],
         metrics=_habit_metrics() if metrics is None else metrics,
     )
@@ -88,12 +88,12 @@ def _orders_dataset(metrics: list[DatasetMetric] | None = None) -> SlayerDataset
 def _stores_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="stores",
-        sql_table="stores",
+        source="stores",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 

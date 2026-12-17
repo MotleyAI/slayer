@@ -16,7 +16,8 @@ from sqlglot import exp
 from slayer.core.document_text import parse_document_text
 from slayer.core.enums import DataType
 from slayer.core.errors import (
-    DatasetSourceError, FieldExpressionError, OssieDocumentInvalidError, OssieErrorCode, StoredDocumentLoadError,
+    DatasetSourceError, FieldExpressionError, GivenEntryError, OssieDocumentInvalidError, OssieErrorCode,
+    StoredDocumentLoadError,
     UnreadableDocumentError,
 )
 from slayer.core.field_expression import (
@@ -36,7 +37,7 @@ from slayer.core.semantic_model import (
 from slayer.core.source_measures import MeasureRelation, source_measure_reason
 from slayer.sql.dialects import dialect_for_ds_type, ossie_token
 from slayer.sql.naming import as_sql_dialect
-from slayer.sql.ossie_source import measure_relation_of
+from slayer.sql.ossie_source import measure_relation_of, ossie_source
 from slayer.sql.root_scope import qualified_siblings
 from slayer.sql.ossie_dialects import OSSIE_SQL, metric_translation, source_digest
 from slayer.storage.document_mapping import (
@@ -44,7 +45,7 @@ from slayer.storage.document_mapping import (
 )
 from slayer.storage.document_upgrade import expression_key_conflicts, upgraded_document
 from slayer.storage.document_extensions import (
-    Restored, apply_field_entry, dataset_values, digest as entry_digest, metric_entry, read_entry,
+    Restored, apply_field_entry, dataset_values, digest as entry_digest, loadable_keys, metric_entry, read_entry,
     relocate_metrics, restore_metrics, restored_relationship, settle_restored,
 )
 from slayer.storage.stored_layout import listed_datasets
@@ -160,11 +161,56 @@ def runnable_metric(expression: OssieExpression, *, target: str,
 
 
 def _source(dataset: OssieDataset, *, reader: str) -> dict[str, Any]:
+    """The ``source`` a document dataset loads with: a string as written, a structured one spelled for ``reader``."""
     try:
         sql_table, sql = core_source(dataset.source, reader=reader)
     except DatasetSourceError as exc:
         raise exc.named(dataset.name) from None
-    return {"sql": sql} if sql is not None else {"sql_table": sql_table}
+    if isinstance(dataset.source, str):
+        return {"source": dataset.source.strip()}
+    return {"source": sql if sql is not None else ossie_source(sql_table or "", dialect=as_sql_dialect(reader))}
+
+
+#: A given dataset's keys Ossie defines on a dataset entity.
+_OSSIE_DATASET_KEYS = frozenset(OssieDataset.model_fields)
+
+
+def given_dataset(raw: dict[str, Any], *, ds_type: str | None) -> SlayerDataset:
+    """A dataset given with a ``SLAYER`` entry, read as a document load reads its entity: the entry's settings become
+    the dataset's keys; a key of ``raw`` the entry also sets, with another value, or an entry that does not verify, is
+    refused (``GivenEntryError``)."""
+    name = str(raw.get("name"))
+    entity = {k: v for k, v in raw.items() if k in _OSSIE_DATASET_KEYS}
+    given = {k: v for k, v in raw.items() if k not in _OSSIE_DATASET_KEYS and k != "data_source"}
+    try:
+        ossie = OssieDataset.model_validate(entity)
+    except ValueError as exc:
+        raise GivenEntryError(dataset=name, reason=f"is on an entity Ossie does not read ({exc})") from None
+    dialect = dialect_for_ds_type(ds_type)
+    built = _dataset(ossie, data_source=str(raw.get("data_source") or ""), target=ossie_token(ds_type),
+                     reader=dialect.sqlglot_name, document=raw.get("semantic_model"), members={name.casefold()},
+                     declared=tuple(sorted(_entry_aggregations(ossie, reader=dialect.sqlglot_name))),
+                     restored=[], ignored=[])
+    if built.extension_notes:
+        raise GivenEntryError(dataset=name, reason="does not verify against the entity: " + "; ".join(
+            n.message for n in built.extension_notes))
+    values = built.model_dump(exclude={"extension_notes"})
+    for key, value in given.items():
+        held, unset = values.get(key), SlayerDataset.model_fields[key].get_default(call_default_factory=True) \
+            if key in SlayerDataset.model_fields else None
+        if held not in (unset, value):
+            raise GivenEntryError(dataset=name, reason=f"sets {key} to {held!r}, and the input gives {key}: {value!r}")
+        values[key] = value
+    return SlayerDataset.model_validate(values)
+
+
+def _table_read(built: SlayerDataset, *, dataset: OssieDataset, reader: str) -> str | None:
+    """The SLayer table name a table-backed ``built`` reads its document ``source`` as."""
+    if built.source_queries or built.source is None:
+        return None
+    sql_table, _ = core_source(built.source if built.source != _source(dataset, reader=reader)["source"]
+                               else dataset.source, reader=reader)
+    return sql_table
 
 
 def check_document_sources(doc: SemanticModelDocument, *, ds_type: str | None) -> None:
@@ -183,14 +229,11 @@ def _built(build: Any, *, kind: str, name: str, dataset: str | None, ignored: li
     return build()
 
 
-def _field(field: Any, *, keys: tuple[set[str], set[str]], target: str, notes: list[ExtensionNote],
-           dataset: str) -> DatasetField:
-    primary, unique = keys
+def _field(field: Any, *, target: str, notes: list[ExtensionNote], dataset: str) -> DatasetField:
     expression, problem = core_field_expression(field.expression, name=field.name, target=target)
     built = DatasetField(
         name=field.name, expression=expression,
-        datatype=_OSSIE_TYPES[field.datatype] if field.datatype else None,
-        primary_key=field.name in primary, unique=field.name in unique, description=field.description,
+        datatype=_OSSIE_TYPES[field.datatype] if field.datatype else None, description=field.description,
         **metadata_attributes(field),
     )
     label = f"field {field.name!r} of {dataset!r}"
@@ -201,21 +244,21 @@ def _field(field: Any, *, keys: tuple[set[str], set[str]], target: str, notes: l
     # A restored expression replaces the document form, so only its own readability counts.
     warning = problem if built.expression == expression else None
     warning = warning or _unparseable_field(built.expression, target=target, owner=f"Field {field.name!r}")
-    return built.model_copy(update={"meta": with_ossie_meta(built.meta, field), "load_warning": warning,
-                                    "ai_context": field.ai_context, "dimension": field.dimension})
+    return built.model_copy(update={**ossie_attributes(built.meta, field), "load_warning": warning,
+                                    "dimension": field.dimension})
 
 
-def with_ossie_meta(meta: dict[str, Any] | None, entity: Any) -> dict[str, Any] | None:
-    """``meta`` plus ``entity``'s Ossie label and foreign extensions under the 1.x importer's ``osi_*`` keys."""
+def ossie_attributes(meta: dict[str, Any] | None, entity: Any) -> dict[str, Any]:
+    """The ``meta``, ``ai_context`` and ``nonportable_extensions`` a member loads with from document ``entity``:
+    its Ossie ``label`` in ``meta`` (``osi_label``), its foreign extensions and those core rejected (kept in its
+    ``SLAYER`` entry's ``meta``)."""
     out = dict(meta or {})
     if getattr(entity, "label", None) is not None:
         out["osi_label"] = entity.label
     foreign = [e.model_dump(exclude_none=True) for e in entity.nonportable_extensions or [] if not ext.is_slayer(e)]
-    kept = out.pop("osi_nonportable_extensions", None)  # stashed ones core rejected, from the SLAYER entry
+    kept = out.pop("osi_nonportable_extensions", None)
     foreign += [e for e in (kept if isinstance(kept, list) else []) if e not in foreign]
-    if foreign:
-        out["osi_nonportable_extensions"] = foreign
-    return out or None
+    return {"meta": out or None, "ai_context": entity.ai_context, "nonportable_extensions": foreign or None}
 
 
 def _foreign_reason(metric: Any, expression: Expression, *, names: set[str]) -> str | None:
@@ -236,15 +279,12 @@ def _metric(metric: Any, *, target: str, names: set[str], aggregations: Sequence
                          **metadata_attributes(metric))
 
 
-def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: str, document: str,
+def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: str, document: str | None,
              members: set[str], declared: tuple[str, ...], restored: list[Restored],
              ignored: list[Ignored]) -> SlayerDataset:
-    primary = set(dataset.primary_key or [])
-    unique = {k[0] for k in dataset.unique_keys or [] if len(k) == 1}
     notes: list[ExtensionNote] = []
     own: list[Ignored] = []
-    built_fields = [_built(lambda f=f: _field(f, keys=(primary, unique), target=target, notes=notes,
-                                               dataset=dataset.name),
+    built_fields = [_built(lambda f=f: _field(f, target=target, notes=notes, dataset=dataset.name),
                            kind="field", name=f.name, dataset=dataset.name, ignored=own)
                     for f in dataset.fields or []]
     fields = [f for f in built_fields if f is not None]
@@ -266,15 +306,17 @@ def _dataset(dataset: OssieDataset, *, data_source: str, target: str, reader: st
                                            label=label)
         if restoration is not None:
             restored.append(restoration)
-        metrics.append(metric.model_copy(update={"meta": with_ossie_meta(metric.meta, raw), "ai_context": raw.ai_context}))
+        metrics.append(metric.model_copy(update=ossie_attributes(metric.meta, raw)))
     core = {"name": dataset.name, "data_source": data_source, "description": dataset.description, "fields": fields,
-            "semantic_model": document, "metrics": metrics, **_source(dataset, reader=reader)}
+            "semantic_model": document, "metrics": metrics, **_source(dataset, reader=reader),
+            "primary_key": list(dataset.primary_key or []), "unique_keys": [list(k) for k in dataset.unique_keys or []]}
     notes.extend(dataset_notes)
-    values, written = dataset_values(core, dataset_entry, notes=notes, target=target)
-    values["meta"] = with_ossie_meta(values.get("meta"), dataset)
-    values["ai_context"] = dataset.ai_context
+    values, written = dataset_values(core, dataset_entry, notes=notes, target=target, reader=reader)
+    values.update(ossie_attributes(values.get("meta"), dataset))
+    values.update(loadable_keys(values, notes=notes))
     values["extension_notes"] = [*notes, *(i.note() for i in own)]
     built = SlayerDataset.model_validate(values).with_stage_versions(written)  # its loaded form, validated once
+    built.read_on(as_sql_dialect(reader), table=_table_read(built, dataset=dataset, reader=reader))
     ignored.extend(own)
     return _source_measures_warned(built, reader=reader)
 
@@ -305,8 +347,7 @@ def _declared_relationships(datasets: dict[str, SlayerDataset], doc: SemanticMod
             holder.extension_notes.append(ignored[-1].note())
             continue
         owner, declared = restored_relationship(rel, datasets=datasets, notes=holder.extension_notes)
-        datasets[owner].relationships.append(declared.model_copy(update={"meta": with_ossie_meta(declared.meta, rel),
-                                                                          "ai_context": rel.ai_context}))
+        datasets[owner].relationships.append(declared.model_copy(update=ossie_attributes(declared.meta, rel)))
 
 
 def _crossing_relationships(datasets: dict[str, SlayerDataset], entry: Any) -> None:

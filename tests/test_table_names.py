@@ -187,7 +187,7 @@ async def test_ingested_name_with_a_space_reads_back(duck: tuple[DatasourceConfi
     ds, storage = duck
     await _ingest(datasource=ds, storage=storage, **scope)
     model = await _only_dataset(storage)
-    assert model.sql_table == 'sales."order items"'
+    assert model.source_table() == 'sales."order items"'
     assert [r[qualified_reference(model.name, "qty")] for r in await _query(storage, model.name)] == [6]
     again = await _ingest(datasource=ds, storage=storage, **scope)
     assert [(a.created, a.new_fields) for a in again.additions] == [(False, [])]
@@ -202,7 +202,7 @@ async def test_stored_dotted_table_name_validates_on_sqlite(tmp_path: Path) -> N
     storage = YAMLStorage(base_dir=str(tmp_path / "store"))
     await storage.save_datasource(ds)
     try:
-        await storage.save_dataset(SlayerDataset(name="items", data_source=DS, sql_table='"order.items"',
+        await storage.save_dataset(SlayerDataset(name="items", data_source=DS, source='"order.items"',
                                              fields=[DatasetField(name="qty", datatype=DataType.INTEGER)]))
         assert [r["items.qty"] for r in await _query(storage, "items")] == [1]
         assert await _validate(storage) == []
@@ -293,7 +293,7 @@ async def test_a_catalog_matches_the_current_database_by_the_name_it_denotes() -
 
 async def test_type_refinement_reads_a_quoted_schema_in_the_current_database() -> None:
     client = _SnowflakeDatabaseClient()
-    model = {"name": "t", "sql_table": 'slayer_ci."lower_schema".t', "data_source": DS,
+    model = {"name": "t", "source": 'slayer_ci."lower_schema".t', "data_source": DS,
              "fields": [{"name": "qty", "datatype": "Float"}]}
     assert await refine_dict_with_live_schema(model, client.datasource, client)
     (location,) = client.located
@@ -309,7 +309,7 @@ def test_ingestion_identity_tells_a_quoted_schema_from_the_folded_one() -> None:
 
 
 async def test_drift_fallback_lists_a_quoted_schema_of_the_current_database_only() -> None:
-    models = [SlayerDataset(name=name, data_source=DS, sql_table=sql_table, fields=[DatasetField(name="qty")])
+    models = [SlayerDataset(name=name, data_source=DS, source=sql_table, fields=[DatasetField(name="qty")])
               for name, sql_table in (("here", 'slayer_ci."lower_schema".t'), ("away", "otherdb.s.t"))]
     (location,) = await schema_drift._dataset_schema_locations(models, client=_SnowflakeDatabaseClient())
     assert (location.name, is_quoted_name(location.name)) == ("lower_schema", True)
@@ -324,12 +324,12 @@ def test_table_location_keeps_the_quoting_of_its_names() -> None:
 # ── a quoted physical key reads its exact-case column ─────────────────────
 
 def _keyed(*, cardinality: RelationshipCardinality) -> list[SlayerDataset]:
-    customers = SlayerDataset(name="customers", data_source=DS, sql_table="customers", fields=[
-        DatasetField(name="id", expression='"id"', datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING)],
+    customers = SlayerDataset(name="customers", data_source=DS, source="customers", fields=[
+        DatasetField(name="id", expression='"id"', datatype=DataType.INTEGER), DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
         relationships=[DatasetRelationship(to="orders", from_columns=["id"], to_columns=["cust"], cardinality=cardinality)])
-    orders = SlayerDataset(name="orders", data_source=DS, sql_table="orders", fields=[
-        DatasetField(name="oid", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="cust", expression='"cust_key"', datatype=DataType.INTEGER),
-        DatasetField(name="status", datatype=DataType.STRING)])
+    orders = SlayerDataset(name="orders", data_source=DS, source="orders", fields=[
+        DatasetField(name="oid", datatype=DataType.INTEGER), DatasetField(name="cust", expression='"cust_key"', datatype=DataType.INTEGER),
+        DatasetField(name="status", datatype=DataType.STRING)], primary_key=['oid'])
     return [customers, orders]
 
 
@@ -359,3 +359,11 @@ def test_ingested_quoted_column_reads_itself_exactly() -> None:
         IntrospectedColumn(name="foo", type=DataType.INTEGER, quoted=True), IntrospectedColumn(name="bar", type=DataType.INTEGER)])
     assert [(c.name, c.expression, c.physical_name, c.physical_quoted) for c in model.fields] == [
         ("foo", '"foo"', "foo", True), ("bar", "bar", "bar", False)]
+
+
+@pytest.mark.parametrize("dialect", ["mysql", "tsql"])
+def test_ingested_mixed_case_table_reads_back_on_its_dialect(dialect: str) -> None:
+    """A fresh ingest reads its dialect-quoted ``source`` with that dialect's quotes."""
+    model = _fields_to_dataset(name="t", data_source=DS, sql_table="SYS.t_upper", dialect=get_dialect(dialect),
+                               fields=[IntrospectedColumn(name="id", type=DataType.INTEGER)])
+    assert model.source_table() == "SYS.t_upper"

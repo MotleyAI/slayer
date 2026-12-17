@@ -3221,7 +3221,7 @@ def _check_inline_params_determined(
 
 
 def _primary_key_fields(dataset: SlayerDataset) -> List[str]:
-    return [field.name for field in dataset.fields if field.primary_key]
+    return list(dataset.primary_key)
 
 
 class _AssociationEntity(NamedTuple):

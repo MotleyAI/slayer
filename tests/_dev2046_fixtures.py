@@ -43,10 +43,10 @@ from slayer.engine.query_engine import SlayerResponse
 # --------------------------------------------------------------------------- #
 def orders_dataset(*, data_source: str = "test", flag_format: Optional[NumberFormat] = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=data_source,
+        name="orders", source="orders", data_source=data_source,
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="status", datatype=DataType.STRING),
@@ -54,20 +54,20 @@ def orders_dataset(*, data_source: str = "test", flag_format: Optional[NumberFor
             DatasetField(name="amount", datatype=DataType.INTEGER),
             DatasetField(name="flag", datatype=DataType.BOOLEAN, format=flag_format),
             DatasetField(name="big_order", datatype=DataType.BOOLEAN, expression="amount > 15"),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
 
 def customers_dataset(*, data_source: str = "test") -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source=data_source,
+        name="customers", source="customers", data_source=data_source,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="vip", datatype=DataType.BOOLEAN),
             DatasetField(name="score", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
     )
 
 

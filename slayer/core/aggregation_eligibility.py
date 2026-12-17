@@ -63,7 +63,7 @@ class AggregationEligibility(BaseModel):
         """The gates of ``dataset``'s fields."""
         return cls(
             fields={f.name: FieldGate(
-                identifier=is_identifier(field=f, fields=dataset.fields),
+                identifier=is_identifier(field=f, dataset=dataset),
                 allowed=None if f.allowed_aggregations is None else frozenset(f.allowed_aggregations),
                 datatype=f.datatype,
             ) for f in dataset.fields},

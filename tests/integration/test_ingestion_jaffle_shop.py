@@ -185,7 +185,7 @@ def test_jaffle_model_columns_v2_shape(jaffle_datasets: dict[str, SlayerDataset]
     for col_name, (data_type, is_pk, fmt_type) in expected.items():
         col = by_name[col_name]
         assert col.datatype == data_type, f"{model_name}.{col_name}: type"
-        assert col.primary_key == is_pk, f"{model_name}.{col_name}: primary_key"
+        assert (col.name in model.primary_key) == is_pk, f"{model_name}.{col_name}: primary_key"
         if fmt_type is None:
             assert col.format is None, f"{model_name}.{col_name}: format should be None"
         else:

@@ -215,7 +215,7 @@ settings. A value a setting does not take, and any other `slayer.` name, is refu
   its source table with `constraint_type = 'RELATIONSHIP'`, plus the columns `target_table_schema`,
   `target_table_name`, `target_columns` and `relationship_cardinality`; `key_column_usage` holds one row per joined
   column. A relationship stored without a name is listed under its target dataset's name.
-* **Keys.** A dataset whose fields mark `primary_key` (all of them listed) has a primary key `<dataset>_pkey`. A
+* **Keys.** A dataset with a `primary_key` (all its members listed) has a primary key `<dataset>_pkey`. A
   relationship that pairs exactly the key of the dataset its one side references is also a foreign key
   `<relationship>_fkey`, held by its many side: the source of a `MANY_TO_ONE` (or unstated) or `ONE_TO_ONE`
   relationship, the target of a `ONE_TO_MANY` one; a `MANY_TO_MANY` relationship is none. Both are listed in

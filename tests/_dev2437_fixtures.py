@@ -57,8 +57,8 @@ def tables(customers: list[tuple]) -> list[TableSpec]:
             MANAGERS]
 
 
-def _field(name: str, datatype: DataType = DataType.STRING, *, pk: bool = False) -> DatasetField:
-    return DatasetField(name=name, datatype=datatype, primary_key=pk)
+def _field(name: str, datatype: DataType = DataType.STRING) -> DatasetField:
+    return DatasetField(name=name, datatype=datatype)
 
 
 def to_customers(*, trusted: bool = False, cardinality: Optional[RelationshipCardinality] = (
@@ -74,8 +74,9 @@ def to_customers(*, trusted: bool = False, cardinality: Optional[RelationshipCar
 def customers_dataset(*, keyed: bool = True, enforced_keys: Optional[list[list[str]]] = None,
                       **extra: Any) -> SlayerDataset:
     data: dict[str, Any] = {
-        "name": "customers", "sql_table": "customers", "data_source": DS,
-        "fields": [_field("customer_id", pk=keyed), _field("region"), _field("manager_id"), _field("tier"),
+        "name": "customers", "source": "customers", "data_source": DS,
+        "primary_key": ["customer_id"] if keyed else [],
+        "fields": [_field("customer_id"), _field("region"), _field("manager_id"), _field("tier"),
                    _field("weight", DataType.FLOAT), *extra.pop("fields", [])],
         **extra,
     }
@@ -88,8 +89,8 @@ def orders_dataset(*, relationship: Optional[DatasetRelationship] = None, truste
                    relationships: Optional[list[DatasetRelationship]] = None, **extra: Any) -> SlayerDataset:
     """``relationships`` replaces the default ``to_customers`` edge (``relationship``) entirely."""
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
-        fields=[_field("order_id", pk=True), _field("customer_id"), _field("seller_id"), _field("store_id"),
+        name="orders", source="orders", data_source=DS, primary_key=["order_id"],
+        fields=[_field("order_id"), _field("customer_id"), _field("seller_id"), _field("store_id"),
                 _field("manager_id"), _field("amount", DataType.FLOAT), _field("status"),
                 _field("ordered_at", DataType.DATE), *extra.pop("fields", [])],
         relationships=(relationships if relationships is not None

@@ -32,9 +32,9 @@ from tests._engine_helpers import _engine_generate
 
 def sales_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="sales", data_source="test", sql_table="sales",
+        name="sales", data_source="test", source="sales",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="city", datatype=DataType.STRING),
             DatasetField(name="product", datatype=DataType.STRING),
@@ -44,7 +44,7 @@ def sales_dataset() -> SlayerDataset:
             # amount restricted to product 'Q' — sparse by design.
             DatasetField(name="q_amount", datatype=DataType.FLOAT, expression="amount",
                    filter="product = 'Q'"),
-        ],
+        ], primary_key=['id'],
         aggregations=[
             Aggregation(name="dsum", expression="SUM({value})"),
             # weight defaults to a FIELD — outer use must fail closed.
@@ -57,21 +57,21 @@ def sales_dataset() -> SlayerDataset:
 
 def regions_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source="test", sql_table="regions",
+        name="regions", data_source="test", source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def customers_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"],
                          cardinality=RelationshipCardinality.MANY_TO_ONE)],
     )
@@ -79,12 +79,12 @@ def customers_dataset() -> SlayerDataset:
 
 def corders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="corders", data_source="test", sql_table="corders",
+        name="corders", data_source="test", source="corders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"],
                          cardinality=RelationshipCardinality.MANY_TO_ONE)],
     )

@@ -62,7 +62,7 @@
    },
    "new": {
     "name": "m",
-    "sql_table": "orders",
+    "source": "orders",
     "data_source": "test",
     "fields": [
      {

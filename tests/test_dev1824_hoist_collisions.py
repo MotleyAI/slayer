@@ -151,15 +151,15 @@ LONG_PREFIX = "metric_" + "x" * 60
 
 def _long_names_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="t", data_source="test", sql_table="t",
+        name="t", data_source="test", source="t",
         default_time_dimension="at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="grp", datatype=DataType.STRING),
             DatasetField(name="at", datatype=DataType.DATETIME),
             DatasetField(name=f"{LONG_PREFIX}_alpha", datatype=DataType.FLOAT),
             DatasetField(name=f"{LONG_PREFIX}_beta", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

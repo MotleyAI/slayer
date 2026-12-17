@@ -33,7 +33,7 @@ SQL — not as a filter on the result.
 | a field's dialect entry | a field's row-level SQL in its datasource's dialect |
 | `DatasetField.filter` | a field's `CASE WHEN` conditional (a per-metric windowed sum with scalar bounds) |
 
-A stored dataset `orders_over_floor` (`sql_table: orders`) with the filter
+A stored dataset `orders_over_floor` (`source: orders`) with the filter
 `order_total >= {floor}` is queried by name:
 
 !!! note "Illustrative schema"

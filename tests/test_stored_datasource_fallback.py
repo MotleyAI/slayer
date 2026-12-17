@@ -34,7 +34,7 @@ class TestTrigger:
         pytest.param({"version": 16, "population": "time_spine"}, (True, "time_spine"), id="spine-current-keys"),
         pytest.param({"version": 4, "source_model": "orders"}, (False, "orders"), id="stored-population"),
         pytest.param({"version": 4, "source_model": "ordrs"}, (False, "ordrs"), id="missing-explicit-population"),
-        pytest.param({"version": 4, "source_model": {"name": "inline", "sql_table": "t", "data_source": "shop"}},
+        pytest.param({"version": 4, "source_model": {"name": "inline", "source": "t", "data_source": "shop"}},
                      (False, None), id="inline-dataset"),
         pytest.param({"version": 16, "population": {"dataset": "time_spine", "metrics": []}}, (True, "time_spine"),
                      id="spine-extension"),

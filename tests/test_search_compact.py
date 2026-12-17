@@ -336,11 +336,11 @@ async def test_entity_hit_compact_description_none_when_entity_has_none(
 ) -> None:
     """A field without a description gets SearchHit.description = None."""
     await storage.save_dataset(SlayerDataset(
-        name="bare", sql_table="bare", data_source="warehouse",
+        name="bare", source="bare", data_source="warehouse",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="raw_amount", datatype=DataType.FLOAT),  # no description
-        ],
+        ], primary_key=['id'],
     ))
     resp = await service.search(question="raw_amount", compact=True)
     column_hits = [
@@ -600,12 +600,12 @@ async def test_compact_with_datasource_pre_filter(
         DatasourceConfig(name="other_ds", type="sqlite", database=":memory:")
     )
     await storage.save_dataset(SlayerDataset(
-        name="other_table", sql_table="t", data_source="other_ds",
+        name="other_table", source="t", data_source="other_ds",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount_paid", datatype=DataType.FLOAT,
                    description="other ds amount_paid"),
-        ],
+        ], primary_key=['id'],
     ))
     baseline = await service.search(question="amount paid", compact=True)
     assert any(h.id.startswith("other_ds") for h in baseline.results), \

@@ -56,7 +56,7 @@ def test_diff_checks_a_non_ascii_leading_alias():
     model = SlayerDataset(
         name="orders",
         data_source="db",
-        sql_table="orders",
+        source="orders",
         fields=[
             DatasetField(name="year", expression="год", datatype=DataType.INTEGER),
             DatasetField(name="year_ascii", expression="yr_phys", datatype=DataType.INTEGER),
@@ -73,7 +73,7 @@ def test_first_dropped_ref_scans_non_ascii_leading_alias():
     model = SlayerDataset(
         name="orders",
         data_source="db",
-        sql_table="orders",
+        source="orders",
         fields=[DatasetField(name="year", expression="orders.год", datatype=DataType.INTEGER)],
     )
     state = _CascadeState(

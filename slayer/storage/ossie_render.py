@@ -21,7 +21,7 @@ from slayer.core.names import match_name
 from slayer.core.field_expression import ExpressionObject, dialect_entries, portable_text, token
 from slayer.core.enums import RANKED_AGGREGATIONS, RelationshipCardinality, to_ossie_cardinality
 from slayer.core.relationship_walker import (
-    aggregation_owner, dataset_field_type, terminal_dataset, unique_key_sets, walk,
+    aggregation_owner, dataset_field_type, terminal_dataset, walk,
 )
 from slayer.core.time_points import parse_temporal_value
 from slayer.core.keys import (
@@ -468,20 +468,22 @@ class OssieRenderer:
             if not isinstance(rendered, SlayerDataset):
                 raise _Refused(f"is query-backed and its query does not render ({rendered})",
                                "Fix the saved query so the dataset runs.")
-            assert rendered.sql is not None
-            return rendered.sql, ext.SourceStructure(
+            rendered_sql = rendered.source_query(self.dialect)
+            assert rendered_sql is not None
+            return rendered_sql, ext.SourceStructure(
                 source_queries=[q.model_dump(mode="json", exclude_none=True) for q in dataset.source_queries],
                 query_variables=dict(dataset.query_variables),
             )
-        structure = ext.SourceStructure(sql_table=dataset.sql_table, source_kind=dataset.source_kind, sql=dataset.sql,
+        table, query = dataset.source_table(self.dialect), dataset.source_query(self.dialect)
+        structure = ext.SourceStructure(sql_table=table, source_kind=dataset.source_kind, sql=query,
                                         filters=list(dataset.filters) or None)
-        base = ossie_source(dataset.sql_table, dialect=self.dialect) if dataset.sql_table else dataset.sql
+        base = ossie_source(table, dialect=self.dialect) if table else query
         if base is None:
             raise _Refused("has no source", "Give the dataset a table or SQL.")
         if not dataset.filters:
             return base, structure
         conditions = [exp.Paren(this=self._own_filter(dataset, f)) for f in dataset.filters]
-        relation = (exp.to_table(dataset.sql_table, dialect=self.target) if dataset.sql_table
+        relation = (exp.to_table(table, dialect=self.target) if table
                     else exp.Subquery(this=sqlglot.parse_one(base, read=self.target),
                                       alias=exp.TableAlias(this=exp.to_identifier("_src"))))
         query = exp.select("*").from_(relation).where(exp.and_(*conditions))
@@ -622,7 +624,6 @@ class OssieRenderer:
 
     def _field(self, ds: RenderedDataset, field: DatasetField, tree: exp.Expr) -> dict[str, Any]:
         stored = ds.fields[field.name]
-        meta = stored.meta or {}
         osi_field: dict[str, Any] = {
             "name": field.name,
             "expression": self._expression(ds, field, tree),
@@ -646,14 +647,14 @@ class OssieRenderer:
             format=stored.format, granularity=stored.granularity, time_zone=stored.time_zone,
             allowed_aggregations=stored.allowed_aggregations, meta=slayer_meta(stored.meta),
         ))
-        self._extensions(osi_field, meta, payload=payload, dataset=ds.dataset.name,
+        self._extensions(osi_field, stored.nonportable_extensions, payload=payload, dataset=ds.dataset.name,
                          ossie=expression_digest(OSIExpression.model_validate(osi_field["expression"])))
         return osi_field
 
-    def _extensions(self, entity: dict[str, Any], meta: dict[str, Any], *, payload: Any, dataset: str,
+    def _extensions(self, entity: dict[str, Any], extensions: Any, *, payload: Any, dataset: str,
                     ossie: Any) -> None:
-        """Re-emit valid foreign extensions recorded in ``meta``, then this entity's ``SLAYER`` payload."""
-        out = self._foreign(meta.get("osi_nonportable_extensions"), owner=repr(entity["name"]), dataset=dataset)
+        """Re-emit the entity's valid foreign extensions, then its ``SLAYER`` payload."""
+        out = self._foreign(extensions, owner=repr(entity["name"]), dataset=dataset)
         if self.extensions:
             out.append(ext.encode(payload, ossie=ossie))
         if out:
@@ -682,33 +683,25 @@ class OssieRenderer:
 
     def _keys(self, name: str) -> None:
         ds = self.osi_datasets[name]
-        fields = ds.graph.fields
         plain = {n for n in ds.osi_fields if ds.fields[n].filter is None}
-        primary = [c.name for c in fields if c.primary_key]
+        primary = list(ds.graph.primary_key)
         if primary and self._key_ok(name, primary, plain, kind="primary key"):
             ds.primary_key = primary
-        raw = [[c.name] for c in fields if c.unique]
-        raw += [list(k) for k in (ds.dataset.meta or {}).get("osi_unique_keys") or [] if isinstance(k, list)]
-        seen: set[tuple[str, ...]] = set()
-        for key in raw:
-            if tuple(key) in seen or not key:
-                continue
-            seen.add(tuple(key))
-            if self._key_ok(name, key, plain, kind="unique key"):
-                ds.unique_keys.append(key)
+        for key in ds.graph.unique_keys:
+            if self._key_ok(name, list(key), plain, kind="unique key"):
+                ds.unique_keys.append(list(key))
 
     def _key_ok(self, name: str, key: list[str], plain: set[str], *, kind: str) -> bool:
         bad = [k for k in key if k not in plain]
         if bad:
-            self._report(f"The {kind} {key} of {name!r} names {bad}, which are not plain, unfiltered fields; "
-                         f"not exported.", severity="dropped", category="key",
-                         suggestion="Key on plain, unfiltered fields of the dataset.", dataset=name)
+            self._slayer_only(f"The {kind} {key} of {name!r} names {bad}, which are not plain, unfiltered fields",
+                              dataset=name)
         return not bad
 
     def _is_key(self, name: str, fields: list[str]) -> bool:
         """``fields`` hold a unique key of the dataset: one routing proves, or one the document exports."""
         ds = self.osi_datasets[name]
-        return is_key_set_unique(key_fields=fields, unique_key_sets=[*unique_key_sets(ds.graph), *ds.unique_keys])
+        return is_key_set_unique(key_fields=fields, unique_key_sets=[*ds.graph.key_sets, *ds.unique_keys])
 
     # ---- relationships ----
 
@@ -1069,7 +1062,6 @@ class OssieRenderer:
                 f"Metric {slayer_metric.name!r} on {metric.home!r} counts rows with * in a metric over several "
                 f"datasets, where Ossie's COUNT(*) names no dataset"))
             return
-        meta = slayer_metric.meta or {}
         expression = self._metric_expression(metric)
         entity: dict[str, Any] = {"name": metric.name, "expression": expression}
         ai_context = ai_context_data(slayer_metric.ai_context)
@@ -1082,7 +1074,7 @@ class OssieRenderer:
             entity["ai_context"] = ai_context
         payload = ext.MetricPayload(entity=metric.name, dataset=metric.home, metric=slayer_metric.model_copy(
             update={"meta": slayer_meta(slayer_metric.meta)}))
-        self._extensions(entity, meta, payload=payload, dataset=metric.home,
+        self._extensions(entity, slayer_metric.nonportable_extensions, payload=payload, dataset=metric.home,
                          ossie=expression_digest(OSIExpression.model_validate(expression)))
         if metric.scope == "dataset":
             self.osi_datasets[metric.dataset].metrics.append(entity)
@@ -1100,7 +1092,6 @@ class OssieRenderer:
 
     def _dataset_entity(self, ds: RenderedDataset) -> dict[str, Any]:
         dataset = ds.dataset
-        meta = dataset.meta or {}
         entity: dict[str, Any] = {"name": dataset.name, "source": ds.source}
         if ds.primary_key:
             entity["primary_key"] = ds.primary_key
@@ -1124,8 +1115,11 @@ class OssieRenderer:
                      for c in ds.slayer_fields],
             metrics=ds.slayer_metrics,
             enforced_keys=[list(k) for k in dataset.enforced_keys],
+            # The keys core cannot hold (a member is not a plain, unfiltered core field).
+            primary_key=list(dataset.primary_key) if list(dataset.primary_key) != ds.primary_key else [],
+            unique_keys=[list(k) for k in dataset.unique_keys if list(k) not in ds.unique_keys],
         )
-        self._extensions(entity, meta, payload=payload, dataset=dataset.name,
+        self._extensions(entity, dataset.nonportable_extensions, payload=payload, dataset=dataset.name,
                          ossie=source_digest(ds.source, reader=self.target))
         return entity
 
@@ -1134,13 +1128,13 @@ class OssieRenderer:
                                   "from_columns": rel.from_columns, "to_columns": rel.to_columns}
         if rel.cardinality is not None:
             entity["cardinality"] = rel.cardinality
-        meta = rel.declaration.relationship.meta or {}
-        if (ai_context := ai_context_data(rel.declaration.relationship.ai_context)) is not None:
-            entity["ai_context"] = ai_context
         declared = rel.declaration.relationship
+        if (ai_context := ai_context_data(declared.ai_context)) is not None:
+            entity["ai_context"] = ai_context
         declaration = rel.declaration.model_copy(
             update={"relationship": declared.model_copy(update={"meta": slayer_meta(declared.meta)})})
-        self._extensions(entity, meta, payload=ext.RelationshipPayload(entity=rel.name, declarations=[declaration]),
+        self._extensions(entity, declared.nonportable_extensions,
+                         payload=ext.RelationshipPayload(entity=rel.name, declarations=[declaration]),
                          dataset=rel.from_dataset, ossie=ext.relationship_digest(
                              from_dataset=rel.from_dataset, to=rel.to, from_columns=rel.from_columns,
                              to_columns=rel.to_columns, cardinality=rel.cardinality))

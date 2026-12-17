@@ -21,17 +21,17 @@ RANKED = DatasetField(name="ranked", datatype=DataType.INTEGER, expression=Expre
 
 def _orders(name: str, *, fields: Sequence[DatasetField] = (), **kw) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source="test", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="status", datatype=DataType.STRING),
-                 DatasetField(name="amount", datatype=DataType.INTEGER), *fields],
+        name=name, data_source="test", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="status", datatype=DataType.STRING),
+                 DatasetField(name="amount", datatype=DataType.INTEGER), *fields], primary_key=['id'],
         **kw,
     )
 
 
 def _returns(name: str, *, target: str, **kw) -> SlayerDataset:
     return SlayerDataset(
-        name=name, data_source="test", sql_table="returns",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="order_id", datatype=DataType.INTEGER)],
+        name=name, data_source="test", source="returns",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="order_id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to=target, from_columns=["order_id"], to_columns=["id"])], **kw,
     )
 

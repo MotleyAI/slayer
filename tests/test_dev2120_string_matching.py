@@ -49,9 +49,9 @@ def _nocase_seed(db_path: str) -> None:
 
 
 def _people_dataset() -> SlayerDataset:
-    return SlayerDataset(name="people", sql_table="people", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="name", datatype=DataType.STRING),
-    ])
+    return SlayerDataset(name="people", source="people", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="name", datatype=DataType.STRING),
+    ], primary_key=['id'])
 
 
 class TestCaseSensitivity:

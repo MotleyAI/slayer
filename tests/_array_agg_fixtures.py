@@ -45,13 +45,13 @@ SUPPORTING_DIALECTS = ("duckdb", "postgres", "trino", "presto", "snowflake")
 
 
 def orders_dataset(*, data_source: str = "test", sql_table: str = "orders", **kw: Any) -> SlayerDataset:
-    return SlayerDataset(name="orders", sql_table=sql_table, data_source=data_source, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name="orders", source=sql_table, data_source=data_source, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="region", datatype=DataType.STRING),
         DatasetField(name="status", datatype=DataType.STRING),
         DatasetField(name="amount", datatype=DataType.INTEGER),
         DatasetField(name="placed", datatype=DataType.INTEGER),
-    ], **kw)
+    ], primary_key=['id'], **kw)
 
 
 def orders_statements(*, dialect: str, table: str = "orders") -> list[str]:

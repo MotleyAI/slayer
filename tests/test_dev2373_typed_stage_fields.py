@@ -357,9 +357,9 @@ class TestNullif:
 class TestUnresolvableField:
     def test_typing_reports_the_walkers_refusal(self) -> None:
         returns = SlayerDataset(
-            name="returns", data_source=DS, sql_table="returns",
-            fields=[DatasetField(name="id", datatype=INT, primary_key=True),
-                    DatasetField(name="cust_a", datatype=INT), DatasetField(name="cust_b", datatype=INT)],
+            name="returns", data_source=DS, source="returns",
+            fields=[DatasetField(name="id", datatype=INT),
+                    DatasetField(name="cust_a", datatype=INT), DatasetField(name="cust_b", datatype=INT)], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["cust_a"], to_columns=["id"]),
                            DatasetRelationship(to="customers", from_columns=["cust_b"], to_columns=["id"])],
         )

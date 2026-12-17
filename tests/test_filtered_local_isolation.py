@@ -38,31 +38,31 @@ from tests._engine_helpers import plan_as_producer
 
 def _loss_payment() -> SlayerDataset:
     return SlayerDataset(
-        name="loss_payment", data_source="test", sql_table="Loss_Payment",
+        name="loss_payment", data_source="test", source='"Loss_Payment"',
         fields=[
-            DatasetField(name="claim_amount_id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="claim_amount_id", datatype=DataType.INTEGER),
             DatasetField(name="has_flag", expression="1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['claim_amount_id'],
     )
 
 
 def _loss_reserve() -> SlayerDataset:
     return SlayerDataset(
-        name="loss_reserve", data_source="test", sql_table="Loss_Reserve",
+        name="loss_reserve", data_source="test", source='"Loss_Reserve"',
         fields=[
-            DatasetField(name="claim_amount_id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="claim_amount_id", datatype=DataType.INTEGER),
             DatasetField(name="has_flag", expression="1", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['claim_amount_id'],
     )
 
 
 def _claim() -> SlayerDataset:
     return SlayerDataset(
-        name="claim", data_source="test", sql_table="Claim",
+        name="claim", data_source="test", source='"Claim"',
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="claim_number", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -70,7 +70,7 @@ def _claim_amount(
     *, with_time: bool = False, with_filter_first: bool = False,
 ) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="claim_id", datatype=DataType.INTEGER),
         DatasetField(name="amount", datatype=DataType.FLOAT),
         DatasetField(name="total_amount", expression="amount", datatype=DataType.FLOAT),
@@ -90,8 +90,8 @@ def _claim_amount(
             filter="loss_payment.has_flag = 1", datatype=DataType.FLOAT,
         ))
     return SlayerDataset(
-        name="claim_amount", data_source="test", sql_table="Claim_Amount",
-        fields=cols,
+        name="claim_amount", data_source="test", source='"Claim_Amount"',
+        fields=cols, primary_key=['id'],
         relationships=[
             DatasetRelationship(
                 to="loss_payment",
@@ -123,9 +123,9 @@ def _bundle(host: SlayerDataset) -> ResolvedSourceBundle:
 def _orders_with_derived_eu_filter(*, eu_amount_filter: str):
     """``orders`` host whose ``eu_amount`` filter references derived ``is_eu`` (crosses to customers.region); ``eu_amount_filter`` varies the ref shape."""
     host = SlayerDataset(
-        name="orders", data_source="test", sql_table="Orders",
+        name="orders", data_source="test", source='"Orders"',
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(
@@ -136,17 +136,17 @@ def _orders_with_derived_eu_filter(*, eu_amount_filter: str):
                 name="eu_amount", expression="amount", filter=eu_amount_filter,
                 datatype=DataType.FLOAT,
             ),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(
             to="customers", from_columns=["customer_id"], to_columns=["id"],
         )],
     )
     customers = SlayerDataset(
-        name="customers", data_source="test", sql_table="Customers",
+        name="customers", data_source="test", source='"Customers"',
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     bundle = ResolvedSourceBundle(
         dialect="postgres",
@@ -240,31 +240,31 @@ class TestCrossModelPlannerTriggerPredicate:
     def test_cross_model_agg_with_target_column_filter_does_not_become_filtered_local(self):
         """A cross-dataset aggregate whose TARGET field has its own filter keeps genuine cross-dataset semantics, not host-rooted filtered-local."""
         regions = SlayerDataset(
-            name="regions", data_source="test", sql_table="regions",
+            name="regions", data_source="test", source="regions",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="is_premium", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         customers = SlayerDataset(
-            name="customers", data_source="test", sql_table="customers",
+            name="customers", data_source="test", source="customers",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region_id", datatype=DataType.INTEGER),
                 DatasetField(name="revenue", datatype=DataType.FLOAT),
                 DatasetField(
                     name="premium_rev", expression="revenue",
                     filter="regions.is_premium = 1", datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
         )
         orders = SlayerDataset(
-            name="orders", data_source="test", sql_table="orders",
+            name="orders", data_source="test", source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         bundle = ResolvedSourceBundle(
@@ -317,15 +317,15 @@ class TestHostModelFiltersInteractions:
     def test_host_model_filter_lands_inside_filtered_local_sub_plan(self):
         """Every read of the host's table, the combined sub-plan's included, is its filtered dataset."""
         host = SlayerDataset(
-            name="claim_amount", data_source="test", sql_table="Claim_Amount",
+            name="claim_amount", data_source="test", source='"Claim_Amount"',
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(
                     name="loss_payment_amt", expression="amount",
                     filter="loss_payment.has_flag = 1", datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(
                 to="loss_payment",
                 from_columns=["id"], to_columns=["claim_amount_id"],
@@ -358,7 +358,7 @@ class TestHostModelFiltersInteractions:
     def test_host_model_filter_referencing_aggregate_measure_raises(self):
         """``dataset.filters`` referencing an aggregate metric must raise at construction (``ValidationError`` is a ``ValueError``), not emit bad SQL."""
         columns = [
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(
                 name="loss_payment_amt", expression="amount",
@@ -372,8 +372,8 @@ class TestHostModelFiltersInteractions:
         )]
         with pytest.raises(ValueError, match=r"(?i)aggregation reference|measure"):
             SlayerDataset(
-                name="claim_amount", data_source="test", sql_table="Claim_Amount",
-                fields=columns,
+                name="claim_amount", data_source="test", source='"Claim_Amount"',
+                fields=columns, primary_key=['id'],
                 relationships=joins,
                 # Illegal: dataset.filters cannot reference an aggregate metric.
                 filters=["loss_payment_amt:sum > 0"],
@@ -411,24 +411,24 @@ class TestFirstLastNoNestedCmaPlans:
 
 def _s5_regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source="test", sql_table="regions",
+        name="regions", data_source="test", source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="payment_amount", datatype=DataType.FLOAT),
             DatasetField(name="weight", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _s5_customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="weight", datatype=DataType.FLOAT),
             DatasetField(name="signup_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
@@ -436,9 +436,9 @@ def _s5_customers() -> SlayerDataset:
 def _s5_orders() -> SlayerDataset:
     """Host with one derived field per crossing-input kind, plus custom aggregations."""
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
@@ -455,7 +455,7 @@ def _s5_orders() -> SlayerDataset:
             DatasetField(name="cross_time", expression="customers.signup_at",
                    datatype=DataType.DATETIME),
             DatasetField(name="local_double", expression="amount * 2", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(
             to="customers", from_columns=["customer_id"], to_columns=["id"],
         )],

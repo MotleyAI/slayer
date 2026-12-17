@@ -1,10 +1,11 @@
 """Core domain models for SLayer."""
 
+import copy
 import logging
 import os
 import re
 import warnings
-from typing import TYPE_CHECKING, AbstractSet, Annotated, Any, Callable, ClassVar, Optional, Sequence, get_args
+from typing import TYPE_CHECKING, AbstractSet, Annotated, Any, Callable, ClassVar, Mapping, Optional, Sequence, get_args
 
 from pydantic import (
     BaseModel,
@@ -12,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     ModelWrapValidatorHandler,
+    PlainSerializer,
     PrivateAttr,
     TypeAdapter,
     ValidationError,
@@ -48,13 +50,14 @@ from slayer.core.enums import (
     builtin_empty_value,
     type_display,
 )
-from slayer.core.ossie_content import AIContext, AIContextObject, Dimension
-from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
+from slayer.core.ossie_content import AIContext, AIContextObject, Dimension, ai_context_data
+from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import (
     NAME_PATTERN, check_name, folded_collisions, match_name, name_rule_problem,
     qualified_reference,
 )
+from slayer.core.source_names import looks_like_query, ossie_spelling, slayer_spelling
 from slayer.core import vocabulary
 from slayer.core.stored_rewrites import stored_input_rewritten
 from slayer.core.vocabulary import SOURCE_ORIGIN_KEYS, Spellings, attribute_used, converted_document, converted_input, method_twin, name_twins, old_keywords, renamed_input, same_ignoring_deprecations
@@ -62,6 +65,7 @@ from slayer.core.warnings import (
     BuiltinAggregationCaseWarning,
     DeprecatedInputWarning,
     NameCollisionWarning,
+    RestatedKeyWarning,
     SlayerUnknownStoredKeyWarning,
     UnknownStoredKeyWarning,
 )
@@ -76,7 +80,7 @@ from slayer.core.field_expression import (
     portable_text,
     unquoted_identifier,
 )
-from slayer.sql.dialects import dialect_for_ds_type
+from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.sql_predicate import parse_sql_predicate
 from slayer.storage.migrations import CURRENT_VERSIONS, in_stored_document, migrate as _migrate_schema, migrating_document
 
@@ -232,6 +236,38 @@ class DatasetPart(AtomicAssignment):
         return cls.without_strays(data)
 
 
+#: Ossie's ``ai_context``: a string, or an object (``instructions``, ``synonyms``, ``examples``), dumped as written.
+AiContext = Annotated[AIContext | None, PlainSerializer(ai_context_data)]
+#: Ossie's ``nonportable_extensions``: ``{vendor_name, data}`` entries of other vendors.
+Extensions = list[dict[str, Any]] | None
+_AI_CONTEXT_DOC = "Ossie's context for AI agents: a string or an object."
+_EXTENSIONS_DOC = "Other vendors' entries, kept as written."
+
+
+class _Owner:
+    """The dataset holding a field; never part of the field's value (equal, copied and pickled as empty)."""
+
+    __slots__ = ("dataset",)
+
+    def __init__(self, dataset: "SlayerDataset | None") -> None:
+        self.dataset = dataset
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Owner)
+
+    def __hash__(self) -> int:
+        return 0
+
+    def __copy__(self) -> "_Owner":
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "_Owner":
+        return _Owner(None)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _Owner, (None,)
+
+
 def _part_input(
     cls: type[DatasetPart], data: Any, handler: Callable[[Any], Any], convert: Callable[[Any, Spellings], Any],
 ) -> Any:
@@ -297,17 +333,14 @@ def checked_ai_context(value: Any, *, owner: str) -> AIContext | None:
         raise AIContextError(owner=owner, detail=f"got {value!r} ({detail})") from None
 
 
-def stash_lifted(data: Any, *, is_time: bool = False) -> Any:
-    """``data`` with the 1.x importer's ``meta.osi_ai_context`` (and, on a field, ``meta.osi_is_time``) read into
-    ``ai_context`` / ``dimension`` unless given, and dropped from ``meta``."""
+def stash_lifted(data: Any) -> Any:
+    """A field's ``data`` with the 1.x importer's ``meta.osi_is_time`` read into ``dimension`` unless given, and
+    dropped from ``meta``. (``meta.osi_ai_context`` converts with the other deprecated ``meta`` keys.)"""
     meta = data.get("meta") if isinstance(data, dict) else None
-    keys = ("osi_ai_context", "osi_is_time") if is_time else ("osi_ai_context",)
-    if not isinstance(meta, dict) or not any(k in meta for k in keys):
+    if not isinstance(meta, dict) or "osi_is_time" not in meta:
         return data
-    out = {**data, "meta": {k: v for k, v in meta.items() if k not in keys} or None}
-    if out.get("ai_context") is None and meta.get("osi_ai_context") is not None:
-        out["ai_context"] = meta["osi_ai_context"]
-    if is_time and out.get("dimension") is None and isinstance(meta.get("osi_is_time"), bool):
+    out = {**data, "meta": {k: v for k, v in meta.items() if k != "osi_is_time"} or None}
+    if out.get("dimension") is None and isinstance(meta["osi_is_time"], bool):
         out["dimension"] = {"is_time": meta["osi_is_time"]}
     return out
 
@@ -376,12 +409,11 @@ class DatasetField(DatasetPart):
             "zoned-timestamp and list fields; None when the mapped type carries everything needed."
         ),
     )
-    primary_key: bool = False
-    unique: bool = False  # single-field uniqueness; a sole primary key implies it, a composite member does not
     description: str | None = None
-    ai_context: AIContext | None = Field(default=None, json_schema_extra=ai_context_schema)
+    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC, json_schema_extra=ai_context_schema)
     dimension: Dimension | None = None  # Ossie's {is_time}: the field's time role; unset follows its datatype
     label: str | None = Field(default=None, description="The display label (Ossie `display_name`).")
+    nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     hidden: bool = Field(default=False, description="Left out of listings; still queryable. Not access control.")
     group_labels: list[str] | None = Field(default=None, description="UI groups, such as folders.")
     default_aggregation: DefaultAggregation | None = Field(
@@ -430,17 +462,24 @@ class DatasetField(DatasetPart):
     _states_nulls: bool = PrivateAttr(default=False)
     # Runtime-only: why this field's definition could not bind or resolve; reading the field raises it.
     _binding_error: SlayerError | None = PrivateAttr(default=None)
+    # Runtime-only: the deprecated key flags ``(primary_key, unique)`` a field built alone carries for its dataset.
+    _key_flags: tuple[bool, bool] = PrivateAttr(default=(False, False))
+    # Runtime-only: the dataset holding this field (its deprecated key flags read that dataset's keys).
+    _owner: "_Owner" = PrivateAttr(default_factory=lambda: _Owner(None))
 
     @model_validator(mode="wrap")
     @classmethod
     def _old_spellings(cls, data: Any, handler: ModelWrapValidatorHandler["DatasetField"]) -> "DatasetField":
         from_sql = False
+        flags = (False, False)
 
         def convert(d: Any, spellings: Spellings) -> Any:
             # A deprecated ``sql`` naming one source column is the ``expression`` shorthand; other ``sql`` waits for
-            # its datasource's dialect.
-            nonlocal from_sql
-            d = stash_lifted(vocabulary.field(d, spellings), is_time=True)
+            # its datasource's dialect. A key flag waits for the dataset taking the field.
+            nonlocal from_sql, flags
+            d = stash_lifted(vocabulary.field(d, spellings))
+            if isinstance(d, dict):
+                d, flags = vocabulary.field_key_flags(d)
             if isinstance(d, dict) and isinstance(d.get("sql"), str):
                 from_sql = True
                 if unquoted_identifier(d["sql"]) is not None:
@@ -450,7 +489,66 @@ class DatasetField(DatasetPart):
         out = _part_input(cls, data, handler, convert)
         if from_sql:
             out._from_sql = True
+        if any(flags):
+            out._key_flags = flags
         return out
+
+    @property
+    def key_flags(self) -> tuple[bool, bool]:
+        """The deprecated ``(primary_key, unique)`` flags this field was built with, for the dataset taking it."""
+        return self._key_flags
+
+    def without_key_flags(self) -> "DatasetField":
+        """A copy carrying no deprecated key flag."""
+        out = self.model_copy()
+        out._key_flags = (False, False)
+        return out
+
+    def _keyed_by(self) -> "SlayerDataset | None":
+        owner = self._owner.dataset
+        return owner if owner is not None and any(f is self for f in owner.fields) else None
+
+    @property
+    @deprecated("a field's primary_key is deprecated; use the dataset's primary_key", category=None)
+    def primary_key(self) -> bool:
+        attribute_used(self, old="primary_key", new="primary_key of its SlayerDataset")
+        return self._in_primary_key()
+
+    def _in_primary_key(self) -> bool:
+        owner = self._keyed_by()
+        return self._key_flags[0] if owner is None else self.name in owner.primary_key
+
+    @primary_key.setter
+    @deprecated("a field's primary_key is deprecated; use the dataset's primary_key", category=None)
+    def primary_key(self, value: bool) -> None:
+        attribute_used(self, old="primary_key", new="primary_key of its SlayerDataset")
+        owner = self._keyed_by()
+        if owner is None:
+            self._key_flags = (bool(value), self._key_flags[1])
+            return
+        members = [f.name for f in owner.fields
+                   if (f.name == self.name and value) or (f.name != self.name and f.name in owner.primary_key)]
+        owner.primary_key = members
+
+    @property
+    @deprecated("a field's unique is deprecated; use the dataset's unique_keys", category=None)
+    def unique(self) -> bool:
+        attribute_used(self, old="unique", new="unique_keys of its SlayerDataset")
+        owner = self._keyed_by()
+        if owner is None:
+            return self._key_flags[1]
+        return [self.name] in owner.unique_keys
+
+    @unique.setter
+    @deprecated("a field's unique is deprecated; use the dataset's unique_keys", category=None)
+    def unique(self, value: bool) -> None:
+        attribute_used(self, old="unique", new="unique_keys of its SlayerDataset")
+        owner = self._keyed_by()
+        if owner is None:
+            self._key_flags = (self._key_flags[0], bool(value))
+            return
+        others = [k for k in owner.unique_keys if k != [self.name]]
+        owner.unique_keys = [*others, [self.name]] if value else others
 
     @model_validator(mode="after")
     def _one_spelling(self) -> "DatasetField":
@@ -754,9 +852,66 @@ def field_type_text(field: DatasetField) -> str:
 
 
 @old_keywords({"column": "field", "columns": "fields"})
-def is_identifier(*, field: DatasetField, fields: list[DatasetField]) -> bool:
-    """``field`` is its dataset's sole primary key (composite-key members are not identifiers)."""
-    return field.primary_key and sum(1 for c in fields if c.primary_key) == 1
+def is_identifier(*, field: DatasetField, dataset: "SlayerDataset | None" = None,
+                  fields: list[DatasetField] | None = None) -> bool:
+    """``field`` is its dataset's sole primary key (composite-key members are not identifiers); given ``fields``
+    instead of ``dataset``, the sole one of ``fields`` in its dataset's primary key."""
+    if dataset is not None:
+        return dataset.primary_key == [field.name]
+    return field._in_primary_key() and sum(1 for c in fields or [] if c._in_primary_key()) == 1
+
+
+def _key_members(members: Sequence[str], *, names: list[str], dataset: str, key: str, empty: bool = False,
+                 ) -> list[str]:
+    """``members`` as the field names they resolve to (exact spelling, else case-insensitively); a ``DatasetKeyError``
+    for a member naming no field, a field named twice, or (``empty``) no member."""
+    if empty and not members:
+        raise DatasetKeyError(dataset=dataset, key=key, members=list(members), reason="it names no field")
+    out: list[str] = []
+    for member in members:
+        try:
+            found = match_name(name=member, declared=names, quoted=False)
+        except AmbiguousReferenceError:
+            found = None
+        if found is None:
+            raise DatasetKeyError(dataset=dataset, key=key, members=list(members),
+                                  reason=f"{member!r} is not a field of the dataset")
+        if found in out:
+            raise DatasetKeyError(dataset=dataset, key=key, members=list(members),
+                                  reason=f"it names the field {found!r} twice")
+        out.append(found)
+    return out
+
+
+def dropped_keys(dataset: "SlayerDataset", *, removed: AbstractSet[str]) -> list[tuple[str, list[str]]]:
+    """``(kind, key)`` of each key of ``dataset`` a field of ``removed`` is a member of (``primary key`` or
+    ``unique key``)."""
+    keys = [("primary key", list(dataset.primary_key))] if dataset.primary_key else []
+    return [(kind, key) for kind, key in [*keys, *(("unique key", list(k)) for k in dataset.unique_keys)]
+            if set(key) & removed]
+
+
+def keys_without(dataset: "SlayerDataset", *, removed: AbstractSet[str]) -> dict[str, Any]:
+    """``dataset``'s ``primary_key`` and ``unique_keys`` without each key a field of ``removed`` is a member of."""
+    return {"primary_key": [] if set(dataset.primary_key) & removed else list(dataset.primary_key),
+            "unique_keys": [list(k) for k in dataset.unique_keys if not set(k) & removed]}
+
+
+def _taken_key_flags(data: Any, spellings: Spellings, *, explicit: frozenset[str]) -> Any:
+    """A dataset's input with the deprecated key flags of its prebuilt fields read as its keys (``vocabulary``)."""
+    if not isinstance(data, dict) or not isinstance(data.get("fields"), list):
+        return data
+    fields = data["fields"]
+    flagged = [(i, f) for i, f in enumerate(fields) if isinstance(f, DatasetField) and any(f.key_flags)]
+    if not flagged:
+        return data
+    names = [(f.name if isinstance(f, DatasetField) else f.get("name") if isinstance(f, dict) else None,
+              f.key_flags if isinstance(f, DatasetField) else (False, False)) for f in fields]
+    data = vocabulary.taken_key_flags(data, names, spellings, explicit=explicit)
+    taken = list(fields)
+    for i, f in flagged:
+        taken[i] = f.without_key_flags()
+    return {**data, "fields": taken}
 
 
 def is_key_set_unique(
@@ -871,8 +1026,9 @@ class DatasetMetric(MetricBase, DatasetPart):
     group_labels: list[str] | None = Field(default=None, description="UI groups, such as folders.")
     desired_direction: DesiredDirection | None = Field(default=None, description="Whether a higher value is better.")
     description: str | None = None
-    ai_context: AIContext | None = Field(default=None, json_schema_extra=ai_context_schema)
+    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC, json_schema_extra=ai_context_schema)
     datatype: DataType | None = None
+    nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     meta: dict[str, Any] | None = None
     load_warning: str | None = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
 
@@ -947,7 +1103,7 @@ class DatasetMetric(MetricBase, DatasetPart):
 
 def _named_metric(data: Any, spellings: Spellings) -> Any:
     """A dataset metric in the Ossie vocabulary; an unnamed one is refused."""
-    data = stash_lifted(vocabulary.metric(data, spellings))
+    data = vocabulary.metric(data, spellings)
     if isinstance(data, dict) and data.get("name") is None:
         raise ValueError(f"Every DatasetMetric must have a name; got the unnamed expression {data.get('expression')!r}.")
     return data
@@ -1267,7 +1423,8 @@ class DatasetRelationship(DatasetPart):
     name: str | None = None
     # Optional human/agent metadata; additive, so no schema-version bump needed.
     description: str | None = None
-    ai_context: AIContext | None = Field(default=None, json_schema_extra=ai_context_schema)
+    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC, json_schema_extra=ai_context_schema)
+    nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     meta: dict[str, Any] | None = None
     # Runtime-only: a query object's local aliases of this edge.
     _aliases: tuple[str, ...] = PrivateAttr(default=())
@@ -1279,7 +1436,7 @@ class DatasetRelationship(DatasetPart):
     @model_validator(mode="wrap")
     @classmethod
     def _old_spellings(cls, data: Any, handler: ModelWrapValidatorHandler["DatasetRelationship"]) -> "DatasetRelationship":
-        return _part_input(cls, data, handler, lambda d, sp: stash_lifted(vocabulary.relationship(d, sp)))
+        return _part_input(cls, data, handler, vocabulary.relationship)
 
     @property
     def aliases(self) -> tuple[str, ...]:
@@ -1428,11 +1585,24 @@ class SlayerDataset(DatasetPart):
     }
     version: int = CURRENT_VERSIONS["SlayerModel"]
     name: str
-    sql_table: str | None = None
-    # Kind of DB object ``sql_table`` names; only auto-ingestion sets it. ``None`` = unknown.
+    source: str | None = Field(
+        default=None,
+        description=(
+            "The table or query the dataset reads: a table name, as Ossie's identifier rule reads it (quote a part to "
+            "read it exactly), or a SQL query. Exclusive with source_queries."
+        ),
+    )
+    # Kind of DB object a table ``source`` names; only auto-ingestion sets it. ``None`` = unknown.
     source_kind: Optional[ObjectKind] = None
-    sql: str | None = None
     source_queries: Annotated[_SourceQueries, BeforeValidator(_coerce_source_queries)] = None
+    primary_key: list[str] = Field(
+        default_factory=list,
+        description="The fields whose values identify each row, in order; empty: no primary key.")
+    unique_keys: list[list[str]] = Field(
+        default_factory=list,
+        description="Further sets of fields unique on each row, each of one field or several.")
+    ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC, json_schema_extra=ai_context_schema)
+    nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     query_variables: dict[str, Any] = Field(default_factory=dict)
     data_source: str = ""
     fields: list[DatasetField] = Field(default_factory=list)
@@ -1453,23 +1623,47 @@ class SlayerDataset(DatasetPart):
     def _name_nested_migrations(cls, data: Any, handler: ModelWrapValidatorHandler["SlayerDataset"]) -> "SlayerDataset":
         is_dict = isinstance(data, dict)
         name = data.get("name") if is_dict else None
+        table: str | None = None
+        given = copy.deepcopy(data) if is_dict and vocabulary.carries_slayer_entry(data) else None
+        explicit = frozenset(k for k in ("primary_key", "unique_keys") if is_dict and data.get(k))
         with migrating_document(name, stored=is_dict and "version" in data):
             stored = in_stored_document()
             with converted_document(stored=stored) as (spellings, owned):
                 if is_dict:
-                    # Fresh input converts before migrating (a v1 shape migrates in the new keys), stored after.
-                    data = vocabulary.dataset(data, spellings) if not stored else data
-                    data = _migrate_schema(entity="SlayerModel", data=data)
-                    data = cls.known_keys(stash_lifted(vocabulary.dataset(data, spellings)), spellings,
-                                          dataset=name if isinstance(name, str) else None)
+                    data, table = cls._converted_input(data, spellings, stored=stored, explicit=explicit)
                 dataset = handler(data)
                 if is_dict:
                     dataset._deprecated_inputs = spellings.report()
-                if owned and spellings.dropped:
-                    dataset._unknown_stored_keys = UnknownStoredKeyWarning(
-                        dataset=dataset.name, paths=list(dict.fromkeys(spellings.dropped)))
-                    warnings.warn(SlayerUnknownStoredKeyWarning(dataset._unknown_stored_keys), stacklevel=2)
+                dataset._keep_input_state(table=table, given=None if stored else given, spellings=spellings,
+                                          owned=owned)
         return dataset
+
+    @classmethod
+    def _converted_input(cls, data: dict[str, Any], spellings: Spellings, *, stored: bool,
+                         explicit: frozenset[str]) -> tuple[dict[str, Any], str | None]:
+        """``data`` in the current keys, with the SLayer table name it gave, if any. Fresh input converts before
+        migrating (a v1 shape migrates in the new keys), stored after."""
+        name = data.get("name")
+        table: str | None = None
+        if not stored:
+            table = vocabulary.held_table(data)
+            data = vocabulary.dataset(data, spellings)
+        data = _migrate_schema(entity="SlayerModel", data=data)
+        table = table or vocabulary.held_table(data)
+        data = cls.known_keys(vocabulary.dataset(data, spellings), spellings,
+                              dataset=name if isinstance(name, str) else None)
+        return _taken_key_flags(data, spellings, explicit=explicit), table
+
+    def _keep_input_state(self, *, table: str | None, given: dict[str, Any] | None, spellings: Spellings,
+                          owned: bool) -> None:
+        if table is not None and self.source is not None and table.strip() == self.source:
+            self._table = table.strip()
+        if given is not None:
+            self._given = given
+        if owned and spellings.dropped:
+            unknown = UnknownStoredKeyWarning(dataset=self.name, paths=list(dict.fromkeys(spellings.dropped)))
+            self._unknown_stored_keys = unknown
+            warnings.warn(SlayerUnknownStoredKeyWarning(unknown), stacklevel=3)
 
     @property
     def unknown_stored_keys(self) -> UnknownStoredKeyWarning | None:
@@ -1528,7 +1722,6 @@ class SlayerDataset(DatasetPart):
     filters: list[str] = Field(default_factory=list)  # Dataset-level filters (always applied)
     default_time_dimension: str | None = None
     description: str | None = None
-    ai_context: AIContext | None = Field(default=None, json_schema_extra=ai_context_schema)
     hidden: bool = False
     # Callers sharing a tag may read the dataset; empty = public.
     access_tags: list[str] = Field(default_factory=list)
@@ -1577,8 +1770,15 @@ class SlayerDataset(DatasetPart):
     # Runtime-only: key sets unique by construction (a stage's grain, a per-query row number).
     _constructed_keys: tuple[tuple[str, ...], ...] = PrivateAttr(default=())
     _singleton: bool = PrivateAttr(default=False)
-    # Runtime-only: why the dataset's ``sql`` or ``filters`` could not bind; reading its rows raises it.
+    # Runtime-only: why the dataset's ``source`` query or ``filters`` could not bind; reading its rows raises it.
     _binding_error: VariableError | None = PrivateAttr(default=None)
+    # Runtime-only: ``source`` came from the deprecated ``sql_table``, a SLayer table name, until a save spells it for
+    # the datasource's dialect.
+    _table: str | None = PrivateAttr(default=None)
+    # Runtime-only: the input as given when it carries a ``SLAYER`` entry, read at save as a document load reads it.
+    _given: dict[str, Any] | None = PrivateAttr(default=None)
+    # Runtime-only: the dialect of the datasource a load read this dataset from; its default reading.
+    _reader: SqlDialect | None = PrivateAttr(default=None)
 
     @property
     def binding_error(self) -> VariableError | None:
@@ -1661,7 +1861,7 @@ class SlayerDataset(DatasetPart):
         for i, c in enumerate(self.fields):
             if c.datatype is not DataType.ARRAY or c.element_type is not None:
                 continue
-            if not self.sql:
+            if self.source_query() is None:
                 raise ValueError(f"DatasetField {c.name!r} is a list (type Array) and needs an element_type.")
             self.fields[i] = c.model_copy(update={"element_type": DataType.OPAQUE})
         return self
@@ -1688,7 +1888,7 @@ class SlayerDataset(DatasetPart):
                     f"allowed_aggregations "
                     f"{c.allowed_aggregations}. Aggregate its elements through '{c.name}.value' instead."
                 )
-            identifier = is_identifier(field=c, fields=self.fields)
+            identifier = is_identifier(field=c, dataset=self)
             for agg_name in c.allowed_aggregations:
                 _check_allowed_aggregation(
                     field=c, agg_name=agg_name, identifier=identifier,
@@ -1698,30 +1898,67 @@ class SlayerDataset(DatasetPart):
 
     @model_validator(mode="after")
     def _validate_source_mode_exclusivity(self) -> "SlayerDataset":
-        """Exactly one of sql_table, sql, source_queries must be populated."""
+        """Exactly one of source, source_queries must be populated."""
         if self.source_queries is not None and len(self.source_queries) == 0:
             raise ValueError(
                 f"Dataset '{self.name}': source_queries cannot be an empty list. "
                 f"Provide one or more stages, or omit the field entirely."
             )
-        populated = []
-        if self.sql_table:
-            populated.append("sql_table")
-        if self.sql:
-            populated.append("sql")
-        if self.source_queries:
-            populated.append("source_queries")
-        if len(populated) == 0:
+        if self.source is not None and not self.source.strip():
+            raise ValueError(f"Dataset '{self.name}': source must name a table or hold a query; got {self.source!r}.")
+        populated = [k for k, v in (("source", self.source), ("source_queries", self.source_queries)) if v]
+        if len(populated) != 1:
             raise ValueError(
-                f"Dataset '{self.name}' must specify exactly one source: "
-                f"sql_table, sql, or source_queries (none specified)."
-            )
-        if len(populated) > 1:
-            raise ValueError(
-                f"Dataset '{self.name}' must specify exactly one source: "
-                f"sql_table, sql, or source_queries (got: {populated})."
+                f"Dataset '{self.name}' must specify exactly one source: source or source_queries "
+                f"({'none specified' if not populated else 'got both'})."
             )
         return self
+
+    @model_validator(mode="after")
+    def _check_keys(self) -> "SlayerDataset":
+        """Each key names declared fields (Ossie's name resolution), each once; members take their field's spelling."""
+        if self.awaits_fields:
+            return self
+        names = [f.name for f in self.fields]
+        primary = _key_members(self.primary_key, names=names, dataset=self.name, key="primary_key")
+        unique = [_key_members(k, names=names, dataset=self.name, key=f"unique_keys[{i}]", empty=True)
+                  for i, k in enumerate(self.unique_keys)]
+        if primary != self.primary_key:
+            object.__setattr__(self, "primary_key", primary)
+        if unique != self.unique_keys:
+            object.__setattr__(self, "unique_keys", unique)
+        return self
+
+    @model_validator(mode="after")
+    def _own_fields(self) -> "SlayerDataset":
+        """Each field reads its deprecated key flags from this dataset."""
+        self._reown()
+        return self
+
+    def _reown(self) -> None:
+        for f in self.__dict__.get("fields") or []:
+            if isinstance(f, DatasetField):
+                f._owner = _Owner(self)
+
+    def _commit(self, candidate: AtomicAssignment) -> None:
+        super()._commit(candidate)
+        self._reown()
+
+    def __deepcopy__(self, memo: dict[int, Any] | None = None) -> "SlayerDataset":
+        out = super().__deepcopy__(memo)
+        out._reown()
+        return out
+
+    def __setstate__(self, state: dict[Any, Any]) -> None:
+        super().__setstate__(state)
+        self._reown()
+
+    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> "SlayerDataset":
+        out = super().model_copy(update=update, deep=deep)
+        if update and "source" in update:
+            out._table = None
+        out._reown()
+        return out
 
     # NOSONAR S3516 — Pydantic v2 @model_validator(mode="after") is required to
     # return ``self``; the rule's "always returns same value" warning doesn't
@@ -1754,6 +1991,109 @@ class SlayerDataset(DatasetPart):
                 f"source_queries: {sorted(dupes)}."
             )
         return self
+
+    @property
+    def key_sets(self) -> list[list[str]]:
+        """The dataset's keys: its primary key and each unique key."""
+        return [*([list(self.primary_key)] if self.primary_key else []), *(list(k) for k in self.unique_keys)]
+
+    def _reads(self, dialect: SqlDialect | None) -> str | None:
+        dialect = dialect or self._reader
+        return dialect.sqlglot_name if dialect is not None else None
+
+    def read_on(self, dialect: SqlDialect | None, *, table: str | None = None) -> "SlayerDataset":
+        """This dataset reading its ``source`` on ``dialect`` (its datasource's) when no other is named, its table
+        spelled ``table`` by SLayer's table-name rule."""
+        self._reader = dialect
+        if table is not None:
+            self._table = table
+        return self
+
+    def source_table(self, dialect: SqlDialect | None = None) -> str | None:
+        """The table a table-backed dataset reads, as SLayer's table-name rule spells it on ``dialect`` (default: its
+        datasource's, once loaded); ``None`` for a query or stages."""
+        if self._table is not None:
+            return self._table
+        dialect = dialect or self._reader
+        if self.source is None or looks_like_query(self.source, read=self._reads(dialect)):
+            return None
+        fold = dialect.unquoted_identifier if dialect is not None else str.lower
+        return slayer_spelling(self.source, read=self._reads(dialect), fold=fold)
+
+    def source_query(self, dialect: SqlDialect | None = None) -> str | None:
+        """The query a SQL-backed dataset reads; ``None`` for a table or stages."""
+        if self._table is not None or self.source is None:
+            return None
+        return self.source.strip() if looks_like_query(self.source, read=self._reads(dialect)) else None
+
+    def ossie_source(self, dialect: SqlDialect | None = None) -> str | None:
+        """``source`` as Ossie's identifier rule reads it on ``dialect``: a table from ``sql_table`` spelled for it."""
+        return ossie_spelling(self._table, read=self._reads(dialect)) if self._table is not None else self.source
+
+    def assign_table(self, table: str) -> None:
+        """Read SLayer table name ``table`` (a deprecated ``sql_table``'s reading) as the source, spelled for the
+        datasource's dialect at save; clears ``source_queries``."""
+        self.assign(source=table.strip(), source_queries=None)
+        self._table = vocabulary.held_table({"sql_table": table})
+
+    @property
+    def given_entity(self) -> dict[str, Any] | None:
+        """This fresh dataset's input as given, when it carries a ``SLAYER`` entry (read at save)."""
+        return self._given
+
+    def with_source(self, source: str | None) -> "SlayerDataset":
+        """A copy reading ``source`` (Ossie's spelling), unvalidated."""
+        out = self.model_copy(update={"source": source})
+        out._table = None
+        return out
+
+    @property
+    def table_unspelled(self) -> bool:
+        """Whether ``source`` is a SLayer table name (from ``sql_table``) a save spells for its dialect."""
+        return self._table is not None
+
+    def _before_assign(self, name: str) -> None:
+        if name == "source":
+            self._table = None
+
+    def assign(self, **changes: Any) -> None:
+        """``AtomicAssignment.assign``, taking the deprecated ``sql_table`` and ``sql``."""
+        table = changes.pop("sql_table", None)
+        if table is not None:
+            attribute_used(self, old="sql_table", new="source")
+            changes["source"] = table.strip()
+        sql = changes.pop("sql", None)
+        if sql is not None:
+            attribute_used(self, old="sql", new="source")
+            changes["source"] = vocabulary.query_source(sql)
+        super().assign(**changes)
+        if "source" in changes:
+            self._table = vocabulary.held_table({"sql_table": table}) if table is not None else None
+
+    @property
+    @deprecated("sql_table is deprecated; use source", category=None)
+    def sql_table(self) -> str | None:
+        attribute_used(self, old="sql_table", new="source")
+        return self.source_table()
+
+    @sql_table.setter
+    @deprecated("sql_table is deprecated; use source", category=None)
+    def sql_table(self, value: str | None) -> None:
+        attribute_used(self, old="sql_table", new="source")
+        self.source = value.strip() if value is not None else None
+        self._table = vocabulary.held_table({"sql_table": value}) if value is not None else None
+
+    @property
+    @deprecated("a dataset's sql is deprecated; use source", category=None)
+    def sql(self) -> str | None:
+        attribute_used(self, old="sql", new="source")
+        return self.source_query()
+
+    @sql.setter
+    @deprecated("a dataset's sql is deprecated; use source", category=None)
+    def sql(self, value: str | None) -> None:
+        attribute_used(self, old="sql", new="source")
+        self.source = vocabulary.query_source(value) if value is not None else None
 
     @property
     def explicit_spelling(self) -> str | None:
@@ -2238,6 +2578,18 @@ def _entry_alias(item: Any) -> str | None:
     if isinstance(item, dict):
         return item.get("alias", item.get("name"))
     return getattr(item, "alias", None)
+
+
+def restated_key_warnings(dataset: SlayerDataset) -> list[RestatedKeyWarning]:
+    """One ``RestatedKeyWarning`` per unique key of ``dataset`` naming the same fields as an earlier key."""
+    out: list[RestatedKeyWarning] = []
+    seen = [list(dataset.primary_key)] if dataset.primary_key else []
+    for key in dataset.unique_keys:
+        restated = next((k for k in seen if set(k) == set(key)), None)
+        if restated is not None:
+            out.append(RestatedKeyWarning(dataset=dataset.name, key=list(key), restates=restated))
+        seen.append(list(key))
+    return out
 
 
 def name_collision_warnings(dataset: SlayerDataset) -> list[NameCollisionWarning]:

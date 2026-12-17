@@ -139,11 +139,11 @@ def disconnected_dataset_datasets() -> List[SlayerDataset]:
     refused at resolution with a typed error in every mode (D12)."""
     models = dev1900_datasets()
     models.append(SlayerDataset(
-        name="promos", data_source="test", sql_table="promos",
+        name="promos", data_source="test", source="promos",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="discount", datatype=DataType.FLOAT),
-        ]))
+        ], primary_key=['id']))
     return models
 
 
@@ -160,16 +160,16 @@ def event_less_datasets(
         join_type=JoinType.INNER if inner_events else JoinType.LEFT,
     )
     regions = SlayerDataset(
-        name="regions", data_source="test", sql_table="regions",
+        name="regions", data_source="test", source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="pop", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[events_join],
     )
     event_columns = [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="region_id", datatype=DataType.INTEGER),
         DatasetField(name="value", datatype=DataType.FLOAT),
     ]
@@ -182,11 +182,11 @@ def event_less_datasets(
         event_joins.append(
             DatasetRelationship(to="event_kinds", from_columns=["kind_id"], to_columns=["id"]))
         extra_models.append(SlayerDataset(
-            name="event_kinds", data_source="test", sql_table="event_kinds",
+            name="event_kinds", data_source="test", source="event_kinds",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="label", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         ))
         event_columns.append(DatasetField(
             name="value_if_kind", datatype=DataType.FLOAT, expression="value",
@@ -210,17 +210,17 @@ def event_less_datasets(
                    expression="1 BETWEEN value AND 0"),
         ]
     region_events = SlayerDataset(
-        name="region_events", data_source="test", sql_table="region_events",
-        fields=event_columns, relationships=event_joins,
+        name="region_events", data_source="test", source="region_events",
+        fields=event_columns, primary_key=['id'], relationships=event_joins,
     )
     customers = SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="tier", datatype=DataType.STRING),
             DatasetField(name="spend", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
     return [customers, regions, region_events, *extra_models]

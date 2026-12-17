@@ -66,19 +66,19 @@ _LABEL = Aggregation(name="lbl", expression="MAX(CASE WHEN {value} > 0 THEN '{n}
 
 def _datasets(*aggs: Aggregation) -> list[SlayerDataset]:
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="region_id", datatype=DataType.INTEGER)],
+        name="customers", source="customers", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="region_id", datatype=DataType.INTEGER)], primary_key=['id'],
     )
     orders = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="quantity", datatype=DataType.INTEGER),
             DatasetField(name="created_at", datatype=DataType.DATE),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         aggregations=list(aggs),
     )
