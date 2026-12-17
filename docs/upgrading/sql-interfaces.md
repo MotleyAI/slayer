@@ -67,3 +67,8 @@ fields to keep the old shape.
 `primary_key` fields, and a foreign key for each relationship that pairs exactly the key it references. BI tools that
 read keys (Metabase, Superset, Tableau) offer those relationships as implicit joins. The `RELATIONSHIP` constraints are
 listed as before.
+
+## `TO MEASURE` is deprecated
+
+`<expr> TO MEASURE AS name` still works, with a deprecation warning, and is removed in SLayer 3.0. Write
+`METRIC(<expr>) AS name` instead. Under the `ossie-l2` conformance it is refused.
