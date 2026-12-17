@@ -75,6 +75,6 @@
 
 - [x] 7.1 Run the local test scope, `ruff`, `basedpyright` (no new errors vs baseline) and the enforcement bundle
       (`la-arch-check`, likec4 validate, `trmv-typecheck`); verify each is green.
-- [ ] 7.2 When the PR opens, draft the GitHub #577 reply describing both forms as landed (the function form's
+- [x] 7.2 When the PR opens, draft the GitHub #577 reply describing both forms as landed (the function form's
       `order_by=` / `direction=` and the `OVER` form with its `NULLS LAST` caveat) and get the user's approval of the
       exact wording before posting it; verify the reply URL.
