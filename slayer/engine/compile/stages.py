@@ -4390,11 +4390,13 @@ def _spine_rows(
             grain_name_by_key={k: name(k) for k in on},
             mode_policy=context.prebound.mode_policy, ranking_candidates=(),
         )
+        assigned = _producer_grain_names(prebound)
         plan = compile_synthesized(
             prebound=prebound, source_dataset=context.host_dataset.name, bundle=context.bundle, scope=context.scope,
             stage_schemas=context.stage_schemas, producer_registry=producer_registry,
             population=NoInheritedPopulation(reason="its rows are the supply it is given"),
-            row_supply=reader(on, _producer_grain_names(prebound).__getitem__),
+            # The reader also names keys that are not this producer's columns.
+            row_supply=reader(on, lambda k: assigned.get(k) or name(k)),
         )
         return PlannedRowSupply(branches=[PlannedRowBranch(cells=plan.model_copy(update={
             "stage_bundle": context.bundle}))])
