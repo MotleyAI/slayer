@@ -12,7 +12,7 @@ from several datasets in one result.
 }
 ```
 
-This returns one row per region, with the order revenue and the number of items sold.
+This returns one row per region that has orders, with the order revenue and the number of items sold.
 
 Each metric is computed over the rows of its own dataset, so following a to-many relationship does not count a row
 twice. An order has several items, but `sum(orders.order_total)` is the same with or without `count(items.*)` next
@@ -136,7 +136,7 @@ the metric depends on the path from the metric's dataset to the dimension:
 
 | Path from the metric's dataset to the dimension | Result |
 |--------------------------------------------------|--------|
-| Only to-one relationships | The metric is split exactly: each of its rows falls in one result row. |
+| Only to-one relationships | The metric is split exactly: each of its rows falls in at most one result row. |
 | At least one to-many relationship | The metric is associated: each result row aggregates the rows of the metric's dataset that are related to it, each once. Result rows can overlap and do not add up. The response carries an `associated` warning. |
 
 A relationship is to-one in a direction when it joins to the far dataset's primary key or another unique key, or
@@ -193,8 +193,8 @@ The answer has these fields:
 |-------|------|---------------|
 | `data_source` | string | The datasource the items resolved in. |
 | `population` | string or null | The recommended population. |
-| `reachable` | bool | `false` when no single dataset reaches every item. |
-| `item_paths` | list of objects | One entry per item: `input_item`, the `path` to write in the query, `attachment` (`true` for a metric) and `unrelated` (`true` for a metric on a dataset that no relationship path reaches). |
+| `reachable` | bool | `false` when no single dataset reaches every item, or when several do and none is closest. A warning then names them; pass one as `root_hint`. |
+| `item_paths` | list of objects | When `reachable` is `true`, one entry per item: `input_item`, the `path` to write in the query, `attachment` (`true` for a metric) and `unrelated` (`true` for a metric on a dataset that no relationship path reaches). |
 | `coverage` | list of objects | Filled when `reachable` is `false`: the best partial roots, each with `dataset_name`, `reachable_items` and `unreachable_items`. |
 | `message` | string | A one-line summary. |
 | `warnings` | list of strings | For example, why a `root_hint` was not used. |
@@ -230,6 +230,7 @@ hint could not reach. The hint must be a dataset of the items' datasource; it ca
 - **A filter across a to-many relationship is an existence test.** It never multiplies rows, and the response
   carries an informational `semi_join_pushed` warning. On ClickHouse it needs server 25.4 or later; see
   [Database support](../database-support.md).
-- **A dataset that no relationship path reaches can only be aggregated.** The metric is computed over all its rows
-  and repeats on every result row, with an `unrelated_dataset` warning. Its fields cannot be dimensions. The
-  exception is a query stage without dimensions: it has at most one row, so its fields can be read directly.
+- **A dataset that no relationship path reaches can only be aggregated and filtered on its own fields.** The metric
+  is computed over all its rows and repeats on every result row (per bucket when the query has a `time_spine` time
+  dimension), with an `unrelated_dataset` warning. Its fields cannot be dimensions or order keys. The exception is a
+  query stage without dimensions: it has at most one row, so its fields can be read directly.
