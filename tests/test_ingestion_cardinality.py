@@ -295,14 +295,14 @@ class TestColumnUnique:
         customers = await storage.get_dataset("customers", data_source="ds")
         assert customers is not None
         email = next(c for c in customers.fields if c.name == "email")
-        assert email.unique is True
+        assert [email.name] in customers.unique_keys
 
     async def test_non_unique_column_stays_false(self, workspace: Path) -> None:
         storage, _, _ = await _setup(workspace)
         customers = await storage.get_dataset("customers", data_source="ds")
         assert customers is not None
         region = next(c for c in customers.fields if c.name == "region")
-        assert region.unique is False
+        assert [region.name] not in customers.unique_keys
 
     async def test_pk_column_marked_primary_key_not_redundant_unique(
         self, workspace: Path
@@ -311,9 +311,9 @@ class TestColumnUnique:
         customers = await storage.get_dataset("customers", data_source="ds")
         assert customers is not None
         id_col = next(c for c in customers.fields if c.name == "id")
-        assert id_col.primary_key is True
+        assert id_col.name in customers.primary_key
         # primary_key is the canonical marker — unique is NOT redundantly stamped.
-        assert id_col.unique is False
+        assert [id_col.name] not in customers.unique_keys
 
     def test_expression_index_is_not_a_single_column_claim(self) -> None:
         """A unique EXPRESSION index must not collapse to a solo-unique claim.

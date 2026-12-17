@@ -25,13 +25,13 @@ DS = "shop"
 
 def datasets() -> list[SlayerDataset]:
     """A filtered dataset with a time-zoned field and a plain metric, and an unnamed default one-to-many relationship."""
-    orders = SlayerDataset(name="orders", data_source=DS, sql_table="orders", filters=["status <> 'test'"], fields=[
-        DatasetField(name="order_id", primary_key=True), DatasetField(name="customer_id"), DatasetField(name="status"),
+    orders = SlayerDataset(name="orders", data_source=DS, source="orders", filters=["status <> 'test'"], fields=[
+        DatasetField(name="order_id"), DatasetField(name="customer_id"), DatasetField(name="status"),
         DatasetField(name="amount", datatype=DataType.INTEGER),
-        DatasetField(name="created_at", datatype=DataType.DATETIME, time_zone="Europe/Berlin")],
+        DatasetField(name="created_at", datatype=DataType.DATETIME, time_zone="Europe/Berlin")], primary_key=['order_id'],
         metrics=[DatasetMetric(name="total", expression="SUM(amount)")])
-    customers = SlayerDataset(name="customers", data_source=DS, sql_table="customers", fields=[
-        DatasetField(name="customer_id", primary_key=True), DatasetField(name="region")],
+    customers = SlayerDataset(name="customers", data_source=DS, source="customers", fields=[
+        DatasetField(name="customer_id"), DatasetField(name="region")], primary_key=['customer_id'],
         relationships=[DatasetRelationship(to="orders", from_columns=["customer_id"], to_columns=["customer_id"],
                                            cardinality=RelationshipCardinality.ONE_TO_MANY)])
     return [orders, customers]

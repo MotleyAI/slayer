@@ -1,6 +1,8 @@
 version: 32
 name: regions
-sql_table: regions
+source: regions
+primary_key:
+- id
 source_kind: table
 query_variables: {}
 data_source: jaffle_shop
@@ -8,15 +10,11 @@ fields:
 - name: id
   expression: id
   datatype: String
-  primary_key: true
-  unique: false
   label: Region ID
   hidden: false
 - name: name
   expression: name
   datatype: String
-  primary_key: false
-  unique: false
   description: Region name.
   label: Region
   hidden: false

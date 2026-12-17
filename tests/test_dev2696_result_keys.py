@@ -446,7 +446,7 @@ async def test_an_unqualified_column_of_source_sql_keeps_its_name(
     """A column the dataset's own SQL reads unqualified is a physical name, not an alias."""
     storage = YAMLStorage(base_dir=str(tmp_path))
     await storage.save_datasource(DatasourceConfig(name=DS, type=ds_type, host="h", database="p.ds"))
-    await storage.save_dataset(SlayerDataset(name="s", sql=source, data_source=DS, fields=[
+    await storage.save_dataset(SlayerDataset(name="s", source=source, data_source=DS, fields=[
         DatasetField(name="d", expression=quoted("Discount %"), datatype=DataType.INTEGER)]), _validate=False)
     engine = SlayerQueryEngine(storage=storage)
     try:

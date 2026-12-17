@@ -69,33 +69,33 @@ def _cte_body(sql: str, name_pattern: str) -> str:
 
 def _regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
             DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
 
 def _warehouses() -> SlayerDataset:
     return SlayerDataset(
-        name="warehouses", sql_table="warehouses", data_source="test",
+        name="warehouses", source="warehouses", data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
@@ -113,15 +113,15 @@ class TestJoinOrderParity:
         # source) emits customers, customers__regions, warehouses,
         # warehouses__regions.
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="warehouse_id", expression="warehouse_id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="wh_pop", expression="warehouses.regions.population",
                        datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
                 DatasetRelationship(to="warehouses", from_columns=["warehouse_id"], to_columns=["id"]),
@@ -161,12 +161,12 @@ class TestUnitHostFilters:
     async def test_host_local_filter_restricts_by_association(self) -> None:
         # The unit row always exists (Law 10); the host filter restricts the cross-dataset aggregate by association.
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             ],
@@ -187,19 +187,19 @@ class TestUnitHostFilters:
         # The unit row always exists (Law 10); a host filter crossing another join restricts the cross-dataset
         # aggregate by association, its join inside that restriction.
         shippers = SlayerDataset(
-            name="shippers", sql_table="shippers", data_source="test",
+            name="shippers", source="shippers", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="code", expression="code", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="shipper_id", expression="shipper_id", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
                 DatasetRelationship(to="shippers", from_columns=["shipper_id"], to_columns=["id"]),
@@ -231,18 +231,18 @@ class TestTypedJoinKeyMixedCaseQuoted:
         # which runs the typed engine, caught this; the original unit test uses
         # the legacy ``generate(enriched=)`` path and did not).
         customers = SlayerDataset(
-            name="customers", sql_table="customers", data_source="test",
+            name="customers", source="customers", data_source="test",
             fields=[
-                DatasetField(name="CustId", expression="CustId", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="CustId", expression="CustId", datatype=DataType.FLOAT),
                 DatasetField(name="balance", expression="balance", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['CustId'],
         )
         orders = SlayerDataset(
-            name="orders", sql_table="orders", data_source="test",
+            name="orders", source="orders", data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="cust_ref", expression="cust_ref", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["cust_ref"], to_columns=["CustId"])],
         )
         query = SlayerQuery(

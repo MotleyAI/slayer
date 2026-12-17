@@ -33,23 +33,23 @@ def _circular(**overrides: str) -> DerivedFieldCircularError:
 
 def _regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source=DS, sql_table="regions",
+        name="regions", data_source=DS, source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _customers(*, cols: tuple[DatasetField, ...] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source=DS, sql_table="customers",
+        name="customers", data_source=DS, source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="spend", datatype=DataType.FLOAT),
             *cols,
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"],
                          cardinality=RelationshipCardinality.MANY_TO_ONE)],
     )
@@ -57,25 +57,25 @@ def _customers(*, cols: tuple[DatasetField, ...] = ()) -> SlayerDataset:
 
 def _orders(*, cols: tuple[DatasetField, ...] = (), relationships: tuple[DatasetRelationship, ...] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source=DS, sql_table="orders",
+        name="orders", data_source=DS, source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             *cols,
-        ],
+        ], primary_key=['id'],
         relationships=list(relationships),
     )
 
 
 def _line_items() -> SlayerDataset:
     return SlayerDataset(
-        name="line_items", data_source=DS, sql_table="line_items",
+        name="line_items", data_source=DS, source="line_items",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="qty", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

@@ -19,11 +19,11 @@ SELECT = "SELECT date_trunc('month', ordered_at) AS m, SUM(revenue) AS s FROM or
 
 
 def _store(base: Path) -> FacadeStore:
-    orders = SlayerDataset(name="orders", data_source="jaffle", sql_table="orders", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    orders = SlayerDataset(name="orders", data_source="jaffle", source="orders", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="revenue", datatype=DataType.FLOAT),
         DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-    ])
+    ], primary_key=['id'])
     return build_store(base, datasets=[orders], statements=[
         "CREATE TABLE orders(id INT, revenue DOUBLE, ordered_at TIMESTAMP)",
         "INSERT INTO orders VALUES (1, 5.0, '2023-12-15 00:00:00'), (2, 10.0, '2024-01-10 00:00:00'), "

@@ -55,7 +55,7 @@ FROZEN_KEYS = {
               "meta", "element_type", "db_type", "sampled", "sampled_values", "distinct_count"},
     "dataset": {"source.sql_table", "source.source_kind", "source.sql", "source.filters", "source.source_queries",
                 "source.query_variables", "hidden", "access_tags", "default_time_dimension", "meta", "aggregations",
-                "fields", "metrics", "relationships", "enforced_keys"},
+                "fields", "metrics", "relationships", "enforced_keys", "primary_key", "unique_keys"},
     "metric": {"dataset", "metric"},
     "relationship": {"declarations"},
     "semantic_model": {"metrics", "relationships", "documents"},

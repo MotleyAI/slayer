@@ -51,26 +51,26 @@ def _query(**kw) -> SlayerQuery:
 
 def customers_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="tier", datatype=DataType.STRING),
             DatasetField(name="spend", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="ordered_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
@@ -164,13 +164,13 @@ def chain_list() -> List[SlayerQuery]:
 def inline_orders(*, relationships: List[DatasetRelationship]) -> SlayerDataset:
     """An inline dataset over the ``orders`` table carrying ``relationships``."""
     return SlayerDataset(
-        name="orders_inline", data_source="test", sql_table="orders",
+        name="orders_inline", data_source="test", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=relationships,
     )
 

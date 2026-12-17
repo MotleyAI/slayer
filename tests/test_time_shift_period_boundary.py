@@ -37,13 +37,13 @@ def _make_engine(rows: list[tuple[int, float, str]]) -> SlayerQueryEngine:
     asyncio.run(storage.save_datasource(
         DatasourceConfig(name="test", type="sqlite", database=db_path)))
     asyncio.run(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="cost", expression="cost", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )))
     return SlayerQueryEngine(storage=storage)
 

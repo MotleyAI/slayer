@@ -34,10 +34,10 @@ RECENT_TOTAL = 250.0
 def standalone_orders(*, fields: list[DatasetField] | None = None,
                       metrics: list[DatasetMetric] | None = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source=DS,
-        fields=[DatasetField(name="order_id", datatype=DataType.STRING, primary_key=True),
+        name="orders", source="orders", data_source=DS,
+        fields=[DatasetField(name="order_id", datatype=DataType.STRING),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-                DatasetField(name="ordered_at", datatype=DataType.DATE), *(fields or [])],
+                DatasetField(name="ordered_at", datatype=DataType.DATE), *(fields or [])], primary_key=['order_id'],
         metrics=metrics or [])
 
 

@@ -14,9 +14,10 @@ from httpx import ASGITransport, AsyncClient
 
 from slayer.api.server import create_app
 from slayer.client.slayer_client import SlayerClient
+from slayer.core import models
 from slayer.core.models import SlayerDataset
 from slayer.core.query import DatasetExtension
-from slayer.core.query_scoped_metric import UNLISTED_ATTRIBUTES
+from slayer.core.query_scoped_metric import UNEXPORTED_ATTRIBUTES, UNLISTED_ATTRIBUTES
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
@@ -76,7 +77,7 @@ def rest(engine: SlayerQueryEngine) -> AsyncClient:
 # --------------------------------------------------------------------------- #
 async def test_setting_metadata_through_mcp(tmp_path: Path) -> None:
     async with seeded(tmp_path) as engine:
-        await mcp_text(engine.storage, "create_dataset", name="orders", sql_table="orders", data_source=DS,
+        await mcp_text(engine.storage, "create_dataset", name="orders", source="orders", data_source=DS,
                        fields=PLAIN["fields"], metrics=PLAIN["metrics"])
         reply = await mcp_text(engine.storage, "edit_dataset", dataset_name="orders", data_source=DS,
                                fields=[{"name": "amount", "default_aggregation": "sum", "group_labels": ["Revenue"]}],
@@ -137,7 +138,7 @@ async def _create(surface: str, *, engine: SlayerQueryEngine, base: Path, spec: 
             resp = await client.post("/datasets", json=spec)
         assert resp.status_code == 200, resp.text
     elif surface == "mcp":
-        reply = await mcp_text(engine.storage, "create_dataset", name=spec["name"], sql_table=spec["sql_table"],
+        reply = await mcp_text(engine.storage, "create_dataset", name=spec["name"], source=spec["source"],
                                data_source=DS, fields=spec["fields"], metrics=spec["metrics"])
         assert "rror" not in reply, reply
     elif surface == "cli":
@@ -310,6 +311,50 @@ async def test_the_query_tool_leaves_listing_attributes_out_of_its_metrics(tmp_p
     assert all(not props & set(UNLISTED) for props in query_metrics)
     dataset_metrics = tools["create_dataset"].input_schema["properties"]["metrics"]["description"]
     assert all(name in dataset_metrics for name in UNLISTED)
+
+
+def _relationship_properties(schema: dict[str, Any]) -> list[set[str]]:
+    """The property names of every relationship-shaped object in ``schema``."""
+    found: list[set[str]] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            props = node.get("properties")
+            if isinstance(props, dict) and {"to", "from_columns", "to_columns"} <= props.keys():
+                found.append(set(props))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(schema)
+    return found
+
+
+async def test_the_query_tool_leaves_ossie_export_attributes_out(tmp_path: Path) -> None:
+    server = create_mcp_server(storage=YAMLStorage(base_dir=str(tmp_path)), _seed_help=False)
+    schema = {t.name: t for t in await server.list_tools()}["query"].input_schema
+    shapes = _metric_properties(schema) + _relationship_properties(schema)
+    assert _metric_properties(schema)
+    assert _relationship_properties(schema)
+    assert all(not props & UNEXPORTED_ATTRIBUTES for props in shapes)
+
+
+def test_a_query_scoped_metric_and_relationship_still_accept_ossie_export_attributes() -> None:
+    extensions = [{"vendor_name": "ACME", "data": {"k": 1}}]
+    extension = DatasetExtension.model_validate({
+        "dataset": "orders",
+        "metrics": [{"name": "m", "expression": "sum(amount)", "ai_context": "m's context",
+                     "nonportable_extensions": extensions}],
+        "relationships": [{"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"],
+                           "ai_context": "r's context", "nonportable_extensions": extensions}],
+    })
+    [metric] = extension.metrics or []
+    [relationship] = extension.relationships or []
+    assert (type(metric), type(relationship)) == (models.DatasetMetric, models.DatasetRelationship)
+    assert (metric.ai_context, relationship.ai_context) == ("m's context", "r's context")
+    assert metric.nonportable_extensions == relationship.nonportable_extensions == extensions
 
 
 def test_a_query_scoped_metric_still_accepts_listing_attributes() -> None:

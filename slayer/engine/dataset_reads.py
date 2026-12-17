@@ -72,7 +72,7 @@ def _reached(declared: Sequence[_Named], *, name: str) -> list[_Named]:
 
 
 def _is_placeholder(dataset: SlayerDataset) -> bool:
-    return not (dataset.sql_table or dataset.sql or dataset.source_queries)
+    return not (dataset.source or dataset.source_queries)
 
 
 def narrowing_datasets(datasets: Sequence[SlayerDataset]) -> dict[Identity, list[Identity]]:

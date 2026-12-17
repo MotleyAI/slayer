@@ -111,12 +111,12 @@ async def test_clickhouse_pads_a_compound_operand_field_unwrapped(tmp_path: Path
     """ClickHouse has no Nullable Array, Map or Tuple: those fields are read as they are, every other one Nullable."""
     engine = await _engine("clickhouse", tmp_path)
     await engine.storage.save_dataset(SlayerDataset(
-        name="things", data_source=QUERY_DS, sql_table="things", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="things", data_source=QUERY_DS, source="things", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING),
             DatasetField(name="attrs", datatype=DataType.OPAQUE, db_type="Map(String, Int32)"),
             DatasetField(name="pair", datatype=DataType.OPAQUE, db_type="Tuple(Int32, String)"),
-        ]), _validate=False)
+        ], primary_key=['id']), _validate=False)
     population = joined("emp", "e", join("left", "things", "t", on="e.empno = t.id"))
     sql = (await engine.execute({"population": population, "metrics": ["e.emp_count"]}, dry_run=True)).sql
     assert sql is not None

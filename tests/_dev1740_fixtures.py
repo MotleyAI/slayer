@@ -87,10 +87,10 @@ from tests._dev1739_fixtures import (
 # --------------------------------------------------------------------------- #
 def orders_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         default_time_dimension="ordered_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="city", datatype=DataType.STRING),
@@ -102,7 +102,7 @@ def orders_dataset() -> SlayerDataset:
             # aggregate reconciliation under the computed dimension.
             DatasetField(name="ok_amount", datatype=DataType.FLOAT, expression="amount",
                    filter="status = 'ok'"),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
         ],

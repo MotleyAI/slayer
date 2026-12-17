@@ -158,10 +158,10 @@ def _bridged_datasets() -> list[SlayerDataset]:
     """``customers`` reaches ``orders`` by two routes (directly and via ``shipments``); ``orders`` reaches
     ``customers`` by one to-one path."""
     shipments = SlayerDataset(
-        name="shipments", sql_table="shipments", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="shipments", source="shipments", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
-                DatasetField(name="order_id", datatype=DataType.INTEGER)],
+                DatasetField(name="order_id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
                        DatasetRelationship(to="orders", from_columns=["order_id"], to_columns=["id"])],
     )

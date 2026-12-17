@@ -27,14 +27,14 @@ from slayer.storage.yaml_storage import YAMLStorage
 def _make_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="ds",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT,
                    description="Total amount."),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 

@@ -20,15 +20,15 @@ from slayer.ir.source_bundle import ResolvedSourceBundle
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="prod", sql_table="orders",
+        name="orders", data_source="prod", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="price", datatype=DataType.FLOAT),
             DatasetField(name="quantity", datatype=DataType.FLOAT),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         aggregations=[Aggregation(
             name="wsum", expression="SUM({value} * {weight})", params=[AggregationParam(name="weight", sql="1")],
         )],

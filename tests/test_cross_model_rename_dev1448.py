@@ -43,13 +43,13 @@ async def _save_test_datasource(storage: YAMLStorage) -> None:
 def _customers_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
             DatasetField(name="revenue", expression="lifetime_revenue", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -57,13 +57,13 @@ def _customers_dataset_with_region_relationship() -> SlayerDataset:
     """Customers dataset with a relationship to regions — used by the multi-hop test."""
     return SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="region_id", expression="region_id", datatype=DataType.FLOAT),
             DatasetField(name="revenue", expression="lifetime_revenue", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
 
@@ -71,28 +71,28 @@ def _customers_dataset_with_region_relationship() -> SlayerDataset:
 def _regions_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="regions",
-        sql_table="regions",
+        source="regions",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="population", expression="population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="revenue", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )
 
@@ -498,14 +498,14 @@ class TestCrossModelRenameCollisionGuards:
         await storage.save_dataset(_customers_dataset())
         orders = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="cust_rev", expression="cust_rev", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         )
         await storage.save_dataset(orders)

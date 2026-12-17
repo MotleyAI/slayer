@@ -45,7 +45,7 @@ def _plan_with_mask(
         hidden=True, phase=phase, stage=mask_stage,
     )
     producer = PlannedQuery(source_relation="customers", render_source_dataset=SlayerDataset(
-        name="customers", sql_table="customers", data_source="test"))
+        name="customers", source="customers", data_source="test"))
     attach = RegroupAttachPlan(
         producer_plan=producer, alias_hint="spend_sum", attach_phase="combined",
         substitutions=[RegroupSubstitution(

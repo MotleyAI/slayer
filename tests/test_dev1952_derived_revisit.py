@@ -73,25 +73,25 @@ DS = "ds"
 # --------------------------------------------------------------------------- #
 def _regions() -> SlayerDataset:
     return SlayerDataset(
-        name="regions", data_source=DS, sql_table="regions",
+        name="regions", data_source=DS, source="regions",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="pop", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _customers(*, cols: tuple[DatasetField, ...] = (), relationships: tuple[DatasetRelationship, ...] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source=DS, sql_table="customers",
+        name="customers", data_source=DS, source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="spend", datatype=DataType.FLOAT),
             *cols,
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"],
                       cardinality=RelationshipCardinality.MANY_TO_ONE),
@@ -102,13 +102,13 @@ def _customers(*, cols: tuple[DatasetField, ...] = (), relationships: tuple[Data
 
 def _orders(*, cols: tuple[DatasetField, ...] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source=DS, sql_table="orders",
+        name="orders", data_source=DS, source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             *cols,
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"],
                          cardinality=RelationshipCardinality.MANY_TO_ONE)],
     )
@@ -186,12 +186,12 @@ def _chain() -> dict[str, SlayerDataset]:
 def _self_relationship_dataset() -> SlayerDataset:
     """A dataset carrying a named ``parent`` self-relationship edge."""
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="parent_id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["parent_id"], to_columns=["id"],
                          name="parent", cardinality=RelationshipCardinality.MANY_TO_ONE)],
     )
@@ -378,18 +378,18 @@ class TestSaveTimeStorageDoor:
     async def test_to_one_round_trip_is_circular(self, tmp_path) -> None:
         storage = _storage(tmp_path)
         a = SlayerDataset(
-            name="a", data_source=DS, sql_table="a",
+            name="a", data_source=DS, source="a",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="y", datatype=DataType.FLOAT),
                 DatasetField(name="rt", datatype=DataType.FLOAT, expression="b.a.y"),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="b", from_columns=["id"], to_columns=["id"],
                              cardinality=RelationshipCardinality.ONE_TO_ONE)],
         )
         b = SlayerDataset(
-            name="b", data_source=DS, sql_table="b",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+            name="b", data_source=DS, source="b",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         )
         await storage.save_dataset(b)
         with pytest.raises(DerivedFieldCircularError) as ei:
@@ -399,20 +399,20 @@ class TestSaveTimeStorageDoor:
     async def test_revisit_beats_earlier_fanning_hop(self, tmp_path) -> None:
         storage = _storage(tmp_path)
         line_items = SlayerDataset(
-            name="line_items", data_source=DS, sql_table="line_items",
+            name="line_items", data_source=DS, source="line_items",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="order_id", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
         )
         await storage.save_dataset(line_items)
         orders = SlayerDataset(
-            name="orders", data_source=DS, sql_table="orders",
+            name="orders", data_source=DS, source="orders",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="bf", datatype=DataType.FLOAT, expression="line_items.orders.amount"),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(
                 to="line_items", from_columns=["id"], to_columns=["order_id"],
                 cardinality=RelationshipCardinality.ONE_TO_MANY)],
@@ -446,14 +446,14 @@ class TestSaveTimeStorageDoor:
         storage = _storage(tmp_path)
         await storage.save_dataset(_regions())
         model = SlayerDataset(
-            name="customers", data_source=DS, sql_table="customers",
+            name="customers", data_source=DS, source="customers",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region_id", datatype=DataType.INTEGER),
                 DatasetField(name="spend", datatype=DataType.FLOAT),
                 DatasetField(name="revisit_spend", datatype=DataType.FLOAT,
                        expression="regions.customers.spend"),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"],
                           name="r1", cardinality=RelationshipCardinality.MANY_TO_ONE),

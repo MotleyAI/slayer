@@ -141,9 +141,9 @@ class TestElementsAcrossAJoin:
 class TestIdenticalKeylessParents:
     async def test_elements_stay_apart_across_a_join(self) -> None:
         refs = SlayerDataset(
-            name="twin_refs", sql_table="twin_refs", data_source="test",
-            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                    DatasetField(name="name", datatype=DataType.STRING)],
+            name="twin_refs", source="twin_refs", data_source="test",
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                    DatasetField(name="name", datatype=DataType.STRING)], primary_key=['id'],
             relationships=[DatasetRelationship(to="twins", from_columns=["name"], to_columns=["name"])])
         extra = (*EXTRA, "CREATE TABLE twin_refs (id INTEGER, name VARCHAR)", "INSERT INTO twin_refs VALUES (1, 'X')")
         async with contractors_engine("duckdb", datasets=[*all_datasets(), refs], extra=extra) as e:
@@ -336,15 +336,15 @@ async def test_a_to_one_input_keeps_the_aggregation_on_its_anchor() -> None:
     # One-to-one by primary keys: customers determines orders too, but order 3 has no customer and still counts.
     scaled = Aggregation(name="scaled", expression="SUM({value}) / MAX({scale})")
     orders = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test", aggregations=[scaled],
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="price", datatype=DataType.FLOAT)],
+        name="orders", source="orders", data_source="test", aggregations=[scaled],
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="price", datatype=DataType.FLOAT)], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["id"], to_columns=["id"])],
     )
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="weight", datatype=DataType.FLOAT)],
+        name="customers", source="customers", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="weight", datatype=DataType.FLOAT)], primary_key=['id'],
     )
     async with seeded_exec_engine(dialect="sqlite", seed=_seed_one_to_one, datasets=[orders, customers]) as (e, _):
         resp = await e.execute(body("orders", m("scaled(orders.price, scale='customers.weight')")))

@@ -86,9 +86,9 @@ def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
         data_source="prod",
-        sql_table="orders",
+        source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
@@ -113,7 +113,7 @@ def _orders_dataset() -> SlayerDataset:
                 expression="DATE_TRUNC('day', created_at)",
                 datatype=DataType.DATE,
             ),
-        ],
+        ], primary_key=['id'],
         aggregations=[
             Aggregation(
                 name="rolling_avg",
@@ -580,11 +580,11 @@ class TestBuilderCrossModelKwargPath:
             "relationships": [DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
         })
         customers = SlayerDataset(
-            name="customers", data_source="prod", sql_table="customers",
+            name="customers", data_source="prod", source="customers",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="quantity", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
         )
         spec = SQLGenerator(dialect="postgres")._build_agg_render_spec_from_planned(
             slot=slot,
@@ -620,12 +620,12 @@ class TestBuilderCrossModelKwargPath:
         )
         orders = _orders_dataset()
         customers = SlayerDataset(
-            name="customers", data_source="prod", sql_table="customers",
+            name="customers", data_source="prod", source="customers",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="quantity", datatype=DataType.INTEGER),
                 DatasetField(name="net_quantity", expression="quantity - 1", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
         )
         spec = SQLGenerator(dialect="postgres")._build_agg_render_spec_from_planned(
             slot=slot,
@@ -675,7 +675,7 @@ class TestBuilderCrossModelKwargPath:
         customers = SlayerDataset(
             name="customers",
             data_source="prod",
-            sql_table="customers",
+            source="customers",
             fields=[
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 DatasetField(name="quantity", datatype=DataType.INTEGER),

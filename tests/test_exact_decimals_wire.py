@@ -36,8 +36,8 @@ _TABLES = {
 
 
 def _keyed(name: str, column: str) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=name, data_source=DS, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+    return SlayerDataset(name=name, source=name, data_source=DS, primary_key=["id"], fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name=column, datatype=DataType.DECIMAL)])
 
 

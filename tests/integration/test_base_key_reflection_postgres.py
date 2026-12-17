@@ -95,8 +95,8 @@ async def test_ingestion_flags_and_joins(pg_ds) -> None:
         client.close()
     models = {m.name: m for m in report.datasets}
     customers, orders = models["customers"], models["orders"]
-    assert [c.name for c in customers.fields if c.primary_key] == ["id"]
-    assert {c.name for c in customers.fields if c.unique} == {"email", "code"}
+    assert [c.name for c in customers.fields if c.name in customers.primary_key] == ["id"]
+    assert {c.name for c in customers.fields if [c.name] in customers.unique_keys} == {"email", "code"}
     assert {tuple(map(tuple, j.column_pairs)): j.cardinality for j in orders.relationships} == {
         (("customer_id", "id"),): RelationshipCardinality.MANY_TO_ONE,
         (("a", "a"), ("b", "b")): RelationshipCardinality.MANY_TO_ONE,

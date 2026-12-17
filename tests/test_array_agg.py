@@ -454,9 +454,9 @@ async def test_an_association_producer_keeps_order_and_filter(tmp_path: Path, me
 
 _EVENTS = TableSpec(name="ev", columns=[("id", "INT"), ("d", "DATE"), ("status", "TEXT")],
                     rows=[(1, dt.date(2024, 1, 1), "a"), (2, dt.date(2024, 1, 2), None), (3, dt.date(2024, 1, 5), "b")])
-_EVENTS_DATASET = SlayerDataset(name="ev", sql_table="ev", data_source="test", fields=[
-    DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-    DatasetField(name="d", datatype=DataType.DATE), DatasetField(name="status", datatype=DataType.STRING)])
+_EVENTS_DATASET = SlayerDataset(name="ev", source="ev", data_source="test", fields=[
+    DatasetField(name="id", datatype=DataType.INTEGER),
+    DatasetField(name="d", datatype=DataType.DATE), DatasetField(name="status", datatype=DataType.STRING)], primary_key=['id'])
 
 
 @pytest.mark.parametrize(("metric", "expected"), [

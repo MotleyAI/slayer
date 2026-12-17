@@ -42,45 +42,45 @@ from slayer.storage.yaml_storage import YAMLStorage
 # --------------------------------------------------------------------------- #
 def _warehouses() -> SlayerDataset:
     return SlayerDataset(
-        name="warehouses", data_source="test", sql_table="warehouses",
+        name="warehouses", data_source="test", source="warehouses",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="code", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _customers() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", data_source="test", sql_table="customers",
+        name="customers", data_source="test", source="customers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="revenue", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _shippers() -> SlayerDataset:
     return SlayerDataset(
-        name="shippers", data_source="test", sql_table="shippers",
+        name="shippers", data_source="test", source="shippers",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="cost", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def _orders() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="shipper_id", datatype=DataType.INTEGER),
             DatasetField(name="warehouse_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             DatasetRelationship(to="shippers", from_columns=["shipper_id"], to_columns=["id"]),

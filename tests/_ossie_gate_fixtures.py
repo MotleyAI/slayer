@@ -490,10 +490,10 @@ def mixed_case_datasets(*, data_source: str = MIXED_CASE_DS) -> list[SlayerDatas
     def text(name: str, **extra: Any) -> DatasetField:
         return DatasetField.model_validate({"name": name, "datatype": DataType.STRING, **extra})
 
-    customer = SlayerDataset(name="customer", sql_table="Customer", data_source=data_source,
+    customer = SlayerDataset(name="customer", source='"Customer"', data_source=data_source,
                              fields=[text("id", primary_key=True), text("externalId")])
     invoice = SlayerDataset(
-        name="invoice", sql_table="Invoice", data_source=data_source,
+        name="invoice", source='"Invoice"', data_source=data_source,
         fields=[text("id", primary_key=True), text("invoiceNumber"), text("customerId"),
                 DatasetField(name="totalAmount", datatype=DataType.INTEGER)],
         relationships=[DatasetRelationship(to="customer", from_columns=["customerId"], to_columns=["id"])])

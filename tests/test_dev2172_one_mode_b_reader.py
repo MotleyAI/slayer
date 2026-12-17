@@ -115,8 +115,8 @@ IDENTIFIER_REGEX_SITES = {
     ("ir/variables.py", "_BOUND_VARIABLE_RE"): "{variable} placeholders",
     ("otel/logs.py", "_IDENTIFIER"): "log attribute names",
     ("sql/dialects/snowflake.py", "_SAFE_SNOWFLAKE_IDENT"): "Snowflake identifiers",
-    ("sql/ossie_source.py", "_BARE_CALL_RE"): "a dataset source's dialect SQL",
-    ("sql/ossie_source.py", "_PLAIN"): "a dataset source's dialect SQL",
+    ("core/source_names.py", "_BARE_CALL_RE"): "a dataset source's dialect SQL",
+    ("core/source_names.py", "PLAIN_PART"): "a dataset source's dialect SQL",
     ("sql/sql_predicate.py", "_COLON_AGG_RE"): "the retired colon aggregation spelling",
     ("sql/sql_template.py", "_NAME_RE"): "SQL template placeholders",
     ("sql/sql_template.py", "_LITERAL_PART_RE"): "SQL template placeholders",
@@ -267,9 +267,9 @@ async def storage(tmp_path: Path) -> YAMLStorage:
     store = YAMLStorage(base_dir=str(tmp_path))
     await store.save_datasource(DatasourceConfig(name="mydb", type="postgres", host="x"))
     await store.save_dataset(SlayerDataset(
-        name="orders", data_source="mydb", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                 DatasetField(name="region", datatype=DataType.STRING), DatasetField(name="amount", datatype=DataType.FLOAT)],
+        name="orders", data_source="mydb", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                 DatasetField(name="region", datatype=DataType.STRING), DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
     ))
     return store
 

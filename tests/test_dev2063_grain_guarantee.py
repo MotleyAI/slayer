@@ -288,7 +288,7 @@ def _hidden(sid: str, key, *, needs_field: bool = True) -> ValueSlot:
 def _producer() -> PlannedQuery:
     return PlannedQuery(source_relation="orders", row_slots=[_dim("p_d")],
                         aggregate_slots=[_metric("p_m")], projection=["p_d", "p_m"], grain=["p_d"],
-                        render_source_dataset=SlayerDataset(name="orders", sql_table="orders", data_source="test"))
+                        render_source_dataset=SlayerDataset(name="orders", source="orders", data_source="test"))
 
 
 def _row_attach(host_key: FieldKey = _REGION) -> RegroupAttachPlan:
@@ -351,7 +351,7 @@ class TestGrainDeterminationInvariant:
         producer = PlannedQuery.model_construct(
             source_relation="orders", row_slots=[_dim("p_d"), _hidden("p_h", _CITY)],
             aggregate_slots=[_metric("p_m")], projection=["p_d", "p_m"], grain=["p_d"],
-            render_source_dataset=SlayerDataset(name="orders", sql_table="orders", data_source="test"),
+            render_source_dataset=SlayerDataset(name="orders", source="orders", data_source="test"),
         )
         attach = RegroupAttachPlan.model_construct(producer_plan=producer, alias_hint="p",
                                                    attach_phase="combined")

@@ -1982,7 +1982,7 @@ def _dataset_partition_keys(
     rows = _resolve_dotted_star(star.parts, scope=scope, bundle=bundle, quoted=quoted)
     dataset = terminal_dataset(root=scope.population, path=rows.path, datasets_by_name=bundle.datasets_by_name) \
         if scope.population is not None else None
-    keys = [f.name for f in dataset.fields if f.primary_key] if dataset is not None else []
+    keys = list(dataset.primary_key) if dataset is not None else []
     if not keys:
         return [rows]
     return [

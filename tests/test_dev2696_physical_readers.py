@@ -35,8 +35,8 @@ def _num(value: Any) -> float:
 
 
 def _table(name: str, *fields: DatasetField, relationships: list[DatasetRelationship] | None = None) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table="my_orders", data_source=DS,
-                         fields=[DatasetField(name="order_id", primary_key=True), *fields],
+    return SlayerDataset(name=name, source="my_orders", data_source=DS, primary_key=["order_id"],
+                         fields=[DatasetField(name="order_id"), *fields],
                          relationships=relationships or [])
 
 

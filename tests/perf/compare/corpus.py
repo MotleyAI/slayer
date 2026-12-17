@@ -14,7 +14,7 @@ DS = "bench"
 MODELS = [
     {
         "name": "orders",
-        "sql_table": "orders",
+        "source": "orders",
         "data_source": DS,
         "default_time_dimension": "created_at",
         "columns": [
@@ -43,7 +43,7 @@ MODELS = [
     },
     {
         "name": "customers",
-        "sql_table": "customers",
+        "source": "customers",
         "data_source": DS,
         "columns": [
             {"name": "id", "expression": "id", "type": "INT", "primary_key": True},
@@ -54,7 +54,7 @@ MODELS = [
     },
     {
         "name": "shops",
-        "sql_table": "shops",
+        "source": "shops",
         "data_source": DS,
         "columns": [
             {"name": "id", "expression": "id", "type": "INT", "primary_key": True},
@@ -69,7 +69,7 @@ MODELS = [
     },
     {
         "name": "regions",
-        "sql_table": "regions",
+        "source": "regions",
         "data_source": DS,
         "columns": [
             {"name": "id", "expression": "id", "type": "INT", "primary_key": True},

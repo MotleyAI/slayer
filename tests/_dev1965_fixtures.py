@@ -47,16 +47,16 @@ CUMSUM_BY_MONTH = {"2024-01": 30.0, "2024-02": 100.0, "2024-03": 210.0, "2024-04
 
 def orders_dataset(*, filters: Optional[list[str]] = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension="created_at", filters=filters or [],
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="qty", expression="qty", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 

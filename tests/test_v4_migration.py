@@ -80,7 +80,7 @@ def test_pydantic_rejects_empty_data_source_at_v4() -> None:
     that bypass the dict converter (e.g., construct SlayerModel directly)
     can't slip an orphan past."""
     with pytest.raises(ValueError, match="data_source"):
-        SlayerDataset(name="orders", sql_table="orders", data_source="")
+        SlayerDataset(name="orders", source="orders", data_source="")
 
 
 # --- YAMLStorage layout migration ------------------------------------------
@@ -303,7 +303,7 @@ async def test_yaml_already_migrated_layout_is_no_op(tmp_path) -> None:
     storage = YAMLStorage(base_dir=base)
     # Save a datasource and a model so the second open has real state to scan.
     await storage.save_datasource(DatasourceConfig(name="warehouse", type="postgres"))
-    await storage.save_dataset(SlayerDataset(name="orders", sql_table="orders", data_source="warehouse"))
+    await storage.save_dataset(SlayerDataset(name="orders", source="orders", data_source="warehouse"))
 
     # Re-open at the same base dir; should find no flat files, do nothing.
     storage2 = YAMLStorage(base_dir=base)
@@ -399,7 +399,7 @@ async def test_sqlite_already_migrated_schema_is_no_op(tmp_path) -> None:
     db_path = str(tmp_path / "slayer.db")
     storage = SQLiteStorage(db_path=db_path)
     await storage.save_datasource(DatasourceConfig(name="warehouse", type="postgres"))
-    await storage.save_dataset(SlayerDataset(name="orders", sql_table="orders", data_source="warehouse"))
+    await storage.save_dataset(SlayerDataset(name="orders", source="orders", data_source="warehouse"))
 
     storage2 = SQLiteStorage(db_path=db_path)
     loaded = await storage2.get_dataset("orders", data_source="warehouse")

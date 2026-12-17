@@ -49,13 +49,13 @@ def _host_with_label() -> SlayerDataset:
     literally named ``customer__region``) at query time.
     """
     return SlayerDataset(
-        name="orders", data_source="test", sql_table="orders",
+        name="orders", data_source="test", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="cr_id", datatype=DataType.INTEGER),
             DatasetField(name="region_label", datatype=DataType.STRING,
                    expression="customer__region.label"),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customer__region",
                          from_columns=["cr_id"], to_columns=["id"])],
     )

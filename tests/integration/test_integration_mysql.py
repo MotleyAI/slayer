@@ -73,6 +73,7 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.query import OrderItem, QueryDimension, QueryMetric, SlayerQuery, TimeDimension
+from slayer.core.source_names import ossie_spelling
 from slayer.live_schema import ingestion
 from slayer.live_schema.schema_drift import WholeDatasetDelete, validate_datasource
 from slayer.live_schema.schema_scope import IngestScope, resolve_ingest_scope
@@ -307,26 +308,26 @@ def _mysql_env_storage(mysql_container, tmp_path_factory):
 
         orders_model = SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="testmysql",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="avg_amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         customers_model = SlayerDataset(
             name="customers",
-            sql_table="customers",
+            source="customers",
             data_source="testmysql",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="region", expression="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         run_sync(storage.save_dataset(orders_model))
         run_sync(storage.save_dataset(customers_model))
@@ -645,25 +646,25 @@ def mysql_cross_dataset_env(mysql_container):
     storage = YAMLStorage(base_dir=tmpdir)
     run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="testmysql",
+        name="orders", source="orders", data_source="testmysql",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"])],
     )))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="customers", sql_table="customers", data_source="testmysql",
+        name="customers", source="customers", data_source="testmysql",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="avg_score", expression="score", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )))
     yield SlayerQueryEngine(storage=storage)
     _drop_module_db(mysql_container, db_name)
@@ -807,15 +808,15 @@ class TestRollupIngestionMySQL:
     def test_orders_uses_sql_table_with_joins(self, mysql_ingest_env: tuple[list[SlayerDataset], DatasourceConfig, None]) -> None:
         models, _, _ = mysql_ingest_env
         orders = next(m for m in models if m.name == "orders")
-        assert orders.sql_table is not None
-        assert orders.sql is None
+        assert orders.source_table() is not None
+        assert orders.source_query() is None
         assert len(orders.relationships) > 0
 
     def test_regions_has_no_rollup(self, mysql_ingest_env: tuple[list[SlayerDataset], DatasourceConfig, None]) -> None:
         models, _, _ = mysql_ingest_env
         regions = next(m for m in models if m.name == "regions")
-        assert regions.sql_table is not None
-        assert regions.sql is None
+        assert regions.source_table() is not None
+        assert regions.source_query() is None
 
     async def test_rollup_query_group_by_customer(self, mysql_ingest_env: tuple[list[SlayerDataset], DatasourceConfig, None]) -> None:
         models, ds, _ = mysql_ingest_env
@@ -1252,12 +1253,12 @@ def mysql_log10_env(mysql_container):
     storage = YAMLStorage(base_dir=tmpdir)
     run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
     run_sync(storage.save_dataset(SlayerDataset(
-        name="orders", sql_table="orders", data_source="testmysql",
+        name="orders", source="orders", data_source="testmysql",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="log_amount", expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="MYSQL", expression="log10(amount)")]), datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )))
     yield SlayerQueryEngine(storage=storage)
     _drop_module_db(mysql_container, db_name)
@@ -1331,10 +1332,10 @@ def planets_mysql_env(mysql_container):
     run_sync(storage.save_dataset(
         SlayerDataset(
             name="planets",
-            sql_table="planets",
+            source="planets",
             data_source="testmysql",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="name", expression="name", datatype=DataType.STRING),
                 DatasetField(name="mass", expression="mass", datatype=DataType.FLOAT),
                 DatasetField(
@@ -1342,7 +1343,7 @@ def planets_mysql_env(mysql_container):
                     expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="MYSQL", expression="row_number() over (order by mass desc)")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
         )
     ))
     yield SlayerQueryEngine(storage=storage)
@@ -1397,21 +1398,21 @@ def mysql_derived_chain_env(mysql_container):
         SlayerDataset(
             name="b_tbl",
             data_source="testmysql",
-            sql_table="b_tbl",
+            source="b_tbl",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
                 DatasetField(name="foo_normalized", expression="foo_raw / 100.0", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
     ))
     run_sync(storage.save_dataset(
         SlayerDataset(
             name="a_tbl",
             data_source="testmysql",
-            sql_table="a_tbl",
+            source="a_tbl",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
                 DatasetField(name="b_id", expression="b_id", datatype=DataType.FLOAT),
                 DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
@@ -1420,7 +1421,7 @@ def mysql_derived_chain_env(mysql_container):
                     expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect="MYSQL", expression="a_tbl.bar / b_tbl.foo_normalized")]),
                     datatype=DataType.FLOAT,
                 ),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="b_tbl", from_columns=["b_id"], to_columns=["id"])],
         )
     ))
@@ -1489,15 +1490,15 @@ def _mysql_esc_storage(mysql_container, tmp_path_factory):
         run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
         run_sync(storage.save_dataset(SlayerDataset(
             name="esc",
-            sql_table="esc",
+            source="esc",
             data_source="testmysql",
             # Mode-A dataset filter with a {var} placeholder (escape="sql").
             filters=["status = '{v}'"],
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )))
         yield storage
     finally:
@@ -1633,9 +1634,9 @@ def _mysql_epoch_storage(mysql_container, tmp_path_factory):
             conn.close()
         storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("mysql_epoch")))
         run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
-        run_sync(storage.save_dataset(SlayerDataset(name="ep", sql_table="ep", data_source="testmysql", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="ts", datatype=DataType.DATETIME)])))
+        run_sync(storage.save_dataset(SlayerDataset(name="ep", source="ep", data_source="testmysql", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="ts", datatype=DataType.DATETIME)], primary_key=['id'])))
         yield storage
     finally:
         _drop_module_db(mysql_container, db_name)
@@ -2338,10 +2339,10 @@ def shifts_env(request: pytest.FixtureRequest) -> Iterator[SlayerQueryEngine]:
     storage = YAMLStorage(base_dir=tempfile.mkdtemp())
     run_sync(storage.save_datasource(datasource))
     for table in ("shifts", "long_shifts"):
-        run_sync(storage.save_dataset(SlayerDataset(name=table, sql_table=table, data_source="testmysql", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        run_sync(storage.save_dataset(SlayerDataset(name=table, source=table, data_source="testmysql", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="starts_at", datatype=DataType.TIME),
-            DatasetField(name="label", datatype=DataType.STRING)])))
+            DatasetField(name="label", datatype=DataType.STRING)], primary_key=['id'])))
     yield SlayerQueryEngine(storage=storage)
     _drop_module_db(container, db_name)
 
@@ -2520,7 +2521,7 @@ class TestMySQLSystemSchemas:
         finally:
             await client.aclose()
             client.close()
-        assert [d.sql_table for d in report.datasets] == ["SYS.t_upper"]
+        assert [d.source_table() for d in report.datasets] == ["SYS.t_upper"]
 
     @pytest.mark.parametrize("requested", ["INFORMATION_SCHEMA", "PERFORMANCE_SCHEMA"])
     async def test_a_system_schema_is_skipped_in_any_case(
@@ -2552,7 +2553,7 @@ def mysql_ci_container():
 
 
 def _shop_orders(sql_table: str, *, name: str = "orders") -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=sql_table, data_source="testmysql", fields=[
+    return SlayerDataset(name=name, source=ossie_spelling(sql_table, read="mysql"), data_source="testmysql", fields=[
         DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
     ])
@@ -2616,7 +2617,7 @@ class TestMySQLCaseInsensitiveNames:
         finally:
             await client.aclose()
             client.close()
-        assert [d.sql_table for d in report.datasets] == ["shop.orders"]
+        assert [d.source_table() for d in report.datasets] == ["shop.orders"]
         assert "shop" not in report.other_schemas
         assert await _mysql_validate(ci_shop, [_shop_orders("shop.orders")]) == []
 
@@ -2640,7 +2641,7 @@ class TestMySQLCaseInsensitiveNames:
         assert await storage.list_datasets(data_source=ci_shop.name) == ["orders"]
         stored = await storage.get_dataset("orders", data_source=ci_shop.name)
         assert stored is not None
-        assert stored.sql_table == "Shop.orders"
+        assert stored.source_table() == "Shop.orders"
         assert result.skipped == []
 
     @pytest.mark.parametrize("requested", ["SYS", "MYSQL"])

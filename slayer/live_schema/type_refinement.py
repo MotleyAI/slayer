@@ -18,12 +18,13 @@ import logging
 from slayer.core.enums import DataType, TypeKind, kind_of, stored_datatype
 from slayer.core.field_expression import stored_definition_text
 from slayer.core.models import DatasourceConfig, is_base_field_sql, physical_column_sql
+from slayer.core.source_names import looks_like_query, slayer_spelling
 from slayer.live_schema.introspect_utils import table_location
 from slayer.live_schema.schema_scope import UNREACHABLE, persisted_schema_ref, sql_table_location, table_schema_ref
 from slayer.sql.dialects.schema_names import persisted_schema_location
 from slayer.database import sqlite_introspect
 from slayer.database.client import ObjectNotFound, SqlClient
-from slayer.sql.dialects import dialect_for_ds_type
+from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.dialects.reflection import TableLocation
 
 
@@ -65,12 +66,23 @@ def _is_double(value: object) -> bool:
     return kind_of(stored_datatype(value)) in (TypeKind.DOUBLE, TypeKind.DECIMAL)
 
 
+def _dict_table(d: dict, *, dialect: SqlDialect | None = None) -> str | None:
+    """A dataset dict's table as SLayer's table-name rule spells it: its ``sql_table``, else a table ``source``."""
+    table = d.get("sql_table")
+    if isinstance(table, str) and table:
+        return table
+    source = d.get("source")
+    read = dialect.sqlglot_name if dialect is not None else None
+    if not isinstance(source, str) or not source.strip() or looks_like_query(source, read=read):
+        return None
+    return slayer_spelling(source, read=read, fold=dialect.unquoted_identifier if dialect is not None else str.lower)
+
+
 def has_refineable_fields(d: dict) -> bool:
     """Whether ``d`` is a table-backed dataset dict with a DOUBLE base field (refinement needs the datasource)."""
     if not isinstance(d, dict):
         return False
-    sql_table = d.get("sql_table")
-    if not isinstance(sql_table, str) or not sql_table:
+    if _dict_table(d) is None:
         return False
     fields = d.get("fields")
     if not isinstance(fields, list) or not fields:
@@ -87,8 +99,7 @@ def has_sqlite_widenable_fields(d: dict) -> bool:
     """Whether ``d`` is a table-backed dataset dict with an INT base field (SQLite widening; best-effort)."""
     if not isinstance(d, dict):
         return False
-    sql_table = d.get("sql_table")
-    if not isinstance(sql_table, str) or not sql_table:
+    if _dict_table(d) is None:
         return False
     fields = d.get("fields")
     if not isinstance(fields, list) or not fields:
@@ -214,7 +225,8 @@ async def _refine_one_field(
 async def _refine_dict_sqlite_probe(d: dict, datasource: DatasourceConfig, client: SqlClient) -> bool:
     """Probe-verified SQLite refinement of ``d`` in place: widen INT on non-integer storage, narrow DOUBLE
     only on certified integer storage; ``True`` when a field changed."""
-    sql_table = d["sql_table"]
+    sql_table = _dict_table(d, dialect=dialect_for_ds_type(datasource.type))
+    assert sql_table is not None
     fields = d["fields"]
     refineable: list[dict] = [
         c for c in fields
@@ -249,7 +261,8 @@ async def refine_dict_with_live_schema(d: dict, datasource: DatasourceConfig, cl
     if not has_refineable_fields(d):
         return False
 
-    sql_table = d["sql_table"]
+    sql_table = _dict_table(d, dialect=dialect_for_ds_type(datasource.type))
+    assert sql_table is not None
     fields = d["fields"]
     refinable: list[dict] = [
         c for c in fields

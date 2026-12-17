@@ -35,7 +35,7 @@ def _by(resp, key: str, value: str) -> dict:
 
 
 def _flags(dataset: SlayerDataset) -> dict:
-    return {c.name: (c.primary_key, c.unique) for c in dataset.fields}
+    return {c.name: (c.name in dataset.primary_key, [c.name] in dataset.unique_keys) for c in dataset.fields}
 
 
 C_BY_ID = {
@@ -187,11 +187,11 @@ class TestAggregateValuedGrainMember:
         await self._dataset(engine)
         host = SlayerDataset(
             name="two_ok", data_source="test",
-            sql="SELECT 1 AS id, 'ok' AS status UNION ALL SELECT 2 AS id, 'ok' AS status",
+            source="SELECT 1 AS id, 'ok' AS status UNION ALL SELECT 2 AS id, 'ok' AS status",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="status", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
             relationships=[DatasetRelationship(to="vm_ctot", from_columns=["status"], to_columns=["status"])],
         )
         await engine.storage.save_dataset(host, _validate=False)

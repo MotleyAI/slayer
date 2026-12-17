@@ -85,13 +85,13 @@ def test_partition_by_multi_column_parses_and_binds():
     a multi-field form binds to a multi-element ``partition_keys``."""
     # Build a dataset scope and bundle that has the needed fields.
     orders = SlayerDataset(
-        name="orders", data_source="prod", sql_table="orders",
+        name="orders", data_source="prod", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="channel", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     bundle = ResolvedSourceBundle(dialect="postgres", population=orders, referenced_datasets=[])
     scope = DatasetScope(population=orders)
@@ -113,11 +113,11 @@ def test_aggregation_eligibility_primary_key_rejected():
     """A sole primary-key field is restricted to the count family and
     ``min`` / ``max``; ``sum(id)`` raises ``AggregationNotAllowedError``."""
     orders = SlayerDataset(
-        name="orders", data_source="prod", sql_table="orders",
+        name="orders", data_source="prod", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     bundle = ResolvedSourceBundle(dialect="postgres", population=orders, referenced_datasets=[])
     scope = DatasetScope(population=orders)
@@ -133,11 +133,11 @@ def test_aggregation_eligibility_type_default_rejected():
     """A TEXT field rejects numeric aggregations (``avg`` / ``sum``)
     per the type-default whitelist."""
     orders = SlayerDataset(
-        name="orders", data_source="prod", sql_table="orders",
+        name="orders", data_source="prod", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     bundle = ResolvedSourceBundle(dialect="postgres", population=orders, referenced_datasets=[])
     scope = DatasetScope(population=orders)
@@ -186,16 +186,16 @@ def test_aggregation_eligibility_allowed_aggregations_whitelist():
     """An explicit ``allowed_aggregations`` whitelist overrides the
     type-default gate."""
     orders = SlayerDataset(
-        name="orders", data_source="prod", sql_table="orders",
+        name="orders", data_source="prod", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(
                 name="amount",
                 datatype=DataType.FLOAT,
                 # Tighter than the default DOUBLE whitelist; reject avg.
                 allowed_aggregations=frozenset({"sum", "max"}),
             ),
-        ],
+        ], primary_key=['id'],
     )
     bundle = ResolvedSourceBundle(dialect="postgres", population=orders, referenced_datasets=[])
     scope = DatasetScope(population=orders)
@@ -227,13 +227,13 @@ def test_double_star_kwargs_rejected():
 
 def _cyclic_bundle():
     a = SlayerDataset(
-        name="a", data_source="prod", sql_table="a",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="a", data_source="prod", source="a",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
         relationships=[DatasetRelationship(to="b", from_columns=["id"], to_columns=["id"])],
     )
     b = SlayerDataset(
-        name="b", data_source="prod", sql_table="b",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="b", data_source="prod", source="b",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     )
     # ``a`` is also referenced so the walk back to it (over the inverted edge)
     # resolves and the cycle guard — not a missing-target error — fires.
@@ -298,21 +298,21 @@ async def engine() -> AsyncIterator[SlayerQueryEngine]:
     )
     await storage.save_dataset(
         SlayerDataset(
-            name="customers", sql_table="customers", data_source="prod",
+            name="customers", source="customers", data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="region", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
     )
     await storage.save_dataset(
         SlayerDataset(
-            name="orders", sql_table="orders", data_source="prod",
+            name="orders", source="orders", data_source="prod",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="customer_id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             ],

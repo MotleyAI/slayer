@@ -286,9 +286,9 @@ class TestCanonicalName:
 
 class TestTyping:
     def test_over_an_untyped_original_is_opaque_like_its_producer_slot(self) -> None:
-        dataset = SlayerDataset(name="invoices", sql_table="invoices", data_source="test", fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-            DatasetField(name="account_id", datatype=DataType.STRING), DatasetField(name="fee", datatype=None)])
+        dataset = SlayerDataset(name="invoices", source="invoices", data_source="test", fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="account_id", datatype=DataType.STRING), DatasetField(name="fee", datatype=None)], primary_key=['id'])
         scope = DatasetScope(population=dataset)
         bundle = ResolvedSourceBundle(dialect="duckdb", population=dataset, referenced_datasets=[])
         original = AggregateKey(source=FieldKey(leaf="fee"), agg="max")

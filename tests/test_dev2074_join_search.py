@@ -34,14 +34,14 @@ def _m(
     default_time_dimension: str | None = None,
 ) -> SlayerDataset:
     cols = [
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        DatasetField(name="id", datatype=DataType.INTEGER),
         DatasetField(name="fk", datatype=DataType.INTEGER),
         DatasetField(name="fk2", datatype=DataType.INTEGER),
         DatasetField(name="grp", datatype=DataType.STRING),
         *(extra or []),
     ]
     return SlayerDataset(
-        name=name, data_source="ds", sql_table=name, fields=cols, relationships=relationships or [],
+        name=name, data_source="ds", source=name, fields=cols, primary_key=['id'], relationships=relationships or [],
         default_time_dimension=default_time_dimension,
     )
 

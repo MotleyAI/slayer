@@ -80,7 +80,7 @@ def _tables(zone: Optional[str]) -> list[Table]:
 def _orders(name: str = "orders", *, join_on: str = "ordered_at", time_dimension: str = "ordered_at",
             field_zones: Optional[dict[str, str]] = None) -> SlayerDataset:
     return SlayerDataset(
-        name=name, sql_table="orders", data_source=DS, default_time_dimension=time_dimension,
+        name=name, source="orders", data_source=DS, default_time_dimension=time_dimension,
         fields=[*orders_fields(field_zones=field_zones),
                 field("ordered_derived", DataType.DATETIME, expression="coalesce(ordered_at, ordered_at)")],
         metrics=[DatasetMetric(name="latest", expression="max(ordered_at)")],
@@ -90,7 +90,7 @@ def _orders(name: str = "orders", *, join_on: str = "ordered_at", time_dimension
 
 def _items() -> SlayerDataset:
     return SlayerDataset(
-        name="items", sql_table="items", data_source=DS,
+        name="items", source="items", data_source=DS,
         fields=[field("id", DataType.INTEGER, primary_key=True), field("order_id", DataType.INTEGER)],
         relationships=[DatasetRelationship(to="orders", from_columns=["order_id"], to_columns=["id"])],
     )

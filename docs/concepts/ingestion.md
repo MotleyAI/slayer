@@ -43,12 +43,12 @@ Tables with no FK references use their plain table name with no relationships.
 
 SLayer introspects each table's column types and generates a dataset:
 
-- **One `DatasetField`** per non-joined column on the source table — name, `datatype` inferred from the database (`String` / `Integer` / `Decimal` / `Float` / `Boolean` / `Date` / `DateTime` / `DateTimeTz` — `Decimal` for an exact numeric and `DateTimeTz` for a column holding instants (a zoned timestamp, BigQuery and MySQL `TIMESTAMP`, ClickHouse `DateTime` / `DateTime64` naming a zone; a re-ingest re-types a stored `DateTime` field over one) — or `Opaque` for a type SLayer can only store and display), `primary_key=True` for PKs. Whether each field is used as a group-by dimension or as an aggregation source is decided per query; a [list field](filters.md#list-fields) has rules of its own.
+- **One `DatasetField`** per non-joined column on the source table — name, `datatype` inferred from the database (`String` / `Integer` / `Decimal` / `Float` / `Boolean` / `Date` / `DateTime` / `DateTimeTz` — `Decimal` for an exact numeric and `DateTimeTz` for a column holding instants (a zoned timestamp, BigQuery and MySQL `TIMESTAMP`, ClickHouse `DateTime` / `DateTime64` naming a zone; a re-ingest re-types a stored `DateTime` field over one) — or `Opaque` for a type SLayer can only store and display). The table's primary key becomes the dataset's `primary_key`. Whether each field is used as a group-by dimension or as an aggregation source is decided per query; a [list field](filters.md#list-fields) has rules of its own.
 - **List columns** become `datatype: Array` with their `element_type`: Postgres `T[]`, BigQuery `REPEATED T` / `ARRAY<T>`, DuckDB `T[]` / `LIST`, ClickHouse `Array(T)` (`Nullable` / `LowCardinality` unwrapped), Trino `array(T)` and Snowflake `ARRAY(T)`; a nested list or a list of records gets `element_type: UNKNOWN`, and a Snowflake `ARRAY` without a declared element type has it inferred from the stored elements.
 - **`db_type`** keeps the raw database type where `datatype` loses information (`Opaque`, exact `NUMERIC` / `DECIMAL`, JSON, zoned timestamps, lists); a native JSON column is read natively only when it is recorded, so a dataset written by hand without it reads the field as `TEXT`.
 - **Column and table comments** stored in the database become `DatasetField.description` and `SlayerDataset.description` (see [Comments and descriptions](#comments-and-descriptions) below).
-- **`unique=True`** for columns that alone form a `UNIQUE` constraint or unique index. PK columns are not stamped redundantly — a sole `primary_key` already implies uniqueness. Composite uniqueness is evaluated per key-set during relationship-cardinality inference rather than being flattened onto individual fields.
-- **`enforced_keys`** lists the primary key and each unique field when the database enforces them (Postgres, MySQL/MariaDB, SQLite, SQL Server, Oracle, DuckDB), so joins onto those keys are [trusted](datasets.md#trusted-relationships). Partial and expression unique indexes never count. Snowflake, BigQuery, Redshift, Databricks, ClickHouse and Trino record none, since their constraints are informational.
+- **`unique_keys`** lists each unconditional `UNIQUE` constraint or unique index, of one column or several, other than the primary key. A composite unique key proves a relationship onto all its columns to-one, as the primary key does.
+- **`enforced_keys`** lists the primary key and each unique key when the database enforces them (Postgres, MySQL/MariaDB, SQLite, SQL Server, Oracle, DuckDB), so joins onto those keys are [trusted](datasets.md#trusted-relationships). Partial and expression unique indexes never count. Snowflake, BigQuery, Redshift, Databricks, ClickHouse and Trino record none, since their constraints are informational.
 - On DuckDB (1.1 or later), columns and keys (primary, foreign, `UNIQUE`, unique indexes over plain columns) are read from DuckDB's own catalog (`duckdb_columns()`, `duckdb_constraints()`, `duckdb_indexes()`); a key that cannot be read on any database is logged as a warning and the table is ingested without it.
 - **A column literally named `count`** is renamed to `count_col` to avoid clashing with the always-available `count(<dataset>.*)`.
 - **No auto-generated `metrics`** — `SlayerDataset.metrics` is the named-expression library and stays empty after ingestion. You can add named expressions later via the API/MCP if you want named shortcuts (`"orders.aov"`).
@@ -57,7 +57,7 @@ SLayer introspects each table's column types and generates a dataset:
 
 FK columns from referenced tables are excluded from the source dataset to avoid redundancy — they're reachable via the relationship graph as `customers.id` etc.
 
-All datasets use `sql_table` (the source table) plus `relationships` (direct FK relationships only, storing source/target column pairs). Multi-hop JOINs are resolved dynamically at query time by walking the relationship graph. A **composite** foreign key becomes a single relationship carrying all of its column pairs, not one relationship per column.
+All datasets use a table `source` plus `relationships` (direct FK relationships only, storing source/target column pairs). Multi-hop JOINs are resolved dynamically at query time by walking the relationship graph. A **composite** foreign key becomes a single relationship carrying all of its column pairs, not one relationship per column.
 
 Each FK relationship also gets a structural [`cardinality`](datasets.md#relationship-cardinality) guess from the key constraints alone (no data is read): `many_to_one` by default, upgrading to `one_to_one` when the source key is itself unique. A side counts as unique only when some PK/unique key-set is a subset of the join key — if `(a)` is unique then `(a, b)` is too, but a constraint on `(a, b)` does not make `(a)` unique. When the target key cannot be *verified* unique from its constraints, cardinality is left unset rather than guessed. To infer it from the data instead, run `slayer validate-datasets --cardinality`.
 
@@ -111,11 +111,11 @@ Already-persisted v7 SQLite datasets with the wrong `Integer` type are **not** a
 ## Schema scope
 
 By default `slayer ingest` covers only the connection's **default schema**, and
-that schema's tables stay unqualified (`sql_table: orders`). To reach other
+that schema's tables stay unqualified (`source: orders`). To reach other
 schemas, pass their names or ask for all of them:
 
 - `--schema a,b` (or `schemas=["a","b"]`) — ingest the named schemas. A single
-  name always qualifies `sql_table`, written by SLayer's identifier rule
+  name always qualifies the `source`, written by Ossie's identifier rule
   (`--schema public` → `public.orders`); across several schemas the default one stays bare and only
   the non-default siblings are prefixed (`analytics.orders`). A name that is not a plain identifier is quoted
   (`sales."order items"`, `"sales.v2".orders`).
@@ -159,13 +159,13 @@ reported under `skipped` (labelled `schema.table` when more than one schema was
 scanned). Columns, primary keys, and comments are always read from the winning
 table's own schema, never unioned across same-named twins. `sanitize_dataset_name`
 survives only as a re-ingest fallback-matching spelling: a stored old-world
-sanitized dataset (`a_b`) whose `sql_table` points at the live `a__b` is still
+sanitized dataset (`a_b`) whose `source` names the live `a__b` is still
 matched to it, so re-ingest updates it in place (stored name wins).
 
 `datasources create --schema X` persists `X` as the datasource's
 `schema_name`, so later bare `slayer ingest` runs keep using it; `--all-schemas`
 persists no default schema. A dataset that was ingested before qualification
-existed (stored bare) is **self-healed** to its qualified `sql_table` on the
+existed (stored bare) is **self-healed** to its qualified `source` on the
 next re-ingest when that is unambiguous — but a bare dataset that names a real
 default-schema table is never repointed at a non-default twin.
 
@@ -395,7 +395,7 @@ Ingest-on-startup: N/M datasources ingested (K failed: name1, name2)
 `slayer ingest` (and every other ingesting entry point: `slayer datasources create --ingest`, MCP `ingest_datasource` and `create_datasource`, REST `/ingest`, the startup ingest) is idempotent by default — re-runs are safe. For each in-scope live table:
 
 - **No persisted dataset with that name** → ingest from scratch via the path above.
-- **Existing `sql_table`-mode dataset** → append new fields and relationships from the live schema. Existing user metadata is **never** overwritten — `description`, `label`, `format`, `meta`, and `allowed_aggregations` are preserved verbatim. The only in-place updates are strictly additive gap-fills: a relationship's `cardinality` is set only when it is currently unset (a value you chose is never replaced), a field's `unique` is only ever turned on, never off, a dataset with no primary key takes the live one (a key you set is never changed), a missing enforced key is added (one is never removed; schema drift does that), and an **empty** `description` (field and dataset level) is filled from the live DB comment. Filling any of these is enough to trigger a save, so a re-ingest that adds no fields or relationships still persists newly-discovered metadata. Filled descriptions are reported per dataset (`DatasetAddition.described_fields`, `dataset_described`; the CLI prints `+descriptions: …`). Other metadata fills are reported as `metadata_changed` (`+key metadata`).
+- **Existing table-backed dataset** → append new fields and relationships from the live schema. Existing user metadata is **never** overwritten — `description`, `label`, `format`, `meta`, and `allowed_aggregations` are preserved verbatim. The only in-place updates are strictly additive gap-fills: a relationship's `cardinality` is set only when it is currently unset (a value you chose is never replaced), a missing unique key is added (one is never removed), a dataset with no primary key takes the live one (a key you set is never changed), a missing enforced key is added (one is never removed; schema drift does that), and an **empty** `description` (field and dataset level) is filled from the live DB comment. Filling any of these is enough to trigger a save, so a re-ingest that adds no fields or relationships still persists newly-discovered metadata. Filled descriptions are reported per dataset (`DatasetAddition.described_fields`, `dataset_described`; the CLI prints `+descriptions: …`). Other metadata fills are reported as `metadata_changed` (`+key metadata`).
 - **Existing `sql`-mode or query-backed dataset with the matching name** → skipped by the merge, since those are user-authored; the only change re-ingestion makes to an `sql`-mode dataset is the list re-type below.
 
 With the default YAML storage, two live tables whose quoted names differ only by letter case (`"Orders"` vs `orders`) cannot both be persisted — dataset names collide as filenames on macOS / Windows, so the save is rejected (`IdCollisionError`). The first table wins; the second surfaces as a per-dataset entry in `IdempotentIngestResult.errors` (or a per-dataset message on the CLI / MCP paths) without aborting the rest of the ingest. SQLite storage persists both.
@@ -411,4 +411,4 @@ After validation, every ingest also refreshes the search corpus for the touched 
 
 Both refreshes are best-effort: per-entity runtime failures land in `IdempotentIngestResult.errors` as friendly strings, never aborting ingestion. When the `advanced_search` extra is not installed or no API key is configured for the active embedding model, the embedding pass is silently skipped — the user-visible signal lives on the next `search` response.
 
-`include_tables` / `exclude_tables` constrain the additive pass plus the `sql_table`-mode subset of validation: a `sql_table`-mode dataset whose table is excluded is left out of both. `sql`-mode and query-backed datasets in the same datasource are still passed through `validate_datasets` regardless of the table filter — they are not tied to a specific table name. Run `validate_datasets` directly (no `--include`/`--exclude`) to validate only those modes.
+`include_tables` / `exclude_tables` constrain the additive pass plus the table-backed subset of validation: a table-backed dataset whose table is excluded is left out of both. SQL-backed and query-backed datasets in the same datasource are still passed through `validate_datasets` regardless of the table filter — they are not tied to a specific table name. Run `validate_datasets` directly (no `--include`/`--exclude`) to validate only those modes.

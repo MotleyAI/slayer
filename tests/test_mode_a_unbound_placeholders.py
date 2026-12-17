@@ -31,7 +31,7 @@ from tests._field_builders import native
 
 QUOTED = {"filters": ["region = '{region}'"]}
 BARE = {"filters": ["region = {region}"]}
-MODEL_SQL = {"sql_table": None, "sql": "SELECT * FROM customers WHERE region = '{region}'"}
+MODEL_SQL = {"source": "SELECT * FROM customers WHERE region = '{region}'"}
 NO_VARIABLES = [None, {"other": 1}]
 BOTH = ("SQLITE", "DUCKDB")
 
@@ -298,13 +298,13 @@ async def test_a_model_with_an_undefaulted_placeholder_still_saves(backend: str)
         saved, saved_eu = await eng.storage.get_dataset("customers"), await eng.storage.get_dataset("eu_customers")
     assert saved is not None
     assert saved_eu is not None
-    assert (saved.filters, saved_eu.sql) == (QUOTED["filters"], MODEL_SQL["sql"])
+    assert (saved.filters, saved_eu.source_query()) == (QUOTED["filters"], MODEL_SQL["source"])
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_a_placeholder_in_a_non_literal_position_is_still_refused_at_save(backend: str) -> None:
     async with seed_engine(backend) as eng:
-        anywhere = customers(name="anywhere", sql_table=None, sql="SELECT * FROM {table}")
+        anywhere = customers(name="anywhere", source="SELECT * FROM {table}")
         with pytest.raises(ValueError, match="variables supply literal values"):
             await eng.save_dataset(anywhere)
 

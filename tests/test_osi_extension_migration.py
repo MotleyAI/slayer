@@ -1,4 +1,4 @@
-"""SlayerModel 22→23: stored Ossie foreign extensions move to ``osi_nonportable_extensions`` with object data."""
+"""SlayerModel 22→23: stored Ossie foreign extensions move to ``nonportable_extensions`` with object data."""
 
 import copy
 from pathlib import Path
@@ -10,7 +10,6 @@ import yaml
 from slayer.core.models import SlayerDataset
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._dev2698_fixtures import ai
 
 OLD, NEW = "osi_custom_extensions", "osi_nonportable_extensions"
 LOCATIONS = ["model", "column", "measure", "join", "semantic_model"]
@@ -35,11 +34,15 @@ def _owner(doc: dict[str, Any], location: str) -> dict[str, Any]:
             "semantic_model": doc}[location]
 
 
-def _meta(dataset: SlayerDataset, location: str) -> dict[str, Any]:
+def _entity(dataset: SlayerDataset, location: str) -> Any:
     owner: Any = {"model": dataset, "semantic_model": dataset, "column": dataset.get_field("amount"),
                   "measure": dataset.get_metric("revenue"), "join": dataset.relationships[0]}[location]
     assert owner is not None
-    return owner.meta or {}
+    return owner
+
+
+def _meta(dataset: SlayerDataset, location: str) -> dict[str, Any]:
+    return _entity(dataset, location).meta or {}
 
 
 def _entries_meta(location: str, entries: Any) -> dict[str, Any]:
@@ -56,7 +59,8 @@ def _migrated(location: str, entries: Any) -> Any:
         assert "custom_extensions" not in semantic
         return semantic.get("nonportable_extensions")
     assert OLD not in meta
-    return meta.get(NEW)
+    assert NEW not in meta
+    return _entity(model, location).nonportable_extensions
 
 
 def test_version_reaches_23() -> None:
@@ -106,10 +110,9 @@ def test_non_list_value_untouched(value: Any) -> None:
 def test_other_meta_kept() -> None:
     model = SlayerDataset.model_validate(_doc({OLD: [{"vendor_name": "A", "data": "{}"}], "osi_ai_context": {"x": 1},
                                              "owner": "finance"}, location="measure"))
-    assert _meta(model, "measure") == {NEW: [{"vendor_name": "A", "data": {}}], "owner": "finance"}
-    revenue = model.get_metric("revenue")
-    assert revenue is not None
-    assert ai(revenue) == {"x": 1}
+    assert _meta(model, "measure") == {"owner": "finance"}
+    measure = _entity(model, "measure")
+    assert (measure.nonportable_extensions, measure.ai_context) == ([{"vendor_name": "A", "data": {}}], {"x": 1})
 
 
 def test_current_version_document_untouched() -> None:
@@ -127,4 +130,5 @@ async def test_stored_model_upgraded_on_load(tmp_path: Path) -> None:
     model = await storage.get_dataset("orders", data_source="osids")
     assert model is not None
     assert model.version == CURRENT_VERSIONS["SlayerModel"]
-    assert _meta(model, "column") == {NEW: [{"vendor_name": "ACME", "data": {"k": 1}}]}
+    assert _meta(model, "column") == {}
+    assert _entity(model, "column").nonportable_extensions == [{"vendor_name": "ACME", "data": {"k": 1}}]

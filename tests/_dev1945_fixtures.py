@@ -39,10 +39,10 @@ UNPARSEABLE_SQL = ")((( bad"
 
 def orders_dataset(*, default: Optional[str] = None) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension=default,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
@@ -56,7 +56,7 @@ def orders_dataset(*, default: Optional[str] = None) -> SlayerDataset:
             DatasetField(name="bad_ts", datatype=DataType.DATETIME, expression=ExpressionObject(nonportable_dialects=[DialectEntry(dialect=d, expression=UNPARSEABLE_SQL) for d in ("DUCKDB", "SQLITE")])),
             # Derived across the proven hop.
             DatasetField(name="cust_signup", datatype=DataType.DATETIME, expression="customers.signup_at"),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="line_items", from_columns=["id"], to_columns=["order_id"]),
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
@@ -66,15 +66,15 @@ def orders_dataset(*, default: Optional[str] = None) -> SlayerDataset:
 
 def line_items_dataset(*, default: Optional[str] = None) -> SlayerDataset:
     return SlayerDataset(
-        name="line_items", sql_table="line_items", data_source="test",
+        name="line_items", source="line_items", data_source="test",
         default_time_dimension=default,
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="qty", datatype=DataType.FLOAT),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
             DatasetField(name="sh_ts", datatype=DataType.DATETIME, expression="shipments.shipped_at"),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="shipments", from_columns=["id"], to_columns=["line_item_id"]),
         ],
@@ -83,22 +83,22 @@ def line_items_dataset(*, default: Optional[str] = None) -> SlayerDataset:
 
 def shipments_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="shipments", sql_table="shipments", data_source="test",
+        name="shipments", source="shipments", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="line_item_id", datatype=DataType.INTEGER),
             DatasetField(name="shipped_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 
 def customers_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="signup_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 

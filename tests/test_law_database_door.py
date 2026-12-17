@@ -170,7 +170,7 @@ async def _gateway_engine(tmp_path: Path, *, datasource: DatasourceConfig,
 class TestListPathsUseTheEngineClient:
     async def test_re_type_on_re_ingest(self, tmp_path: Path) -> None:
         ds = _lists_datasource(tmp_path)
-        stale = SlayerDataset(name="contractors", sql_table="contractors", data_source=LIST_DS, fields=[
+        stale = SlayerDataset(name="contractors", source="contractors", data_source=LIST_DS, fields=[
             DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="skills", datatype=DataType.STRING, description="Skills")])
         engine, _factory = await _gateway_engine(tmp_path, datasource=ds, datasets=[stale])
         try:
@@ -190,7 +190,7 @@ class TestListPathsUseTheEngineClient:
 
     async def test_list_profiling(self, tmp_path: Path) -> None:
         ds = _lists_datasource(tmp_path)
-        model = SlayerDataset(name="contractors", sql_table="contractors", data_source=LIST_DS, fields=[
+        model = SlayerDataset(name="contractors", source="contractors", data_source=LIST_DS, fields=[
             DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="skills", datatype=DataType.ARRAY, element_type=DataType.STRING)])
         engine, factory = await _gateway_engine(tmp_path, datasource=ds, datasets=[model])
@@ -210,7 +210,7 @@ class TestListPathsUseTheEngineClient:
 
     async def test_sql_mode_cursor_typing(self, tmp_path: Path) -> None:
         ds = _lists_datasource(tmp_path)
-        model = SlayerDataset(name="picked", sql="SELECT id, skills FROM contractors", data_source=LIST_DS, fields=[
+        model = SlayerDataset(name="picked", source="SELECT id, skills FROM contractors", data_source=LIST_DS, fields=[
             DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="skills", datatype=DataType.ARRAY, element_type=DataType.STRING)])
         engine, factory = await _gateway_engine(tmp_path, datasource=ds, datasets=[model])

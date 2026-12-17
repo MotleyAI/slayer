@@ -52,16 +52,16 @@ TABLES = (ORDERS, ORDER_ITEMS, POINTS)
 
 def orders_dataset(*, aggregations: Iterable[Aggregation] = (), metrics: Iterable[DatasetMetric] = ()) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="region", datatype=DataType.STRING),
             DatasetField(name="qty", datatype=DataType.INTEGER),
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="is_paid", datatype=DataType.BOOLEAN),
             DatasetField(name="order_date", datatype=DataType.DATE),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="order_items", from_columns=["id"], to_columns=["order_id"],
                                            cardinality=RelationshipCardinality.ONE_TO_MANY)],
         aggregations=list(aggregations), metrics=list(metrics),
@@ -70,18 +70,18 @@ def orders_dataset(*, aggregations: Iterable[Aggregation] = (), metrics: Iterabl
 
 def order_items_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="order_items", sql_table="order_items", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="order_items", source="order_items", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="order_id", datatype=DataType.INTEGER),
-                DatasetField(name="product", datatype=DataType.STRING)],
+                DatasetField(name="product", datatype=DataType.STRING)], primary_key=['id'],
     )
 
 
 def points_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="points", sql_table="points", data_source="test",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="x", datatype=DataType.INTEGER)],
+        name="points", source="points", data_source="test",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="x", datatype=DataType.INTEGER)], primary_key=['id'],
     )
 
 

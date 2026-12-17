@@ -18,7 +18,7 @@ from tests._dev2698_fixtures import ai
 def _dataset_with_relationship() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="testds",
         fields=[DatasetField(name="customer_id", datatype=DataType.INTEGER)],
         relationships=[

@@ -48,9 +48,9 @@ def dialect(request):
 
 def _catalog() -> FacadeCatalog:
     orders = SlayerDataset(
-        name="orders", data_source="jaffle", sql_table="orders",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="status", datatype=DataType.STRING)],
+        name="orders", data_source="jaffle", source="orders",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="status", datatype=DataType.STRING)], primary_key=['id'],
     )
     return build_catalog(datasets_by_datasource={"jaffle": [orders]})
 

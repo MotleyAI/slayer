@@ -307,7 +307,7 @@ async def test_a_spliced_backing_query_looks_up_what_it_reports(
     ('sum(iif("{x}" = 1, amount, 0))', []),
 ], ids=["looked-up", "doubled-brace", "digit-braces", "quoted-identifier"])
 def test_saved_measure_formula_demand(formula: str, required: list[str]) -> None:
-    model = SlayerDataset(name="m", sql_table="orders", data_source="test", fields=orders_fields(),
+    model = SlayerDataset(name="m", source="orders", data_source="test", fields=orders_fields(),
                         metrics=[DatasetMetric(name="v", expression=formula)])
     assert dataset_skeleton_fields(dataset=model)["variables"]["required"] == required
 

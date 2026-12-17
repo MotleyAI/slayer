@@ -587,9 +587,9 @@ async def test_a_refused_query_backed_move_writes_nothing(tmp_path: Path) -> Non
     async with owned_query_engine(storage=storage, datasources=[shop, other]) as engine:
         await engine.ingest_idempotent(shop)
         await storage.save_dataset(SlayerDataset.model_validate({
-            "name": "lines", "sql_table": "orders", "data_source": "other",
-            "fields": [{"name": "order_id", "primary_key": True, "datatype": "Integer"},
-                       {"name": "amount", "datatype": "Float"}]}))
+            "name": "lines", "source": "orders", "data_source": "other",
+            "fields": [{"name": "order_id", "datatype": "Integer"},
+                       {"name": "amount", "datatype": "Float"}], "primary_key": ['order_id']}))
         await engine.save_dataset(_by_order("orders"))
         await storage.save_ontology_text(name="shop", text=SHOP_ONTOLOGY)
         await storage.save_ontology_mapping_text(data_source=DS, name="shop_mapping",

@@ -20,6 +20,14 @@ class AIContextObject(BaseModel):
     synonyms: list[str] | None = None
     examples: list[str] | None = None
 
+    def __eq__(self, other: object) -> bool:
+        """Equal to another context of the same content, or to the mapping Ossie writes for it."""
+        if isinstance(other, dict):
+            return ai_context_data(self) == other
+        return super().__eq__(other)
+
+    __hash__ = None  # type: ignore[assignment]
+
 
 AIContext = str | AIContextObject
 

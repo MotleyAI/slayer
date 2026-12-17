@@ -64,7 +64,7 @@ async def _idempotent(ds: DatasourceConfig, storage: YAMLStorage, **scope: Any) 
 
 
 def _sql_tables(report: IngestionScanReport) -> dict[str, str | None]:
-    return {d.name: d.sql_table for d in report.datasets}
+    return {d.name: d.source_table() for d in report.datasets}
 
 
 async def _stored_tables(storage: YAMLStorage, ds: DatasourceConfig) -> set[str]:
@@ -90,7 +90,7 @@ class TestQuotedDottedSchemaIsOneSchema:
         """Spec: models/table-names › A quoted dotted schema is one schema on every database."""
         ds = duck_datasource(tmp_path / "db")
         dataset = await check_ingests_and_answers(ds, storage_dir=str(tmp_path / "store"), scope=["--schema", QUOTED])
-        assert dataset.sql_table == '"sales.v1".orders'
+        assert dataset.source_table() == '"sales.v1".orders'
 
     async def test_sqlite_cli(self, tmp_path: Path) -> None:
         db = sqlite_attached(tmp_path / "db")
@@ -243,7 +243,7 @@ class TestDottedSchemaIngested:
         await storage.save_datasource(ds)
         stored = 'memory."sales.v1".orders'
         await storage.save_dataset(SlayerDataset(
-            name="orders", sql_table=stored, data_source="ds",
+            name="orders", source=stored, data_source="ds",
             fields=[DatasetField(name="id", expression="id", datatype=DataType.INTEGER)],
         ))
         result = await _idempotent(ds, storage, schemas=[QUOTED])
@@ -253,7 +253,7 @@ class TestDottedSchemaIngested:
         assert result.skipped == []
         kept = await storage.get_dataset("orders", data_source="ds")
         assert kept is not None
-        assert kept.sql_table == stored
+        assert kept.source_table() == stored
         assert {"customer_id", "code", "amount"} <= {f.name for f in kept.fields}
         assert [d.name for d in await stored_datasets(storage, ds=ds) if "orders" in d.name and d.name != "orders_v"] \
             == ["orders"]

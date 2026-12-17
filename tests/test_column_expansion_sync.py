@@ -21,9 +21,9 @@ def _dataset_a() -> SlayerDataset:
     return SlayerDataset(
         name="A",
         data_source="ds",
-        sql_table="A",
+        source='"A"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="bar", expression="bar", datatype=DataType.FLOAT),
             DatasetField(name="b_id", expression="b_id", datatype=DataType.INTEGER),
             DatasetField(name="raw_a", expression="raw_a", datatype=DataType.FLOAT),
@@ -32,7 +32,7 @@ def _dataset_a() -> SlayerDataset:
             DatasetField(name="c2", expression="A.c1 * 2", datatype=DataType.FLOAT),
             # Cross-dataset derived ref into B's derived field.
             DatasetField(name="ratio", expression="A.bar / B.foo_normalized", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="B", from_columns=["b_id"], to_columns=["id"])],
     )
 
@@ -41,12 +41,12 @@ def _dataset_b() -> SlayerDataset:
     return SlayerDataset(
         name="B",
         data_source="ds",
-        sql_table="B",
+        source='"B"',
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="foo_raw", expression="foo_raw", datatype=DataType.FLOAT),
             DatasetField(name="foo_normalized", expression="foo_raw / 100.0", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -96,7 +96,7 @@ def test_cycle_raises_column_cycle_error() -> None:
     cyclic = SlayerDataset(
         name="C",
         data_source="ds",
-        sql_table="C",
+        source='"C"',
         fields=[
             DatasetField(name="x", expression="x", datatype=DataType.FLOAT),
             DatasetField(name="c1", expression="C.c2 + 1", datatype=DataType.FLOAT),

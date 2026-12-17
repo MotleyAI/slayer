@@ -142,7 +142,7 @@ def keyless(datasets: list[SlayerDataset], *, name: str) -> list[SlayerDataset]:
     """``datasets`` with ``name`` stripped of its primary key."""
     for ds in datasets:
         if ds.name == name:
-            ds.fields = [f.model_copy(update={"primary_key": False}) for f in ds.fields]
+            ds.primary_key = []
     return datasets
 
 
@@ -216,16 +216,16 @@ def ranked_fanout_statements() -> list[str]:
 
 def ranked_fanout_datasets(*, keyed: bool = True) -> list[SlayerDataset]:
     accounts = SlayerDataset(
-        name="accounts", data_source="test", sql_table="accounts",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=keyed),
+        name="accounts", data_source="test", source="accounts",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="score", datatype=DataType.FLOAT),
-                DatasetField(name="ranked_at", datatype=DataType.DATETIME)],
+                DatasetField(name="ranked_at", datatype=DataType.DATETIME)], primary_key=['id'] if keyed else [],
     )
     events = SlayerDataset(
-        name="events", data_source="test", sql_table="events",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+        name="events", data_source="test", source="events",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="account_id", datatype=DataType.INTEGER),
-                DatasetField(name="kind", datatype=DataType.STRING)],
+                DatasetField(name="kind", datatype=DataType.STRING)], primary_key=['id'],
         relationships=[DatasetRelationship(to="accounts", from_columns=["account_id"], to_columns=["id"])],
     )
     return [events, accounts]
@@ -259,10 +259,10 @@ def list_axis_statements() -> list[str]:
 
 def list_axis_datasets(*, keyed: bool) -> list[SlayerDataset]:
     return [SlayerDataset(
-        name="members", data_source="test", sql_table="members",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=keyed),
+        name="members", data_source="test", source="members",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="score", datatype=DataType.FLOAT),
-                DatasetField(name="visits", datatype=DataType.ARRAY, element_type=DataType.DATETIME)],
+                DatasetField(name="visits", datatype=DataType.ARRAY, element_type=DataType.DATETIME)], primary_key=['id'] if keyed else [],
     )]
 
 

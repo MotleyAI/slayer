@@ -402,12 +402,12 @@ async def _build_tsql_engine(rows: list[dict]) -> tuple[SlayerQueryEngine, tempf
     await storage.save_datasource(ds)
     model = SlayerDataset(
         name="orders",
-        sql_table="orders_t",
+        source="orders_t",
         data_source="mssql",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
     engine = SlayerQueryEngine(storage=storage)
@@ -465,12 +465,12 @@ async def _build_labeled_tsql_engine(
     await storage.save_datasource(ds)
     model = SlayerDataset(
         name="orders",
-        sql_table="orders_t",
+        source="orders_t",
         data_source="mssql",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING, label="Order Status"),
-        ],
+        ], primary_key=['id'],
     )
     await storage.save_dataset(model)
     engine = SlayerQueryEngine(storage=storage)
@@ -529,14 +529,14 @@ async def _tsql_generate(query: SlayerQuery, dataset: SlayerDataset) -> str:
 
 def _orders_dataset_tsql() -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="total", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 

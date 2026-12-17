@@ -171,9 +171,9 @@ async def test_absent_keys_keep_a_field_metric_and_relationship(tmp_path: Path) 
 # --------------------------------------------------------------------------- #
 async def test_create_dataset_sets_ai_context_and_dimension() -> None:
     async with document_engine(documents=()) as engine:
-        await _ok(engine.storage, "create_dataset", name="orders", sql_table="orders", data_source=DS,
-                  ai_context=ORDERS_CONTEXT,
-                  fields=[{"name": "order_id", "primary_key": True},
+        await _ok(engine.storage, "create_dataset", name="orders", source="orders", data_source=DS,
+                  ai_context=ORDERS_CONTEXT, primary_key=["order_id"],
+                  fields=[{"name": "order_id"},
                           {"name": "amount", "datatype": "Float", "ai_context": AMOUNT_CONTEXT},
                           {"name": "status", "dimension": OPTED_OUT}],
                   metrics=[{"name": "revenue", "expression": "sum(amount)", "ai_context": "net of refunds"}])
@@ -227,8 +227,8 @@ LINK_CONTEXT = {"instructions": "billing customer"}
 
 
 def _body(name: str) -> dict[str, Any]:
-    return {"name": name, "sql_table": "orders", "data_source": DS, "ai_context": ORDERS_CONTEXT,
-            "fields": [{"name": "order_id", "primary_key": True}, {"name": "customer_id"},
+    return {"name": name, "source": "orders", "data_source": DS, "ai_context": ORDERS_CONTEXT, "primary_key": ["order_id"],
+            "fields": [{"name": "order_id"}, {"name": "customer_id"},
                        {"name": "amount", "datatype": "Float", "ai_context": AMOUNT_CONTEXT},
                        {"name": "status", "dimension": OPTED_OUT}],
             "metrics": [{"name": "revenue", "expression": "sum(amount)", "ai_context": REVENUE_CONTEXT}],

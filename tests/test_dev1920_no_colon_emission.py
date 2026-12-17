@@ -59,28 +59,28 @@ def _jaffle(*, configured: bool) -> list[SlayerDataset]:
         relationships.append(DatasetRelationship(to="stores", from_columns=["store_id"], to_columns=["id"],
                                                  join_type=JoinType.LEFT))
     orders = SlayerDataset(
-        name="orders", data_source="jaffle", sql_table="orders",
+        name="orders", data_source="jaffle", source="orders",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="store_id", datatype=DataType.INTEGER),
             DatasetField(name="revenue", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
         metrics=[DatasetMetric(name="aov", expression="sum(revenue) / count(*)", datatype=DataType.FLOAT)],
         relationships=relationships,
     )
     customers = SlayerDataset(
-        name="customers", data_source="jaffle", sql_table="customers",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="region", datatype=DataType.STRING)],
+        name="customers", data_source="jaffle", source="customers",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="region", datatype=DataType.STRING)], primary_key=['id'],
     )
     stores = SlayerDataset(
-        name="stores", data_source="jaffle", sql_table="stores",
+        name="stores", data_source="jaffle", source="stores",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="tax_rate", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     return [orders, customers, stores]
 

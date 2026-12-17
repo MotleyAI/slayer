@@ -18,7 +18,6 @@ from slayer.core.names import (
 from slayer.core.ossie_conformance import FilterReading, LiteralComparison, is_iso_temporal, read_filter
 from slayer.core.ossie_steps import ossie_step_directions
 from slayer.core.query import QueryDimension, QueryMetric, SlayerQuery, deprecated_inputs_of, query_stages
-from slayer.core.relationship_walker import unique_key_sets
 from slayer.core.semantic_model import MetricProblem, ModelScopedMetric
 from slayer.core.syntax import DottedRef, Ref, bind_variables, parse_expr
 from slayer.engine.population.inference import query_datasource
@@ -258,7 +257,7 @@ class _Model(BaseModel):
 
 def _steps(datasets: Mapping[str, SlayerDataset]) -> List[_Step]:
     def keyed(name: str, keys: Sequence[str]) -> bool:
-        return is_key_set_unique(key_fields=list(keys), unique_key_sets=unique_key_sets(datasets[name]))
+        return is_key_set_unique(key_fields=list(keys), unique_key_sets=datasets[name].key_sets)
 
     out = []
     for name, dataset in datasets.items():

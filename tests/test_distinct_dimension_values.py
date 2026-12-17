@@ -83,15 +83,15 @@ def _orders_dataset(
 ) -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="test_ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
         metrics=metrics or [],
         aggregations=aggregations or [],
         relationships=relationships or [],
@@ -101,13 +101,13 @@ def _orders_dataset(
 def _customers_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="test_ds",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="name", expression="name", datatype=DataType.STRING),
             DatasetField(name="region", expression="region", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -723,15 +723,15 @@ def _orders_slayer_dataset_for(data_source: str) -> SlayerDataset:
     aggregations per SLayer defaults but never used as such here."""
     return SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source=data_source,
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
-        ],
+        ], primary_key=['id'],
     )
 
 

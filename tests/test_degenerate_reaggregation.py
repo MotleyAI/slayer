@@ -55,9 +55,9 @@ EMPTIES = TableSpec(name="empties", columns=[("id", "INT"), ("amount", "DOUBLE")
 def _datasets() -> list[SlayerDataset]:
     customers, orders, items = shop_datasets()
     saved = [DatasetMetric(name="qty_peak", expression=f"max({CZ})"), DatasetMetric(name="qty_floor", expression=CZ)]
-    empties = SlayerDataset(name="empties", sql_table="empties", data_source=DS,
-                            fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                                    DatasetField(name="amount", datatype=DataType.FLOAT)])
+    empties = SlayerDataset(name="empties", source="empties", data_source=DS,
+                            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                                    DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'])
     return [customers, orders.model_copy(update={"metrics": [*orders.metrics, *saved]}), items, empties]
 
 

@@ -93,9 +93,7 @@ class TestFillsMetadataAndPersists:
 
         customers = await storage.get_dataset("customers", data_source="ds")
         assert customers is not None
-        email = next(c for c in customers.fields if c.name == "email")
-        idx = customers.fields.index(email)
-        customers.fields[idx] = email.model_copy(update={"unique": False})
+        customers.unique_keys = [k for k in customers.unique_keys if k != ["email"]]
         customers.enforced_keys = [k for k in customers.enforced_keys if k != ["email"]]  # a legacy store records none
         await storage.save_dataset(customers)
 
@@ -104,7 +102,7 @@ class TestFillsMetadataAndPersists:
         reloaded = await storage.get_dataset("customers", data_source="ds")
         assert reloaded is not None
         email = next(c for c in reloaded.fields if c.name == "email")
-        assert email.unique is True
+        assert [email.name] in reloaded.unique_keys
 
 
 class TestAdditiveContract:
@@ -135,9 +133,7 @@ class TestAdditiveContract:
         # User marked a field unique that has no DB constraint.
         customers = await storage.get_dataset("customers", data_source="ds")
         assert customers is not None
-        region = next(c for c in customers.fields if c.name == "region")
-        idx = customers.fields.index(region)
-        customers.fields[idx] = region.model_copy(update={"unique": True})
+        customers.unique_keys = [*customers.unique_keys, ["region"]]
         await storage.save_dataset(customers)
 
         await _ingest(datasource=ds, storage=storage)
@@ -145,7 +141,7 @@ class TestAdditiveContract:
         reloaded = await storage.get_dataset("customers", data_source="ds")
         assert reloaded is not None
         region = next(c for c in reloaded.fields if c.name == "region")
-        assert region.unique is True
+        assert [region.name] in reloaded.unique_keys
 
 
 class TestLegacyJoinTargetNormalisation:
@@ -214,11 +210,11 @@ class TestLegacyJoinTargetNormalisation:
         ds = DatasourceConfig(name="ds", type="sqlite", database=db)
         await storage.save_datasource(ds)
         await storage.save_dataset(SlayerDataset(
-            name="src", sql_table="src", data_source="ds",
+            name="src", source="src", data_source="ds",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="x", datatype=DataType.INTEGER),
-            ],
+            ], primary_key=['id'],
             relationships=[
                 # Matches the fresh relationship's pairs — this is the one to repair.
                 DatasetRelationship(to="a__b", from_columns=["x"], to_columns=["id"]),

@@ -220,19 +220,19 @@ def dev1748_datasets() -> List[SlayerDataset]:
     Returned host-first; ``[0]`` is the host and the rest are ``extra_datasets``.
     """
     regions = SlayerDataset(
-        name="regions", sql_table="regions", data_source="test",
+        name="regions", source="regions", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
             DatasetField(name="opened_at", datatype=DataType.DATETIME),
             DatasetField(name="population", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
     customers = SlayerDataset(
-        name="customers", sql_table="customers", data_source="test",
+        name="customers", source="customers", data_source="test",
         default_time_dimension="signup_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region_id", datatype=DataType.INTEGER),
             DatasetField(name="tier", datatype=DataType.STRING),
             DatasetField(name="spend", datatype=DataType.FLOAT),
@@ -248,22 +248,22 @@ def dev1748_datasets() -> List[SlayerDataset]:
                 name="deep_opened", datatype=DataType.DATETIME,
                 expression="regions.opened_at",
             ),
-        ],
+        ], primary_key=['id'],
         relationships=[DatasetRelationship(to="regions", from_columns=["region_id"], to_columns=["id"])],
     )
     order_tags = SlayerDataset(
-        name="order_tags", sql_table="order_tags", data_source="test",
+        name="order_tags", source="order_tags", data_source="test",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="order_id", datatype=DataType.INTEGER),
             DatasetField(name="name", datatype=DataType.STRING),
-        ],
+        ], primary_key=['id'],
     )
     orders = SlayerDataset(
-        name="orders", sql_table="orders", data_source="test",
+        name="orders", source="orders", data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
@@ -295,17 +295,17 @@ def dev1748_datasets() -> List[SlayerDataset]:
             DatasetField(
                 name="created_alias", datatype=DataType.DATETIME, expression="created_at",
             ),
-        ],
+        ], primary_key=['id'],
         relationships=[
             DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"]),
             DatasetRelationship(to="order_tags", from_columns=["id"], to_columns=["order_id"]),
         ],
     )
     empty_orders = SlayerDataset(
-        name="empty_orders", sql_table="empty_orders", data_source="test",
+        name="empty_orders", source="empty_orders", data_source="test",
         default_time_dimension="created_at",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="customer_id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING),
             DatasetField(name="created_at", datatype=DataType.DATETIME),
@@ -315,7 +315,7 @@ def dev1748_datasets() -> List[SlayerDataset]:
                 name="big_amount", datatype=DataType.FLOAT, expression="amount",
                 filter=f"amount > {BIG_AMOUNT_THRESHOLD}",
             ),
-        ],
+        ], primary_key=['id'],
     )
     return [orders, customers, regions, order_tags, empty_orders]
 

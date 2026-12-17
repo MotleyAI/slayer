@@ -28,7 +28,7 @@ from tests._engine_helpers import owned_query_engine
 
 
 def _orders(sql_table: str, *, name: str = "orders", extra: list[DatasetField] | None = None) -> SlayerDataset:
-    return SlayerDataset(name=name, sql_table=sql_table, data_source="ds", fields=[
+    return SlayerDataset(name=name, source=sql_table, data_source="ds", fields=[
         DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="customer_id", expression="customer_id", datatype=DataType.INTEGER),
         DatasetField(name="code", expression="code", datatype=DataType.STRING),
@@ -38,7 +38,7 @@ def _orders(sql_table: str, *, name: str = "orders", extra: list[DatasetField] |
 
 
 def _in_main(sql_table: str) -> SlayerDataset:
-    return SlayerDataset(name="in_main", sql_table=sql_table, data_source="ds",
+    return SlayerDataset(name="in_main", source=sql_table, data_source="ds",
                          fields=[DatasetField(name="x", expression="x", datatype=DataType.INTEGER)])
 
 

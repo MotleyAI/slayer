@@ -1,6 +1,8 @@
 version: 32
 name: stores
-sql_table: stores
+source: stores
+primary_key:
+- id
 source_kind: table
 query_variables: {}
 data_source: jaffle_shop
@@ -8,31 +10,23 @@ fields:
 - name: id
   expression: id
   datatype: String
-  primary_key: true
-  unique: false
   label: Store ID
   hidden: false
 - name: name
   expression: name
   datatype: String
-  primary_key: false
-  unique: false
   description: Store name.
   label: Store
   hidden: false
 - name: opened_at
   expression: opened_at
   datatype: Date
-  primary_key: false
-  unique: false
   description: When the store opened.
   label: Opened
   hidden: false
 - name: tax_rate
   expression: tax_rate
   datatype: Float
-  primary_key: false
-  unique: false
   description: Local sales-tax rate.
   label: Tax Rate
   hidden: false
@@ -42,8 +36,6 @@ fields:
 - name: region_id
   expression: region_id
   datatype: String
-  primary_key: false
-  unique: false
   description: Region the store belongs to.
   label: Region ID
   hidden: false

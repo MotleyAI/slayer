@@ -11,7 +11,6 @@ from typing import Any
 from pydantic import BaseModel
 
 from slayer.core.errors import ConceptQueryError, ConceptQueryReason
-from slayer.core.models import is_key_set_unique
 from slayer.core.query import SetQuery, SlayerQuery
 from slayer.core.written import Written, WrittenSpellings
 from slayer.core.syntax import (
@@ -217,9 +216,7 @@ class _Rewriter:
         dataset = self.view.dataset(plain[0]) if plain is not None else None
         if plain is None or dataset is None or any(not leaf.plain for leaf in mapped.leaves):
             return None
-        primary = [f.name for f in dataset.fields if f.primary_key]
-        if not primary or not set(plain[1]) <= set(primary) or not is_key_set_unique(
-                key_fields=plain[1], unique_key_sets=[primary]):
+        if not any(set(key) == set(plain[1]) for key in dataset.key_sets):
             return None
         self.datasets.add(dataset.name)
         return Node(name=dataset.name, keys=plain[1])

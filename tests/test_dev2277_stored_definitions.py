@@ -41,9 +41,9 @@ EVENTS = TableSpec(name="events", columns=[("id", "INT"), ("amount", "DOUBLE")],
 
 def events_dataset() -> SlayerDataset:
     return SlayerDataset(
-        name="events", sql_table="events", data_source=DS,
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
-                DatasetField(name="amount", datatype=DataType.FLOAT)],
+        name="events", source="events", data_source=DS,
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=['id'],
     )
 
 

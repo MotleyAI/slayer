@@ -622,7 +622,7 @@ def test_stage_lists_and_refinements() -> None:
 
 def test_datasets_keep_only_metric_expressions() -> None:
     dataset = {
-        "name": "orders", "sql_table": "orders", "data_source": "db",
+        "name": "orders", "source": "orders", "data_source": "db",
         "filters": ["deleted_at IS NULL"],
         "fields": [{"name": "net", "expression": "amount - tax", "filter": "status = 'paid'", "datatype": "Float"}],
         "metrics": [{"name": "aov", "expression": "sum(amount) / count(*)"}],

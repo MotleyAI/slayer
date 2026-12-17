@@ -57,16 +57,16 @@ async def _seed_orders(storage: YAMLStorage) -> None:
     )
     await storage.save_dataset(SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="mydb",
         description="Orders fact.",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="status", datatype=DataType.STRING, description="Order state."),
             DatasetField(name="amount", datatype=DataType.FLOAT,
                    description="USD amount."),
             DatasetField(name="customer_id", datatype=DataType.INTEGER, hidden=True),
-        ],
+        ], primary_key=['id'],
         metrics=[
             DatasetMetric(name="revenue", expression="sum(amount)"),
             DatasetMetric(name="orders_count", expression="count(*)"),
@@ -75,9 +75,9 @@ async def _seed_orders(storage: YAMLStorage) -> None:
     ))
     await storage.save_dataset(SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="mydb",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     ))
 
 
@@ -177,8 +177,8 @@ async def test_compact_markdown_no_joins_marker(
         DatasourceConfig(name="ds", type="postgres", host="h")
     )
     await yaml_storage.save_dataset(SlayerDataset(
-        name="solo", sql_table="t", data_source="ds",
-        fields=[DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True)],
+        name="solo", source="t", data_source="ds",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=['id'],
     ))
     mcp = create_mcp_server(storage=yaml_storage)
     result = await _call(mcp, name="datasets_summary", arguments={

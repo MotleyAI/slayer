@@ -39,13 +39,13 @@ def _make_engine() -> SlayerQueryEngine:
         DatasourceConfig(name="test", type="sqlite", database=":memory:")))
     asyncio.run(storage.save_dataset(SlayerDataset(
         name="orders",
-        sql_table="orders",
+        source="orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="is_active", expression="is_active", datatype=DataType.BOOLEAN),
-        ],
+        ], primary_key=['id'],
     )))
     return SlayerQueryEngine(storage=storage)
 

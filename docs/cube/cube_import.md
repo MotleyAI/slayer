@@ -32,12 +32,12 @@ against a live connection to profile sample values and refine numeric types.
 
 ### Cubes → datasets
 
-Each cube becomes one `SlayerDataset` anchored on its `sql_table` (or `sql`).
+Each cube becomes one `SlayerDataset` whose `source` is the cube's `sql_table` (or `sql`).
 
 | Cube | SLayer |
 |------|--------|
 | `name` | `name` |
-| `sql_table` / `sql` | `sql_table` / `sql` (with `{CUBE}`/`{member}` refs translated) |
+| `sql_table` / `sql` | `source`: the table, or the query (with `{CUBE}`/`{member}` refs translated) |
 | `description` | `description` |
 | `public: false` | `hidden: true` |
 | `meta` (incl. `ai_context`) | `meta` |
@@ -77,7 +77,7 @@ metrics:
 ### Dimensions → fields
 
 `string`→`String`, `number`→`Float`, `boolean`→`Boolean`, `time`→`DateTime`.
-`primary_key: true` carries over. A `case:` dimension becomes a `CASE WHEN`
+A `primary_key: true` dimension becomes a member of the dataset's `primary_key`. A `case:` dimension becomes a `CASE WHEN`
 field.
 
 `{CUBE}.x` always reads the physical column `x`, `{customers}.x` reads the physical column `x` of the joined cube

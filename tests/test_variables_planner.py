@@ -514,7 +514,7 @@ class TestPlaceholderNames:
 
 def _dataset_with_metric(expression: str, **kw) -> SlayerDataset:
     return SlayerDataset(
-        name="orders", sql_table="orders", data_source="ds",
+        name="orders", source="orders", data_source="ds",
         fields=[
             DatasetField(name="amount", datatype=DataType.FLOAT),
             DatasetField(name="status", datatype=DataType.STRING),

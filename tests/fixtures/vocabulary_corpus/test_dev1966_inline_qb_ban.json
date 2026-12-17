@@ -90,12 +90,11 @@
    "new": {
     "name": "orders_inline",
     "data_source": "test",
-    "sql_table": "orders",
+    "source": "orders",
     "fields": [
      {
       "name": "id",
-      "datatype": "Integer",
-      "primary_key": true
+      "datatype": "Integer"
      },
      {
       "name": "customer_id",
@@ -105,6 +104,9 @@
       "name": "amount",
       "datatype": "Float"
      }
+    ],
+    "primary_key": [
+     "id"
     ]
    }
   },
@@ -133,12 +135,11 @@
    "new": {
     "name": "orders_sql",
     "data_source": "test",
-    "sql": "SELECT id, customer_id, amount FROM orders",
+    "source": "SELECT id, customer_id, amount FROM orders",
     "fields": [
      {
       "name": "id",
-      "datatype": "Integer",
-      "primary_key": true
+      "datatype": "Integer"
      },
      {
       "name": "customer_id",
@@ -148,6 +149,9 @@
       "name": "amount",
       "datatype": "Float"
      }
+    ],
+    "primary_key": [
+     "id"
     ]
    }
   }

@@ -20,6 +20,7 @@ from slayer.core.enums import DataType, JoinType, NUMERIC_DATATYPES, Relationshi
 from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.field_expression import ExpressionObject
 from slayer.core.models import DatasetField, DatasetRelationship, DatasetMetric, SlayerDataset
+from slayer.core.vocabulary import query_source
 from slayer.core.query import render_probe_text
 from slayer.core.syntax import metric_dependency_problems
 from slayer.core.names import IDENTIFIER_RE
@@ -32,6 +33,7 @@ from slayer.cube.filter_params import (
 )
 from slayer.cube.models import (
     CubeCube,
+    CubeSegment,
     CubeDimension,
     CubeFilterParamRef,
     CubeMeasure,
@@ -70,6 +72,7 @@ from slayer.importers.physical import (
 )
 from slayer.database.client import SqlClient
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
+from slayer.sql.ossie_source import ossie_source
 from slayer.sql.root_scope import respelled_qualifier, root_scope_field_ids
 
 logger = logging.getLogger(__name__)
@@ -303,6 +306,8 @@ class _CubeBuild(BaseModel):
     segment_names: dict[str, str]
     offline: str | None = None  # why types are not checked against the database
     fields: list[DatasetField] = Field(default_factory=list)
+    #: The fields of the cube's primary-key dimensions.
+    primary_key: list[str] = Field(default_factory=list)
     metrics: list[DatasetMetric] = Field(default_factory=list)
     info: dict[str, _MeasureInfo] = Field(default_factory=dict)
     markers: dict[str, str] = Field(default_factory=dict)  # marker -> source member
@@ -481,7 +486,8 @@ class CubeToSlayerConverter:
                 name=cube.name, data_source=self.data_source,
                 hidden=not cube.public, description=cube.description,
                 meta=meta or None, fields=fields, metrics=metrics, relationships=[],
-                sql_table=source.get("sql_table"), sql=source.get("sql"),
+                source=self._source_text(source),
+                primary_key=[f.name for f in fields if f.name in build.primary_key],
             )
         # Illegal dataset name etc. → report, don't crash the run.
         except Exception as exc:  # noqa: BLE001
@@ -504,6 +510,12 @@ class CubeToSlayerConverter:
         measures = {m.name: names.take(m.name, suffix="_measure") for m in cube.measures}
         segments = {s.name: names.take(s.name, suffix="_seg") for s in cube.segments}
         return dims, measures, segments
+
+    def _source_text(self, source: dict) -> str | None:
+        """The dataset ``source`` of a cube's table or query (``_source``)."""
+        if source.get("sql_table"):
+            return ossie_source(source["sql_table"], dialect=self._sql_dialect)
+        return query_source(source["sql"]) if source.get("sql") else None
 
     def _live_source(self, source: dict) -> LiveSource | str:
         """The cube's live schema, or why its types are not checked against the database."""
@@ -793,9 +805,10 @@ class CubeToSlayerConverter:
         build.dimensions.add(name)
         if "type" in dim.model_fields_set:
             build.declared[name] = (declared, None)
+        if dim.primary_key:
+            build.primary_key.append(name)
         build.fields.append(DatasetField(
-            name=name, expression=sql, datatype=declared,
-            primary_key=dim.primary_key, hidden=not dim.public,
+            name=name, expression=sql, datatype=declared, hidden=not dim.public,
             label=dim.title, description=dim.description, meta=dim.meta,
             format=_map_format(dim.format, report, cube=cube.name, member=dim.name),
         ))
@@ -812,7 +825,7 @@ class CubeToSlayerConverter:
 
     # ── segments ───────────────────────────────────────────────────────────
 
-    def _convert_segment(self, build: _CubeBuild, seg, report) -> None:
+    def _convert_segment(self, build: _CubeBuild, seg: CubeSegment, report) -> None:
         name = build.segment_names[seg.name]
         build.fixed.add(name)
         build.fields.append(DatasetField(
@@ -1368,8 +1381,7 @@ class CubeToSlayerConverter:
                 name=view.name, data_source=self.data_source,
                 hidden=not view.public, description=view.description, meta=meta,
                 fields=fields, metrics=metrics, relationships=relationships, filters=filters,
-                sql_table=root_dataset.sql_table or None,
-                sql=None if root_dataset.sql_table else root_dataset.sql,
+                source=root_dataset.source,
             )
         except Exception as exc:  # noqa: BLE001
             report.add(CubeConversionIssue(

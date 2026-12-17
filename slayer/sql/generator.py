@@ -6477,7 +6477,7 @@ class SQLGenerator:
                 )
             finally:
                 self._gen_filter_stack = self._gen_filter_stack[:-1]
-        if dataset.sql_table not in self._gen_stage_relations:
+        if dataset.source_table(self._dialect) not in self._gen_stage_relations:
             relation = _stamp_dataset(relation, dataset=dataset)
         if windowed:
             relation = self._materialised_windows(
@@ -6632,26 +6632,28 @@ class SQLGenerator:
         ).from_(relation)
         return exp.Subquery(this=rows, alias=exp.TableAlias(this=exp.to_identifier(alias)))
 
-    def _backing_relation(self, *, dataset, alias: str) -> Expression:
+    def _backing_relation(self, *, dataset: SlayerDataset, alias: str) -> Expression:
         """``dataset``'s rows before its filters; a stage relation must be one the statement declared it reads."""
         if dataset.list_of is not None:
             raise ValueError(f"List child {dataset.name!r} is read inside its parent's rows, never as a relation.")
-        if dataset.sql_table:
-            if dataset.sql_table in self._gen_stage_relations and dataset.sql_table not in self._gen_stage_reads:
+        table = dataset.source_table(self._dialect)
+        if table is not None:
+            if table in self._gen_stage_relations and table not in self._gen_stage_reads:
                 raise ValueError(
-                    f"stage relation {dataset.sql_table!r} is emitted by a statement that "
+                    f"stage relation {table!r} is emitted by a statement that "
                     f"does not declare reading it (declared: {sorted(self._gen_stage_reads)})"
                 )
-            return self._to_table(dataset.sql_table, alias=alias)
-        if dataset.sql:
-            return self._embed_dataset_sql(sql=dataset.sql, alias=alias)
+            return self._to_table(table, alias=alias)
+        query = dataset.source_query(self._dialect)
+        if query is not None:
+            return self._embed_dataset_sql(sql=query, alias=alias)
         if dataset.name in self._gen_splice_failures:
             raise self._gen_splice_failures[dataset.name]
         if dataset.name in self._gen_splice_chain:
             chain = self._gen_splice_chain
             raise QueryBackedCycleError(path=[*chain[chain.index(dataset.name):], dataset.name])
         raise ValueError(
-            f"Dataset {dataset.name!r} has neither sql_table nor sql: a query-backed "
+            f"Dataset {dataset.name!r} has no source table or query: a query-backed "
             f"dataset reaches the renderer only as its spliced stages."
         )
 
@@ -8026,7 +8028,7 @@ def _user_authored_exemptions(
         *bundle.stage_source_datasets.values(),
     ]
     for dataset in datasets:
-        surfaces.extend(s for s in (dataset.sql, dataset.sql_table) if s)
+        surfaces.extend(s for s in (dataset.source,) if s)
         surfaces.extend(dataset.filters)
         for col in dataset.fields:
             surfaces.extend(_col_surfaces(col))

@@ -27,14 +27,14 @@ from tests._engine_helpers import _dataset_where_text, _engine_generate, _having
 def _orders_dataset() -> SlayerDataset:
     return SlayerDataset(
         name="orders",
-        sql_table="public.orders",
+        source="public.orders",
         data_source="test",
         fields=[
-            DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+            DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
             DatasetField(name="status", expression="status", datatype=DataType.STRING),
             DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
             DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
-        ],
+        ], primary_key=['id'],
     )
 
 
@@ -234,14 +234,14 @@ class TestRemapEdgeCases:
         """
         model = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             default_time_dimension="created_at",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="created_at", expression="created_at", datatype=DataType.DATETIME),
                 DatasetField(name="country", expression="country", datatype=DataType.STRING),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -285,14 +285,14 @@ class TestRemapEdgeCases:
         """
         model = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="profit", expression="profit", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -311,14 +311,14 @@ class TestRemapEdgeCases:
         """Two distinct measures under one name are refused, never silently merged."""
         model = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="revenue", expression="revenue", datatype=DataType.FLOAT),
                 DatasetField(name="profit", expression="profit", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -337,15 +337,15 @@ class TestRemapEdgeCases:
         """An aliased aggregate runs beside a field named like its derived name."""
         model = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 # Named like the derived name of ``sum(amount)``.
                 DatasetField(name="amount_sum", expression="amount_sum", datatype=DataType.FLOAT),
-            ],
+            ], primary_key=['id'],
         )
         query = SlayerQuery(
             population="orders",
@@ -369,15 +369,15 @@ class TestRemapEdgeCases:
         """
         model = SlayerDataset(
             name="orders",
-            sql_table="public.orders",
+            source="public.orders",
             data_source="test",
             fields=[
-                DatasetField(name="id", expression="id", datatype=DataType.FLOAT, primary_key=True),
+                DatasetField(name="id", expression="id", datatype=DataType.FLOAT),
                 DatasetField(name="status", expression="status", datatype=DataType.STRING),
                 DatasetField(name="customer_id", expression="customer_id", datatype=DataType.FLOAT),
                 DatasetField(name="amount", expression="amount", datatype=DataType.FLOAT),
                 DatasetField(name="deleted_at", expression="deleted_at", datatype=DataType.DATETIME),
-            ],
+            ], primary_key=['id'],
             # Plain Mode A dataset filter.
             filters=["deleted_at IS NULL"],
         )

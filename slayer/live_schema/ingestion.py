@@ -55,6 +55,7 @@ from slayer.database.client import (
 )
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.naming import render_table_name
+from slayer.sql.ossie_source import ossie_source
 from slayer.sql.dialects.schema_names import schema_name_key
 from slayer.sql.dialects.reflection import (
     NameEquality,
@@ -179,11 +180,6 @@ def _fk_groups(
 def _key_sets(keys: TableKeys) -> list[list[str]]:
     """Every key set of a table: its primary key, then its unique keys."""
     return ([keys.primary_key] if keys.primary_key else []) + keys.unique_key_sets
-
-
-def _solo_unique_fields(keys: TableKeys) -> set[str]:
-    """Non-PK columns that alone form a unique key."""
-    return {ks[0] for ks in keys.unique_key_sets if len(ks) == 1} - set(keys.primary_key)
 
 
 def _logical_field_name(live_name: str) -> str:
@@ -537,7 +533,8 @@ def _fields_to_dataset(
     data_source: str,
     sql_table: str | None = None,
     relationships: list[DatasetRelationship] | None = None,
-    unique_fields: set[str] | None = None,
+    unique_keys: Sequence[Sequence[str]] = (),
+    dialect: SqlDialect | None = None,
     source_kind: ObjectKind | None = None,
     hidden: bool = False,
     meta: dict[str, Any] | None = None,
@@ -545,23 +542,13 @@ def _fields_to_dataset(
     enforces_keys: bool = False,
     primary_key: Sequence[str] = (),
 ) -> SlayerDataset:
-    """Generate a SlayerDataset with one field per introspected column; ``enforces_keys``: the database enforces its
-    declared keys, recorded as ``enforced_keys`` (the primary key only when every member of the reflected
-    ``primary_key`` is a field)."""
+    """Generate a SlayerDataset with one field per introspected column, keyed by the reflected primary key and
+    ``unique_keys`` (live column names); ``enforces_keys``: the database enforces them, recorded as ``enforced_keys``
+    (the primary key only when every member of the reflected ``primary_key`` is a field)."""
     cols: list[DatasetField] = []
-    unique_set = unique_fields or set()
-
-    _INT_FORMAT = NumberFormat(type=NumberFormatType.INTEGER)
-    _FLOAT_FORMAT = NumberFormat(type=NumberFormatType.FLOAT)
-
+    field_of: dict[str, str] = {}
     for col, field_name in zip(fields, case_distinct_names([_logical_field_name(c.name) for c in fields])):
-        if col.is_float:
-            fmt = _FLOAT_FORMAT
-        elif col.type in _NUMERIC_TYPES:
-            fmt = _INT_FORMAT
-        else:
-            fmt = None
-
+        fmt = _ingested_format(col)
         cols.append(
             DatasetField(
                 name=field_name,
@@ -570,26 +557,44 @@ def _fields_to_dataset(
                 datatype=col.type,
                 element_type=(col.element_type or DataType.OPAQUE) if col.type is DataType.ARRAY else None,
                 db_type=col.db_type,
-                primary_key=col.primary_key,
-                unique=(col.name in unique_set),
                 format=fmt,
                 description=col.comment,
             )
         )
+        field_of[col.name] = field_name
 
+    primary, unique, keys = _ingested_keys(fields, field_of=field_of, unique_keys=unique_keys,
+                                           primary_key=primary_key)
     return SlayerDataset(
         name=name,
-        sql_table=sql_table,
+        source=ossie_source(sql_table, dialect=dialect) if sql_table is not None else None,
         data_source=data_source,
         fields=cols,
-        enforced_keys=_declared_keys(cols, primary=set(primary_key) <= {c.name for c in fields}) if enforces_keys
-        else [],
+        primary_key=primary,
+        unique_keys=unique,
+        enforced_keys=keys if enforces_keys else [],
         relationships=relationships or [],
         source_kind=source_kind,
         hidden=hidden,
         meta=meta,
         description=description,
-    )
+    ).read_on(dialect)
+
+
+def _ingested_format(col: IntrospectedColumn) -> NumberFormat | None:
+    if col.is_float:
+        return NumberFormat(type=NumberFormatType.FLOAT)
+    return NumberFormat(type=NumberFormatType.INTEGER) if col.type in _NUMERIC_TYPES else None
+
+
+def _ingested_keys(fields: list[IntrospectedColumn], *, field_of: dict[str, str], unique_keys: Sequence[Sequence[str]],
+                   primary_key: Sequence[str]) -> tuple[list[str], list[list[str]], list[list[str]]]:
+    """The primary key, the other unique keys, and the keys to record as enforced, in field names."""
+    primary = [field_of[c.name] for c in fields if c.primary_key]
+    unique = [[field_of[n] for n in key] for key in unique_keys if key and all(n in field_of for n in key)]
+    unique = [k for k in unique if k != primary]
+    keys = ([primary] if primary and set(primary_key) <= set(field_of) else []) + unique
+    return primary, unique, keys
 
 
 async def _sqlite_probe_integer_columns(
@@ -655,7 +660,8 @@ async def introspect_table_to_dataset(
         fields=columns,
         data_source=data_source,
         sql_table=sql_table,
-        unique_fields=_solo_unique_fields(keys),
+        unique_keys=keys.unique_key_sets,
+        dialect=dialect_of(client),
         source_kind=source_kind,
         description=await _safe_get_table_comment(client, table_name, ref),
         enforces_keys=dialect_of(client).enforces_unique_keys,
@@ -902,7 +908,8 @@ async def _build_one_dataset(
         data_source=data_source,
         sql_table=sql_table,
         relationships=dataset_relationships,
-        unique_fields=_solo_unique_fields(keys),
+        unique_keys=keys.unique_key_sets,
+        dialect=dialect_of(client),
         source_kind=obj.kind,
         hidden=internal_tool is not None,
         meta=meta,
@@ -1377,8 +1384,8 @@ def _merge_one_field(
     dataset_name: str,
     sqlite_widen_enabled: bool,
     time_axis: bool = False,
-) -> tuple[DatasetField, bool, bool, bool]:
-    """Merge one persisted field against its fresh one → ``(merged, did_widen, unique_filled, described)``;
+) -> tuple[DatasetField, bool, bool]:
+    """Merge one persisted field against its fresh one → ``(merged, did_widen, described)``;
     ``time_axis``: the field is its dataset's default time dimension, never re-typed to a time of day."""
     merged_col, did_widen = _merge_persisted_field_with_probe(
         persisted_col=persisted_col,
@@ -1386,7 +1393,6 @@ def _merge_one_field(
         dataset_name=dataset_name,
         sqlite_widen_enabled=sqlite_widen_enabled,
     )
-    unique_filled = False
     described = False
     if fresh_col is not None:
         retyped = None
@@ -1396,21 +1402,20 @@ def _merge_one_field(
                        or (None if time_axis else _retyped_time_of_day(persisted=merged_col, fresh=fresh_col)))
         if retyped is not None:
             merged_col, did_widen = retyped, True
-        if fresh_col.unique and not merged_col.unique and _reads(persisted_col, fresh_col):
-            merged_col = merged_col.model_copy(update={"unique": True})
-            unique_filled = True
         if fresh_col.description and not merged_col.description:
             merged_col = merged_col.model_copy(
                 update={"description": fresh_col.description}
             )
             described = True
-    return merged_col, did_widen, unique_filled, described
+    return merged_col, did_widen, described
 
 
 class _FieldsMerge(BaseModel):
     """The persisted fields merged with the live columns they read."""
 
     fields: list[DatasetField]
+    #: Each fresh field's merged field, where the persisted field reads its live column.
+    reading: dict[str, str] = Field(default_factory=dict)
     widened: list[str] = Field(default_factory=list)
     described: list[str] = Field(default_factory=list)
     metadata_changed: bool = False
@@ -1427,11 +1432,11 @@ def _reads(persisted_col: DatasetField, fresh_col: DatasetField) -> bool:
 
 def _live_key_lands_whole(*, persisted: SlayerDataset, fresh: SlayerDataset, live_name: dict[str, str]) -> bool:
     """Whether a keyless dataset takes the live primary key: each member is a stored base field reading it, or new."""
-    if any(c.primary_key for c in persisted.fields):
+    if persisted.primary_key:
         return False
     readers = {c.physical_name for c in persisted.fields if c.is_base}
     matched = {c.name for c in persisted.fields} | set(live_name.values())
-    key = [c for c in fresh.fields if c.primary_key]
+    key = [c for c in fresh.fields if c.name in fresh.primary_key]
     return bool(key) and all(
         _spelling(c) in readers or (c.name not in matched and _spelling(c) not in matched) for c in key
     )
@@ -1439,7 +1444,6 @@ def _live_key_lands_whole(*, persisted: SlayerDataset, fresh: SlayerDataset, liv
 
 def _merge_persisted_fields(
     *, persisted: SlayerDataset, fresh: SlayerDataset, live_name: dict[str, str], sqlite_widen_enabled: bool,
-    fill_key: bool,
 ) -> _FieldsMerge:
     """Each persisted field merged with the live column of its spelling."""
     fresh_by_spelling = {_spelling(c): c for c in fresh.fields}
@@ -1447,18 +1451,16 @@ def _merge_persisted_fields(
     out = _FieldsMerge(fields=[])
     for persisted_col in persisted.fields:
         fresh_col = fresh_by_spelling.get(live_name[persisted_col.name])
-        merged_col, did_widen, unique_filled, described = _merge_one_field(
+        merged_col, did_widen, described = _merge_one_field(
             persisted_col=persisted_col,
             fresh_col=fresh_col,
             dataset_name=persisted.name,
             sqlite_widen_enabled=sqlite_widen_enabled,
             time_axis=axis is not None and axis.name == persisted_col.name,
         )
-        key_filled = fill_key and fresh_col is not None and fresh_col.primary_key and _reads(persisted_col, fresh_col)
-        if key_filled:
-            merged_col = merged_col.model_copy(update={"primary_key": True})
+        if fresh_col is not None and _reads(persisted_col, fresh_col):
+            out.reading[fresh_col.name] = merged_col.name
         out.fields.append(merged_col)
-        out.metadata_changed = out.metadata_changed or unique_filled or key_filled
         if described:
             out.described.append(persisted_col.name)
         if did_widen:
@@ -1503,28 +1505,27 @@ def _additive_merge_existing(
     fill_key = _live_key_lands_whole(persisted=persisted, fresh=fresh, live_name=live_name)
     field_merge = _merge_persisted_fields(
         persisted=persisted, fresh=fresh, live_name=live_name, sqlite_widen_enabled=sqlite_widen_enabled,
-        fill_key=fill_key,
     )
     merged_fields = field_merge.fields
 
     matched = persisted_names | set(live_name.values())
+    fresh_new = [c for c in fresh.fields if c.name not in matched and _spelling(c) not in matched]
     new_cols = _case_free_new_fields(
-        [
-            c.model_copy(update={"primary_key": False}) if c.primary_key and not fill_key else c
-            for c in fresh.fields if c.name not in matched and _spelling(c) not in matched
-        ],
-        taken=[*(c.name for c in merged_fields), *(m.name for m in persisted.metrics if m.name)],
+        fresh_new, taken=[*(c.name for c in merged_fields), *(m.name for m in persisted.metrics if m.name)],
         dataset=persisted.name,
     )
     merged_fields.extend(new_cols)
     new_field_names = [c.name for c in new_cols]
+    reading = {**field_merge.reading, **{f.name: c.name for f, c in zip(fresh_new, new_cols)}}
+    primary_key, unique_keys = _merged_keys(persisted=persisted, fresh=fresh, reading=reading, fill_key=fill_key)
 
     merged_relationships, relationships_metadata_changed = _merge_stored_relationships(
         persisted=persisted, fresh=fresh
     )
-    enforced_keys = _merged_enforced_keys(persisted=persisted, fresh=fresh, merged_fields=merged_fields)
-    metadata_changed = (field_merge.metadata_changed or relationships_metadata_changed
-                        or enforced_keys != persisted.enforced_keys)
+    enforced_keys = _merged_enforced_keys(persisted=persisted, fresh=fresh, merged_fields=merged_fields,
+                                          declared=[*([primary_key] if primary_key else []), *unique_keys])
+    metadata_changed = (relationships_metadata_changed or enforced_keys != persisted.enforced_keys
+                        or (primary_key, unique_keys) != (persisted.primary_key, persisted.unique_keys))
 
     kind_changed = (
         fresh.source_kind is not None
@@ -1544,7 +1545,7 @@ def _additive_merge_existing(
         return AdditiveMergeResult(merged=persisted)
 
     update: dict[str, Any] = {"fields": merged_fields, "relationships": merged_relationships,
-                              "enforced_keys": enforced_keys}
+                              "enforced_keys": enforced_keys, "primary_key": primary_key, "unique_keys": unique_keys}
     if kind_changed:
         update["source_kind"] = fresh.source_kind
     if dataset_described:
@@ -1561,19 +1562,30 @@ def _additive_merge_existing(
     )
 
 
-def _declared_keys(fields: list[DatasetField], *, primary: bool = True) -> list[list[str]]:
-    """The primary key (when declared and ``primary``) and each single-field unique key of ``fields``."""
-    primary_fields = [c.name for c in fields if c.primary_key] if primary else []
-    return ([primary_fields] if primary_fields else []) + [[c.name] for c in fields if c.unique]
+def _merged_keys(*, persisted: SlayerDataset, fresh: SlayerDataset, reading: dict[str, str],
+                 fill_key: bool) -> tuple[list[str], list[list[str]]]:
+    """``persisted``'s keys plus each fresh key whose members all read a merged field (``reading``: fresh field to
+    merged field): the primary key only when ``fill_key``; none removed."""
+    primary = list(persisted.primary_key)
+    if fill_key and all(n in reading for n in fresh.primary_key):
+        primary = [reading[n] for n in fresh.primary_key]
+    unique = [list(k) for k in persisted.unique_keys]
+    for key in fresh.unique_keys:
+        mapped = [reading[n] for n in key if n in reading]
+        if len(mapped) == len(key) and sorted(mapped) not in [sorted(k) for k in [primary, *unique]]:
+            unique.append(mapped)
+    return primary, unique
 
 
 def _merged_enforced_keys(
     *, persisted: SlayerDataset, fresh: SlayerDataset, merged_fields: list[DatasetField],
+    declared: list[list[str]],
 ) -> list[list[str]]:
-    """``persisted``'s enforced keys plus each fresh one that names a declared key of the merged fields; none removed."""
+    """``persisted``'s enforced keys plus each fresh one that names a ``declared`` key of the merged fields; none
+    removed."""
     by_spelling = {c.physical_name: c.name for c in merged_fields if c.is_base}
     fresh_names = {c.name: by_spelling.get(_spelling(c)) for c in fresh.fields}
-    declared = [sorted(k) for k in _declared_keys(merged_fields)]
+    declared = [sorted(k) for k in declared]
     out =[list(k) for k in persisted.enforced_keys]
     for key in fresh.enforced_keys:
         mapped = [fresh_names.get(n) for n in key]
@@ -1642,26 +1654,26 @@ def _merge_one_table(
         return _TableMerge(
             table_name=table_name, fresh=fresh, base=fresh.model_copy(update={"relationships": []}), created=True,
         )
-    if persisted.sql or persisted.source_queries:
+    dialect = dialect_for_ds_type(datasource.type)
+    stored_table, fresh_table = persisted.source_table(dialect), fresh.source_table(dialect)
+    if stored_table is None:
         return None
 
     sql_table_change: str | None = None
     if (
-        persisted.sql_table
-        and fresh.sql_table
-        and persisted.sql_table != fresh.sql_table
-        and not _same_table(persisted.sql_table, fresh.sql_table, schema_ctx=schema_ctx)
+        fresh_table
+        and stored_table != fresh_table
+        and not _same_table(stored_table, fresh_table, schema_ctx=schema_ctx)
     ):
-        dialect = dialect_for_ds_type(datasource.type)
-        persisted_at = sql_table_location(persisted.sql_table, dialect=dialect)
-        fresh_at = sql_table_location(fresh.sql_table, dialect=dialect)
+        persisted_at = sql_table_location(stored_table, dialect=dialect)
+        fresh_at = sql_table_location(fresh_table, dialect=dialect)
         if persisted_at.schema_name is not None:
             # A differently qualified twin is a different physical table.
             return SkippedTable(
-                table_name=persisted.sql_table,
+                table_name=stored_table,
                 reason=(
-                    f"kept qualified {persisted.sql_table!r}: the fresh "
-                    f"{fresh.sql_table!r} is a different physical table"
+                    f"kept qualified {stored_table!r}: the fresh "
+                    f"{fresh_table!r} is a different physical table"
                 ),
             )
         if not _qualifier_repair_allowed(
@@ -1672,14 +1684,14 @@ def _merge_one_table(
             schema_ctx=schema_ctx or SchemaContext(ds_type=datasource.type),
         ):
             return SkippedTable(
-                table_name=persisted.sql_table,
+                table_name=stored_table,
                 reason=(
-                    f"kept unqualified {persisted.sql_table!r}: the fresh "
-                    f"{fresh.sql_table!r} is a different physical table"
+                    f"kept unqualified {stored_table!r}: the fresh "
+                    f"{fresh_table!r} is a different physical table"
                 ),
             )
-        sql_table_change = f"{persisted.sql_table} → {fresh.sql_table}"
-        persisted = persisted.model_copy(update={"sql_table": fresh.sql_table})
+        sql_table_change = f"{stored_table} → {fresh_table}"
+        persisted = persisted.with_source(fresh.source)
 
     outcome = _additive_merge_existing(
         persisted=persisted,
@@ -1723,7 +1735,7 @@ async def _stored_sanitized_identity_map(
     identities = await storage._list_all_dataset_identities()
     stored_names = {n for d, n in identities if d == datasource.name}
     stored_identity: dict[str, TableIdentity | None] = {
-        m.name: _table_identity(m.sql_table, schema_ctx=schema_ctx)
+        m.name: _table_identity(m.source_table(dialect_for_ds_type(datasource.type)), schema_ctx=schema_ctx)
         for m in failures.skip(await storage.load_datasets(data_source=datasource.name))
     }
     return stored_names, stored_identity
@@ -1746,7 +1758,7 @@ def _sanitized_rename_map(
             continue
         if sanitized in fresh_by_name:
             continue  # sanitized spelling is a distinct live object — don't collapse
-        fresh_identity = _table_identity(fresh.sql_table, schema_ctx=schema_ctx)
+        fresh_identity = _table_identity(fresh.source_table(schema_ctx.dialect), schema_ctx=schema_ctx)
         if fresh_identity is not None and stored_identity.get(sanitized) == fresh_identity:
             rename_map[name] = sanitized
     return rename_map
@@ -1799,18 +1811,19 @@ async def _retype_sql_datasets(
     retyped: dict[str, list[str]] = {}
     errors: dict[str, str] = {}
     # A parameterized query only runs with its variables bound.
+    dialect = dialect_for_ds_type(datasource.type)
     sql_datasets = [
         m for m in failures.skip(await storage.load_datasets(data_source=datasource.name))
-        if m.sql and not any(extract_variable_refs(m.sql))
+        if (query := m.source_query(dialect)) is not None and not any(extract_variable_refs(query))
     ]
     if not sql_datasets:
         return retyped, errors
     for dataset in sql_datasets:
         try:
-            types = await sql_result_types(sql=dataset.sql or "", client=client)
+            types = await sql_result_types(sql=dataset.source_query(dialect) or "", client=client)
             # Re-read after the slow trial so a concurrent edit is not reverted.
             current = await storage.get_dataset(dataset.name, data_source=datasource.name)
-            if current is None or current.sql != dataset.sql:
+            if current is None or current.source_query(dialect) != dataset.source_query(dialect):
                 continue
             updated, fields = retyped_sql_fields(current, lists=types.lists)
             if fields:
@@ -1829,10 +1842,10 @@ async def _scoped_datasets_for_validation(
     failures: DocumentLoadFailures,
 ) -> list[SlayerDataset]:
     """Persisted datasets to validate: in-scope ``sql_table`` datasets plus all sql/query-backed ones."""
+    dialect = dialect_for_ds_type(datasource.type)
     return [
         m for m in failures.skip(await storage.load_datasets(data_source=datasource.name))
-        if not m.sql_table
-        or _bare_table_name(m.sql_table, dialect=dialect_for_ds_type(datasource.type)) in in_scope_table_names
+        if (table := m.source_table(dialect)) is None or _bare_table_name(table, dialect=dialect) in in_scope_table_names
     ]
 
 
@@ -2071,9 +2084,9 @@ async def _ingest_datasource_idempotent(
             for e in scan.internal_tables
         ]
     # Live object names, not dataset names (the two can differ).
+    dialect = dialect_for_ds_type(datasource.type)
     in_scope_table_names: set[str] = {
-        _bare_table_name(m.sql_table, dialect=dialect_for_ds_type(datasource.type))
-        for m in fresh_datasets if m.sql_table
+        _bare_table_name(table, dialect=dialect) for m in fresh_datasets if (table := m.source_table(dialect))
     }
 
     additions, errors, merge_skipped, broken = await _run_additive_pass(

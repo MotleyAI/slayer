@@ -529,16 +529,16 @@ async def stale_setup() -> AsyncIterator[tuple[StorageBackend, SlayerQueryEngine
         ))
         await storage.save_dataset(SlayerDataset(
             name="orders",
-            sql_table="orders",
+            source="orders",
             data_source="warehouse",
             description="Checkout orders fixture.",
             fields=[
-                DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+                DatasetField(name="id", datatype=DataType.INTEGER),
                 DatasetField(name="amount", datatype=DataType.FLOAT),
                 # status: stale — sampled_values intentionally None.
                 DatasetField(name="status", datatype=DataType.STRING,
                        description="Order status."),
-            ],
+            ], primary_key=['id'],
         ))
         # Add a memory so search() recency/channel-1 corpora are non-empty.
         await storage.save_memory(
@@ -897,14 +897,14 @@ async def test_search_cross_model_concurrency_is_allowed(
         conn.commit()
     await storage.save_dataset(SlayerDataset(
         name="customers",
-        sql_table="customers",
+        source="customers",
         data_source="warehouse",
         description="Customers.",
         fields=[
-            DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True),
+            DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="region", datatype=DataType.STRING,
                    description="Customer region."),
-        ],
+        ], primary_key=['id'],
     ))
 
     persist_events: list = []

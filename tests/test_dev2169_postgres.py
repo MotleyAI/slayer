@@ -34,12 +34,12 @@ def typed_dataset() -> SlayerDataset:
     def array(name: str, element: DataType) -> DatasetField:
         return DatasetField(name=name, datatype=DataType.ARRAY, element_type=element)
 
-    return SlayerDataset(name="typed", sql_table="typed", data_source="pg", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="team", datatype=DataType.STRING),
+    return SlayerDataset(name="typed", source="typed", data_source="pg", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="team", datatype=DataType.STRING),
         array("skills", DataType.STRING), array("levels", DataType.INTEGER), array("required", DataType.STRING),
         array("ints", DataType.INTEGER), DatasetField(name="amount", datatype=DataType.FLOAT),
         DatasetField(name="uid", datatype=DataType.STRING),
-    ])
+    ], primary_key=['id'])
 
 
 @pytest.fixture

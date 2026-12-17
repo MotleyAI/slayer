@@ -382,7 +382,7 @@ class TestEveryPosition:
 # Unconvertible documents.
 # --------------------------------------------------------------------------- #
 _UNCONVERTIBLE = {
-    "inline-source": _stage(source_model={"name": "x", "sql_table": "orders", "data_source": DS,
+    "inline-source": _stage(source_model={"name": "x", "source": "orders", "data_source": DS,
                                           "fields": [{"name": "amount", "datatype": "Float"}]}, measures=[_REV]),
     "not-mode-b": _stage(extensions=[_ext("orders", {"name": "yr", "sql": "strftime('%Y', ordered_at)"})],
                          dimensions=["yr"], measures=[_REV]),

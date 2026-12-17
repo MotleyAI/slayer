@@ -1,6 +1,9 @@
 version: 32
 name: supplies
-sql_table: supplies
+source: supplies
+primary_key:
+- id
+- sku
 source_kind: table
 query_variables: {}
 data_source: jaffle_shop
@@ -8,15 +11,11 @@ fields:
 - name: id
   expression: id
   datatype: String
-  primary_key: true
-  unique: false
   label: Supply ID
   hidden: false
 - name: name
   expression: name
   datatype: String
-  primary_key: false
-  unique: false
   description: Supply name.
   label: Supply
   hidden: false
@@ -24,8 +23,6 @@ fields:
   expression: cost
   datatype: Decimal
   db_type: DECIMAL(12,2)
-  primary_key: false
-  unique: false
   description: Cost per unit, in dollars.
   label: Unit Cost
   hidden: false
@@ -36,16 +33,12 @@ fields:
 - name: perishable
   expression: perishable
   datatype: String
-  primary_key: false
-  unique: false
   description: Whether the supply is perishable.
   label: Perishable
   hidden: false
 - name: sku
   expression: sku
   datatype: String
-  primary_key: true
-  unique: false
   description: Product this supply is used for.
   label: Product
   hidden: false

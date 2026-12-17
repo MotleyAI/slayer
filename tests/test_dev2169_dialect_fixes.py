@@ -58,11 +58,11 @@ def _seed_amounts(db_path: str) -> None:
 
 def _amounts_dataset() -> SlayerDataset:
     """``n`` / ``big`` are exact numerics read as DOUBLE; ``u`` a UUID read as TEXT, as ingestion types them."""
-    return SlayerDataset(name="amounts", sql_table="amounts", data_source="test", fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="team", datatype=DataType.STRING),
+    return SlayerDataset(name="amounts", source="amounts", data_source="test", fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="team", datatype=DataType.STRING),
         DatasetField(name="n", datatype=DataType.FLOAT), DatasetField(name="big", datatype=DataType.FLOAT),
         DatasetField(name="u", datatype=DataType.STRING),
-    ])
+    ], primary_key=['id'])
 
 
 async def test_collect_over_exact_numerics_on_duckdb() -> None:

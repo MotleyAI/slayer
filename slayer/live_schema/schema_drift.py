@@ -658,6 +658,16 @@ def _vanished_enforced_keys(
     return vanished, reasons
 
 
+def dropped_key_reasons(dataset: SlayerDataset, removed: Collection[str]) -> list[DeleteReason]:
+    """One reason per key of ``dataset`` a removed field (``removed``) is a member of: the key is dropped whole."""
+    keys = [("primary key", "primary_key", list(dataset.primary_key))] if dataset.primary_key else []
+    keys += [("unique key", "unique_key", list(k)) for k in dataset.unique_keys]
+    return [DeleteReason(target=f"{tag}:{','.join(key)}",
+                         reason=f"The {kind} ({', '.join(key)}) names the removed field "
+                                f"{', '.join(n for n in key if n in removed)}; the key is dropped whole")
+            for kind, tag, key in keys if set(key) & set(removed)]
+
+
 @old_keywords({"model": "dataset", "available_models_in_ds": "available_datasets_in_ds"})
 def diff_sql_table_dataset(
     *,
@@ -676,7 +686,7 @@ def diff_sql_table_dataset(
                     DeleteReason(
                         target=f"dataset:{dataset.name}",
                         reason=(
-                            f"Live table {dataset.sql_table!r} not found in "
+                            f"Live table {dataset.source_table()!r} not found in "
                             f"datasource {dataset.data_source!r}"
                         ),
                     )
@@ -696,7 +706,7 @@ def diff_sql_table_dataset(
         dataset=dataset, live_table=live_table, enforces_keys=enforces_keys)
     if not dropped_cols and not dropped_relationships and not vanished_keys:
         return None, set()
-    reasons = col_reasons + relationship_reasons + key_reasons
+    reasons = col_reasons + dropped_key_reasons(dataset, dropped_cols) + relationship_reasons + key_reasons
     remove = RemoveSpec(fields=dropped_cols, enforced_keys=vanished_keys)
     for relationship in dropped_relationships:
         remove.add_relationship(dataset=dataset, relationship=relationship)
@@ -782,7 +792,7 @@ def diff_sql_dataset(
             dataset_name=dataset.name,
             data_source=dataset.data_source,
             remove=RemoveSpec(fields=dropped_cols),
-            reasons=reasons,
+            reasons=[*reasons, *dropped_key_reasons(dataset, dropped_cols)],
         ),
         set(dropped_cols),
     )
@@ -906,7 +916,7 @@ def _resolve_dotted_ref_to_dataset(
 
 
 def _pk_fields(dataset: SlayerDataset) -> set[str]:
-    return {c.name for c in dataset.fields if c.primary_key}
+    return set(dataset.primary_key)
 
 
 def _ensure_edit_entry(
@@ -2146,11 +2156,12 @@ async def _live_columns_for_sql_dataset(
     dataset: SlayerDataset,
     client: SqlClient,
 ) -> ingestion.SqlResultTypes | None:
-    """Trial-execute ``dataset.sql`` with a 0-row guard; return its result types, or None on failure."""
-    if not dataset.sql:
+    """Trial-execute ``dataset``'s source query with a 0-row guard; return its result types, or None on failure."""
+    query = dataset.source_query(dialect_for_ds_type(client.datasource.type))
+    if not query:
         return None
     try:
-        return await ingestion.sql_result_types(sql=dataset.sql, client=client)
+        return await ingestion.sql_result_types(sql=query, client=client)
     except Exception as exc:
         logger.info(
             "validate_datasets: trial-execute on %r failed: %s",
@@ -2327,9 +2338,9 @@ def _sql_dataset_source_refs(*, sql: str, dialect: str) -> SourceRefs | None:
 async def _source_tables_resolve(
     *, dataset: SlayerDataset, client: SqlClient
 ) -> bool:
-    """Whether every table AND column in ``dataset.sql`` accepts a 0-row probe; True ⇒ the SQL itself is broken (not drift), any probe failure keeps the drift classification."""
+    """Whether every table AND column in ``dataset``'s source query accepts a 0-row probe; True ⇒ the SQL itself is broken (not drift), any probe failure keeps the drift classification."""
     dialect = dialect_for_ds_type(client.datasource.type)
-    refs = _sql_dataset_source_refs(sql=dataset.sql or "", dialect=dialect.sqlglot_name)
+    refs = _sql_dataset_source_refs(sql=dataset.source_query(dialect) or "", dialect=dialect.sqlglot_name)
     if refs is None:
         return False
     for table, columns in refs.items():
@@ -2385,13 +2396,14 @@ async def _sqlite_probe_int_drift_for_dataset(
 ) -> list[RetypeFinding]:
     """A re-type finding for each INT base field, live INT too, SQLite's storage probe widens to DOUBLE/TEXT;
     ``default_schema`` for unqualified tables, failures skip."""
-    if dataset.sql_table is None:
+    table = dataset.source_table(dialect)
+    if table is None:
         return []
-    live = _resolve_live_table(sql_table=dataset.sql_table, live_tables=live_tables)
+    live = _resolve_live_table(sql_table=table, live_tables=live_tables)
     if live is None or not live.readable:
         return []
 
-    location = sql_table_location(dataset.sql_table, dialect=dialect)
+    location = sql_table_location(table, dialect=dialect)
     schema_name, table_name = location.schema_name or default_schema or None, location.name
 
     drifts: list[RetypeFinding] = []
@@ -2441,9 +2453,10 @@ def _diff_one_sql_table_dataset(
 ) -> tuple[ToDeleteEntry | None, set[str]]:
     """Per-dataset body of ``_collect_sql_table_diffs``: resolve the live table and diff; a ``sql_table`` that
     does not read, or names a schema not read, gets no verdict."""
-    if not live_tables.judges(dataset.sql_table or ""):
+    table = dataset.source_table(dialect) or ""
+    if not live_tables.judges(table):
         return None, set()
-    live = _resolve_live_table(sql_table=dataset.sql_table or "", live_tables=live_tables)
+    live = _resolve_live_table(sql_table=table, live_tables=live_tables)
     if live is not None and not live.readable:
         return None, set()
     return diff_sql_table_dataset(
@@ -2460,7 +2473,7 @@ async def _dataset_schema_locations(datasets: list[SlayerDataset], *, client: Sq
     dialect = dialect_for_ds_type(client.datasource.type)
     found: list[SchemaLocation] = []
     for dataset in datasets:
-        at = read_sql_table(dataset.sql_table or "", dialect=dialect)
+        at = read_sql_table(dataset.source_table(dialect) or "", dialect=dialect)
         if at is None:
             continue
         try:
@@ -2486,7 +2499,8 @@ async def _collect_sql_table_diffs(
     if not sql_table_datasets:
         return {}
     locations = await _dataset_schema_locations(sql_table_datasets, client=client)
-    sql_tables = {m.sql_table for m in sql_table_datasets if m.sql_table}
+    dialect = dialect_for_ds_type(datasource.type)
+    sql_tables = {t for m in sql_table_datasets if (t := m.source_table(dialect))}
     try:
         if snapshot is None:
             live_tables = await _live_schema_for_datasource(
@@ -2501,11 +2515,10 @@ async def _collect_sql_table_diffs(
         # hand --force-clean a whole tenant).
         logger.warning("validate_datasets: skipping drift verdict: %s", exc)
         return {}
-    dialect = dialect_for_ds_type(datasource.type)
     temporal_text = dialect.temporal_text_compatible
     if findings is not None:
         for m in sql_table_datasets:
-            live = _resolve_live_table(sql_table=m.sql_table or "", live_tables=live_tables)
+            live = _resolve_live_table(sql_table=m.source_table(dialect) or "", live_tables=live_tables)
             findings.extend(retype_findings(
                 dataset=m, live_table=live if live is not None and live.readable else None, temporal_text=temporal_text,
             ))
@@ -2532,7 +2545,8 @@ async def _sql_trials(
         return live_cols is None and await _source_tables_resolve(dataset=dataset, client=client)
 
     trials: dict[str, _SqlTrial] = dict(snapshot.sql_trials) if snapshot is not None else {}
-    pending = {m.sql or "": m for m in sql_datasets if (m.sql or "") not in trials}
+    dialect = dialect_for_ds_type(datasource.type)
+    pending = {m.source_query(dialect) or "": m for m in sql_datasets if (m.source_query(dialect) or "") not in trials}
     live = await asyncio.gather(
         *(_live_columns_for_sql_dataset(dataset=m, client=client) for m in pending.values())
     )
@@ -2570,8 +2584,9 @@ async def _collect_sql_diffs(
     )
     # A zero-row trial carries column types only where the cursor reports them.
     compare_types = dialect_for_ds_type(datasource.type).cursor_reports_types
+    dialect = dialect_for_ds_type(datasource.type)
     for dataset in sql_datasets:
-        trial = trials[dataset.sql or ""]
+        trial = trials[dataset.source_query(dialect) or ""]
         out[dataset.name] = diff_sql_dataset(
             dataset=dataset, live_columns=trial.live_columns, invalid_sql=trial.invalid_sql,
         )
@@ -2613,14 +2628,14 @@ async def validate_datasource(
     sql_table_diffs = await _collect_sql_table_diffs(
         datasource=datasource,
         client=client,
-        sql_table_datasets=[m for m in datasets if m.sql_table],
+        sql_table_datasets=[m for m in datasets if m.source_table(dialect_for_ds_type(datasource.type))],
         available_in_ds=available_in_ds,
         snapshot=snapshot,
         findings=findings_out,
     )
     sql_diffs = await _collect_sql_diffs(
         datasource=datasource,
-        sql_datasets=[m for m in datasets if m.sql],
+        sql_datasets=[m for m in datasets if m.source_query(dialect_for_ds_type(datasource.type))],
         client=client,
         snapshot=snapshot,
         findings=findings_out,

@@ -347,7 +347,7 @@ class TestBigQueryDriftWithSecondDataset:
         _, dataset_id = bq_dataset
         ds = _ds_config(dataset_id, name="bqdrift")
         models = await ingestion.ingest_datasource_async(ds, client=client_for(ds))
-        assert {m.sql_table for m in models} == {"orders", "plain"}
+        assert {m.source_table() for m in models} == {"orders", "plain"}
         plain = next(m for m in models if m.name == "plain")
         plain.fields.append(DatasetField(name="ghost", datatype=DataType.STRING))
 
@@ -482,8 +482,8 @@ async def test_dev2120_zoned_timestamp_column(bq_dev2120_storage: StorageBackend
 
 def _stale_contractors(data_source: str) -> SlayerDataset:
     """``contractors`` as stored before list fields: ``skills`` as TEXT."""
-    return SlayerDataset(name="stale", sql_table="contractors", data_source=data_source, fields=[
-        DatasetField(name="id", datatype=DataType.INTEGER, primary_key=True), DatasetField(name="skills", datatype=DataType.STRING)])
+    return SlayerDataset(name="stale", source="contractors", data_source=data_source, fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="skills", datatype=DataType.STRING)], primary_key=['id'])
 
 
 @pytest.fixture(scope="module")
@@ -677,7 +677,7 @@ def bq_case_datasets():
 
 def _lower_orders(dataset_id: str) -> SlayerDataset:
     """``Orders`` of ``dataset_id`` spelled all lower-case."""
-    return SlayerDataset(name="orders", sql_table=f"{dataset_id.lower()}.orders", data_source="bqtest", fields=[
+    return SlayerDataset(name="orders", source=f"{dataset_id.lower()}.orders", data_source="bqtest", fields=[
         DatasetField(name="id", expression="id", datatype=DataType.INTEGER),
         DatasetField(name="amount", expression="amount", datatype=DataType.INTEGER),
     ])
