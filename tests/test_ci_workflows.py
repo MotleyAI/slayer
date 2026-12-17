@@ -595,6 +595,69 @@ def test_latest_deps_uses_the_gates_dependency_rule() -> None:
     assert flag_values(args, "--also") == [".github/workflows/latest-deps.yml"]
 
 
+#: The grammar test files latest-deps reruns with pyparsing at its declared floor.
+GRAMMAR_TEST_FILES = [
+    "tests/test_syntax.py", "tests/test_dev2101_grammar_parse.py", "tests/test_legacy_grammar_corpus.py",
+    "tests/test_cast_type_grammar.py", "tests/test_dev2476_formula_grammar.py", "tests/test_dev2439_window_syntax.py",
+    "tests/test_list_membership_syntax.py", "tests/test_mode_b_placeholder_parse.py",
+    "tests/test_syntax_literal_comparisons.py", "tests/test_dev2187_syntax_readers.py",
+    "tests/test_dev1737_date_functions_parse.py", "tests/test_time_points_parse.py", "tests/test_dev2458_parse.py",
+    "tests/test_grammar_reading_cost.py",
+]
+#: ``python -m …`` / ``pip`` / ``pytest`` print their arguments; any other python3 call runs for real.
+FLOOR_STUBS = (
+    'python() { if [ "$1" = -m ]; then printf "%s\\n" "$@"; else command python3 "$@"; fi; }\n'
+    'pip() { printf "%s\\n" -m pip "$@"; }\npytest() { printf "%s\\n" -m pytest "$@"; }\n'
+)
+
+
+def floor_steps() -> list[tuple[str, int, dict[str, Any]]]:
+    return [
+        (job_id, index, step) for job_id, job in load("latest-deps.yml")["jobs"].items()
+        for index, step in enumerate(job.get("steps", [])) if "pyparsing" in step.get("run", "")
+    ]
+
+
+def floor_step_args(step: dict[str, Any], *, cwd: Path) -> list[str]:
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", FLOOR_STUBS + step["run"]],
+        cwd=cwd, check=True, capture_output=True, text=True,
+    )
+    return done.stdout.splitlines()
+
+
+def test_latest_deps_has_one_pyparsing_floor_step_after_the_unit_tests() -> None:
+    [(job_id, index, _step)] = floor_steps()
+    assert job_id == "unit-test-latest-deps"
+    steps = load("latest-deps.yml")["jobs"][job_id]["steps"]
+    [unit] = [i for i, s in enumerate(steps) if "--shard" in s.get("run", "")]
+    assert index > unit
+
+
+def test_the_floor_step_runs_only_on_the_311_shard_1_leg() -> None:
+    [(_job_id, _index, step)] = floor_steps()
+    terms = {term.split("==")[0].strip(): term.split("==")[1].strip() for term in bare(step["if"]).split("&&")}
+    assert terms == {"matrix.python-version": "'3.11'", "matrix.shard": "1"}
+
+
+def test_the_floor_step_reads_the_floor_from_pyproject(tmp_path: Path) -> None:
+    [(_job_id, _index, step)] = floor_steps()
+    pyproject = (ROOT / "pyproject.toml").read_text()
+    assert re.search(r'^pyparsing = ">=3\.1"$', pyproject, re.MULTILINE)
+    (tmp_path / "pyproject.toml").write_text(re.sub(r'^pyparsing = ".*"$', 'pyparsing = ">=7.8.9"', pyproject,
+                                                    flags=re.MULTILINE))
+    args = floor_step_args(step, cwd=tmp_path)
+    assert "pyparsing==7.8.9" in args[args.index("pip"):]
+
+
+def test_the_floor_step_reruns_the_grammar_test_files() -> None:
+    [(_job_id, _index, step)] = floor_steps()
+    args = floor_step_args(step, cwd=ROOT)
+    run = args[args.index("pytest") + 1:]
+    assert sorted(a for a in run if a.startswith("tests/")) == sorted(GRAMMAR_TEST_FILES)
+    assert all((ROOT / path).is_file() for path in GRAMMAR_TEST_FILES)
+
+
 # --- Snowflake triggers --------------------------------------------------------------------------------------------
 
 
