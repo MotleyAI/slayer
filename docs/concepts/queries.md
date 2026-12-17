@@ -1,18 +1,17 @@
 # Queries
 
-A query says what you want back: metrics, the dimensions to group them by, and optional filters, ordering and
-limits. SLayer works out the joins and writes the SQL. A query is a JSON object, and it is the same object whether
-you send it through MCP, the REST API, the CLI or Python.
+A query asks SLayer for data. You say which numbers you want and how to group them. SLayer writes the SQL, runs it on
+your database and returns the rows.
+
+You run a query through any interface: an agent uses the MCP `query` tool, an app calls the REST API or the Python
+client, and you can run one from the CLI. The query is the same JSON object everywhere, and you get the same rows back.
 
 ```json
 {
-  "population": "orders",
   "dimensions": ["orders.status"],
   "metrics": ["count(orders.*)"]
 }
 ```
-
-This returns one row per status, for example:
 
 | orders.status | orders._count |
 |---------------|---------------|
@@ -20,8 +19,16 @@ This returns one row per status, for example:
 | completed | 247716 |
 | refunded | 19149 |
 
-A reference to a field or metric names its dataset first (`orders.status`). It can follow relationships into other
-datasets (`customers.name`, `stores.regions.name`), and SLayer adds the joins.
+## The parts of a query
+
+- **Metrics** are the numbers: `count(orders.*)`, `sum(orders.order_total)`, or a metric saved on a dataset.
+- **Dimensions** group the numbers. You get one row per value, such as one per `orders.status`.
+- **Time dimensions** group by a date, cut to a month, week or other period.
+- **Filters** choose the rows to count, such as `orders.status = 'completed'`.
+- **Order** and **limit** sort the rows and keep the first few.
+
+Every name starts with its [dataset](datasets.md): `orders.status` is the `status` field of `orders`. A name can go
+through related datasets, such as `stores.regions.name`. SLayer adds the joins.
 
 ## Examples
 
@@ -31,7 +38,6 @@ Every example runs on the bundled demo (`slayer datasources create demo --ingest
 
 ```json
 {
-  "population": "orders",
   "metrics": ["sum(orders.order_total)"],
   "time_dimensions": [
     {"field": "orders.ordered_at", "granularity": "month", "date_range": "last 6 months"}
@@ -41,9 +47,10 @@ Every example runs on the bundled demo (`slayer datasources create demo --ingest
 
 ### Top 5 customers by revenue
 
+An `alias` names a column. You can then use the name in `order`.
+
 ```json
 {
-  "population": "orders",
   "dimensions": ["customers.name"],
   "metrics": [{"metric": "sum(orders.order_total)", "alias": "revenue"}],
   "order": [{"field": "revenue", "direction": "desc"}],
@@ -51,43 +58,40 @@ Every example runs on the bundled demo (`slayer datasources create demo --ingest
 }
 ```
 
-### Filter rows
+### Count only some rows
 
-Conditions in a list must all hold. See [Filters](filters.md#filters) for operators, `or` and variables.
+All filters in the list must hold. [Filters](filters.md) covers the operators.
 
 ```json
 {
-  "population": "orders",
   "dimensions": ["stores.name"],
   "metrics": ["count(orders.*)"],
   "filters": ["orders.status = 'completed'", "orders.order_total > 20"]
 }
 ```
 
-### Name a metric and build on it
+### Build a metric from other metrics
 
-An `alias` names a metric. Other metrics, filters and `order` can then use that name. `change` is one of the
-[transforms](expressions.md); it compares each month with the one before.
+A metric can use the names of other metrics in the same query. `change` compares each month with the one before;
+[Expressions](expressions.md) lists the other functions.
 
 ```json
 {
-  "population": "orders",
   "metrics": [
     {"metric": "sum(orders.order_total)", "alias": "revenue"},
     {"metric": "revenue / count(orders.*)", "alias": "avg_order"},
     {"metric": "change(revenue)", "alias": "change"}
   ],
-  "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month"}]
+  "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month", "date_range": "last 6 months"}]
 }
 ```
 
 ### Group by a computed value
 
-<a id="expression-dimensions"></a>A dimension can be an expression over a dataset's fields. Give it an `alias` to name the result column.
+<a id="expression-dimensions"></a>A dimension can be an expression. Give it an `alias` to name the column.
 
 ```json
 {
-  "population": "orders",
   "dimensions": [
     {"field": "CASE WHEN orders.order_total > 20 THEN 'large' ELSE 'small' END", "alias": "size"}
   ],
@@ -95,23 +99,19 @@ An `alias` names a metric. Other metrics, filters and `order` can then use that 
 }
 ```
 
-<a id="grouping-by-an-expression-over-an-aggregate"></a>The expression can also read an aggregate, as long as the
-aggregate says what it is computed over with
-[`partition_by=`](expressions.md#aggregate-at-a-coarser-grain-partition_by). For example,
-`CASE WHEN sum(orders.order_total, partition_by=orders.customer_id) > 1000 THEN 'big spender' ELSE 'other' END`
-groups orders by how much their customer has spent in total.
+<a id="grouping-by-an-expression-over-an-aggregate"></a>The expression can also use an aggregate, if
+[`partition_by=`](expressions.md#aggregate-at-a-coarser-grain-partition_by) says what to aggregate over. For example,
+`sum(orders.order_total, partition_by=orders.customer_id)` is each order's customer total.
 
-### List raw rows
+### List rows
 
-<a id="raw-rows-distinct_dimension_values"></a>A query without metrics returns each distinct combination of its dimensions. Set
-`distinct_dimension_values` to `false` to get one row per source row instead.
+<a id="raw-rows-distinct_dimension_values"></a>A query without metrics returns each distinct combination of its
+dimensions. Set `distinct_dimension_values` to `false` to get every row instead.
 
 ```json
 {
-  "population": "orders",
   "dimensions": ["orders.id", "orders.status", "orders.order_total"],
   "filters": "orders.order_total > 100",
-  "order": [{"field": "orders.order_total", "direction": "desc"}],
   "limit": 3,
   "distinct_dimension_values": false
 }
@@ -125,25 +125,37 @@ Every field is optional.
 
 | Field | Type | What it does |
 |-------|------|--------------|
-| `population` | string or object | The dataset whose rows the result lists. See [Population](#population). |
+| `metrics` | list | The numbers to return. See [Metrics](#metrics). |
 | `dimensions` | list | What to group by. See [Dimensions](#dimensions). |
-| `time_dimensions` | list | Time fields to group by, bucketed to a granularity. See [Time dimensions](#time-dimensions). |
-| `metrics` | list | The values to compute. See [Metrics](#metrics). |
-| `filters` | string or list of strings | A condition, or a list of conditions that must all hold. See [Filters](filters.md#filters). |
-| `order` | list | Sort keys. See [Order](#order). |
-| `limit` | int | Maximum number of rows to return. |
-| `offset` | int | Number of rows to skip. |
-| `variables` | object | Values for `{placeholder}`s in filters. See [Variables](filters.md#variables). |
-| `distinct_dimension_values` | bool | `false` lists raw rows instead of distinct dimension combinations. Default `true`. |
-| `main_time_dimension` | string | The time dimension that transforms such as `change` follow, when the query has several. |
-| `whole_periods_only` | bool | Leave out the current, incomplete time bucket. See [Time](time.md#whole_periods_only). |
-| `time_zone` | string | IANA zone to bucket, filter and return timestamps in. See [Time zones](time.md#time-zones). |
-| `to_many_handling` | string | What to do when a metric cannot be split by one of the dimensions: `associate` (default) or `error`. See [Cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics). |
-| `extensions` | list | Metrics and relationships added for this query only. See [Query extensions](#query-extensions). |
-| `ontology` | string | A stored [ontology](ontologies.md) whose concepts the references name, instead of datasets. |
-| `name` | string | Names this query as a stage that later queries in a [query list](saved-and-multistage-queries.md#query-lists) read from. |
+| `time_dimensions` | list | Dates to group by, cut to a period. See [Time dimensions](#time-dimensions). |
+| `filters` | string or list | Conditions that must all hold. See [Filters](filters.md). |
+| `order` | list | How to sort. See [Order](#order). |
+| `limit` | int | The most rows to return. |
+| `offset` | int | Rows to skip. |
+| `population` | string or object | The dataset to count. See [Population](#population). |
+| `variables` | object | Values for `{placeholders}` in filters. See [Variables](filters.md#variables). |
+| `distinct_dimension_values` | bool | `false` returns every row instead of distinct values. Default `true`. |
+| `main_time_dimension` | string | The time dimension that `change` and similar functions follow, when there are several. |
+| `whole_periods_only` | bool | Leaves out the current, unfinished period. See [Time](time.md#whole_periods_only). |
+| `time_zone` | string | The time zone for dates and times, such as `Europe/Berlin`. See [Time zones](time.md#time-zones). |
+| `to_many_handling` | string | `associate` (default) or `error`. See [Cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics). |
+| `extensions` | list | Metrics and relationships for this query only. See [Query extensions](#query-extensions). |
+| `ontology` | string | Read names from an [ontology](ontologies.md) instead of from datasets. |
+| `name` | string | Names the query, so that a later query in a [query list](saved-and-multistage-queries.md#query-lists) can read it. |
 
-A saved query also carries `version` and `population_inferred`. SLayer writes both.
+A saved query also has `version` and `population_inferred`. SLayer writes both.
+
+### Metrics
+
+A metric is a string, or an object when it needs a name. See [Expressions](expressions.md) for what you can write.
+
+| Key | What it does |
+|-----|--------------|
+| `metric` | The expression, such as `sum(orders.order_total)`, or a saved metric such as `orders.total_revenue`. |
+| `alias` | The column name. Without one, `sum(orders.order_total)` is named `orders.order_total_sum`. |
+| `label` | A display name. It comes back in the response's `attributes`. |
+| `datatype` | Casts the column to this type. |
+| `description`, `meta` | A description, and any JSON you want to keep with it. |
 
 ### Dimensions
 
@@ -151,70 +163,52 @@ A dimension is a string, or an object when it needs a name or a label.
 
 | Key | What it does |
 |-----|--------------|
-| `field` | A field reference (`orders.status`, `stores.regions.name`) or an expression over fields. |
-| `alias` | The result column's name. Defaults to the reference itself. |
-| `label` | A display name, returned in the response's `attributes`. |
-
-### Metrics
-
-A metric is a string, or an object when it needs a name. The string is an aggregation (`sum(orders.order_total)`),
-a saved metric (`orders.total_revenue`), or arithmetic and transforms over them. See [Expressions](expressions.md).
-
-| Key | What it does |
-|-----|--------------|
-| `metric` | The expression, or a saved metric's reference. |
-| `alias` | The result column's name. Without one, an aggregation is named after its field and function (`orders.order_total_sum`). |
-| `label` | A display name, returned in the response's `attributes`. |
-| `datatype` | Casts the result column to this type. |
-| `description`, `meta` | A description, and arbitrary JSON metadata for your own bookkeeping. |
+| `field` | A field, such as `stores.regions.name`, or an expression. |
+| `alias` | The column name. |
+| `label` | A display name. It comes back in the response's `attributes`. |
 
 ### Time dimensions
 
-<a id="timedimension"></a>A time dimension groups by a date or timestamp field, cut to a granularity.
+<a id="timedimension"></a>A time dimension groups by a date, cut to a period.
 
 | Key | What it does |
 |-----|--------------|
-| `field` | A date or timestamp field, or an expression that returns one. |
-| `granularity` | `second`, `minute`, `hour`, `day`, `week` (starts Monday), `week_sunday`, `month`, `quarter`, `year`, or a [custom granularity](time.md#custom-granularities). |
-| `date_range` | The period to return: one period (`"2025-Q1"`, `"last month"`) or a `[from, to]` pair such as `["2025-01-01", "2025-03-31"]`. Either end can be `null`. See [Time](time.md#date_range). |
-| `alias` | The result column's name. |
-| `label` | A display name, returned in the response's `attributes`. |
+| `field` | A date or timestamp field. |
+| `granularity` | The period: `second`, `minute`, `hour`, `day`, `week`, `week_sunday`, `month`, `quarter`, `year`, or a [custom one](time.md#custom-granularities). |
+| `date_range` | The dates to return: `"last month"`, `"2025-Q1"`, or a pair such as `["2025-01-01", "2025-03-31"]`. See [Time](time.md#date_range). |
+| `alias` | The column name. |
+| `label` | A display name. |
 
-The string `"date_trunc('month', orders.ordered_at)"` is shorthand for a time dimension at that granularity.
+`week` starts on Monday and `week_sunday` on Sunday.
 
 ### Order
 
 | Key | What it does |
 |-----|--------------|
-| `field` | A result column, a field reference, or a metric expression. |
+| `field` | A column, a field or a metric. |
 | `direction` | `asc` (default) or `desc`. |
-| `nulls` | `first` or `last`. Default: last (on SQL Server, the database's own placement). |
+| `nulls` | `first` or `last`. Default `last`, except on SQL Server. |
 
-<a id="ordering-by-something-you-dont-project"></a>You can order by a metric the query does not return, for
-example `{"field": "sum(orders.order_total)", "direction": "desc"}` in a query that only counts orders.
+<a id="ordering-by-something-you-dont-project"></a>You can sort by a metric the query does not return, such as
+`{"field": "sum(orders.order_total)", "direction": "desc"}` in a query that only counts orders.
 
 ### Population
 
-The population is the dataset whose rows the result is about. Metrics never add or remove rows from it.
+The population is the dataset you count. Each result row is a group of its rows.
 
-Without a `population`, the rows come from the metrics: a dimension value appears only when some metric has data for
-it. This query returns only the customers who have tweeted:
+Without a `population`, the rows come from the metrics, so a value with no data is left out. This query lists only
+customers who have tweeted:
 
 <!-- doc-check: not-a-query -->
 ```json
 {"dimensions": ["customers.name"], "metrics": ["count(tweets.*)"]}
 ```
 
-Add `"population": "customers"` and it returns every customer name, with a count of 0 for those who have not.
-
-The response reports the population it used. A query whose population cannot be worked out fails and names the
-candidates; name a `population` to fix it.
+Add `"population": "customers"` to list every customer, with 0 for those who have not.
 
 #### Joined population
 
-`population` can also join datasets explicitly, the way SQL's `FROM` does. Each join has a `type` (`inner`, `left`,
-`right`, `full` or `cross`) and a `dataset` with an optional `alias`. Every type except `cross` also takes an `on`
-condition, a `using` list or `natural: true`. References then start with an alias.
+`population` can also join datasets yourself, like SQL's `FROM`. References then start with an alias.
 
 ```json
 {
@@ -227,13 +221,15 @@ condition, a `using` list or `natural: true`. References then start with an alia
 }
 ```
 
+A join has a `type` (`inner`, `left`, `right`, `full` or `cross`), a `dataset` and an optional `alias`. All types but
+`cross` also take `on`, `using` or `natural: true`.
+
 ### Query extensions
 
-`extensions` adds metrics or relationships to a dataset for one query, without changing the stored dataset.
+`extensions` adds metrics or relationships to a dataset for one query. The stored dataset does not change.
 
 ```json
 {
-  "population": "orders",
   "extensions": [
     {"dataset": "orders", "metrics": [{"name": "gross", "expression": "sum(order_total) + sum(tax_paid)"}]}
   ],
@@ -244,78 +240,79 @@ condition, a `using` list or `natural: true`. References then start with an alia
 
 | Key | What it does |
 |-----|--------------|
-| `dataset` | The dataset or stage to extend. Required; one entry per dataset. |
-| `metrics` | Metrics to add, written as in a [dataset](datasets.md#metrics-named-expressions). |
-| `relationships` | Relationships to add, written as in a [dataset](datasets.md#relationships). |
+| `dataset` | The dataset to extend. One entry per dataset. |
+| `metrics` | Metrics to add, written as on a [dataset](datasets.md#metrics). |
+| `relationships` | Relationships to add, written as on a [dataset](datasets.md#relationships). |
 
 ### Names in a query
 
-An entry's `alias`, or its default result name, can be used anywhere else in the same query: in other metrics,
-`filters`, `order` and `partition_by=`. Two entries cannot share an alias.
+A column's name, from its `alias` or its default, works anywhere else in the same query: in other metrics, in
+`filters`, in `order` and in `partition_by=`. Two columns cannot share a name.
 
 ### Response
 
-| Field | Type | What it holds |
-|-------|------|---------------|
-| `data` | list of objects | The rows, keyed by column name. |
-| `columns` | list of strings | Column names in the order you declared them: dimensions, time dimensions, then metrics. |
-| `row_count` | int | Number of rows. |
-| `sql` | string | The SQL that ran. |
-| `attributes` | object | Label and format for each column, under `dimensions` and `metrics`. |
-| `population` | string or null | The population used. |
-| `population_inferred` | bool | Whether SLayer worked the population out itself. |
-| `row_sources` | list of strings | The datasets whose rows supplied the result. |
-| `time_zone` | string or null | The query's time zone. |
-| `warnings` | list of objects | Advisories about how the query was read. Each has a `kind`. |
+| Field | What it holds |
+|-------|---------------|
+| `data` | The rows. Each row maps column names to values. |
+| `columns` | The column names: dimensions, then time dimensions, then metrics, in the order you wrote them. |
+| `row_count` | The number of rows. |
+| `sql` | The SQL that ran. |
+| `attributes` | Each column's label and format. |
+| `population` | The population used. |
+| `population_inferred` | `true` when SLayer chose the population. |
+| `row_sources` | The datasets the rows came from. |
+| `time_zone` | The query's time zone, or null. |
+| `warnings` | Notes about how SLayer read the query. Each has a `kind`. |
 
-The warnings a query most often returns:
+Column names are the same on every database.
+
+The warnings you are most likely to see:
 
 | `kind` | What it tells you |
 |--------|-------------------|
-| `normalization` | The query was written loosely and SLayer read it in its standard form. |
-| `deprecated_input` | An old spelling was converted. It names the new one and the release that drops the old. |
-| `associated` | A metric could not be split by one of the dimensions, so its cells overlap and do not add up. |
-| `unrelated_dataset` | A metric reads a dataset that no relationship connects to the population, so its value repeats on every row. |
-| `semi_join_pushed` | A filter on another dataset was applied as an existence test. Informational. |
-| `truncated` | MCP or GraphQL cut the rows to a cap. It says how to get more. |
-| `statement_timeout_skipped` | The query ran without its statement timeout. |
-| `time_zone_undeclared` | A timestamp has no declared source zone, so it was read as stored. |
-| `whole_periods_non_nesting` | `whole_periods_only` was used with granularities that do not fit inside each other, such as `week` and `month`. |
-| `whole_list` | A [list field](filters.md#list-fields) was grouped or counted as a whole set. |
-
-A response can carry other kinds. Each one names what it is about.
-
-Column names are the same on every database: a reference's dotted path (`orders._count`), or the alias you gave.
+| `associated` | A metric could not be split by a dimension. Its rows overlap and do not add up. |
+| `unrelated_dataset` | No relationship links a metric's dataset to the others, so its value repeats on every row. |
+| `semi_join_pushed` | A filter on a related dataset kept rows that have a match. For information only. |
+| `normalization` | SLayer rewrote a loosely written part of the query. |
+| `deprecated_input` | An old spelling was converted. It names the new one. |
+| `truncated` | MCP or GraphQL returned only the first rows. It says how to get more. |
+| `time_zone_undeclared` | A timestamp has no known time zone, so it was read as stored. |
+| `whole_periods_non_nesting` | `whole_periods_only` was used with periods that do not fit inside each other, such as weeks and months. |
+| `whole_list` | A [list field](filters.md#list-fields) was grouped or counted as a whole. |
+| `statement_timeout_skipped` | The query ran without its time limit. |
 
 ## Worth knowing
 
-- **Dimensions without metrics are deduplicated.** You get distinct combinations, not one row per source row. See
-  [List raw rows](#list-raw-rows).
-- **Rows come from the metrics unless you name a population.** A value with no data is left out. See
-  [Population](#population).
-- **A grouped query is sorted even without `order`:** by its dimensions, ascending. `limit` then keeps the first
-  rows in that order, not the largest values. Raw-row queries are not sorted unless you ask.
-- **NULLs sort last** in both directions, whatever the database's own default. SQL Server is the exception unless
-  you set `nulls`.
-- **A key the query does not know is an error**, not ignored.
+- **Without metrics, you get distinct values.** Set `distinct_dimension_values` to `false` for every row.
+- **Without a population, empty groups are left out.** Name a `population` to list them with 0.
+- **Grouped results are sorted by their dimensions** unless you set `order`. `limit` keeps the first rows in that
+  order, not the biggest.
+- **NULLs sort last**, in both directions, unless you set `nulls`. SQL Server keeps its own order.
+- **An unknown key is an error.** SLayer never ignores part of a query.
 
-## Related topics
+## See also
 
-- <a id="filters"></a>[Filters](filters.md#filters)
-- <a id="comparison-operators"></a>[Comparison Operators](filters.md#comparison-operators)
-- <a id="boolean-logic"></a>[Boolean Logic](filters.md#boolean-logic)
-- <a id="field-vs-metric-filters"></a>[Field vs metric filters](filters.md#field-vs-metric-filters)
-- <a id="scalar-functions-in-filters"></a>[Scalar Functions in Filters](filters.md#scalar-functions-in-filters)
-- <a id="filtering-on-computed-metrics"></a>[Filtering on Computed Metrics](filters.md#filtering-on-computed-metrics)
-- <a id="filters-and-auto-joins"></a>[Filters and Auto-Joins](filters.md#filters-and-auto-joins)
-- <a id="list-fields"></a>[List fields](filters.md#list-fields)
-- <a id="window-functions-in-filters"></a>[Window functions in filters](filters.md#window-functions-in-filters)
-- <a id="variables"></a>[Variables](filters.md#variables)
-- <a id="variables-passed-as-a-runtime-kwarg"></a>[Variables passed as a runtime kwarg](filters.md#variables-passed-as-a-runtime-kwarg)
-- <a id="cross-dataset-metrics"></a>[Cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics)
-- <a id="multi-hop-dimensions"></a>[Multi-hop dimensions](cross-dataset-queries.md#multi-hop-dimensions)
-- <a id="choosing-a-root-dataset"></a>[Choosing a root dataset](cross-dataset-queries.md#choosing-a-root-dataset)
-- <a id="forcing-a-root-with-root_hint"></a>[Forcing a root with `root_hint`](cross-dataset-queries.md#forcing-a-root-with-root_hint)
-- <a id="query-lists"></a>[Query lists](saved-and-multistage-queries.md#query-lists)
-- <a id="run-a-saved-query-by-name"></a>[Run a saved query by name](saved-and-multistage-queries.md#run-a-saved-query-by-name)
-- <a id="refining-a-saved-query"></a>[Refining a saved query](saved-and-multistage-queries.md#refining-a-saved-query)
+- [Datasets](datasets.md): what a query can read.
+- [Expressions](expressions.md): what you can write in a metric.
+- [Filters](filters.md), [Time](time.md), [Cross-dataset queries](cross-dataset-queries.md) and
+  [Saved and multistage queries](saved-and-multistage-queries.md).
+
+??? note "Sections that moved to other pages"
+    - <a id="filters"></a>[Filters](filters.md#filters)
+    - <a id="comparison-operators"></a>[Comparison operators](filters.md#comparison-operators)
+    - <a id="boolean-logic"></a>[Boolean logic](filters.md#boolean-logic)
+    - <a id="field-vs-metric-filters"></a>[Field vs metric filters](filters.md#field-vs-metric-filters)
+    - <a id="scalar-functions-in-filters"></a>[Scalar functions in filters](filters.md#scalar-functions-in-filters)
+    - <a id="filtering-on-computed-metrics"></a>[Filtering on computed metrics](filters.md#filtering-on-computed-metrics)
+    - <a id="filters-and-auto-joins"></a>[Filters and auto-joins](filters.md#filters-and-auto-joins)
+    - <a id="list-fields"></a>[List fields](filters.md#list-fields)
+    - <a id="window-functions-in-filters"></a>[Window functions in filters](filters.md#window-functions-in-filters)
+    - <a id="variables"></a>[Variables](filters.md#variables)
+    - <a id="variables-passed-as-a-runtime-kwarg"></a>[Variables at run time](filters.md#variables-passed-as-a-runtime-kwarg)
+    - <a id="cross-dataset-metrics"></a>[Cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics)
+    - <a id="multi-hop-dimensions"></a>[Multi-hop dimensions](cross-dataset-queries.md#multi-hop-dimensions)
+    - <a id="choosing-a-root-dataset"></a>[Choosing a root dataset](cross-dataset-queries.md#choosing-a-root-dataset)
+    - <a id="forcing-a-root-with-root_hint"></a>[Forcing a root with `root_hint`](cross-dataset-queries.md#forcing-a-root-with-root_hint)
+    - <a id="query-lists"></a>[Query lists](saved-and-multistage-queries.md#query-lists)
+    - <a id="run-a-saved-query-by-name"></a>[Run a saved query by name](saved-and-multistage-queries.md#run-a-saved-query-by-name)
+    - <a id="refining-a-saved-query"></a>[Refining a saved query](saved-and-multistage-queries.md#refining-a-saved-query)

@@ -1,8 +1,11 @@
 # Datasets
 
-A dataset describes one source of rows: a table, a SQL query or a saved query. It declares the fields that queries
-read, saved metrics, relationships to other datasets, and filters that always apply. [Ingestion](ingestion.md) creates
-datasets from a datasource's tables. You write or edit one, as YAML, to add derived fields, metrics and relationships.
+A dataset tells SLayer about one table. It lists the columns you can query, the metrics worth saving, and how the
+table joins to other tables.
+
+Queries read datasets, never tables. Once your orders table is a dataset, a query can ask for revenue by customer name,
+and SLayer knows which columns to sum and which tables to join. You write a dataset once, as YAML, and every interface
+uses it.
 
 ```yaml
 name: sales
@@ -11,53 +14,47 @@ sql_table: orders
 fields:
   - {name: id, primary_key: true}
   - {name: status}
-  - {name: ordered_at, datatype: Date}
   - {name: order_total, datatype: Decimal}
+  - {name: customer_id}
 metrics:
   - {name: revenue, expression: "sum(order_total)"}
+relationships:
+  - {to: customers, from_columns: [customer_id], to_columns: [id]}
 ```
 
-A field has no fixed role: one query groups by it, another aggregates it. A saved metric is read by its name.
+With this dataset, a [query](queries.md) can ask for `sales.revenue` by `customers.name`.
 
-```json
-{"population": "sales", "dimensions": ["sales.status"], "metrics": ["sales.revenue", "avg(sales.order_total)"]}
-```
+## The parts of a dataset
+
+- **Source**: where the rows come from. Usually a table, but it can be a SQL query or a saved SLayer query.
+- **Fields**: the columns you can query. A field is a column as it is, or a SQL expression over columns.
+- **Metrics**: saved calculations, such as revenue. Queries use them by name.
+- **Relationships**: how this dataset joins to others. Queries follow them to read related fields.
+- **Filters**: conditions that always apply, such as leaving out test orders.
+
+A field has no fixed role. One query groups by `status`, another counts distinct values of it.
 
 ## Examples
 
-The examples run on the bundled demo (`slayer datasources create demo --ingest`). A YAML block without a `name`
-shows entries to add to `sales.yaml` from the overview. Create the dataset again after each change.
+The examples add to the `sales` dataset above and run on the bundled demo. To try one, add it to `sales.yaml` and run
+`slayer datasets create sales.yaml`.
 
-### Create a dataset from a file
+### A computed field
 
-```bash
-slayer datasets create sales.yaml   # replaces a dataset of the same name
-slayer datasets show sales          # prints the stored definition
-```
-
-[MCP](../reference/mcp.md) (`create_dataset`, `edit_dataset`) and the [REST API](../reference/rest-api.md)
-(`/datasets`) create and edit datasets too.
-
-### Derive a field
-
-An `expression` is SQL over the source's columns. A bare name is a source column; a path such as `sales.tax_share`
-is a field.
+A field's `expression` is SQL over the table's columns.
 
 ```yaml
 fields:
-  - {name: tax_paid, datatype: Decimal}
   - {name: is_large, expression: "order_total > 20", datatype: Boolean}
-  - {name: tax_share, expression: "tax_paid / order_total", datatype: Float}
-  - {name: tax_pct, expression: "sales.tax_share * 100", datatype: Float}
 ```
 
 ```json
-{"population": "sales", "dimensions": ["sales.is_large"], "metrics": ["count(sales.*)", "avg(sales.tax_pct)"]}
+{"dimensions": ["sales.is_large"], "metrics": ["count(sales.*)"]}
 ```
 
-### Save a metric
+### A saved metric
 
-A metric names the fields and other metrics of its dataset without a prefix. A query reads it as `sales.aov`.
+Inside a metric, names refer to the dataset's own fields and metrics. Queries read it as `sales.aov`.
 
 ```yaml
 metrics:
@@ -65,51 +62,25 @@ metrics:
 ```
 
 ```json
-{"population": "sales", "dimensions": ["sales.status"], "metrics": ["sales.aov"]}
+{"dimensions": ["sales.status"], "metrics": ["sales.aov"]}
 ```
 
-### Aggregate only some rows
+### A relationship
 
-A field with a `filter` is NULL on the rows that fail the condition, so an aggregation over it skips them.
+A relationship joins on key columns. This one links each sale to its store.
 
 ```yaml
 fields:
-  - {name: completed_total, expression: order_total, datatype: Decimal, filter: "status = 'completed'"}
-```
-
-```json
-{
-  "population": "sales",
-  "metrics": [{"metric": "sum(sales.completed_total) / sales.revenue", "alias": "completed_share"}]
-}
-```
-
-### Relate two datasets
-
-A relationship joins on key fields. Queries can then follow it in either direction: `customers.name` from `sales`,
-or `sales.revenue` from `customers`.
-
-```yaml
-fields:
-  - {name: customer_id}
+  - {name: store_id}
 relationships:
-  - to: customers
-    from_columns: [customer_id]
-    to_columns: [id]
-    cardinality: many_to_one
+  - {to: stores, from_columns: [store_id], to_columns: [id], cardinality: many_to_one}
 ```
 
 ```json
-{
-  "population": "sales",
-  "dimensions": ["customers.name"],
-  "metrics": ["sales.revenue"],
-  "order": [{"field": "sales.revenue", "direction": "desc"}],
-  "limit": 3
-}
+{"dimensions": ["stores.name"], "metrics": ["sales.revenue"]}
 ```
 
-### Always filter the rows
+### A filter that always applies
 
 Every query that reads `sales` now leaves out cancelled orders.
 
@@ -118,29 +89,9 @@ filters:
   - "status <> 'cancelled'"
 ```
 
-### Define an aggregation
+### A SQL query as the source
 
-`{value}` stands for the aggregated field. Every other placeholder is a parameter, and `params` gives its default.
-
-```yaml
-aggregations:
-  - name: trimmed_mean
-    expression: "AVG(CASE WHEN {value} BETWEEN {low} AND {high} THEN {value} END)"
-    params:
-      - {name: low, sql: "0"}
-      - {name: high, sql: "1000"}
-```
-
-```json
-{
-  "population": "sales",
-  "metrics": ["trimmed_mean(sales.order_total)", "trimmed_mean(sales.order_total, low=5, high=50)"]
-}
-```
-
-### Use a SQL query as the source
-
-`{floor}` is a variable. A query sets it; otherwise the default in `query_variables` applies.
+Use `sql` instead of `sql_table`. `{floor}` is a [variable](#variables-in-dataset-sql) with a default.
 
 ```yaml
 name: large_orders
@@ -154,19 +105,18 @@ fields:
 ```
 
 ```json
-{"population": "large_orders", "metrics": ["count(large_orders.*)"], "variables": {"floor": 50}}
+{"metrics": ["count(large_orders.*)"], "variables": {"floor": 50}}
 ```
 
-### Save a query as a dataset
+### A saved query as the source
 
-SLayer derives the fields from the query's result: here `stores__name`, `ordered_at` and `revenue`.
+Use `source_queries`. SLayer works out the fields from the query's result.
 
 ```yaml
 name: monthly_revenue
 data_source: jaffle_shop
 source_queries:
-  - population: orders
-    dimensions: [stores.name]
+  - dimensions: [stores.name]
     time_dimensions:
       - {field: orders.ordered_at, granularity: month}
     metrics:
@@ -174,75 +124,81 @@ source_queries:
 ```
 
 ```json
-{
-  "population": "monthly_revenue",
-  "dimensions": ["monthly_revenue.stores__name"],
-  "metrics": ["avg(monthly_revenue.revenue)"]
-}
+{"dimensions": ["monthly_revenue.stores__name"], "metrics": ["avg(monthly_revenue.revenue)"]}
 ```
+
+## Create and change datasets
+
+Write the YAML and save it with `slayer datasets create sales.yaml`. Agents use the MCP tools `create_dataset` and
+`edit_dataset`, and apps use the [REST API](../reference/rest-api.md).
+
+To start from an existing database, [ingestion](ingestion.md) writes a first dataset for each table, with its columns
+and foreign keys. Treat it as a draft. Add the metrics, descriptions and relationships that only you know.
 
 ## Reference
 
 ### Dataset keys
 
-<a id="fields-at-a-glance"></a>`name` is required, and so is exactly one source: `sql_table`, `sql` or
-`source_queries`. `data_source` is required too, except on a query-backed dataset, which takes it from its query.
+<a id="fields-at-a-glance"></a>A dataset needs a `name` and one source: `sql_table`, `sql` or `source_queries`. It
+also needs `data_source`, unless its source is a saved query.
 
 | Key | Type | What it does |
 |-----|------|--------------|
-| `name` | string | The dataset's name. Unique within its datasource. |
-| `data_source` | string | The datasource the dataset reads. |
-| `sql_table` | string | Source: a table or view, for example `public.orders`. |
+| `name` | string | The dataset's name. Unique in its datasource. |
+| `data_source` | string | The database connection it reads. |
+| `sql_table` | string | Source: a table or view, such as `public.orders`. |
 | `sql` | string | Source: a `SELECT` statement. |
-| `source_queries` | list of queries | Source: one or more query stages. See [Query-backed datasets](#query-backed-datasets). |
-| `source_kind` | string | What `sql_table` names: `table`, `view` or `materialized_view`. Ingestion sets it. |
-| `fields` | list | See [Fields](#fields). Generated for a query-backed dataset. |
-| `metrics` | list | See [Metrics](#metrics-named-expressions). |
-| `aggregations` | list | See [Custom aggregations](#custom-aggregations). |
+| `source_queries` | list | Source: a saved query. See [Query-backed datasets](#query-backed-datasets). |
+| `fields` | list | See [Fields](#fields). |
+| `metrics` | list | See [Metrics](#metrics). |
 | `relationships` | list | See [Relationships](#relationships). |
-| `enforced_keys` | list of lists | The keys the database enforces as unique. Ingestion sets it. See [Trusted relationships](#trusted-relationships). |
-| `filters` | list of strings | SQL conditions that always apply. See [Dataset filters](#dataset-filters). |
-| `default_time_dimension` | string | The date or timestamp field that `first`, `last` and the [time spine](time.md#time-spine) use when a query names none, and that transforms follow when a query has several time dimensions. Default: the dataset's only date or timestamp field. |
-| `query_variables` | object | Default values for `{variable}` placeholders. See [Variables in dataset SQL](#variables-in-dataset-sql). |
+| `filters` | list of strings | Conditions every row must pass. See [Dataset filters](#dataset-filters). |
+| `aggregations` | list | See [Custom aggregations](#custom-aggregations). |
+| `query_variables` | object | Default values for `{variables}`. See [Variables](#variables-in-dataset-sql). |
+| `default_time_dimension` | string | The date field that `first`, `last` and the [time spine](time.md#time-spine) use. Default: the only date field. |
 | `description` | string | What one row is. |
-| `hidden` | bool | Leaves the dataset out of listings; it stays queryable. Ingestion sets it on [tool-internal tables](../reference/cli.md#recognised-internals). |
-| `access_tags` | list of strings | Access groups. Through an [access-filtered store](../configuration/storage.md#access-filtered-storage), a caller sees the dataset only if it has no tags or shares one. |
-| `meta` | object | Arbitrary JSON metadata for your own bookkeeping. |
-| `version` | int | The definition format's version. SLayer writes it. |
+| `hidden` | bool | Leaves the dataset out of listings. It can still be queried. |
+| `access_tags` | list of strings | Who can see it, through an [access-filtered store](../configuration/storage.md#access-filtered-storage). |
+| `source_kind` | string | `table`, `view` or `materialized_view`. Set by ingestion. |
+| `enforced_keys` | list of lists | Keys the database enforces as unique. Set by ingestion. See [Trusted relationships](#trusted-relationships). |
+| `meta` | object | Any JSON you want to keep with it. |
+| `version` | int | The format version. SLayer writes it. |
 
-The YAML and SQLite stores keep every dataset inside a [semantic model](semantic-models.md#the-stored-format).
-`slayer validate-datasets` reports datasets that no longer match the database; see [Schema drift](schema-drift.md).
+Datasets are stored inside [semantic models](semantic-models.md).
 
 ### Fields
 
 | Key | Type | What it does |
 |-----|------|--------------|
 | `name` | string | Required. Unique among the dataset's fields and metrics. |
-| `expression` | string or object | SQL that computes the value. Default: the source column named like the field. See [Field expressions](#field-expressions). |
+| `expression` | string or object | SQL for the value. Default: the column with the same name. See [Field expressions](#field-expressions). |
 | `datatype` | string | One of the [data types](#data-types). Default `String`. |
-| `element_type` | string | The element type of an `Array` field: any type but `Array`. Required on a table-backed dataset. |
-| `db_type` | string | The database's own type, such as `DECIMAL(12,2)`. Ingestion records it where `datatype` loses detail. |
-| `primary_key` | bool | Marks the dataset's key. A sole primary key accepts [fewer aggregations](#aggregation-eligibility). |
-| `unique` | bool | The field's values are unique. Ingestion sets it from unique constraints. |
-| `filter` | string | A SQL condition. Where it fails, the field is NULL, wherever it is read: an aggregation skips those rows, and a dimension puts them in the NULL group. |
-| `allowed_aggregations` | list of strings | See [Aggregation eligibility](#aggregation-eligibility). |
-| `label` | string | A display name, returned in the response's `attributes`. |
-| `format` | object | A number format, returned in `attributes`: `type` (`float`, `integer`, `percent` or `currency`), `precision` and `symbol`. |
-| `hidden` | bool | Leaves the field out of listings; it stays queryable. |
-| `group_labels` | list of strings | UI groups, such as folders. |
-| `default_aggregation` | string | The aggregation to suggest: `sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `median`, `stddev`, `variance` or `none`. |
-| `default_time_granularity` | string | The time bucket to suggest: `day`, `week`, `month`, `quarter`, `year` or `auto`. |
-| `granularity` | string | The time bucket the values are already cut to, such as `month`. A query cannot bucket the field finer. SLayer sets it on a query-backed dataset. |
-| `time_zone` | string | The zone a `DateTime` field's values are stored in: an IANA name, or `civil` for time that is never converted. Overrides the datasource's [time zone](time.md#time-zones). |
-| `description`, `meta` | string, object | A description, and arbitrary JSON metadata. |
-| `sampled`, `sampled_values`, `distinct_count` | string, list, int | A cached profile: sample text, the most frequent values, and the distinct count when it is at most 50. SLayer writes them on the field's first `inspect`, or on `slayer datasources refresh-samples`. |
-
-`label`, `hidden`, `group_labels`, `default_aggregation` and `default_time_granularity` never change a query's
-result.
+| `primary_key` | bool | Marks the row's key. |
+| `unique` | bool | Marks the values as unique. |
+| `filter` | string | A condition. Where it fails, the field is NULL. |
+| `label` | string | A display name, returned with results. |
+| `format` | object | How to show numbers: `type` (`float`, `integer`, `percent` or `currency`), `precision` and `symbol`. |
+| `description` | string | What the field holds. |
+| `hidden` | bool | Leaves the field out of listings. It can still be queried. |
+| `allowed_aggregations` | list | Limits the aggregations. See [Aggregation eligibility](#aggregation-eligibility). |
+| `element_type` | string | The type of the items in an `Array` field. |
+| `time_zone` | string | The time zone of a `DateTime` field. See [Time zones](time.md#time-zones). |
+| `granularity` | string | The period the values are already cut to, such as `month`. |
+| `default_aggregation`, `default_time_granularity` | string | Hints for tools that build queries. |
+| `group_labels` | list | Folders for tools that list fields. |
+| `db_type` | string | The database's own type. Set by ingestion. |
+| `sampled`, `sampled_values`, `distinct_count` | | Sample values. SLayer writes them. |
+| `meta` | object | Any JSON you want to keep with it. |
 
 ### Field expressions
 
-An `expression` is a SQL string, or an object that adds entries for single databases:
+<a id="derived-fields-referencing-other-fields"></a>An `expression` is SQL for one row. A bare name is a column of the
+table. A dotted name is a field, such as `sales.is_large` or `customers.name`; SLayer joins what it needs.
+
+An expression cannot aggregate; that is what metrics are for. It can use window functions, such as
+`ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_at)`.
+
+SLayer translates the SQL for each database. To give one database its own SQL, use the object form:
 
 ```yaml
 fields:
@@ -254,214 +210,163 @@ fields:
         - {dialect: DUCKDB, expression: "round(order_total::DOUBLE)"}
 ```
 
-- **Which form runs.** The entry for the datasource's own dialect (`POSTGRES`, `DUCKDB`, `SQLITE`, …) if there is
-  one, otherwise `sql`. SLayer reads `sql` with its own
-  [function library](references.md#the-portable-function-library) and writes it for each database. A dialect entry
-  is sent to the database as written.
-- <a id="derived-fields-referencing-other-fields"></a>**Names.** A bare name is a column of the source. A path is a
-  field: `sales.tax_share` of the same dataset, or `customers.name` of a related dataset, which SLayer joins. A path
-  to another dataset must follow [to-one](#relationship-cardinality) relationships.
-- **Row level only.** An expression cannot aggregate. Put aggregations in a metric.
-- <a id="window-functions-in-a-fields-expression"></a>**Window functions** are allowed:
-  `ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_at)`. The window runs over the dataset's rows, after
-  the dataset's filters and before any join or query filter.
-
 ### Data types
-
-Type names are case-sensitive.
 
 | Type | Holds |
 |------|-------|
 | `String` | Text. |
 | `Integer` | Whole numbers. |
-| `Decimal` | Exact decimal numbers (`NUMERIC`, `DECIMAL`). Behaves as `Float`. |
+| `Decimal` | Exact decimals. |
 | `Float` | Floating-point numbers. |
 | `Boolean` | True or false. |
 | `Date` | A date. |
-| `DateTime` | A date and time (`TIMESTAMP`, `DATETIME`). |
-| `DateTimeTz` | An instant (`TIMESTAMPTZ`). Behaves as `DateTime`. |
-| `Time` | A [time of day](references.md#time-of-day), with no date and no zone. It cannot be a time dimension. |
-| `Opaque` | A value SLayer stores and shows but cannot group, aggregate or cast, such as a Postgres `point`. |
-| `Array` | A list of `element_type` values, such as `TEXT[]`. See [list fields](filters.md#list-fields). |
+| `DateTime` | A date and time. |
+| `DateTimeTz` | A date and time with a time zone. |
+| `Time` | A [time of day](references.md#time-of-day). |
+| `Array` | A list of values. See [List fields](filters.md#list-fields). |
+| `Opaque` | A value SLayer can show but not compute with, such as a map point. |
+
+Type names are case-sensitive.
 
 ### Aggregation eligibility
 
-A field accepts the aggregations of its type. `allowed_aggregations` narrows them: it may list aggregations the type
-accepts and the dataset's custom aggregations.
+Each field accepts the aggregations that make sense for its type.
 
-| Field | Aggregations it accepts |
-|-------|-------------------------|
-| `Integer`, `Decimal`, `Float`, `Boolean` | Every built-in aggregation. |
-| `String`, `Date`, `DateTime`, `DateTimeTz` | `count`, `count_distinct`, `count_distinct_approx`, `min`, `max`, `first`, `last`, `percentile_disc`, `collect`, `array_agg` |
+| Field type | Aggregations |
+|------------|--------------|
+| `Integer`, `Decimal`, `Float`, `Boolean` | All. On a boolean, `sum` counts the true rows. |
+| `String`, `Date`, `DateTime`, `DateTimeTz` | Counts, `min`, `max`, `first`, `last`, `percentile_disc`, `collect`, `array_agg`. |
 | `Time` | The same, without `percentile_disc`. |
-| `Array` | `count`, `count_distinct` |
+| `Array` | `count`, `count_distinct`. |
 | `Opaque` | None. |
-| A sole primary key, of any type | `count`, `count_distinct`, `count_distinct_approx`, `min`, `max`, `collect`, `array_agg` |
+| The only primary key | Counts, `min`, `max`, `collect`, `array_agg`. |
 
-A boolean aggregates as 1 and 0: `sum` counts the true rows and `avg` returns their share.
+`allowed_aggregations` narrows a field's list further.
 
-### Metrics (named expressions)
+### Metrics
 
-A metric is a saved [expression](expressions.md), written like a [query metric](queries.md#metrics).
+<a id="metrics-named-expressions"></a>A metric is a saved [expression](expressions.md). Queries read it as
+`<dataset>.<name>`.
 
 | Key | Type | What it does |
 |-----|------|--------------|
-| `name` | string | Required. Queries read the metric as `<dataset>.<name>`. |
-| `expression` | string or object | Required, for example `cumsum(sum(order_total))`. The object form is `{sql: …}`. |
-| `datatype` | string | Casts the result to this [data type](#data-types). |
+| `name` | string | Required. |
+| `expression` | string | Required. Such as `sum(order_total)` or `revenue / count(*)`. |
 | `label` | string | A display name. |
-| `hidden` | bool | Leaves the metric out of listings; it stays queryable. |
-| `group_labels` | list of strings | UI groups, such as folders. |
+| `description` | string | What it measures. |
+| `datatype` | string | Casts the result to this type. |
 | `desired_direction` | string | `higher_is_better`, `lower_is_better` or `neutral`. |
-| `description`, `meta` | string, object | A description, and arbitrary JSON metadata. |
+| `hidden` | bool | Leaves the metric out of listings. It can still be queried. |
+| `group_labels` | list | Folders for tools that list metrics. |
+| `meta` | object | Any JSON you want to keep with it. |
 
-- Inside the expression, a bare name is a field or another metric of the same dataset.
-- <a id="reusing-another-datasets-saved-metric-customersaov"></a>A related dataset's metric is read by its path, in
-  a query or inside another metric: from `sales`, `customers.customer_count` works as if written out.
-- `AGG(sales.aov)` evaluates one metric as a single aggregate, with the same values as `sales.aov`.
-- A metric takes a `FILTER` clause: `sales.aov FILTER (WHERE sales.status = 'refunded')` puts the condition on
-  every aggregation the metric reads.
-- A metric of a semantic model as a whole is a [model-scoped metric](semantic-models.md#model-scoped-metrics).
+<a id="reusing-another-datasets-saved-metric-customersaov"></a>A metric can use a related dataset's metric by its
+path, such as `customers.customer_count`. A metric shared by a whole [semantic model](semantic-models.md) is a
+[model-scoped metric](semantic-models.md#model-scoped-metrics).
 
-### Aggregations
+### Custom aggregations
 
-An aggregation turns a field, or a row-level expression, into one value per group. The built-in aggregations (`sum`,
-`count`, `median`, `percentile` and the rest) are listed in [Expressions](expressions.md#aggregations). A dataset
-decides which of them each field accepts ([Aggregation eligibility](#aggregation-eligibility)) and can define its own
-([Custom aggregations](#custom-aggregations)).
+SLayer has [built-in aggregations](expressions.md#aggregations) such as `sum` and `median`. A dataset can add its
+own, written as a SQL template. `{value}` is the value being aggregated; other `{names}` are parameters.
 
-<a id="the-first-and-last-aggregations"></a>**`first` and `last`** return the value from the earliest or latest
-row of each group: `last(sales.order_total, sales.ordered_at)`. The second argument is the date or timestamp to rank
-by. Without it, SLayer ranks by the query's first date or timestamp dimension, then by its first time dimension, then
-by the dataset's `default_time_dimension`. A row whose ranking value is NULL is never picked. Over an aggregation,
-they rank its cells; see [Expressions](expressions.md#first-and-last-over-an-aggregate).
+```yaml
+aggregations:
+  - name: trimmed_mean
+    expression: "AVG(CASE WHEN {value} BETWEEN {low} AND {high} THEN {value} END)"
+    params:
+      - {name: low, sql: "0"}
+      - {name: high, sql: "1000"}
+```
 
-#### Custom aggregations
+Queries call it like a built-in: `trimmed_mean(sales.order_total, high=50)`.
 
-| Key | Type | What it does |
-|-----|------|--------------|
-| `name` | string | Required. Queries call it like a built-in: `trimmed_mean(sales.order_total)`. |
-| `expression` | string | A SQL template. `{value}` is the aggregated expression. Any other `{name}` is a parameter. |
-| `params` | list | Parameter defaults, each `{name, sql}`, where `sql` is a field name or a SQL expression. A call must give every parameter that has no default. |
-| `datatype` | string | The result's [data type](#data-types). Default: inferred from the expression, else the input's type. |
-| `description`, `meta` | string, object | A description, and arbitrary JSON metadata. |
+| Key | What it does |
+|-----|--------------|
+| `name` | Required. A built-in's name changes that built-in for this dataset. |
+| `expression` | The SQL template. |
+| `params` | Default values, each `{name, sql}`. |
+| `datatype` | The result's type. |
+| `description`, `meta` | A description, and any JSON you want to keep with it. |
 
-An entry named after a built-in changes that built-in for this dataset: `params` sets its default arguments, and an
-`expression` replaces its SQL (not for `first` and `last`).
+<a id="the-first-and-last-aggregations"></a>The built-ins `first` and `last` return the value from the earliest or
+latest row: `last(orders.order_total, orders.ordered_at)`. Without the second argument they use the query's date, then
+the dataset's `default_time_dimension`.
 
 ### Relationships
 
-A relationship joins this dataset to another on one or more pairs of key fields. Ingestion creates one for each
-foreign key. Queries follow relationships by path; see [Cross-dataset queries](cross-dataset-queries.md).
+A relationship joins this dataset to another on key columns. [Cross-dataset queries](cross-dataset-queries.md) shows
+how queries use them.
 
 | Key | Type | What it does |
 |-----|------|--------------|
-| `to` | string | Required. The other dataset's name. |
-| `from_columns` | list of strings | Required. This dataset's key fields. |
-| `to_columns` | list of strings | Required. The other dataset's key fields, in the same order. |
-| `join_type` | string | `left` (default) keeps every row of the dataset the query starts from. `inner` keeps only the rows with a match. |
-| `cardinality` | string | `one_to_one`, `one_to_many`, `many_to_one` or `many_to_many`. See [Relationship cardinality](#relationship-cardinality). |
-| `trusted` | bool | Skips de-duplication on the join. Default `false`. See [Trusted relationships](#trusted-relationships). |
-| `name` | string | A name for the relationship, usable as a path segment. |
-| `description`, `meta` | string, object | A description, and arbitrary JSON metadata. |
+| `to` | string | Required. The other dataset. |
+| `from_columns` | list | Required. Key fields on this dataset. |
+| `to_columns` | list | Required. Matching key fields on the other dataset. |
+| `cardinality` | string | `many_to_one`, `one_to_one`, `one_to_many` or `many_to_many`. See [below](#relationship-cardinality). |
+| `join_type` | string | `left` (default) or `inner`. |
+| `name` | string | A name to use in paths, when two relationships join the same pair. |
+| `trusted` | bool | Skips a safety step. See [Trusted relationships](#trusted-relationships). |
+| `description`, `meta` | | A description, and any JSON you want to keep with it. |
 
-<a id="bidirectional-traversal"></a>**A relationship works in both directions.** With `sales → customers`
-declared, a query on `customers` can read `sales.revenue`. Declare each relationship once: the same relationship
-declared again from the other side is refused.
-
-**Two relationships between the same pair** make a path through that pair ambiguous, and the query fails. Give each
-a `name` and write it in the path, from either side: `orders.billing_customer.name`.
+<a id="bidirectional-traversal"></a>Declare each relationship once. Queries can follow it from either side.
 
 ### Relationship cardinality
 
-`cardinality` is read from this dataset to the other: on `sales → customers`, `many_to_one` means many sales for
-one customer. Leave it out when you do not know it.
+`cardinality` says how many rows match on each side. `many_to_one` on `sales → customers` means many sales per
+customer.
 
-Cardinality does not change the join. It tells SLayer which hops lead to at most one row. A hop is to-one when the
-relationship says so in that direction, or when its key on the far side is that dataset's primary key or a `unique`
-field. A dimension reached over to-one hops splits a metric exactly. Over any other hop the metric's cells can overlap,
-and the response carries an `associated` warning; see
-[Cross-dataset metrics](cross-dataset-queries.md#cross-dataset-metrics).
-
-Ingestion sets `many_to_one` on a foreign key, or `one_to_one` when the key is also unique. To read it from the data
-instead:
-
-```bash
-slayer validate-datasets --datasource jaffle_shop --cardinality
-```
-
-This scans each side of every relationship in full. Add `--persist-cardinality` to write the result back. The report
-also lists the relationships that are not provably to-one. See the
-[CLI reference](../reference/cli.md#slayer-validate-datasets).
+SLayer uses it to avoid double counting. Leave it out if you are not sure. SLayer then treats a join as one-to-one
+only when the key on the far side is a primary key or a unique field. To measure it from the data, run `slayer validate-datasets --cardinality`.
 
 ### Trusted relationships
 
-SLayer does not assume that the data fits a declared cardinality. It de-duplicates the far side of a hop, so a
-duplicated row there does not count a row twice. A to-one hop is trusted, and joined without that step, when:
-
-- its relationship sets `trusted: true`; or
-- its key on the far side is one of that dataset's `enforced_keys`, which ingestion records from primary-key and
-  unique constraints on [databases that enforce them](ingestion.md); or
-- its far side is unique by construction, such as the grain of a query stage.
-
-A trusted hop returns the same values on data that fits the declaration. On data that breaks it, the result is
-undefined.
+SLayer removes duplicate rows on the far side of a join, in case the data breaks the declared cardinality. Set
+`trusted: true` when you know it cannot: queries skip that step and run faster. Keys that the database enforces as
+unique are trusted already.
 
 ### Dataset filters
 
-`filters` is a list of SQL conditions; a row must pass all of them. They apply wherever the dataset's rows are read:
-as a query's population, across a relationship, or inside another dataset's metric. A filter is row-level SQL: a bare
-name is a source column, a path is a field, and it cannot aggregate.
+`filters` are SQL conditions that every row must pass. They apply wherever the dataset is read, including through a
+relationship from another dataset.
 
 ### Query-backed datasets
 
-A dataset with `source_queries` is query-backed: its rows are the result of the last stage.
-<a id="creating-datasets-from-queries"></a>Create one from YAML, as in
-[Save a query as a dataset](#save-a-query-as-a-dataset), or pass `query` to the MCP tool `create_dataset`.
+<a id="creating-datasets-from-queries"></a>A dataset with `source_queries` gets its rows from a saved query. Write the
+query as a [query list](saved-and-multistage-queries.md#query-lists). SLayer works out the fields when you save it.
 
-- **Stages** are written as in a [query list](saved-and-multistage-queries.md#query-lists). Every stage but the
-  last needs a `name`, and a stage can read the stages before it.
-- **Fields** come from the last stage's result. Do not write them: SLayer generates them when the dataset is saved.
-- **Use** it like any other dataset. It can declare `relationships` and `metrics` on its fields. You can also run
-  its query by name and [refine it](saved-and-multistage-queries.md#refining-a-saved-query):
-  `slayer query monthly_revenue`.
+Fields are named after the query's columns, with `__` for dots:
 
-A generated field is named after its query entry. Dots in a path become `__`.
-
-| Query entry | Field name |
-|-------------|------------|
-| `orders.customer_id` | `customer_id` |
+| Query column | Field |
+|--------------|-------|
 | `stores.name` | `stores__name` |
-| `count(orders.*)` | `_count` |
 | `sum(orders.order_total)` | `order_total_sum` |
-| An entry with `"alias": "revenue"` | `revenue` |
+| `count(orders.*)` | `_count` |
+| An `alias` such as `revenue` | `revenue` |
+
+You can also run it by name: `slayer query monthly_revenue`.
 
 ### Variables in dataset SQL
 
-A `{name}` placeholder takes its value when a query runs. It works in a dataset's `sql` and `filters`, in a field's
-`filter` and dialect entries, in a metric's `expression`, and in the stages of a query-backed dataset. For variables
-in queries, see [Variables](filters.md#variables).
+A `{name}` in a dataset's SQL is filled in when a query runs. It works in `sql`, `filters`, a field's `filter` and a
+metric's `expression`.
 
 | Form | What it does |
 |------|--------------|
-| `{floor}` | Takes a number or a boolean. |
-| `'{region}'` | Takes a string. Write the quotes yourself. |
-| `IN ({regions})` | Takes a list. SLayer quotes each string in it. An empty list is an error. |
-| `{? region IN ({regions}) ?}` | An optional block, in a dataset's `sql`. It becomes a condition that is always true when one of its variables has no value. |
+| `{floor}` | A number or a boolean. |
+| `'{region}'` | A string. Write the quotes yourself. |
+| `IN ({regions})` | A list. SLayer quotes each item. |
+| `{? region IN ({regions}) ?}` | An optional condition in `sql`. It is dropped when the variable has no value. |
 | `{{`, `}}` | Literal braces. |
 
-- **A value comes from**, first match wins: runtime variables (`slayer query --variables`), the query's `variables`
-  (a stage's own before the outer query's), then the dataset's `query_variables`.
-- **A placeholder without a value fails the query**, but only when the query reads the text that holds it.
-- **A value is always a literal.** A variable cannot supply a column name or other SQL.
-- `slayer inspect` lists a dataset's variables and marks the required ones.
+A value comes from the variables passed with the query first, then from the dataset's `query_variables`. A variable is always a
+value, never a column name or SQL.
 
 ## Worth knowing
 
-- **A bare name is a source column** in a field's `expression` and `filter` and in dataset `filters`. Only in a
-  metric, and in an aggregation parameter's default, is it a field or metric. To read a field from a field, write the path: `sales.tax_share`.
-- **A field `filter` blanks values; it does not remove rows.** `count(sales.*)` still counts every row. To drop rows,
-  use dataset `filters` or a query's `filters`.
-- **Dataset `filters` follow the dataset everywhere**, also when another dataset reaches it through a relationship.
-- **A sole primary-key field cannot be summed or averaged.** See [Aggregation eligibility](#aggregation-eligibility).
-- **A query-backed dataset's fields are a snapshot**, refreshed when the dataset is saved, not when it is queried.
+- **A field's `filter` blanks values; it does not remove rows.** Use `filters` on the dataset or the query to drop
+  rows.
+- **Dataset `filters` follow the dataset everywhere**, including through relationships.
+- **A bare name means a column in field SQL, and a field in a metric.** To use a field inside a field, write its path:
+  `sales.is_large`.
+- **The only primary key cannot be summed or averaged.**
+- **A query-backed dataset's fields are fixed when you save it.** Save it again after changing the query.

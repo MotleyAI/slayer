@@ -1,46 +1,73 @@
 # Docs CLAUDE.md
 
-## Style Rules
+SLayer is simple: you describe your tables once as datasets, then you ask for data with a query, and SLayer writes
+and runs the SQL. The docs must make it feel that simple. A reader should understand a page from its first
+paragraph, and only read further for detail.
 
-- Use JSON/dict syntax for all query objects in docs and examples — not Python class constructors. 
-Write `{"field": "stores.name"}` not `QueryDimension(field="stores.name")`, `{"metric": "count(stores.*)", "alias": "n"}` not `QueryMetric(metric="count(stores.*)", alias="n")`. 
-This keeps examples portable across Python, REST API, and MCP interfaces.
-- `tests/test_doc_examples.py` runs every query in README, `docs/index.md`, `getting-started/`, `examples/` and `reference/` on the demo: put `!!! note "Illustrative schema"` before a query on a hypothetical schema, and `<!-- doc-check: not-a-query -->` before a block that mentions `population` without being a query.
+`docs/concepts/queries.md` and `docs/concepts/datasets.md` are the model pages. Match their shape and voice.
 
 ## Page shape
 
-`docs/concepts/queries.md` is the model. A concept or configuration page has four parts, in this order:
+1. **What it is.** The first paragraph defines the concept in plain words, in two or three short sentences.
+2. **Where you use it and what you get.** The second paragraph says it outright: "You run a query through any
+   interface, and you get rows back." Every concept page answers both questions before anything else.
+3. **One small example**, with its result when there is one.
+4. **The parts.** A short list naming the pieces of the concept, one line each.
+5. **Examples.** One per part or common task. A heading, at most two short sentences, the snippet.
+6. **Reference.** Tables for the whole surface: every key, parameter, function or flag. One short sentence per cell.
+7. **Worth knowing.** At most five bullets, only for behaviour that changes a result or would surprise a reader.
 
-1. **Overview.** At most 150 words: what the thing is, when you use it, and one minimal example.
-2. **Examples.** The most common case first. Each is a snippet plus at most two sentences.
-3. **Reference.** Tables for the whole surface: every key, parameter, function or flag, with its type or default and
-   one line on what it does. The surface must be complete; the behaviour need not be.
-4. **Worth knowing.** At most five bullets, only for behaviour that changes a result or would surprise a reader.
+Keep the concept apart from recipes. A concept page says what a thing is and how it behaves. How to create it, import
+it or generate it is a recipe: give it a short section near the end, or a link to the page that covers it. Never put a
+recipe in the first paragraph.
 
-Aim for under 2,000 words a page. Reference tables may push a page past that; prose may not.
+## Density
+
+Dense prose is the enemy. Prefer a list, a table or an example to a paragraph.
+
+- A paragraph has at most three sentences. Most sentences have under 20 words.
+- One idea per sentence. No semicolons, no parenthetical asides, no stacked qualifiers.
+- Introduce at most one new term per paragraph, and define it where it first appears.
+- A section says enough to understand why the feature exists and roughly how it works. Stop there. Edge cases belong
+  in `openspec/specs/`, not here.
+- Show, don't explain: an example with its result beats a rule.
+
+## Words
+
+Plain verbs and concrete nouns. Write "has", "lists", "returns", "reads", "joins". Avoid "declares", "determines",
+"resolves", "supplies", "attaches", "is quantified over".
+
+| Instead of | Write |
+|------------|-------|
+| It declares the fields that queries read. | It lists the columns you can query. |
+| The population determines the rows the result is quantified over. | The population is the dataset you count. |
+| A reference names its dataset first. | Every name starts with its dataset: `orders.status`. |
+| Ingestion creates datasets from a datasource's tables. | (Not in an overview. A recipe, later on the page.) |
+
+Address the reader as "you". Use the same word for the same thing on every page.
 
 ## What to leave out
 
-- How the engine handles edge cases. Behaviour is specified in `openspec/specs/`; the docs describe concepts and
-  basic behaviour. Keep a rule only if a reader would get a different result than they expect without it.
+- How the engine handles edge cases. Keep a rule only if a reader would get a different result than they expect.
 - Errors: class names, messages and the conditions that raise them. The error text is the documentation.
-- How it is implemented: generated SQL shapes, internal stages, planner terms.
-- History: renames, deprecated spellings and "moved" notes belong in `docs/upgrading/`.
+- Implementation: generated SQL shapes, internal stages, planner terms.
+- History: renames and deprecated spellings belong in `docs/upgrading/`.
 - Before deleting a behaviour rule, check that `openspec/specs/` or a test still states it. List any that neither
   does, rather than dropping it silently.
 
-## Language
+## Formats
 
-- Technical terms, simple sentences. One idea per sentence. Use the same word for the same thing throughout.
-- Say what something does before how to configure it.
-- No Python outside the Python pages. Datasets are YAML, queries are JSON, commands are CLI. Elsewhere, link to the
-  Python page instead of showing code.
+- Queries are JSON, datasets are YAML, commands are CLI. No Python outside the Python pages; link to them instead.
+- Use JSON for query objects, never Python constructors: `{"field": "stores.name"}`, not `QueryDimension(...)`.
 
 ## Examples
 
 - Every example must run on the bundled demo (`slayer datasources create demo --ingest`). Run it before committing.
   Use relative dates (`"last 6 months"`), because the demo's dates move with the day it is generated.
 - A snippet that cannot run on the demo gets `!!! note "Illustrative schema"` above it.
+- `tests/test_doc_examples.py` runs every query in README, `docs/index.md`, `getting-started/`, `examples/` and
+  `reference/` on the demo. Put `<!-- doc-check: not-a-query -->` before a block that mentions `population` without
+  being a query.
 
 ## Links and anchors
 
