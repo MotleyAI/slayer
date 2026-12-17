@@ -442,11 +442,15 @@ def dataset_from_stage_schema(
         shadowed=frozenset(m.name for m in schema.carried_metrics if m.name in names),
         metrics=frozenset(m.name for m in schema.carried_metrics if m.name), presence=schema.presence,
         columns=frozenset(c.name for c in schema.fields if c.hidden))
-    if schema.grain == []:
-        out = out.as_singleton()
-    out = absorb_inherited({name: out})[name] if schema.inherited_edges else out
-    # The CTE is read by its exact name, never re-read by Ossie's identifier rule.
-    return out.read_on(None, table=name) if sql is None else out
+    return _finished_stage(out, schema=schema, cte=name if sql is None else None)
+
+
+def _finished_stage(dataset: SlayerDataset, *, schema: "StageSchema", cte: str | None) -> SlayerDataset:
+    """``dataset`` a singleton when its grain is empty, its inherited edges absorbed; reading CTE ``cte`` by its exact
+    name, never re-read by Ossie's identifier rule."""
+    out = dataset.as_singleton() if schema.grain == [] else dataset
+    out = absorb_inherited({out.name: out})[out.name] if schema.inherited_edges else out
+    return out.read_on(None, table=cte) if cte is not None else out
 
 
 def _carried_edge(carried: CarriedAlias) -> DatasetRelationship:
