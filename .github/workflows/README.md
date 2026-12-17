@@ -45,7 +45,7 @@ Exceptions, all accepted:
 | `integration-presto.yml` | nightly; by hand | `pytest` | none |
 | `integration-spark.yml` | nightly; by hand | `pytest` | none |
 | `examples.yml` | PR (path-gated); nightly; by hand | `verify-example` | none: its nightly run also catches upstream-image drift, which a tree key cannot see |
-| `latest-deps.yml` | PR (dependency paths); nightly; by hand | `deps-changed`, `unit-test-latest-deps` | the gate script's dependency rule (`deps`) |
+| `latest-deps.yml` | PR (dependency paths); nightly; by hand | `deps-changed`, `unit-test-latest-deps` (its 3.11 / shard-1 leg then reruns the grammar tests with pyparsing at its `pyproject.toml` floor) | the gate script's dependency rule (`deps`) |
 | `graphql-core.yml` | PR and push to `main` (path-gated to the GraphQL code, its tests and the dependencies); by hand | `graphql-core` | none: one job runs `tests/gql` and the GraphQL usage tests on the newest graphql-core 3.2, then on the newest 3.3, because the lock installs only one of the two release lines `pyproject.toml` allows |
 | `slayer-sql-harvest.yml` | nightly; by hand | `harvest` (4 shards) | none: report-only, every unit test's queries round-tripped through SLayer SQL, failures in each shard's JUnit artifact |
 | `ossie-compliance.yml` | nightly; by hand (both on the vendored corpus) | `in-process` (the gate's suites, by name), `server`, `all-engines` | none |
