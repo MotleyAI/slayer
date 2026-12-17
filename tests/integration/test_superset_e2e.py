@@ -34,8 +34,8 @@ ISO_INSTANT = re.compile(r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}:\d{2}(\.\d+)?)?$")
 NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
 LIMIT = re.compile(r"\bLIMIT\s+(\d+)\s*;?\s*$", re.IGNORECASE)
 #: Each ``udt_name`` the wire lists → the type name SQLAlchemy reflects it as.
-REFLECTED = {"int8": "BIGINT", "float8": "DOUBLE", "bool": "BOOLEAN", "text": "TEXT", "date": "DATE",
-             "timestamp": "TIMESTAMP", "time": "TIME"}
+REFLECTED = {"int8": "BIGINT", "float8": "DOUBLE", "numeric": "NUMERIC", "bool": "BOOLEAN", "text": "TEXT",
+             "date": "DATE", "timestamp": "TIMESTAMP", "time": "TIME"}
 
 
 # --------------------------------------------------------------------------- #

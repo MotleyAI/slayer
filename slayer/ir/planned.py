@@ -158,13 +158,15 @@ class ValueSlot(BaseModel):
 
     @property
     def cast_type(self) -> Optional[DataType]:
-        """Return only casts that preserve the inferred database value; a declared Decimal keeps an exact value, and an
-        inferred timestamp is already one (a cast could only narrow its precision or drop its zone). A declared
+        """Return only casts that preserve the inferred database value; a Decimal is carried as it is (never cast), and
+        an inferred timestamp is already one (a cast could only narrow its precision or drop its zone). A declared
         coercion is its own key's cast."""
-        if self.type is DataType.ARRAY or (self.type is DataType.DECIMAL and self.preserve_native_type):
+        if self.type is DataType.ARRAY:
             return None
         if isinstance(self.key, CastKey) and self.key.declared:
             return None
+        if self.type is DataType.DECIMAL:
+            return DataType.DECIMAL
         if not self.type_is_explicit and (
             self.preserve_native_type
             or (self.type == DataType.INTEGER and self.phase != Phase.ROW)

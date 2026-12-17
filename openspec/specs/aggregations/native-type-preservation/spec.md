@@ -25,10 +25,11 @@ or `decimal` when either is unknown.
 Database-specific nullability/cardinality wrappers around the physical type
 (e.g. ClickHouse `Nullable(...)`, `LowCardinality(...)`, arbitrarily nested)
 SHALL be transparent to this behaviour. An explicitly declared result type
-SHALL still be cast as requested. On dialects without native exact decimal
-storage (SQLite's numeric affinity), the inferred cast SHALL be kept — there is
-no exact value to preserve, and an un-cast aggregate would have an unstable
-result type.
+SHALL still be cast as requested. A value typed `Decimal` SHALL follow
+`queries/exact-decimals` on every dialect, whatever its column's physical type.
+On dialects without native exact decimal storage (SQLite's numeric affinity), a
+value of any other type SHALL keep its inferred cast — there is no exact value
+to preserve, and an un-cast aggregate would have an unstable result type.
 
 #### Scenario: Plain decimal column aggregates without a lossy cast
 
@@ -85,10 +86,11 @@ result type.
 
 #### Scenario: Dialects without exact decimal storage keep the inferred cast
 
-- WHEN a SQLite model column is declared `DECIMAL(18,2)` (numeric affinity) and
-  a query requests `sum(amount)` with no explicit type
+- WHEN a SQLite model column is declared `DECIMAL(18,2)` (numeric affinity), its
+  field is typed `Float`, and a query requests `sum(amount)` with no explicit type
 - THEN the generated SQL keeps the inferred float cast and the result value is
-  a float even when every stored value is integral
+  a float even when every stored value is integral; with the field typed
+  `Decimal` the result is the exact decimal sum
 
 #### Scenario: A wide exact integer derived column keeps its value
 
